@@ -787,9 +787,10 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Grows the graph until it holds the code of every chunk: what the struct functions of the struct
-  types and their implementations of the client protocols (see list_client_protocols/4) reach.
-  Returns those entry vertices by type (see list_chunk_entries/2), the client protocols and the
-  modules it asked to build, in the order asked.
+  types, the exception functions of the exception types and their implementations of the client
+  protocols (see list_client_protocols/4) reach. Returns those entry vertices by type (see
+  list_chunk_entries/2, without the functions their modules do not define), the client protocols
+  and the modules it asked to build, in the order asked.
 
   The graph build_reach/3 leaves holds what the pages and the runtime reach, so a struct type no
   page names, its implementations, and what only they call, are not in it. The walk
@@ -838,10 +839,19 @@ defmodule Hologram.Compiler.CallGraph do
     built_modules =
       build_chunk_reach_rounds(call_graph, entries_by_type, client_protocols, build_modules, [])
 
+    # Every entry's module is built by now, so an entry the graph holds no vertex of is a function
+    # its module does not define, like the blame/2 of an exception that has none.
+    defined_entries_by_type =
+      read_graph(pid, fn graph ->
+        Map.new(entries_by_type, fn {type, entries} ->
+          {type, Enum.filter(entries, &Digraph.has_vertex?(graph, &1))}
+        end)
+      end)
+
     %{
       built_modules: built_modules,
       client_protocols: client_protocols,
-      entries_by_type: entries_by_type
+      entries_by_type: defined_entries_by_type
     }
   end
 
@@ -973,11 +983,14 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Returns the entry vertices of each struct type's chunks, sorted: the type's own `__struct__/0`
-  and `__struct__/1`, and `__impl__/1` and the protocol's functions of each of its implementations
-  of the given protocols. The types are read from the module info PLT, so a type no code names is
-  among them, and so is a type with no implementation, for its struct functions. An implementation
-  for a built-in type is left out, and so are the struct types and the implementations of Hex, the
-  build tool, which a dev build has loaded.
+  and `__struct__/1`, an exception type's own `exception/1`, `message/1` and `blame/2`, and
+  `__impl__/1` and the protocol's functions of each of its implementations of the given protocols.
+  The module info PLT does not say which exceptions define `blame/2`, so every exception type gets
+  that entry (build_chunk_reach/4 drops it where the module has none). The types are read from the
+  module info PLT, so a type no code names is among them, and so is a type with no implementation,
+  for its struct functions. An implementation for a built-in type is left out, and so are the
+  struct types, the exceptions and the implementations of Hex, the build tool, which a dev build
+  has loaded.
   """
   @spec list_chunk_entries(Enumerable.t(module), PLT.t()) :: %{module => [vertex]}
   def list_chunk_entries(protocols, module_info_plt) do
@@ -1000,9 +1013,21 @@ defmodule Hologram.Compiler.CallGraph do
         {type, {type, :__struct__, arity}}
       end
 
+    # The runtime's Exception.message/1 and Exception.blame/3 call an exception's message/1 and
+    # blame/2 on the module of the struct they are given, and raise/1 calls exception/1 on a module
+    # the code holds, so like the struct functions they are loaded with the type. Not every
+    # exception defines blame/2, and the module info PLT does not say which: build_chunk_reach/4
+    # drops the entry of one that does not.
+    exception_entries =
+      for type <- PLT.keys(module_info_plt, %{exception?: true, struct?: true}),
+          {function, arity} <- [blame: 2, exception: 1, message: 1] do
+        {type, {type, function, arity}}
+      end
+
     # Sorted before the grouping, which keeps each type's vertices in that order.
     impl_entries
     |> Enum.concat(struct_entries)
+    |> Enum.concat(exception_entries)
     |> Enum.sort()
     |> Enum.group_by(fn {type, _vertex} -> type end, fn {_type, vertex} -> vertex end)
     |> Map.new(fn {type, vertices} -> {type, reject_hex_mfas(vertices)} end)
@@ -1028,7 +1053,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   The walk does not go through the type's own module vertex (the `:opaque_modules` option of
   reachable_mfas/5): its struct functions name the type, and its entries are what the vertex would
-  bring.
+  bring the client: its struct functions and an exception's `message/1` are among them.
   """
   @spec list_chunk_mfas_by_type(t, %{module => [vertex]}, MapSet.t(module), [mfa]) :: %{
           module => [mfa]
@@ -1429,9 +1454,10 @@ defmodule Hologram.Compiler.CallGraph do
       module's vertex carries the edges for what a named module can be asked dynamically (its
       struct functions, an exception's `message/1`, an Ecto schema's reflection functions), and a
       struct function's default map names the struct's own module: the listing of a struct type's
-      chunks, whose entries are the type's own struct functions already, stops at the type's own
-      vertex, or an Ecto schema's chunks would hold the reflection functions of every schema its
-      associations lead to. A `MapSet` of modules (default: none).
+      chunks, whose entries are the type's own struct functions and an exception type's
+      `message/1` already, stops at the type's own vertex, or an Ecto schema's chunks would hold
+      the reflection functions of every schema its associations lead to. A `MapSet` of modules
+      (default: none).
 
     * `:opaque_protocols` - the protocols whose functions the traversal stops at, entering an
       implementation only once its type is reachable, as described above. The functions of any
