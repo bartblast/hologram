@@ -787,10 +787,9 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Grows the graph until it holds the code of every chunk: what the struct functions of the struct
-  types, the exception functions of the exception types and their implementations of the client
-  protocols (see list_client_protocols/4) reach. Returns those entry vertices by type (see
-  list_chunk_entries/2, without the functions their modules do not define), the client protocols
-  and the modules it asked to build, in the order asked.
+  types, the `message/1` of the exception types and their implementations of the client protocols
+  (see list_client_protocols/4) reach. Returns those entry vertices by type (see
+  list_chunk_entries/2), the client protocols and the modules it asked to build, in the order asked.
 
   The graph build_reach/3 leaves holds what the pages and the runtime reach, so a struct type no
   page names, its implementations, and what only they call, are not in it. The walk
@@ -839,19 +838,10 @@ defmodule Hologram.Compiler.CallGraph do
     built_modules =
       build_chunk_reach_rounds(call_graph, entries_by_type, client_protocols, build_modules, [])
 
-    # Every entry's module is built by now, so an entry the graph holds no vertex of is a function
-    # its module does not define, like the blame/2 of an exception that has none.
-    defined_entries_by_type =
-      read_graph(pid, fn graph ->
-        Map.new(entries_by_type, fn {type, entries} ->
-          {type, Enum.filter(entries, &Digraph.has_vertex?(graph, &1))}
-        end)
-      end)
-
     %{
       built_modules: built_modules,
       client_protocols: client_protocols,
-      entries_by_type: defined_entries_by_type
+      entries_by_type: entries_by_type
     }
   end
 
@@ -983,10 +973,8 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Returns the entry vertices of each struct type's chunks, sorted: the type's own `__struct__/0`
-  and `__struct__/1`, an exception type's own `exception/1`, `message/1` and `blame/2`, and
-  `__impl__/1` and the protocol's functions of each of its implementations of the given protocols.
-  The module info PLT does not say which exceptions define `blame/2`, so every exception type gets
-  that entry (build_chunk_reach/4 drops it where the module has none). The types are read from the
+  and `__struct__/1`, an exception type's own `message/1`, and `__impl__/1` and the protocol's
+  functions of each of its implementations of the given protocols. The types are read from the
   module info PLT, so a type no code names is among them, and so is a type with no implementation,
   for its struct functions. An implementation for a built-in type is left out, and so are the
   struct types, the exceptions and the implementations of Hex, the build tool, which a dev build
@@ -1013,15 +1001,11 @@ defmodule Hologram.Compiler.CallGraph do
         {type, {type, :__struct__, arity}}
       end
 
-    # The runtime's Exception.message/1 and Exception.blame/3 call an exception's message/1 and
-    # blame/2 on the module of the struct they are given, and raise/1 calls exception/1 on a module
-    # the code holds, so like the struct functions they are loaded with the type. Not every
-    # exception defines blame/2, and the module info PLT does not say which: build_chunk_reach/4
-    # drops the entry of one that does not.
+    # The runtime's Exception.message/1 calls an exception's message/1 on the module of the struct
+    # it is given, so like the struct functions it is loaded with the type.
     exception_entries =
-      for type <- PLT.keys(module_info_plt, %{exception?: true, struct?: true}),
-          {function, arity} <- [blame: 2, exception: 1, message: 1] do
-        {type, {type, function, arity}}
+      for type <- PLT.keys(module_info_plt, %{exception?: true, struct?: true}) do
+        {type, {type, :message, 1}}
       end
 
     # Sorted before the grouping, which keeps each type's vertices in that order.
@@ -1036,8 +1020,8 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Returns the MFAs of each struct type's chunks: what the given entry vertices of the type (see
-  list_chunk_entries/2), its struct functions and its implementations', reach, sorted, without the
-  given runtime MFAs, which every page has loaded. A type none of whose MFAs is left is not among
+  list_chunk_entries/2), its struct functions, an exception type's `message/1` and its
+  implementations', reach, sorted, without the given runtime MFAs, which every page has loaded. A type none of whose MFAs is left is not among
   the keys: one the runtime's own code names, when no implementation of it is left either.
 
   The walk follows edges with the rules of reachable_mfas/5 from the type alone, so the

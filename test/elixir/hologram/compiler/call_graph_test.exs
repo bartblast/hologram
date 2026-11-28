@@ -362,20 +362,9 @@ defmodule Hologram.Compiler.CallGraphTest do
     })
   end
 
-  # reach_modules/0 with two exceptions no code names, whose message/1 calls a helper: one that
-  # defines blame/2, which calls another helper, and one that does not.
-  defp reach_modules_with_exceptions do
+  # reach_modules/0 with an exception no code names, whose message/1 calls a helper.
+  defp reach_modules_with_exception do
     Map.merge(reach_modules(), %{
-      ReachTest.BlamedError =>
-        {%{exception?: true, struct?: true},
-         [
-           {:__struct__, 0, []},
-           {:__struct__, 1, []},
-           {:blame, 2, [{ReachTest.BlameHelper, :fun, 0}]},
-           {:exception, 1, []},
-           {:message, 1, [{ReachTest.MessageHelper, :fun, 0}]}
-         ]},
-      ReachTest.BlameHelper => {%{}, [{:fun, 0, []}]},
       ReachTest.Error =>
         {%{exception?: true, struct?: true},
          [
@@ -1649,8 +1638,8 @@ defmodule Hologram.Compiler.CallGraphTest do
              )
     end
 
-    test "builds an exception type no code names and what only its exception functions call" do
-      modules = reach_modules_with_exceptions()
+    test "builds an exception type no code names and what only its message function calls" do
+      modules = reach_modules_with_exception()
       {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
 
       refute ReachTest.Error in modules(call_graph)
@@ -1666,9 +1655,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result.built_modules == [
                ReachTest.Proto.TypeB,
                ReachTest.TypeB,
-               ReachTest.BlamedError,
                ReachTest.Error,
-               ReachTest.BlameHelper,
                ReachTest.MessageHelper,
                ReachTest.Unreached
              ]
@@ -1678,47 +1665,6 @@ defmodule Hologram.Compiler.CallGraphTest do
                {ReachTest.Error, :message, 1},
                {ReachTest.MessageHelper, :fun, 0}
              )
-    end
-
-    test "returns the blame function of an exception type that defines one" do
-      modules = reach_modules_with_exceptions()
-      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
-
-      result =
-        build_chunk_reach(
-          call_graph,
-          [ReachTest.Page],
-          [ReachTest.Layout, ReachTest.Named],
-          &reach_build(call_graph, modules, &1)
-        )
-
-      assert result.entries_by_type[ReachTest.BlamedError] == [
-               {ReachTest.BlamedError, :__struct__, 0},
-               {ReachTest.BlamedError, :__struct__, 1},
-               {ReachTest.BlamedError, :blame, 2},
-               {ReachTest.BlamedError, :exception, 1},
-               {ReachTest.BlamedError, :message, 1}
-             ]
-    end
-
-    test "leaves out the blame function of an exception type that defines none" do
-      modules = reach_modules_with_exceptions()
-      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
-
-      result =
-        build_chunk_reach(
-          call_graph,
-          [ReachTest.Page],
-          [ReachTest.Layout, ReachTest.Named],
-          &reach_build(call_graph, modules, &1)
-        )
-
-      assert result.entries_by_type[ReachTest.Error] == [
-               {ReachTest.Error, :__struct__, 0},
-               {ReachTest.Error, :__struct__, 1},
-               {ReachTest.Error, :exception, 1},
-               {ReachTest.Error, :message, 1}
-             ]
     end
 
     test "builds a struct type no code names" do
@@ -2364,7 +2310,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute Map.has_key?(result, Hex.NoSuchStruct)
     end
 
-    test "lists the exception functions of an exception type" do
+    test "lists the message function of an exception type" do
       exception = Hologram.Test.Fixtures.Compiler.CallGraph.NoSuchError
 
       module_info_plt = PLT.clone(module_info_plt_fixture())
@@ -2375,8 +2321,6 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result[exception] == [
                {exception, :__struct__, 0},
                {exception, :__struct__, 1},
-               {exception, :blame, 2},
-               {exception, :exception, 1},
                {exception, :message, 1}
              ]
     end
@@ -2431,7 +2375,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result[Module25] == [{Module25, :__struct__, 0}, {Module25, :__struct__, 1}]
     end
 
-    test "lists the struct and exception functions of every struct type for no protocols" do
+    test "lists the struct and message functions of every struct type for no protocols" do
       module_info_plt = module_info_plt_fixture()
 
       result = list_chunk_entries([], module_info_plt)
@@ -2447,7 +2391,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                {_module, :__struct__, _arity} ->
                  true
 
-               {module, function, _arity} when function in [:blame, :exception, :message] ->
+               {module, :message, 1} ->
                  PLT.get!(module_info_plt, module).exception?
 
                _vertex ->
@@ -2504,28 +2448,17 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
-    test "includes what an exception type's exception functions call", %{
+    test "includes what an exception type's message function calls", %{
       client_protocols: client_protocols
     } do
-      call_graph = reach_full(reach_modules_with_exceptions())
+      call_graph = reach_full(reach_modules_with_exception())
       entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
 
       result = list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
 
-      assert result[ReachTest.BlamedError] == [
-               {ReachTest.BlameHelper, :fun, 0},
-               {ReachTest.BlamedError, :__struct__, 0},
-               {ReachTest.BlamedError, :__struct__, 1},
-               {ReachTest.BlamedError, :blame, 2},
-               {ReachTest.BlamedError, :exception, 1},
-               {ReachTest.BlamedError, :message, 1},
-               {ReachTest.MessageHelper, :fun, 0}
-             ]
-
       assert result[ReachTest.Error] == [
                {ReachTest.Error, :__struct__, 0},
                {ReachTest.Error, :__struct__, 1},
-               {ReachTest.Error, :exception, 1},
                {ReachTest.Error, :message, 1},
                {ReachTest.MessageHelper, :fun, 0}
              ]

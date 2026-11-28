@@ -336,9 +336,9 @@ defmodule Mix.Tasks.Compile.Hologram do
       chunk_analysis_kept? = graph_unchanged? and cache.chunks != nil
 
       # Grows it further by what the chunks hold and no page reaches: the struct functions and
-      # exception functions of the struct types no page's code names, their implementations, and
-      # what only those call. Before the async MFAs and the app versions are taken, which read the
-      # whole graph.
+      # exception message functions of the struct types no page's code names, their
+      # implementations, and what only those call. Before the async MFAs and the app versions are
+      # taken, which read the whole graph.
       chunk_reach =
         build_chunk_reach(
           call_graph,
