@@ -98,6 +98,12 @@ import Once from "../../assets/js/once.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import Type from "../../assets/js/type.mjs";
 
+import {
+  attributesModule,
+  eventListenersModule,
+  init,
+} from "../../assets/js/vendor/snabbdom/build/index.js";
+
 defineRuntimeGlobals();
 
 defineLayoutFixture();
@@ -3102,7 +3108,8 @@ describe("Renderer", () => {
           // Should have hooks for handling the value property
           assert.strictEqual(typeof result.data.hook, "object");
           assert.strictEqual(typeof result.data.hook.create, "function");
-          assert.strictEqual(typeof result.data.hook.update, "function");
+          assert.strictEqual(typeof result.data.hook.postpatch, "function");
+          assert.isUndefined(result.data.hook.update);
         });
 
         it("non-text (but text-based) input element with value attribute sets up hooks", () => {
@@ -3143,7 +3150,8 @@ describe("Renderer", () => {
           // Should have hooks for handling the value property
           assert.strictEqual(typeof result.data.hook, "object");
           assert.strictEqual(typeof result.data.hook.create, "function");
-          assert.strictEqual(typeof result.data.hook.update, "function");
+          assert.strictEqual(typeof result.data.hook.postpatch, "function");
+          assert.isUndefined(result.data.hook.update);
         });
 
         it("input element without value attribute does not set up value hooks", () => {
@@ -3236,7 +3244,8 @@ describe("Renderer", () => {
           // Should have hooks for handling the value property (empty string is still a valid value)
           assert.strictEqual(typeof result.data.hook, "object");
           assert.strictEqual(typeof result.data.hook.create, "function");
-          assert.strictEqual(typeof result.data.hook.update, "function");
+          assert.strictEqual(typeof result.data.hook.postpatch, "function");
+          assert.isUndefined(result.data.hook.update);
         });
 
         // nil or false value or attribute not present
@@ -3313,7 +3322,7 @@ describe("Renderer", () => {
             assert.strictEqual(input.value, "initial_value");
           });
 
-          it("always updates value on update hook", () => {
+          it("always updates value on postpatch hook", () => {
             const node = Type.tuple([
               Type.atom("element"),
               Type.bitstring("input"),
@@ -3339,12 +3348,12 @@ describe("Renderer", () => {
             // Simulate that we previously set a value
             input.value = "old_value";
 
-            // Call the update hook
+            // Call the postpatch hook
             const mockVnode = {
               elm: input,
               data: {hologramFormInputValue: "new_value"},
             };
-            result.data.hook.update(null, mockVnode);
+            result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
             assert.strictEqual(input.value, "new_value");
@@ -3379,12 +3388,12 @@ describe("Renderer", () => {
             // Simulate that user has typed something different
             input.value = "user_typed_text";
 
-            // Call the update hook with a new programmatic value
+            // Call the postpatch hook with a new programmatic value
             const mockVnode = {
               elm: input,
               data: {hologramFormInputValue: "new_programmatic_value"},
             };
-            result.data.hook.update(null, mockVnode);
+            result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
             assert.strictEqual(input.value, "new_programmatic_value");
@@ -3416,12 +3425,12 @@ describe("Renderer", () => {
             // Simulate that current value is something else
             input.value = "current_value";
 
-            // Call the update hook
+            // Call the postpatch hook
             const mockVnode = {
               elm: input,
               data: {hologramFormInputValue: "new_value"},
             };
-            result.data.hook.update(null, mockVnode);
+            result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
             assert.strictEqual(input.value, "new_value");
@@ -3453,12 +3462,12 @@ describe("Renderer", () => {
             // Simulate input with any current value
             input.value = "whatever";
 
-            // Call the update hook
+            // Call the postpatch hook
             const mockVnode = {
               elm: input,
               data: {hologramFormInputValue: "first_value"},
             };
-            result.data.hook.update(null, mockVnode);
+            result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
             assert.strictEqual(input.value, "first_value");
@@ -3501,13 +3510,13 @@ describe("Renderer", () => {
               configurable: true,
             });
 
-            // Call the update hook with same value (to test no change)
+            // Call the postpatch hook with same value (to test no change)
             const oldVnode = {data: {hologramFormInputValue: "same_value"}};
             const mockVnode = {
               elm: input,
               data: {hologramFormInputValue: "same_value"},
             };
-            result.data.hook.update(oldVnode, mockVnode);
+            result.data.hook.postpatch(oldVnode, mockVnode);
 
             // Should not have called the setter since value didn't change
             assert.strictEqual(setterCallCount, 0);
@@ -3547,7 +3556,7 @@ describe("Renderer", () => {
 
             const writes = recordValueWrites(input);
 
-            result.data.hook.update(null, {
+            result.data.hook.postpatch(null, {
               elm: input,
               data: {hologramFormInputValue: "#FF0000"},
             });
@@ -3590,7 +3599,7 @@ describe("Renderer", () => {
 
             const writes = recordValueWrites(input);
 
-            result.data.hook.update(null, {
+            result.data.hook.postpatch(null, {
               elm: input,
               data: {hologramFormInputValue: "#FF0000"},
             });
@@ -3636,7 +3645,7 @@ describe("Renderer", () => {
 
             const writes = recordValueWrites(input);
 
-            result.data.hook.update(null, {
+            result.data.hook.postpatch(null, {
               elm: input,
               data: {hologramFormInputValue: "80"},
             });
@@ -3682,7 +3691,7 @@ describe("Renderer", () => {
 
             const writes = recordValueWrites(input);
 
-            result.data.hook.update(null, {
+            result.data.hook.postpatch(null, {
               elm: input,
               data: {hologramFormInputValue: "5"},
             });
@@ -3723,7 +3732,7 @@ describe("Renderer", () => {
             input.setAttribute("max", "50");
             input.value = "80";
 
-            result.data.hook.update(null, {
+            result.data.hook.postpatch(null, {
               elm: input,
               data: {hologramFormInputValue: "80"},
             });
@@ -3735,7 +3744,7 @@ describe("Renderer", () => {
 
             const writes = recordValueWrites(otherInput);
 
-            result.data.hook.update(null, {
+            result.data.hook.postpatch(null, {
               elm: otherInput,
               data: {hologramFormInputValue: "80"},
             });
@@ -3783,7 +3792,7 @@ describe("Renderer", () => {
 
             const writes = recordValueWrites(input);
 
-            result.data.hook.update(null, {
+            result.data.hook.postpatch(null, {
               elm: input,
               data: {hologramFormInputValue: "a@b.c , d@e.f"},
             });
@@ -3830,7 +3839,7 @@ describe("Renderer", () => {
 
             const writes = recordValueWrites(parsedInput);
 
-            result.data.hook.update(null, {
+            result.data.hook.postpatch(null, {
               elm: parsedInput,
               data: {hologramFormInputValue: "#FF0000"},
             });
@@ -3876,7 +3885,8 @@ describe("Renderer", () => {
           // Should have hooks for handling the value property
           assert.strictEqual(typeof result.data.hook, "object");
           assert.strictEqual(typeof result.data.hook.create, "function");
-          assert.strictEqual(typeof result.data.hook.update, "function");
+          assert.strictEqual(typeof result.data.hook.postpatch, "function");
+          assert.isUndefined(result.data.hook.update);
         });
 
         it("textarea element without value attribute does not set up value hooks", () => {
@@ -3969,7 +3979,8 @@ describe("Renderer", () => {
           // Should have hooks for handling the value property (empty string is still a valid value)
           assert.strictEqual(typeof result.data.hook, "object");
           assert.strictEqual(typeof result.data.hook.create, "function");
-          assert.strictEqual(typeof result.data.hook.update, "function");
+          assert.strictEqual(typeof result.data.hook.postpatch, "function");
+          assert.isUndefined(result.data.hook.update);
         });
 
         // nil or false value or attribute not present
@@ -4046,7 +4057,7 @@ describe("Renderer", () => {
             assert.strictEqual(textarea.value, "initial_value");
           });
 
-          it("always updates value on update hook", () => {
+          it("always updates value on postpatch hook", () => {
             const node = Type.tuple([
               Type.atom("element"),
               Type.bitstring("textarea"),
@@ -4072,12 +4083,12 @@ describe("Renderer", () => {
             // Simulate that we previously set a value
             textarea.value = "old_value";
 
-            // Call the update hook
+            // Call the postpatch hook
             const mockVnode = {
               elm: textarea,
               data: {hologramFormInputValue: "new_value"},
             };
-            result.data.hook.update(null, mockVnode);
+            result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
             assert.strictEqual(textarea.value, "new_value");
@@ -4112,12 +4123,12 @@ describe("Renderer", () => {
             // Simulate that user has typed something different
             textarea.value = "user_typed_text";
 
-            // Call the update hook with a new programmatic value
+            // Call the postpatch hook with a new programmatic value
             const mockVnode = {
               elm: textarea,
               data: {hologramFormInputValue: "new_programmatic_value"},
             };
-            result.data.hook.update(null, mockVnode);
+            result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
             assert.strictEqual(textarea.value, "new_programmatic_value");
@@ -4149,12 +4160,12 @@ describe("Renderer", () => {
             // Simulate that current value is something else
             textarea.value = "current_value";
 
-            // Call the update hook
+            // Call the postpatch hook
             const mockVnode = {
               elm: textarea,
               data: {hologramFormInputValue: "new_value"},
             };
-            result.data.hook.update(null, mockVnode);
+            result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
             assert.strictEqual(textarea.value, "new_value");
@@ -4186,12 +4197,12 @@ describe("Renderer", () => {
             // Simulate textarea with any current value
             textarea.value = "whatever";
 
-            // Call the update hook
+            // Call the postpatch hook
             const mockVnode = {
               elm: textarea,
               data: {hologramFormInputValue: "first_value"},
             };
-            result.data.hook.update(null, mockVnode);
+            result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
             assert.strictEqual(textarea.value, "first_value");
@@ -4234,13 +4245,13 @@ describe("Renderer", () => {
               configurable: true,
             });
 
-            // Call the update hook with same value (to test no change)
+            // Call the postpatch hook with same value (to test no change)
             const oldVnode = {data: {hologramFormInputValue: "same_value"}};
             const mockVnode = {
               elm: textarea,
               data: {hologramFormInputValue: "same_value"},
             };
-            result.data.hook.update(oldVnode, mockVnode);
+            result.data.hook.postpatch(oldVnode, mockVnode);
 
             // Should not have called the setter since value didn't change
             assert.strictEqual(setterCallCount, 0);
@@ -4273,7 +4284,7 @@ describe("Renderer", () => {
 
             const writes = recordValueWrites(textarea);
 
-            result.data.hook.update(null, {
+            result.data.hook.postpatch(null, {
               elm: textarea,
               data: {hologramFormInputValue: "line 1\r\nline 2"},
             });
@@ -4933,7 +4944,8 @@ describe("Renderer", () => {
           // Should have hooks for handling the value property
           assert.strictEqual(typeof result.data.hook, "object");
           assert.strictEqual(typeof result.data.hook.create, "function");
-          assert.strictEqual(typeof result.data.hook.update, "function");
+          assert.strictEqual(typeof result.data.hook.postpatch, "function");
+          assert.isUndefined(result.data.hook.update);
         });
 
         it("select element without value attribute does not set up value hooks", () => {
@@ -4998,7 +5010,8 @@ describe("Renderer", () => {
           // Should have hooks for handling the value property
           assert.strictEqual(typeof result.data.hook, "object");
           assert.strictEqual(typeof result.data.hook.create, "function");
-          assert.strictEqual(typeof result.data.hook.update, "function");
+          assert.strictEqual(typeof result.data.hook.postpatch, "function");
+          assert.isUndefined(result.data.hook.update);
         });
 
         it("select element with undefined value does not set up hooks", () => {
@@ -5078,7 +5091,7 @@ describe("Renderer", () => {
             assert.strictEqual(mockSelect.value, "option1");
           });
 
-          it("always updates value on update hook", () => {
+          it("always updates value on postpatch hook", () => {
             const node = Type.tuple([
               Type.atom("element"),
               Type.bitstring("select"),
@@ -5104,12 +5117,12 @@ describe("Renderer", () => {
             // Simulate that we previously set a value
             mockSelect.value = "option1";
 
-            // Call the update hook
+            // Call the postpatch hook
             const mockVnode = {
               elm: mockSelect,
               data: {hologramFormInputValue: "option2"},
             };
-            result.data.hook.update(null, mockVnode);
+            result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
             assert.strictEqual(mockSelect.value, "option2");
@@ -5158,6 +5171,116 @@ describe("Renderer", () => {
           );
 
           Hologram.handleUiEvent.restore();
+        });
+
+        describe("select value handling across patches", () => {
+          const patch = init([attributesModule, eventListenersModule]);
+
+          const textAttribute = (name, value) =>
+            Type.tuple([
+              Type.bitstring(name),
+              Type.keywordList([[Type.atom("text"), Type.bitstring(value)]]),
+            ]);
+
+          const element = (tagName, attributes, children) =>
+            Type.tuple([
+              Type.atom("element"),
+              Type.bitstring(tagName),
+              Type.list(attributes),
+              Type.list(children),
+            ]);
+
+          const option = (value) =>
+            element(
+              "option",
+              [textAttribute("value", value)],
+              [Type.tuple([Type.atom("text"), Type.bitstring(value)])],
+            );
+
+          const renderSelect = (value, children) =>
+            Renderer.renderDom(
+              element("select", [textAttribute("value", value)], children),
+              context,
+              slots,
+              defaultTarget,
+              parentTagName,
+            );
+
+          // Creates the first render on a placeholder in the document, then patches the second
+          // render onto it, the way a page update does.
+          const patchSelect = (firstVnode, secondVnode) => {
+            const placeholder = document.createElement("div");
+            document.body.appendChild(placeholder);
+
+            patch(placeholder, firstVnode);
+            patch(firstVnode, secondVnode);
+
+            return secondVnode.elm;
+          };
+
+          afterEach(() => {
+            document.body.innerHTML = "";
+          });
+
+          it("select keeps its value when the matching option is added by a later patch", () => {
+            const select = patchSelect(
+              renderSelect("PL", [option("")]),
+              renderSelect("PL", [option(""), option("DE"), option("PL")]),
+            );
+
+            assert.strictEqual(select.value, "PL");
+          });
+
+          it("select takes a new value whose option is added in the same patch", () => {
+            const select = patchSelect(
+              renderSelect("PL", [option(""), option("PL")]),
+              renderSelect("IT", [option(""), option("FR"), option("IT")]),
+            );
+
+            assert.strictEqual(select.value, "IT");
+          });
+
+          it("select keeps its value when its options swap values in place", () => {
+            const select = patchSelect(
+              renderSelect("PL", [option(""), option("DE"), option("PL")]),
+              renderSelect("PL", [option(""), option("PL"), option("DE")]),
+            );
+
+            assert.strictEqual(select.value, "PL");
+          });
+
+          it("select keeps its value when another option before it is removed", () => {
+            const select = patchSelect(
+              renderSelect("PL", [option(""), option("DE"), option("PL")]),
+              renderSelect("PL", [option(""), option("PL")]),
+            );
+
+            assert.strictEqual(select.value, "PL");
+          });
+
+          it("select keeps its value when the matching option is added inside an optgroup", () => {
+            const select = patchSelect(
+              renderSelect("PL", [element("optgroup", [], [option("")])]),
+              renderSelect("PL", [
+                element(
+                  "optgroup",
+                  [],
+                  [option(""), option("DE"), option("PL")],
+                ),
+              ]),
+            );
+
+            assert.strictEqual(select.value, "PL");
+          });
+
+          it("select whose value matches no option stays blank when options are added", () => {
+            const select = patchSelect(
+              renderSelect("XX", [option("")]),
+              renderSelect("XX", [option(""), option("DE")]),
+            );
+
+            assert.strictEqual(select.selectedIndex, -1);
+          });
         });
       });
     });
@@ -10762,7 +10885,8 @@ describe("Renderer", () => {
       );
 
       assert.strictEqual(typeof inputVnode.data.hook.create, "function");
-      assert.strictEqual(typeof inputVnode.data.hook.update, "function");
+      assert.strictEqual(typeof inputVnode.data.hook.postpatch, "function");
+      assert.isUndefined(inputVnode.data.hook.update);
     });
   });
 
