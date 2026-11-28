@@ -1021,8 +1021,9 @@ defmodule Hologram.Compiler.CallGraph do
   @doc """
   Returns the MFAs of each struct type's chunks: what the given entry vertices of the type (see
   list_chunk_entries/2), its struct functions, an exception type's `message/1` and its
-  implementations', reach, sorted, without the given runtime MFAs, which every page has loaded. A type none of whose MFAs is left is not among
-  the keys: one the runtime's own code names, when no implementation of it is left either.
+  implementations', reach, sorted, without the given runtime MFAs, which every page has loaded. A
+  type none of whose MFAs is left is not among the keys: one the runtime's own code names, when no
+  implementation of it is left either.
 
   The walk follows edges with the rules of reachable_mfas/5 from the type alone, so the
   implementations for the struct types the reached code names are entered too: code that turns a
@@ -1036,8 +1037,8 @@ defmodule Hologram.Compiler.CallGraph do
   it, so that code's chunks carry all of its implementations.
 
   The walk does not go through the type's own module vertex (the `:opaque_modules` option of
-  reachable_mfas/5): its struct functions name the type, and its entries are what the vertex would
-  bring the client: its struct functions and an exception's `message/1` are among them.
+  reachable_mfas/5): its struct functions name the type, and its entries, which hold those struct
+  functions and an exception's `message/1`, are what the vertex would bring the client.
   """
   @spec list_chunk_mfas_by_type(t, %{module => [vertex]}, MapSet.t(module), [mfa]) :: %{
           module => [mfa]
