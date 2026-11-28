@@ -362,6 +362,21 @@ defmodule Hologram.Compiler.CallGraphTest do
     })
   end
 
+  # reach_modules/0 with an exception no code names, whose message/1 calls a helper.
+  defp reach_modules_with_exception do
+    Map.merge(reach_modules(), %{
+      ReachTest.Error =>
+        {%{exception?: true, struct?: true},
+         [
+           {:__struct__, 0, []},
+           {:__struct__, 1, []},
+           {:exception, 1, []},
+           {:message, 1, [{ReachTest.MessageHelper, :fun, 0}]}
+         ]},
+      ReachTest.MessageHelper => {%{}, [{:fun, 0, []}]}
+    })
+  end
+
   defp reach_state(%{pid: pid}), do: Agent.get(pid, & &1.reach)
 
   setup_all do
@@ -1623,6 +1638,35 @@ defmodule Hologram.Compiler.CallGraphTest do
              )
     end
 
+    test "builds an exception type no code names and what only its message function calls" do
+      modules = reach_modules_with_exception()
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      refute ReachTest.Error in modules(call_graph)
+
+      result =
+        build_chunk_reach(
+          call_graph,
+          [ReachTest.Page],
+          [ReachTest.Layout, ReachTest.Named],
+          &reach_build(call_graph, modules, &1)
+        )
+
+      assert result.built_modules == [
+               ReachTest.Proto.TypeB,
+               ReachTest.TypeB,
+               ReachTest.Error,
+               ReachTest.MessageHelper,
+               ReachTest.Unreached
+             ]
+
+      assert has_edge?(
+               call_graph,
+               {ReachTest.Error, :message, 1},
+               {ReachTest.MessageHelper, :fun, 0}
+             )
+    end
+
     test "builds a struct type no code names" do
       modules = reach_modules()
       {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
@@ -2243,6 +2287,15 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute Map.has_key?(result, Hex.NoSuchStruct)
     end
 
+    test "leaves out the exceptions of the Hex build tool" do
+      module_info_plt = PLT.clone(module_info_plt_fixture())
+      PLT.put(module_info_plt, Hex.NoSuchError, %{exception?: true, struct?: true})
+
+      result = list_chunk_entries([], module_info_plt)
+
+      refute Map.has_key?(result, Hex.NoSuchError)
+    end
+
     test "leaves out the implementations of the Hex build tool" do
       module_info_plt = PLT.clone(module_info_plt_fixture())
 
@@ -2255,6 +2308,21 @@ defmodule Hologram.Compiler.CallGraphTest do
       result = list_chunk_entries([String.Chars], module_info_plt)
 
       refute Map.has_key?(result, Hex.NoSuchStruct)
+    end
+
+    test "lists the message function of an exception type" do
+      exception = Hologram.Test.Fixtures.Compiler.CallGraph.NoSuchError
+
+      module_info_plt = PLT.clone(module_info_plt_fixture())
+      PLT.put(module_info_plt, exception, %{exception?: true, struct?: true})
+
+      result = list_chunk_entries([], module_info_plt)
+
+      assert result[exception] == [
+               {exception, :__struct__, 0},
+               {exception, :__struct__, 1},
+               {exception, :message, 1}
+             ]
     end
 
     test "lists the implementation of a struct type" do
@@ -2307,8 +2375,10 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result[Module25] == [{Module25, :__struct__, 0}, {Module25, :__struct__, 1}]
     end
 
-    test "lists the struct functions of every struct type for no protocols" do
-      result = list_chunk_entries([], module_info_plt_fixture())
+    test "lists the struct and message functions of every struct type for no protocols" do
+      module_info_plt = module_info_plt_fixture()
+
+      result = list_chunk_entries([], module_info_plt)
 
       assert result[Struct1] == [{Struct1, :__struct__, 0}, {Struct1, :__struct__, 1}]
 
@@ -2317,7 +2387,16 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> Map.values()
         |> Enum.concat()
 
-      assert Enum.all?(vertices, &match?({_module, :__struct__, _arity}, &1))
+      assert Enum.all?(vertices, fn
+               {_module, :__struct__, _arity} ->
+                 true
+
+               {module, :message, 1} ->
+                 PLT.get!(module_info_plt, module).exception?
+
+               _vertex ->
+                 false
+             end)
     end
 
     test "lists no entry for a module that is no struct" do
@@ -2366,6 +2445,22 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result[ReachTest.TypeC] == [
                {ReachTest.TypeC, :__struct__, 0},
                {ReachTest.TypeC, :__struct__, 1}
+             ]
+    end
+
+    test "includes what an exception type's message function calls", %{
+      client_protocols: client_protocols
+    } do
+      call_graph = reach_full(reach_modules_with_exception())
+      entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
+
+      result = list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
+
+      assert result[ReachTest.Error] == [
+               {ReachTest.Error, :__struct__, 0},
+               {ReachTest.Error, :__struct__, 1},
+               {ReachTest.Error, :message, 1},
+               {ReachTest.MessageHelper, :fun, 0}
              ]
     end
 
