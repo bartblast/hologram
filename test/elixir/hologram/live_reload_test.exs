@@ -1506,6 +1506,27 @@ defmodule Hologram.LiveReloadTest do
       assert :sys.get_state(pid).cursor_hash == @moved_cursor_hash
     end
 
+    test "reads the cursor hash as it starts", %{pid: pid} do
+      assert :sys.get_state(pid).cursor_hash == @cursor_hash
+    end
+
+    # A request through Phoenix's code reloader can compile the saved rules before the save's event
+    # arrives.
+    test "a pass reloads every tab when the cursor hash moved before the save's event", %{
+      pid: pid
+    } do
+      :sys.get_state(pid)
+      :persistent_term.put({Policy, :cursor_hash}, @moved_cursor_hash)
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts -> :ok end)
+
+      send(pid, {:file_event, self(), {@file_path, [:modified]}})
+
+      assert_receive {:reload, :all}, @debounce_delay + @timer_slack
+      assert_receive :compiled
+      assert :sys.get_state(pid).cursor_hash == @moved_cursor_hash
+    end
+
     test "a pass that built no bundle reloads nothing when the cursor hash stayed", %{pid: pid} do
       expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts -> :ok end)
 

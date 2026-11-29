@@ -82,7 +82,17 @@ defmodule Hologram.LiveReload do
       FileSystem.subscribe(pid)
     end
 
-    {:ok, initial_state(Reflection.phoenix_endpoint())}
+    {:ok, initial_state(Reflection.phoenix_endpoint()), {:continue, :read_cursor_hash}}
+  end
+
+  # The cursor hash a pass compares with is read as live reload starts, not first at a save: a
+  # request through Phoenix's code reloader can compile the saved rules before the save's event
+  # arrives, and a hash read then would already be of them, hiding the change (see
+  # check_cursor_hash/1). A read that fails leaves it to the first save. Read after init/1
+  # returns, so the supervisor's start doesn't wait on it.
+  @impl GenServer
+  def handle_continue(:read_cursor_hash, state) do
+    {:noreply, %{state | cursor_hash: read_cursor_hash()}}
   end
 
   # Kept until the pass releases the model or ends with it held and none to follow (see

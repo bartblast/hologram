@@ -3404,6 +3404,17 @@ defmodule Hologram.PolicyTest do
       )
     end
 
+    # A rule reading the row after the change keeps its clauses as written too, which the bundle
+    # renders under "new".
+    test "moves neither when only a hidden value in a rule reading the row after the change changes" do
+      assert_hidden_change(
+        ~s/allow :update, when: any(note <- top_notes, note.title == "a") and new(title) == "x"/,
+        ~s/"a"/,
+        ~s/"b"/,
+        :update
+      )
+    end
+
     # Sorted by their whole clauses, the two rules would swap places when the first one's hidden
     # value passes the second one's.
     test "moves neither when only a hidden value that would reorder the rules changes" do

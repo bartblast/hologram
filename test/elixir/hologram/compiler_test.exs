@@ -3040,6 +3040,19 @@ defmodule Hologram.CompilerTest do
       allow :read
     end
 
+    defmodule BakedChangedBoard do
+      use Hologram.Entity
+
+      attribute :title, :string
+
+      relationship :cards, [Hologram.CompilerTest.BakedCard]
+
+      derived :top_cards, [Hologram.CompilerTest.BakedCard], fn cards -> take(cards, 2) end
+
+      allow :read
+      allow :update, when: any(card <- top_cards, card.rank == 1) and new(title) == "x"
+    end
+
     defmodule BakedProject do
       use Hologram.Entity
 
@@ -3832,6 +3845,25 @@ defmodule Hologram.CompilerTest do
       read_js = verdict_entry_js(BakedBoard, :read, [BakedBoard, BakedCard])
 
       assert String.contains?(js, ~s/"verdicts":{"read":#{read_js}}/)
+    end
+
+    # A rule reading the row after the change bakes its clauses as written under "new", where an any
+    # over a derived set is the marker too.
+    test "bakes an any over a derived set in a rule reading the row after the change as a marker" do
+      put_derived_definitions([BakedChangedBoard])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BakedCard, BakedChangedBoard, RoleGrant])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"update":[{"new":{"predicates":[{"server":true},[{"name":"title","outer":1},"==","x"]]},/ <>
+                 ~s/"predicates":[{"server":true}],"to":null,"via":null}]/
+             )
     end
 
     # No client holds a server-only value, so a predicate reading one is a marker the client answers

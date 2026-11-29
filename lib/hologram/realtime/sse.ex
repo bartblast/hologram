@@ -1213,10 +1213,12 @@ defmodule Hologram.Realtime.SSE do
 
     case SyncHandshake.check(greeting) do
       # The rules the handshake compared the client's with are the ones this session judges rows
-      # by, read once for the frame handing them over, the door a returning client passes and the
-      # places the session hands over: read again for each, a live reload between two reads could
-      # let a client resume under the old rules and be handed places vouching for the new ones.
-      # They are asked for once more after the start reads, as a check that nothing moved them.
+      # by, named for the frame handing them over by the policy hash the handshake read. The door
+      # a returning client passes and the places the session hands over name them by the cursor
+      # hash `read_sync_start/6` reads once: read again for each, a live reload between two reads
+      # could let a client resume under the old rules and be handed places vouching for the new
+      # ones. Both hashes are asked for once more after the start reads, as a check that nothing
+      # moved them.
       {:sync, page, cursor, policy_hash, stale_rules?, serving} ->
         case read_sync_start(cursor, user_id, policy_hash, stale_rules?, resume?, serving) do
           {:ok, start} ->
