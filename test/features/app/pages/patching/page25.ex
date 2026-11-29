@@ -8,6 +8,9 @@ defmodule HologramFeatureTests.Patching.Page25 do
 
   layout HologramFeatureTests.Components.EmptyLayout
 
+  state :countries, :list
+  state :country, :string
+
   def init(_params, component, _server) do
     put_state(component, countries: [], country: "PL")
   end
