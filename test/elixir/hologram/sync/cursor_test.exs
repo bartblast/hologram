@@ -144,26 +144,44 @@ defmodule Hologram.Sync.CursorTest do
     end
   end
 
-  describe "types_hash/3" do
+  describe "types_hash/4" do
     test "hashes the types as lowercase hex" do
-      assert types_hash([Module2], false, "m0") =~ ~r/\A[0-9a-f]+\z/
+      assert types_hash([Module2], [], false, "m0") =~ ~r/\A[0-9a-f]+\z/
     end
 
     test "hashes different types differently" do
-      refute types_hash([Module2], false, "m0") == types_hash([Module2, Module3], false, "m0")
+      refute types_hash([Module2], [], false, "m0") ==
+               types_hash([Module2, Module3], [], false, "m0")
     end
 
     test "hashes the same types the same whatever their order" do
-      assert types_hash([Module2, Module3], false, "m0") ==
-               types_hash([Module3, Module2], false, "m0")
+      assert types_hash([Module2, Module3], [], false, "m0") ==
+               types_hash([Module3, Module2], [], false, "m0")
     end
 
     test "hashes the same types differently under another model" do
-      refute types_hash([Module2], false, "m0") == types_hash([Module2], false, "m1")
+      refute types_hash([Module2], [], false, "m0") == types_hash([Module2], [], false, "m1")
     end
 
     test "hashes the same types differently when the browser checks permissions" do
-      refute types_hash([Module2], true, "m0") == types_hash([Module2], false, "m0")
+      refute types_hash([Module2], [], true, "m0") == types_hash([Module2], [], false, "m0")
+    end
+
+    # A deploy changing a type's sync mode moves no row, so a place filled under the other mode
+    # sends the client everything again.
+    test "hashes the same types differently when one of them syncs lazily" do
+      refute types_hash([Module2, Module3], [Module3], false, "m0") ==
+               types_hash([Module2, Module3], [], false, "m0")
+    end
+
+    test "hashes the same types differently when another of them syncs lazily" do
+      refute types_hash([Module2, Module3], [Module3], false, "m0") ==
+               types_hash([Module2, Module3], [Module2], false, "m0")
+    end
+
+    test "hashes the same lazy types the same whatever their order" do
+      assert types_hash([Module2, Module3], [Module2, Module3], false, "m0") ==
+               types_hash([Module2, Module3], [Module3, Module2], false, "m0")
     end
   end
 end

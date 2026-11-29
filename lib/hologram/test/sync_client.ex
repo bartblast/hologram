@@ -53,7 +53,9 @@ defmodule Hologram.Test.SyncClient do
   overrides them - and `:page` names the page the client claims to be on. `:cursor` is the place
   a returning client hands back, absent for a first visit, and `:policy_hash` the rules a bundle was
   built with, absent for a client the server is to take as current. `:synced_types` are the entity
-  types the bundle names, as a list of modules or labels, absent for a bundle naming none.
+  types the bundle names, as a list of modules or labels, absent for a bundle naming none, and
+  `:lazy_types` those of them it syncs lazily, absent for a client the server is to take as
+  current.
   """
   @spec connect(String.t(), keyword) :: t
   def connect(base_url, opts) do
@@ -88,7 +90,7 @@ defmodule Hologram.Test.SyncClient do
   The `:model_hash` and `:protocol_version` default to this build's own, so a client built here
   claims what is true of it. A `:cursor` travels only when given, the same as the browser's
   first visit, and so does a `:policy_hash` - a client naming no rules is served as one holding the
-  current ones - and `:synced_types`, joined by commas as the browser joins them.
+  current ones - and `:synced_types` and `:lazy_types`, joined by commas as the browser joins them.
   """
   @spec greeting_params(keyword) :: keyword
   def greeting_params(opts) do
@@ -101,7 +103,8 @@ defmodule Hologram.Test.SyncClient do
     base
     |> put_given(opts, :policy_hash)
     |> put_given(opts, :cursor)
-    |> put_synced_types(Keyword.get(opts, :synced_types))
+    |> put_types(:synced_types, Keyword.get(opts, :synced_types))
+    |> put_types(:lazy_types, Keyword.get(opts, :lazy_types))
   end
 
   defp put_given(params, opts, key) do
@@ -113,12 +116,12 @@ defmodule Hologram.Test.SyncClient do
 
   # Spelled and joined as the browser spells and joins them (see `assets/js/sync_stream.mjs`), so a
   # test may name the types by their modules.
-  defp put_synced_types(params, nil), do: params
+  defp put_types(params, _key, nil), do: params
 
-  defp put_synced_types(params, types) do
+  defp put_types(params, key, types) do
     labels = Enum.map(types, &label/1)
 
-    [{:synced_types, Enum.join(labels, ",")} | params]
+    [{key, Enum.join(labels, ",")} | params]
   end
 
   defp label(type) when is_atom(type), do: Codec.encode_enum_value(type)

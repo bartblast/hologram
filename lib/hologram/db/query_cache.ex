@@ -64,6 +64,25 @@ defmodule Hologram.DB.QueryCache do
   end
 
   @doc """
+  Returns the entity types sync sends only the rows of the queries reading them, sorted - those of
+  the synced types declared `sync_mode: :lazy`, as the build listed them (see
+  `Hologram.Compiler.build_sync_constants/2`).
+  """
+  @spec lazy_types() :: list(module)
+  def lazy_types do
+    :persistent_term.get(impl().persistent_term_key()).lazy_types
+  end
+
+  @doc """
+  Returns true if the given entity type is one sync sends only the rows of the queries reading it
+  (see `lazy_types/0`), or false otherwise.
+  """
+  @spec lazy?(module) :: boolean
+  def lazy?(entity_type) do
+    entity_type in lazy_types()
+  end
+
+  @doc """
   Returns the implementation of the query cache's persistent term key.
   """
   @spec persistent_term_key() :: any

@@ -184,6 +184,7 @@ defmodule Hologram.Realtime.SSE do
           params ->
         %{
           cursor: params["cursor"],
+          lazy_types: parse_synced_types(params["lazy_types"]),
           model_hash: model_hash,
           page: page_module(page),
           policy_hash: conn.assigns[:hologram_sync_policy_hash] || params["policy_hash"],
@@ -602,14 +603,17 @@ defmodule Hologram.Realtime.SSE do
     synced_types = serving.types || QueryCache.synced_types()
 
     # The types this build syncs, which a place names beside the rules: a client filled with others
-    # holds no rows of a type added since. Whether its browser checks permissions: a client filled
-    # without the checks holds rows carrying no verdicts. And the model the rows were read under,
-    # which a migration can change at rest. Read once, so the place and the check of an old client's
-    # lens below are of one model.
+    # holds no rows of a type added since. Which of them sync lazily: a client filled while one
+    # synced whole holds rows no query of its asks for. Whether its browser checks permissions: a
+    # client filled without the checks holds rows carrying no verdicts. And the model the rows were
+    # read under, which a migration can change at rest. Read once, so the place and the check of an
+    # old client's lens below are of one model.
     model_hash = Model.hash()
 
+    lazy_types = Enum.filter(synced_types, &QueryCache.lazy?/1)
+
     types_hash =
-      Cursor.types_hash(synced_types, QueryCache.permission_checking?(), model_hash)
+      Cursor.types_hash(synced_types, lazy_types, QueryCache.permission_checking?(), model_hash)
 
     resumes = resume? and cursor != nil
     resync_reason = if resumes, do: resync_reason(cursor, policy_hash, types_hash)
@@ -1137,9 +1141,9 @@ defmodule Hologram.Realtime.SSE do
     ArgumentError -> page
   end
 
-  # The entity types a bundle names, as a frame spells them, and an empty list for a bundle reading
-  # rows of no type. Nil when the greeting doesn't say: a bundle built before bundles named them,
-  # one whose list is too long to carry, or a value that isn't one string.
+  # The entity types a bundle names, or those of them it syncs lazily, as a frame spells them, and
+  # an empty list for a bundle naming none. Nil when the greeting doesn't say: a bundle built before
+  # bundles named them, one whose list is too long to carry, or a value that isn't one string.
   defp parse_synced_types(nil), do: nil
 
   defp parse_synced_types(""), do: []

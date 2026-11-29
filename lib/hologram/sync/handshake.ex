@@ -9,8 +9,10 @@ defmodule Hologram.Sync.Handshake do
   # which model, never which is newer: order lives in the migration table, where history is. A
   # client of another model is served when the table places its hash in this release's history and
   # every change since can be given back by renaming (see `Hologram.Sync.Lens`) - through a lens,
-  # and only the entity types its bundle names. Any other is told to reload.
+  # and only the entity types its bundle names. Any other is told to reload, and so is one whose
+  # bundle syncs a type lazily that this build syncs whole, or the other way round.
 
+  alias Hologram.DB.Codec
   alias Hologram.DB.QueryCache
   alias Hologram.Entity.Model
   alias Hologram.Policy
@@ -56,6 +58,17 @@ defmodule Hologram.Sync.Handshake do
   naming it is told to reload, and so is one whose greeting says nothing of its types - a bundle
   built before bundles named them, or one whose list was too long to carry.
 
+  A client whose bundle syncs lazily a type this build syncs whole, or syncs whole one of its types
+  this build syncs lazily (see `Hologram.DB.QueryCache.lazy_types/0`), is told to reload with the
+  reason `:sync_mode`, whether it is of this model or another: the mode stays out of the model and
+  its hash, and a bundle asks for the rows of a lazy type through its queries, so one taking a type
+  the other way would hold rows no one sends, or wait for rows no query asks for. Only the types the
+  bundle names are compared - a lazy type a client of this model doesn't name is one its code never
+  reads - and of another model, those it is served, under their current names. A client of this
+  model whose greeting doesn't name its types has only the ones it names lazily compared. A greeting
+  naming no lazy types - a test client's, or one whose lists are too long to carry together - is
+  taken as current.
+
   Answers `:held` for a greeting arriving while the data model is under a hold (see
   `Hologram.Entity.Model.hold/0`): neither the model nor its hash can be read until it is released,
   so whether the client can be served is not known yet.
@@ -99,7 +112,11 @@ defmodule Hologram.Sync.Handshake do
      stale_rules?(greeting[:policy_hash], policy_hash), %{lens: nil, types: nil}}
   end
 
-  defp sync_model(greeting, page, current_hash, current_hash), do: sync(greeting, page)
+  defp sync_model(greeting, page, current_hash, current_hash) do
+    if same_lazy_types?(greeting[:lazy_types], greeting[:synced_types]),
+      do: sync(greeting, page),
+      else: {:reload, :sync_mode}
+  end
 
   defp sync_model(greeting, page, model_hash, _current_hash),
     do: sync_old(greeting, page, model_hash)
@@ -110,13 +127,44 @@ defmodule Hologram.Sync.Handshake do
   defp sync_old(greeting, page, model_hash) do
     with labels when is_list(labels) <- greeting[:synced_types],
          {:ok, lens} <- Lens.for_hash(model_hash),
-         {:ok, types} <- served_types(lens, labels) do
+         {:ok, types} <- served_types(lens, labels),
+         :ok <- served_lazy_types(lens, greeting[:lazy_types], types) do
       serving = %{lens: lens, model_hash: lens.model_hash, types: types}
 
       {:sync, page, greeting[:cursor], Policy.hash(), false, serving}
     else
+      {:reload, :sync_mode} -> {:reload, :sync_mode}
       _unservable -> {:reload, :model_hash}
     end
+  end
+
+  # Only the served types, under their current names: the tab names the others nowhere.
+  defp served_lazy_types(_lens, nil, _types), do: :ok
+
+  defp served_lazy_types(lens, labels, types) do
+    lazy_types =
+      types
+      |> Enum.filter(&QueryCache.lazy?/1)
+      |> MapSet.new()
+
+    if MapSet.new(labels, &Lens.current_type(lens, &1)) == lazy_types,
+      do: :ok,
+      else: {:reload, :sync_mode}
+  end
+
+  # Every type a client of this model names lazily is lazy here, and every type here lazy that it
+  # names is one it names lazily. A greeting naming no lazy types is taken as current.
+  defp same_lazy_types?(nil, _synced_labels), do: true
+
+  defp same_lazy_types?(lazy_labels, synced_labels) do
+    lazy_labels = MapSet.new(lazy_labels)
+    build_lazy_labels = MapSet.new(QueryCache.lazy_types(), &Codec.encode_enum_value/1)
+
+    MapSet.subset?(lazy_labels, build_lazy_labels) and
+      Enum.all?(
+        synced_labels || [],
+        &(not MapSet.member?(build_lazy_labels, &1) or MapSet.member?(lazy_labels, &1))
+      )
   end
 
   defp served_types(lens, labels) do

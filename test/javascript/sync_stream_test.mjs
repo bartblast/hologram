@@ -392,6 +392,71 @@ describe("SyncStream", () => {
       );
     });
 
+    it("names the entity types the bundle syncs lazily", () => {
+      globalThis.Hologram.sync = {
+        lazyTypes: ["MyApp.Card"],
+        modelHash: "a3f9c2",
+        policyHash: "0123456789abcdef",
+        protocolVersion: 1,
+        syncedTypes: ["MyApp.Card", "MyApp.List"],
+      };
+
+      assert.equal(
+        SyncStream.buildGreeting(pageModule).lazy_types,
+        "MyApp.Card",
+      );
+    });
+
+    it("names an empty list for a bundle syncing no type lazily", () => {
+      globalThis.Hologram.sync = {
+        lazyTypes: [],
+        modelHash: "a3f9c2",
+        policyHash: "0123456789abcdef",
+        protocolVersion: 1,
+        syncedTypes: ["MyApp.Card"],
+      };
+
+      assert.equal(SyncStream.buildGreeting(pageModule).lazy_types, "");
+    });
+
+    it("names no lazy types for a bundle built before bundles named them", () => {
+      globalThis.Hologram.sync = {
+        modelHash: "a3f9c2",
+        policyHash: "0123456789abcdef",
+        protocolVersion: 1,
+        syncedTypes: ["MyApp.Card"],
+      };
+
+      assert.isFalse(
+        Object.hasOwn(SyncStream.buildGreeting(pageModule), "lazy_types"),
+      );
+    });
+
+    // Both lists ride the stream's URL, so they share the length a greeting carries: a synced
+    // label filling all but one character of it leaves room for a one-letter lazy label only.
+    it("names the lazy types only while both lists fit the length a greeting carries", () => {
+      const label = "MyApp.".padEnd(
+        SyncStream.MAX_SYNCED_TYPES_LENGTH - 1,
+        "x",
+      );
+
+      globalThis.Hologram.sync = {
+        lazyTypes: ["Y"],
+        modelHash: "a3f9c2",
+        policyHash: "0123456789abcdef",
+        protocolVersion: 1,
+        syncedTypes: [label],
+      };
+
+      assert.equal(SyncStream.buildGreeting(pageModule).lazy_types, "Y");
+
+      globalThis.Hologram.sync.lazyTypes = ["YZ"];
+
+      assert.isFalse(
+        Object.hasOwn(SyncStream.buildGreeting(pageModule), "lazy_types"),
+      );
+    });
+
     // One sync session per browser: the tab that leads is served sync and hands what it receives
     // to the rest, so a follower greets the way a bundle with no sync at all does.
     it("says nothing for a tab that does not lead its group", () => {

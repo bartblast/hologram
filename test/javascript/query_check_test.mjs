@@ -118,6 +118,14 @@ describe("QueryCheck", () => {
       assert.isNull(QueryCheck.unsyncedRefusal(query));
     });
 
+    // A lazy type stays among the synced types: sync sends the rows its queries read.
+    it("passes a query reading a type the bundle syncs lazily", () => {
+      syncing(OWNER, SECRET);
+      globalThis.Hologram.sync.lazyTypes = [SECRET];
+
+      assert.isNull(QueryCheck.unsyncedRefusal(term(SECRET)));
+    });
+
     it("refuses a query on a type sync doesn't send", () => {
       syncing(OWNER);
 

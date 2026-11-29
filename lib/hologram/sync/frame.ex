@@ -279,8 +279,9 @@ defmodule Hologram.Sync.Frame do
   away over this would be throwing away what someone was doing to fix a mismatch they did not
   cause. A client of an older model is served through a lens where one can be built (see
   `Hologram.Sync.Lens`), so this goes to one only when its model changed in a way renaming can't give
-  back, the history doesn't know its model, or it reads a type this build doesn't sync or doesn't
-  say which it reads (see `Hologram.Sync.Handshake.check/1`).
+  back, the history doesn't know its model, it reads a type this build doesn't sync or doesn't
+  say which it reads, or it syncs a type lazily this build syncs whole or the other way round (see
+  `Hologram.Sync.Handshake.check/1`).
   """
   @spec encode_reload_envelope(integer, atom) :: String.t()
   def encode_reload_envelope(id, reason) do

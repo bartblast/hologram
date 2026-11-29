@@ -323,6 +323,19 @@ defmodule Hologram.Template.RendererDerivedTest do
                    fn -> render_dom({:component, Module149, [], []}, @env, @server) end
     end
 
+    # A lazy type stays among the synced types: sync sends the rows its queries read.
+    test "computes a query reading a type sync sends lazily" do
+      create_entities()
+
+      dump_query_cache(QueryCacheStub, false, [Entity2], [Entity2])
+      QueryCache.init(nil)
+
+      assert QueryCache.lazy?(Entity2)
+
+      assert render_dom({:component, Module149, [], []}, @env, @server) ==
+               {"entities = banana,cherry", %{}, @server}
+    end
+
     test "raises on a count reading a type sync doesn't send" do
       dump_query_cache(QueryCacheStub, false, [Module1])
       QueryCache.init(nil)

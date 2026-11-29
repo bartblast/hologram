@@ -382,6 +382,7 @@ defmodule Hologram.Realtime.SSETest do
 
       assert greeting(conn) == %{
                cursor: nil,
+               lazy_types: nil,
                model_hash: "a3f9c2",
                page: MyApp.BoardPage,
                policy_hash: nil,
@@ -408,6 +409,24 @@ defmodule Hologram.Realtime.SSETest do
       conn = Plug.Test.conn(:get, sync_query_string("&synced_types="))
 
       assert greeting(conn).synced_types == []
+    end
+
+    test "reads the entity types a bundle syncs lazily" do
+      conn = Plug.Test.conn(:get, sync_query_string("&lazy_types=MyApp.Card,MyApp.List"))
+
+      assert greeting(conn).lazy_types == ["MyApp.Card", "MyApp.List"]
+    end
+
+    test "reads lazy types sent as anything but one string as not said" do
+      conn = Plug.Test.conn(:get, sync_query_string("&lazy_types[]=MyApp.Card"))
+
+      assert greeting(conn).lazy_types == nil
+    end
+
+    test "reads an empty list of lazy types as a bundle syncing no type lazily" do
+      conn = Plug.Test.conn(:get, sync_query_string("&lazy_types="))
+
+      assert greeting(conn).lazy_types == []
     end
 
     test "reads the rules a bundle checking permissions was built with" do

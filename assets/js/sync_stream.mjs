@@ -17,7 +17,7 @@ import Tabs from "./tabs.mjs";
 // kinds the stream delivers, and what a frame does to memory - shared with the tabs that are
 // handed a frame by the tab holding the stream.
 export default class SyncStream {
-  // The longest list of synced types a greeting names, as the stream's URL spells it. The greeting
+  // The longest lists of synced types a greeting names, together, as the stream's URL spells them. The greeting
   // rides that URL, and a request line past what the server reads takes the whole stream down,
   // realtime traffic and all, while a greeting naming no types is still served by a server of the
   // same model.
@@ -130,6 +130,21 @@ export default class SyncStream {
       encodeURIComponent(syncedTypes).length <= $.MAX_SYNCED_TYPES_LENGTH
     ) {
       greeting.synced_types = syncedTypes;
+    }
+
+    // Those of them this bundle syncs lazily, reading only the rows its queries ask for. A server
+    // syncing one of them the other way tells it to reload, and takes a greeting naming none as
+    // current. Both lists share the length a greeting carries, so the URL never grows past what
+    // the server reads.
+    const lazyTypes = sync.lazyTypes?.join(",");
+    const syncedLength = encodeURIComponent(greeting.synced_types ?? "").length;
+
+    if (
+      lazyTypes !== undefined &&
+      syncedLength + encodeURIComponent(lazyTypes).length <=
+        $.MAX_SYNCED_TYPES_LENGTH
+    ) {
+      greeting.lazy_types = lazyTypes;
     }
 
     // A client arriving for the first time has no place to name, and asks for everything it may
