@@ -614,6 +614,11 @@ defmodule Hologram.Realtime.SSE do
       ) do
     rules = if stale_rules?, do: Rules.rendered()
 
+    # What a cursor names the rules by: keyed, unlike the policy hash the browser holds, so a cursor
+    # lets no one check a guess of the rules (see `Hologram.Policy.cursor_hash/0`). Read once, so
+    # the door a returning client passes and the places its session stamps name the same rules.
+    cursor_hash = Policy.cursor_hash()
+
     # A client of another model is sent only the types its bundle names (see
     # `Hologram.Sync.Handshake.check/1`), and a place names those.
     synced_types = serving.types || QueryCache.synced_types()
@@ -631,13 +636,14 @@ defmodule Hologram.Realtime.SSE do
     resumes = resume? and cursor != nil
 
     {check_refused?, resync_reason} =
-      if resumes, do: check_place(cursor, policy_hash, types_hash), else: {false, nil}
+      if resumes, do: check_place(cursor, cursor_hash, types_hash), else: {false, nil}
 
     # Only whether the client resumes at all, from where, and whether the pool turned the check away
     # travels on: the session reads the gap for itself, once its turn comes.
     start = %{
       check_refused?: check_refused?,
       cursor: if(resumes and resync_reason == nil, do: cursor),
+      cursor_hash: cursor_hash,
       lens: serving.lens,
       resync_reason: resync_reason,
       rules: rules,
@@ -645,11 +651,18 @@ defmodule Hologram.Realtime.SSE do
       types_hash: types_hash
     }
 
-    if Policy.hash() == policy_hash and model_unchanged?(serving, model_hash),
+    if rules_unchanged?(policy_hash, cursor_hash) and model_unchanged?(serving, model_hash),
       do: {:ok, start},
       else: :rules_changed
   rescue
     StaleModelError -> :held
+  end
+
+  # Whether the rules are still the ones the start was read under, both by the hash the client
+  # holds and by the one its cursor names: a change to a value only the server reads moves the
+  # cursor's alone.
+  defp rules_unchanged?(policy_hash, cursor_hash) do
+    Policy.hash() == policy_hash and Policy.cursor_hash() == cursor_hash
   end
 
   # An old client's lens translates rows of the model running when it was built, and a live reload
@@ -659,20 +672,21 @@ defmodule Hologram.Realtime.SSE do
   defp model_unchanged?(%{model_hash: lens_model_hash}, model_hash),
     do: lens_model_hash == model_hash
 
-  # The options a sync session is started with, for the given user and page, under the rules of the
-  # given policy hash, from what the start read decided (see `read_sync_start/6`) and what was read
-  # beside the connection's identity: its replica, and how far that replica's batches are applied,
-  # or `:unread` for the session to read that itself. Public so tests can check what the session is
-  # handed without standing up a stream.
+  # The options a sync session is started with, for the given user and page, from what the start
+  # read decided (see `read_sync_start/6`) - the rules too, by the cursor hash it read - and what
+  # was read beside the connection's identity: its replica, and how far that replica's batches are
+  # applied, or `:unread` for the session to read that itself. Public so tests can check what the
+  # session is handed without standing up a stream.
   @doc false
-  @spec sync_session_opts(term | nil, term, String.t(), map, map) :: keyword
-  def sync_session_opts(user_id, page, policy_hash, start, connection) do
+  @spec sync_session_opts(term | nil, term, map, map) :: keyword
+  def sync_session_opts(user_id, page, start, connection) do
     # Handed over as a reader rather than read here, because the session decides WHEN the gap is
     # read - which runs it in the session's process, query and memory alike. Closing over the
     # cursor alone keeps the rest of `start` out of the session's heap.
     cursor = start.cursor
+    cursor_hash = start.cursor_hash
     types_hash = start.types_hash
-    read_gap = cursor && fn -> Catchup.gap(cursor, user_id, policy_hash, types_hash) end
+    read_gap = cursor && fn -> Catchup.gap(cursor, user_id, cursor_hash, types_hash) end
 
     [
       actor_user_id: user_id,
@@ -680,7 +694,7 @@ defmodule Hologram.Realtime.SSE do
       client: self(),
       lens: start[:lens],
       page: page,
-      policy_hash: policy_hash,
+      policy_hash: cursor_hash,
       read_gap: read_gap,
       replica_id: connection.replica_id,
       synced_types: start[:synced_types],
@@ -1193,8 +1207,8 @@ defmodule Hologram.Realtime.SSE do
   # answers the same doors, and has the stream fill it again from nothing when it can't be caught up.
   # A pool that's down exits rather than raises, and stays a crash: it is the supervisor's to
   # restart, where an overloaded pool is a moment to wait out.
-  defp check_place(cursor, policy_hash, types_hash) do
-    case Catchup.check(cursor, policy_hash, types_hash) do
+  defp check_place(cursor, cursor_hash, types_hash) do
+    case Catchup.check(cursor, cursor_hash, types_hash) do
       :ok -> {false, nil}
       {:full_resync, reason} -> {false, reason}
     end
@@ -1284,7 +1298,7 @@ defmodule Hologram.Realtime.SSE do
 
     {:ok, session} =
       user_id
-      |> sync_session_opts(page, policy_hash, start, connection)
+      |> sync_session_opts(page, start, connection)
       |> SyncSession.start_link()
 
     {conn, session}
@@ -1306,10 +1320,12 @@ defmodule Hologram.Realtime.SSE do
 
     case check_handshake(greeting) do
       # The rules the handshake compared the client's with are the ones this session judges rows
-      # by, read once for the frame handing them over, the door a returning client passes and the
-      # places the session hands over: read again for each, a live reload between two reads could
-      # let a client resume under the old rules and be handed places vouching for the new ones.
-      # They are asked for once more after the start reads, as a check that nothing moved them.
+      # by, named for the frame handing them over by the policy hash the handshake read. The door
+      # a returning client passes and the places the session hands over name them by the cursor
+      # hash `read_sync_start/6` reads once: read again for each, a live reload between two reads
+      # could let a client resume under the old rules and be handed places vouching for the new
+      # ones. Both hashes are asked for once more after the start reads, as a check that nothing
+      # moved them.
       {:sync, page, cursor, policy_hash, stale_rules?, serving} ->
         case read_sync_start(cursor, user_id, policy_hash, stale_rules?, resume?, serving) do
           {:ok, start} ->

@@ -66,8 +66,11 @@ defmodule Hologram.Policy do
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Reflection
+  alias Plug.Crypto.KeyGenerator
 
   @hash_bytes 16
+
+  @cursor_hash_key {__MODULE__, :cursor_hash}
 
   @hash_key {__MODULE__, :hash}
 
@@ -317,6 +320,37 @@ defmodule Hologram.Policy do
   def condition_clauses(entity_type, _operation, predicates, hints),
     do: Stage.predicate_triples!(entity_type, predicates, hints)
 
+  # The given predicates of a rule as a browser sees them, read on the rows of the given types,
+  # nearest first - the rule's own row alone outside any quantifier: every part no client may see
+  # replaced by :server_only, which the build renders as the marker a client answers as unknown.
+  # That is each predicate reading a server-only attribute - of the row it is read on, of one a path
+  # leads to, or of a row above inside a quantifier - by its name or by an attribute operand, and
+  # each quantifier over a derived set, whose rows a client never holds, so what its condition
+  # compares stays hidden too. The bundle and the public hashes both read this (see hash/1 and
+  # verdict_key/2), so the hashes move exactly when what a client holds of the rules does.
+  # Every part this hides has its client answer wait for the operation's verdict, so
+  # reads_server_only?/2 and deciding_clause?/2 must find it too, or the operation gets no verdict
+  # and the client never grants it.
+  @doc false
+  @spec masked_predicates(list(module), list(tuple)) :: list(tuple | :server_only)
+  def masked_predicates(types, predicates) do
+    Enum.map(predicates, &masked_clause(types, &1))
+  end
+
+  # The type of the rows of the set a quantifier's source leads to, from the row it is read on - the
+  # row the quantifier is about, the nearest of the given types, or the row that many out.
+  @doc false
+  @spec quantified_type(atom | list(atom) | {:outer, non_neg_integer, list(atom)}, list(module)) ::
+          module
+  def quantified_type({:outer, levels, hops}, types) do
+    types
+    |> Enum.at(levels)
+    |> Derived.path_target(hops)
+  end
+
+  def quantified_type(hops, [entity_type | _types_above]),
+    do: Derived.path_target(entity_type, hops)
+
   @doc """
   Returns the given entity type modules that declare no allow lines, sorted.
 
@@ -472,18 +506,68 @@ defmodule Hologram.Policy do
   a lowercase hex string of the truncated SHA-256 of a pinned encoding, so a build and the node
   running it agree across OTP releases.
 
-  It covers what the model hash leaves out on purpose and the rules read: each type's rules and the
-  operations they name, the definitions of the derived fields the rules read, and the inverse
-  relationships their chains walk. A derived field or an inverse no rule reads is left out, so
-  changing one moves no hash. Rules are OR'd, so their order within an operation, and the order of
-  the types, move nothing either.
+  It covers what the model hash leaves out on purpose and the rules read: each type's rules as a
+  browser sees them and the operations they name, each operation the server sends its verdict on
+  with the types its rules read, the definitions of the derived fields the rules read, and the
+  inverse relationships their chains walk. A derived field or an inverse no rule reads is left out,
+  so changing one moves no hash. Rules are OR'd, so their order within an operation, and the order
+  of the types, move nothing either.
+
+  A browser sees a rule with every part reading a server-only attribute, and every quantifier over
+  a derived set, hidden (see `masked_predicates/2`), so a change to a hidden compared value moves no
+  hash, and the hash lets nobody check a guess of one. Only `cursor_hash/0` moves with it.
   """
   @spec hash(list(module)) :: String.t()
   def hash(entity_types) do
     entity_types
-    |> Map.new(&{&1, rules_term(&1)})
-    |> :erlang.term_to_binary([:deterministic, minor_version: 2])
+    |> rules_binary(true)
     |> CryptographicUtils.short_digest(@hash_bytes)
+  end
+
+  @doc """
+  Returns the hash a cursor names the rules of the project's compiled data model by (see
+  `cursor_hash/1`).
+
+  Cached, with the model facts: every returning client is asked about it. Raises while the data
+  model is under a hold (see `Hologram.Entity.Model.ensure_released!/0`), and when no secret key
+  base resolves (see `Hologram.secret_key_base/0`).
+  """
+  @spec cursor_hash() :: String.t()
+  def cursor_hash do
+    Model.ensure_released!()
+
+    case :persistent_term.get(@cursor_hash_key, nil) do
+      nil ->
+        rules_hash = cursor_hash(Model.entity_types())
+
+        :persistent_term.put(@cursor_hash_key, rules_hash)
+
+        rules_hash
+
+      rules_hash ->
+        rules_hash
+    end
+  end
+
+  # The hash a cursor names the rules of the given entity types by: what `hash/1` covers, as a
+  # lowercase hex string of the truncated HMAC-SHA256 keyed by the app's secret key base. Only the
+  # server can compute it, so a client holding a cursor cannot check a guess of the rules against
+  # it - not even of a compared value the browser never sees.
+  @doc false
+  @spec cursor_hash(list(module)) :: String.t()
+  def cursor_hash(entity_types) do
+    key = KeyGenerator.generate(Hologram.secret_key_base(), "hologram policy hash")
+
+    CryptographicUtils.short_hmac(key, rules_binary(entity_types, false), @hash_bytes)
+  end
+
+  # The pinned encoding of the given entity types' rules both hashes digest, so a build and the node
+  # running it agree across OTP releases - masked, as a browser sees them, or whole (see
+  # rules_term/2).
+  defp rules_binary(entity_types, masked?) do
+    entity_types
+    |> Map.new(&{&1, rules_term(&1, masked?)})
+    |> :erlang.term_to_binary([:deterministic, minor_version: 2])
   end
 
   # The names the given entity type's update lines carry, sorted.
@@ -841,6 +925,7 @@ defmodule Hologram.Policy do
   @doc false
   @spec reset_model_facts_cache() :: :ok
   def reset_model_facts_cache do
+    :persistent_term.erase(@cursor_hash_key)
     :persistent_term.erase(@hash_key)
     :persistent_term.erase(@locked_set_links_key)
     :persistent_term.erase(@model_facts_key)
@@ -940,17 +1025,21 @@ defmodule Hologram.Policy do
   Returns the key the server's verdict on the given operation of the given entity type is sent
   under, and the client finds it by: the operation's key - `update` for a field of an update - a
   colon, and a short digest of what the answer rests on - the operation's rules (see
-  `operation_rules/2`), the definitions of the derived fields their clauses read, and the hash of
-  the rules of every type their delegations read (see `hash/1`) but the grant store's, whose rules
-  every type's grant lifecycle lines make. A changed rule, definition or delegated rule gets a new
-  key, so a client holding a verdict on what the rules used to mean never reads it for what they
-  mean now - a deploy changing only policies or derived fields reloads no bundle. The digest's
-  encoding is pinned, so a build and the node running it agree across OTP releases.
+  `operation_rules/2`) as a browser sees them (see `masked_predicates/2`), the definitions of the
+  derived fields their clauses read, and the hash of the rules of every type their delegations read
+  (see `hash/1`) but the grant store's, whose rules every type's grant lifecycle lines make. A
+  changed rule, definition or delegated rule gets a new key, so a client holding a verdict on what
+  the rules used to mean never reads it for what they mean now - a deploy changing only policies or
+  derived fields reloads no bundle. A change to a hidden compared value moves no key, so the key
+  lets nobody check a guess of one; such a change moves `cursor_hash/0` instead, which drops the
+  verdicts a returning client holds. The digest's encoding is pinned, so a build and the node
+  running it agree across OTP releases.
 
   Fields of an update covered by the same lines answer alike, so they share one key, and a row
   carries one verdict for them: a line naming every field but a few covers the rest with one. A
   field the server sends a verdict on has lines of its own, so its rules are never the whole-row
-  operation's alone.
+  operation's alone. A field's digest also covers the positions of those lines among the type's
+  allow lines, since rules hiding different parts can look alike to a browser.
   """
   @spec verdict_key(module, Entity.operation()) :: String.t()
   def verdict_key(entity_type, operation) do
@@ -958,7 +1047,6 @@ defmodule Hologram.Policy do
       entity_type
       |> build()
       |> operation_rules(operation)
-      |> Enum.sort()
 
     items = Enum.flat_map(rules, &rule_items/1)
 
@@ -978,7 +1066,13 @@ defmodule Hologram.Policy do
       |> List.delete(RoleGrant)
       |> hash()
 
-    "#{verdict_key_prefix(operation)}:#{verdict_digest({rules, definitions, rules_hash})}"
+    digested =
+      case covering_line_positions(entity_type, operation) do
+        [] -> {masked_rules(entity_type, rules), definitions, rules_hash}
+        positions -> {masked_rules(entity_type, rules), definitions, rules_hash, positions}
+      end
+
+    "#{verdict_key_prefix(operation)}:#{verdict_digest(digested)}"
   end
 
   @doc """
@@ -1318,15 +1412,22 @@ defmodule Hologram.Policy do
   # key's verdict would go out with every row for nothing when its rules only read a related row.
   defp derived_verdict_operations(entity_type) do
     entity_type
-    |> build()
+    |> verdict_operation_list(build(entity_type))
+    |> Enum.map(&{verdict_key(entity_type, &1), &1})
+    |> Enum.sort()
+  end
+
+  # The operations of the given compiled policy of the given entity type the server sends its
+  # verdict on (see verdict_operations/1), in the policy's order.
+  defp verdict_operation_list(entity_type, policy) do
+    policy
     |> Enum.filter(fn {operation, rules} ->
       items = Enum.flat_map(rules, &rule_items/1)
 
       Enum.any?(items, &deciding_quantifier?(entity_type, operation, &1)) or
         (operation != :create and Enum.any?(items, &reads_unheld_row?(entity_type, &1)))
     end)
-    |> Enum.map(fn {operation, _rules} -> {verdict_key(entity_type, operation), operation} end)
-    |> Enum.sort()
+    |> Enum.map(fn {operation, _rules} -> operation end)
   end
 
   defp derived_links(entity_type, name, walked) do
@@ -2073,6 +2174,21 @@ defmodule Hologram.Policy do
     %{derived: derived, inverses: inverses}
   end
 
+  # The positions, in the given entity type's __policies__/0, of the limited update lines covering
+  # the field of the given operation - none for any other operation. Every field key shares the
+  # update prefix, and rules hiding different parts can mask alike, so a field's key digests its
+  # lines' positions to stay apart from another field's (see verdict_key/2).
+  defp covering_line_positions(entity_type, {:update, field}) when is_atom(field) do
+    entity_type.__policies__()
+    |> Enum.with_index()
+    |> Enum.filter(fn {{operation, _to, _via, _predicates, _name, fields}, _index} ->
+      operation == :update and fields != nil and field in covered_fields(entity_type, fields)
+    end)
+    |> Enum.map(fn {_line, index} -> index end)
+  end
+
+  defp covering_line_positions(_entity_type, _operation), do: []
+
   defp verdict_key_prefix({:update, _field}), do: "update"
 
   defp verdict_key_prefix(operation), do: operation_key(operation)
@@ -2096,13 +2212,24 @@ defmodule Hologram.Policy do
   # field's declaration and definition and an inverse's declaration are code the model hash never
   # sees, so a rule reading one changes what it decides when they change - a derived enum's values
   # order what a comparison with one of them decides as much as its body does.
-  defp rules_term(entity_type) do
+  #
+  # Masked, the rules are as a browser sees them (see masked_policy/2), so a change to a hidden
+  # compared value moves nothing a client can compute. The term then still covers everything else the
+  # rules envelope carries that derives from the whole rules (see Compiler.render_rules/1): each
+  # verdict operation with the types its rules read and the lines its key digests (see
+  # verdict_key/2). What the rules read is taken from the whole rules either way.
+  defp rules_term(entity_type, masked?) do
     reads = rule_reads(entity_type)
+    policy = build(entity_type)
 
     rules =
-      entity_type
-      |> build()
-      |> Map.new(fn {operation, operation_rules} -> {operation, Enum.sort(operation_rules)} end)
+      if masked? do
+        masked_policy(entity_type, policy)
+      else
+        Map.new(policy, fn {operation, operation_rules} ->
+          {operation, Enum.sort(operation_rules)}
+        end)
+      end
 
     %{
       derived:
@@ -2115,7 +2242,15 @@ defmodule Hologram.Policy do
         end),
       operations: operations(entity_type),
       rules: rules,
-      update_names: update_names(entity_type)
+      update_names: update_names(entity_type),
+      verdicts:
+        entity_type
+        |> verdict_operation_list(policy)
+        |> Enum.map(fn operation ->
+          {operation, operation_reads(entity_type, operation),
+           covering_line_positions(entity_type, operation)}
+        end)
+        |> Enum.sort()
     }
   end
 
@@ -2127,12 +2262,84 @@ defmodule Hologram.Policy do
 
   defp judges_operation?(key, operation), do: key == operation
 
+  # The given clause as a browser sees it (see masked_predicates/2).
+  defp masked_clause(types, {:or, alternatives}) do
+    {:or, Enum.map(alternatives, &masked_predicates(types, &1))}
+  end
+
+  defp masked_clause(types, {quantifier, {source, clauses}})
+       when quantifier in @quantifiers do
+    if quantified_through_derived_set?(source, types) do
+      :server_only
+    else
+      related_type = quantified_type(source, types)
+
+      {quantifier, {source, masked_predicates([related_type | types], clauses)}}
+    end
+  end
+
+  defp masked_clause(_types, {kind, _check} = clause) when kind in @new_row_checks, do: clause
+
+  defp masked_clause(types, {_name, _operator, _value} = clause) do
+    if masked_reads_server_only?(types, clause), do: :server_only, else: clause
+  end
+
+  # Whether the given predicate, read on the rows of the given types nearest first, reads a
+  # server-only attribute, by its name or by an attribute operand (see masked_predicates/2).
+  defp masked_reads_server_only?(types, {name, _operator, {:attribute, other}}) do
+    server_only_name?(name, types) or server_only_name?(other, types)
+  end
+
+  defp masked_reads_server_only?(types, {name, _operator, _value}),
+    do: server_only_name?(name, types)
+
+  # The rules of the given compiled policy as a browser sees them: each rule's predicates and those
+  # it holds as written masked (see masked_predicates/2) - read on the row, those as written with
+  # the row after the change one level above - then each operation's rules sorted, so the order a
+  # hidden value would give them stays hidden too.
+  defp masked_policy(entity_type, policy) do
+    Map.new(policy, fn {operation, rules} ->
+      {operation, masked_rules(entity_type, rules)}
+    end)
+  end
+
+  defp masked_rules(entity_type, rules) do
+    rules
+    |> Enum.map(&masked_rule(entity_type, &1))
+    |> Enum.sort()
+  end
+
+  defp masked_rule(entity_type, %{exact: %{predicates: exact_predicates}} = rule) do
+    rule
+    |> Map.delete(:exact)
+    |> then(&masked_rule(entity_type, &1))
+    |> Map.put(:exact, %{
+      predicates: masked_predicates([entity_type, entity_type], exact_predicates)
+    })
+  end
+
+  defp masked_rule(entity_type, rule) do
+    %{rule | predicates: masked_predicates([entity_type], rule.predicates)}
+  end
+
+  # Whether a quantifier's source, read on the rows of the given types nearest first, runs through a
+  # derived field holding rows (see quantified_type/2).
+  defp quantified_through_derived_set?({:outer, levels, hops}, types) do
+    types
+    |> Enum.at(levels)
+    |> Derived.through_set?(hops)
+  end
+
+  defp quantified_through_derived_set?(hops, [entity_type | _types_above]) do
+    Derived.through_set?(entity_type, hops)
+  end
+
   # Whether the given clause of a rule of the given entity type reads a server-only attribute - of
   # the row, of one a path or a set leads to, or of one above inside a quantifier. A derived field
   # never reads one, which the build refuses, so the names the clause writes are all there is. No
   # client ever holds such a value, so it answers the clause as unknown, and the server's verdict on
   # the operation answers the rule. The build renders every predicate reading one as a marker
-  # (see Compiler.reads_server_only?/2), which waits for that verdict, so the two must agree.
+  # (see masked_predicates/2), which waits for that verdict, so the two must agree.
   defp reads_server_only?(entity_type, clause) do
     entity_type
     |> server_only_references(clause)
@@ -2155,6 +2362,22 @@ defmodule Hologram.Policy do
         {relationship_names, name in Entity.server_only_attribute_names(read_type)}
       end
     end)
+  end
+
+  # Whether the given name, read on the rows of the given types nearest first, is a server-only
+  # attribute's: of the row it is read on, of one a path leads to, or of a row an outer name reads.
+  defp server_only_name?({:outer, levels, name}, types) do
+    server_only_name?(name, [Enum.at(types, levels)])
+  end
+
+  defp server_only_name?(path, [entity_type | _types_above]) when is_list(path) do
+    {relationship_names, [name]} = Enum.split(path, -1)
+
+    server_only_name?(name, [Entity.path_target(entity_type, relationship_names)])
+  end
+
+  defp server_only_name?(name, [entity_type | _types_above]) do
+    name in Entity.server_only_attribute_names(entity_type)
   end
 
   # The clauses standing in the given ones - predicates and quantifiers, those in a disjunction's

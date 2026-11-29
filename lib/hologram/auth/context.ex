@@ -37,6 +37,10 @@ defmodule Hologram.Auth.Context do
   # can read about its ancestors does as they end or go on to serve a session.
   @started_by_request_key {__MODULE__, :started_by_request}
 
+  # How long another node gets to say whether one of its processes is doing a request's work. The
+  # search runs inside a data call's first check, so a node that doesn't answer mustn't hang it.
+  @remote_answer_timeout 5_000
+
   @doc """
   Returns the user id of the actor set for the calling process, or nil for a signed-out visitor's
   session and when the process has no session. session?/0 tells those two apart.
@@ -113,10 +117,17 @@ defmodule Hologram.Auth.Context do
   ended ancestor stops the search, so a process started by a supervised task that has ended isn't
   found. Neither is work handed to a process that was already running or that a supervisor started
   with no record of who asked for it, nor a stream's workers when its enumeration began outside the
-  session. Nor is a process started from another node, or a task whose caller is on one, since each
-  node keeps its marks in its own trace session. A process with the :sensitive flag, set before or
-  during the session, passes on no mark, so what it spawns isn't found either, while a task it hands
-  to a supervisor is still judged by its record.
+  session. A process with the :sensitive flag, set before or during the session, passes on no mark,
+  so what it spawns isn't found either, while a task it hands to a supervisor is still judged by its
+  record.
+
+  Each node keeps its marks to itself, so a starter or caller on another node is asked through that
+  node, which judges it as a supervised task's caller is judged: a plain spawn from another node
+  counts when its parent has served a session, is in one or has ended. A node that doesn't answer
+  within 5 seconds, or can't answer, counts it too. A process started by a remote-started process
+  that has since ended isn't found: a command that calls
+  :erpc.call(node_b, MyApp.Reports, :build_in_background, [id]), where the helper calls Task.start/1
+  and returns, leaves a task the search can't trace back. Hologram.Auth.as_current_user/1 covers it.
 
   without_session/1 clears the mark for what the process spawns inside it, but a supervisor's task
   has no mark to clear: a task whose caller has served a session or has ended counts, even one
@@ -136,6 +147,15 @@ defmodule Hologram.Auth.Context do
       true ->
         kept_search_answer()
     end
+  end
+
+  @doc false
+  # Answers, for another node's search, whether the given process on this node is doing a request's
+  # work: it has served a session, is in one now or has ended, as a supervised task's caller is
+  # judged, or its own ancestry says so.
+  @spec request_work?(pid) :: boolean
+  def request_work?(pid) do
+    SpawnMark.served_or_ended?(pid) or supervised_for_request?([pid], [])
   end
 
   @doc """
@@ -214,6 +234,20 @@ defmodule Hologram.Auth.Context do
     Process.put(@actor_key, :server)
   end
 
+  # A node with no Hologram code serves no Hologram session. Any other failure to get a plain false,
+  # like a node that can't be reached or doesn't answer in time, counts as request work.
+  defp answered_by_its_node?(pid) do
+    pid_node = node(pid)
+
+    :erpc.call(pid_node, __MODULE__, :request_work?, [pid], @remote_answer_timeout) != false
+  catch
+    :error, {:exception, :undef, [{__MODULE__, :request_work?, [^pid], _location} | _stack]} ->
+      false
+
+    _kind, _reason ->
+      true
+  end
+
   # A caller that spawned this process itself, directly or through plain spawns like the monitor
   # of Task.async_stream/3, passed on its mark at the spawn, and the walk goes on to its own
   # callers. So a plain Task from a process no request started isn't refused for having outlived
@@ -262,7 +296,7 @@ defmodule Hologram.Auth.Context do
     if started_by_request?() do
       raise Hologram.MisuseError,
         message:
-          "this process was started for a request's work, so it has no user and isn't trusted server code. To run as the request's user, wrap the function it runs in Hologram.Auth.as_current_user/1, called in the request's process. To run as the server, with no user, claim trust, like query |> trust() |> DB.read(). A task from a Task.Supervisor also lands here when its caller has served a request, has run a wrapped function or has ended."
+          "this process was started for a request's work, so it has no user and isn't trusted server code. To run as the request's user, wrap the function it runs in Hologram.Auth.as_current_user/1, called in the request's process. To run as the server, with no user, claim trust, like query |> trust() |> DB.read(). A task from a Task.Supervisor also lands here when its caller has served a request, has run a wrapped function or has ended, and so does a process started from another node whose process there has served a request, has ended or couldn't be asked."
     end
 
     :ok
@@ -291,26 +325,34 @@ defmodule Hologram.Auth.Context do
   # caller and as a parent, and walking it once per path takes exponential time on nested
   # supervisors. A caller is judged before that check, since being reached as a parent says nothing
   # about what it was doing as a caller.
+  #
+  # A process on another node is in another trace session, so its node is asked, once per process
+  # the walk reaches.
   defp supervised_for_request?([], _seen), do: false
 
   defp supervised_for_request?([pid | pids], seen) do
-    if node(pid) != node() or pid in seen do
-      supervised_for_request?(pids, seen)
-    else
-      case Process.info(pid, [:parent, {:dictionary, :"$callers"}]) do
-        nil ->
-          supervised_for_request?(pids, [pid | seen])
+    cond do
+      pid in seen ->
+        supervised_for_request?(pids, seen)
 
-        [{:parent, parent}, {_callers_item, callers}] ->
-          caller = handed_over_by(callers, parent)
+      node(pid) != node() ->
+        answered_by_its_node?(pid) or supervised_for_request?(pids, [pid | seen])
 
-          (caller != nil and request_work?(caller)) or
-            supervised_for_request?(Enum.filter([caller, parent], &is_pid/1) ++ pids, [pid | seen])
-      end
+      true ->
+        local_supervised_for_request?(pid, pids, seen)
     end
   end
 
-  defp request_work?(pid) when node(pid) != node(), do: false
+  defp local_supervised_for_request?(pid, pids, seen) do
+    case Process.info(pid, [:parent, {:dictionary, :"$callers"}]) do
+      nil ->
+        supervised_for_request?(pids, [pid | seen])
 
-  defp request_work?(pid), do: SpawnMark.served_or_ended?(pid)
+      [{:parent, parent}, {_callers_item, callers}] ->
+        caller = handed_over_by(callers, parent)
+
+        (caller != nil and node(caller) == node() and SpawnMark.served_or_ended?(caller)) or
+          supervised_for_request?(Enum.filter([caller, parent], &is_pid/1) ++ pids, [pid | seen])
+    end
+  end
 end

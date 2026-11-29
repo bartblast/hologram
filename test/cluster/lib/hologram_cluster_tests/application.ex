@@ -7,6 +7,7 @@ defmodule HologramClusterTests.Application do
   def start(_type, _args) do
     children = [
       {Phoenix.PubSub, name: HologramClusterTests.PubSub},
+      {Task.Supervisor, name: HologramClusterTests.TaskSupervisor},
       HologramClusterTestsWeb.Endpoint
     ]
 

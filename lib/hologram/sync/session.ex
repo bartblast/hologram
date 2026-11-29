@@ -79,12 +79,12 @@ defmodule Hologram.Sync.Session do
   round never tells, reads it here, and claims it as final once what it reads after holds it. It
   defaults to reading the node's published limit.
 
-  `:policy_hash` is the hash of the rules this session judges rows by (see
-  `Hologram.Policy.hash/0`), taken once where the session is started and stamped on every place a
-  frame hands over: a place is a claim about what the client holds, and what it holds is what these
-  rules let it see. Taken once rather than read per frame, because the rules can change under a
-  running session - a live reload does that - and a place stamped with the new rules would vouch
-  for rows the old ones decided.
+  `:policy_hash` names the rules this session judges rows by, as a cursor names them (see
+  `Hologram.Policy.cursor_hash/0`), taken once where the session is started and stamped on every
+  place a frame hands over: a place is a claim about what the client holds, and what it holds is
+  what these rules let it see. Taken once rather than read per frame, because the rules can change
+  under a running session - a live reload does that - and a place stamped with the new rules would
+  vouch for rows the old ones decided.
 
   `:types_hash` is the hash of the entity types sync sends, whether the browser checks permissions
   and the model the rows are read under (see `Hologram.Sync.Cursor.types_hash/3`), taken where the
@@ -281,9 +281,9 @@ defmodule Hologram.Sync.Session do
     {:noreply, %{state | gate_ref: Gate.ask()}}
   end
 
-  # What the process reports of itself - to `:sys.get_status/1`, and in the report a crash or a
-  # cut writes - leaves out the values of the batch it was reading, which are every client's. A log
-  # is no place for them.
+  # What the process reports of itself - to `:sys.get_status/1`, and in the report a crash writes -
+  # leaves out the values of the batch it was reading, which are every client's. A log is no place
+  # for them.
   @impl GenServer
   def format_status(status), do: redact_message(status)
 
@@ -293,9 +293,13 @@ defmodule Hologram.Sync.Session do
 
   defp redact_message(status), do: status
 
+  # A cut is on purpose, so the session stops with a shutdown reason, which logs nothing: only a
+  # crash writes a report. The stream still ends - taken down by the link under Cowboy and Bandit
+  # over HTTP/2, and halted on the exit message under Bandit over HTTP/1 (see
+  # `Hologram.Realtime.SSE`) - and the client comes back through the doors.
   @impl GenServer
   def handle_info({:cut, reason}, state) do
-    {:stop, reason, state}
+    {:stop, shutdown_reason(reason), state}
   end
 
   def handle_info(:subscribe, state) do
@@ -802,6 +806,10 @@ defmodule Hologram.Sync.Session do
 
     %{state | cut: reason}
   end
+
+  defp shutdown_reason(:normal), do: :normal
+  defp shutdown_reason({:shutdown, _reason} = reason), do: reason
+  defp shutdown_reason(reason), do: {:shutdown, reason}
 
   # Every frame and marker goes out through the outbox, which encodes it for the client's stream and
   # waits while the client is behind (see `Hologram.Sync.Outbox`).

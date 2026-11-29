@@ -431,14 +431,9 @@ defmodule Hologram.DB.Schema do
       actual_definition.indexes[name] == target_index
     end)
     |> Enum.map(fn {name, target_index} ->
-      %{
-        op: :create_index,
-        table: table,
-        index: name,
-        columns: target_index.columns,
-        nulls_distinct: target_index.nulls_distinct,
-        unique: target_index.unique
-      }
+      target_index
+      |> Map.take([:columns, :nulls_distinct, :nulls_first, :unique])
+      |> Map.merge(%{op: :create_index, table: table, index: name})
     end)
   end
 

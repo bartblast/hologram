@@ -8,6 +8,7 @@ import {
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
+import Batch from "../../assets/js/batch.mjs";
 import Batches from "../../assets/js/batches.mjs";
 import Clock from "../../assets/js/clock.mjs";
 import Durability from "../../assets/js/durability.mjs";
@@ -1904,6 +1905,79 @@ describe("Tabs", () => {
       assert.isTrue(settling.calledOnceWithExactly(3, answer));
     });
 
+    describe("an answer to a batch this tab holds", () => {
+      const answer = {dropped: {}, kept: {}, status: "confirmed"};
+
+      let forgetting;
+
+      beforeEach(() => {
+        Batches.reset();
+
+        forgetting = sinon.stub(Durability, "forgetBatch").resolves();
+
+        sinon.stub(Overlay, "promote");
+        sinon.stub(SyncStream, "scheduleRender");
+      });
+
+      afterEach(() => {
+        Batches.reset();
+      });
+
+      // The sender may close before its own delete lands, and the record would go out again on the
+      // next load.
+      it("deletes the record of a batch it holds filed, once settled", () => {
+        const batch = new Batch();
+
+        batch.seq = 3;
+        batch.filed = true;
+        Batches.pending = [batch];
+
+        const settling = sinon.spy(Batches, "settle");
+
+        Tabs.receive({answer, kind: "answered", seq: 3});
+
+        assert.isTrue(forgetting.calledOnceWithExactly(3));
+        assert.isTrue(settling.calledBefore(forgetting));
+        assert.deepStrictEqual(Batches.pending, []);
+      });
+
+      // The number may belong to another tab's batch the store has not sent yet.
+      it("deletes nothing for a batch it doesn't hold", () => {
+        const other = new Batch();
+
+        other.seq = 4;
+        other.filed = true;
+        Batches.pending = [other];
+
+        Tabs.receive({answer, kind: "answered", seq: 3});
+
+        assert.isFalse(forgetting.called);
+      });
+
+      it("deletes nothing for a batch whose filing is still in flight", () => {
+        const batch = new Batch();
+
+        batch.seq = 3;
+        Batches.pending = [batch];
+
+        Tabs.receive({answer, kind: "answered", seq: 3});
+
+        assert.isFalse(forgetting.called);
+      });
+
+      it("deletes nothing for a batch the store never got", () => {
+        const batch = new Batch();
+
+        batch.seq = 3;
+        batch.filed = false;
+        Batches.pending = [batch];
+
+        Tabs.receive({answer, kind: "answered", seq: 3});
+
+        assert.isFalse(forgetting.called);
+      });
+    });
+
     // What the tab that led wiped it wiped for the whole browser, so this one stops using the store
     // too - and the group ends, because the store was what made it one.
     it("lets the store go, and the group with it, when the tab that led could not write", () => {
@@ -3593,12 +3667,14 @@ describe("Tabs", () => {
     // The handlers are the page's, and there is no page to name them again.
     it("keeps what the tab does with the group's messages", async () => {
       const to = nextGroup();
-      const received = [];
 
-      await Tabs.join(nextGroup(), {
-        onLead: () => {},
-        onMessage: (message) => received.push(message),
+      let received;
+
+      const hasReceived = new Promise((resolve) => {
+        received = resolve;
       });
+
+      await Tabs.join(nextGroup(), {onLead: () => {}, onMessage: received});
 
       await holdLeaderLock(to);
       await Tabs.move(to);
@@ -3606,9 +3682,8 @@ describe("Tabs", () => {
       Tabs.ready();
 
       sibling(to).postMessage({kind: "joined"});
-      await waitForEventLoop();
 
-      assert.deepStrictEqual(received, [{kind: "joined"}]);
+      assert.deepStrictEqual(await hasReceived, {kind: "joined"});
     });
 
     // Until the tab has read the new group's store, a frame its stream stored would land under a

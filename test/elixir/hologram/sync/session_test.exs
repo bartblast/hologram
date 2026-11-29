@@ -667,6 +667,21 @@ defmodule Hologram.Sync.SessionTest do
       refute_received {:sync_synced, _scope, _cursor, _final_seq}
     end
 
+    test "logs no error when the log says the client has to be sent everything again" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          session = start_session!(read_gap: fn -> {:full_resync, :gap_too_large} end)
+          ref = Process.monitor(session)
+
+          assert_receive {:sync_refill, ^session, :gap_too_large}, 1_000
+          send(session, :sync_stop)
+
+          assert_receive {:DOWN, ^ref, :process, ^session, _reason}
+        end)
+
+      refute log =~ "terminating"
+    end
+
     # The batch reaches the session before the catch-up is over, dated at the gap's edge, so it is
     # told - and below the edge read once the catch-up is over, so it may be in some of what the
     # catch-up read and not in the rest. Routed during the held read, a real batch would be wholly
@@ -1796,11 +1811,22 @@ defmodule Hologram.Sync.SessionTest do
     test "cuts a client that takes nothing for as long as the session waits" do
       {session, ref} = start_paced_session!(max_unwritten: 1, stall_ms: 0)
 
-      assert_receive {:DOWN, ^ref, :process, ^session, :client_stalled}
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :client_stalled}}
 
       assert_received {:read, Module2}
       assert_received {:read, PolicyModule1}
       refute_received {:read, PolicyModule5}
+    end
+
+    test "logs no error when it cuts a client that takes nothing" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          {session, ref} = start_paced_session!(max_unwritten: 1, stall_ms: 0)
+
+          assert_receive {:DOWN, ^ref, :process, ^session, _reason}
+        end)
+
+      refute log =~ "terminating"
     end
 
     test "stops with nothing to report when the stream asks while it waits" do
@@ -4231,6 +4257,42 @@ defmodule Hologram.Sync.SessionTest do
 
       assert id == arrived.id
       assert data[:"$verdicts"] == project_verdicts(false)
+    end
+  end
+
+  describe "handle {:cut, ...}" do
+    test "stops with the reason as a shutdown, logging no error" do
+      page_types(%{})
+      read_fill = fn _entity_type, _actor_user_id, _replica_id, _synced_types -> {[], nil} end
+
+      {reason, log} =
+        ExUnit.CaptureLog.with_log(fn ->
+          session = start_session!(read_fill: read_fill)
+          ref = Process.monitor(session)
+          assert_receive {:sync_synced, :all, _cursor, _final_seq}
+
+          send(session, {:cut, :why})
+
+          assert_receive {:DOWN, ^ref, :process, ^session, reason}
+          reason
+        end)
+
+      refute log =~ "terminating"
+      assert reason == {:shutdown, :why}
+    end
+
+    # A cut is the only stop made a shutdown: a session that crashes still writes its report.
+    test "leaves a crash logged as one" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          session = start_session!(read_gap: fn -> raise "gap unreadable" end)
+          ref = Process.monitor(session)
+
+          assert_receive {:DOWN, ^ref, :process, ^session, _reason}
+        end)
+
+      assert log =~ "terminating"
+      assert log =~ "gap unreadable"
     end
   end
 

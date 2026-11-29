@@ -385,6 +385,37 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Polls until the given instance has a live stream, and returns the stream's pid.
+
+  The registry drops a stream's entry only once it handles the stream's :DOWN, so the entry can
+  name a stream that already ended, or be gone until the browser reconnects. Raises if no live
+  stream shows up in time.
+  """
+  @spec await_live_sse_pid(String.t(), integer | nil) :: pid
+  def await_live_sse_pid(instance_id, start_time \\ nil) do
+    start_time = start_time || current_time()
+
+    sse_pid =
+      case :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id) do
+        [{^instance_id, entry}] -> entry.sse_pid
+        [] -> nil
+      end
+
+    cond do
+      sse_pid && Process.alive?(sse_pid) ->
+        sse_pid
+
+      timed_out?(start_time) ->
+        raise Wallaby.ExpectationNotMetError,
+              "Timed out waiting for a live connection for instance #{inspect(instance_id)}"
+
+      true ->
+        :timer.sleep(100)
+        await_live_sse_pid(instance_id, start_time)
+    end
+  end
+
+  @doc """
   Blocks until this browser's local database holds a whole fill, then returns the `session`.
 
   The place the client greets a stream with is held once a fill has declared the local database
@@ -873,6 +904,28 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Makes every later delete from the `queue` object store of this tab's local store a no-op that
+  succeeds, until the page goes away, then returns the `session`.
+
+  What it buys a test: a delete lost to a tab that closes before its transaction commits, with the
+  rest of the tab going on as if it had committed. The store's connection is private to the page,
+  so this wraps the browser's own `delete`, answering with a read of the same key instead: a
+  request that succeeds, so the transaction commits and nothing reads as a failed write.
+  """
+  @spec drop_queue_deletes(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def drop_queue_deletes(session) do
+    script = """
+    const original = IDBObjectStore.prototype.delete;
+
+    IDBObjectStore.prototype.delete = function (...args) {
+      return this.name === "queue" ? this.get(...args) : original.apply(this, args);
+    };
+    """
+
+    Browser.execute_script(session, script)
+  end
+
+  @doc """
   Executes a query for refute_has with optimized retry behavior.
 
   - Returns immediately if element is NOT found (fast path for refute_has)
@@ -1320,7 +1373,7 @@ defmodule HologramFeatureTests.Helpers do
   """
   @spec simulate_sse_disconnect(String.t()) :: :ok
   def simulate_sse_disconnect(instance_id) do
-    sse_pid = await_live_sse_pid(instance_id, current_time())
+    sse_pid = await_live_sse_pid(instance_id)
 
     # Killing the SSE process makes Ranch log an expected `:killed` request-process
     # exit at :error level. That line is emitted asynchronously by the connection
@@ -1760,29 +1813,6 @@ defmodule HologramFeatureTests.Helpers do
   # to.
   defp bundle_file_path(bundle_url) do
     Path.join(Reflection.bundles_dir(), Path.basename(bundle_url))
-  end
-
-  # The registry drops a stream's entry only once it handles the stream's :DOWN, so the entry can
-  # name a stream that already ended, or be gone until the browser reconnects.
-  defp await_live_sse_pid(instance_id, start_time) do
-    sse_pid =
-      case :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id) do
-        [{^instance_id, entry}] -> entry.sse_pid
-        [] -> nil
-      end
-
-    cond do
-      sse_pid && Process.alive?(sse_pid) ->
-        sse_pid
-
-      timed_out?(start_time) ->
-        raise Wallaby.ExpectationNotMetError,
-              "Timed out waiting for a live connection for instance #{inspect(instance_id)}"
-
-      true ->
-        :timer.sleep(100)
-        await_live_sse_pid(instance_id, start_time)
-    end
   end
 
   defp connection?(instance_id) do
