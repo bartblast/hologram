@@ -595,7 +595,8 @@ defmodule Hologram.Auth do
 
   Run the wrapped function in a process started for it. A long-lived process that runs one, handed
   over through `Agent.update/2` or a `GenServer` message, counts as having served a request from
-  then on, so the tasks a `Task.Supervisor` starts for it have to carry a user or claim trust.
+  then on, so the tasks a `Task.Supervisor` starts for it, and the processes it starts on another
+  node, have to carry a user or claim trust.
 
   Takes a function of no arguments, or of one for the likes of `Task.async_stream/3`, and returns a
   function of the same arity. It takes no user, so it can't be used to act as anyone else.
