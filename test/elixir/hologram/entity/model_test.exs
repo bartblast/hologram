@@ -9,6 +9,7 @@ defmodule Hologram.Entity.ModelTest do
   import Hologram.Entity.Model
 
   alias Hologram.Auth.RoleGrant
+  alias Hologram.Entity
   alias Hologram.Policy
   alias Hologram.Reflection
   alias Hologram.Test.Fixtures.Entity.Module1
@@ -126,6 +127,7 @@ defmodule Hologram.Entity.ModelTest do
                entities: %{},
                role_grant: RoleGrant.fixed_shape(),
                roles: %{},
+               system_attributes: Entity.system_attributes(),
                user_entity: nil
              }
     end
@@ -233,6 +235,22 @@ defmodule Hologram.Entity.ModelTest do
       ]
 
       assert fold(%{empty() | role_grant: role_grant}, ops).role_grant == role_grant
+    end
+
+    test "keeps the system attributes the term carries" do
+      system_attributes = [{:deleted_at, :datetime, []} | Entity.system_attributes()]
+
+      ops = [
+        %{op: :create_entity, entity: MyApp.User, line: 3},
+        %{op: :designate_user_entity, entity: MyApp.User, line: 4},
+        %{op: :add_attribute, entity: MyApp.User, name: :email, type: :string, opts: [], line: 5},
+        %{op: :rename_entity, from: MyApp.User, to: MyApp.Account, line: 6},
+        %{op: :delete_role_grants, line: 7},
+        %{op: :delete_entity, entity: MyApp.Account, line: 8}
+      ]
+
+      assert fold(%{empty() | system_attributes: system_attributes}, ops).system_attributes ==
+               system_attributes
     end
 
     test "adds attributes, relationships, and roles to their entity type" do
@@ -2249,6 +2267,14 @@ defmodule Hologram.Entity.ModelTest do
       assert from_modules([]).role_grant == RoleGrant.fixed_shape()
     end
 
+    test "carries the system attributes" do
+      assert from_modules([Module1]).system_attributes == Entity.system_attributes()
+    end
+
+    test "carries the system attributes when no entity type is given" do
+      assert from_modules([]).system_attributes == Entity.system_attributes()
+    end
+
     test "records the designated user entity type" do
       assert from_modules([Module1, Module14]).user_entity == Module14
     end
@@ -2765,7 +2791,7 @@ defmodule Hologram.Entity.ModelTest do
         |> task_model()
         |> hash()
 
-      assert model_hash == "fd92c12d7a63ac7a1812d4be4a0d87ab"
+      assert model_hash == "8cbee4910b4ae457982c9aaf7a5641e6"
     end
 
     test "tells apart two terms differing only in the role grant store's fixed shape" do
@@ -2779,6 +2805,13 @@ defmodule Hologram.Entity.ModelTest do
         )
 
       assert hash(model) != hash(%{model | role_grant: role_grant})
+    end
+
+    test "tells apart two terms differing only in the system attributes" do
+      model = task_model(%{attributes: [{:title, :string, []}]})
+      system_attributes = [{:deleted_at, :datetime, []} | model.system_attributes]
+
+      assert hash(model) != hash(%{model | system_attributes: system_attributes})
     end
 
     test "tells apart two terms differing only in their keys" do

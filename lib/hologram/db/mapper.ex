@@ -4,6 +4,7 @@ defmodule Hologram.DB.Mapper do
   alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.CryptographicUtils
   alias Hologram.DB.Codec
+  alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Query.Expression, as: QueryExpression
   alias Hologram.Reflection
@@ -21,16 +22,6 @@ defmodule Hologram.DB.Mapper do
   # The two columns holding a row's place in the server's order. Taken from the oplog's sequence by
   # the statement writing the row, so an entity never supplies them.
   @sequence_columns ["server_created_seq", "server_updated_seq"]
-
-  # The system columns every row carries beside its id.
-  @stamp_columns [
-    {"created_at", :datetime, "timestamptz"},
-    {"server_created_at", :datetime, "timestamptz"},
-    {"server_created_seq", :integer, "int8"},
-    {"server_updated_at", :datetime, "timestamptz"},
-    {"server_updated_seq", :integer, "int8"},
-    {"updated_at", :datetime, "timestamptz"}
-  ]
 
   @doc """
   Returns the column definitions derived from the given entity type module, in physical order:
@@ -76,7 +67,7 @@ defmodule Hologram.DB.Mapper do
       relationships: entity_type.__relationships__()
     }
 
-    columns_from_entry(entity_type, entry)
+    columns_from_entry(entity_type, entry, Entity.system_attributes())
   end
 
   @doc """
@@ -142,7 +133,7 @@ defmodule Hologram.DB.Mapper do
         entity_mapping = %{
           table: table_name(entity_type),
           pk_constraint: fit_identifier(segments, [], "$pk"),
-          columns: columns_from_entry(entity_type, entry),
+          columns: columns_from_entry(entity_type, entry, model.system_attributes),
           indexes:
             Map.new(index_entries, fn {name, definition, _declaration} -> {name, definition} end),
           join_tables: join_tables_from_entry(entity_type, entry)
@@ -390,7 +381,7 @@ defmodule Hologram.DB.Mapper do
     end
   end
 
-  defp columns_from_entry(entity_type, entry) do
+  defp columns_from_entry(entity_type, entry, system_attributes) do
     segments = table_segments(entity_type)
 
     attribute_columns =
@@ -435,7 +426,8 @@ defmodule Hologram.DB.Mapper do
     columns =
       [id_column() | attribute_columns] ++
         to_one_columns ++
-        stamp_columns() ++ [revisions_column()] ++ sort_columns ++ search_columns
+        stamp_columns(system_attributes, segments) ++
+        [revisions_column()] ++ sort_columns ++ search_columns
 
     validate_column_names!(entity_type, columns)
 
@@ -882,12 +874,15 @@ defmodule Hologram.DB.Mapper do
 
   defp strip_root(segments, _root), do: segments
 
-  defp stamp_columns do
-    Enum.map(@stamp_columns, fn {name, type, sql_type} ->
+  # The system columns every row carries beside its id, in the system attributes' order.
+  defp stamp_columns(system_attributes, segments) do
+    system_attributes
+    |> Enum.reject(fn {name, _type, _opts} -> name == :id end)
+    |> Enum.map(fn {name, type, _opts} ->
       %{
-        name: name,
+        name: Atom.to_string(name),
         type: type,
-        sql_type: sql_type,
+        sql_type: sql_type(type, segments, name),
         collation: nil,
         enum_values: nil,
         default: nil,

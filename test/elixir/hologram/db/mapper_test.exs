@@ -4,6 +4,7 @@ defmodule Hologram.DB.MapperTest do
   import Hologram.DB.Mapper
 
   alias Hologram.Auth.RoleGrant
+  alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Reflection
   alias Hologram.Test.Fixtures.Entity.Module1
@@ -1038,6 +1039,44 @@ defmodule Hologram.DB.MapperTest do
       assert column.source == {:attribute, :expires_at}
       assert column.type == :datetime
       assert column.null == true
+    end
+
+    test "derives a system column for a system attribute the term adds" do
+      system_attributes =
+        Enum.sort([{:deleted_at, :datetime, []} | Entity.system_attributes()])
+
+      model = %{
+        Model.empty()
+        | entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+          system_attributes: system_attributes,
+          user_entity: Module14
+      }
+
+      mapping = derive_from_model!(model)
+
+      for entity_type <- [Module14, RoleGrant] do
+        system_column_names =
+          mapping[entity_type].columns
+          |> Enum.filter(&(&1.source == :system))
+          |> Enum.map(& &1.name)
+
+        assert system_column_names == [
+                 "id",
+                 "created_at",
+                 "deleted_at",
+                 "server_created_at",
+                 "server_created_seq",
+                 "server_updated_at",
+                 "server_updated_seq",
+                 "updated_at"
+               ]
+
+        column = Enum.find(mapping[entity_type].columns, &(&1.name == "deleted_at"))
+
+        assert column.type == :datetime
+        assert column.sql_type == "timestamptz"
+        assert column.null == false
+      end
     end
 
     test "derives a grant store reference from the options the term's fixed shape gives it" do

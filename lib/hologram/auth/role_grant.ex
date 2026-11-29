@@ -199,17 +199,7 @@ defmodule Hologram.Auth.RoleGrant do
   Returns the list of system attribute definitions present on every entity type, sorted by attribute name.
   """
   @spec __system_attributes__() :: list({atom, atom, keyword})
-  def __system_attributes__ do
-    [
-      {:created_at, :datetime, []},
-      {:id, :id, []},
-      {:server_created_at, :datetime, []},
-      {:server_created_seq, :integer, []},
-      {:server_updated_at, :datetime, []},
-      {:server_updated_seq, :integer, []},
-      {:updated_at, :datetime, []}
-    ]
-  end
+  def __system_attributes__, do: Entity.system_attributes()
 
   @doc """
   Returns the keys declared with unique for the role grant entity type.

@@ -4,6 +4,7 @@ defmodule Hologram.Entity.Model do
   alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.CryptographicUtils
   alias Hologram.Commons.PLT
+  alias Hologram.Entity
   alias Hologram.Reflection
 
   # Flag options, whose false is neutral. The option-introduction rule: no option may
@@ -56,12 +57,20 @@ defmodule Hologram.Entity.Model do
   Returns the empty model term - a model with no entity types, no global roles, and no
   designated user entity type.
 
-  It carries the role grant store's fixed part from the running Hologram, like `from_modules/2`,
-  so a history folded from empty equals the term derived from the modules.
+  It carries the role grant store's fixed part and the system attributes from the running
+  Hologram, like `from_modules/2`, so a history folded from empty equals the term derived from the
+  modules.
   """
   @spec empty() :: %{atom => any}
-  def empty,
-    do: %{entities: %{}, role_grant: RoleGrant.fixed_shape(), roles: %{}, user_entity: nil}
+  def empty do
+    %{
+      entities: %{},
+      role_grant: RoleGrant.fixed_shape(),
+      roles: %{},
+      system_attributes: Entity.system_attributes(),
+      user_entity: nil
+    }
+  end
 
   @doc """
   Returns :ok when the calling process may read the data model, and raises
@@ -120,6 +129,11 @@ defmodule Hologram.Entity.Model do
   the user entity type) are placeholders, filled in when the physical mapping is derived, at any
   point in history. A Hologram version that changes the fixed part changes every hash; changing
   it in a deployed database is #1939. No fold op touches it.
+
+  :system_attributes is the attributes every row carries beside the ones it declares, the grant
+  store's included, in the shape `Hologram.Entity.system_attributes/0` returns, from the running
+  Hologram like :role_grant, so the physical mapping derives the system columns a row was written
+  under. A Hologram version that changes them changes every hash. No fold op touches it.
   """
   @spec from_modules(list(module), list(module)) :: %{atom => any}
   def from_modules(entity_types, role_modules \\ []) do
@@ -144,6 +158,7 @@ defmodule Hologram.Entity.Model do
       entities: entities,
       role_grant: RoleGrant.fixed_shape(),
       roles: roles,
+      system_attributes: Entity.system_attributes(),
       user_entity: user_entity
     }
   end
@@ -198,10 +213,10 @@ defmodule Hologram.Entity.Model do
   Terms describing the same model share a hash, across builds and machines - the term is
   normalized, so a model spelled two ways hashes once, and any declared change to it hashes
   differently. What the term leaves out is left out here too: policies never reach the hash, so
-  changing who may read a row is not a change to the data itself. The grant store's fixed part is
-  carried in the term from the running Hologram, so a Hologram version that changes it changes
-  every hash (changing it in a deployed database is #1939), and the rest of the store derives
-  from the term.
+  changing who may read a row is not a change to the data itself. The grant store's fixed part and
+  the system attributes are carried in the term from the running Hologram, so a Hologram version
+  that changes either changes every hash (changing the grant store's in a deployed database is
+  #1939), and the rest of the store and the system columns derive from the term.
   """
   @spec hash(%{atom => any}) :: String.t()
   def hash(model) do
