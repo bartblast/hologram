@@ -29,6 +29,7 @@ defmodule Hologram.Sync.Session do
   alias Hologram.DB.QueryCache
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Mutation.Record
   alias Hologram.Policy.Edges
   alias Hologram.Sync.Catchup
   alias Hologram.Sync.Cursor
@@ -101,7 +102,11 @@ defmodule Hologram.Sync.Session do
   read as they stand, and the batches behind those values were applied before anything here was
   watching. Read where the replica is identified and handed over, rather than looked up here, since
   the process identifying the replica already reads the database for it. A first arrival's fill
-  reads the number again with its rows, and never names one below this.
+  reads the number again with its rows, and never names one below this. `:unread` when that
+  process couldn't read it, and the session reads it itself through `:read_applied_seq`, which
+  defaults to `Hologram.Mutation.Record.highest_confirmed_seq/1`, once it has joined the node's
+  sessions and before it tells anything: every batch confirmed before that read is in the rows read
+  after it, and one confirmed after reaches the session as a batch, whose own number raises it.
 
   A frame carries the place the client may resume from only once it holds a whole pot: mid-fill
   there is nothing coherent to resume from, and a place handed over early is a claim the client
@@ -207,6 +212,7 @@ defmodule Hologram.Sync.Session do
       read_fill: Keyword.get(opts, :read_fill, &Fill.read/4),
       read_gap: read_gap,
       read_ids: Keyword.get(opts, :read_ids, &Fill.read_ids/2),
+      read_applied_seq: Keyword.get(opts, :read_applied_seq, &Record.highest_confirmed_seq/1),
       read_part: Keyword.get(opts, :read_part, &Live.part/6),
       replica_id: Keyword.get(opts, :replica_id),
       resuming: resuming,
@@ -258,7 +264,7 @@ defmodule Hologram.Sync.Session do
         joined_final = state.read_final.()
         state = %{state | log_id: log_id, page_types: page_types(state.page)}
 
-        {:noreply, Pool.run(fn -> fill(state, edge, joined_final) end)}
+        {:noreply, Pool.run(fn -> fill(read_applied_seq(state), edge, joined_final) end)}
     end
   rescue
     # The frames and markers name the model the server runs, which a hold refuses to read. The
@@ -548,6 +554,7 @@ defmodule Hologram.Sync.Session do
   # rest are told after the catch-up (see `trusts_held?/2`).
   defp catch_up(state) do
     :ok = Sessions.register(state.actor_user_id)
+    state = read_applied_seq(state)
 
     case state.read_edge.() do
       nil -> cut(state, {:shutdown, :edge_gone})
@@ -840,6 +847,15 @@ defmodule Hologram.Sync.Session do
 
   # Nil is "no number", never zero: a replica that has had nothing applied and one this stream
   # cannot name are both spoken of by saying nothing.
+  # The number the stream couldn't read (see `:applied_seq` in the moduledoc), read once the
+  # session has joined the node's sessions, so a batch confirmed after the read reaches it as a
+  # batch. Read before anything compares against it, since `:unread` would outrank every number.
+  defp read_applied_seq(%{applied_seq: :unread} = state) do
+    %{state | applied_seq: state.replica_id && state.read_applied_seq.(state.replica_id)}
+  end
+
+  defp read_applied_seq(state), do: state
+
   defp higher_seq(nil, seq), do: seq
 
   defp higher_seq(seq, nil), do: seq

@@ -161,6 +161,7 @@ defmodule Hologram.Sync.SessionTest do
       allow_into_sandbox(self(), test_pid)
     end
 
+    read_applied_seq = Keyword.get(opts, :read_applied_seq, &Record.highest_confirmed_seq/1)
     read_fill = Keyword.get(opts, :read_fill, &read_fill_in_sandbox/4)
     read_ids = Keyword.get_lazy(opts, :read_ids, &read_ids_in_sandbox/0)
 
@@ -173,6 +174,11 @@ defmodule Hologram.Sync.SessionTest do
       |> Keyword.put_new(:read_final, fn -> 0 end)
       |> Keyword.put_new(:policy_hash, @policy_hash)
       |> Keyword.put_new(:types_hash, @types_hash)
+      |> Keyword.put(:read_applied_seq, fn replica_id ->
+        enter_sandbox.()
+
+        read_applied_seq.(replica_id)
+      end)
       |> Keyword.put(:read_fill, fn entity_type, actor_user_id, replica_id, synced_types ->
         enter_sandbox.()
 
@@ -552,6 +558,22 @@ defmodule Hologram.Sync.SessionTest do
       start_session!(applied_seq: 3, gap: gap, replica_id: @replica_id)
 
       assert_receive {:sync_deltas, _cursor, [%{id: _id}], 9, _final_seq}, 1_000
+    end
+
+    # The stream couldn't read the number, so the session reads it before the catch-up.
+    test "reads the number the session wasn't given before the catch-up" do
+      moved = create("moved while away")
+
+      Connection.transaction(fn ->
+        Record.claim!(@replica_id, 5, nil, "h")
+        Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
+      end)
+
+      gap = [logged(:patch_entity, Module2, moved.id, %{"c" => "moved"}, 301)]
+
+      start_session!(applied_seq: :unread, gap: gap, replica_id: @replica_id)
+
+      assert_receive {:sync_deltas, _cursor, [%{id: _id}], 5, _final_seq}, 1_000
     end
 
     # The batch's transaction was open when the gap was read, below the gap's own, and committed
@@ -2012,6 +2034,23 @@ defmodule Hologram.Sync.SessionTest do
       start_session!(applied_seq: 3, replica_id: @replica_id)
 
       assert_receive {:sync_deltas, nil, _deltas, 5, _final_seq}
+    end
+
+    # The stream couldn't read the number, so the session reads it before the fill.
+    test "reads the number the session wasn't given" do
+      create("first")
+
+      Connection.transaction(fn ->
+        Record.claim!(@replica_id, 5, nil, "h")
+        Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
+      end)
+
+      page_types(%{@page => [Module2]})
+
+      start_session!(applied_seq: :unread, replica_id: @replica_id)
+
+      assert_receive {:sync_deltas, nil, _deltas, 5, _final_seq}
+      assert_receive {:sync_synced, {:types, [Module2], 5}, nil, _final_seq}
     end
 
     # Every batch the session's own number counts committed before the read, so its writes are in
