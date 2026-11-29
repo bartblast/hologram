@@ -777,10 +777,6 @@ export default class DataLayer {
     if (!isSameUser) {
       LocalDatabase.reset();
 
-      if (identityTag !== null && identityTag !== undefined) {
-        LocalDatabase.identityEndedPeriod = null;
-      }
-
       LocalDatabase.actorUserId = owner;
       LocalDatabase.actorEntityId = actorEntityId ?? null;
 
@@ -1252,9 +1248,8 @@ export default class DataLayer {
   //
   // Before this document has read its store, it can't tell whether it holds a place, so they wait
   // unfiled. A client holding a place finished a fill, so its own count beats a number from before
-  // it, however old the snapshot is. And nothing comes back in a period the stream ended by saying
-  // somebody else signed in. A count the client has counted for itself isn't filed either (see
-  // LocalDatabase.restoreCountEntries).
+  // it, however old the snapshot is. A count the client has counted for itself isn't filed either
+  // (see LocalDatabase.restoreCountEntries).
   static restoreCounts(entries) {
     $.#shownCounts = new Set((entries ?? []).map(([key]) => key));
     $.#unfiledCounts = [];
@@ -1272,11 +1267,7 @@ export default class DataLayer {
   }
 
   static #fileCounts(entries) {
-    const isIdentityEnded =
-      LocalDatabase.identityEndedPeriod !== null &&
-      LocalDatabase.identityEndedPeriod === IdentityTracker.period;
-
-    if (SyncStream.syncCursor === null && !isIdentityEnded) {
+    if (SyncStream.syncCursor === null) {
       LocalDatabase.restoreCountEntries(entries);
     }
   }

@@ -1287,7 +1287,6 @@ describe("DataLayer", () => {
       LocalDatabase.reset();
       LocalDatabase.actorUserId = null;
       LocalDatabase.actorEntityId = null;
-      LocalDatabase.identityEndedPeriod = null;
       Replica.reset();
       SyncStream.awaitingIdentity = false;
       SyncStream.awaitingPair = false;
@@ -1509,7 +1508,6 @@ describe("DataLayer", () => {
       LocalDatabase.reset();
       IdentityTracker.init("1.tag-1");
 
-      LocalDatabase.identityEndedPeriod = null;
       LocalDatabase.actorUserId = "u1";
       LocalDatabase.actorEntityId = "entity-1";
       LocalDatabase.putRow(TASK, {id: "t1", title: "the first user's"});
@@ -1531,7 +1529,6 @@ describe("DataLayer", () => {
       Replica.reset();
       LocalDatabase.reset();
 
-      LocalDatabase.identityEndedPeriod = null;
       LocalDatabase.actorUserId = null;
       LocalDatabase.actorEntityId = null;
 
@@ -2235,27 +2232,25 @@ describe("DataLayer", () => {
         assert.notEqual(IdentityTracker.period, period);
       });
 
-      // Counts are filed under the period, and the new user's has only just begun.
-      it("doesn't count the new user's period as ended", () => {
-        followToSecondUser();
-
-        assert.isNull(LocalDatabase.identityEndedPeriod);
-      });
-
-      // A login command's reply can have moved the period before the stream said so.
-      it("doesn't end a period a response already moved to", () => {
-        IdentityTracker.observe("2.tag-2");
+      // The identity resync that follows the frame resets the store in the new user's period, and
+      // the new user's own saved counts come back after it.
+      it("files the new user's saved counts after the identity resync", () => {
+        const originalRestored = DataLayer.isStoreRestored;
+        const key = "MyApp.Tasks/total/all";
 
         followToSecondUser();
+        LocalDatabase.reset();
 
-        assert.isNull(LocalDatabase.identityEndedPeriod);
-      });
+        DataLayer.isStoreRestored = true;
 
-      // With no tag the period can't move, and it held the previous user's numbers.
-      it("counts the period as ended when the server tags nothing", () => {
-        followToSecondUser({identityTag: undefined});
+        try {
+          DataLayer.restoreCounts([[key, 42, [TASK]]]);
 
-        assert.equal(LocalDatabase.identityEndedPeriod, IdentityTracker.period);
+          assert.deepStrictEqual(LocalDatabase.syncCounts, {[key]: 42});
+        } finally {
+          DataLayer.restoreCounts(null);
+          DataLayer.isStoreRestored = originalRestored;
+        }
       });
 
       describe("named by an event no newer than what the tab knows", () => {
@@ -2449,15 +2444,6 @@ describe("DataLayer", () => {
         DataLayer.reconnectIfFollowed();
 
         sinon.assert.calledOnce(reconnecting);
-      });
-
-      // The response's tag was observed already, and the new user's period has only just begun.
-      it("doesn't count the new user's period as ended", () => {
-        IdentityTracker.observe("2.tag-2");
-
-        mount("u2");
-
-        assert.isNull(LocalDatabase.identityEndedPeriod);
       });
 
       it("does nothing for the user it already holds", () => {
@@ -2887,7 +2873,6 @@ describe("DataLayer", () => {
       DataLayer.restoreCounts(null);
       DataLayer.isStoreRestored = false;
       LocalDatabase.reset();
-      LocalDatabase.identityEndedPeriod = null;
       SyncStream.syncCursor = null;
       delete globalThis.Hologram.sync;
     });
@@ -2990,50 +2975,6 @@ describe("DataLayer", () => {
       assert.deepStrictEqual(DataLayer.pageCounts(), []);
     });
 
-    describe("after the stream said somebody else signed in", () => {
-      let originalPeriod;
-
-      beforeEach(() => {
-        originalPeriod = IdentityTracker.period;
-        IdentityTracker.period = "period-1";
-        LocalDatabase.reset();
-      });
-
-      afterEach(() => {
-        IdentityTracker.period = originalPeriod;
-      });
-
-      // The tab's tag can still be the previous user's when another tab signed the new one in.
-      it("files nothing while the period lasts", () => {
-        DataLayer.restoreCounts([[key, 42, [TASK]]]);
-
-        assert.deepStrictEqual(LocalDatabase.syncCounts, {});
-      });
-
-      // A page fetched before the change can still mount, and says nothing about who is here now.
-      it("files nothing after a page from before the change mounts", () => {
-        sinon.stub(Deltas, "apply");
-
-        DataLayer.ingestMountData({
-          actorUserId: null,
-          identityPeriod: "period-1",
-          syncRows: {},
-        });
-
-        DataLayer.restoreCounts([[key, 42, [TASK]]]);
-
-        assert.deepStrictEqual(LocalDatabase.syncCounts, {});
-      });
-
-      it("files the counts once a response started a new period", () => {
-        IdentityTracker.period = "period-2";
-
-        DataLayer.restoreCounts([[key, 42, [TASK]]]);
-
-        assert.deepStrictEqual(LocalDatabase.syncCounts, {[key]: 42});
-      });
-    });
-
     describe("before this document has read its store", () => {
       beforeEach(() => {
         DataLayer.isStoreRestored = false;
@@ -3109,24 +3050,6 @@ describe("DataLayer", () => {
           restoreWith({batches: [], cursor: "Nzc4LjA", seq: 0});
 
           assert.deepStrictEqual(LocalDatabase.syncCounts, {});
-        });
-
-        it("files nothing in a period that ended with somebody else", () => {
-          const originalPeriod = IdentityTracker.period;
-
-          DataLayer.restoreCounts([[key, 42, [TASK]]]);
-
-          IdentityTracker.period = "period-1";
-          LocalDatabase.identityEndedPeriod = "period-1";
-
-          try {
-            restoreWith({batches: [], cursor: null, seq: 0});
-
-            assert.deepStrictEqual(LocalDatabase.syncCounts, {});
-          } finally {
-            IdentityTracker.period = originalPeriod;
-            LocalDatabase.identityEndedPeriod = null;
-          }
         });
 
         // Filing trims to the cap, and a page's own counts are kept past it.
