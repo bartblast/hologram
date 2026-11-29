@@ -1015,7 +1015,7 @@ export default class DataLayer {
       return;
     }
 
-    const resumed = Durability.restore(Tabs.leader);
+    const resumed = Durability.restore(Tabs.leader, Tabs.leadsFromStore());
 
     SyncStream.syncCursor = resumed.cursor;
     SyncStream.scheduleRender();
@@ -1210,7 +1210,9 @@ export default class DataLayer {
   // reads itself (see #moveGroup), which a later visit landing between that read and its use
   // must not take instead.
   static restore() {
-    const resumed = $.isStoreRestored ? null : Durability.restore(Tabs.leader);
+    const resumed = $.isStoreRestored
+      ? null
+      : Durability.restore(Tabs.leader, Tabs.leadsFromStore());
 
     $.isStoreRestored = true;
 

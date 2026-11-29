@@ -1742,6 +1742,7 @@ describe("DataLayer", () => {
           [{facts: {}, id: "entity-2", row: stored, type: "MyApp.User"}],
           null,
           "50.7.1700000000000000",
+          true,
         );
 
         assert.deepStrictEqual(
@@ -1990,7 +1991,7 @@ describe("DataLayer", () => {
           await settle();
 
           assert.isTrue(moving.calledBefore(loading));
-          sinon.assert.calledOnceWithExactly(restoring, false);
+          sinon.assert.calledOnceWithExactly(restoring, false, false);
           sinon.assert.calledOnceWithExactly(resumingFrom, 5);
           sinon.assert.calledOnceWithExactly(adopting, resumed.batches);
           sinon.assert.calledOnceWithExactly(readying, false);
@@ -2054,20 +2055,29 @@ describe("DataLayer", () => {
           sinon.assert.notCalled(reconnecting);
         });
 
-        // The lock came to it while it read, so it judges the store as the tab that leads, and the
-        // lead it takes at ready() opens its own stream.
+        // The lock came to it while it read, so it judges whose the store is as the tab that leads,
+        // and the page's rows as one that follows (see Tabs.leadsFromStore). The lead it takes at
+        // ready() opens its own stream.
         it("takes up the store as the leader when handed the lead while it read", async () => {
           Tabs.leader = false;
 
           loading.callsFake(async () => {
             Tabs.leader = true;
+            sinon.stub(Tabs, "leadsFromStore").returns(false);
           });
 
           followToSecondUser();
           await settle();
 
-          sinon.assert.calledOnceWithExactly(restoring, true);
+          sinon.assert.calledOnceWithExactly(restoring, true, false);
           sinon.assert.notCalled(reconnecting);
+        });
+
+        it("takes up the store as one that leads from its place when it led from the join", async () => {
+          followToSecondUser();
+          await settle();
+
+          sinon.assert.calledOnceWithExactly(restoring, true, true);
         });
 
         it("leaves the stream to a lead handed over while it read, though it held sync", async () => {
@@ -2076,6 +2086,7 @@ describe("DataLayer", () => {
 
           loading.callsFake(async () => {
             Tabs.leader = true;
+            sinon.stub(Tabs, "leadsFromStore").returns(false);
           });
 
           followToSecondUser();
@@ -3554,7 +3565,7 @@ describe("DataLayer", () => {
 
       DataLayer.restore();
 
-      sinon.assert.calledOnceWithExactly(restoring, false);
+      sinon.assert.calledOnceWithExactly(restoring, false, false);
       sinon.assert.calledOnceWithExactly(resuming, 5);
       sinon.assert.calledOnceWithExactly(adopting, [batch]);
       sinon.assert.calledOnceWithExactly(posting, {kind: "joined"});
@@ -3570,6 +3581,24 @@ describe("DataLayer", () => {
       // The stream can have opened, and flushed an empty queue, before these batches were taken
       // up - so the sender is woken after them.
       assert.isTrue(flushing.calledAfter(adopting));
+    });
+
+    it("takes up the store as one that leads from its place when it led from the join", () => {
+      const restoring = sinon.stub(Durability, "restore").returns(null);
+
+      DataLayer.restore();
+
+      sinon.assert.calledOnceWithExactly(restoring, true, true);
+    });
+
+    it("judges the page's rows as one that follows when handed the lead while starting", () => {
+      const restoring = sinon.stub(Durability, "restore").returns(null);
+
+      sinon.stub(Tabs, "leadsFromStore").returns(false);
+
+      DataLayer.restore();
+
+      sinon.assert.calledOnceWithExactly(restoring, true, false);
     });
 
     it("does nothing on a visit after the first", () => {

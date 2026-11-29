@@ -639,6 +639,15 @@ export default class Tabs {
     );
   }
 
+  // Whether this tab leads and its stream greets the server from the place it read in the store, or
+  // from an earlier one or nowhere, which brings more again. A lead the group handed it while it
+  // was starting is taken only once it is ready, after what it held is replayed, which can move its
+  // place past the store's (see ready()). A tab that led from its join read the store after any tab
+  // before it was done writing, so a frame it replays moves its place no further than the store's.
+  static leadsFromStore() {
+    return Tabs.leader && !Tabs.#leadWhenReady;
+  }
+
   // Acted on as it arrives, or held until this tab has taken up what it starts with - the rows its
   // own page carried, which go in at the mount, and the rows and batches the browser had stored,
   // which go in just after it. Held the same way while a tab that follows reads the store again

@@ -3546,6 +3546,57 @@ describe("Tabs", () => {
     });
   });
 
+  describe("leadsFromStore()", () => {
+    it("is true in a tab that led from its join", async () => {
+      await Tabs.join(nextGroup(), stubs());
+
+      assert.isTrue(Tabs.leadsFromStore());
+    });
+
+    it("is true in a tab in no group", () => {
+      assert.isTrue(Tabs.leadsFromStore());
+    });
+
+    it("is false in a tab that follows", async () => {
+      const group = nextGroup();
+
+      await holdLeaderLock(group);
+      await Tabs.join(group, stubs());
+
+      assert.isFalse(Tabs.leadsFromStore());
+    });
+
+    // It replays what it held before it takes the lead, which moves its place past the store's.
+    it("is false in a tab handed the lead while starting", async () => {
+      const group = nextGroup();
+      const release = await holdLeaderLock(group);
+
+      await Tabs.join(group, stubs());
+
+      release();
+
+      await waitForEventLoop();
+
+      assert.isTrue(Tabs.leader);
+      assert.isFalse(Tabs.leadsFromStore());
+    });
+
+    it("is false in a tab handed the lead while moving", async () => {
+      const group = nextGroup();
+      const release = await holdLeaderLock(group);
+
+      await Tabs.join(nextGroup(), stubs());
+      await Tabs.move(group);
+
+      release();
+
+      await waitForEventLoop();
+
+      assert.isTrue(Tabs.leader);
+      assert.isFalse(Tabs.leadsFromStore());
+    });
+  });
+
   // What a tab does when its page follows the session to another user (see
   // DataLayer.followIdentity).
   describe("move()", () => {

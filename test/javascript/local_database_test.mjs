@@ -44,7 +44,7 @@ describe("LocalDatabase", () => {
   // rows the page carried (see LocalDatabase.restore).
   const restoreUnderPage = (records, finalSeq = null) => {
     LocalDatabase.noteCarriedPoint("100");
-    LocalDatabase.restore(records, finalSeq, "100.7.1700000000000000");
+    LocalDatabase.restore(records, finalSeq, "100.7.1700000000000000", true);
   };
 
   describe("getRow() and baseRow()", () => {
@@ -1698,7 +1698,7 @@ describe("LocalDatabase", () => {
         carry();
         LocalDatabase.noteCarriedPoint("10");
 
-        LocalDatabase.restore([stored()], 12, "12.7.1700000000000000");
+        LocalDatabase.restore([stored()], 12, "12.7.1700000000000000", true);
 
         assert.deepStrictEqual(
           LocalDatabase.baseRow(PROJECT, "p1"),
@@ -1712,7 +1712,7 @@ describe("LocalDatabase", () => {
       it("writes the stored values when a later frame writes the row", () => {
         carry();
         LocalDatabase.noteCarriedPoint("10");
-        LocalDatabase.restore([stored()], 12, "12.7.1700000000000000");
+        LocalDatabase.restore([stored()], 12, "12.7.1700000000000000", true);
 
         Deltas.apply({patch_entity: {[PROJECT]: [{id: "p1", note: "Final"}]}});
 
@@ -1727,7 +1727,7 @@ describe("LocalDatabase", () => {
       it("puts the stored row over a held one when no page was noted", () => {
         carry();
 
-        LocalDatabase.restore([stored()], 12, "12.7.1700000000000000");
+        LocalDatabase.restore([stored()], 12, "12.7.1700000000000000", true);
 
         assert.equal(LocalDatabase.baseRow(PROJECT, "p1").name, "Website v2");
       });
@@ -1750,7 +1750,7 @@ describe("LocalDatabase", () => {
             LocalDatabase.noteCarriedPoint(point);
           }
 
-          LocalDatabase.restore([stored()], 12, cursor);
+          LocalDatabase.restore([stored()], 12, cursor, true);
 
           assert.equal(LocalDatabase.baseRow(PROJECT, "p1").name, "Website v2");
         });
@@ -1763,7 +1763,7 @@ describe("LocalDatabase", () => {
         LocalDatabase.noteCarriedPoint("10");
         LocalDatabase.noteCarriedPoint("30");
 
-        LocalDatabase.restore([stored()], 12, "12.7.1700000000000000");
+        LocalDatabase.restore([stored()], 12, "12.7.1700000000000000", true);
 
         assert.equal(LocalDatabase.baseRow(PROJECT, "p1").name, "Website v2");
       });
@@ -1776,6 +1776,7 @@ describe("LocalDatabase", () => {
           [stored()],
           12,
           "9007199254740993.7.1700000000000000",
+          true,
         );
 
         assert.equal(LocalDatabase.baseRow(PROJECT, "p1").name, "Website v2");
@@ -1800,6 +1801,7 @@ describe("LocalDatabase", () => {
           ],
           12,
           "12.7.1700000000000000",
+          true,
         );
 
         assert.deepStrictEqual(LocalDatabase.waitingNumbers(PROJECT, "p1"), {
@@ -1818,6 +1820,7 @@ describe("LocalDatabase", () => {
           [stored({server_created_seq: 15, server_updated_seq: 20})],
           12,
           "12.7.1700000000000000",
+          true,
         );
 
         assert.deepStrictEqual(LocalDatabase.waitingNumbers(PROJECT, "p1"), {
@@ -1831,10 +1834,52 @@ describe("LocalDatabase", () => {
         carry();
         LocalDatabase.noteCarriedPoint("10");
 
-        LocalDatabase.restore([stored({}, {})], 12, "12.7.1700000000000000");
+        LocalDatabase.restore(
+          [stored({}, {})],
+          12,
+          "12.7.1700000000000000",
+          true,
+        );
 
         assert.deepStrictEqual(tasks(), ["t1"]);
       });
+    });
+
+    // A follower is told only what the leader hears after it joined, so nothing brings back a
+    // change the store holds and the page lacks.
+    describe("in a tab that follows", () => {
+      for (const [name, seq] of [
+        ["at", "100"],
+        ["below", "99"],
+      ]) {
+        it(`puts the stored row over the page's when the stored place's seq is ${name} its point`, () => {
+          LocalDatabase.putRow(TASK, {id: "t1", title: "Ship it"});
+          LocalDatabase.replaceFacts(TASK, "tags", "t1", ["g1"]);
+          LocalDatabase.markCarried(TASK, "t1");
+          LocalDatabase.noteCarriedPoint("100");
+
+          const replaced = LocalDatabase.restore(
+            [record("t1", {title: "Draft copy"}, {tags: ["g1", "g2"]})],
+            null,
+            `${seq}.7.1700000000000000`,
+            false,
+          );
+
+          assert.isTrue(replaced);
+
+          assert.deepStrictEqual(LocalDatabase.baseRow(TASK, "t1"), {
+            id: "t1",
+            title: "Draft copy",
+          });
+
+          assert.deepStrictEqual(
+            Array.from(LocalDatabase.baseTargetIds(TASK, "tags", "t1")),
+            ["g1", "g2"],
+          );
+
+          assert.deepStrictEqual(LocalDatabase.carriedEntries(), []);
+        });
+      }
     });
 
     describe("whose place isn't past the page's render", () => {
@@ -1852,6 +1897,7 @@ describe("LocalDatabase", () => {
             [record("t1", {title: "Draft copy"})],
             null,
             `${seq}.7.1700000000000000`,
+            true,
           );
 
           assert.strictEqual(LocalDatabase.baseRow(TASK, "t1"), carried);
@@ -1883,6 +1929,7 @@ describe("LocalDatabase", () => {
             [record("t2"), record("t1", {title: "Draft copy"})],
             null,
             "12.7.1700000000000000",
+            true,
           ),
         );
       });
@@ -1896,6 +1943,7 @@ describe("LocalDatabase", () => {
             [record("t1", {title: "Draft copy"})],
             null,
             "12.7.1700000000000000",
+            true,
           ),
         );
       });
@@ -1908,6 +1956,7 @@ describe("LocalDatabase", () => {
             [record("t2", {title: "Draft copy"})],
             null,
             "12.7.1700000000000000",
+            true,
           ),
         );
       });
@@ -1920,6 +1969,7 @@ describe("LocalDatabase", () => {
             [{facts: {}, id: "t1", row: null, type: TASK}],
             null,
             "12.7.1700000000000000",
+            true,
           ),
         );
       });
@@ -1933,6 +1983,7 @@ describe("LocalDatabase", () => {
           [record("t1", {title: "Draft copy"})],
           null,
           "50.7.1700000000000000",
+          true,
         );
 
         return LocalDatabase.baseRow(TASK, "t1").title;
@@ -1947,7 +1998,7 @@ describe("LocalDatabase", () => {
 
       it("is used up by a restore", () => {
         LocalDatabase.noteCarriedPoint("100");
-        LocalDatabase.restore([], null, "50.7.1700000000000000");
+        LocalDatabase.restore([], null, "50.7.1700000000000000", true);
 
         assert.equal(restoreHeld(), "Draft copy");
       });
@@ -1961,7 +2012,7 @@ describe("LocalDatabase", () => {
 
       it("is read again after a restore that used up an unknown one", () => {
         LocalDatabase.noteCarriedPoint(null);
-        LocalDatabase.restore([], null, "50.7.1700000000000000");
+        LocalDatabase.restore([], null, "50.7.1700000000000000", true);
         LocalDatabase.noteCarriedPoint("100");
 
         assert.equal(restoreHeld(), "Ship it");

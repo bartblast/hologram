@@ -134,11 +134,11 @@ export default class LocalDatabase {
   static #syncedTypes = new Set();
 
   // type -> relationship -> source id -> Set of the ids its stored set names and the set held here
-  // doesn't: a set a page filed is kept when the store isn't past the page's render (see
-  // `restore`), and the stored one stays as it was. A pair a cut stream left there would come back
-  // on a later page load, so a drop naming one takes it out of the stored set too (see
-  // `takeStoredFactRemovals`). Only the pair: the holder held here can be older than the stored
-  // one, so it isn't written over it.
+  // doesn't: a set a page filed is kept in a tab that leads from the store when the store isn't
+  // past the page's render (see `restore`), and the stored one stays as it was. A pair a cut stream
+  // left there would come back on a later page load, so a drop naming one takes it out of the
+  // stored set too (see `takeStoredFactRemovals`). Only the pair: the holder held here can be older
+  // than the stored one, so it isn't written over it.
   static #storedOnlyFacts = {};
 
   // What the last frame took out of stored sets, each `{id, relationship, targetIds, type}`, until
@@ -936,28 +936,36 @@ export default class LocalDatabase {
   }
 
   // Fills the database with what a previous page load left in durable storage, given with the final
-  // point and the place written down with it.
+  // point and the place written down with it, and whether this tab leads from that place (see
+  // Tabs.leadsFromStore).
   //
   // A row only the store holds is filed as stored. A row held already is one a page carried, and
-  // which of the two copies stays depends on where the stored place is. The tab resumes from that
-  // place, and the stream tells it everything after the place again, so a copy is safe to keep when
-  // every change it lacks is after the place:
+  // which of the two copies stays depends on what the tab is told after this. A copy is safe to
+  // keep when every change it lacks reaches the tab again. The stored record always is: it
+  // holds every frame up to the stored place, and what follows comes from the server to a leader,
+  // and as frames to a follower. A follower joins before it reads the store, and a frame is posted
+  // only once it is stored, so each is in what it read or held for it (see DataLayer.boot). The
+  // page's copy can lack changes the store holds, and is safe only when those come again:
   //
-  // - the stored record always is: it was written from frames up to the stored place, so whatever
-  //   it lacks comes again.
-  // - the page's copy is when the stored place isn't past the point its render read at. Every save
-  //   numbered at or below that point had ended when the render read, so the page lacks only
-  //   changes numbered above it, which are after the place.
+  // - a tab that leads from the stored place greets the server from it, and the server reads again
+  //   every row that moved after it. Every save numbered at or below the point the page's render
+  //   read at had ended when the render read, so the page lacks only changes numbered above the
+  //   point. When the stored place isn't past the point, those all moved after the place and come
+  //   again.
+  // - a tab that follows is told only what the leader hears after it joined, and the store's place
+  //   can lag the rows it holds, since a frame can carry a row read later than the place it names.
+  //   Nothing has to bring back what the page lacks then. The same goes for a tab handed the lead
+  //   while it was starting: it replays what it held first, and greets from where that left it.
   //
-  // So when the store is past the page - the place's seq, which leads the cursor (see
-  // Hologram.Sync.Cursor), above the lowest noted point - a held row takes its stored record whole:
-  // values, numbers and every stored set. A set the page stated and the store has none for stays.
-  // The same goes when either side can't be read, and when nothing was noted. The user row a follow
-  // files is read outside any render, so the follow notes it as unknown (see
-  // DataLayer.followIdentity). Keeping the store is always safe, keeping the page isn't. Kept under
-  // a store past the page, the stored copy can be older than the page's when the render also saw
-  // saves numbered above the point, and the screen shows its values until the stream sends what
-  // follows the place.
+  // So a tab that leads from the stored place takes the stored record of a held row whole - values,
+  // numbers and every stored set - when the store is past the page: the place's seq, which leads
+  // the cursor (see Hologram.Sync.Cursor), is above the lowest noted point, either side can't be
+  // read, or nothing was noted. Any other tab always does. A set the page stated and the store has
+  // none for stays. The user row a follow files is read outside any render, so the follow notes it
+  // as unknown (see DataLayer.followIdentity). Keeping the store is always safe, keeping the page
+  // isn't. The stored copy can be older than the page's when the render also saw saves the store
+  // doesn't hold yet, and the screen shows its values until the stream or the leader's frames bring
+  // them.
   //
   // Otherwise the page's row wins on its values, and a stored set fills only a relationship the
   // page filed none for: a page's row states the target sets of the relationships its query
@@ -979,8 +987,13 @@ export default class LocalDatabase {
   //
   // Answers whether a stored record went over a held row, since the screen shows the page's values
   // until something renders it again.
-  static restore(records, finalSeq = null, cursor = null) {
-    const ahead = LocalDatabase.#isStoreAhead(cursor);
+  static restore(
+    records,
+    finalSeq = null,
+    cursor = null,
+    leadsFromStore = false,
+  ) {
+    const ahead = !leadsFromStore || LocalDatabase.#isStoreAhead(cursor);
     let replaced = false;
 
     LocalDatabase.#carriedPoint = null;

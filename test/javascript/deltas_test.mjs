@@ -931,7 +931,12 @@ describe("Deltas", () => {
 
       beforeEach(() => {
         LocalDatabase.noteCarriedPoint("100");
-        LocalDatabase.restore([storedProject], null, "100.7.1700000000000000");
+        LocalDatabase.restore(
+          [storedProject],
+          null,
+          "100.7.1700000000000000",
+          true,
+        );
       });
 
       it("takes the pair out of the stored set", () => {
@@ -1153,6 +1158,7 @@ describe("Deltas", () => {
           ],
           null,
           "100.7.1700000000000000",
+          true,
         );
 
         Deltas.apply(keepList(TASK, ["t1", "t2"]));

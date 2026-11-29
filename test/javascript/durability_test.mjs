@@ -2855,6 +2855,38 @@ describe("Durability", () => {
       assert.equal(restoring.firstCall.args[2], "place-1");
     });
 
+    // Which copy of a row stays rests on the place the tab resumes from, not on who leads now.
+    for (const [leader, leadsFromStore] of [
+      [true, true],
+      [true, false],
+      [false, false],
+    ]) {
+      it(`tells the database whether the tab leads from the store (leader: ${leader}, from the store: ${leadsFromStore})`, async () => {
+        await seedPreviousLoad();
+        await Durability.open();
+        await Durability.load();
+
+        const restoring = sinon.spy(LocalDatabase, "restore");
+
+        Durability.restore(leader, leadsFromStore);
+
+        sinon.assert.calledOnce(restoring);
+        assert.strictEqual(restoring.firstCall.args[3], leadsFromStore);
+      });
+    }
+
+    it("refuses rows as the leader when it leads, though not from the store", async () => {
+      await seedPreviousLoad({cursor: undefined});
+      await Durability.open();
+      await Durability.load();
+
+      const restoring = sinon.spy(LocalDatabase, "restore");
+
+      Durability.restore(true, false);
+
+      sinon.assert.notCalled(restoring);
+    });
+
     it("answers whether the database put a stored record over a page's row", async () => {
       await seedPreviousLoad();
       await Durability.open();
