@@ -24,8 +24,8 @@ import IdentityTracker from "./identity_tracker.mjs";
 // The asks end after a few seconds, and a login's reply can take longer. So a tab posts a tag
 // again when a response names it after its tracker moved to it some other way: the response came
 // with its cookie, so the other tabs' asks now answer the new tag. A tab whose run gave up still
-// holds the previous tag, and the second post starts it on a new run. A tag is posted twice at
-// most, and once when a response is what moved the tracker.
+// holds the previous tag, and the second post starts it on a new run. Each move of the tracker
+// posts its tag twice at most, and once when a response is what moved it.
 //
 // No tab posts back and forth: a tab posts only when its tracker moves or a response confirms its
 // tag, and a tab that already holds the tag only runs the catch-up, which moves no tracker by
@@ -39,7 +39,8 @@ export default class IdentityBroadcast {
   // it before its identity check, and opens the channel only if it wasn't left again meanwhile.
   static leaveCount = 0;
 
-  // The last tag posted after its cookie landed.
+  // The tag posted after its cookie landed, while the tracker stays on it. A tag the tracker comes
+  // back to is confirmed anew.
   static #confirmedTag = null;
 
   // The tags posted while a run was under way, in the order they came (see receive).
@@ -195,7 +196,10 @@ export default class IdentityBroadcast {
     $.channel = new BroadcastChannel($.CHANNEL_NAME);
     $.channel.onmessage = (event) => $.receive(event.data);
 
-    IdentityTracker.onChange = (tag) => $.post(tag);
+    IdentityTracker.onChange = (tag) => {
+      $.#confirmedTag = null;
+      $.post(tag);
+    };
 
     $.#confirmedTag = IdentityTracker.tag;
 

@@ -180,6 +180,18 @@ describe("IdentityBroadcast", () => {
       assert.deepStrictEqual(posts(), ["5.ann", "6.bob"]);
     });
 
+    // The tracker came back to the tag before its cookie did.
+    it("posts a tag again when a response names it after the tracker left it and came back", () => {
+      IdentityBroadcast.start();
+      IdentityTracker.observe("6.bob");
+      IdentityTracker.observe("5.ann");
+
+      Client.observeIdentity(responseNaming("5.ann"));
+      Client.observeIdentity(responseNaming("5.ann"));
+
+      assert.deepStrictEqual(posts(), ["5.ann", "6.bob", "5.ann", "5.ann"]);
+    });
+
     it("posts the document's tag again for no response", () => {
       IdentityBroadcast.start();
 
