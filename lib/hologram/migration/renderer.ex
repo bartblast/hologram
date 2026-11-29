@@ -488,7 +488,7 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp name_op(:rename_column, table, from, to) do
-    [%{op: :rename_column, table: table, from: from, to: to}]
+    [%{op: :rename_column, table: table, from: from, to: to, revisions: true}]
   end
 
   defp name_op(kind, _table, from, to), do: [%{op: kind, from: from, to: to}]
