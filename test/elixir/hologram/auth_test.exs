@@ -52,6 +52,7 @@ defmodule Hologram.AuthTest do
   alias Hologram.Test.Fixtures.Policy.Module5
   alias Hologram.Test.Fixtures.Policy.Module58, as: ChangedProject
   alias Hologram.Test.Fixtures.Policy.Module59, as: ChangedTask
+  alias Hologram.Test.Fixtures.Policy.Module64
   alias Hologram.Test.Fixtures.Policy.Module8
   alias Hologram.Test.Fixtures.Policy.Module9, as: SelfParent
   alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersModule18
@@ -1140,6 +1141,48 @@ defmodule Hologram.AuthTest do
       assert_error MisuseError, expected_msg, fn ->
         can?("02wSyz8E9khZO7aC2RayBN", {:grant_role, :editr}, %Module1{public: true})
       end
+    end
+  end
+
+  # A row not stored yet that references its own id leads to itself, the row a create inserts.
+  describe "can?/3 for a reference to the row's own id" do
+    test "judges a row not stored yet on its own values" do
+      user = create_user("user_own_id_1@example.com")
+      id = Entity.generate_id()
+
+      assert can?(user, :create, %Module64{id: id, archived: false, parent_id: id})
+      refute can?(user, :create, %Module64{id: id, archived: true, parent_id: id})
+    end
+
+    test "judges a stored row on its stored values" do
+      user = create_user("user_own_id_2@example.com")
+      id = Entity.generate_id()
+
+      stored =
+        %{id: id, archived: false, parent_id: id}
+        |> Module64.new()
+        |> DB.create!()
+
+      assert can?(user, :create, %{stored | archived: true})
+    end
+
+    test "follows a chain on through the row not stored yet" do
+      id = Entity.generate_id()
+      project_id = Entity.generate_id()
+      entity = %Module64{id: id, parent_id: id, project_id: project_id}
+
+      assert chain_target_id(entity, [:parent, :project]) == project_id
+    end
+
+    test "reads a reference to the same id on another type from the database" do
+      user = create_user("user_own_id_3@example.com")
+      id = Entity.generate_id()
+
+      %{id: id, archived: true}
+      |> ChangedProject.new()
+      |> DB.create!()
+
+      refute can?(user, :create, %Module64{id: id, project_id: id})
     end
   end
 

@@ -115,8 +115,9 @@ defmodule Hologram.Auth do
   and hasn't written yet, a check on, or delegating to, a row the browser created that the server
   hasn't sent back with its verdicts, a check about another user, or about a visitor in a signed-in
   session, a check while a write of the browser's the server hasn't answered names a type the
-  operation's rules read, and a rule delegating `:create` to a row whose create rules read a row the
-  browser doesn't hold.
+  operation's rules read, a check on a row held from before the rules changed, until sync sends it
+  again, and a rule delegating `:create` to a row whose create rules read a row the browser doesn't
+  hold.
   """
   @spec can?(struct | Server.identity_id() | nil, atom | {atom, atom | list(atom)}, struct) ::
           boolean
@@ -1108,23 +1109,32 @@ defmodule Hologram.Auth do
   end
 
   # The row a chain of to-one relationships leads to, read with the given options, or nil at the
-  # first reference that is empty or names a row that is gone.
+  # first reference that is empty or names a row that is gone. A reference to the row's own id on
+  # its own type that finds no stored row names the row being created, so it leads to the row in
+  # hand: no other transaction can commit a row under that id, since the insert would collide with
+  # it. A stored row is found by the read, so the reference leads to it as stored.
   defp chain_row(nil, _relationship_names, _read_opts), do: nil
 
   defp chain_row(entity, [], _read_opts), do: entity
 
-  defp chain_row(entity, [relationship_name | rest], read_opts) do
+  defp chain_row(%entity_type{} = entity, [relationship_name | rest], read_opts) do
     case related_id(entity, relationship_name) do
       nil ->
         nil
 
       target_id ->
-        entity.__struct__
-        |> relationship_target(relationship_name)
+        target_type = relationship_target(entity_type, relationship_name)
+
+        target_type
         |> EntityOperations.get(target_id, read_opts)
+        |> own_row_if_missing(entity, target_type, target_id)
         |> chain_row(rest, read_opts)
     end
   end
+
+  defp own_row_if_missing(nil, %entity_type{id: id} = entity, entity_type, id), do: entity
+
+  defp own_row_if_missing(row, _entity, _target_type, _target_id), do: row
 
   # The creator's own grant, arriving beside the create that earned it: the acting user taking a
   # role the type declares granted_to: :creator, on a row an earlier write of this same batch made.

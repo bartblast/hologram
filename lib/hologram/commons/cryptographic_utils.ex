@@ -48,4 +48,23 @@ defmodule Hologram.Commons.CryptographicUtils do
     |> binary_part(0, bytes)
     |> Base.encode16(case: :lower)
   end
+
+  @doc """
+  Calculates the HMAC-SHA256 of the input data under the given key and returns its first `bytes`
+  bytes as a lowercase hex string - two characters per byte kept. The keyed counterpart of
+  `short_digest/2`, for an identity only the holder of the key can compute or check a guess of.
+  `bytes` is 1 to 32, the size of a SHA-256.
+
+  ## Examples
+
+      iex> short_hmac("key", "Hologram", 4)
+      "411b22ac"
+  """
+  @spec short_hmac(binary, binary, pos_integer) :: String.t()
+  def short_hmac(key, data, bytes) when is_integer(bytes) and bytes >= 1 and bytes <= 32 do
+    :hmac
+    |> :crypto.mac(:sha256, key, data)
+    |> binary_part(0, bytes)
+    |> Base.encode16(case: :lower)
+  end
 end
