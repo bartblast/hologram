@@ -49,6 +49,22 @@ defmodule Hologram.Migration.RendererTest do
       end
     end
 
+    test "refuses a create one, which nothing applies yet", %{pre_model: pre_model} do
+      op = %{
+        op: :add_relationship,
+        entity: MyApp.Task,
+        name: :address,
+        type: MyApp.Task,
+        opts: [optional: true, backfill: %Value{term: {:create, [title: {:name, [:title]}]}}],
+        line: 7
+      }
+
+      assert_raise Hologram.CompileError,
+                   "the backfill of :address on MyApp.Task (line 7) creates rows, which a " <>
+                     "migration doesn't apply yet",
+                   fn -> render([op], pre_model) end
+    end
+
     test "refuses a constant breaking a declared rule", %{pre_model: pre_model} do
       op = %{
         op: :add_attribute,

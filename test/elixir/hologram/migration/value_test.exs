@@ -626,6 +626,38 @@ defmodule Hologram.Migration.ValueTest do
       end
     end
 
+    test "passes a create term" do
+      value = %Value{term: {:create, [street: {:name, [:street]}, trip: {:name, [:id]}]}}
+      ops = [%{op: :add_relationship, opts: [backfill: value], line: 3}]
+
+      assert Value.validate_ops!(ops, "app/migrations/20260813091522.ex") == :ok
+    end
+
+    for {label, value} <- [
+          {"a create of none", %Value{term: {:create, []}}},
+          {"a create that is an improper list",
+           %Value{term: {:create, [{:a, {:value, 1}} | :b]}}},
+          {"a create with a key that is no atom", %Value{term: {:create, [{"a", {:value, 1}}]}}},
+          {"a create with an item that is no pair", %Value{term: {:create, [:a]}}},
+          {"a create repeating a key",
+           %Value{term: {:create, [a: {:name, [:a]}, a: {:name, [:b]}]}}},
+          {"a create with a value lowering can't produce",
+           %Value{term: {:create, [a: {:function, File, :rm_rf!, []}]}}},
+          {"a create nested in a create",
+           %Value{term: {:create, [a: {:create, [b: {:name, [:b]}]}]}}},
+          {"a create nested in a word",
+           %Value{term: {:coalesce, [{:create, [a: {:name, [:a]}]}, {:name, [:b]}]}}},
+          {"a create with args", %Value{args: [:a], term: {:create, [a: {:name, [:a]}]}}}
+        ] do
+      test "refuses #{label}" do
+        ops = [%{op: :add_relationship, opts: [backfill: unquote(Macro.escape(value))], line: 3}]
+
+        assert_raise Hologram.CompileError, fn ->
+          Value.validate_ops!(ops, "app/migrations/20260813091522.ex")
+        end
+      end
+    end
+
     test "a migration can't hand-write a term through a pin" do
       body = """
       change_entity MyApp.Trip do
@@ -936,6 +968,150 @@ defmodule Hologram.Migration.ValueTest do
     test "refuses the wrong arity" do
       assert refusal("most_common(tags)") ==
                "most_common takes a relationship and an attribute, got: most_common(tags)"
+    end
+  end
+
+  describe "lower/2, create" do
+    defp create_fn_refusal(expression, extra \\ "") do
+      body = """
+      #{extra}
+      change_entity MyApp.Trip do
+        add_relationship :address, MyApp.Address, optional: true, backfill: #{expression}
+      end
+      """
+
+      error =
+        assert_raise Hologram.CompileError, fn ->
+          compile_migration("20260813091522", body)
+        end
+
+      error.message
+    end
+
+    test "lowers each member's value, in the order written" do
+      assert term(~s|create(street: street, city: owner.city, country: "PL")|) ==
+               {:create,
+                [
+                  street: {:name, [:street]},
+                  city: {:name, [:owner, :city]},
+                  country: {:value, "PL"}
+                ]}
+    end
+
+    test "lowers a value in the words" do
+      assert term(~s|create(label: coalesce(nickname, "none"), stops: count(stops))|) ==
+               {:create,
+                [
+                  label: {:coalesce, [{:name, [:nickname]}, {:value, "none"}]},
+                  stops: {:count, {:relationship, [:stops]}}
+                ]}
+    end
+
+    test "lowers a pinned value as a value" do
+      assert term("create(country: ^String.upcase(\"pl\"))") ==
+               {:create, [country: {:value, "PL"}]}
+    end
+
+    test "takes the keyword list in brackets" do
+      assert term("create([street: street])") == term("create(street: street)")
+    end
+
+    test "takes no args" do
+      assert %Value{args: []} = backfill("create(street: street)")
+    end
+
+    test "piped and unpiped spellings lower to one term" do
+      assert term("[street: street] |> create()") == term("create(street: street)")
+    end
+
+    test "refuses no argument" do
+      assert refusal("create()") ==
+               "create takes the target's members as a keyword list, like " <>
+                 "create(street: street, city: city), got: create()"
+    end
+
+    test "refuses an empty list" do
+      assert refusal("create([])") =~ "create takes the target's members as a keyword list"
+    end
+
+    test "refuses a list that isn't a keyword list" do
+      assert refusal("create([street])") =~ "create takes the target's members as a keyword list"
+    end
+
+    test "refuses an argument that isn't a list" do
+      assert refusal("create(street)") =~ "create takes the target's members as a keyword list"
+    end
+
+    test "refuses a pinned list" do
+      assert refusal("create(^[street: 1])") =~
+               "create takes the target's members as a keyword list"
+    end
+
+    test "refuses two arguments" do
+      assert refusal("create([street: street], [city: city])") =~
+               "create takes the target's members as a keyword list"
+    end
+
+    test "refuses a repeated key" do
+      assert refusal("create(street: street, street: city)") ==
+               "create names street more than once, got: create(street: street, street: city)"
+    end
+
+    test "refuses a nil value naming leaving the member out" do
+      assert refusal("create(street: street, city: nil)") ==
+               "create leaves a member nil when it's left out, got: city: nil - leave city out"
+    end
+
+    test "refuses a value that is no word" do
+      assert refusal("create(street: upcase(street))") =~ "upcase/1 is no backfill word"
+    end
+
+    test "refuses a value of the surrounding code left unpinned" do
+      assert refusal("create(street: @street)") =~ "pinned: ^@street"
+    end
+
+    test "refuses a create nested in a word" do
+      assert refusal("coalesce(create(street: street), owner)") ==
+               "create is the whole backfill, never part of another value, got: " <>
+                 "create(street: street) - write backfill: create(...)"
+    end
+
+    test "refuses a create nested in another create" do
+      assert refusal("create(owner: create(name: name))") =~
+               "create is the whole backfill, never part of another value"
+    end
+
+    test "refuses a create in a fn body marked as a query" do
+      assert create_fn_refusal("fn street -> query(create(street: street)) end") =~
+               "create is written bare as the whole backfill, never in a fn"
+    end
+
+    test "refuses a create nested in a fn body's words" do
+      assert create_fn_refusal(~s|fn street -> coalesce(create(street: street), "x") end|) =~
+               "create is written bare as the whole backfill, never in a fn"
+    end
+
+    test "refuses a fn body that is a create" do
+      assert create_fn_refusal("fn street -> create(street: street) end") ==
+               "create is written bare as the whole backfill, never in a fn, got: " <>
+                 "create(street: street) - its values read the row's fields by name, so write " <>
+                 "backfill: create(...)"
+    end
+
+    test "leaves a fn body calling the migration's own create/1 to run as Elixir" do
+      body = """
+      defp create(fields), do: fields[:street]
+
+      change_entity MyApp.Trip do
+        add_attribute :value, :string, backfill: fn street -> create(street: street) end
+      end
+      """
+
+      module = compile_migration("20260813091522", body)
+      [op] = module.__hologram_migration__().ops
+
+      assert %Value{term: {:function, ^module, :__backfill_0__, [:street]}} = op.opts[:backfill]
+      assert module.__backfill_0__("Main") == "Main"
     end
   end
 

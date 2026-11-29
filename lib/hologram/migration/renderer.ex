@@ -74,6 +74,8 @@ defmodule Hologram.Migration.Renderer do
     # before it, so the chunks skip that check. They keep the others, which hold per chunk.
     _validated_model = Model.fold(pre_model, logical_ops)
 
+    validate_no_creates!(logical_ops)
+
     # Judged here rather than in the fold, which every boot runs over the applied history: a rule
     # that tightens in a later release must not stop a database that already applied the file.
     Check.validate_ops!(logical_ops, pre_model)
@@ -1400,6 +1402,19 @@ defmodule Hologram.Migration.Renderer do
     error in Hologram.CompileError ->
       validate_recreated_targets_free!(model, chunk, created_later)
       raise_apart!(cuts, Exception.message(error))
+  end
+
+  # A create backfill lowers and validates, but nothing applies it yet.
+  defp validate_no_creates!(logical_ops) do
+    for op <- logical_ops,
+        {:ok, %Value{term: {:create, _pairs}}} <- [Value.fetch_backfill(op)] do
+      raise Hologram.CompileError,
+        message:
+          "the backfill of #{inspect(op.name)} on #{inspect(op.entity)} (line #{op.line}) " <>
+            "creates rows, which a migration doesn't apply yet"
+    end
+
+    :ok
   end
 
   defp validate_targets_standing!(model, created_later, cuts) do

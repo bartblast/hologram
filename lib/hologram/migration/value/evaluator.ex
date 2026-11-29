@@ -33,6 +33,9 @@ defmodule Hologram.Migration.Value.Evaluator do
     |> Value.normalize_constant(Resolver.codec_type(type))
   end
 
+  # A create backfill makes rows of another type, which no reading of one row gives.
+  def evaluate({:create, _pairs} = term, _row), do: refuse_create!(term)
+
   def evaluate({:value, value, _type}, _row), do: value
 
   def evaluate({:name, path, _type}, row), do: read_path(row, path)
@@ -76,6 +79,8 @@ defmodule Hologram.Migration.Value.Evaluator do
   """
   @spec reads(Resolver.resolved()) :: %{(atom | {module, atom}) => map}
   def reads({:function, _module, _function, _args, _type}), do: %{}
+
+  def reads({:create, _pairs} = term), do: refuse_create!(term)
 
   def reads({:value, _value, _type}), do: %{}
 
@@ -140,6 +145,13 @@ defmodule Hologram.Migration.Value.Evaluator do
   defp read_set(row, {:referencing, type, ref}), do: Map.get(row, {type, ref}, [])
 
   defp read_set(row, {:relationship, path}), do: read_path_set(row, path)
+
+  @spec refuse_create!(tuple) :: no_return
+  defp refuse_create!(term) do
+    raise ArgumentError,
+          "a create backfill makes rows of another type, which running a backfill on one row " <>
+            "doesn't do, got: #{inspect(term)}"
+  end
 
   defp set_reads({:referencing, type, ref}), do: %{{type, ref} => %{}}
 
