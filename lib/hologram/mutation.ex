@@ -17,6 +17,11 @@ defmodule Hologram.Mutation do
   # write it starts at - and a refusal the EVALUATOR made is then kept, the batch as it arrived
   # beside its answer, for the session that sent it. So is a batch holding a date or datetime this
   # server can't read, which is refused before any transaction.
+  #
+  # A batch built against an older model of this app's migration history is rewritten into the
+  # batch a current client would have sent (see `Hologram.Mutation.Translation`) and then runs as
+  # any other does, judged by the same rules. Its answer goes back in the batch's own terms: the
+  # positions of its writes as it sent them, and its fields under the names it spelled them by.
 
   require Logger
 
@@ -33,12 +38,15 @@ defmodule Hologram.Mutation do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Entity.Validator
+  alias Hologram.Migration.History
   alias Hologram.Mutation.Envelope
   alias Hologram.Mutation.Record
   alias Hologram.Mutation.Ref
+  alias Hologram.Mutation.Translation
   alias Hologram.Mutation.Write
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
+  alias Hologram.Sync.Lens
   alias Hologram.Sync.WireData
 
   # How far ahead of this node's wall clock a writer's stamp may run. A stamp is stored as given -
@@ -58,6 +66,7 @@ defmodule Hologram.Mutation do
           | :forged_client
           | :not_found
           | :unstorable
+          | {:untranslatable, String.t()}
           | %Hologram.AccessDeniedError{}
           | map
 
@@ -74,11 +83,12 @@ defmodule Hologram.Mutation do
   @spec run(map, Server.t()) :: {:ok, map} | {:invalid, String.t()}
   def run(raw, server_struct) do
     cond do
-      # Checked before anything is parsed: a client built against another model is told exactly
-      # that, rather than tripping over a field name its model no longer has.
+      # Checked before anything is parsed: a client built against another model has its batch
+      # rewritten into this model's names first, rather than tripping over a field name its model
+      # no longer has.
       not is_binary(raw["model_hash"]) -> {:invalid, "model_hash must be a string"}
-      raw["model_hash"] != Model.hash() -> {:ok, rejection(nil, :stale_build)}
-      true -> parse_and_apply(raw, server_struct)
+      raw["model_hash"] != Model.hash() -> translate_and_apply(raw, server_struct)
+      true -> parse_and_apply(raw, server_struct, nil)
     end
   end
 
@@ -107,11 +117,11 @@ defmodule Hologram.Mutation do
   # The record keys a batch by its sender as the data layer stores a user, so a user id no user
   # entity can have - an app's own serial id - is recorded as nobody, a visitor's batch. The writes
   # still run under the user id itself, which is acting and so judged rather than trusted.
-  defp apply_batch(envelope, raw, server_struct) do
+  defp apply_batch(envelope, raw, server_struct, translation) do
     record_actor_id = Auth.canonical_id(server_struct.user_id)
 
     case recorded_answer(envelope, record_actor_id) do
-      nil -> apply_new_batch(envelope, raw, server_struct, record_actor_id)
+      nil -> apply_new_batch(envelope, raw, server_struct, record_actor_id, translation)
       answer -> answer
     end
   end
@@ -189,7 +199,7 @@ defmodule Hologram.Mutation do
   # each other's authority away, or its row writes crossing another batch's - is applied again
   # from its claim. A write whose authority is gone by then is refused, the answer it would have
   # got a moment later, and the client hears a refusal rather than a failed request.
-  defp apply_in_transaction(envelope, record_actor_id) do
+  defp apply_in_transaction(envelope, record_actor_id, translation) do
     Connection.retry_on_deadlock(fn ->
       Record.claim!(
         envelope.replica_id,
@@ -198,20 +208,23 @@ defmodule Hologram.Mutation do
         envelope.model_hash
       )
 
-      result = apply_writes(envelope.writes)
+      result =
+        envelope.writes
+        |> apply_writes()
+        |> put_left_out(translation)
 
-      Record.complete!(envelope.replica_id, envelope.seq, result)
+      Record.complete!(envelope.replica_id, envelope.seq, recorded_result(result, translation))
 
       result
     end)
   end
 
-  defp apply_new_batch(envelope, raw, server_struct, record_actor_id) do
+  defp apply_new_batch(envelope, raw, server_struct, record_actor_id, translation) do
     ref = %{replica_id: envelope.replica_id, seq: envelope.seq}
 
     result =
       Context.with_actor(server_struct.user_id, fn ->
-        Ref.with_ref(ref, fn -> apply_in_transaction(envelope, record_actor_id) end)
+        Ref.with_ref(ref, fn -> apply_in_transaction(envelope, record_actor_id, translation) end)
       end)
 
     # A refusal reaches here as the transaction's rollback reason, which is what took the batch's
@@ -224,7 +237,7 @@ defmodule Hologram.Mutation do
         answer_from_race(envelope, record_actor_id)
 
       {:error, {:rejected, index, reason}} ->
-        keep_refused(envelope, raw, record_actor_id, index, reason)
+        keep_refused(envelope, raw, record_actor_id, refusal(index, reason, translation))
     end
   end
 
@@ -488,6 +501,12 @@ defmodule Hologram.Mutation do
   # browser records a call's edges in a map keyed by the edge.
   defp edge_ops(followers), do: Map.new(followers, &Write.edge_op/1)
 
+  defp existing_atom(name) do
+    String.to_existing_atom(name)
+  rescue
+    ArgumentError -> nil
+  end
+
   # Asked only about fields an envelope already admitted, so unlike the parser's own map this one
   # needs no server-only filter - it answers what type a field holds, for every field there is.
   defp field_types(entity_type) do
@@ -525,6 +544,29 @@ defmodule Hologram.Mutation do
   defp gone_entry(%Write{op: :create}, :row), do: %{"$withheld" => true}
 
   defp gone_entry(_write, _spec), do: nil
+
+  # A parse refusing a rewritten batch's write refuses what the rewriting made of it, which a resend
+  # would make again: answered as a bad request, it would hold the browser's queue for good. So it
+  # is a refusal of that write, named by its place in the batch as sent, and kept like any other.
+  # Anything wrong outside the writes was wrong as the batch arrived.
+  defp invalid(message, _raw, _server_struct, nil), do: {:invalid, message}
+
+  defp invalid(message, raw, server_struct, translation) do
+    with [_message, index, detail] <- Regex.run(~r/\Awrite (\d+): (.*)\z/s, message),
+         {:ok, identity} <- Envelope.identity(raw) do
+      position = Enum.at(translation.info.positions, String.to_integer(index))
+      reason = {:untranslatable, "write #{position}: #{detail}"}
+
+      keep_refused(
+        identity,
+        raw,
+        Auth.canonical_id(server_struct.user_id),
+        rejection(position, reason)
+      )
+    else
+      _not_a_write -> {:invalid, message}
+    end
+  end
 
   # The columns of an update's answer, or nothing when none are to come back.
   defp kept_columns([]), do: nil
@@ -585,21 +627,15 @@ defmodule Hologram.Mutation do
   # this one was refused, and the record is what every arrival has to agree with. Keeping a refusal
   # waits for an arrival still running. A visitor's refusal keeps nothing, so it has nothing to wait
   # on and sees only an arrival that has already finished.
-  defp keep_refused(envelope, raw, actor_id, index, reason) do
-    answer = rejection(index, reason)
-
+  #
+  # The batch is named by its identity - an envelope, or what an unparsed batch says of itself - and
+  # the batch kept is the one that arrived, before any rewriting into the current model's names.
+  defp keep_refused(batch, raw, actor_id, answer) do
     if actor_id do
-      Record.refuse!(
-        envelope.replica_id,
-        envelope.seq,
-        actor_id,
-        envelope.model_hash,
-        raw,
-        answer
-      )
+      Record.refuse!(batch.replica_id, batch.seq, actor_id, batch.model_hash, raw, answer)
     end
 
-    recorded_answer(envelope, actor_id) || {:ok, answer}
+    recorded_answer(batch, actor_id) || {:ok, answer}
   end
 
   defp lock_row(write, index) do
@@ -622,6 +658,84 @@ defmodule Hologram.Mutation do
     end)
   end
 
+  # A rewritten batch's confirmation in the batch's own terms. Each write's entries go under the
+  # place it had in the batch as sent, merged when one write became several. A dropped value takes
+  # the field name and value the write gave it. A kept row goes through the lens the batch's model
+  # is served by, the way a frame would reach its tab - left out when there is none, or when the
+  # rewritten writes to say what type each row is are gone, as on a replay after a deploy since:
+  # answered with nothing in its place, the browser keeps what it holds. A withheld row names no
+  # field, so it is answered withheld either way, which keeps the browser off the write's row.
+  defp old_answer(%{"status" => "confirmed"} = answer, translation) do
+    positions = translation.info.positions
+
+    dropped =
+      Enum.reduce(answer["dropped"], %{}, fn {key, values}, acc ->
+        position = position_key(positions, String.to_integer(key))
+        old_values = old_dropped(values, position, translation)
+
+        Map.update(acc, position, old_values, &Map.merge(&1, old_values))
+      end)
+
+    %{answer | "dropped" => dropped, "kept" => old_kept(answer["kept"], translation)}
+  end
+
+  defp old_answer(answer, _translation), do: answer
+
+  defp old_dropped(values, position, translation) do
+    names = Map.get(translation.info.names, position, %{})
+    entry = Enum.at(translation.raw["writes"], String.to_integer(position))
+
+    Map.new(values, fn {name, value} ->
+      old_name = Map.get(names, name, name)
+
+      case entry do
+        %{"data" => %{^old_name => old_value}} -> {old_name, old_value}
+        _filled -> {old_name, value}
+      end
+    end)
+  end
+
+  defp old_kept(kept, _translation) when kept == %{}, do: %{}
+
+  defp old_kept(kept, %{translated: %{"writes" => writes}} = translation) do
+    case Lens.for_hash(translation.raw["model_hash"]) do
+      {:ok, lens} ->
+        Enum.reduce(kept, %{}, &put_old_kept(&1, &2, lens, writes, translation.info.positions))
+
+      :error ->
+        old_withheld(kept, translation.info.positions)
+    end
+  end
+
+  defp old_kept(kept, translation), do: old_withheld(kept, translation.info.positions)
+
+  defp old_withheld(kept, positions) do
+    for {key, %{"$withheld" => true} = entry} <- kept,
+        into: %{},
+        do: {position_key(positions, String.to_integer(key)), entry}
+  end
+
+  defp put_old_kept({key, entry}, acc, lens, writes, positions) do
+    index = String.to_integer(key)
+    position = position_key(positions, index)
+
+    case old_kept_entry(lens, Enum.at(writes, index)["type"], entry) do
+      nil -> acc
+      old_entry -> Map.update(acc, position, old_entry, &Map.merge(&1, old_entry))
+    end
+  end
+
+  defp old_kept_entry(_lens, _label, %{"$withheld" => true} = entry), do: entry
+
+  defp old_kept_entry(lens, label, entry) do
+    delta = %{data: wire_atoms(entry), id: nil, op: :patch_entity, type: label}
+
+    case Lens.message(lens, {:sync_deltas, nil, [delta], nil, nil}) do
+      {:sync_deltas, nil, [%{data: data}], nil, nil} -> stringify(data)
+      _dropped -> nil
+    end
+  end
+
   defp parse(raw) do
     case Envelope.parse(raw) do
       {:ok, envelope} -> {:ok, envelope}
@@ -636,20 +750,39 @@ defmodule Hologram.Mutation do
   # back. An anonymous session's record has no actor and matches only another anonymous one, which
   # is the same rule rather than an exception to it - and so does the record of a user id no user
   # entity can have, which holds no actor either.
-  defp parse_and_apply(raw, server_struct) do
+  #
+  # A batch rewritten from an older model is parsed as rewritten, and kept as it arrived.
+  defp parse_and_apply(raw, server_struct, translation) do
+    arrived = if translation, do: translation.raw, else: raw
+
     with {:ok, envelope} <- parse(raw),
          :ok <- check_clocks(envelope.writes) do
-      apply_batch(envelope, raw, server_struct)
+      apply_batch(envelope, arrived, server_struct, translation)
     else
       {:invalid, message} ->
-        {:invalid, message}
+        invalid(message, arrived, server_struct, translation)
 
       {:rejected, index, reason} ->
-        {:ok, rejection(index, reason)}
+        {:ok, refusal(index, reason, translation)}
 
       {:refused, envelope, index, violations} ->
-        refuse_unread(envelope, raw, server_struct, index, violations)
+        refuse_unread(envelope, arrived, server_struct, refusal(index, violations, translation))
     end
+  end
+
+  # What a rewritten batch carried that no current write can goes with its answer, so nothing it
+  # carried is lost. A refusal needs none: the batch it refused is kept as it arrived.
+  defp put_left_out(result, %{info: %{left_out: left_out}}) when left_out != %{} do
+    Map.put(result, "left_out", left_out)
+  end
+
+  defp put_left_out(result, _translation), do: result
+
+  # The key an answer names a rewritten write's place in the batch as sent by.
+  defp position_key(positions, index) do
+    positions
+    |> Enum.at(index)
+    |> Integer.to_string()
   end
 
   defp put_edges(entity, edges) do
@@ -729,8 +862,11 @@ defmodule Hologram.Mutation do
     end
   end
 
-  defp recorded_answer(envelope, actor_id) do
-    case Record.find(envelope.replica_id, envelope.seq) do
+  # Asked of an envelope, or of the identity of a batch that has none: a batch no parse got through
+  # has no writes to read a grant by again, and is a refusal in any case. What a rewritten batch's
+  # answer recorded of the rewriting is the caller's to speak of (see `old_answer/2`).
+  defp recorded_answer(batch, actor_id) do
+    case Record.find(batch.replica_id, batch.seq) do
       nil ->
         nil
 
@@ -738,11 +874,42 @@ defmodule Hologram.Mutation do
         nil
 
       %{actor_id: ^actor_id, result: result} ->
-        {:ok, current_answer(result, envelope.writes, actor_id)}
+        writes = Map.get(batch, :writes, [])
+
+        {:ok, current_answer(Map.delete(result, "$translation"), writes, actor_id)}
 
       _another_sessions ->
         {:ok, rejection(nil, :forged_client)}
     end
+  end
+
+  # A rewritten batch's confirmation is recorded with the model, places and names it was rewritten
+  # under, since it is recorded as the rewritten writes answered: a replay rereads a grant by the
+  # writes the resend rewrites to before the answer goes back in the batch's own terms.
+  defp recorded_result(result, nil), do: result
+
+  defp recorded_result(%{"status" => "confirmed"} = result, translation) do
+    stored = %{
+      "model_hash" => Model.hash(),
+      "names" => translation.info.names,
+      "positions" => translation.info.positions
+    }
+
+    Map.put(result, "$translation", stored)
+  end
+
+  # What a refusal of a rewritten write answers: the write's place in the batch as sent, and the
+  # fields of its violations under the names the write spelled them by, a field new since under its
+  # own. Built before the reason is serialized, which nothing reads back.
+  defp refusal(index, reason, nil), do: rejection(index, reason)
+
+  defp refusal(nil, reason, _translation), do: rejection(nil, reason)
+
+  defp refusal(index, reason, translation) do
+    position = Enum.at(translation.info.positions, index)
+    names = Map.get(translation.info.names, Integer.to_string(position), %{})
+
+    rejection(position, spelled_reason(reason, names))
   end
 
   # The safety net behind the validators. A data exception (SQLSTATE class 22) almost always means
@@ -776,11 +943,11 @@ defmodule Hologram.Mutation do
   # A batch holding a value this server can't read never reaches a transaction, and is kept like any
   # other refused batch, so a signed-in user's write can still be recovered. Its record is asked
   # first, which answers a repeat from it and refuses another session's pair as forged.
-  defp refuse_unread(envelope, raw, server_struct, index, violations) do
+  defp refuse_unread(envelope, raw, server_struct, answer) do
     record_actor_id = Auth.canonical_id(server_struct.user_id)
 
     case recorded_answer(envelope, record_actor_id) do
-      nil -> keep_refused(envelope, raw, record_actor_id, index, violations)
+      nil -> keep_refused(envelope, raw, record_actor_id, answer)
       answer -> answer
     end
   end
@@ -797,6 +964,41 @@ defmodule Hologram.Mutation do
       "status" => "rejected",
       "write" => index
     }
+  end
+
+  # A rewritten batch's recorded answer, given again to the session that earned it. The resend is
+  # rewritten again first, so the grants the answer names are read again by the writes it rewrites
+  # to. That holds only while the model is the one the answer was recorded under: after a deploy
+  # since, the recorded rows are spelled in names the lens no longer starts from, and the resend
+  # may rewrite to other writes, so the answer is given as recorded, its rows left out.
+  defp replay(result, raw, actor_id) do
+    case Map.pop(result, "$translation") do
+      {nil, answer} ->
+        answer
+
+      {%{"model_hash" => model_hash, "names" => names, "positions" => positions}, answer} ->
+        info = %{left_out: %{}, names: names, positions: positions}
+
+        case model_hash == Model.hash() && retranslate(raw, positions) do
+          {translated, writes} ->
+            answer
+            |> current_answer(writes, actor_id)
+            |> old_answer(%{info: info, raw: raw, translated: translated})
+
+          _not_rewritten ->
+            old_answer(answer, %{info: info, raw: raw, translated: nil})
+        end
+    end
+  end
+
+  defp retranslate(raw, positions) do
+    with {:ok, steps} <- History.steps_since(raw["model_hash"]),
+         {:ok, translated, %{positions: ^positions}} <- Translation.translate(raw, steps),
+         {:ok, envelope} <- Envelope.parse(translated) do
+      {translated, envelope.writes}
+    else
+      _rewritten_otherwise -> nil
+    end
   end
 
   defp run_delete(write, index) do
@@ -818,6 +1020,24 @@ defmodule Hologram.Mutation do
     |> Enum.sort()
   end
 
+  # Violations name the fields they're about. An exception names none.
+  defp spelled_reason(%_struct{} = reason, _names), do: reason
+
+  defp spelled_reason(violations, names) when is_map(violations) and names != %{} do
+    Map.new(violations, fn
+      {field, messages} when is_atom(field) ->
+        case Map.fetch(names, Atom.to_string(field)) do
+          {:ok, old_name} -> {String.to_existing_atom(old_name), messages}
+          :error -> {field, messages}
+        end
+
+      entry ->
+        entry
+    end)
+  end
+
+  defp spelled_reason(reason, _names), do: reason
+
   # The answer travels as JSON and is stored as jsonb, where every key is a string - so it is
   # spelled that way here, and the map a caller reads is the map a client reads whichever side it
   # was built on.
@@ -826,6 +1046,51 @@ defmodule Hologram.Mutation do
   defp stringify_entry({:"$revisions", revisions}), do: {"$revisions", stringify(revisions)}
 
   defp stringify_entry({name, value}), do: {Atom.to_string(name), value}
+
+  # A batch built against an older model is first answered from its record, before anything is
+  # rewritten: a resend after a further deploy answers what it answered the first time, even when
+  # the model it was built against can no longer be placed. A model that can't be placed is a
+  # build too old - or too new - to say what its writes mean, answered as before. Otherwise the
+  # batch is rewritten into the current model's names and runs as any other, and its answer goes
+  # back in its own terms.
+  defp translate_and_apply(raw, server_struct) do
+    record_actor_id = Auth.canonical_id(server_struct.user_id)
+
+    case recorded_translated_answer(raw, record_actor_id) do
+      nil -> translate_new(raw, server_struct)
+      answer -> answer
+    end
+  end
+
+  defp recorded_translated_answer(raw, actor_id) do
+    with {:ok, identity} <- Envelope.identity(raw),
+         %{actor_id: recorded_actor_id, result: result} when result != nil <-
+           Record.find(identity.replica_id, identity.seq) do
+      if recorded_actor_id == actor_id,
+        do: {:ok, replay(result, raw, actor_id)},
+        else: {:ok, rejection(nil, :forged_client)}
+    else
+      _unrecorded -> nil
+    end
+  end
+
+  defp translate_new(raw, server_struct) do
+    case History.steps_since(raw["model_hash"]) do
+      {:ok, steps} ->
+        {:ok, translated, info} = Translation.translate(raw, steps)
+        translation = %{info: info, raw: raw, translated: translated}
+
+        warn_left_out(info.left_out, raw)
+
+        case parse_and_apply(translated, server_struct, translation) do
+          {:ok, answer} -> {:ok, old_answer(answer, translation)}
+          {:invalid, message} -> {:invalid, message}
+        end
+
+      _unknown ->
+        {:ok, rejection(nil, :stale_build)}
+    end
+  end
 
   # The row an answer is built from, less what the batch's later writes moved its counters by. The
   # browser applies those writes after this one's answer, adding each delta to whatever it holds,
@@ -839,6 +1104,40 @@ defmodule Hologram.Mutation do
     |> Enum.filter(&(&1.op == :update and &1.entity_type == entity_type and &1.id == id))
     |> Enum.flat_map(& &1.deltas)
     |> Enum.reduce(row, fn {name, amount}, row -> Map.update!(row, name, &(&1 - amount)) end)
+  end
+
+  # The values are the user's, so the log names only where they were headed.
+  defp warn_left_out(left_out, raw) do
+    for {position, fields} <- left_out do
+      type = Enum.at(raw["writes"], String.to_integer(position))["type"]
+
+      names =
+        fields
+        |> Map.keys()
+        |> Enum.sort()
+        |> Enum.join(", ")
+
+      Logger.warning(
+        "Hologram left out #{names} of an older build's write to #{type}: no current write can carry them"
+      )
+    end
+
+    :ok
+  end
+
+  # An answer's row, keyed the way a frame keys one, for the lens to read. A key naming no field
+  # this node knows names none the lens could translate either.
+  defp wire_atoms(entry) do
+    Enum.reduce(entry, %{}, fn
+      {"$revisions", revisions}, acc ->
+        Map.put(acc, :"$revisions", wire_atoms(revisions))
+
+      {key, value}, acc ->
+        case existing_atom(key) do
+          nil -> acc
+          atom -> Map.put(acc, atom, value)
+        end
+    end)
   end
 
   # Three things a browser can't know before it sends, answered as refusals of the write because

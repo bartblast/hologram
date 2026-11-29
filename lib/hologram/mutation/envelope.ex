@@ -41,6 +41,25 @@ defmodule Hologram.Mutation.Envelope do
         }
 
   @doc """
+  Returns the identity of the given decoded JSON object's batch - its replica id, its sequence
+  number and the model hash it was built against - read the way `parse/1` reads them, or `:error`
+  when one of them is malformed. Asked before a batch built against an older model is rewritten,
+  which its writes have to be before they can be parsed.
+  """
+  @spec identity(map) ::
+          {:ok, %{model_hash: String.t(), replica_id: String.t(), seq: non_neg_integer}}
+          | :error
+  def identity(raw) do
+    with {:ok, replica_id} <- string(raw, "replica_id"),
+         {:ok, seq} <- non_negative_integer(raw, "seq"),
+         {:ok, model_hash} <- string(raw, "model_hash") do
+      {:ok, %{model_hash: model_hash, replica_id: replica_id, seq: seq}}
+    else
+      {:error, _message} -> :error
+    end
+  end
+
+  @doc """
   Parses the given decoded JSON object into an envelope, or returns the first thing wrong with it
   as a message whoever is building a client can act on.
 
