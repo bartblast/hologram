@@ -67,6 +67,7 @@ defmodule Hologram.Mutation do
           | :deleted_type
           | :forged_client
           | :not_found
+          | :unfillable
           | :unstorable
           | {:untranslatable, String.t()}
           | %Hologram.AccessDeniedError{}

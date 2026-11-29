@@ -14,12 +14,15 @@ defmodule Hologram.Mutation.OldModelTest do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Migration.History
+  alias Hologram.Migration.Value
   alias Hologram.Mutation.Record
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
   alias Hologram.Sync.Lens
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module15, as: Tag
+  alias Hologram.Test.Fixtures.Entity.Module26, as: Channel
+  alias Hologram.Test.Fixtures.Entity.Module27, as: Topic
   alias Hologram.Test.Fixtures.Entity.Module53, as: Note
   alias Hologram.Test.Fixtures.Job.Module1, as: Job
   alias Hologram.Test.Fixtures.Mutation.Module6, as: Ticket
@@ -646,6 +649,198 @@ defmodule Hologram.Mutation.OldModelTest do
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
     assert EntityOperations.get(Ticket, ticket.id).status == "shut"
+  end
+
+  test "fills an old create's required value added since from the row its reference points at" do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: Channel},
+         %{op: :add_attribute, entity: Channel, name: :name, type: :string, opts: []},
+         %{op: :create_entity, entity: Topic},
+         %{
+           op: :add_attribute,
+           entity: Topic,
+           name: :code,
+           type: :string,
+           opts: [optional: true, unique: true]
+         },
+         %{
+           op: :add_relationship,
+           entity: Topic,
+           name: :channel,
+           type: Channel,
+           opts: [optional: true, unique: true]
+         }
+       ],
+       [
+         %{
+           op: :add_attribute,
+           entity: Topic,
+           line: 1,
+           name: :summary,
+           type: :string,
+           opts: [backfill: %Value{term: {:name, [:channel, :name]}}]
+         }
+       ]}
+    )
+
+    channel =
+      %{name: "general"}
+      |> Channel.new()
+      |> DB.create!()
+
+    id = Entity.generate_id()
+
+    write = %{
+      "op" => "create",
+      "type" => inspect(Topic),
+      "id" => id,
+      "data" => %{"channel_id" => channel.id},
+      "stamp" => System.os_time(:millisecond) * 1024
+    }
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
+    assert EntityOperations.get(Topic, id).summary == "general"
+  end
+
+  test "merges an old update into a value added since from the value it carries and the one at rest" do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :add_attribute, entity: @old_note, name: :first, type: :string, opts: []},
+         %{op: :add_attribute, entity: @old_note, name: :c, type: :string, opts: [optional: true]}
+       ],
+       [
+         %{
+           op: :add_attribute,
+           entity: Note,
+           line: 1,
+           name: :title,
+           type: :string,
+           opts: [
+             optional: true,
+             backfill: %Value{term: {:concat, [name: [:first], value: " ", name: [:c]]}}
+           ]
+         },
+         %{op: :delete_attribute, entity: Note, name: :first}
+       ]}
+    )
+
+    note =
+      %{c: "Lovelace"}
+      |> Note.new()
+      |> DB.create!()
+
+    write = %{
+      "op" => "update",
+      "type" => inspect(@old_note),
+      "id" => note.id,
+      "data" => %{"first" => "Ada"},
+      "stamp" => stamp_above(note)
+    }
+
+    assert {:ok, answer} = run(envelope([write]), server())
+    assert answer["status"] == "confirmed"
+    refute Map.has_key?(answer, "left_out")
+    assert EntityOperations.get(Note, note.id).title == "Ada Lovelace"
+  end
+
+  # A backfill reading a system field the update doesn't carry.
+  @doc false
+  @spec dated(String.t(), DateTime.t()) :: String.t()
+  def dated(first, created_at), do: "#{first} #{Date.to_iso8601(DateTime.to_date(created_at))}"
+
+  test "merges an old update into a value added since from a system field at rest" do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[%{op: :add_attribute, entity: @old_note, name: :first, type: :string, opts: []}],
+       [
+         %{
+           op: :add_attribute,
+           entity: Note,
+           line: 1,
+           name: :title,
+           type: :string,
+           opts: [
+             optional: true,
+             backfill: %Value{term: {:function, __MODULE__, :dated, [:first, :created_at]}}
+           ]
+         },
+         %{op: :delete_attribute, entity: Note, name: :first}
+       ]}
+    )
+
+    note =
+      %{}
+      |> Note.new()
+      |> DB.create!()
+
+    write = %{
+      "op" => "update",
+      "type" => inspect(@old_note),
+      "id" => note.id,
+      "data" => %{"first" => "Ada"},
+      "stamp" => stamp_above(note)
+    }
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
+
+    assert EntityOperations.get(Note, note.id).title ==
+             dated("Ada", EntityOperations.get(Note, note.id).created_at)
+  end
+
+  test "leaves an old create whose fill reads through a malformed reference for the parse" do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: Channel},
+         %{op: :add_attribute, entity: Channel, name: :name, type: :string, opts: []},
+         %{op: :create_entity, entity: Topic},
+         %{
+           op: :add_relationship,
+           entity: Topic,
+           name: :channel,
+           type: Channel,
+           opts: [optional: true, unique: true]
+         }
+       ],
+       [
+         %{
+           op: :add_attribute,
+           entity: Topic,
+           name: :code,
+           type: :string,
+           opts: [optional: true, unique: true]
+         },
+         %{
+           op: :add_attribute,
+           entity: Topic,
+           line: 1,
+           name: :summary,
+           type: :string,
+           opts: [backfill: %Value{term: {:name, [:channel, :name]}}]
+         }
+       ]}
+    )
+
+    write = %{
+      "op" => "create",
+      "type" => inspect(Topic),
+      "id" => Entity.generate_id(),
+      "data" => %{"channel_id" => "x-y"},
+      "stamp" => System.os_time(:millisecond) * 1024
+    }
+
+    assert {:ok, %{"status" => "rejected", "write" => 0}} = run(envelope([write]), server())
   end
 
   test "still refuses a batch built against a model the history can't place" do

@@ -6,6 +6,7 @@ defmodule Hologram.Mutation.TranslationTest do
   alias Hologram.Auth.RoleGrant
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Migration.Value
   alias Hologram.Test.Fixtures.Policy.Module59, as: Task
   alias Hologram.Test.Fixtures.Policy.Module60, as: Label
 
@@ -656,6 +657,261 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert translate(batch(writes), steps([retype(:stage, :integer)])) ==
              {:rejected, 0, %{stage: [{:cast, :integer}]}}
+  end
+
+  defp create(data, opts \\ []) do
+    %{
+      "op" => "create",
+      "type" => Keyword.get(opts, :type, @label),
+      "id" => Keyword.get(opts, :id, "1"),
+      "data" => data,
+      "stamp" => 5
+    }
+  end
+
+  defp link(relationship, target_id) do
+    %{
+      "op" => "add_relationship",
+      "type" => @label,
+      "id" => "1",
+      "relationship" => relationship,
+      "target_id" => target_id
+    }
+  end
+
+  defp add(name, type, opts),
+    do: %{op: :add_attribute, entity: Task, name: name, type: type, opts: opts, line: 1}
+
+  defp computed(term), do: %Value{term: term}
+
+  defp delete(name), do: %{op: :delete_attribute, entity: Task, name: name}
+
+  test "fills an old create with a constant backfill and leaves an old update as it came" do
+    writes = [create(%{"stage" => "a"}), update(%{"stage" => "b"})]
+    ops = [add(:tier, :string, backfill: "basic")]
+
+    assert {:ok, %{"writes" => [created, updated]}, info} = translate(batch(writes), steps(ops))
+
+    assert created["data"] == %{"stage" => "a", "tier" => "basic"}
+    assert updated == Enum.at(writes, 1)
+    assert info.left_out == %{}
+  end
+
+  test "fills an old create from its own values, as the model at the op names them" do
+    ops = [
+      @rename_stage,
+      add(:title, :string, backfill: computed({:concat, [name: [:phase], value: "!"]}))
+    ]
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"stage" => "draft"})]), steps(ops))
+
+    assert created["data"] == %{"phase" => "draft", "title" => "draft!"}
+  end
+
+  test "fills an old create with what an Elixir fn backfill returns" do
+    ops = [add(:title, :string, backfill: computed({:function, String, :upcase, [:stage]}))]
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"stage" => "draft"})]), steps(ops))
+
+    assert created["data"]["title"] == "DRAFT"
+  end
+
+  test "refuses an old create whose fill raises" do
+    ops = [add(:size, :integer, backfill: computed({:function, String, :to_integer, [:stage]}))]
+
+    assert translate(batch([create(%{"stage" => "many"})]), steps(ops)) ==
+             {:rejected, 0, :unfillable}
+  end
+
+  test "fills an old create with the declared default of a required attribute added since" do
+    ops = [
+      add(:level, :integer, default: 3),
+      add(:rank, :integer, default: 1, optional: true),
+      add(:mood, :enum, values: [:calm, :busy], default: :calm)
+    ]
+
+    assert {:ok, %{"writes" => [created]}, _info} = translate(batch([create(%{})]), steps(ops))
+
+    assert created["data"] == %{"level" => 3, "mood" => "calm"}
+  end
+
+  test "fills a nil an old create or update sets an attribute made required since to" do
+    model = Model.fold_op(@old_model, add(:memo, :string, optional: true))
+
+    tighten = %{
+      op: :change_attribute,
+      entity: Task,
+      line: 1,
+      name: :memo,
+      changes: [optional: false, backfill: computed({:name, [:stage]})]
+    }
+
+    writes = [
+      create(%{"stage" => "a", "memo" => nil}),
+      update(%{"stage" => "b", "memo" => nil}, based_on: %{"memo" => 2}),
+      update(%{"stage" => "c"}),
+      create(%{"stage" => "d", "memo" => "kept"}, id: "2")
+    ]
+
+    assert {:ok, %{"writes" => [created, updated, untouched, kept]}, _info} =
+             translate(batch(writes), steps([tighten], model))
+
+    assert created["data"]["memo"] == "a"
+    assert updated["data"]["memo"] == "b"
+    assert updated["based_on"] == %{}
+    assert untouched == Enum.at(writes, 2)
+    assert kept == Enum.at(writes, 3)
+  end
+
+  test "counts the links the batch adds to an old create for a count of its own to-many" do
+    ops = [add(:tag_count, :integer, backfill: computed({:count, {:relationship, [:tags]}}))]
+    writes = [create(%{}), link("tags", "7"), link("tags", "8"), link("board", "9")]
+
+    assert {:ok, %{"writes" => [created | _links]}, _info} = translate(batch(writes), steps(ops))
+
+    assert created["data"]["tag_count"] == 2
+  end
+
+  test "splits an old update of a field deleted since into the fields filled from it" do
+    part = fn position ->
+      computed({:at, {:split, {:name, [:stage]}, {:value, " "}}, {:value, position}})
+    end
+
+    ops = [
+      add(:first, :string, backfill: part.(0)),
+      add(:last, :string, backfill: part.(1)),
+      delete(:stage)
+    ]
+
+    writes = [
+      update(%{"stage" => "Ada Lovelace"}, based_on: %{"stage" => 3}),
+      update(%{"signed_by" => "ann"})
+    ]
+
+    assert {:ok, %{"writes" => [split, untouched]}, info} = translate(batch(writes), steps(ops))
+
+    assert split["data"] == %{"first" => "Ada", "last" => "Lovelace"}
+    assert split["based_on"] == %{}
+    assert split["stamp"] == 5
+    assert untouched["data"] == %{"signed_by" => "ann"}
+    assert info.left_out == %{}
+  end
+
+  test "merges an old update of the fields deleted since into the field filled from them" do
+    ops = [
+      add(:credit, :string,
+        backfill: computed({:concat, [name: [:stage], value: " by ", name: [:signed_by]]})
+      ),
+      delete(:stage),
+      delete(:signed_by)
+    ]
+
+    writes = [update(%{"stage" => "draft", "signed_by" => "ann"})]
+
+    assert {:ok, %{"writes" => [merged]}, info} = translate(batch(writes), steps(ops))
+
+    assert merged["data"] == %{"credit" => "draft by ann"}
+    assert info.left_out == %{}
+  end
+
+  test "leaves out the values of an old update whose fill reads a field gone since it doesn't carry" do
+    ops = [
+      add(:credit, :string,
+        backfill: computed({:concat, [name: [:stage], value: " by ", name: [:signed_by]]})
+      ),
+      delete(:stage),
+      delete(:signed_by)
+    ]
+
+    assert {:ok, %{"writes" => []}, info} =
+             translate(batch([update(%{"stage" => "draft"})]), steps(ops))
+
+    assert info.left_out == %{"0" => %{"stage" => "draft"}}
+  end
+
+  test "refuses an old create whose fill reads a field of another row gone since" do
+    model = Model.fold_op(@old_model, %{add(:title, :string, []) | entity: Label})
+
+    ops = [
+      add(:board_title, :string, backfill: computed({:name, [:board, :title]})),
+      %{delete(:title) | entity: Label}
+    ]
+
+    writes = [update(%{"stage" => "a"}), create(%{"board_id" => "9"})]
+
+    assert translate(batch(writes), steps(ops, model)) == {:rejected, 1, :unfillable}
+  end
+
+  test "fills a nil an old create sets an attribute made required since to with its declared default" do
+    model = Model.fold_op(@old_model, add(:memo, :string, optional: true))
+
+    tighten = %{
+      op: :change_attribute,
+      entity: Task,
+      line: 1,
+      name: :memo,
+      changes: [optional: false, default: "none"]
+    }
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"memo" => nil})]), steps([tighten], model))
+
+    assert created["data"]["memo"] == "none"
+  end
+
+  test "counts only the links the batch leaves on an old create" do
+    ops = [add(:tag_count, :integer, backfill: computed({:count, {:relationship, [:tags]}}))]
+    unlink = %{link("tags", "7") | "op" => "delete_relationship"}
+    writes = [create(%{}), link("tags", "7"), link("tags", "8"), unlink]
+
+    assert {:ok, %{"writes" => [created | _edges]}, _info} = translate(batch(writes), steps(ops))
+
+    assert created["data"]["tag_count"] == 1
+  end
+
+  test "answers nothing for a field filled on an old create and deleted since" do
+    ops = [add(:copy, :string, backfill: computed({:name, [:stage]})), delete(:copy)]
+
+    assert {:ok, %{"writes" => [created]}, info} =
+             translate(batch([create(%{"stage" => "a"})]), steps(ops))
+
+    assert created["data"] == %{"stage" => "a"}
+    assert info.left_out == %{}
+  end
+
+  test "answers the value an old create sent under a name a filled field took since" do
+    ops = [
+      @rename_stage,
+      add(:stage, :string, backfill: "x"),
+      %{delete(:phase) | name: :phase}
+    ]
+
+    assert {:ok, %{"writes" => [created]}, info} =
+             translate(batch([create(%{"stage" => "draft"})]), steps(ops))
+
+    assert created["data"] == %{"stage" => "x"}
+    assert info.left_out == %{"0" => %{"stage" => "draft"}}
+  end
+
+  test "refuses an old create whose Elixir fn backfill returns what the field can't hold" do
+    ops = [add(:due, :date, backfill: computed({:function, String, :upcase, [:stage]}))]
+
+    assert translate(batch([create(%{"stage" => "soon"})]), steps(ops)) ==
+             {:rejected, 0, :unfillable}
+  end
+
+  test "leaves out the values of an old update whose split raises" do
+    ops = [
+      add(:size, :integer, backfill: computed({:function, String, :to_integer, [:stage]})),
+      delete(:stage)
+    ]
+
+    assert {:ok, %{"writes" => []}, info} =
+             translate(batch([update(%{"stage" => "many"})]), steps(ops))
+
+    assert info.left_out == %{"0" => %{"stage" => "many"}}
   end
 
   test "keeps each write at its place" do
