@@ -494,6 +494,32 @@ defmodule Hologram.DB.IndexBuilderTest do
       end)
     end
 
+    test "builds an index with nulls-first columns once and leaves it on the next pass", %{
+      chain: chain,
+      model: model,
+      scratch: scratch
+    } do
+      nulls_first_plan = put_in(plan(model), ["my_app_task", @index, :nulls_first], ["author_id"])
+
+      route(scratch, fn ->
+        assert converge(nulls_first_plan, chain, step_pause_ms: 0) == :ok
+
+        assert Introspection.schema().tables["my_app_task"].indexes[@index].nulls_first == [
+                 "author_id"
+               ]
+
+        oid = index_oid(@index)
+
+        log =
+          capture_info(fn ->
+            assert converge(nulls_first_plan, chain, step_pause_ms: 0) == :ok
+          end)
+
+        refute log =~ "Hologram:"
+        assert index_oid(@index) == oid
+      end)
+    end
+
     test "renames a renamed to-one's index and builds the one added under its old name", %{
       chain: chain,
       model: model,

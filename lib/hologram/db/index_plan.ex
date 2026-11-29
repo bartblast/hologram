@@ -126,8 +126,8 @@ defmodule Hologram.DB.IndexPlan do
 
   @doc """
   Returns the names of the indexes of the given schema (see `Hologram.DB.Introspection.schema/0`)
-  the index plan owns: the plain btree ones named `...$idx` that aren't unique. Introspection marks
-  any other shape with `:non_plain`. One under another name is the drift check's.
+  the index plan owns: the plain btree ones named `...$idx` that aren't unique, ascending columns
+  with or without NULLS FIRST. Introspection marks any other shape with `:non_plain`. One under another name is the drift check's.
   """
   @spec owned_index_names(%{atom => any}) :: MapSet.t(String.t())
   def owned_index_names(schema) do
