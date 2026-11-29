@@ -14,6 +14,7 @@ defmodule Hologram.Compiler.Encoder do
   alias Hologram.Commons.IntegerUtils
   alias Hologram.Commons.StringUtils
   alias Hologram.Compiler
+  alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.IR
   alias Hologram.Entity
@@ -1325,16 +1326,23 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   defp encode_named_function_call(%IR.AtomType{} = module, function, args, context) do
-    class = encode_as_class_name(module.value)
     arity = Enum.count(args)
-    args_js = Enum.map_join(args, ", ", &encode_ir(&1, context))
+    mfa = {module.value, function, arity}
 
-    call = "#{class}[\"#{function}/#{arity}\"](#{args_js})"
-
-    if MapSet.member?(context.async_mfas, {module.value, function, arity}) do
-      "(await #{call})"
+    # Code encoded outside a function definition has no caller to name.
+    if context.function && mfa in CallGraph.server_only_mfas() do
+      encode_server_only_call(module, function, args, context)
     else
-      call
+      class = encode_as_class_name(module.value)
+      args_js = Enum.map_join(args, ", ", &encode_ir(&1, context))
+
+      call = "#{class}[\"#{function}/#{arity}\"](#{args_js})"
+
+      if MapSet.member?(context.async_mfas, mfa) do
+        "(await #{call})"
+      else
+        call
+      end
     end
   end
 
@@ -1365,6 +1373,21 @@ defmodule Hologram.Compiler.Encoder do
 
   defp encode_primitive_type(type, value, false) do
     "Type.#{type}(#{value})"
+  end
+
+  # No bundle defines a server-only function (see CallGraph.server_only_mfas/0), so a call to one
+  # raises an error that names the function making it. The args are evaluated first, as in any call.
+  defp encode_server_only_call(module, function, args, context) do
+    module_js = encode_ir(module, context)
+    function_js = encode_as_string(function, true)
+    args_js = encode_as_array(args, context)
+
+    caller_js =
+      context.module
+      |> Exception.format_mfa(context.function, context.arity)
+      |> encode_as_string(true)
+
+    "Interpreter.raiseServerOnlyCallError(#{module_js}, #{function_js}, #{args_js}, #{caller_js})"
   end
 
   # :erlang.andalso/2 and :erlang.orelse/2 are operators, and are written with JavaScript's own.
