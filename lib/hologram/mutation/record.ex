@@ -112,7 +112,7 @@ defmodule Hologram.Mutation.Record do
     WHERE "replica_id" = $1 AND "result"->>'status' = 'confirmed'
     """
 
-    {:ok, %Postgrex.Result{rows: [[seq]]}} = Connection.query(statement, [replica_id])
+    %Postgrex.Result{rows: [[seq]]} = Connection.query!(statement, [replica_id])
 
     seq
   end
