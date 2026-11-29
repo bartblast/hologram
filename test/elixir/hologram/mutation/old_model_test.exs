@@ -2,6 +2,7 @@ defmodule Hologram.Mutation.OldModelTest do
   # async: false - the migration history is kept in persistent terms, shared by the whole node.
   use Hologram.Test.DatabaseCase, async: false
 
+  import ExUnit.CaptureLog
   import Hologram.Mutation
 
   alias Hologram.Auth
@@ -29,6 +30,7 @@ defmodule Hologram.Mutation.OldModelTest do
   @old_hash "0ld"
 
   # The names a type renamed since had at the batch's point.
+  @old_gone Hologram.Test.Fixtures.Entity.OldGone
   @old_job Hologram.Test.Fixtures.Job.OldJob
   @old_note Hologram.Test.Fixtures.Entity.OldNote
   @old_shared Hologram.Test.Fixtures.Policy.OldShared
@@ -49,8 +51,15 @@ defmodule Hologram.Mutation.OldModelTest do
   # history's cache: the batch's point has a task whose `phase`, `signer`, `count` and `labels` are
   # called `stage`, `signed_by`, `tally` and `tags`, a shared row type whose `member` role is called
   # `associate`, a note type whose `kind` :x is called :ex, and a job and a ticket type, each of
-  # the four types under another name - and the file after it renames them all.
-  defp stand_history(recorded \\ %{@old_version => @old_hash, @current_version => Model.hash()}) do
+  # the four types under another name - and the file after it renames them all. A history with
+  # deletes is served no lens, so the deletes are stood only where asked for (see
+  # `stand_deletes/0`).
+  defp stand_history(
+         recorded \\ %{@old_version => @old_hash, @current_version => Model.hash()},
+         deletes \\ {[], []}
+       ) do
+    {added, deleted} = deletes
+
     migrations = [
       %{
         ops: [
@@ -76,6 +85,7 @@ defmodule Hologram.Mutation.OldModelTest do
           %{op: :create_entity, entity: @old_ticket},
           %{op: :add_attribute, entity: @old_ticket, name: :status, type: :string, opts: []},
           %{op: :add_relationship, entity: @old_ticket, name: :tags, type: [Tag], opts: []}
+          | added
         ],
         version: @old_version
       },
@@ -91,6 +101,7 @@ defmodule Hologram.Mutation.OldModelTest do
           %{op: :rename_enum_value, entity: Note, attribute: :kind, from: :ex, to: :x},
           %{op: :rename_entity, from: @old_job, to: Job},
           %{op: :rename_entity, from: @old_ticket, to: Ticket}
+          | deleted
         ],
         version: @current_version
       }
@@ -100,6 +111,26 @@ defmodule Hologram.Mutation.OldModelTest do
     history = %{History.build(recorded, migrations) | model_hash: Model.hash()}
 
     :persistent_term.put({History, :history, Model.hash()}, {:ok, history})
+  end
+
+  # The batch's point has a task and a ticket `memo` and a type since deleted, and the file after it
+  # deletes them.
+  defp stand_deletes do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :add_attribute, entity: Task, name: :memo, type: :string, opts: []},
+         %{op: :add_attribute, entity: @old_ticket, name: :memo, type: :string, opts: []},
+         %{op: :create_entity, entity: @old_gone}
+       ],
+       [
+         %{op: :delete_attribute, entity: Task, name: :memo},
+         %{op: :delete_attribute, entity: Ticket, name: :memo},
+         %{op: :delete_entity, entity: @old_gone}
+       ]}
+    )
   end
 
   defp create_user(email) do
@@ -361,6 +392,194 @@ defmodule Hologram.Mutation.OldModelTest do
     params = [Codec.encode(ticket.id, :id), Codec.encode(tag.id, :id)]
 
     assert {:ok, %Postgrex.Result{rows: [[1]]}} = Connection.query(statement, params)
+  end
+
+  test "leaves out an old write's value of a deleted attribute and lands the rest" do
+    stand_deletes()
+
+    task = create_task()
+    raw = envelope([update_write(task, %{"stage" => "review", "memo" => "private words"})])
+
+    log =
+      capture_log(fn ->
+        assert run(raw, server()) ==
+                 {:ok,
+                  %{
+                    "status" => "confirmed",
+                    "dropped" => %{},
+                    "kept" => %{},
+                    "left_out" => %{"0" => %{"memo" => "private words"}}
+                  }}
+      end)
+
+    assert log =~ "left out memo of an older build's write to #{inspect(Task)}"
+    refute log =~ "private words"
+
+    assert EntityOperations.get(Task, task.id).phase == "review"
+
+    # The record keeps what was left out with the answer.
+    assert Record.find(raw["replica_id"], 1).result["left_out"] == %{
+             "0" => %{"memo" => "private words"}
+           }
+  end
+
+  test "drops an old update left with nothing and answers the writes after it at their places" do
+    stand_deletes()
+
+    task = create_task()
+    seen = task.__meta__.revisions.phase
+    newer = seen + 1_000_000
+
+    set_revisions(Task, task.id, %{"phase" => newer})
+
+    writes = [
+      update_write(task, %{"memo" => "x"}),
+      update_write(task, %{"stage" => "review"}, based_on: %{"stage" => seen}, stamp: newer - 1)
+    ]
+
+    {{:ok, answer}, _log} = with_log(fn -> run(envelope(writes), server()) end)
+
+    assert answer["dropped"] == %{"1" => %{"stage" => "review"}}
+    # No lens serves a model a delete has passed, so what stands is left out.
+    assert answer["kept"] == %{}
+    assert answer["left_out"] == %{"0" => %{"memo" => "x"}}
+  end
+
+  test "refuses an old write of a deleted type and keeps the batch as it arrived" do
+    stand_deletes()
+
+    user = create_user("old-gone@example.com")
+    task = create_task()
+
+    create = %{
+      "op" => "create",
+      "type" => inspect(@old_gone),
+      "id" => Entity.generate_id(),
+      "data" => %{},
+      "stamp" => System.os_time(:millisecond) * 1024
+    }
+
+    raw = envelope([update_write(task, %{"stage" => "review"}), create])
+
+    assert run(raw, server(user.id)) == rejected(1, :deleted_type)
+    assert record_envelope(raw["replica_id"]) == raw
+    assert EntityOperations.get(Task, task.id).phase == "draft"
+
+    # Answered the same from the record.
+    assert run(raw, server(user.id)) == rejected(1, :deleted_type)
+  end
+
+  test "answers an old batch with a bad header as a bad request before refusing a deleted type" do
+    stand_deletes()
+
+    create = %{
+      "op" => "create",
+      "type" => inspect(@old_gone),
+      "id" => Entity.generate_id(),
+      "data" => %{},
+      "stamp" => System.os_time(:millisecond) * 1024
+    }
+
+    raw =
+      [create]
+      |> envelope()
+      |> Map.delete("instance_id")
+
+    user = create_user("old-header@example.com")
+
+    assert {:invalid, _message} = run(raw, server(user.id))
+    assert Record.find(raw["replica_id"], 1) == nil
+  end
+
+  test "drops an old delete of a deleted type" do
+    stand_deletes()
+
+    task = create_task()
+
+    delete = %{
+      "op" => "delete",
+      "type" => inspect(@old_gone),
+      "id" => Entity.generate_id(),
+      "stamp" => System.os_time(:millisecond) * 1024
+    }
+
+    assert run(envelope([delete, update_write(task, %{"stage" => "review"})]), server()) ==
+             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+    assert EntityOperations.get(Task, task.id).phase == "review"
+  end
+
+  defp ticket_call(ticket, tag) do
+    [
+      %{
+        "op" => "update",
+        "type" => inspect(@old_ticket),
+        "id" => ticket.id,
+        "data" => %{"memo" => "x"},
+        "stamp" => stamp_above(ticket)
+      },
+      %{
+        "op" => "add_relationship",
+        "type" => inspect(@old_ticket),
+        "id" => ticket.id,
+        "relationship" => "tags",
+        "target_id" => tag.id,
+        "same_call" => true
+      }
+    ]
+  end
+
+  defp create_ticket_and_tag(status) do
+    ticket =
+      [status: status]
+      |> Ticket.new()
+      |> DB.create!()
+
+    tag =
+      %{label: "plain", token: "t"}
+      |> Tag.new()
+      |> DB.create!()
+
+    {ticket, tag}
+  end
+
+  test "lands the rest of an old call whose leading write was dropped" do
+    stand_deletes()
+
+    {ticket, tag} = create_ticket_and_tag("open")
+
+    {result, _log} = with_log(fn -> run(envelope(ticket_call(ticket, tag)), server()) end)
+
+    assert result ==
+             {:ok,
+              %{
+                "status" => "confirmed",
+                "dropped" => %{},
+                "kept" => %{},
+                "left_out" => %{"0" => %{"memo" => "x"}}
+              }}
+
+    statement =
+      ~s|SELECT count(*) FROM "hologram_data"."#{DB.join_table_name(Ticket, :tags)}" | <>
+        ~s|WHERE "source_id" = $1 AND "target_id" = $2|
+
+    params = [Codec.encode(ticket.id, :id), Codec.encode(tag.id, :id)]
+
+    assert {:ok, %Postgrex.Result{rows: [[1]]}} = Connection.query(statement, params)
+  end
+
+  test "refuses an old call whose leading write was dropped under the place it started at" do
+    stand_deletes()
+
+    {ticket, tag} = create_ticket_and_tag("closed")
+    task = create_task()
+
+    writes = [update_write(task, %{"stage" => "review"}) | ticket_call(ticket, tag)]
+
+    {result, _log} = with_log(fn -> run(envelope(writes), server()) end)
+
+    assert {:ok, %{"status" => "rejected", "write" => 1}} = result
+    assert EntityOperations.get(Task, task.id).phase == "draft"
   end
 
   test "still refuses a batch built against a model the history can't place" do

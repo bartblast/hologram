@@ -19,15 +19,20 @@ defmodule Hologram.Mutation.Translation do
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB.Codec
   alias Hologram.Entity.Validator
+  alias Hologram.Job
   alias Hologram.Migration.History
+  alias Hologram.Reflection
 
   @edge_ops ["add_relationship", "delete_relationship"]
+
+  @framework_owned Enum.map(Job.framework_attribute_names(), &Atom.to_string/1)
 
   @grant_label Codec.encode_enum_value(RoleGrant)
 
   # Keyed by the index of the write as the batch spelled it, written as a string, the way every
   # answer keys its writes.
   @type info :: %{
+          leads: %{non_neg_integer => non_neg_integer},
           left_out: %{String.t() => %{String.t() => any}},
           names: %{String.t() => %{String.t() => String.t()}},
           positions: list(non_neg_integer)
@@ -38,29 +43,74 @@ defmodule Hologram.Mutation.Translation do
   the answer needs to speak of it in the batch's own terms:
 
   - `positions` - the index each rewritten write had in the batch as it arrived, in order
+  - `leads` - for a call whose leading write no current write can be, the index its first
+    rewritten write has, mapped to the index the call started at in the batch as it arrived, which
+    a refusal of the call is answered under
   - `names` - per write as it arrived, each of its type's fields renamed since, under its current
     name, mapped to the name the write spelled it by
   - `left_out` - per write as it arrived, the fields and values it carried that no current write
-    can, spelled as it spelled them
+    can, spelled as it spelled them, its amounts under `"$deltas"`, and for a link added to a
+    relationship deleted since, the target under the relationship
+
+  A write left with nothing to write is dropped, and so is a delete of a type deleted since, or a
+  revocation of a role deleted since. Any other write of a deleted type, or grant of a deleted
+  role, answers `{:rejected, index, reason}`, the index the write's call started at in the batch
+  as it arrived.
 
   The rewritten batch keeps the batch's own model hash. Anything malformed is passed through as it
   is, for the parse to refuse.
   """
-  @spec translate(map, list(History.step())) :: {:ok, map, info}
+  @spec translate(map, list(History.step())) ::
+          {:ok, map, info} | {:rejected, non_neg_integer, :deleted_role | :deleted_type}
   def translate(raw, steps) do
     case Map.get(raw, "writes") do
       entries when is_list(entries) ->
-        walked =
-          Enum.reduce(steps, %{renamed: %{}, writes: Enum.with_index(entries)}, &step/2)
+        call_starts = call_starts(entries)
 
-        {:ok, Map.put(raw, "writes", Enum.map(walked.writes, &elem(&1, 0))), info(walked)}
+        walked = %{
+          left_out: %{},
+          originals: List.to_tuple(entries),
+          refused: nil,
+          renamed: %{},
+          writes: Enum.with_index(entries)
+        }
+
+        case Enum.reduce(steps, walked, &step/2) do
+          %{refused: {index, reason}} ->
+            {:rejected, elem(call_starts, index), reason}
+
+          walked ->
+            walked =
+              walked
+              |> leave_out_withheld(steps)
+              |> drop_emptied()
+
+            {writes, leads} = open_calls(walked.writes, call_starts)
+
+            {:ok, Map.put(raw, "writes", Enum.map(writes, &elem(&1, 0))),
+             info(%{walked | writes: writes}, leads)}
+        end
 
       _not_a_list ->
-        {:ok, raw, %{left_out: %{}, names: %{}, positions: []}}
+        {:ok, raw, %{leads: %{}, left_out: %{}, names: %{}, positions: []}}
     end
   end
 
-  defp info(walked) do
+  # The index each write's call starts at in the batch as it arrived, the way the envelope reads a
+  # call: a write marked same_call joins the call of the write before it.
+  defp call_starts(entries) do
+    entries
+    |> Enum.with_index()
+    |> Enum.map_reduce(nil, fn {entry, index}, start ->
+      start = if same_call?(entry) and start != nil, do: start, else: index
+
+      {start, start}
+    end)
+    |> elem(0)
+    |> List.to_tuple()
+  end
+
+  defp info(walked, leads) do
     names =
       for {entry, index} <- walked.writes,
           renamed = Map.get(walked.renamed, type_label(entry), %{}),
@@ -68,7 +118,12 @@ defmodule Hologram.Mutation.Translation do
           into: %{},
           do: {Integer.to_string(index), renamed}
 
-    %{left_out: %{}, names: names, positions: Enum.map(walked.writes, &elem(&1, 1))}
+    %{
+      leads: leads,
+      left_out: walked.left_out,
+      names: names,
+      positions: Enum.map(walked.writes, &elem(&1, 1))
+    }
   end
 
   defp step({%{op: :rename_attribute} = op, _pre_model, _post_model}, walked) do
@@ -155,9 +210,355 @@ defmodule Hologram.Mutation.Translation do
     )
   end
 
+  # A field gone leaves every write of its type, and what a write set it to goes with the answer.
+  # So does what the write called it: a field of the same name added later is another field.
+  defp step({%{op: :delete_attribute} = op, _pre_model, _post_model}, walked) do
+    label = Codec.encode_enum_value(op.entity)
+    field = Atom.to_string(op.name)
+
+    walked
+    |> update_walked(label, &take_field(&1, &2, label, field))
+    |> forget_renamed(label, [field])
+  end
+
+  defp step({%{op: :delete_relationship} = op, pre_model, _post_model}, walked) do
+    label = Codec.encode_enum_value(op.entity)
+    name = Atom.to_string(op.name)
+
+    if to_many?(pre_model, op.entity, op.name) do
+      walked
+      |> take_edges(label, name)
+      |> forget_renamed(label, [name])
+    else
+      field = "#{name}_id"
+
+      walked
+      |> update_walked(label, &take_field(&1, &2, label, field))
+      |> forget_renamed(label, [name, field])
+    end
+  end
+
+  # A row of a type gone is gone with it, and so are the grants scoped to the type, whose roles went
+  # with it. A type of the same name created later is another type.
+  defp step({%{op: :delete_entity} = op, _pre_model, _post_model}, walked) do
+    label = Codec.encode_enum_value(op.entity)
+
+    walked
+    |> Map.update!(:renamed, &Map.delete(&1, label))
+    |> remove_writes(fn entry ->
+      cond do
+        type_label(entry) == label -> :deleted_type
+        grant_data(entry)["entity_type"] == label -> :deleted_role
+        true -> nil
+      end
+    end)
+  end
+
+  defp step({%{op: :delete_role, entity: entity_type} = op, _pre_model, _post_model}, walked) do
+    scope = Codec.encode_enum_value(entity_type)
+    role = Codec.encode_enum_value(op.name)
+
+    remove_writes(walked, fn entry ->
+      data = grant_data(entry)
+
+      if data["entity_type"] == scope and data["role"] == role, do: :deleted_role
+    end)
+  end
+
+  defp step({%{op: :delete_role} = op, _pre_model, _post_model}, walked) do
+    role = Codec.encode_enum_value(op.role)
+
+    remove_writes(walked, fn entry ->
+      if grant_data(entry)["role"] == role, do: :deleted_role
+    end)
+  end
+
+  # The grant store is emptied: no grant made before it is one the store holds after it.
+  defp step({%{op: :delete_role_grants}, _pre_model, _post_model}, walked) do
+    remove_writes(walked, fn entry ->
+      if grant_data(entry) != %{}, do: :deleted_role
+    end)
+  end
+
   # Every other op leaves a write as it is: its additions, constraints and the like are judged by
   # the current rules when the rewritten batch is parsed and applied.
   defp step(_step, walked), do: walked
+
+  # A write may not set a field server-only or the framework's to write - a client is never told
+  # the one exists - and a field made either since the batch's point is one no current write can
+  # carry, so it is left out like a field deleted since. Asked of the running model, at the end of
+  # the walk, since a field turns server-only through a change rather than an op of its own. A field
+  # that was already either at the batch's point is no field its client could write, and is left
+  # for the parse to refuse. The model doesn't say which types are jobs, so a type that carried
+  # every field the framework writes was one.
+  defp leave_out_withheld(walked, []), do: walked
+
+  defp leave_out_withheld(walked, [{_op, point_model, _post_model} | _later] = steps) do
+    {_op, _pre_model, current_model} = List.last(steps)
+
+    models = %{
+      current: current_model,
+      current_types: types_by_label(current_model),
+      point: point_model,
+      point_types: types_by_label(point_model)
+    }
+
+    {writes, walked} = Enum.map_reduce(walked.writes, walked, &leave_out_withheld(&1, &2, models))
+
+    %{walked | writes: writes}
+  end
+
+  defp leave_out_withheld({entry, index} = write, walked, models) do
+    label = type_label(entry)
+
+    with true <- is_map(entry),
+         {:ok, entity_type} <- Map.fetch(models.current_types, label),
+         {:ok, point_type} <-
+           Map.fetch(models.point_types, type_label(elem(walked.originals, index))) do
+      renamed = Map.get(walked.renamed, label, %{})
+
+      entry
+      |> carried_fields()
+      |> Enum.filter(fn field ->
+        withheld?(models.current, entity_type, field) and
+          settable?(models.point, point_type, Map.get(renamed, field, field)) and
+          not (field in @framework_owned and job_shaped?(models.point, point_type))
+      end)
+      |> Enum.reduce({write, walked}, fn field, {write, acc} ->
+        take_field(write, acc, label, field)
+      end)
+    else
+      _not_an_entity_write -> {write, walked}
+    end
+  end
+
+  defp carried_fields(entry) do
+    ["data", "deltas"]
+    |> Enum.flat_map(fn part ->
+      case Map.get(entry, part) do
+        fields when is_map(fields) -> Map.keys(fields)
+        _absent -> []
+      end
+    end)
+    |> Enum.uniq()
+  end
+
+  defp withheld?(model, entity_type, field) do
+    case attribute_opts(model, entity_type, field) do
+      {:ok, opts} ->
+        opts[:server_only] == true or
+          (field in @framework_owned and Reflection.job?(entity_type))
+
+      :error ->
+        false
+    end
+  end
+
+  defp settable?(model, entity_type, field) do
+    case attribute_opts(model, entity_type, field) do
+      {:ok, opts} -> opts[:server_only] != true
+      :error -> false
+    end
+  end
+
+  defp job_shaped?(model, entity_type) do
+    Enum.all?(@framework_owned, &match?({:ok, _opts}, attribute_opts(model, entity_type, &1)))
+  end
+
+  defp attribute_opts(model, entity_type, field) do
+    model.entities
+    |> Map.fetch!(entity_type)
+    |> Map.fetch!(:attributes)
+    |> Enum.find_value(:error, fn {name, _type, opts} ->
+      if Atom.to_string(name) == field, do: {:ok, opts}
+    end)
+  end
+
+  defp types_by_label(model) do
+    Map.new(model.entities, fn {entity_type, _entry} ->
+      {Codec.encode_enum_value(entity_type), entity_type}
+    end)
+  end
+
+  # An update the walk took every value and amount from writes nothing, and is dropped - what it
+  # carried goes with the answer.
+  defp drop_emptied(walked) do
+    writes =
+      Enum.reject(walked.writes, fn {entry, index} ->
+        is_map(entry) and entry["op"] == "update" and
+          Map.has_key?(walked.left_out, Integer.to_string(index)) and
+          empty_part?(entry["data"]) and empty_part?(entry["deltas"])
+      end)
+
+    %{walked | writes: writes}
+  end
+
+  defp empty_part?(nil), do: true
+
+  defp empty_part?(fields) when is_map(fields), do: map_size(fields) == 0
+
+  defp empty_part?(_malformed), do: false
+
+  # A call whose leading write was dropped is led by the first of its writes left, which the
+  # envelope admits only unmarked. A refusal of the call is still answered under the place the
+  # call started at.
+  defp open_calls(writes, call_starts) do
+    {writes, {leads, _previous_call}} =
+      writes
+      |> Enum.with_index()
+      |> Enum.map_reduce({%{}, nil}, fn {{entry, index}, place}, {leads, previous_call} ->
+        call = elem(call_starts, index)
+
+        if same_call?(entry) and call != index and call != previous_call do
+          {{Map.delete(entry, "same_call"), index}, {Map.put(leads, place, call), call}}
+        else
+          {{entry, index}, {leads, call}}
+        end
+      end)
+
+    {writes, leads}
+  end
+
+  defp same_call?(%{"same_call" => true}), do: true
+
+  defp same_call?(_entry), do: false
+
+  # The writes the given function names a reason for are taken out of the batch: a delete or a
+  # revocation of what is gone has nothing left to take, and is dropped, and any other refuses the
+  # batch. The walk goes on, so the refusal named is that of the first write the batch sent, as
+  # the parse names the first write it refuses, whichever step it is refused at.
+  defp remove_writes(walked, reason_of) do
+    reason_of = fn entry -> if is_map(entry), do: reason_of.(entry) end
+
+    refused =
+      Enum.find_value(walked.writes, fn {entry, index} ->
+        reason = reason_of.(entry)
+
+        if reason != nil and entry["op"] != "delete", do: {index, reason}
+      end)
+
+    %{
+      walked
+      | refused: first_refused(walked.refused, refused),
+        writes: Enum.reject(walked.writes, fn {entry, _index} -> reason_of.(entry) end)
+    }
+  end
+
+  defp first_refused({index, _reason} = earlier, {later_index, _later_reason})
+       when index < later_index,
+       do: earlier
+
+  defp first_refused(earlier, nil), do: earlier
+
+  defp first_refused(_earlier, refused), do: refused
+
+  defp grant_data(%{"type" => @grant_label, "data" => %{} = data}), do: data
+
+  defp grant_data(_entry), do: %{}
+
+  # The field leaves the write's values, amounts and revisions, and what the write carried of it
+  # goes with the answer, as the write sent it.
+  defp take_field({entry, index}, walked, label, field) do
+    spelled = spelled(walked, label, field)
+    original = elem(walked.originals, index)
+
+    left_out =
+      Enum.reduce(["data", "deltas"], %{}, fn part, acc ->
+        case Map.get(entry, part) do
+          %{^field => value} -> put_sent(acc, part, spelled, sent(original, part, spelled, value))
+          _absent -> acc
+        end
+      end)
+
+    taken =
+      Enum.reduce(["data", "deltas", "based_on"], entry, fn part, acc ->
+        case Map.get(acc, part) do
+          fields when is_map(fields) -> Map.put(acc, part, Map.delete(fields, field))
+          _absent -> acc
+        end
+      end)
+
+    {{taken, index}, put_left_out(walked, index, left_out)}
+  end
+
+  # What the write sent under its own name, or, when it carried both names, the value the rename
+  # left alone.
+  defp sent(original, part, spelled, value) do
+    case Map.get(original, part) do
+      %{^spelled => sent} -> sent
+      _renamed_onto -> value
+    end
+  end
+
+  defp put_sent(left_out, "data", spelled, sent), do: Map.put(left_out, spelled, sent)
+
+  defp put_sent(left_out, "deltas", spelled, sent),
+    do: Map.put(left_out, "$deltas", %{spelled => sent})
+
+  defp spelled(walked, label, name) do
+    walked.renamed
+    |> Map.get(label, %{})
+    |> Map.get(name, name)
+  end
+
+  # An edge of a relationship gone is dropped. The target a link would have added goes with the
+  # answer, under the relationship as the write spelled it.
+  defp take_edges(walked, label, name) do
+    spelled = spelled(walked, label, name)
+
+    {writes, walked} =
+      Enum.flat_map_reduce(walked.writes, walked, &take_edge(&1, &2, label, name, spelled))
+
+    %{walked | writes: writes}
+  end
+
+  defp take_edge(
+         {%{"op" => op, "relationship" => name} = entry, index} = write,
+         walked,
+         label,
+         name,
+         spelled
+       )
+       when op in @edge_ops do
+    if type_label(entry) == label do
+      target =
+        walked.originals
+        |> elem(index)
+        |> Map.get("target_id")
+
+      left_out = if op == "add_relationship", do: %{spelled => target}, else: %{}
+
+      {[], put_left_out(walked, index, left_out)}
+    else
+      {[write], walked}
+    end
+  end
+
+  defp take_edge(write, walked, _label, _name, _spelled), do: {[write], walked}
+
+  defp put_left_out(walked, _index, values) when values == %{}, do: walked
+
+  defp put_left_out(walked, index, values) do
+    left_out =
+      Map.update(walked.left_out, Integer.to_string(index), values, fn current ->
+        Map.merge(current, values, fn
+          "$deltas", current_amounts, amounts -> Map.merge(current_amounts, amounts)
+          _field, _current_value, value -> value
+        end)
+      end)
+
+    %{walked | left_out: left_out}
+  end
+
+  defp forget_renamed(walked, label, names) do
+    case Map.fetch(walked.renamed, label) do
+      {:ok, renamed} ->
+        %{walked | renamed: Map.put(walked.renamed, label, Map.drop(renamed, names))}
+
+      :error ->
+        walked
+    end
+  end
 
   defp move_renamed(walked, from, to) do
     case Map.pop(walked.renamed, from) do
@@ -261,6 +662,17 @@ defmodule Hologram.Mutation.Translation do
         if is_map(entry) and type_label(entry) == label,
           do: {fun.(entry), index},
           else: {entry, index}
+      end)
+
+    %{walked | writes: writes}
+  end
+
+  defp update_walked(walked, label, fun) do
+    {writes, walked} =
+      Enum.map_reduce(walked.writes, walked, fn {entry, _index} = write, acc ->
+        if is_map(entry) and type_label(entry) == label,
+          do: fun.(write, acc),
+          else: {write, acc}
       end)
 
     %{walked | writes: writes}

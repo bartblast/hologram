@@ -63,6 +63,8 @@ defmodule Hologram.Mutation do
           :actor_not_found
           | :stale_build
           | :clock
+          | :deleted_role
+          | :deleted_type
           | :forged_client
           | :not_found
           | :unstorable
@@ -905,18 +907,21 @@ defmodule Hologram.Mutation do
     Map.put(result, "$translation", stored)
   end
 
-  # What a refusal of a rewritten write answers: the write's place in the batch as sent, and the
-  # fields of its violations under the names the write spelled them by, a field new since under its
-  # own. Built before the reason is serialized, which nothing reads back.
+  # What a refusal of a rewritten write answers: the write's place in the batch as sent - for a call
+  # whose leading write was dropped, the place the call started at - and the fields of its
+  # violations under the names the write spelled them by, a field new since under its own. Built
+  # before the reason is serialized, which nothing reads back.
   defp refusal(index, reason, nil), do: rejection(index, reason)
 
   defp refusal(nil, reason, _translation), do: rejection(nil, reason)
 
   defp refusal(index, reason, translation) do
-    position = Enum.at(translation.info.positions, index)
-    names = Map.get(translation.info.names, Integer.to_string(position), %{})
+    %{leads: leads, names: names, positions: positions} = translation.info
 
-    rejection(position, spelled_reason(reason, names))
+    position = Map.get_lazy(leads, index, fn -> Enum.at(positions, index) end)
+    write_names = Map.get(names, position_key(positions, index), %{})
+
+    rejection(position, spelled_reason(reason, write_names))
   end
 
   # The safety net behind the validators. A data exception (SQLSTATE class 22) almost always means
@@ -984,7 +989,7 @@ defmodule Hologram.Mutation do
         native_answer(answer, raw, actor_id)
 
       {%{"model_hash" => model_hash, "names" => names, "positions" => positions}, answer} ->
-        info = %{left_out: %{}, names: names, positions: positions}
+        info = %{leads: %{}, left_out: %{}, names: names, positions: positions}
 
         case model_hash == Model.hash() && retranslate(raw, positions) do
           {translated, writes} ->
@@ -1011,7 +1016,7 @@ defmodule Hologram.Mutation do
 
     case retranslate(raw, places) do
       {translated, writes} ->
-        info = %{left_out: %{}, names: %{}, positions: places}
+        info = %{leads: %{}, left_out: %{}, names: %{}, positions: places}
 
         remade =
           writes
@@ -1114,15 +1119,38 @@ defmodule Hologram.Mutation do
   defp translate_new(raw, server_struct) do
     case History.steps_since(raw["model_hash"]) do
       {:ok, steps} ->
-        {:ok, translated, info} = Translation.translate(raw, steps)
-        translation = %{info: info, raw: raw, translated: translated}
+        case Translation.translate(raw, steps) do
+          {:ok, translated, info} ->
+            translation = %{info: info, raw: raw, translated: translated}
 
-        warn_left_out(info.left_out, raw)
+            warn_left_out(info.left_out, raw)
 
-        parse_and_apply(translated, server_struct, translation)
+            parse_and_apply(translated, server_struct, translation)
+
+          {:rejected, position, reason} ->
+            refuse_untranslated(raw, server_struct, rejection(position, reason))
+        end
 
       _unknown ->
         {:ok, rejection(nil, :stale_build)}
+    end
+  end
+
+  # A write of something deleted since is refused before its writes are parsed, and kept as it
+  # arrived like any refusal. A batch whose own fields are wrong was wrong as it arrived, and is
+  # answered as the parse answers it.
+  defp refuse_untranslated(raw, server_struct, answer) do
+    header =
+      raw
+      |> Map.put("writes", [])
+      |> Envelope.parse()
+
+    case header do
+      {:ok, envelope} ->
+        keep_refused(envelope, raw, Auth.canonical_id(server_struct.user_id), answer)
+
+      {:error, message} ->
+        {:invalid, message}
     end
   end
 
@@ -1145,9 +1173,11 @@ defmodule Hologram.Mutation do
     for {position, fields} <- left_out do
       type = Enum.at(raw["writes"], String.to_integer(position))["type"]
 
+      {amounts, values} = Map.pop(fields, "$deltas", %{})
+
       names =
-        fields
-        |> Map.keys()
+        (Map.keys(values) ++ Map.keys(amounts))
+        |> Enum.uniq()
         |> Enum.sort()
         |> Enum.join(", ")
 

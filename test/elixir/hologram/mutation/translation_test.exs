@@ -39,9 +39,9 @@ defmodule Hologram.Mutation.TranslationTest do
              ])
 
   # The steps from the old model, each with the model before and after it.
-  defp steps(ops) do
+  defp steps(ops, model \\ @old_model) do
     {steps, _model} =
-      Enum.map_reduce(ops, @old_model, fn op, pre_model ->
+      Enum.map_reduce(ops, model, fn op, pre_model ->
         post_model = Model.fold_op(pre_model, op)
 
         {{op, pre_model, post_model}, post_model}
@@ -115,7 +115,12 @@ defmodule Hologram.Mutation.TranslationTest do
     assert translated["stamp"] == 5
     assert raw["model_hash"] == "0ld"
 
-    assert info == %{left_out: %{}, names: %{"0" => %{"phase" => "stage"}}, positions: [0]}
+    assert info == %{
+             leads: %{},
+             left_out: %{},
+             names: %{"0" => %{"phase" => "stage"}},
+             positions: [0]
+           }
   end
 
   test "follows a chain of renames to the name the write spelled" do
@@ -298,6 +303,268 @@ defmodule Hologram.Mutation.TranslationTest do
     assert translated["id"] == write["id"]
   end
 
+  defp edge(op, opts \\ []) do
+    entry = %{
+      "op" => op,
+      "type" => Keyword.get(opts, :type, @label),
+      "id" => "1",
+      "relationship" => Keyword.get(opts, :relationship, "tags"),
+      "target_id" => "2"
+    }
+
+    if opts[:same_call], do: Map.put(entry, "same_call", true), else: entry
+  end
+
+  @delete_signed_by %{op: :delete_attribute, entity: Task, name: :signed_by}
+
+  test "leaves out a deleted attribute's value, amount and revision, as the write spelled them" do
+    ops = [
+      %{op: :rename_attribute, entity: Task, from: :signed_by, to: :signer},
+      %{@delete_signed_by | name: :signer}
+    ]
+
+    write =
+      update(%{"signed_by" => "ann", "stage" => "x"},
+        based_on: %{"signed_by" => 3, "stage" => 2},
+        deltas: %{"signed_by" => 1}
+      )
+
+    assert {:ok, %{"writes" => [translated]}, info} = translate(batch([write]), steps(ops))
+
+    assert translated["data"] == %{"stage" => "x"}
+    assert translated["deltas"] == %{}
+    assert translated["based_on"] == %{"stage" => 2}
+
+    assert info.left_out == %{"0" => %{"signed_by" => "ann", "$deltas" => %{"signed_by" => 1}}}
+    assert info.names == %{}
+  end
+
+  test "leaves out a deleted to-one's reference" do
+    op = %{op: :delete_relationship, entity: Task, name: :board}
+    write = update(%{"board_id" => "7", "stage" => "x"}, based_on: %{"board_id" => 2})
+
+    assert {:ok, %{"writes" => [translated]}, info} = translate(batch([write]), steps([op]))
+
+    assert translated["data"] == %{"stage" => "x"}
+    assert translated["based_on"] == %{}
+    assert info.left_out == %{"0" => %{"board_id" => "7"}}
+  end
+
+  test "drops an update left with nothing, and keeps the places of the writes after it" do
+    writes = [update(%{"signed_by" => "ann"}), update(%{"stage" => "x"})]
+
+    assert {:ok, %{"writes" => [translated]}, info} =
+             translate(batch(writes), steps([@delete_signed_by]))
+
+    assert translated["data"] == %{"stage" => "x"}
+    assert info.positions == [1]
+    assert info.left_out == %{"0" => %{"signed_by" => "ann"}}
+  end
+
+  test "drops an edge of a deleted to-many, leaving out the target a link would have added" do
+    op = %{op: :delete_relationship, entity: Task, name: :tags}
+
+    writes = [edge("add_relationship"), edge("delete_relationship"), update(%{"stage" => "x"})]
+
+    assert {:ok, %{"writes" => [_update]}, info} = translate(batch(writes), steps([op]))
+
+    assert info.positions == [2]
+    assert info.left_out == %{"0" => %{"tags" => "2"}}
+  end
+
+  test "opens a call whose leading write was dropped with the first of its writes left" do
+    writes = [
+      update(%{"signed_by" => "ann"}),
+      edge("add_relationship", same_call: true),
+      edge("delete_relationship", same_call: true),
+      update(%{"stage" => "x"})
+    ]
+
+    assert {:ok, %{"writes" => [first, second, _update]}, info} =
+             translate(batch(writes), steps([@delete_signed_by]))
+
+    refute Map.has_key?(first, "same_call")
+    assert second["same_call"] == true
+    assert info.positions == [1, 2, 3]
+    assert info.leads == %{0 => 0}
+  end
+
+  test "leaves a call marker with nothing before it for the parse to refuse" do
+    write = edge("add_relationship", same_call: true)
+
+    assert {:ok, %{"writes" => [^write]}, %{leads: leads}} =
+             translate(batch([write]), steps([@delete_signed_by]))
+
+    assert leads == %{}
+  end
+
+  test "drops a delete of a deleted type and refuses any other write of it" do
+    op = %{op: :delete_entity, entity: @old_task}
+    delete = %{"op" => "delete", "type" => @old_task_label, "id" => "1", "stamp" => 5}
+
+    assert {:ok, %{"writes" => [_update]}, %{positions: [1]}} =
+             translate(batch([delete, update(%{"stage" => "x"})]), steps([op]))
+
+    for write <- [
+          update(%{"stage" => "x"}, type: @old_task_label),
+          edge("add_relationship", type: @old_task_label)
+        ] do
+      assert translate(batch([delete, write]), steps([op])) == {:rejected, 1, :deleted_type}
+    end
+  end
+
+  test "refuses a write of a deleted type under the place its call starts at" do
+    op = %{op: :delete_entity, entity: @old_task}
+
+    writes = [
+      update(%{"stage" => "x"}),
+      edge("delete_relationship", type: @old_task_label),
+      edge("add_relationship", type: @old_task_label, same_call: true)
+    ]
+
+    assert translate(batch(writes), steps([op])) == {:rejected, 1, :deleted_type}
+  end
+
+  test "drops a revocation of a deleted type's role and refuses a grant of it" do
+    op = %{op: :delete_entity, entity: @old_task}
+
+    assert {:ok, %{"writes" => []}, _info} =
+             translate(batch([grant("delete", @old_task_label, "helper")]), steps([op]))
+
+    assert translate(batch([grant("create", @old_task_label, "helper")]), steps([op])) ==
+             {:rejected, 0, :deleted_role}
+  end
+
+  test "names nothing renamed for a type of a deleted type's name created after it" do
+    ops = [
+      %{op: :rename_attribute, entity: @old_task, from: :stage, to: :phase},
+      %{op: :delete_entity, entity: @old_task},
+      %{op: :rename_entity, from: Task, to: @old_task}
+    ]
+
+    write = update(%{"stage" => "x"})
+
+    assert {:ok, %{"writes" => [translated]}, info} = translate(batch([write]), steps(ops))
+
+    assert translated["type"] == @old_task_label
+    assert info.names == %{}
+  end
+
+  test "drops a revocation of a deleted role of its own type and refuses a grant of it" do
+    op = %{op: :delete_role, entity: Task, name: :helper}
+
+    other = grant("delete", @old_task_label, "helper")
+
+    assert {:ok, %{"writes" => [^other]}, %{positions: [1]}} =
+             translate(batch([grant("delete", @label, "helper"), other]), steps([op]))
+
+    assert translate(batch([other, grant("create", @label, "helper")]), steps([op])) ==
+             {:rejected, 1, :deleted_role}
+  end
+
+  test "drops a revocation of a deleted global role and refuses a grant of it" do
+    op = %{op: :delete_role, role: @old_role}
+    label = "Hologram.Test.Fixtures.Role.OldRole"
+
+    assert {:ok, %{"writes" => []}, _info} =
+             translate(batch([grant("delete", @label, label)]), steps([op]))
+
+    assert translate(batch([grant("create", @label, label)]), steps([op])) ==
+             {:rejected, 0, :deleted_role}
+  end
+
+  test "drops every revocation from before the grant store was emptied and refuses every grant" do
+    op = %{op: :delete_role_grants}
+
+    assert {:ok, %{"writes" => [_update]}, _info} =
+             translate(
+               batch([grant("delete", @label, "helper"), update(%{"stage" => "x"})]),
+               steps([op])
+             )
+
+    assert translate(batch([grant("create", @label, "helper")]), steps([op])) ==
+             {:rejected, 0, :deleted_role}
+  end
+
+  test "leaves out a value of an attribute made server-only since, as the write spelled it" do
+    ops = [
+      @rename_stage,
+      %{op: :change_attribute, entity: Task, name: :phase, changes: [server_only: true]}
+    ]
+
+    writes = [update(%{"stage" => "x", "signed_by" => "ann"}), update(%{"stage" => "y"})]
+
+    assert {:ok, %{"writes" => [translated]}, info} = translate(batch(writes), steps(ops))
+
+    assert translated["data"] == %{"signed_by" => "ann"}
+    assert info.positions == [0]
+    assert info.left_out == %{"0" => %{"stage" => "x"}, "1" => %{"stage" => "y"}}
+  end
+
+  test "leaves a value of an attribute server-only already at the batch's point for the parse" do
+    [_made_server_only | later] =
+      steps([
+        %{op: :change_attribute, entity: Task, name: :stage, changes: [server_only: true]},
+        %{op: :rename_attribute, entity: Task, from: :signed_by, to: :signer}
+      ])
+
+    write = update(%{"stage" => "x"})
+
+    assert {:ok, %{"writes" => [^write]}, %{left_out: left_out}} =
+             translate(batch([write]), later)
+
+    assert left_out == %{}
+  end
+
+  test "refuses the first write the batch sent, whichever step refuses it" do
+    ops = [
+      %{op: :delete_entity, entity: @old_task},
+      %{op: :delete_role, entity: Task, name: :helper}
+    ]
+
+    writes = [grant("create", @label, "helper"), update(%{"stage" => "x"}, type: @old_task_label)]
+
+    assert translate(batch(writes), steps(ops)) == {:rejected, 0, :deleted_role}
+  end
+
+  @job Hologram.Test.Fixtures.Job.Module1
+  @job_label "Hologram.Test.Fixtures.Job.Module1"
+
+  @job_attributes [
+    %{op: :add_attribute, entity: @job, name: :actor_id, type: :id, opts: [optional: true]},
+    %{op: :add_attribute, entity: @job, name: :attempt, type: :integer, opts: []},
+    %{op: :add_attribute, entity: @job, name: :error, type: :string, opts: [server_only: true]},
+    %{op: :add_attribute, entity: @job, name: :run_as_server, type: :boolean, opts: []},
+    %{op: :add_attribute, entity: @job, name: :scheduled_at, type: :datetime, opts: []}
+  ]
+
+  @job_status %{op: :add_attribute, entity: @job, name: :status, type: :string, opts: []}
+
+  test "leaves a job's own framework field from the batch's point for the parse" do
+    point =
+      Model.fold(Model.empty(), [
+        %{op: :create_entity, entity: @job},
+        @job_status | @job_attributes
+      ])
+
+    write = update(%{"status" => "done"}, type: @job_label)
+
+    assert {:ok, %{"writes" => [^write]}, %{left_out: left_out}} =
+             translate(batch([write]), steps([%{op: :delete_role_grants}], point))
+
+    assert left_out == %{}
+  end
+
+  test "leaves out a field of a type made a job since, which the framework now writes" do
+    point = Model.fold(Model.empty(), [%{op: :create_entity, entity: @job}, @job_status])
+    write = update(%{"status" => "done"}, type: @job_label)
+
+    assert {:ok, %{"writes" => []}, %{left_out: left_out}} =
+             translate(batch([write]), steps(@job_attributes, point))
+
+    assert left_out == %{"0" => %{"status" => "done"}}
+  end
+
   test "keeps each write at its place" do
     writes = [update(%{"stage" => "a"}), update(%{"stage" => "b"})]
 
@@ -308,7 +575,7 @@ defmodule Hologram.Mutation.TranslationTest do
     raw = %{"model_hash" => "0ld", "writes" => "nope"}
 
     assert translate(raw, steps([@rename_stage])) ==
-             {:ok, raw, %{left_out: %{}, names: %{}, positions: []}}
+             {:ok, raw, %{leads: %{}, left_out: %{}, names: %{}, positions: []}}
 
     malformed = batch([1, %{"type" => 2}])
 
