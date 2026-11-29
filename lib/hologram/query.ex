@@ -641,6 +641,9 @@ defmodule Hologram.Query do
   An enum attribute sorts by the position of its values in the declared `values:` list -
   `[:low, :medium, :high]` sorts low, medium, high, on both execution tiers.
 
+  `nil` sorts last in either direction, so `Score |> sort(points: :desc) |> take(10)` reads the
+  10 highest scores, not rows without one.
+
   A derived field holding a value sorts like an attribute of its type, except a derived string,
   which has no stored sort key.
 
