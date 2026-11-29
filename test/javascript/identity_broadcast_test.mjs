@@ -242,56 +242,51 @@ describe("IdentityBroadcast", () => {
       assert.deepStrictEqual(channel.posts, ["5.ann"]);
     });
 
-    it("opens the channel again and posts the tag the tracker holds", () => {
+    it("opens the channel again and posts nothing until the tracker moves", () => {
       IdentityBroadcast.start();
       IdentityBroadcast.suspend();
-      IdentityTracker.observe("6.bob");
 
-      IdentityBroadcast.resume(IdentityBroadcast.leaveCount);
+      IdentityBroadcast.resume();
 
       assert.equal(FakeBroadcastChannel.instances.length, 2);
 
       const channel = FakeBroadcastChannel.instances[1];
 
       assert.equal(IdentityBroadcast.channel, channel);
+      assert.deepStrictEqual(channel.posts, []);
+
+      IdentityTracker.observe("6.bob");
+
       assert.deepStrictEqual(channel.posts, ["6.bob"]);
+    });
 
-      IdentityTracker.observe("7.cid");
+    it("posts the tag the tracker holds once it's confirmed", () => {
+      IdentityBroadcast.start();
+      IdentityBroadcast.suspend();
+      IdentityBroadcast.resume();
 
-      assert.deepStrictEqual(channel.posts, ["6.bob", "7.cid"]);
+      IdentityBroadcast.confirm("5.ann", {moved: false});
+      IdentityBroadcast.confirm("5.ann", {moved: false});
+
+      assert.deepStrictEqual(FakeBroadcastChannel.instances[1].posts, [
+        "5.ann",
+      ]);
     });
 
     it("opens nothing for a page whose channel was never opened", () => {
       IdentityBroadcast.suspend();
-      IdentityBroadcast.resume(IdentityBroadcast.leaveCount);
+      IdentityBroadcast.resume();
 
       assert.equal(FakeBroadcastChannel.instances.length, 0);
       assert.isNull(IdentityBroadcast.channel);
-    });
-
-    it("opens nothing for a page left again before the identity check answered", () => {
-      IdentityBroadcast.start();
-      IdentityBroadcast.suspend();
-
-      const leaveCount = IdentityBroadcast.leaveCount;
-
-      IdentityBroadcast.suspend();
-      IdentityBroadcast.resume(leaveCount);
-
-      assert.equal(FakeBroadcastChannel.instances.length, 1);
-      assert.isNull(IdentityBroadcast.channel);
-
-      IdentityBroadcast.resume(IdentityBroadcast.leaveCount);
-
-      assert.equal(FakeBroadcastChannel.instances.length, 2);
     });
 
     it("opens the channel once for a second resume", () => {
       IdentityBroadcast.start();
       IdentityBroadcast.suspend();
 
-      IdentityBroadcast.resume(IdentityBroadcast.leaveCount);
-      IdentityBroadcast.resume(IdentityBroadcast.leaveCount);
+      IdentityBroadcast.resume();
+      IdentityBroadcast.resume();
 
       assert.equal(FakeBroadcastChannel.instances.length, 2);
     });

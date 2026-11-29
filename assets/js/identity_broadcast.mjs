@@ -35,10 +35,6 @@ export default class IdentityBroadcast {
 
   static channel = null;
 
-  // How many times the page has been left. A page brought back from the back/forward cache reads
-  // it before its identity check, and opens the channel only if it wasn't left again meanwhile.
-  static leaveCount = 0;
-
   // The tag posted after its cookie landed, while the tracker stays on it. A tag the tracker comes
   // back to is confirmed anew.
   static #confirmedTag = null;
@@ -169,17 +165,18 @@ export default class IdentityBroadcast {
     }
   }
 
-  // Opens the channel again for a page the browser brings back from its back/forward cache, once
-  // the identity has been checked, and posts the tag that check left. Takes the leave count read
-  // before the check: a page left again meanwhile is back in the cache, and stays closed until
-  // it's brought back next. Does nothing unless suspend closed the channel.
-  static resume(leaveCount) {
-    if (!$.#suspended || leaveCount !== $.leaveCount) {
+  // Opens the channel again on a page the browser brought back from its back/forward cache. Posts
+  // nothing: the session can have left the tag the page holds, and the identity check that follows
+  // confirms it or moves the tracker (see Hologram.checkIdentity). Does nothing unless suspend closed
+  // the channel.
+  static resume() {
+    if (!$.#suspended) {
       return;
     }
 
     $.#suspended = false;
-    $.start();
+    $.#confirmedTag = null;
+    $.#open();
   }
 
   // Opens the channel, in a browser that has one. Also posts the tag the document was rendered
@@ -193,13 +190,7 @@ export default class IdentityBroadcast {
       return;
     }
 
-    $.channel = new BroadcastChannel($.CHANNEL_NAME);
-    $.channel.onmessage = (event) => $.receive(event.data);
-
-    IdentityTracker.onChange = (tag) => {
-      $.#confirmedTag = null;
-      $.post(tag);
-    };
+    $.#open();
 
     $.#confirmedTag = IdentityTracker.tag;
 
@@ -212,8 +203,6 @@ export default class IdentityBroadcast {
   // browser's back/forward cache, and it can be the page's only one, as the tab group opens its
   // own only with a durable store (see Tabs). A tag the tracker moves to meanwhile isn't posted.
   static suspend() {
-    $.leaveCount += 1;
-
     if ($.channel === null) {
       return;
     }
@@ -223,13 +212,22 @@ export default class IdentityBroadcast {
     $.#suspended = true;
   }
 
-  // Test-only: forgets a run under way, the confirmed tag, the leaves and a suspension.
+  // Test-only: forgets a run under way, the confirmed tag and a suspension.
   static reset() {
     $.#confirmedTag = null;
     $.#heardTags.clear();
-    $.leaveCount = 0;
     $.#receiving = false;
     $.#suspended = false;
+  }
+
+  static #open() {
+    $.channel = new BroadcastChannel($.CHANNEL_NAME);
+    $.channel.onmessage = (event) => $.receive(event.data);
+
+    IdentityTracker.onChange = (tag) => {
+      $.#confirmedTag = null;
+      $.post(tag);
+    };
   }
 }
 
