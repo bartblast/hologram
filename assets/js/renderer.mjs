@@ -2885,8 +2885,8 @@ export default class Renderer {
   // createElement() rather than cloneNode(), which would run a customized built-in's constructor
   // and value setter.
   //
-  // A select is left as it is: what it holds depends on its options, which a spare doesn't have,
-  // and which on an update the patch changes only after the hook runs.
+  // A select is left as it is: what it holds depends on its options, which a spare doesn't have.
+  // The select's own options are already in place when the hook runs.
   static #normalizeFormInputValue(element, value) {
     if (element.localName === "select") {
       return value;
@@ -3743,7 +3743,9 @@ export default class Renderer {
         Renderer.#updateFormInputValue(newVnode.elm, hologramFormInputValue);
       };
 
-      hook.update = (_oldVnode, newVnode) => {
+      // Runs after the children are patched, as create does, since this render may add the
+      // option matching a select's value.
+      hook.postpatch = (_oldVnode, newVnode) => {
         const newValue = newVnode.data.hologramFormInputValue;
         Renderer.#updateFormInputValue(newVnode.elm, newValue);
       };

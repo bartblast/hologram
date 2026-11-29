@@ -102,7 +102,7 @@ defmodule Hologram.Compiler.CallGraph do
   # already differs from the one at the last release tag, leave it
   # (`git show <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`, nothing printed
   # meaning 0).
-  @dump_version 1
+  @dump_version 2
 
   # Edges for dynamic dispatch: the caller reads the callee module from data
   # (e.g. a struct's calendar field), so static IR analysis can't see the
@@ -897,9 +897,9 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Grows the graph until it holds the code of every chunk: what the struct functions of the struct
-  types and their implementations of the client protocols (see list_client_protocols/4) reach.
-  Returns those entry vertices by type (see list_chunk_entries/2), the client protocols and the
-  modules it asked to build, in the order asked.
+  types, the `message/1` of the exception types and their implementations of the client protocols
+  (see list_client_protocols/4) reach. Returns those entry vertices by type (see
+  list_chunk_entries/2), the client protocols and the modules it asked to build, in the order asked.
 
   The graph build_reach/3 leaves holds what the pages and the runtime reach, so a struct type no
   page names, its implementations, and what only they call, are not in it. The walk
@@ -1106,11 +1106,12 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Returns the entry vertices of each struct type's chunks, sorted: the type's own `__struct__/0`
-  and `__struct__/1`, and `__impl__/1` and the protocol's functions of each of its implementations
-  of the given protocols. The types are read from the module info PLT, so a type no code names is
-  among them, and so is a type with no implementation, for its struct functions. An implementation
-  for a built-in type is left out, and so are the struct types and the implementations of Hex, the
-  build tool, which a dev build has loaded.
+  and `__struct__/1`, an exception type's own `message/1`, and `__impl__/1` and the protocol's
+  functions of each of its implementations of the given protocols. The types are read from the
+  module info PLT, so a type no code names is among them, and so is a type with no implementation,
+  for its struct functions. An implementation for a built-in type is left out, and so are the
+  struct types, the exceptions and the implementations of Hex, the build tool, which a dev build
+  has loaded.
   """
   @spec list_chunk_entries(Enumerable.t(module), PLT.t()) :: %{module => [vertex]}
   def list_chunk_entries(protocols, module_info_plt) do
@@ -1133,9 +1134,17 @@ defmodule Hologram.Compiler.CallGraph do
         {type, {type, :__struct__, arity}}
       end
 
+    # The runtime's Exception.message/1 calls an exception's message/1 on the module of the struct
+    # it is given, so like the struct functions it is loaded with the type.
+    exception_entries =
+      for type <- PLT.keys(module_info_plt, %{exception?: true, struct?: true}) do
+        {type, {type, :message, 1}}
+      end
+
     # Sorted before the grouping, which keeps each type's vertices in that order.
     impl_entries
     |> Enum.concat(struct_entries)
+    |> Enum.concat(exception_entries)
     |> Enum.sort()
     |> Enum.group_by(fn {type, _vertex} -> type end, fn {_type, vertex} -> vertex end)
     |> Map.new(fn {type, vertices} -> {type, reject_hex_mfas(vertices)} end)
@@ -1144,9 +1153,10 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Returns the MFAs of each struct type's chunks: what the given entry vertices of the type (see
-  list_chunk_entries/2), its struct functions and its implementations', reach, sorted, without the
-  given runtime MFAs, which every page has loaded. A type none of whose MFAs is left is not among
-  the keys: one the runtime's own code names, when no implementation of it is left either.
+  list_chunk_entries/2), its struct functions, an exception type's `message/1` and its
+  implementations', reach, sorted, without the given runtime MFAs, which every page has loaded. A
+  type none of whose MFAs is left is not among the keys: one the runtime's own code names, when no
+  implementation of it is left either.
 
   The walk follows edges with the rules of reachable_mfas/5 from the type alone, so the
   implementations for the struct types the reached code names are entered too: code that turns a
@@ -1160,8 +1170,8 @@ defmodule Hologram.Compiler.CallGraph do
   it, so that code's chunks carry all of its implementations.
 
   The walk does not go through the type's own module vertex (the `:opaque_modules` option of
-  reachable_mfas/5): its struct functions name the type, and its entries are what the vertex would
-  bring.
+  reachable_mfas/5): its struct functions name the type, and its entries, which hold those struct
+  functions and an exception's `message/1`, are what the vertex would bring the client.
   """
   @spec list_chunk_mfas_by_type(t, %{module => [vertex]}, MapSet.t(module), [mfa]) :: %{
           module => [mfa]
@@ -1701,9 +1711,10 @@ defmodule Hologram.Compiler.CallGraph do
       module's vertex carries the edges for what a named module can be asked dynamically (its
       struct functions, an exception's `message/1`, an Ecto schema's reflection functions), and a
       struct function's default map names the struct's own module: the listing of a struct type's
-      chunks, whose entries are the type's own struct functions already, stops at the type's own
-      vertex, or an Ecto schema's chunks would hold the reflection functions of every schema its
-      associations lead to. A `MapSet` of modules (default: none).
+      chunks, whose entries are the type's own struct functions and an exception type's
+      `message/1` already, stops at the type's own vertex, or an Ecto schema's chunks would hold
+      the reflection functions of every schema its associations lead to. A `MapSet` of modules
+      (default: none).
 
     * `:opaque_protocols` - the protocols whose functions the traversal stops at, entering an
       implementation only once its type is reachable, as described above. The functions of any
