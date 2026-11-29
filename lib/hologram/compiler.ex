@@ -68,22 +68,6 @@ defmodule Hologram.Compiler do
     {Hologram.Auth, :revoke_role, 4}
   ]
 
-  # The functions that run only on the server: the SQL surface, which reads the database through
-  # the driver and hands back names for SQL text. A page whose client code reaches one would have
-  # its server call tree transpiled into the bundle, down to the driver. The defaulted arities are
-  # functions of their own, each a vertex a page can reach.
-  @server_only_mfas [
-    {Hologram.DB, :join_table_name, 2},
-    {Hologram.DB, :schema_name, 0},
-    {Hologram.DB, :sql, 1},
-    {Hologram.DB, :sql, 2},
-    {Hologram.DB, :sql, 3},
-    {Hologram.DB, :sql!, 1},
-    {Hologram.DB, :sql!, 2},
-    {Hologram.DB, :sql!, 3},
-    {Hologram.DB, :table_name, 1}
-  ]
-
   # The calls an app spells an entity operation at, each with the position of the argument the
   # operation is read from.
   @operation_asks %{{Hologram.Auth, :can?, 3} => 1, {Hologram.Auth, :can?, 4} => 1}
@@ -569,7 +553,7 @@ defmodule Hologram.Compiler do
   @spec server_only_mfas() :: list(mfa)
   # None of these may be manually ported: a ported function leaves the graph the reach is listed
   # on, so the check could never see a page reaching it.
-  def server_only_mfas, do: @server_only_mfas
+  defdelegate server_only_mfas, to: CallGraph
 
   @doc """
   Refuses a page whose client code reaches a function that runs only on the server, or returns :ok.
@@ -585,10 +569,12 @@ defmodule Hologram.Compiler do
   """
   @spec validate_server_only_mfas!([{module, page_reach}]) :: :ok
   def validate_server_only_mfas!(reach_by_page) do
+    server_only_mfas = CallGraph.server_only_mfas()
+
     reach_by_page
     |> Enum.sort_by(fn {page_module, _reach} -> page_module end)
     |> Enum.each(fn {page_module, %{mfas: mfas}} ->
-      case Enum.find(mfas, &(&1 in @server_only_mfas)) do
+      case Enum.find(mfas, &(&1 in server_only_mfas)) do
         nil -> :ok
         mfa -> raise Hologram.CompileError, message: server_only_mfa_message(page_module, mfa)
       end
