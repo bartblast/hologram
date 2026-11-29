@@ -367,6 +367,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     table: "test_fixtures_entity_module2",
     eq: MapSet.new(["a"]),
     range: nil,
+    range_sorted: false,
     order: ["b"],
     nulls_first: MapSet.new()
   }
@@ -1399,6 +1400,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       table: "test_fixtures_entity_module2",
       eq: MapSet.new(["b"]),
       range: nil,
+      range_sorted: false,
       order: [],
       nulls_first: MapSet.new()
     }
@@ -1407,6 +1409,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       table: "test_fixtures_entity_module41",
       eq: MapSet.new(["public"]),
       range: nil,
+      range_sorted: false,
       order: [],
       nulls_first: MapSet.new()
     }

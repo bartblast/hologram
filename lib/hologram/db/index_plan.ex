@@ -50,6 +50,7 @@ defmodule Hologram.DB.IndexPlan do
           table: String.t(),
           eq: MapSet.t(String.t()),
           range: String.t() | nil,
+          range_sorted: boolean,
           order: list(String.t()),
           nulls_first: MapSet.t(String.t())
         }
@@ -86,6 +87,7 @@ defmodule Hologram.DB.IndexPlan do
               table: entity_mapping.table,
               eq: MapSet.new([name]),
               range: nil,
+              range_sorted: false,
               order: [],
               nulls_first: MapSet.new()
             }
@@ -96,6 +98,7 @@ defmodule Hologram.DB.IndexPlan do
             table: join_table.name,
             eq: MapSet.new(["target_id"]),
             range: nil,
+            range_sorted: false,
             order: ["source_id"],
             nulls_first: MapSet.new()
           }
@@ -119,7 +122,8 @@ defmodule Hologram.DB.IndexPlan do
   @doc """
   Returns the access needs in the index needs dump at the given path, or none when there is no
   dump, as for an app the Hologram compile never ran in. A need dumped before needs carried
-  :nulls_first reads with none marked.
+  :nulls_first reads with none marked, and one dumped before they carried :range_sorted reads its
+  range column as sorted, so only an index holding it as the need does serves it.
   """
   @spec dumped_needs(String.t()) :: list(need)
   def dumped_needs(path \\ dump_path()) do
@@ -128,7 +132,11 @@ defmodule Hologram.DB.IndexPlan do
       |> File.read!()
       |> SerializationUtils.deserialize(true)
       |> Map.fetch!(:needs)
-      |> Enum.map(&Map.put_new(&1, :nulls_first, MapSet.new()))
+      |> Enum.map(fn need ->
+        need
+        |> Map.put_new(:nulls_first, MapSet.new())
+        |> Map.put_new(:range_sorted, need.range != nil)
+      end)
     else
       []
     end
@@ -170,7 +178,8 @@ defmodule Hologram.DB.IndexPlan do
   given policy (nil for a raw read, otherwise as `Hologram.DB.QueryCompiler.compile/3` takes it),
   against the given mapping - each a map with :table, :eq (the columns an equality or a
   membership narrows to given values, in any order), :range (the one column a range narrows, or
-  nil), :order (the columns the statement's ordering reads after those, in order) and
+  nil), :range_sorted (whether the statement's ordering reads the range column, which it then
+  leads with), :order (the columns the statement's ordering reads after those, in order) and
   :nulls_first (the range and order columns an index must hold NULLS FIRST to serve the ordering).
 
   A condition is served by an index when it compares a column of the queried row with a value:
@@ -257,10 +266,11 @@ defmodule Hologram.DB.IndexPlan do
   index holds NULLS FIRST when it holds any - the same plan whatever order the needs come in.
 
   An index serves a need when its first columns are the need's equality columns in any order,
-  followed by its range column, then by its order columns, each of those NULLS FIRST exactly when
-  the need marks it in :nulls_first. The primary key and the model's unique indexes count, holding
-  no column NULLS FIRST, so a need they serve adds nothing. The others are merged into as few
-  indexes as serve them all, greedily: taken from the fewest equality columns up, a need extends an
+  followed by its range column, then by its order columns, each of those the need sorts by NULLS
+  FIRST exactly when the need marks it in :nulls_first - a range it doesn't sort by either way. The
+  primary key and the model's unique indexes count, holding no column NULLS FIRST, so a need they
+  serve adds nothing. The others are merged into as few indexes as serve them all, greedily: taken
+  from the fewest equality columns up, a sorted range before an unsorted one, a need extends an
   index whose columns are all among its equality columns, with the rest of them sorted by name,
   then its range and order columns, NULLS FIRST where it marks them - the largest such index, the
   first created among equals - and otherwise starts one of its own. An index whose columns lead
@@ -466,11 +476,13 @@ defmodule Hologram.DB.IndexPlan do
 
   defp need_columns(need), do: MapSet.to_list(need.eq) ++ List.wrap(need.range) ++ need.order
 
-  # By the fewest equality columns first, since an index can grow from them to serve more - the
-  # rest of the rank only makes it a total order, so the plan never depends on the needs' order.
+  # By the fewest equality columns first, since an index can grow from them to serve more, and a
+  # sorted range before an unsorted one on the same columns, which any index holding them serves
+  # whatever its nulls - the rest of the rank only makes it a total order, so the plan never depends
+  # on the needs' order.
   defp need_rank(need) do
-    {MapSet.size(need.eq), Enum.sort(need.eq), need.range || "", need.order,
-     Enum.sort(need.nulls_first)}
+    {MapSet.size(need.eq), Enum.sort(need.eq), need.range || "", not need.range_sorted,
+     need.order, Enum.sort(need.nulls_first)}
   end
 
   # Places a need into the indexes chosen so far, newest first: served by a key or a chosen index,
@@ -539,9 +551,10 @@ defmodule Hologram.DB.IndexPlan do
   end
 
   # An index serves a need when it leads with the need's equality columns, in any order, then holds
-  # its range column, then its order columns - each of those NULLS FIRST exactly when the need marks
-  # it, since Postgres reads an index in order only when its nulls sit where the ordering puts them.
-  # An equality fixes its column, so where its nulls sit doesn't matter.
+  # its range column, then its order columns - each of those the need sorts by NULLS FIRST exactly
+  # when the need marks it, since Postgres reads an index in order only when its nulls sit where the
+  # ordering puts them. An equality fixes its column, and a range the need doesn't sort by only
+  # narrows the scan, so where their nulls sit doesn't matter.
   defp serves?(index, need) do
     eq_size = MapSet.size(need.eq)
     {lead, rest} = Enum.split(index.columns, eq_size)
@@ -549,11 +562,16 @@ defmodule Hologram.DB.IndexPlan do
 
     MapSet.new(lead) == need.eq and length(lead) == eq_size and
       List.starts_with?(rest, ordered) and
-      Enum.all?(
-        ordered,
+      need
+      |> sorted_columns()
+      |> Enum.all?(
         &(MapSet.member?(index.nulls_first, &1) == MapSet.member?(need.nulls_first, &1))
       )
   end
+
+  defp sorted_columns(%{range_sorted: true} = need), do: [need.range | need.order]
+
+  defp sorted_columns(need), do: need.order
 
   defp collision_declarations(group) do
     group
@@ -572,6 +590,7 @@ defmodule Hologram.DB.IndexPlan do
         table: entity_mapping.table,
         eq: MapSet.new(["entity_type"]),
         range: nil,
+        range_sorted: false,
         order: ["entity_id", "role"],
         nulls_first: MapSet.new()
       }
@@ -597,6 +616,7 @@ defmodule Hologram.DB.IndexPlan do
           table: entity_mapping.table,
           eq: MapSet.new(["status"]),
           range: "scheduled_at",
+          range_sorted: true,
           order: [],
           nulls_first: MapSet.new()
         }
@@ -1063,10 +1083,8 @@ defmodule Hologram.DB.IndexPlan do
     held_path = hold_raw_strings(path, kept_order, scope)
     {eq, range, need_order} = need_shape(held_path, ordered_order)
 
-    ordering_columns =
-      if range != nil and List.first(ordered_order) == range,
-        do: [range | need_order],
-        else: need_order
+    range_sorted = range != nil and List.first(ordered_order) == range
+    ordering_columns = if range_sorted, do: [range | need_order], else: need_order
 
     nulls_first = for column <- ordering_columns, column in marks, into: MapSet.new(), do: column
 
@@ -1074,6 +1092,7 @@ defmodule Hologram.DB.IndexPlan do
       table: scope.entity_mapping.table,
       eq: eq,
       range: range,
+      range_sorted: range_sorted,
       order: need_order,
       nulls_first: nulls_first
     }

@@ -1088,6 +1088,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
         table: table,
         eq: MapSet.new(["b_id", "c_id"]),
         range: nil,
+        range_sorted: false,
         order: [],
         nulls_first: MapSet.new()
       }

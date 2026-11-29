@@ -67,11 +67,12 @@ defmodule Hologram.DB.IndexPlanTest do
   @module4 "test_fixtures_entity_module4"
   @module54 "test_fixtures_entity_module54"
 
-  defp need(table, eq, range \\ nil, order \\ [], nulls_first \\ []) do
+  defp need(table, eq, range \\ nil, order \\ [], nulls_first \\ [], range_sorted \\ false) do
     %{
       table: table,
       eq: MapSet.new(eq),
       range: range,
+      range_sorted: range_sorted,
       order: order,
       nulls_first: MapSet.new(nulls_first)
     }
@@ -561,7 +562,7 @@ defmodule Hologram.DB.IndexPlanTest do
         |> sort([b, d])
         |> take(5)
 
-      assert term_needs(query) == [need(@module4, ["c"], "b", ["d"])]
+      assert term_needs(query) == [need(@module4, ["c"], "b", ["d"], [], true)]
     end
 
     test "keeps the range the ordering leads with over a lower one by name" do
@@ -571,7 +572,7 @@ defmodule Hologram.DB.IndexPlanTest do
         |> sort(d)
         |> take(5)
 
-      assert term_needs(query) == [need(@module4, [], "d")]
+      assert term_needs(query) == [need(@module4, [], "d", [], [], true)]
     end
 
     test "orders nothing after a range on another column" do
@@ -690,8 +691,8 @@ defmodule Hologram.DB.IndexPlanTest do
       query = %{filtered | sort: [{:b, {:placeholder, :dir}}], take: 5}
 
       assert needs(query, @mapping) == [
-               need(@module2, [], "b"),
-               need(@module2, [], "b", [], ["b"])
+               need(@module2, [], "b", [], [], true),
+               need(@module2, [], "b", [], ["b"], true)
              ]
     end
 
@@ -720,7 +721,7 @@ defmodule Hologram.DB.IndexPlanTest do
 
       unordered = filter(Module2, b > 3)
 
-      assert term_needs(ordered) == [need(@module2, [], "b", [], ["b"])]
+      assert term_needs(ordered) == [need(@module2, [], "b", [], ["b"], true)]
       assert term_needs(unordered) == [need(@module2, [], "b")]
     end
 
@@ -792,7 +793,9 @@ defmodule Hologram.DB.IndexPlanTest do
         |> sort(server_updated_seq: :desc, b: :desc)
         |> take(1)
 
-      assert term_needs(query) == [need(@module2, ["a"], "server_updated_seq", ["b"], ["b"])]
+      assert term_needs(query) == [
+               need(@module2, ["a"], "server_updated_seq", ["b"], ["b"], true)
+             ]
     end
 
     test "orders by a number a membership in a placeholder list holds to final ones" do
@@ -1316,6 +1319,25 @@ defmodule Hologram.DB.IndexPlanTest do
       assert dumped_needs(dump_path) == [need(@module2, ["b"])]
     end
 
+    test "reads a need dumped before needs carried range_sorted with its range sorted" do
+      old_ranged =
+        @module2
+        |> need([], "b")
+        |> Map.delete(:range_sorted)
+
+      old_fixed =
+        @module2
+        |> need(["b"])
+        |> Map.delete(:range_sorted)
+
+      dump_path = write_dump([old_ranged, old_fixed])
+
+      assert dumped_needs(dump_path) == [
+               need(@module2, [], "b", [], [], true),
+               need(@module2, ["b"])
+             ]
+    end
+
     test "needs nothing when there is no dump" do
       assert dumped_needs(own_tmp_path("no_index_needs")) == []
     end
@@ -1392,7 +1414,7 @@ defmodule Hologram.DB.IndexPlanTest do
       mapping = Mapper.derive!([Module1, JobModule1], [])
 
       assert framework_needs(mapping) == [
-               need("test_fixtures_job_module1", ["status"], "scheduled_at", [])
+               need("test_fixtures_job_module1", ["status"], "scheduled_at", [], [], true)
              ]
     end
   end
@@ -1650,8 +1672,8 @@ defmodule Hologram.DB.IndexPlanTest do
 
     test "serves a need from an index holding its range and order columns NULLS FIRST alike" do
       ranged = [
-        need(@module2, ["a"], "b", [], ["b"]),
-        need(@module2, ["a"], "b", ["c_$sort"], ["b"])
+        need(@module2, ["a"], "b", [], ["b"], true),
+        need(@module2, ["a"], "b", ["c_$sort"], ["b"], true)
       ]
 
       assert select(ranged, @mapping) == %{
@@ -1663,7 +1685,10 @@ defmodule Hologram.DB.IndexPlanTest do
     end
 
     test "keeps an index whose columns lead another's holding them NULLS FIRST differently" do
-      needs = [need(@module2, ["a"], "b"), need(@module2, ["a"], "b", ["c_$sort"], ["b"])]
+      needs = [
+        need(@module2, ["a"], "b", [], [], true),
+        need(@module2, ["a"], "b", ["c_$sort"], ["b"], true)
+      ]
 
       assert select(needs, @mapping) == %{
                @module2 => %{
@@ -1692,8 +1717,8 @@ defmodule Hologram.DB.IndexPlanTest do
       needs = [
         need(@module2, ["a"], nil, ["b"], ["b"]),
         need(@module2, ["a"], nil, ["b"]),
-        need(@module2, [], "b", [], ["b"]),
-        need(@module2, [], "b")
+        need(@module2, [], "b", [], ["b"], true),
+        need(@module2, [], "b", [], [], true)
       ]
 
       expected = %{
@@ -1707,6 +1732,28 @@ defmodule Hologram.DB.IndexPlanTest do
 
       assert select(needs, @mapping) == expected
       assert select(Enum.reverse(needs), @mapping) == expected
+    end
+
+    test "serves a range need not sorted by its column from an index holding it NULLS FIRST" do
+      needs = [need(@module2, [], "b"), need(@module2, [], "b", [], ["b"], true)]
+
+      expected = %{
+        @module2 => %{index_name(@module2_segments, ["b$nf"]) => index(["b"], ["b"])}
+      }
+
+      assert select(needs, @mapping) == expected
+      assert select(Enum.reverse(needs), @mapping) == expected
+    end
+
+    test "serves a range need sorted ascending by its column from no index holding it NULLS FIRST" do
+      needs = [need(@module2, [], "b", [], [], true), need(@module2, [], "b", [], ["b"], true)]
+
+      assert select(needs, @mapping) == %{
+               @module2 => %{
+                 index_name(@module2_segments, ["b"]) => index(["b"]),
+                 index_name(@module2_segments, ["b$nf"]) => index(["b"], ["b"])
+               }
+             }
     end
 
     test "serves a need holding a column NULLS FIRST from no unique index" do
