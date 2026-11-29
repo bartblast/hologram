@@ -67,8 +67,14 @@ defmodule Hologram.DB.IndexPlanTest do
   @module4 "test_fixtures_entity_module4"
   @module54 "test_fixtures_entity_module54"
 
-  defp need(table, eq, range \\ nil, order \\ []) do
-    %{table: table, eq: MapSet.new(eq), range: range, order: order}
+  defp need(table, eq, range \\ nil, order \\ [], nulls_first \\ []) do
+    %{
+      table: table,
+      eq: MapSet.new(eq),
+      range: range,
+      order: order,
+      nulls_first: MapSet.new(nulls_first)
+    }
   end
 
   defp term_needs(query) do
@@ -599,6 +605,136 @@ defmodule Hologram.DB.IndexPlanTest do
     end
   end
 
+  describe "needs/2 for the NULLS FIRST columns" do
+    test "marks a descending order column that can be nil" do
+      query =
+        Module2
+        |> sort(b: :desc)
+        |> take(5)
+
+      assert term_needs(query) == [need(@module2, [], nil, ["b"], ["b"])]
+    end
+
+    test "marks nothing for an ascending order" do
+      query =
+        Module2
+        |> sort(b: :asc)
+        |> take(5)
+
+      assert term_needs(query) == [need(@module2, [], nil, ["b"])]
+    end
+
+    test "marks nothing for a descending order column that can't be nil" do
+      query =
+        Module4
+        |> sort(b: :desc)
+        |> take(5)
+
+      assert term_needs(query) == [need(@module4, [], nil, ["b"])]
+    end
+
+    test "marks the sort key of a descending string by whether its attribute can be nil" do
+      required =
+        Module2
+        |> sort(c: :desc)
+        |> take(5)
+
+      optional =
+        Module10
+        |> sort(username: :desc)
+        |> take(5)
+
+      assert term_needs(required) == [need(@module2, [], nil, ["c_$sort"])]
+
+      assert term_needs(optional) == [
+               need(@module10, [], nil, ["username_$sort"], ["username_$sort"])
+             ]
+    end
+
+    test "marks each descending order column that can be nil, after the ones equalities fix" do
+      query =
+        Module2
+        |> filter(a == true)
+        |> sort(b: :desc, id: :desc)
+        |> take(5)
+
+      assert term_needs(query) == [need(@module2, ["a"], nil, ["b"], ["b"])]
+    end
+
+    test "gives a need for each direction of a placeholder direction on a column that can be nil" do
+      query = %{Stage.normalize(Module2) | sort: [{:b, {:placeholder, :dir}}], take: 5}
+
+      assert needs(query, @mapping) == [
+               need(@module2, [], nil, ["b"]),
+               need(@module2, [], nil, ["b"], ["b"])
+             ]
+    end
+
+    test "marks only the descending order columns that can be nil" do
+      query =
+        Module10
+        |> sort(priority: :desc, count: :desc)
+        |> take(5)
+
+      assert term_needs(query) == [
+               need(@module10, [], nil, ["priority", "count"], ["priority"])
+             ]
+    end
+
+    test "gives a need for each direction of a placeholder direction on a range's column" do
+      filtered =
+        Module2
+        |> filter(b > 3)
+        |> Stage.normalize()
+
+      query = %{filtered | sort: [{:b, {:placeholder, :dir}}], take: 5}
+
+      assert needs(query, @mapping) == [
+               need(@module2, [], "b"),
+               need(@module2, [], "b", [], ["b"])
+             ]
+    end
+
+    test "gives one need for a placeholder direction on a column that can't be nil" do
+      query = %{Stage.normalize(Module4) | sort: [{:b, {:placeholder, :dir}}], take: 5}
+
+      assert needs(query, @mapping) == [need(@module4, [], nil, ["b"])]
+    end
+
+    test "marks nothing when a membership drops the order" do
+      query =
+        Module2
+        |> filter(c in ["x", "y"])
+        |> sort(b: :desc)
+        |> take(5)
+
+      assert term_needs(query) == [need(@module2, ["c_$sort"])]
+    end
+
+    test "marks the range column the descending order leads with" do
+      ordered =
+        Module2
+        |> filter(b > 3)
+        |> sort(b: :desc)
+        |> take(5)
+
+      unordered = filter(Module2, b > 3)
+
+      assert term_needs(ordered) == [need(@module2, [], "b", [], ["b"])]
+      assert term_needs(unordered) == [need(@module2, [], "b")]
+    end
+
+    test "marks nothing for a range on another column than the order leads with" do
+      query =
+        Module10
+        |> filter(rating > 1.0)
+        |> sort(priority: :desc, rating: :desc)
+        |> take(5)
+
+      assert term_needs(query) == [need(@module10, [], "rating")]
+    end
+  end
+
   describe "needs/2 for sequence numbers" do
     test "needs the column an equality to a number fixes" do
       assert term_needs(filter(Module2, server_updated_seq == 5)) == [
@@ -656,7 +792,7 @@ defmodule Hologram.DB.IndexPlanTest do
         |> sort(server_updated_seq: :desc, b: :desc)
         |> take(1)
 
-      assert term_needs(query) == [need(@module2, ["a"], "server_updated_seq", ["b"])]
+      assert term_needs(query) == [need(@module2, ["a"], "server_updated_seq", ["b"], ["b"])]
     end
 
     test "orders by a number a membership in a placeholder list holds to final ones" do
@@ -1167,6 +1303,17 @@ defmodule Hologram.DB.IndexPlanTest do
       dump_path = write_dump(needs)
 
       assert dumped_needs(dump_path) == needs
+    end
+
+    test "reads a need dumped before needs carried nulls-first columns with none" do
+      old_need =
+        @module2
+        |> need(["b"])
+        |> Map.delete(:nulls_first)
+
+      dump_path = write_dump([old_need])
+
+      assert dumped_needs(dump_path) == [need(@module2, ["b"])]
     end
 
     test "needs nothing when there is no dump" do

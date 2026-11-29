@@ -50,7 +50,8 @@ defmodule Hologram.DB.IndexPlan do
           table: String.t(),
           eq: MapSet.t(String.t()),
           range: String.t() | nil,
-          order: list(String.t())
+          order: list(String.t()),
+          nulls_first: MapSet.t(String.t())
         }
 
   @doc """
@@ -81,7 +82,13 @@ defmodule Hologram.DB.IndexPlan do
       reference_needs =
         for %{references: references, name: name} <- entity_mapping.columns,
             references != nil,
-            do: %{table: entity_mapping.table, eq: MapSet.new([name]), range: nil, order: []}
+            do: %{
+              table: entity_mapping.table,
+              eq: MapSet.new([name]),
+              range: nil,
+              order: [],
+              nulls_first: MapSet.new()
+            }
 
       reverse_needs =
         Enum.map(entity_mapping.join_tables, fn join_table ->
@@ -89,7 +96,8 @@ defmodule Hologram.DB.IndexPlan do
             table: join_table.name,
             eq: MapSet.new(["target_id"]),
             range: nil,
-            order: ["source_id"]
+            order: ["source_id"],
+            nulls_first: MapSet.new()
           }
         end)
 
@@ -110,7 +118,8 @@ defmodule Hologram.DB.IndexPlan do
 
   @doc """
   Returns the access needs in the index needs dump at the given path, or none when there is no
-  dump, as for an app the Hologram compile never ran in.
+  dump, as for an app the Hologram compile never ran in. A need dumped before needs carried
+  :nulls_first reads with none marked.
   """
   @spec dumped_needs(String.t()) :: list(need)
   def dumped_needs(path \\ dump_path()) do
@@ -119,6 +128,7 @@ defmodule Hologram.DB.IndexPlan do
       |> File.read!()
       |> SerializationUtils.deserialize(true)
       |> Map.fetch!(:needs)
+      |> Enum.map(&Map.put_new(&1, :nulls_first, MapSet.new()))
     else
       []
     end
@@ -159,7 +169,8 @@ defmodule Hologram.DB.IndexPlan do
   given policy (nil for a raw read, otherwise as `Hologram.DB.QueryCompiler.compile/3` takes it),
   against the given mapping - each a map with :table, :eq (the columns an equality or a
   membership narrows to given values, in any order), :range (the one column a range narrows, or
-  nil) and :order (the columns the statement's ordering reads after those, in order).
+  nil), :order (the columns the statement's ordering reads after those, in order) and
+  :nulls_first (the range and order columns an index must hold NULLS FIRST to serve the ordering).
 
   A condition is served by an index when it compares a column of the queried row with a value:
   `==`, `in` and the four orderings, and `IS NULL` for a missing value. A string is served by its
@@ -187,13 +198,19 @@ defmodule Hologram.DB.IndexPlan do
   A statement with no OR an index serves that bounds its rows - a `take` or `one` - also orders
   from the index: its sort columns follow the need's, up to the first change of direction, a
   string's sort key or a placeholder sort column, skipping a column an equality fixes. A direction
-  known only at runtime keeps its column when it is the first, since an index reads in either
-  direction, and ends the sort columns there. The `id` ending every ordering is kept only when it
-  is the whole of it, as it is for a query naming no sort. A membership or a range on another
-  column than the one the ordering leads with keeps the rows out of order, so then no sort column
-  is kept, and a range on the column it leads with ends the need's ordering columns. Equalities
-  fixing every column of the primary key or a unique index match one row at most, so they order
-  nothing.
+  known only at runtime keeps its column when it is the first, and ends the sort columns there.
+  The `id` ending every ordering is kept only when it is the whole of it, as it is for a query
+  naming no sort. A membership or a range on another column than the one the ordering leads with
+  keeps the rows out of order, so then no sort column is kept, and a range on the column it leads
+  with ends the need's ordering columns. Equalities fixing every column of the primary key or a
+  unique index match one row at most, so they order nothing.
+
+  nil sorts last in either direction, so a descending ordering reads a column that can be nil from
+  an index holding it NULLS FIRST, backward: the need marks each such range and order column in
+  :nulls_first - a string's sort key when its attribute is optional. An ascending ordering marks
+  nothing, and neither does a column that can't be nil. A direction known only at runtime on a
+  column that can be nil gives a need for each direction, one marking it and one not, since no
+  index serves both.
 
   A need the primary key serves is left out, and so is one whose equalities fix every column of a
   unique index, which serves it, a need with no column and a repeat.
@@ -356,14 +373,16 @@ defmodule Hologram.DB.IndexPlan do
       |> paths(scope)
       |> Enum.map(linked)
 
-    plain_order =
+    plain_orders =
       if or_paths == [] and bounded?(term) do
         order_columns(term, fixed_columns(plain), scope)
       else
-        []
+        [{[], []}]
       end
 
-    [{plain, plain_order} | Enum.map(or_paths, &{&1, []})]
+    plain_orders
+    |> Enum.map(&{plain, &1})
+    |> Enum.concat(Enum.map(or_paths, &{&1, {[], []}}))
     |> Enum.reject(fn {path, _order} -> key_served?(path, entity_mapping) end)
     |> Enum.map(fn {path, order} -> path_need(path, order, scope) end)
     |> Enum.reject(&empty_need?/1)
@@ -517,7 +536,8 @@ defmodule Hologram.DB.IndexPlan do
         table: entity_mapping.table,
         eq: MapSet.new(["entity_type"]),
         range: nil,
-        order: ["entity_id", "role"]
+        order: ["entity_id", "role"],
+        nulls_first: MapSet.new()
       }
     ]
   end
@@ -541,7 +561,8 @@ defmodule Hologram.DB.IndexPlan do
           table: entity_mapping.table,
           eq: MapSet.new(["status"]),
           range: "scheduled_at",
-          order: []
+          order: [],
+          nulls_first: MapSet.new()
         }
       ]
     else
@@ -888,7 +909,7 @@ defmodule Hologram.DB.IndexPlan do
   defp need_count(paths, scope) do
     paths
     |> Enum.reject(&key_served?(&1, scope.entity_mapping))
-    |> Enum.map(&path_need(&1, [], scope))
+    |> Enum.map(&path_need(&1, {[], []}, scope))
     |> Enum.reject(&empty_need?/1)
     |> Enum.uniq()
     |> length()
@@ -972,7 +993,9 @@ defmodule Hologram.DB.IndexPlan do
       else: clause
   end
 
-  defp path_need(path, order, scope) do
+  # The ordering's marks are kept on the columns the need ends up ordering by - its order columns,
+  # and its range column when the ordering leads with it - so an ordering the path drops leaves none.
+  defp path_need(path, {order, marks}, scope) do
     # A membership or an IS NULL returns the rows of each value apart, so nothing after it is in
     # order.
     ordered_order =
@@ -984,7 +1007,20 @@ defmodule Hologram.DB.IndexPlan do
     held_path = hold_raw_strings(path, kept_order, scope)
     {eq, range, need_order} = need_shape(held_path, ordered_order)
 
-    %{table: scope.entity_mapping.table, eq: eq, range: range, order: need_order}
+    ordering_columns =
+      if range != nil and List.first(ordered_order) == range,
+        do: [range | need_order],
+        else: need_order
+
+    nulls_first = for column <- ordering_columns, column in marks, into: MapSet.new(), do: column
+
+    %{
+      table: scope.entity_mapping.table,
+      eq: eq,
+      range: range,
+      order: need_order,
+      nulls_first: nulls_first
+    }
   end
 
   defp need_shape(path, order) do
@@ -1139,13 +1175,30 @@ defmodule Hologram.DB.IndexPlan do
 
   defp ordering_column(column, _entity_mapping), do: column.name
 
-  # A sequence number orders by its raw column, since the rows a term arranges hold only final ones
-  # (see the query compiler's arranged_filter/1).
+  # The orderings an index can serve the sort by, each its columns and the ones of them it holds
+  # NULLS FIRST. A sequence number orders by its raw column, since the rows a term arranges hold
+  # only final ones (see the query compiler's arranged_filter/1).
+  #
+  # nil sorts last in either direction (see the query compiler's order_clause/3), so a descending
+  # ordering reads a column that can be nil from an index holding it NULLS FIRST, backward. A
+  # direction known only at runtime is either, so a column that can be nil gives both orderings.
   defp order_columns(%{sort: sort}, fixed, scope) do
-    sort
-    |> Enum.reduce_while({[], nil}, &order_step(&1, &2, fixed, scope))
-    |> elem(0)
-    |> Enum.reverse()
+    {reversed_entries, direction} =
+      Enum.reduce_while(sort, {[], nil}, &order_step(&1, &2, fixed, scope))
+
+    entries = Enum.reverse(reversed_entries)
+    columns = Enum.map(entries, &elem(&1, 0))
+
+    marks =
+      for {column, name} <- entries,
+          QueryCompiler.nullable_order_key?(scope.entity_mapping, name),
+          do: column
+
+    cond do
+      direction == :desc -> [{columns, marks}]
+      direction in [nil, :asc] or marks == [] -> [{columns, []}]
+      true -> [{columns, []}, {columns, marks}]
+    end
   end
 
   defp order_step({name, direction}, {_columns, previous_direction} = acc, fixed, scope) do
@@ -1161,7 +1214,7 @@ defmodule Hologram.DB.IndexPlan do
       # Whichever it is at runtime, an index on the column reads in it, but no later column's
       # direction can be known to follow it.
       direction not in [:asc, :desc] and previous_direction == nil ->
-        {_cont_or_halt, ordered} = ordered_step(column, direction, acc, scope)
+        {_cont_or_halt, ordered} = ordered_step(column, name, direction, acc, scope)
         {:halt, ordered}
 
       direction not in [:asc, :desc] or
@@ -1169,24 +1222,26 @@ defmodule Hologram.DB.IndexPlan do
         {:halt, acc}
 
       true ->
-        ordered_step(column, direction, acc, scope)
+        ordered_step(column, name, direction, acc, scope)
     end
   end
 
-  defp ordered_step(%{type: :string} = column, direction, {columns, _previous}, scope) do
-    {:halt, {[ordering_column(column, scope.entity_mapping) | columns], direction}}
+  # Each step keeps the column with the name of the field it orders by, which says whether it can
+  # be nil.
+  defp ordered_step(%{type: :string} = column, name, direction, {entries, _previous}, scope) do
+    {:halt, {[{ordering_column(column, scope.entity_mapping), name} | entries], direction}}
   end
 
   # The id ends every ordering, normalization appending it when the query doesn't name it. After
   # another sort column it only breaks ties, which Postgres sorts cheaply, so it is kept only when
   # the ordering is the id alone.
-  defp ordered_step(%{name: "id"}, direction, {[], _previous}, _scope),
-    do: {:halt, {["id"], direction}}
+  defp ordered_step(%{name: "id"}, name, direction, {[], _previous}, _scope),
+    do: {:halt, {[{"id", name}], direction}}
 
-  defp ordered_step(%{name: "id"}, _direction, acc, _scope), do: {:halt, acc}
+  defp ordered_step(%{name: "id"}, _name, _direction, acc, _scope), do: {:halt, acc}
 
-  defp ordered_step(column, direction, {columns, _previous}, _scope),
-    do: {:cont, {[column.name | columns], direction}}
+  defp ordered_step(column, name, direction, {entries, _previous}, _scope),
+    do: {:cont, {[{column.name, name} | entries], direction}}
 
   # The column an ordering entry sorts by from an index, or nil when no index can: a placeholder,
   # or a derived value, which no column holds.

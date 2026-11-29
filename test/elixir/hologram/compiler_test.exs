@@ -4568,7 +4568,7 @@ defmodule Hologram.CompilerTest do
     @entity41_table "test_fixtures_entity_module41"
 
     defp index_need(table, eq, range \\ nil, order \\ []) do
-      %{table: table, eq: MapSet.new(eq), range: range, order: order}
+      %{table: table, eq: MapSet.new(eq), range: range, order: order, nulls_first: MapSet.new()}
     end
 
     defp index_needs(query_shapes) do
@@ -4623,7 +4623,15 @@ defmodule Hologram.CompilerTest do
 
   describe "build_index_needs_plt/2" do
     test "holds the needs and dumps beside the other build artifacts" do
-      needs = [%{table: "my_table", eq: MapSet.new(["a"]), range: nil, order: []}]
+      needs = [
+        %{
+          table: "my_table",
+          eq: MapSet.new(["a"]),
+          range: nil,
+          order: [],
+          nulls_first: MapSet.new()
+        }
+      ]
 
       {plt, dump_path} = build_index_needs_plt(needs, build_dir: "/my_build_dir")
 
