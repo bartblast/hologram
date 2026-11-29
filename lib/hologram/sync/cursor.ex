@@ -37,10 +37,10 @@ defmodule Hologram.Sync.Cursor do
   @doc """
   Returns the cursor naming the given place (see `Hologram.DB.Oplog.place/1`) in the log with the
   given id (see `Hologram.DB.Oplog.log_id/0`), under the rules with the given policy hash
-  (see `Hologram.Policy.hash/1`) - the rules the rows a client holds there were judged by - and
-  with the given types hash (see `types_hash/3`), naming the entity types sync sends and the model
-  the rows were read under. A place is only worth resuming from under the rules that decided what
-  it holds, with the types it was filled with, under the model it was filled under.
+  (see `Hologram.Policy.cursor_hash/0`) - the rules the rows a client holds there were judged by -
+  and with the given types hash (see `types_hash/3`), naming the entity types sync sends and the
+  model the rows were read under. A place is only worth resuming from under the rules that decided
+  what it holds, with the types it was filled with, under the model it was filled under.
   """
   @spec encode(Oplog.place(), String.t(), String.t(), String.t()) :: String.t()
   def encode({seq, tx, inserted_at}, log_id, policy_hash, types_hash) when is_binary(log_id) do
@@ -76,8 +76,8 @@ defmodule Hologram.Sync.Cursor do
   Returns the hash a cursor names the given entity types by - the types sync sends (see
   `Hologram.DB.QueryCache.synced_types/0`) - whether the browser checks permissions (see
   `Hologram.DB.QueryCache.permission_checking?/0`), and the hash of the data model the rows were
-  read under (see `Hologram.Entity.Model.hash/0`), as the same short digest the policy hash is.
-  The types' order moves nothing.
+  read under (see `Hologram.Entity.Model.hash/0`), as the same short digest
+  `Hologram.Policy.hash/1` is. The types' order moves nothing.
 
   Whether the browser checks permissions is in it because the rows a client holds carry the server's
   verdicts only when it does (see `Hologram.Sync.Frame.row_verdicts/2`): a client filled without

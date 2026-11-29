@@ -103,6 +103,12 @@ export default class Batches {
 
   static #seq = 0;
 
+  // The frames landed while a read of the queue is in flight, as `{appliedSeq, rowKeys}` - null
+  // when none is. A read created before a frame's transaction sees the record unmarked, and a
+  // frame handled before the read resolves finds no held batch to mark, so the read lands what it
+  // adopts against these (see #readQueue). One read at a time: the drain makes them all.
+  static #landings = null;
+
   // An action that awaits stops running, and another action may run to completion before it comes
   // back - so the batch it opened is taken out of the slot here and put back in the turn it
   // resumes, before any of its remaining code runs. Task.await/1 is the only place an action stops:
@@ -431,7 +437,7 @@ export default class Batches {
 
         await head?.recorded;
 
-        Batches.#takeUp(await Durability.queuedBatches(head?.seq ?? null));
+        await Batches.#readQueue(head?.seq ?? null);
 
         const batch = Batches.pending[0];
 
@@ -768,18 +774,17 @@ export default class Batches {
       return;
     }
 
+    Batches.#landings?.push({appliedSeq, rowKeys});
+
+    // In memory only. The leader's frame transaction writes the same marks onto the stored records,
+    // beside the frame's rows (see Durability.persistFrame), and a follower hears the frame only
+    // once that has landed (see SyncStream.tell) - so a write of its own would add nothing, and
+    // could put a mark down ahead of rows that never did.
     for (const batch of Batches.pending) {
-      // Written down only where a mark actually moved. Most frames name rows no pending batch has
-      // anything to say about, and a batch whose marks are unchanged is already stored the way it
-      // stands - so `land` answering false is what keeps the ordinary frame off the disk entirely.
       // A batch still waiting for its number has not been sent, so nothing the server says can be
       // about it - and `null <= appliedSeq` is true, which is why this is spelled out.
-      if (
-        batch.seq !== null &&
-        batch.seq <= appliedSeq &&
-        batch.land(rowKeys)
-      ) {
-        Durability.persistLanded(batch);
+      if (batch.seq !== null && batch.seq <= appliedSeq) {
+        batch.land(rowKeys);
       }
     }
   }
@@ -883,6 +888,7 @@ export default class Batches {
     Batches.#setAside.clear();
     Batches.#filingAside.clear();
     Batches.#asideOrder.clear();
+    Batches.#landings = null;
     Batches.pending = [];
     Batches.rejected = [];
     Batches.#answered = new Set();
@@ -1150,21 +1156,50 @@ export default class Batches {
   // What a read of the store found, taken up and told to the other tabs, which may never hear of
   // it from the tab that filed it. Only what's new, because a queue retrying while offline reads
   // the store every few seconds.
-  static #takeUp(records) {
+  //
+  // A batch the read newly adopted is landed against the frames handled while the read was in
+  // flight, by the same rule as `land`, and in memory only: each frame's own transaction already
+  // marked the stored record, after this read was created.
+  static #takeUp(records, landings) {
     const held = new Set(Batches.pending);
 
     Batches.adopt(records);
 
     for (const batch of Batches.pending) {
       if (!held.has(batch)) {
+        for (const {appliedSeq, rowKeys} of landings) {
+          if (batch.seq <= appliedSeq) {
+            batch.land(rowKeys);
+          }
+        }
+
         Tabs.postNow({kind: "sealed", record: batch.record()});
+      }
+    }
+  }
+
+  // The frames are counted from the moment the read is created, and not before: one landed earlier
+  // has its marks in the store by then, or on a batch this tab already holds.
+  static async #readQueue(below = null) {
+    const landings = [];
+
+    Batches.#landings = landings;
+
+    try {
+      const records = await Durability.queuedBatches(below);
+
+      // A reset during the read dropped what it counted.
+      Batches.#takeUp(records, Batches.#landings === landings ? landings : []);
+    } finally {
+      if (Batches.#landings === landings) {
+        Batches.#landings = null;
       }
     }
   }
 
   // For a queue that is about to stop, which doesn't drain down to what's above its head.
   static async #takeUpWhileHeld() {
-    Batches.#takeUp(await Durability.queuedBatches());
+    await Batches.#readQueue();
   }
 
   // A network failure and a status carrying no verdict are the same thing to this loop: nobody
