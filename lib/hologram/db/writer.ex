@@ -317,8 +317,10 @@ defmodule Hologram.DB.Writer do
   # waits on nothing it wouldn't have waited on: the target can't be deleted or re-keyed until the
   # commit, and the rule's own read of it holds its values. An invalid id is left to the insert,
   # which answers it with violations, and so is a reference to the row being inserted, which no
-  # other transaction can commit and which this read would always find missing. Only a reference to
-  # the row's own type can be one: an id the row shares with a row of another type is read as any.
+  # other transaction can commit and which this read would always find missing: the rule judges that
+  # link on the row in hand. Only a reference to the row's own type can be one: an id the row shares
+  # with a row of another type is read like any other reference, since another transaction can
+  # commit that row.
   defp absent_references(%entity_type{id: id} = entity) do
     entity_type.__relationships__()
     |> Enum.reject(fn {_name, target_type, _opts} -> is_list(target_type) end)

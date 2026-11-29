@@ -373,6 +373,34 @@ defmodule Hologram.DB.WriterTest do
       assert DB.read(Module64, id).parent_id == id
     end
 
+    test "refuses a row referencing itself its rule fails for on its own values" do
+      user = create_user("archived_self_parent_creator@example.com")
+      id = Entity.generate_id()
+      entity = Module64.new(id: id, archived: true, parent_id: id)
+
+      expected_msg = "not allowed to create #{inspect(Module64)} #{inspect(id)}"
+
+      assert_error AccessDeniedError, expected_msg, fn ->
+        as_user(user, fn -> create(entity) end)
+      end
+
+      assert DB.read(Module64, id) == nil
+    end
+
+    test "creates an archived row whose parent its rule holds for" do
+      user = create_user("archived_child_creator@example.com")
+
+      parent =
+        %{archived: false}
+        |> Module64.new()
+        |> DB.create!()
+
+      entity = Module64.new(archived: true, parent_id: parent.id)
+
+      assert {:ok, %Module64{}} = as_user(user, fn -> create(entity) end)
+      assert DB.read(Module64, entity.id).archived == true
+    end
+
     test "stamps a job with the acting user" do
       user = create_user("enqueuer@example.com")
       job = JobModule1.new()
