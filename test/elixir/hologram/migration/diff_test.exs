@@ -17,7 +17,7 @@ defmodule Hologram.Migration.DiffTest do
         {entity_type, entry}
       end)
 
-    %{entities: entries, roles: roles, user_entity: nil}
+    %{Model.empty() | entities: entries, roles: roles, user_entity: nil}
   end
 
   describe "diff/2" do
