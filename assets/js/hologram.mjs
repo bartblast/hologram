@@ -1493,6 +1493,7 @@ export default class Hologram {
       subReceiptDrops: Deserializer.deserialize(bootData.subReceiptDrops),
       syncCountTypes: bootData.syncCountTypes,
       syncCounts: bootData.syncCounts,
+      syncPoint: bootData.syncPoint,
       syncRows: bootData.syncRows,
     };
   }
@@ -2730,10 +2731,11 @@ export default class Hologram {
 
   // The data layer's part of the mount data, for a document whose first mount restores a snapshot
   // and so reads no mount data. It belongs to the document rather than to the state: who the
-  // document was rendered for and the rows its render read. A new document's database starts with
-  // neither, so without them the restored page would act as nobody - its queries and checks
-  // answered for an anonymous session, its writes made by nobody, and its stored rows cleared as
-  // somebody else's - and read none of the rows the server just sent.
+  // document was rendered for, the rows its render read and the point it read them at. A new
+  // document's database starts with none of them, so without them the restored page would act as
+  // nobody - its queries and checks answered for an anonymous session, its writes made by nobody,
+  // and its stored rows cleared as somebody else's - and read none of the rows the server just
+  // sent.
   static #ingestBootData() {
     Hologram.dataLayer?.ingestMountData({
       actorEntityId: $.#bootData.actorEntityId,
@@ -2741,6 +2743,7 @@ export default class Hologram {
       identityPeriod: IdentityTracker.documentPeriod,
       syncCountTypes: $.#bootData.syncCountTypes,
       syncCounts: $.#bootData.syncCounts,
+      syncPoint: $.#bootData.syncPoint,
       syncRows: $.#bootData.syncRows,
     });
 
@@ -3184,6 +3187,7 @@ export default class Hologram {
       subReceiptDrops: Deserializer.deserialize(payload.subReceiptDrops),
       syncCountTypes: payload.syncCountTypes,
       syncCounts: payload.syncCounts,
+      syncPoint: payload.syncPoint,
       syncRows: payload.syncRows,
     };
 
