@@ -18,7 +18,7 @@ defmodule HologramFeatureTests.ServerTimeTest do
   # Mine is written while its batch is held, then theirs reaches the server, then mine does - the
   # order of an offline write and a message someone else sent meanwhile. The writer's time puts
   # mine first, the server's puts it last, and while it waits it has no server time and sorts as
-  # the newest.
+  # the newest - last ascending, first descending.
   feature "orders a row written before another arrived first by its writer's time and last by the server's",
           %{session: session} do
     session
@@ -37,10 +37,18 @@ defmodule HologramFeatureTests.ServerTimeTest do
     |> DB.create!()
 
     session
-    |> await_local_read("Show order", "order", "mine, theirs | theirs, mine | mine")
+    |> await_local_read(
+      "Show order",
+      "order",
+      "mine, theirs | theirs, mine | mine, theirs | mine"
+    )
     |> release_mutations()
     |> await_pending_writes(0)
-    |> await_local_read("Show order", "order", "mine, theirs | theirs, mine | none")
+    |> await_local_read(
+      "Show order",
+      "order",
+      "mine, theirs | theirs, mine | mine, theirs | none"
+    )
 
     mine = read_notice("mine")
     theirs = read_notice("theirs")
