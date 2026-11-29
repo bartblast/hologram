@@ -445,7 +445,8 @@ defmodule Hologram.DB.IndexBuilder do
 
   defp plain_definition(nil), do: nil
 
-  defp plain_definition(index), do: Map.take(index, [:columns, :nulls_distinct, :unique])
+  defp plain_definition(index),
+    do: Map.take(index, [:columns, :nulls_distinct, :nulls_first, :unique])
 
   defp rename_index(from, to) do
     statement =

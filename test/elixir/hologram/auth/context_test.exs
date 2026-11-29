@@ -34,6 +34,15 @@ defmodule Hologram.Auth.ContextTest do
       true
   end
 
+  # A pid on a node that doesn't exist, so asking its node fails.
+  defp unreachable_node_pid do
+    node_name = "hologram_absent@127.0.0.1"
+
+    :erlang.binary_to_term(
+      <<131, 88, 118, byte_size(node_name)::16, node_name::binary, 1::32, 0::32, 1::32>>
+    )
+  end
+
   # Starts a process that waits for :go, then sends the function's result to report_to.
   defp spawn_waiting(fun, report_to) do
     ref = make_ref()
@@ -175,6 +184,16 @@ defmodule Hologram.Auth.ContextTest do
                supervisor
                |> Task.Supervisor.async(fn -> refused?(&session?/0) end)
                |> Task.await()
+             end)
+    end
+
+    test "raises Hologram.MisuseError in a process whose caller's node can't be asked" do
+      remote_pid = unreachable_node_pid()
+
+      assert in_spawned(fn ->
+               Process.put(:"$callers", [remote_pid])
+
+               refused?(&session?/0)
              end)
     end
 
@@ -852,6 +871,16 @@ defmodule Hologram.Auth.ContextTest do
              end)
     end
 
+    test "is true for a process whose caller's node can't be asked" do
+      remote_pid = unreachable_node_pid()
+
+      assert in_spawned(fn ->
+               Process.put(:"$callers", [remote_pid])
+
+               started_by_request?()
+             end)
+    end
+
     test "keeps an answer of false after the caller serves a session" do
       supervisor = start_supervised!(Task.Supervisor)
       test_pid = self()
@@ -907,6 +936,105 @@ defmodule Hologram.Auth.ContextTest do
       send(child, :go)
 
       assert_receive {^ref, {true, true}}, @receive_timeout
+    end
+  end
+
+  describe "request_work?/1" do
+    test "is true for a process in a session" do
+      test_pid = self()
+
+      in_session =
+        spawn(fn ->
+          with_actor("user_id_37", fn ->
+            send(test_pid, :in_session)
+
+            receive do
+              :end -> :ok
+            end
+          end)
+        end)
+
+      assert_receive :in_session, @receive_timeout
+      assert request_work?(in_session)
+
+      send(in_session, :end)
+    end
+
+    test "is true for a process that left a session" do
+      test_pid = self()
+
+      served =
+        spawn(fn ->
+          with_actor("user_id_38", fn -> :ok end)
+          send(test_pid, :served)
+
+          receive do
+            :end -> :ok
+          end
+        end)
+
+      assert_receive :served, @receive_timeout
+      assert request_work?(served)
+
+      send(served, :end)
+    end
+
+    test "is true for a process that has ended" do
+      pid = spawn(fn -> :ok end)
+      await_down(pid)
+
+      assert request_work?(pid)
+    end
+
+    test "is false for a server process with no session history" do
+      pid =
+        spawn(fn ->
+          receive do
+            :end -> :ok
+          end
+        end)
+
+      refute request_work?(pid)
+
+      send(pid, :end)
+    end
+
+    test "is true for a supervised task whose caller is in a session" do
+      supervisor = start_supervised!(Task.Supervisor)
+      test_pid = self()
+
+      with_actor("user_id_39", fn ->
+        Task.Supervisor.start_child(supervisor, fn ->
+          send(test_pid, {:task, self()})
+
+          receive do
+            :end -> :ok
+          end
+        end)
+
+        assert_receive {:task, task}, @receive_timeout
+        assert request_work?(task)
+
+        send(task, :end)
+      end)
+    end
+
+    test "is false for a supervised task whose caller is a server process" do
+      supervisor = start_supervised!(Task.Supervisor)
+      test_pid = self()
+
+      Task.Supervisor.start_child(supervisor, fn ->
+        send(test_pid, {:task, self()})
+
+        receive do
+          :end -> :ok
+        end
+      end)
+
+      assert_receive {:task, task}, @receive_timeout
+      refute request_work?(task)
+
+      send(task, :end)
     end
   end
 
