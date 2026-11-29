@@ -66,8 +66,11 @@ defmodule Hologram.Policy do
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Reflection
+  alias Plug.Crypto.KeyGenerator
 
   @hash_bytes 16
+
+  @cursor_hash_key {__MODULE__, :cursor_hash}
 
   @hash_key {__MODULE__, :hash}
 
@@ -481,9 +484,53 @@ defmodule Hologram.Policy do
   @spec hash(list(module)) :: String.t()
   def hash(entity_types) do
     entity_types
+    |> rules_binary()
+    |> CryptographicUtils.short_digest(@hash_bytes)
+  end
+
+  @doc """
+  Returns the hash a cursor names the rules of the project's compiled data model by (see
+  `cursor_hash/1`).
+
+  Cached, with the model facts: every returning client is asked about it. Raises while the data
+  model is under a hold (see `Hologram.Entity.Model.ensure_released!/0`), and when no secret key
+  base resolves (see `Hologram.secret_key_base/0`).
+  """
+  @spec cursor_hash() :: String.t()
+  def cursor_hash do
+    Model.ensure_released!()
+
+    case :persistent_term.get(@cursor_hash_key, nil) do
+      nil ->
+        rules_hash = cursor_hash(Model.entity_types())
+
+        :persistent_term.put(@cursor_hash_key, rules_hash)
+
+        rules_hash
+
+      rules_hash ->
+        rules_hash
+    end
+  end
+
+  # The hash a cursor names the rules of the given entity types by: what `hash/1` covers, as a
+  # lowercase hex string of the truncated HMAC-SHA256 keyed by the app's secret key base. Only the
+  # server can compute it, so a client holding a cursor cannot check a guess of the rules against
+  # it - not even of a compared value the browser never sees.
+  @doc false
+  @spec cursor_hash(list(module)) :: String.t()
+  def cursor_hash(entity_types) do
+    key = KeyGenerator.generate(Hologram.secret_key_base(), "hologram policy hash")
+
+    CryptographicUtils.short_hmac(key, rules_binary(entity_types), @hash_bytes)
+  end
+
+  # The pinned encoding of the given entity types' rules both hashes digest, so a build and the node
+  # running it agree across OTP releases.
+  defp rules_binary(entity_types) do
+    entity_types
     |> Map.new(&{&1, rules_term(&1)})
     |> :erlang.term_to_binary([:deterministic, minor_version: 2])
-    |> CryptographicUtils.short_digest(@hash_bytes)
   end
 
   # The names the given entity type's update lines carry, sorted.
@@ -841,6 +888,7 @@ defmodule Hologram.Policy do
   @doc false
   @spec reset_model_facts_cache() :: :ok
   def reset_model_facts_cache do
+    :persistent_term.erase(@cursor_hash_key)
     :persistent_term.erase(@hash_key)
     :persistent_term.erase(@locked_set_links_key)
     :persistent_term.erase(@model_facts_key)

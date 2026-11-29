@@ -4,6 +4,7 @@ defmodule Hologram.PolicyTest do
   import Hologram.Policy,
     only: [
       build: 1,
+      cursor_hash: 1,
       dead_entity_types: 1,
       deciding_quantifier?: 3,
       delegation: 2,
@@ -1905,6 +1906,38 @@ defmodule Hologram.PolicyTest do
     end
   end
 
+  describe "cursor_hash/1" do
+    @cursor_hashed_rules """
+    attribute :public, :boolean
+
+    allow :read, when: public == true
+    """
+
+    test "differs from the policy hash of the same types" do
+      assert hash_of_project(@cursor_hashed_rules, &cursor_hash/1) !=
+               hash_of_project(@cursor_hashed_rules)
+    end
+
+    test "gives the same types the same hash" do
+      assert hash_of_project(@cursor_hashed_rules, &cursor_hash/1) ==
+               hash_of_project(@cursor_hashed_rules, &cursor_hash/1)
+    end
+
+    test "spells the hash as lowercase hex of the policy hash's width" do
+      cursor_hash = hash_of_project(@cursor_hashed_rules, &cursor_hash/1)
+
+      assert cursor_hash =~ ~r/\A[0-9a-f]+\z/
+      assert byte_size(cursor_hash) == byte_size(hash_of_project(@cursor_hashed_rules))
+    end
+
+    test "gives a type a new hash when its rules change" do
+      other_rules = String.replace(@cursor_hashed_rules, "public == true", "public == false")
+
+      assert hash_of_project(@cursor_hashed_rules, &cursor_hash/1) !=
+               hash_of_project(other_rules, &cursor_hash/1)
+    end
+  end
+
   describe "what a rule reading the row after the change reads" do
     defmodule NewReadChannel do
       use Hologram.Entity
@@ -3673,7 +3706,7 @@ defmodule Hologram.PolicyTest do
 
   # A deploy changes what a type declares while its name stays, so the type is defined again under
   # one name for each version of it.
-  defp hash_of_project(body) do
+  defp hash_of_project(body, hash_fun \\ &hash/1) do
     ignore_module_conflict? = Code.get_compiler_option(:ignore_module_conflict)
     Code.put_compiler_option(:ignore_module_conflict, true)
 
@@ -3691,7 +3724,7 @@ defmodule Hologram.PolicyTest do
 
     put_derived_definitions([Hologram.PolicyTest.HashedProject])
 
-    hash([Hologram.PolicyTest.HashedProject])
+    hash_fun.([Hologram.PolicyTest.HashedProject])
   end
 
   # Defines KeyedParcel's vault with the given rules and no read rule.
