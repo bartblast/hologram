@@ -2,6 +2,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   # async: false - a hold on the data model is one persistent term for the whole node.
   use Hologram.Test.DatabaseCase, async: false
 
+  import ExUnit.CaptureLog
   import Hologram.Realtime.SSE
   import Hologram.Test.Stubs
 
@@ -9,12 +10,16 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   alias Hologram.DB.Connection
   alias Hologram.DB.Oplog
   alias Hologram.Entity.Model
+  alias Hologram.Mutation.Record
   alias Hologram.Policy
   alias Hologram.Sync.Cursor
+  alias Hologram.Sync.Frame
+  alias Hologram.Sync.Lens
   alias Hologram.Test.Fixtures.Entity.Module2
 
   @entity_id "02y1zRviSAYGVwSyzxs4q7"
   @policy_hash "0123456789abcdef0123456789abcdef"
+  @replica_id "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f"
   @synced_types [Module2]
 
   use_module_stub :query_cache
@@ -157,6 +162,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
       assert read_sync_start(nil, nil, @policy_hash, false, true) ==
                {:ok,
                 %{
+                  check_refused?: false,
                   cursor: nil,
                   lens: nil,
                   resync_reason: nil,
@@ -176,6 +182,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
       assert read_sync_start(cursor, nil, @policy_hash, false, true) ==
                {:ok,
                 %{
+                  check_refused?: false,
                   cursor: cursor,
                   lens: nil,
                   resync_reason: nil,
@@ -196,6 +203,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
       assert read_sync_start(cursor, nil, @policy_hash, false, true) ==
                {:ok,
                 %{
+                  check_refused?: false,
                   cursor: nil,
                   lens: nil,
                   resync_reason: :policy_hash,
@@ -221,6 +229,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
       assert read_sync_start(cursor, nil, @policy_hash, false, true) ==
                {:ok,
                 %{
+                  check_refused?: false,
                   cursor: nil,
                   lens: nil,
                   resync_reason: :synced_types,
@@ -278,6 +287,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
       assert read_sync_start(cursor, nil, @policy_hash, false, true) ==
                {:ok,
                 %{
+                  check_refused?: false,
                   cursor: nil,
                   lens: nil,
                   resync_reason: :synced_types,
@@ -285,6 +295,87 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
                   synced_types: nil,
                   types_hash: types_hash()
                 }}
+    end
+  end
+
+  describe "read_sync_start/6 on a pool that turns its reads away" do
+    # The session's own gap read answers the same doors once its turn comes, so the client resumes
+    # from its cursor rather than the stream raising.
+    test "resumes a returning client from its cursor with no resync reason" do
+      place = seed()
+      cursor = Cursor.encode(place, Oplog.log_id(), @policy_hash, types_hash())
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{check_refused?: true, cursor: ^cursor, resync_reason: nil}} =
+                   run_on_refusing_pool(fn ->
+                     read_sync_start(cursor, nil, @policy_hash, false, true)
+                   end)
+        end)
+
+      assert log =~ "the database pool turned away a sync stream's catch-up check"
+    end
+
+    # The rules and types a place names are compared before anything is read.
+    test "still tells a cursor judged under other rules to resync" do
+      place = seed()
+
+      cursor =
+        Cursor.encode(place, Oplog.log_id(), "fedcba9876543210fedcba9876543210", types_hash())
+
+      assert {:ok, %{check_refused?: false, cursor: nil, resync_reason: :policy_hash}} =
+               run_on_refusing_pool(fn ->
+                 read_sync_start(cursor, nil, @policy_hash, false, true)
+               end)
+    end
+  end
+
+  describe "read_applied_seq/1" do
+    test "answers nil for no replica" do
+      assert read_applied_seq(nil) == nil
+    end
+
+    test "answers how far the replica's batches are applied" do
+      Connection.transaction(fn ->
+        Record.claim!(@replica_id, 5, nil, "h")
+        Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
+      end)
+
+      assert read_applied_seq(@replica_id) == 5
+    end
+
+    test "answers :unread when the pool turns the read away" do
+      log =
+        capture_log(fn ->
+          assert run_on_refusing_pool(fn -> read_applied_seq(@replica_id) end) == :unread
+        end)
+
+      assert log =~ "the database pool turned away a sync stream's count of applied batches"
+    end
+  end
+
+  describe "check_handshake/1" do
+    # The lens of an old client is worked out from the migration history, which nothing has read
+    # yet, so the pool is asked for it.
+    test "answers :refused when the pool turns away an old client's migration history" do
+      on_exit(&Lens.reset_cache/0)
+
+      Lens.reset_cache()
+
+      greeting = %{
+        cursor: nil,
+        model_hash: "0ld",
+        page: MyApp.BoardPage,
+        protocol_version: Frame.protocol_version(),
+        synced_types: ["MyApp.OldTask"]
+      }
+
+      log =
+        capture_log(fn ->
+          assert run_on_refusing_pool(fn -> check_handshake(greeting) end) == :refused
+        end)
+
+      assert log =~ "the database pool turned away the migration history"
     end
   end
 end
