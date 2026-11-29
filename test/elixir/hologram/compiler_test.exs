@@ -3148,6 +3148,21 @@ defmodule Hologram.CompilerTest do
       allow :read
     end
 
+    defmodule BakedServerOnlyConstraints do
+      use Hologram.Entity
+
+      attribute :code, :string, server_only: true, unique: true
+      attribute :label, :string, max_length: 10
+      attribute :pin, :string, format: ~r/^[0-9]+$/, min_length: 4, server_only: true
+      attribute :rank, :integer, max: 9, min: 1, optional: true, server_only: true
+      attribute :slug, :string
+      attribute :suffix, :string, server_only: true
+
+      unique [slug, suffix]
+
+      allow :read
+    end
+
     defmodule BakedSharedProject do
       use Hologram.Entity
 
@@ -3492,6 +3507,21 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(
                js,
                ~s/"constraints":{"position":{"optional":true},"slug":{"max_bytes":2665}}/
+             )
+    end
+
+    # A key's bound on the string beside a server-only one stays the bound the server judges it by.
+    test "leaves out the constraints of a server-only attribute" do
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BakedServerOnlyConstraints])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"constraints":{"label":{"max_length":10},"slug":{"max_bytes":1335}}/
              )
     end
 
@@ -10464,6 +10494,16 @@ defmodule Hologram.CompilerTest do
                "kind" => %{"optional" => true},
                "slug" => %{"max_bytes" => 2673, "optional" => true, "unique" => true},
                "title" => %{"optional" => true}
+             }
+    end
+
+    test "leaves out the constraints of a server-only attribute" do
+      entity_type = Hologram.CompilerTest.BakedServerOnlyConstraints
+      entry = decoded_rules([entity_type])[inspect(entity_type)]
+
+      assert entry["constraints"] == %{
+               "label" => %{"max_length" => 10},
+               "slug" => %{"max_bytes" => 1335}
              }
     end
 

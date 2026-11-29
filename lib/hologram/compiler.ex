@@ -36,9 +36,9 @@ defmodule Hologram.Compiler do
   alias Hologram.Sync.Frame
 
   # The declaration options a write is judged against, which is why they are the ones baked into
-  # the client's model. What is missing from the list is missing on purpose: :values already
-  # travels as the entry's enum values, :default as its defaults, and :server_only as the names a
-  # client is told it may not have.
+  # the client's model, bar those of a server-only attribute, which stay on the server. What is
+  # missing from the list is missing on purpose: :values already travels as the entry's enum values,
+  # :default as its defaults, and :server_only as the names a client is told it may not have.
   @baked_constraint_opts [
     :format,
     :in,
@@ -5212,7 +5212,8 @@ defmodule Hologram.Compiler do
 
   # What the client judges a written value by, so that a browser answers what the server answers.
   # Only the attributes declaring at least one of these options are named, and each carries only
-  # the options its declaration wrote.
+  # the options its declaration wrote. A server-only attribute is left out whatever it declares: the
+  # client is sent no value of it to judge.
   #
   # The inner keys are the option names as Elixir spells them (min_length, not minLength) rather
   # than in the camelCase of their neighbours, because they are also the words a violation is
@@ -5222,11 +5223,13 @@ defmodule Hologram.Compiler do
   # JavaScript for the data model bundle, and serialized for a sync frame, which carries JSON.
   defp render_constraints(entity_type, encode_term) do
     max_bytes = Validator.unique_string_max_bytes(entity_type)
+    server_only_names = Entity.server_only_attribute_names(entity_type)
 
     entity_type.__attributes__()
     |> Enum.filter(fn {name, _type, opts} ->
-      Map.has_key?(max_bytes, name) or
-        Enum.any?(@baked_constraint_opts, &Keyword.has_key?(opts, &1))
+      name not in server_only_names and
+        (Map.has_key?(max_bytes, name) or
+           Enum.any?(@baked_constraint_opts, &Keyword.has_key?(opts, &1)))
     end)
     |> Enum.map(fn {name, _type, opts} ->
       {Atom.to_string(name),

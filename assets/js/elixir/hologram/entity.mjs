@@ -25,7 +25,8 @@ import Utils from "../../utils.mjs";
 // - In server-only attributes: one nobody set holds the ServerOnly sentinel here, as in a row from
 // the server, where the original fills in its default or nil. The model carries no default of one,
 // and the sentinel stands whether or not it declares one, so a client can't tell which do. The
-// server fills the default in when it makes the row.
+// server fills the default in when it makes the row. Nor does the model carry its constraints, so
+// validation passes over it here, and the server alone judges its value.
 
 // The name every entity field carrying the framework's own state is spelled with. It is settable
 // like any other field, which is what struct!/2 does with it, rather than being one of the
@@ -225,6 +226,10 @@ function refuseUnknownField(entry, pairs) {
 }
 
 function attributeDataErrors(entry, data, name, attributeType) {
+  if (entry.serverOnly.has(name)) {
+    return [];
+  }
+
   const optional = optionalAttribute(entry, name);
 
   if (!data.has(name)) {
@@ -238,9 +243,7 @@ function attributeDataErrors(entry, data, name, attributeType) {
   }
 
   // A sentinel is not a value that failed a check, it is the absence of this client's permission
-  // to see one - judging it would judge the reader rather than the data. What the client CAN
-  // judge is a server-only attribute that is required and simply empty, which the clause above
-  // reports the way the server does.
+  // to see one - judging it would judge the reader rather than the data.
   if (Type.isStruct(value, SERVER_ONLY_STRUCT)) {
     return [];
   }
@@ -249,6 +252,10 @@ function attributeDataErrors(entry, data, name, attributeType) {
 }
 
 function changeErrors(entry, name, value, attributeType) {
+  if (entry.serverOnly.has(name)) {
+    return [];
+  }
+
   if (Type.isNil(value)) {
     return optionalAttribute(entry, name)
       ? []
