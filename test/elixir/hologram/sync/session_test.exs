@@ -3193,6 +3193,38 @@ defmodule Hologram.Sync.SessionTest do
       assert players == [guest.id]
     end
 
+    # The member is gone by the time its type is read, and only a set the tab was never sent named
+    # it, so the tab is told nothing of it.
+    test "drops by id no row only a set new since named" do
+      guest = create_member(:guest)
+
+      team =
+        %{name: "team"}
+        |> Module40.new()
+        |> DB.create!()
+
+      :ok = EntityOperations.add_relationship(Module40, team.id, :players, guest.id)
+
+      lens =
+        tab_lens([
+          %{op: :add_relationship, entity: Module40, name: :players, type: [Module39], opts: []}
+        ])
+
+      read_fill = fn entity_type, actor_user_id, replica_id, synced_types ->
+        {rows, read_seq} =
+          read_fill_in_sandbox(entity_type, actor_user_id, replica_id, synced_types)
+
+        {Enum.reject(rows, &(&1.id == guest.id)), read_seq}
+      end
+
+      start_session!(lens: lens, read_fill: read_fill, synced_types: [Module40, Module39])
+
+      deltas = await_fill()
+
+      assert [%{data: team_data, op: :put_entity}] = deltas
+      refute Map.has_key?(team_data, :players)
+    end
+
     test "fills no grant of a role the tab's model lacks" do
       user =
         %{email: "old-tab@example.com"}
@@ -3796,6 +3828,11 @@ defmodule Hologram.Sync.SessionTest do
 
       assert tag_data.tasks == [task.id]
       assert tag_data[:"$own"] == true
+
+      assert [%{data: task_data}] =
+               Enum.filter(deltas, &(&1.op == :put_entity and &1.id == task.id))
+
+      assert task_data.tags == [tag.id]
     end
 
     test "drops nothing when every row a set names was sent" do

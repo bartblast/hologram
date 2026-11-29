@@ -972,7 +972,8 @@ defmodule Hologram.Sync.Session do
   defp read_ids(state, entity_type), do: state.read_ids.(entity_type, state.actor_user_id)
 
   # The rows of the given type the client is sent whole: every one its user may read, bar the ones
-  # the lens keeps from it, with their sets left without them.
+  # the lens keeps from it, with their sets left without them - and a set new since left empty, so
+  # the fill's sets name only rows the client was told of.
   defp read_rows(%{lens: nil} = state, entity_type, synced_types) do
     state.read_fill.(entity_type, state.actor_user_id, state.replica_id, synced_types)
   end
