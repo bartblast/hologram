@@ -23,10 +23,13 @@ defmodule Hologram.DB.SetLock do
   # resting write takes them in: a write holding a row FOR UPDATE and then the advisory lock would
   # otherwise meet an entering write holding the advisory lock and waiting for that row. A reference
   # an update sets to the value it already holds enters no set, so it takes nothing, as its foreign
-  # key check takes nothing. Two orders are left that can cross: a row moving between two sets one
-  # rule reads, and a create resting on a set it also enters, whose exclusive lock comes before its
-  # own foreign key checks. PostgreSQL ends either by aborting one of the two writes as a deadlock
-  # victim, run again by the write verbs.
+  # key check takes nothing. A create its rules judge reads every row it references FOR KEY SHARE
+  # before the rules run, so a create resting on a set it also enters takes the locks in that order
+  # too. Two orders are left that can cross: a row moving between two sets one rule reads, and a
+  # create resting on a set whose owner it references, when that owner wasn't there yet as the create
+  # read it, so its exclusive lock comes before its foreign key check on the owner - a create that
+  # lands then is refused anyway. PostgreSQL ends either by aborting one of the two writes as a
+  # deadlock victim, run again by the write verbs.
   #
   # A lock is named by two 32-bit keys - one for the owner's type, one for its id - the two-key
   # space PostgreSQL keeps apart from the single-key one the schema reconciler locks in. Two names

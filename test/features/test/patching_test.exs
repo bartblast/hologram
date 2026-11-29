@@ -20,6 +20,7 @@ defmodule HologramFeatureTests.PatchingTest do
   alias HologramFeatureTests.Patching.Page22
   alias HologramFeatureTests.Patching.Page23
   alias HologramFeatureTests.Patching.Page24
+  alias HologramFeatureTests.Patching.Page25
   alias HologramFeatureTests.Patching.Page3
   alias HologramFeatureTests.Patching.Page4
   alias HologramFeatureTests.Patching.Page5
@@ -1624,6 +1625,24 @@ defmodule HologramFeatureTests.PatchingTest do
       session
       |> assert_text(css("#state"), "#FF8800")
       |> assert_script_result("return window.__valueWrites.color_input;", 1)
+    end
+  end
+
+  describe "a select whose matching option is added later" do
+    feature "shows its value once the option is added", %{session: session} do
+      session
+      |> visit(Page25)
+      |> click(button("Load Countries"))
+      |> assert_text(css("#result"), "2")
+      |> assert_input_value("#select", "PL")
+    end
+
+    feature "shows a new value whose option is added in the same render", %{session: session} do
+      session
+      |> visit(Page25)
+      |> click(button("Load Other Countries And Pick"))
+      |> assert_text(css("#result"), "3")
+      |> assert_input_value("#select", "IT")
     end
   end
 end

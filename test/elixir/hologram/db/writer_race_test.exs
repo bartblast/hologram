@@ -13,10 +13,12 @@ defmodule Hologram.DB.WriterRaceTest do
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
   alias Hologram.Entity
+  alias Hologram.Entity.Metadata
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Policy.Module58, as: ChangedProject
   alias Hologram.Test.Fixtures.Policy.Module59, as: ChangedTask
   alias Hologram.Test.Fixtures.Policy.Module60, as: ChangedLabel
+  alias Hologram.Test.Fixtures.Policy.Module64
 
   defp create_user(email) do
     %{email: email}
@@ -94,6 +96,77 @@ defmodule Hologram.DB.WriterRaceTest do
   defp assert_write_reached_database do
     assert {:ok, %{rows: [[true]]}} =
              Connection.query("SELECT is_called FROM pg_temp.make_row_appear_fired", [])
+  end
+
+  defp create_archived_project do
+    %{archived: true}
+    |> ChangedProject.new()
+    |> DB.create!()
+  end
+
+  defp make_project_appear_on_create(template, appearing_id) do
+    make_row_appear("BEFORE INSERT", table_of(Module64), ChangedProject, template, appearing_id)
+  end
+
+  defp assert_not_created(entity) do
+    assert EntityOperations.get(Module64, entity.id) == nil
+  end
+
+  describe "create/1 when a target appears after its rule read it" do
+    test "refuses a reference" do
+      user = create_user("appearing_create_reference@example.com")
+      template = create_archived_project()
+      appearing_id = Entity.generate_id()
+      entity = Module64.new(project_id: appearing_id)
+      make_project_appear_on_create(template, appearing_id)
+
+      assert_error AccessDeniedError,
+                   "not allowed to create #{inspect(Module64)} #{inspect(entity.id)}",
+                   fn -> as_user(user, fn -> create(entity) end) end
+
+      assert_write_reached_database()
+      assert_not_created(entity)
+    end
+
+    test "refuses a reference sharing the row's own id" do
+      user = create_user("appearing_create_shared_id@example.com")
+      template = create_archived_project()
+      id = Entity.generate_id()
+      entity = Module64.new(id: id, project_id: id)
+      make_project_appear_on_create(template, id)
+
+      assert_error AccessDeniedError,
+                   "not allowed to create #{inspect(Module64)} #{inspect(id)}",
+                   fn -> as_user(user, fn -> create(entity) end) end
+
+      assert_write_reached_database()
+      assert_not_created(entity)
+    end
+
+    test "refuses a reference under a client claim" do
+      template = create_archived_project()
+      appearing_id = Entity.generate_id()
+      entity = Module64.new(project_id: appearing_id)
+      claimed = %{entity | __meta__: %Metadata{claim: :client}}
+      make_project_appear_on_create(template, appearing_id)
+
+      assert_error AccessDeniedError,
+                   "not allowed to create #{inspect(Module64)} #{inspect(entity.id)}",
+                   fn -> create(claimed) end
+
+      assert_write_reached_database()
+      assert_not_created(entity)
+    end
+
+    test "creates on the trusted tier" do
+      template = create_archived_project()
+      appearing_id = Entity.generate_id()
+      entity = Module64.new(project_id: appearing_id)
+      make_project_appear_on_create(template, appearing_id)
+
+      assert {:ok, %Module64{}} = create(entity)
+      assert EntityOperations.get(Module64, entity.id).project_id == appearing_id
+    end
   end
 
   describe "update/1 when a target appears after its rule read it" do

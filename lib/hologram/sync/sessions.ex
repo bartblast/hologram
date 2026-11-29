@@ -27,7 +27,9 @@ defmodule Hologram.Sync.Sessions do
 
   @doc """
   Cuts every session on this node with the given reason. Each one stops once it has read what was
-  queued ahead of the cut, and its client comes back through the doors.
+  queued ahead of the cut, and its client comes back through the doors. A reason other than
+  `:normal` or `{:shutdown, term}` is stopped with as `{:shutdown, reason}`, since a cut is on
+  purpose.
   """
   @spec cut_all(term) :: :ok
   def cut_all(reason) do

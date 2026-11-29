@@ -473,6 +473,12 @@ export default class SyncStream {
           if (frame.reason === "retention" || frame.reason === "cursor") {
             LocalDatabase.forgetFinal();
           }
+
+          // Rules changed only where the browser can't see keep their verdict keys, so a held
+          // row's verdicts would go on granting what the server may now refuse.
+          if (frame.reason === "policy_hash") {
+            LocalDatabase.forgetVerdicts();
+          }
         }
 
         $.syncCursor = null;
