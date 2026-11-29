@@ -117,17 +117,18 @@ defmodule Hologram.Sync.Session do
 
   `:read_gap` reads what a returning client missed - absent for one arriving with nothing, in which
   case every row it may see is sent. It answers what `Hologram.Sync.Catchup.gap/4` answers: the
-  effects since the client's place, or why it has to be sent everything again, which ends the session with `{:full_resync, reason}` so the
-  client comes back through the doors. Given one, the client keeps what it already holds and is told
-  what the gap changed of it. Handed over as a reader rather than as the effects, because the gap is
-  read only once the session has joined the node's sessions - a change committed before then is in
-  the gap, and one committed after reaches the session as a batch - and the read runs in this
-  process. Whether a gap can be had at all is decided before the session starts, since it is a
-  question about the log rather than about this client - the session's own read finding it can't
-  is the log having moved since, a gap that outgrew a replay or a deploy landing in between. A
-  batch read from a place below the edge read before the gap is passed over whenever it reaches
-  the session, as a first arrival's is: the gap holds it, and its rows can be older than the
-  catch-up's. Any other batch reaching the session during the catch-up is told after it.
+  effects since the client's place, or why it has to be sent everything again, which ends the
+  session with `{:shutdown, {:full_resync, reason}}` so the client comes back through the doors.
+  Given one, the client keeps what it already holds and is told what the gap changed of it. Handed
+  over as a reader rather than as the effects, because the gap is read only once the session has
+  joined the node's sessions - a change committed before then is in the gap, and one committed
+  after reaches the session as a batch - and the read runs in this process. Whether a gap can be
+  had at all is decided before the session starts, since it is a question about the log rather
+  than about this client - the session's own read finding it can't is the log having moved since,
+  a gap that outgrew a replay or a deploy landing in between. A batch read from a place below the
+  edge read before the gap is passed over whenever it reaches the session, as a first arrival's
+  is: the gap holds it, and its rows can be older than the catch-up's. Any other batch reaching
+  the session during the catch-up is told after it.
 
   `:read_fill` reads what a client arriving with nothing is sent of one entity type, answering what
   `Hologram.Sync.Fill.read/4` answers, which it defaults to. Handed over as a reader for the same
@@ -272,9 +273,9 @@ defmodule Hologram.Sync.Session do
     {:noreply, %{state | gate_ref: Gate.ask()}}
   end
 
-  # What the process reports of itself - to `:sys.get_status/1`, and in the report a crash or a
-  # cut writes - leaves out the values of the batch it was reading, which are every client's. A log
-  # is no place for them.
+  # What the process reports of itself - to `:sys.get_status/1`, and in the report a crash writes -
+  # leaves out the values of the batch it was reading, which are every client's. A log is no place
+  # for them.
   @impl GenServer
   def format_status(status), do: redact_message(status)
 
@@ -284,9 +285,13 @@ defmodule Hologram.Sync.Session do
 
   defp redact_message(status), do: status
 
+  # A cut is on purpose, so the session stops with a shutdown reason, which logs nothing: only a
+  # crash writes a report. The stream still ends - taken down by the link under Cowboy and Bandit
+  # over HTTP/2, and halted on the exit message under Bandit over HTTP/1 (see
+  # `Hologram.Realtime.SSE`) - and the client comes back through the doors.
   @impl GenServer
   def handle_info({:cut, reason}, state) do
-    {:stop, reason, state}
+    {:stop, shutdown_reason(reason), state}
   end
 
   def handle_info(:subscribe, state) do
@@ -753,6 +758,10 @@ defmodule Hologram.Sync.Session do
 
     %{state | cut: reason}
   end
+
+  defp shutdown_reason(:normal), do: :normal
+  defp shutdown_reason({:shutdown, _reason} = reason), do: reason
+  defp shutdown_reason(reason), do: {:shutdown, reason}
 
   # Every frame and marker goes out through the outbox, which encodes it for the client's stream and
   # waits while the client is behind (see `Hologram.Sync.Outbox`).
