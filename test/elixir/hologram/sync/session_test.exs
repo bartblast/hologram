@@ -3959,6 +3959,42 @@ defmodule Hologram.Sync.SessionTest do
     end
   end
 
+  describe "handle {:cut, ...}" do
+    test "stops with the reason as a shutdown, logging no error" do
+      page_types(%{})
+      read_fill = fn _entity_type, _actor_user_id, _replica_id, _synced_types -> {[], nil} end
+
+      {reason, log} =
+        ExUnit.CaptureLog.with_log(fn ->
+          session = start_session!(read_fill: read_fill)
+          ref = Process.monitor(session)
+          assert_receive {:sync_synced, :all, _cursor, _final_seq}
+
+          send(session, {:cut, :why})
+
+          assert_receive {:DOWN, ^ref, :process, ^session, reason}
+          reason
+        end)
+
+      refute log =~ "terminating"
+      assert reason == {:shutdown, :why}
+    end
+
+    # A cut is the only stop made a shutdown: a session that crashes still writes its report.
+    test "leaves a crash logged as one" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          session = start_session!(read_gap: fn -> raise "gap unreadable" end)
+          ref = Process.monitor(session)
+
+          assert_receive {:DOWN, ^ref, :process, ^session, _reason}
+        end)
+
+      assert log =~ "terminating"
+      assert log =~ "gap unreadable"
+    end
+  end
+
   # A part as `Hologram.Sync.Live.parts/7` builds one, for every type the suite's build syncs,
   # telling nothing unless the given fields say otherwise, its numbers final up to its place.
   defp hand_built_part(fields) do
@@ -4082,40 +4118,6 @@ defmodule Hologram.Sync.SessionTest do
   end
 
   # A part naming no row, whose grant reads the projects' whole type again for the session's user.
-  describe "handle {:cut, ...}" do
-    test "stops with the reason as a shutdown, logging no error" do
-      page_types(%{})
-      read_fill = fn _entity_type, _actor_user_id, _replica_id, _synced_types -> {[], nil} end
-
-      log =
-        ExUnit.CaptureLog.capture_log(fn ->
-          session = start_session!(read_fill: read_fill)
-          ref = Process.monitor(session)
-          assert_receive {:sync_synced, :all, _cursor, _final_seq}
-
-          send(session, {:cut, :why})
-
-          assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :why}}
-        end)
-
-      refute log =~ "terminating"
-    end
-
-    # A cut is the only stop made a shutdown: a session that crashes still writes its report.
-    test "leaves a crash logged as one" do
-      log =
-        ExUnit.CaptureLog.capture_log(fn ->
-          session = start_session!(read_gap: fn -> raise "gap unreadable" end)
-          ref = Process.monitor(session)
-
-          assert_receive {:DOWN, ^ref, :process, ^session, _reason}
-        end)
-
-      assert log =~ "terminating"
-      assert log =~ "gap unreadable"
-    end
-  end
-
   defp whole_type_part do
     place = at_seq(Oplog.last_serial() + 1)
 
