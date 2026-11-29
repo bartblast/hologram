@@ -399,8 +399,11 @@ defmodule Hologram.Sync.Session do
   #
   # Each type's rows are held as they go out. A set a row goes out with names every row of its
   # type the user may read when the row is read, and a row of a type read later can be gone or
-  # hidden by then and never reach the client - so the rows the sets name that the client never got
-  # are kept among the ones it was told to drop, and a later removal of a pair naming one is told.
+  # hidden by then and never reach the client - so once every type is read, the client is told to
+  # drop by id each row the sets named that it never got, taking the pairs naming it out. That tells
+  # it nothing it doesn't know: the set it was sent already named the row, and it is told once,
+  # whatever is written after. The rows stay among the dropped, so a later removal of a pair naming
+  # one is told, and a row readable again is handed over whole by the batch that made it so.
   defp fill(state, {edge_seq, _tx, _at} = edge, joined_final) do
     state = %{state | final_seq: max(edge_seq, joined_final), held_below: edge_seq, place: edge}
     synced_types = state.synced_types
@@ -422,11 +425,23 @@ defmodule Hologram.Sync.Session do
         end
       end)
 
-    pot =
-      Enum.reduce(named, filled.pot, fn {entity_type, packed_ids}, acc ->
-        {_held, not_held} = Held.split(acc.held, entity_type, packed_ids)
+    unsent =
+      named
+      |> Enum.sort_by(fn {entity_type, _packed_ids} -> entity_type end)
+      |> Enum.map(fn {entity_type, packed_ids} ->
+        {_held, not_held} = Held.split(filled.pot.held, entity_type, packed_ids)
 
-        Pot.drop(acc, entity_type, PackedIds.unpack(not_held))
+        ids =
+          not_held
+          |> PackedIds.unpack()
+          |> Enum.sort()
+
+        {entity_type, ids}
+      end)
+
+    pot =
+      Enum.reduce(unsent, filled.pot, fn {entity_type, ids}, acc ->
+        Pot.drop(acc, entity_type, ids)
       end)
 
     # The rows read are garbage now, and a session can sit idle for as long as its client stays,
@@ -435,7 +450,20 @@ defmodule Hologram.Sync.Session do
 
     # Read once every type is: what a save with a serial at or below it wrote may be in the rows of
     # some types and not in those read before it committed (see `trusts_held?/2`).
-    announce_all(%{filled | pot: pot, trust_edge: Oplog.last_serial()})
+    %{filled | pot: pot, trust_edge: Oplog.last_serial()}
+    |> drop_unsent(unsent)
+    |> announce_all()
+  end
+
+  # Told with no number: one would land the client's pending writes on the dropped rows, taking a
+  # pending create of such an id off its screen.
+  defp drop_unsent(state, unsent) do
+    unsent
+    |> Enum.flat_map(fn {entity_type, ids} ->
+      Enum.map(ids, &Frame.unsync_entity(&1, entity_type))
+    end)
+    |> Enum.chunk_every(Catchup.rows_per_frame())
+    |> Enum.reduce(state, &tell_client(&2, {:sync_deltas, nil, &1, nil, nil}))
   end
 
   # TODO: a client cut off mid-fill comes back with no place and is filled from nothing, though it

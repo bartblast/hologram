@@ -44,6 +44,8 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module17, as: PolicyProject
   alias Hologram.Test.Fixtures.Policy.Module19, as: PolicyLabel
+  alias Hologram.Test.Fixtures.Policy.Module20, as: PolicyTask
+  alias Hologram.Test.Fixtures.Policy.Module21, as: PolicyTag
   alias Hologram.Test.Fixtures.Policy.Module3, as: PolicyParent
   alias Hologram.Test.Fixtures.Policy.Module5, as: PolicyModule5
 
@@ -3582,6 +3584,234 @@ defmodule Hologram.Sync.SessionTest do
         |> Enum.sort()
 
       assert told == Enum.sort([{:put_entity, project.id}, {:put_entity, other.id}])
+    end
+  end
+
+  describe "handle :live - rows a fill's sets named and never sent" do
+    setup do
+      :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
+        permission_checking?: false,
+        synced_types: [PolicyTask, PolicyTag]
+      })
+
+      page_types(%{})
+
+      :ok
+    end
+
+    # A tag is readable while any of its tasks is open, and every task is readable.
+    defp task(subject) do
+      %{subject: subject}
+      |> PolicyTask.new()
+      |> DB.create!()
+    end
+
+    defp tag(tasks) do
+      tag =
+        %{name: "tag"}
+        |> PolicyTag.new()
+        |> DB.create!()
+
+      for task <- tasks do
+        :ok = EntityOperations.add_relationship(PolicyTask, task.id, :tags, tag.id)
+      end
+
+      tag
+    end
+
+    # A fill that stops before reading the given type until the test, having written what lands
+    # between the two reads in its own process, says to go on: run inside the session, the write
+    # would find a transaction already started.
+    defp read_fill_pausing_before(paused_type) do
+      test_pid = self()
+
+      fn entity_type, actor_user_id, replica_id, synced_types ->
+        if entity_type == paused_type do
+          send(test_pid, {:between, self()})
+
+          receive do
+            :go -> :ok
+          end
+        end
+
+        read_fill_in_sandbox(entity_type, actor_user_id, replica_id, synced_types)
+      end
+    end
+
+    defp between_reads(write) do
+      assert_receive {:between, reader}, 1_000
+
+      result = write.()
+      send(reader, :go)
+
+      result
+    end
+
+    # The frames up to the one saying the client holds everything, in the order they arrive.
+    defp fill_frames(acc \\ []) do
+      receive do
+        {:sync_synced, :all, _cursor, _final_seq} ->
+          Enum.reverse(acc)
+
+        {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq} = frame ->
+          fill_frames([frame | acc])
+
+        {:sync_synced, _scope, _cursor, _final_seq} ->
+          fill_frames(acc)
+      after
+        1_000 -> flunk("the client was never told it holds everything")
+      end
+    end
+
+    # The deltas of every frame that arrives until none has for a while.
+    defp routed_deltas(acc \\ []) do
+      receive do
+        {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq} -> routed_deltas(acc ++ deltas)
+      after
+        200 -> acc
+      end
+    end
+
+    defp names?(deltas, id), do: inspect(deltas, limit: :infinity) =~ id
+
+    defp subject_patch(task, subject) do
+      live_effect(:patch_entity, PolicyTask, task.id, %{"subject" => subject})
+    end
+
+    test "drops by id a row a set read first named and its type's read left out" do
+      closed = task("closed")
+      open = task("open")
+      tag = tag([closed, open])
+
+      start_session!(
+        applied_seq: 7,
+        read_fill: read_fill_pausing_before(PolicyTag),
+        replica_id: @replica_id
+      )
+
+      between_reads(fn -> DB.update!(PolicyTask, open.id, subject: "closed") end)
+
+      frames = fill_frames()
+
+      assert List.last(frames) ==
+               {:sync_deltas, nil, [Frame.unsync_entity(tag.id, PolicyTag)], nil, nil}
+
+      {row_frames, [_drop_frame]} = Enum.split(frames, -1)
+      assert Enum.all?(row_frames, &match?({:sync_deltas, nil, _deltas, 7, nil}, &1))
+
+      route([subject_patch(open, "closed")], 1)
+
+      refute names?(routed_deltas(), tag.id)
+    end
+
+    test "drops by id a row read first that a set read after it names" do
+      task = task("closed")
+      tag = tag([task])
+
+      start_session!(
+        read_fill: read_fill_pausing_before(PolicyTask),
+        synced_types: [PolicyTag, PolicyTask]
+      )
+
+      between_reads(fn -> DB.update!(PolicyTask, task.id, subject: "open") end)
+
+      assert List.last(fill_frames()) ==
+               {:sync_deltas, nil, [Frame.unsync_entity(tag.id, PolicyTag)], nil, nil}
+
+      DB.update!(PolicyTask, task.id, subject: "closed")
+
+      route([subject_patch(task, "open")], 1)
+      route([subject_patch(task, "closed")], 1)
+
+      refute names?(routed_deltas(), tag.id)
+    end
+
+    test "hands over whole a dropped row the write between the reads made readable" do
+      first = task("closed")
+      second = task("closed")
+      tag = tag([first, second])
+
+      start_session!(
+        read_fill: read_fill_pausing_before(PolicyTask),
+        synced_types: [PolicyTag, PolicyTask]
+      )
+
+      between_reads(fn -> DB.update!(PolicyTask, second.id, subject: "open") end)
+
+      assert List.last(fill_frames()) ==
+               {:sync_deltas, nil, [Frame.unsync_entity(tag.id, PolicyTag)], nil, nil}
+
+      route([subject_patch(second, "open")], 1)
+
+      deltas = routed_deltas()
+
+      assert [%{data: tag_data}] =
+               Enum.filter(deltas, &(&1.op == :put_entity and &1.id == tag.id))
+
+      assert Enum.sort(tag_data.tasks) == Enum.sort([first.id, second.id])
+
+      # The pairs naming the tag are told again: the task the batch moved goes out whole, and the
+      # other one's pair on its own.
+      assert [%{data: %{tags: [tag_id]}}] =
+               Enum.filter(deltas, &(&1.op == :put_entity and &1.id == second.id))
+
+      assert tag_id == tag.id
+
+      assert %{
+               data: %{relationship: "tags", target_id: tag.id},
+               id: first.id,
+               op: :add_relationship,
+               type: Codec.encode_enum_value(PolicyTask)
+             } in deltas
+    end
+
+    test "hands over whole a row the client's own batch created between the reads" do
+      task = task("open")
+
+      start_session!(
+        read_fill: read_fill_pausing_before(PolicyTask),
+        replica_id: @replica_id,
+        synced_types: [PolicyTag, PolicyTask]
+      )
+
+      tag = between_reads(fn -> tag([task]) end)
+
+      assert List.last(fill_frames()) ==
+               {:sync_deltas, nil, [Frame.unsync_entity(tag.id, PolicyTag)], nil, nil}
+
+      data = %{"relationship" => "tags", "target_id" => tag.id}
+
+      route(
+        [
+          live_effect(:put_entity, PolicyTag, tag.id, %{"name" => "tag"}, ref(@replica_id, 4)),
+          live_effect(:add_relationship, PolicyTask, task.id, data, ref(@replica_id, 4))
+        ],
+        1
+      )
+
+      deltas = routed_deltas()
+
+      assert [%{data: tag_data}] =
+               Enum.filter(deltas, &(&1.op == :put_entity and &1.id == tag.id))
+
+      assert tag_data.tasks == [task.id]
+      assert tag_data[:"$own"] == true
+    end
+
+    test "drops nothing when every row a set names was sent" do
+      closed = task("closed")
+      open = task("open")
+      tag([closed, open])
+
+      start_session!([])
+
+      deltas =
+        Enum.flat_map(fill_frames(), fn {:sync_deltas, _cursor, deltas, _seq, _final} ->
+          deltas
+        end)
+
+      assert Enum.all?(deltas, &(&1.op == :put_entity))
+      assert length(deltas) == 3
     end
   end
 
