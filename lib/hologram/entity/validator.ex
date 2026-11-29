@@ -266,6 +266,11 @@ defmodule Hologram.Entity.Validator do
   def requirement_description({:max_bytes, max_bytes}),
     do: "must hold at most #{max_bytes} bytes (the most its unique index can carry)"
 
+  # A value a write built against an older model carried for an attribute retyped since.
+  def requirement_description({:cast, type}), do: "can't be cast to #{inspect(type)}"
+
+  def requirement_description({:counter, _type}), do: "can't be moved by a counter"
+
   @doc """
   Returns the violations of the given attribute's type and constraints by the given value, each a
   {name, reason} pair, for a value that isn't nil. The options are the attribute's, with a `format:`

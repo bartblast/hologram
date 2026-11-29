@@ -565,6 +565,99 @@ defmodule Hologram.Mutation.TranslationTest do
     assert left_out == %{"0" => %{"status" => "done"}}
   end
 
+  defp retype(name, type, entity \\ Task),
+    do: %{op: :change_attribute, entity: entity, name: name, changes: [type: type]}
+
+  test "casts a value of a retyped attribute at its step, so the steps after it read the cast" do
+    ops = [retype(:stage, :integer), @rename_stage, %{retype(:phase, :float) | name: :phase}]
+
+    assert {:ok, %{"writes" => [translated]}, _info} =
+             translate(batch([update(%{"stage" => " 42 "})]), steps(ops))
+
+    assert translated["data"] == %{"phase" => 42.0}
+  end
+
+  test "casts an enum value to its label" do
+    assert {:ok, %{"writes" => [translated]}, _info} =
+             translate(batch([update(%{"state" => "shut"})]), steps([retype(:state, :string)]))
+
+    assert translated["data"] == %{"state" => "shut"}
+  end
+
+  test "refuses an enum value the attribute's values didn't hold" do
+    assert translate(batch([update(%{"state" => "gone"})]), steps([retype(:state, :string)])) ==
+             {:rejected, 0, %{state: [{:cast, :string}]}}
+  end
+
+  test "leaves out a value no cast took when a later step deletes its field" do
+    ops = [retype(:stage, :integer), %{op: :delete_attribute, entity: Task, name: :stage}]
+    writes = [update(%{"signed_by" => "ann"}), update(%{"stage" => "4x", "signed_by" => "bo"})]
+
+    assert {:ok, %{"writes" => [_first, translated]}, info} =
+             translate(batch(writes), steps(ops))
+
+    assert translated["data"] == %{"signed_by" => "bo"}
+    assert info.left_out == %{"1" => %{"stage" => "4x"}}
+  end
+
+  test "refuses a value no cast took when a field added since under its old name is deleted" do
+    ops = [
+      retype(:state, :string),
+      %{op: :rename_attribute, entity: Task, from: :state, to: :status},
+      %{op: :add_attribute, entity: Task, name: :state, type: :string, opts: []},
+      %{op: :delete_attribute, entity: Task, name: :state}
+    ]
+
+    assert translate(batch([update(%{"state" => "gone"})]), steps(ops)) ==
+             {:rejected, 0, %{state: [{:cast, :string}]}}
+  end
+
+  test "leaves a nil, and a write not carrying the retyped attribute, as they came" do
+    writes = [update(%{"stage" => nil}), update(%{"signed_by" => "ann"})]
+
+    assert {:ok, %{"writes" => ^writes}, _info} =
+             translate(batch(writes), steps([retype(:stage, :integer)]))
+  end
+
+  test "refuses a value the cast refuses, naming the field as the write spelled it" do
+    ops = [@rename_stage, retype(:phase, :integer)]
+    writes = [update(%{"signed_by" => "ann"}), update(%{"stage" => "4x"})]
+
+    assert translate(batch(writes), steps(ops)) == {:rejected, 1, %{stage: [{:cast, :integer}]}}
+  end
+
+  test "refuses a counter moved on an attribute no longer an integer" do
+    model =
+      Model.fold_op(@old_model, %{
+        op: :add_attribute,
+        entity: Task,
+        name: :tally,
+        type: :integer,
+        opts: []
+      })
+
+    write = update(%{"tally" => 3}, deltas: %{"tally" => 1})
+
+    assert translate(batch([write]), steps([retype(:tally, :float)], model)) ==
+             {:rejected, 0, %{tally: [{:counter, :float}]}}
+  end
+
+  test "refuses the first write the batch sent that a cast refuses, under the place its call starts at" do
+    call_entry =
+      %{"stage" => "x"}
+      |> update()
+      |> Map.put("same_call", true)
+
+    writes = [
+      update(%{"signed_by" => "ann"}),
+      call_entry,
+      update(%{"stage" => "y"})
+    ]
+
+    assert translate(batch(writes), steps([retype(:stage, :integer)])) ==
+             {:rejected, 0, %{stage: [{:cast, :integer}]}}
+  end
+
   test "keeps each write at its place" do
     writes = [update(%{"stage" => "a"}), update(%{"stage" => "b"})]
 

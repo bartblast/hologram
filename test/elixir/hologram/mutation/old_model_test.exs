@@ -582,6 +582,72 @@ defmodule Hologram.Mutation.OldModelTest do
     assert EntityOperations.get(Task, task.id).phase == "draft"
   end
 
+  # The batch's point has a task `tally` held as text and a ticket `status` held as an enum, and
+  # the file after it retypes them to the types they have now.
+  defp stand_type_changes do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :change_attribute, entity: Task, name: :tally, changes: [type: :string]},
+         %{
+           op: :change_attribute,
+           entity: @old_ticket,
+           name: :status,
+           changes: [type: :enum, values: [:open, :shut]]
+         }
+       ],
+       [
+         %{op: :change_attribute, entity: Task, name: :count, changes: [type: :integer]},
+         %{op: :change_attribute, entity: Ticket, name: :status, changes: [type: :string]}
+       ]}
+    )
+  end
+
+  test "lands an old update's number text in an attribute retyped to an integer as the number" do
+    stand_type_changes()
+
+    task = create_task()
+
+    assert {:ok, %{"status" => "confirmed"}} =
+             run(envelope([update_write(task, %{"tally" => "7"})]), server())
+
+    assert EntityOperations.get(Task, task.id).count == 7
+  end
+
+  test "refuses an old update's text no integer reads from, naming the field as the write spelled it" do
+    stand_type_changes()
+
+    task = create_task()
+
+    raw =
+      envelope([
+        update_write(task, %{"stage" => "review"}),
+        update_write(task, %{"tally" => "seven"})
+      ])
+
+    assert run(raw, server()) == rejected(1, %{tally: [{:cast, :integer}]})
+    assert EntityOperations.get(Task, task.id).phase == "draft"
+  end
+
+  test "lands an old update's enum value in an attribute retyped to a string as its label" do
+    stand_type_changes()
+
+    {ticket, _tag} = create_ticket_and_tag("open")
+
+    write = %{
+      "op" => "update",
+      "type" => inspect(@old_ticket),
+      "id" => ticket.id,
+      "data" => %{"status" => "shut"},
+      "stamp" => stamp_above(ticket)
+    }
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
+    assert EntityOperations.get(Ticket, ticket.id).status == "shut"
+  end
+
   test "still refuses a batch built against a model the history can't place" do
     replica_id = Entity.generate_id()
     task = create_task()

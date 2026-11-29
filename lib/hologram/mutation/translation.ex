@@ -21,6 +21,7 @@ defmodule Hologram.Mutation.Translation do
   alias Hologram.Entity.Validator
   alias Hologram.Job
   alias Hologram.Migration.History
+  alias Hologram.Mutation.Translation.Cast
   alias Hologram.Reflection
 
   @edge_ops ["add_relationship", "delete_relationship"]
@@ -55,13 +56,16 @@ defmodule Hologram.Mutation.Translation do
   A write left with nothing to write is dropped, and so is a delete of a type deleted since, or a
   revocation of a role deleted since. Any other write of a deleted type, or grant of a deleted
   role, answers `{:rejected, index, reason}`, the index the write's call started at in the batch
-  as it arrived.
+  as it arrived, and so does a write whose value of an attribute retyped since can't be cast to the
+  type, or that moves a counter no longer an integer, with its violations as the reason, under the
+  field's name as the write spelled it.
 
   The rewritten batch keeps the batch's own model hash. Anything malformed is passed through as it
   is, for the parse to refuse.
   """
   @spec translate(map, list(History.step())) ::
-          {:ok, map, info} | {:rejected, non_neg_integer, :deleted_role | :deleted_type}
+          {:ok, map, info}
+          | {:rejected, non_neg_integer, :deleted_role | :deleted_type | %{atom => list}}
   def translate(raw, steps) do
     case Map.get(raw, "writes") do
       entries when is_list(entries) ->
@@ -72,18 +76,21 @@ defmodule Hologram.Mutation.Translation do
           originals: List.to_tuple(entries),
           refused: nil,
           renamed: %{},
+          uncast: %{},
           writes: Enum.with_index(entries)
         }
 
-        case Enum.reduce(steps, walked, &step/2) do
-          %{refused: {index, reason}} ->
+        walked =
+          steps
+          |> Enum.reduce(walked, &step/2)
+          |> leave_out_withheld(steps)
+
+        case first_refused(walked.refused, first_uncast(walked)) do
+          {index, reason} ->
             {:rejected, elem(call_starts, index), reason}
 
-          walked ->
-            walked =
-              walked
-              |> leave_out_withheld(steps)
-              |> drop_emptied()
+          nil ->
+            walked = drop_emptied(walked)
 
             {writes, leads} = open_calls(walked.writes, call_starts)
 
@@ -280,6 +287,19 @@ defmodule Hologram.Mutation.Translation do
     end)
   end
 
+  # A value of an attribute retyped is cast as the column holding it was, at the op's place in the
+  # walk, so the ops after it read the value it was cast to. A value the cast refuses refuses the
+  # write, and so does an amount moving a counter no longer an integer, the only type one moves -
+  # unless a later op takes the field from the write, which then has nothing wrong to write.
+  defp step({%{op: :change_attribute} = op, pre_model, post_model}, walked) do
+    {from_type, from_opts} = attribute_member(pre_model, op.entity, op.name)
+    {to_type, _to_opts} = attribute_member(post_model, op.entity, op.name)
+
+    if from_type == to_type,
+      do: walked,
+      else: cast_writes(walked, op, {from_type, from_opts}, to_type)
+  end
+
   # Every other op leaves a write as it is: its additions, constraints and the like are judged by
   # the current rules when the rewritten batch is parsed and applied.
   defp step(_step, walked), do: walked
@@ -452,6 +472,91 @@ defmodule Hologram.Mutation.Translation do
 
   defp first_refused(_earlier, refused), do: refused
 
+  defp cast_writes(walked, op, from, to_type) do
+    label = Codec.encode_enum_value(op.entity)
+    field = Atom.to_string(op.name)
+    spelled = spelled(walked, label, field)
+
+    {writes, walked} =
+      Enum.map_reduce(walked.writes, walked, fn {entry, index} = write, acc ->
+        if is_map(entry) and type_label(entry) == label and not uncast?(acc, index, spelled),
+          do: cast_write(write, acc, {field, spelled}, from, to_type),
+          else: {write, acc}
+      end)
+
+    %{walked | writes: writes}
+  end
+
+  # A value the cast refuses stays as the write sent it, so a later op can still take it, and the
+  # write's violations wait for the end of the walk.
+  defp cast_write({entry, index}, walked, {field, spelled}, from, to_type) do
+    {cast, cast_violations} = cast_value(entry, field, from, to_type)
+
+    counter_violations =
+      if to_type != :integer and match?(%{^field => _amount}, Map.get(entry, "deltas")),
+        do: [{:counter, to_type}],
+        else: []
+
+    case cast_violations ++ counter_violations do
+      [] ->
+        {{cast, index}, walked}
+
+      violations ->
+        uncast =
+          Map.update(
+            walked.uncast,
+            index,
+            %{spelled => violations},
+            &Map.put(&1, spelled, violations)
+          )
+
+        {{entry, index}, %{walked | uncast: uncast}}
+    end
+  end
+
+  defp cast_value(entry, field, {from_type, from_opts}, to_type) do
+    with %{^field => value} = data <- Map.get(entry, "data"),
+         {:ok, cast} <- Cast.value(value, from_type, to_type, from_opts) do
+      {Map.put(entry, "data", Map.put(data, field, cast)), []}
+    else
+      :error -> {entry, [{:cast, to_type}]}
+      _absent -> {entry, []}
+    end
+  end
+
+  defp uncast?(walked, index, spelled) do
+    walked.uncast
+    |> Map.get(index, %{})
+    |> Map.has_key?(spelled)
+  end
+
+  # The first write left in the batch holding a value no cast took, with its violations under the
+  # names the write spelled them by - each an op's own, so its atom exists.
+  defp first_uncast(walked) do
+    Enum.find_value(walked.writes, fn {_entry, index} ->
+      case Map.fetch(walked.uncast, index) do
+        {:ok, fields} ->
+          {index,
+           Map.new(fields, fn {name, violations} ->
+             {String.to_existing_atom(name), violations}
+           end)}
+
+        :error ->
+          nil
+      end
+    end)
+  end
+
+  defp attribute_member(model, entity_type, name) do
+    {_name, type, opts} =
+      model.entities
+      |> Map.fetch!(entity_type)
+      |> Map.fetch!(:attributes)
+      |> List.keyfind!(name, 0)
+
+    {type, opts}
+  end
+
   defp grant_data(%{"type" => @grant_label, "data" => %{} = data}), do: data
 
   defp grant_data(_entry), do: %{}
@@ -478,7 +583,33 @@ defmodule Hologram.Mutation.Translation do
         end
       end)
 
-    {{taken, index}, put_left_out(walked, index, left_out)}
+    walked =
+      walked
+      |> put_left_out(index, left_out)
+      |> forget_uncast(index, spelled, left_out)
+
+    {{taken, index}, walked}
+  end
+
+  # Only a write that carried the field forgets it, as a field of the same name added since is
+  # another field, and a write's value of it no cast took may be spelled by the same name.
+  defp forget_uncast(walked, _index, _spelled, left_out) when left_out == %{}, do: walked
+
+  defp forget_uncast(walked, index, spelled, _left_out) do
+    case Map.fetch(walked.uncast, index) do
+      {:ok, fields} ->
+        fields = Map.delete(fields, spelled)
+
+        uncast =
+          if fields == %{},
+            do: Map.delete(walked.uncast, index),
+            else: Map.put(walked.uncast, index, fields)
+
+        %{walked | uncast: uncast}
+
+      :error ->
+        walked
+    end
   end
 
   # What the write sent under its own name, or, when it carried both names, the value the rename
