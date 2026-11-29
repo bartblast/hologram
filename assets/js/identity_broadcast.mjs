@@ -144,6 +144,16 @@ export default class IdentityBroadcast {
       }
     } finally {
       $.#receiving = false;
+
+      // A tag heard during the run that the tracker didn't move to gets a run of its own: the run
+      // ended on another tag, say one the stream moved the tracker to while it waited.
+      const heard = $.#heardTag;
+
+      $.#heardTag = null;
+
+      if (heard !== null && heard !== IdentityTracker.tag) {
+        await $.receive(heard);
+      }
     }
   }
 
