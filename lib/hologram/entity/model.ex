@@ -55,9 +55,13 @@ defmodule Hologram.Entity.Model do
   @doc """
   Returns the empty model term - a model with no entity types, no global roles, and no
   designated user entity type.
+
+  It carries the role grant store's fixed part from the running Hologram, like `from_modules/2`,
+  so a history folded from empty equals the term derived from the modules.
   """
   @spec empty() :: %{atom => any}
-  def empty, do: %{entities: %{}, roles: %{}, user_entity: nil}
+  def empty,
+    do: %{entities: %{}, role_grant: RoleGrant.fixed_shape(), roles: %{}, user_entity: nil}
 
   @doc """
   Returns :ok when the calling process may read the data model, and raises
@@ -109,9 +113,13 @@ defmodule Hologram.Entity.Model do
 
   A to-many's sort option is left out - it orders reads and changes nothing stored.
 
-  The role grant store is left out - it is derived from the rest of the model rather than
-  declared (its enum values are the entity type and global role module names and the entity
-  role names), so it is computed when the physical mapping is derived, at any point in history.
+  :role_grant is the role grant store's fixed part - its fields with their types and options, and
+  its identity - from the running Hologram (see `Hologram.Auth.RoleGrant.fixed_shape/0`), carried
+  always, also when the model derives no store. The parts the rest of the term supplies (its enum
+  values are the entity type and global role module names and the entity role names, its targets
+  the user entity type) are placeholders, filled in when the physical mapping is derived, at any
+  point in history. A Hologram version that changes the fixed part changes every hash; changing
+  it in a deployed database is #1939. No fold op touches it.
   """
   @spec from_modules(list(module), list(module)) :: %{atom => any}
   def from_modules(entity_types, role_modules \\ []) do
@@ -132,7 +140,12 @@ defmodule Hologram.Entity.Model do
     roles = Map.new(role_modules, &{&1, %{extends: Enum.sort(&1.__extends__())}})
     user_entity = Enum.find(entity_types, &Reflection.user_entity?/1)
 
-    %{entities: entities, roles: roles, user_entity: user_entity}
+    %{
+      entities: entities,
+      role_grant: RoleGrant.fixed_shape(),
+      roles: roles,
+      user_entity: user_entity
+    }
   end
 
   @doc """
@@ -185,8 +198,10 @@ defmodule Hologram.Entity.Model do
   Terms describing the same model share a hash, across builds and machines - the term is
   normalized, so a model spelled two ways hashes once, and any declared change to it hashes
   differently. What the term leaves out is left out here too: policies never reach the hash, so
-  changing who may read a row is not a change to the data itself, while the grant store's shape
-  is derived from the term rather than carried in it.
+  changing who may read a row is not a change to the data itself. The grant store's fixed part is
+  carried in the term from the running Hologram, so a Hologram version that changes it changes
+  every hash (changing it in a deployed database is #1939), and the rest of the store derives
+  from the term.
   """
   @spec hash(%{atom => any}) :: String.t()
   def hash(model) do

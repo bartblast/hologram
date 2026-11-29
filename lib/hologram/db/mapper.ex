@@ -573,7 +573,7 @@ defmodule Hologram.DB.Mapper do
 
     attribute_entries ++
       reference_entries ++
-      key_entries(entity_type, entry, segments) ++ framework_index_entries(entity_type)
+      key_entries(entity_type, entry, segments) ++ framework_index_entries(entity_type, entry)
   end
 
   defp enum_values(:enum, opts) do
@@ -626,19 +626,19 @@ defmodule Hologram.DB.Mapper do
   # The unique one is over the grant fact, with nulls compared as values - entity_type and
   # entity_id nils encode the type-wide and global grant shapes, so identical rows with nils must
   # still collide. Its columns are the store's own identity list, which its id derivation reads
-  # too - one list, so the two cannot disagree on what a grant is. It leads with user_id, which
-  # serves asking whether one user holds a role.
-  defp framework_index_entries(Hologram.Auth.RoleGrant) do
+  # too - one list, so the two cannot disagree on what a grant is. The list comes from the shape
+  # the term carries (see role_grant_entry/2), so a stored term derives the index it was written
+  # under. It leads with user_id, which serves asking whether one user holds a role.
+  defp framework_index_entries(Hologram.Auth.RoleGrant, entry) do
     segments = table_segments(RoleGrant)
 
     [
-      {fit_identifier(segments, RoleGrant.identity_columns(), "$uidx"),
-       %{columns: RoleGrant.identity_columns(), nulls_distinct: false, unique: true},
-       "the role grant store"}
+      {fit_identifier(segments, entry.identity, "$uidx"),
+       %{columns: entry.identity, nulls_distinct: false, unique: true}, "the role grant store"}
     ]
   end
 
-  defp framework_index_entries(_entity_type), do: []
+  defp framework_index_entries(_entity_type, _entry), do: []
 
   defp id_column do
     %{
@@ -729,7 +729,7 @@ defmodule Hologram.DB.Mapper do
   # Which entity type is the user one comes from the term, not from reflection: a replayed
   # history states the designation as it stood at that point, so a history spanning a
   # rename of the user entity type derives the store at every point rather than losing it
-  # until the rename lands.
+  # until the rename lands. The store's fixed part comes from the term too (its :role_grant).
   defp put_role_grant(%{entities: entities} = model) do
     user_entity = model.user_entity
 
@@ -740,9 +740,12 @@ defmodule Hologram.DB.Mapper do
     end
   end
 
-  # The grant store is derived, never declared: its enum values are the model's entity type
-  # modules and role names, and its relationships point at the designated user entity type - so a
-  # replayed history derives the store as it stood at that point, with no op declaring it.
+  # The grant store is derived, never declared: its fixed part - the fields, their options and its
+  # identity - comes from the shape the term carries, and the rest from the term's other facts: its
+  # enum values are the model's entity type modules and role names, and its relationships point at
+  # the designated user entity type. So a replayed history, or a stored term, derives the store as
+  # it stood at that point, with no op declaring it. The identity rides on this entry alone, for
+  # the store's unique index (see framework_index_entries/2).
   defp role_grant_entry(model, user_entity) do
     entity_types = Map.keys(model.entities)
     global_role_modules = Map.keys(model.roles)
@@ -763,13 +766,13 @@ defmodule Hologram.DB.Mapper do
       |> Enum.uniq()
       |> Enum.sort_by(&Codec.encode(&1, :enum))
 
+    shape =
+      RoleGrant.fill_shape(model.role_grant, entity_type_values, role_values, user_entity)
+
     %{
-      attributes: [
-        {:entity_id, :id, [optional: true]},
-        {:entity_type, :enum, [optional: true, values: entity_type_values]},
-        {:role, :enum, [values: role_values]}
-      ],
-      relationships: [{:granted_by, user_entity, [optional: true]}, {:user, user_entity, []}],
+      attributes: shape.attributes,
+      identity: shape.identity_columns,
+      relationships: shape.relationships,
       roles: [],
       uniques: []
     }
