@@ -3593,12 +3593,14 @@ describe("Tabs", () => {
     // The handlers are the page's, and there is no page to name them again.
     it("keeps what the tab does with the group's messages", async () => {
       const to = nextGroup();
-      const received = [];
 
-      await Tabs.join(nextGroup(), {
-        onLead: () => {},
-        onMessage: (message) => received.push(message),
+      let received;
+
+      const hasReceived = new Promise((resolve) => {
+        received = resolve;
       });
+
+      await Tabs.join(nextGroup(), {onLead: () => {}, onMessage: received});
 
       await holdLeaderLock(to);
       await Tabs.move(to);
@@ -3606,9 +3608,8 @@ describe("Tabs", () => {
       Tabs.ready();
 
       sibling(to).postMessage({kind: "joined"});
-      await waitForEventLoop();
 
-      assert.deepStrictEqual(received, [{kind: "joined"}]);
+      assert.deepStrictEqual(await hasReceived, {kind: "joined"});
     });
 
     // Until the tab has read the new group's store, a frame its stream stored would land under a
