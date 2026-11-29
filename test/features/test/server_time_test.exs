@@ -16,9 +16,9 @@ defmodule HologramFeatureTests.ServerTimeTest do
   end
 
   # Mine is written while its batch is held, then theirs reaches the server, then mine does - the
-  # order of an offline write and a message someone else sent meanwhile. The writer's time puts
-  # mine first, the server's puts it last, and while it waits it has no server time and sorts as
-  # the newest - last ascending, first descending.
+  # order of an offline write and a message someone else sent meanwhile. The writer's time puts mine
+  # first, the server's puts it last, and while it waits it has no server time and sorts as the
+  # newest - at the end when ascending, at the start when descending.
   feature "orders a row written before another arrived first by its writer's time and last by the server's",
           %{session: session} do
     session

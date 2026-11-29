@@ -517,8 +517,8 @@ defmodule Hologram.Query.InterpreterTest do
       assert names(agreed(query)) == ["dana", "eve"]
     end
 
-    # Either direction puts them last, which is where the database puts them - a page reading its
-    # own rows shows them where the server would have.
+    # Ascending or descending, they go at the end, which is where the database puts them - a page
+    # reading its own rows shows them where the server would have.
     test "places missing values last when ascending" do
       assert names(agreed(sort(Module10, priority))) == ["ada", "bob", "cleo"]
     end
@@ -1718,7 +1718,7 @@ defmodule Hologram.Query.InterpreterTest do
       assert nicknames(filter(Module34, named_after_channel == false)) == ["ann", "bob"]
     end
 
-    test "places a missing derived value last in either direction" do
+    test "places a missing derived value at the end ascending and descending" do
       ascending =
         Module34
         |> sort(channel_load: :asc)

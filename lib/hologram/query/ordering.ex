@@ -75,8 +75,9 @@ defmodule Hologram.Query.Ordering do
   direction}` pairs, each row's keys read once with the given function of a row and a name. Values
   compare as `compare/3` compares them - an enum key, a derived one included, by its position among
   the type's declared values, and an id, a reference or a uuid by its characters - and a missing
-  value goes last in either direction. Rows tying on every key keep no particular order, so a total
-  order needs a unique key among them, as a normalized query's sort has its id.
+  value goes at the end, whether the sort is ascending or descending. Rows tying on every key keep
+  no particular order, so a total order needs a unique key among them, as a normalized query's sort
+  has its id.
   """
   @spec sort(list(struct), list({atom, :asc | :desc}), module, (struct, atom -> any)) ::
           list(struct)
@@ -128,9 +129,10 @@ defmodule Hologram.Query.Ordering do
     |> Map.new(&{&1, :characters})
   end
 
-  # Missing values go last in either direction, the way the database's ORDER BY places them, so a
-  # page reading its own rows shows them where the server put them, and a descending sort taking
-  # the first few rows reads the highest values rather than the rows without one.
+  # Missing values go at the end, whether the sort is ascending or descending, the way the
+  # database's ORDER BY places them, so a page reading its own rows shows them where the server put
+  # them, and a descending sort taking the first few rows reads the highest values rather than the
+  # rows without one.
   defp compare_keys(nil, nil, _direction, _ranks), do: :eq
 
   defp compare_keys(nil, _right, _direction, _ranks), do: :gt

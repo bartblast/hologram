@@ -215,12 +215,12 @@ defmodule Hologram.DB.IndexPlan do
   with ends the need's ordering columns. Equalities fixing every column of the primary key or a
   unique index match one row at most, so they order nothing.
 
-  nil sorts last in either direction, so a descending ordering reads a column that can be nil from
-  an index holding it NULLS FIRST, backward: the need marks each such range and order column in
-  :nulls_first - a string's sort key when its attribute is optional. An ascending ordering marks
-  nothing, and neither does a column that can't be nil. A direction known only at runtime on a
-  column that can be nil gives a need for each direction, one marking it and one not, since no
-  index serves both.
+  nil goes at the end, whether the sort is ascending or descending, so a descending ordering reads a
+  column that can be nil from an index holding it NULLS FIRST, backward: the need marks each such
+  range and order column in :nulls_first - a string's sort key when its attribute is optional. An
+  ascending ordering marks nothing, and neither does a column that can't be nil. A direction known
+  only at runtime on a column that can be nil gives a need for each direction, one marking it and
+  one not, since no index serves both.
 
   A need the primary key serves is left out, and so is one whose equalities fix every column of a
   unique index, which serves it, a need with no column and a repeat.
@@ -1254,9 +1254,10 @@ defmodule Hologram.DB.IndexPlan do
   # NULLS FIRST. A sequence number orders by its raw column, since the rows a term arranges hold
   # only final ones (see the query compiler's arranged_filter/1).
   #
-  # nil sorts last in either direction (see the query compiler's order_clause/3), so a descending
-  # ordering reads a column that can be nil from an index holding it NULLS FIRST, backward. A
-  # direction known only at runtime is either, so a column that can be nil gives both orderings.
+  # nil goes at the end, whether the sort is ascending or descending (see the query compiler's
+  # order_clause/3), so a descending ordering reads a column that can be nil from an index holding
+  # it NULLS FIRST, backward. A direction known only at runtime is either, so a column that can be
+  # nil gives both orderings.
   defp order_columns(%{sort: sort}, fixed, scope) do
     {reversed_entries, direction} =
       Enum.reduce_while(sort, {[], nil}, &order_step(&1, &2, fixed, scope))

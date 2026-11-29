@@ -53,10 +53,11 @@ import StringOrder from "./string_order.mjs";
 // take that rule - an ordering operator holds only for a number final here or shown - while an
 // equality judges the field as it reads. With nothing waiting it is the plain order.
 //
-// A sort puts null last in either direction, as the database does. A row's server_created_at or
-// server_updated_at reading null is the exception: it is a write the server hasn't confirmed, so
-// a sort by one puts the row at the newest end - last ascending, first descending - its id
-// ordering it among such rows. On the server the two are never null.
+// A sort puts null at the end, whether it is ascending or descending, as the database does. A row's
+// server_created_at or server_updated_at reading null is the exception: it is a write the server
+// hasn't confirmed, so a sort by one puts the row at the newest end - at the end when ascending, at
+// the start when descending - its id ordering it among such rows. On the server the two are never
+// null.
 //
 // What comes back is what the database holds, arranged - never boxed. A result row is a node
 // pairing the stored row with what the query included of it, which is the shape the boxing
@@ -243,9 +244,10 @@ export default class QueryKernel {
       : leftValue === rightValue;
   }
 
-  // Missing values go last in either direction, the way the database places them, so a page
-  // reading its own rows shows them where the server put them, and a descending sort taking the
-  // first few rows reads the highest values rather than the rows without one.
+  // Missing values go at the end, whether the sort is ascending or descending, the way the database
+  // places them, so a page reading its own rows shows them where the server put them, and a
+  // descending sort taking the first few rows reads the highest values rather than the rows without
+  // one.
   static #compareKeys(left, right, name, direction, order) {
     const leftValue = left[name] ?? null;
     const rightValue = right[name] ?? null;

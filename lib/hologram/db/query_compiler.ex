@@ -2574,10 +2574,10 @@ defmodule Hologram.DB.QueryCompiler do
   # arranged_filter/1), where it is the masked value and an index serves it, and the order of the
   # rows a count counts can't change how many there are.
   #
-  # NULL goes last in either direction. Ascending already puts it there; descending says NULLS LAST
-  # only for a field that can be nil, since PostgreSQL serves an ORDER BY from an index only when
-  # their NULL placements match, even on a NOT NULL column, and the plain DESC lets the primary key
-  # and the other indexes serve a required field.
+  # NULL goes at the end, whether the sort is ascending or descending. Ascending already puts it
+  # there; descending says NULLS LAST only for a field that can be nil, since PostgreSQL serves an
+  # ORDER BY from an index only when their NULL placements match, even on a NOT NULL column, and the
+  # plain DESC lets the primary key and the other indexes serve a required field.
   defp order_clause(%{sort: []}, _scope, reversed_params), do: {"", reversed_params}
 
   defp order_clause(%{sort: entries}, scope, reversed_params) do

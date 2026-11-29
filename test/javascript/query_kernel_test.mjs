@@ -342,8 +342,8 @@ describe("QueryKernel", () => {
         ]);
       });
 
-      // Either direction puts them last, which is where the database puts them - a page reading
-      // its own rows shows them where the server would have.
+      // Ascending or descending, they go at the end, which is where the database puts them - a page
+      // reading its own rows shows them where the server would have.
       it("places missing values last when ascending", () => {
         LocalDatabase.reset();
         LocalDatabase.putRow(TASK, {id: "t1", position: 1, title: "ada"});
@@ -1437,7 +1437,7 @@ describe("QueryKernel", () => {
       ]);
     });
 
-    it("places a missing derived value last in either direction", () => {
+    it("places a missing derived value at the end ascending and descending", () => {
       const sorted = (direction) =>
         QueryKernel.run(
           term(MEMBER, {
@@ -4239,7 +4239,7 @@ describe("QueryKernel", () => {
       });
     }
 
-    it("puts a missing value of another datetime last in either direction", () => {
+    it("puts a missing value of another datetime at the end ascending and descending", () => {
       const sorted = (direction) =>
         titles([
           ["stamp", direction],
