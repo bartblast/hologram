@@ -126,9 +126,8 @@ defmodule Hologram.Auth.Context do
   counts when its parent has served a session, is in one or has ended. A node that doesn't answer
   within 5 seconds, or can't answer, counts it too. A process started by a remote-started process
   that has since ended isn't found: a command that calls
-  :erpc.call(node_b, MyApp.Reports, :build_in_background, [id]), where the helper calls
-  Task.start/1 and returns, leaves a task the search can't trace back. Hologram.Auth.as_current_user/1
-  covers it.
+  :erpc.call(node_b, MyApp.Reports, :build_in_background, [id]), where the helper calls Task.start/1
+  and returns, leaves a task the search can't trace back. Hologram.Auth.as_current_user/1 covers it.
 
   without_session/1 clears the mark for what the process spawns inside it, but a supervisor's task
   has no mark to clear: a task whose caller has served a session or has ended counts, even one

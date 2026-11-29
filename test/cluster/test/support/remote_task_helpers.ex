@@ -52,6 +52,15 @@ defmodule HologramClusterTests.RemoteTaskHelpers do
     end
   end
 
+  @doc """
+  Reads the user with the given id in the calling process, and returns `"visible"`, `"hidden"` or
+  `"refused"`.
+  """
+  @spec read(String.t()) :: String.t()
+  def read(user_id) do
+    refusing_read(user_id)
+  end
+
   defp read_when_told(user_id) do
     receive do
       {:read, reply_to} -> send(reply_to, {:read_result, self(), refusing_read(user_id)})

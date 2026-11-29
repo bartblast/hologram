@@ -29,6 +29,20 @@ defmodule HologramClusterTests.RemoteTaskTest do
     [other: other, request_peer: request_peer, task_peer: task_peer]
   end
 
+  # A node with only OTP's code, so Hologram.Auth.Context is undefined there.
+  defp start_bare_peer do
+    {:ok, _pid, node} =
+      :peer.start_link(%{
+        name: :peer.random_name(~c"bare"),
+        host: ~c"127.0.0.1",
+        args: [~c"-setcookie", Atom.to_charlist(Node.get_cookie())]
+      })
+
+    assert :erpc.call(node, :code, :which, [Hologram.Auth.Context]) == :non_existing
+
+    node
+  end
+
   # Hands back the session, since assert_text/3 returns the element it matched.
   defp click_and_expect(session, label, result) do
     session
@@ -89,6 +103,18 @@ defmodule HologramClusterTests.RemoteTaskTest do
        %{other: other, request_peer: request_peer, task_peer: task_peer} do
     assert rpc(request_peer, RemoteTaskHelpers, :supervised_read, [task_peer.node, other.id]) ==
              "visible"
+  end
+
+  test "work a node without Hologram starts on another node keeps the server's authority",
+       %{other: other, request_peer: request_peer} do
+    bare_node = start_bare_peer()
+
+    assert :erpc.call(bare_node, :erpc, :call, [
+             request_peer.node,
+             RemoteTaskHelpers,
+             :read,
+             [other.id]
+           ]) == "visible"
   end
 
   test "a process spawned on another node by a process that has since ended is refused",
