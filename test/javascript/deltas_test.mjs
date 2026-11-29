@@ -683,6 +683,38 @@ describe("Deltas", () => {
         assert.deepEqual(written, new Set([`${TASK} t1`]));
       });
     });
+
+    // A first fill's set can name a row of a type read later that never reached the client, which
+    // the server then tells it to drop by id.
+    describe("a pair naming a row it doesn't hold", () => {
+      beforeEach(() => {
+        Deltas.apply({
+          put_entity: {
+            [PROJECT]: [{id: "p1", name: "Website", tasks: ["t1"]}],
+            [TASK]: [{done: false, id: "t1", owners: ["p1"], title: "One"}],
+          },
+        });
+
+        LocalDatabase.addFact(PROJECT, "tasks", "p1", "t3");
+      });
+
+      it("takes the pair out of the set", () => {
+        Deltas.apply({unsync_entity: {[TASK]: ["t3"]}});
+
+        assert.deepEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
+          new Set(["t1"]),
+        );
+      });
+
+      it("queues the pair to be taken out of the stored set", () => {
+        Deltas.apply({unsync_entity: {[TASK]: ["t3"]}});
+
+        assert.deepEqual(LocalDatabase.takeStoredFactRemovals(), [
+          {id: "p1", relationship: "tasks", targetIds: ["t3"], type: PROJECT},
+        ]);
+      });
+    });
   });
 
   describe("apply() - unsync_hashed", () => {

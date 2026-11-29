@@ -219,6 +219,10 @@ defmodule Hologram.DB.EntityOperations do
   # With lock: :no_key_update it is read FOR NO KEY UPDATE, the lock an update of columns other than
   # the key takes anyway: held like :update's, except that a row being inserted with a reference to
   # this one does not wait for it, nor this read for that insert.
+  #
+  # With lock: :key_share it is read FOR KEY SHARE, the lock an insert's foreign key check takes on
+  # the row it references: the row can't be deleted or have its key changed until the transaction
+  # ends, while an update of its other columns goes ahead.
   @doc false
   @spec get(module, String.t(), keyword) :: struct | nil
   # sobelow_skip ["SQL.Query"]
@@ -1012,6 +1016,8 @@ defmodule Hologram.DB.EntityOperations do
   # One clause per mode and none for anything else, so a misspelled mode fails to match rather
   # than reading the row without a lock.
   defp lock_clause(nil), do: ""
+
+  defp lock_clause(:key_share), do: " FOR KEY SHARE"
 
   defp lock_clause(:no_key_update), do: " FOR NO KEY UPDATE"
 
