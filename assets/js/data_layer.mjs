@@ -702,6 +702,10 @@ export default class DataLayer {
       LocalDatabase.syncCountsPeriod = period;
       LocalDatabase.actorUserId = mountData.actorUserId;
       LocalDatabase.actorEntityId = mountData.actorEntityId ?? null;
+
+      // After the follow above, whose reset would clear it: the store read judges the page's rows
+      // by the point its render read at (see LocalDatabase.restore).
+      LocalDatabase.noteCarriedPoint(mountData.syncPoint ?? null);
       Deltas.apply(mountData.syncRows, {insertOnly: true});
 
       // A count has no rows behind it, so the rows cannot carry one - the numbers this render
@@ -784,8 +788,11 @@ export default class DataLayer {
       LocalDatabase.actorUserId = owner;
       LocalDatabase.actorEntityId = actorEntityId ?? null;
 
+      // The user row is read outside any render, so no page's point vouches for it, a page's that
+      // mounts before the store is read included (see LocalDatabase.restore).
       if (userRow) {
         Deltas.apply(userRow, {insertOnly: true});
+        LocalDatabase.noteCarriedPoint(null);
       }
 
       SyncStream.syncCursor = null;

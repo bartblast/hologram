@@ -1033,6 +1033,27 @@ describe("DataLayer", () => {
       });
     });
 
+    it("notes the point the page's render read at", () => {
+      const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
+
+      DataLayer.ingestMountData({
+        actorUserId: null,
+        syncPoint: "42",
+        syncRows: {},
+      });
+
+      sinon.assert.calledOnceWithExactly(noting, "42");
+      sinon.assert.callOrder(noting, applying);
+    });
+
+    it("notes no point for a page that carried none", () => {
+      const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
+
+      DataLayer.ingestMountData({actorUserId: null, syncRows: {}});
+
+      sinon.assert.calledOnceWithExactly(noting, null);
+    });
+
     // The server sends a user id no user entity can have as it is, beside no entity id.
     it("files a user id no user entity can have beside no entity id", () => {
       DataLayer.ingestMountData({
@@ -1701,6 +1722,32 @@ describe("DataLayer", () => {
         sinon.assert.calledOnceWithExactly(applying, userRow, {
           insertOnly: true,
         });
+      });
+
+      // A page mounting before the store is read can't vouch for a row read outside its render.
+      it("has the store read keep the stored copy of the new user's row", () => {
+        const userRow = {put_entity: {"MyApp.User": [{id: "entity-2"}]}};
+        const stored = {id: "entity-2", name: "Stored"};
+
+        sinon
+          .stub(Deltas, "apply")
+          .callsFake(() =>
+            LocalDatabase.putRow("MyApp.User", {id: "entity-2", name: "Read"}),
+          );
+
+        followToSecondUser({userRow});
+        LocalDatabase.noteCarriedPoint("100");
+
+        LocalDatabase.restore(
+          [{facts: {}, id: "entity-2", row: stored, type: "MyApp.User"}],
+          null,
+          "50.7.1700000000000000",
+        );
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseRow("MyApp.User", "entity-2"),
+          stored,
+        );
       });
 
       it("lets the previous user's batches go", () => {
@@ -2391,6 +2438,22 @@ describe("DataLayer", () => {
 
         DataLayer.isStoreRestored = false;
         Sse.isStarted = false;
+      });
+
+      // The follow's reset would clear a point noted before it.
+      it("notes the page's point after the reset that follows its user", () => {
+        const resetting = sinon.spy(LocalDatabase, "reset");
+        const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
+
+        DataLayer.ingestMountData({
+          actorUserId: "u2",
+          identityPeriod: IdentityTracker.period,
+          syncPoint: "42",
+          syncRows: {},
+        });
+
+        sinon.assert.calledOnceWithExactly(noting, "42");
+        sinon.assert.callOrder(resetting, noting);
       });
 
       it("follows a user the page was rendered for", () => {

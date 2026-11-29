@@ -2841,6 +2841,20 @@ describe("Durability", () => {
       });
     });
 
+    // The stored place tells whether the store is past the page's rows (see LocalDatabase.restore).
+    it("hands the stored place to the database with the rows", async () => {
+      await seedPreviousLoad();
+      await Durability.open();
+      await Durability.load();
+
+      const restoring = sinon.spy(LocalDatabase, "restore");
+
+      Durability.restore(true);
+
+      sinon.assert.calledOnce(restoring);
+      assert.equal(restoring.firstCall.args[2], "place-1");
+    });
+
     it("takes up no final point with rows it refuses", async () => {
       await seedPreviousLoad({cursor: undefined, finalSeq: 10});
       await Durability.open();

@@ -1068,7 +1068,7 @@ export default class Durability {
     const storedPair = loaded.replicas[Durability.#ownerKey(owner)] ?? null;
 
     if (takesRows) {
-      LocalDatabase.restore(loaded.records, loaded.finalSeq);
+      LocalDatabase.restore(loaded.records, loaded.finalSeq, loaded.cursor);
     }
 
     // A page load offers a fresh pair and a browser already holding one for this user ignores it -
