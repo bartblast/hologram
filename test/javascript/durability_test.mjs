@@ -2171,6 +2171,169 @@ describe("Durability", () => {
       assert.equal(Durability.inFlight, 0);
       assert.notInclude(Logger.getLogs() ?? "", "durable storage stopped");
     });
+
+    describe("with a landing", () => {
+      const landing = (appliedSeq) => ({
+        appliedSeq,
+        rowKeys: new Set(["MyApp.Task t1"]),
+      });
+
+      const storedMarks = async () =>
+        (await readAll("queue")).map(({landed, seq}) => ({landed, seq}));
+
+      // The batch's answer came first and the tab let go of it, so no batch in memory carries the
+      // mark: stored apart, it would not go down at all, and a record whose delete is lost would
+      // be folded over rows that already hold it on the next load.
+      it("marks the writes naming the frame's rows on a stored record at or below the number", async () => {
+        await Durability.open();
+        await Durability.load();
+        await storeBatch(7, null);
+
+        await Durability.persistFrame(
+          [taskRecord("t1", "Draft copy")],
+          "place-1",
+          [],
+          12,
+          landing(7),
+        );
+
+        assert.deepStrictEqual(await storedMarks(), [{landed: [0], seq: 7}]);
+        assert.deepStrictEqual(await readAll("entities"), [
+          taskRecord("t1", "Draft copy"),
+        ]);
+      });
+
+      it("leaves a record above the number alone", async () => {
+        await Durability.open();
+        await Durability.load();
+        await storeBatch(7, null);
+        await storeBatch(8, null);
+
+        await Durability.persistFrame([], "place-1", [], null, landing(7));
+
+        assert.deepStrictEqual(await storedMarks(), [
+          {landed: [0], seq: 7},
+          {landed: [], seq: 8},
+        ]);
+      });
+
+      // Another user's batches are not this tab's to take up, so the frame says nothing of them.
+      it("leaves another user's record alone", async () => {
+        await Durability.open();
+        await Durability.load();
+        await storeBatch(7, "u2");
+
+        await Durability.persistFrame([], "place-1", [], null, landing(7));
+
+        assert.deepStrictEqual(await storedMarks(), [{landed: [], seq: 7}]);
+      });
+
+      it("keeps the marks the record already holds", async () => {
+        await Durability.open();
+        await Durability.load();
+
+        const batch = new Batch(null);
+
+        batch.actorUserId = null;
+        batch.append({id: "t2", op: "delete", type: "MyApp.Task"});
+        batch.append({id: "t1", op: "delete", type: "MyApp.Task"});
+        batch.seal(7);
+
+        await writeBatches([{...batch.record(), landed: [0]}]);
+
+        await Durability.persistFrame([], "place-1", [], null, landing(7));
+
+        assert.deepStrictEqual(await storedMarks(), [{landed: [0, 1], seq: 7}]);
+      });
+
+      // The record's shape is frozen: a record an older bundle wrote has no marks at all.
+      it("marks a record that has no marks field", async () => {
+        await Durability.open();
+        await Durability.load();
+
+        const {landed: _landed, ...older} = batchRecord(7, null);
+
+        await writeBatches([older]);
+
+        await Durability.persistFrame([], "place-1", [], null, landing(7));
+
+        assert.deepStrictEqual(await storedMarks(), [{landed: [0], seq: 7}]);
+      });
+
+      // See persistLanded: an earlier batch's number put down would walk the counter backwards.
+      it("leaves the counter where it was", async () => {
+        await Durability.open();
+        await Durability.load();
+        await storeBatch(7, null);
+        await storeBatch(8, null);
+
+        await Durability.persistFrame([], "place-1", [], null, landing(7));
+
+        assert.equal(await readMeta("seq"), 8);
+        assert.deepStrictEqual(await storedMarks(), [
+          {landed: [0], seq: 7},
+          {landed: [], seq: 8},
+        ]);
+      });
+
+      it("marks nothing for a frame naming no number", async () => {
+        await Durability.open();
+        await Durability.load();
+        await storeBatch(7, null);
+
+        await Durability.persistFrame([], "place-1", [], null, landing(null));
+
+        assert.deepStrictEqual(await storedMarks(), [{landed: [], seq: 7}]);
+      });
+
+      it("marks nothing without a landing", async () => {
+        await Durability.open();
+        await Durability.load();
+        await storeBatch(7, null);
+
+        await Durability.persistFrame([], "place-1", [], null);
+
+        assert.deepStrictEqual(await storedMarks(), [{landed: [], seq: 7}]);
+      });
+
+      // The rows stay out, so the marks have to as well.
+      it("marks nothing when the store belongs to another user", async () => {
+        await Durability.open();
+        await Durability.load();
+        await storeBatch(7, null);
+        await writeMeta({actorUserId: "u2"});
+
+        await Durability.persistFrame(
+          [taskRecord("t1", "Draft copy")],
+          "place-1",
+          [],
+          null,
+          landing(7),
+        );
+
+        assert.deepStrictEqual(await storedMarks(), [{landed: [], seq: 7}]);
+        assert.deepStrictEqual(await readAll("entities"), []);
+      });
+
+      // Taken when the frame is stored: a frame heard later lands its own rows.
+      it("marks the rows as they stood when asked", async () => {
+        await Durability.open();
+        await Durability.load();
+        await storeBatch(7, null);
+
+        const rowKeys = new Set(["MyApp.Task t1"]);
+        const writing = Durability.persistFrame([], "place-1", [], null, {
+          appliedSeq: 7,
+          rowKeys,
+        });
+
+        rowKeys.clear();
+
+        await writing;
+
+        assert.deepStrictEqual(await storedMarks(), [{landed: [0], seq: 7}]);
+      });
+    });
   });
 
   describe("big integers", () => {

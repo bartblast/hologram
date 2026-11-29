@@ -1182,6 +1182,19 @@ describe("SyncStream", () => {
       assert.equal(persisting.firstCall.args[1], "Nzc4LjA");
     });
 
+    // The marks the frame puts on this browser's own batches go down with its rows, onto the
+    // stored records, whether or not this tab still holds the batch.
+    it("writes the frame's landing with its rows", () => {
+      const persisting = sinon.stub(Durability, "persistFrame");
+
+      eventSource.listeners.sync_deltas({data: frame({applied_seq: 7})});
+
+      assert.deepStrictEqual(persisting.firstCall.args[4], {
+        appliedSeq: 7,
+        rowKeys: new Set([`${TASK} t1`]),
+      });
+    });
+
     // Mid-fill frames name no place, and the adapter leaves the stored one standing rather than
     // clearing it - so the null is passed on rather than filtered out here.
     it("passes a frame naming no place straight through", () => {

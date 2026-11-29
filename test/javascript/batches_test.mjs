@@ -2550,35 +2550,22 @@ describe("Batches", () => {
       return Batches.close();
     };
 
-    // What a reload would otherwise cost: a batch whose frame arrived and whose ANSWER was lost is
-    // taken up again by the next page load and sent again, answered from the server's record, and
-    // promoted - and a moved counter promoted onto a base that already holds the move counts it
-    // twice, for good, since the server has nothing further to say about a row nobody has touched.
-    it("writes the marks down when a frame lands a write", () => {
+    // The leader's frame transaction writes the marks beside the frame's rows (see
+    // Durability.persistFrame), and a follower hears the frame only once that has landed - so a
+    // write here would only add one that can go down without the rows.
+    it("marks in memory and writes nothing to the store", () => {
       const writing = sinon.stub(Durability, "persistLanded");
       const batch = sealed(write("t1"));
 
       Batches.land(1, new Set([`${TODO} t1`]));
 
-      assert.isTrue(writing.calledOnceWithExactly(batch));
-    });
-
-    it("writes nothing down when the frame marks nothing new", () => {
-      const writing = sinon.stub(Durability, "persistLanded");
-
-      sealed(write("t1"));
-
-      Batches.land(1, new Set([`${TODO} t1`]));
-      Batches.land(1, new Set([`${TODO} t1`]));
-
-      assert.isTrue(writing.calledOnce);
+      assert.isTrue(batch.isLanded(0));
+      assert.isFalse(writing.called);
     });
 
     // Nothing the server says can be about a batch it has never been sent - and a number it does
     // not have yet is below every number, which is what makes this worth spelling out.
     it("passes over a batch that has no number yet", () => {
-      const writing = sinon.stub(Durability, "persistLanded");
-
       Durability.mode = "indexeddb";
 
       sinon.stub(Durability, "fileBatch").returns(new Promise(() => {}));
@@ -2589,18 +2576,6 @@ describe("Batches", () => {
 
       assert.isNull(batch.seq);
       assert.isFalse(batch.isLanded(0));
-      assert.isFalse(writing.called);
-    });
-
-    it("writes nothing down for a batch above the number", () => {
-      const writing = sinon.stub(Durability, "persistLanded");
-
-      sealed(write("t1"));
-      sealed(write("t2"));
-
-      Batches.land(1, new Set([`${TODO} t1`, `${TODO} t2`]));
-
-      assert.isTrue(writing.calledOnce);
     });
 
     // Up to the number and no further, in one call: a batch the server has applied stops being

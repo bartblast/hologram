@@ -768,18 +768,15 @@ export default class Batches {
       return;
     }
 
+    // In memory only. The leader's frame transaction writes the same marks onto the stored records,
+    // beside the frame's rows (see Durability.persistFrame), and a follower hears the frame only
+    // once that has landed (see SyncStream.tell) - so a write of its own would add nothing, and
+    // could put a mark down ahead of rows that never did.
     for (const batch of Batches.pending) {
-      // Written down only where a mark actually moved. Most frames name rows no pending batch has
-      // anything to say about, and a batch whose marks are unchanged is already stored the way it
-      // stands - so `land` answering false is what keeps the ordinary frame off the disk entirely.
       // A batch still waiting for its number has not been sent, so nothing the server says can be
       // about it - and `null <= appliedSeq` is true, which is why this is spelled out.
-      if (
-        batch.seq !== null &&
-        batch.seq <= appliedSeq &&
-        batch.land(rowKeys)
-      ) {
-        Durability.persistLanded(batch);
+      if (batch.seq !== null && batch.seq <= appliedSeq) {
+        batch.land(rowKeys);
       }
     }
   }
