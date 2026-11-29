@@ -4,6 +4,7 @@ defmodule HologramFeatureTests.IdentityChangeTest do
 
   alias Hologram.DB
   alias Hologram.Realtime.SSE
+  alias Hologram.Realtime.SubscriptionRegistry
   alias HologramFeatureTests.Entities.Memo
   alias HologramFeatureTests.Entities.Note
   alias HologramFeatureTests.Entities.User
@@ -103,6 +104,34 @@ defmodule HologramFeatureTests.IdentityChangeTest do
 
       notes ->
         notes
+    end
+  end
+
+  # A stream held before it subscribes to the announcements has joined the live reload topic but
+  # isn't in the subscription registry yet, which it joins only after it subscribes.
+  defp await_held_stream(session, attempts_left \\ 200)
+
+  defp await_held_stream(_session, 0) do
+    raise Wallaby.ExpectationNotMetError,
+          "Timed out waiting for a stream held before it subscribes"
+  end
+
+  defp await_held_stream(session, attempts_left) do
+    attached =
+      SubscriptionRegistry.ets_table_name()
+      |> :ets.tab2list()
+      |> MapSet.new(fn {_instance_id, entry} -> entry.sse_pid end)
+
+    held? =
+      Hologram.PubSub
+      |> Registry.lookup("hologram_live_reload")
+      |> Enum.any?(fn {pid, _value} -> not MapSet.member?(attached, pid) end)
+
+    if held? do
+      session
+    else
+      Process.sleep(50)
+      await_held_stream(session, attempts_left - 1)
     end
   end
 
@@ -326,5 +355,44 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     |> assert_text(css("#memos"), ~r/\Aann_memo\z/)
     |> await_local_fill()
     |> assert_same_page_load()
+  end
+
+  # Ann's tab's stream is cut, and its reconnect is held after its request has carried Ann's
+  # cookie but before it listens for changes of user, until another tab has logged in as Bob. So
+  # the stream comes back serving Ann, having missed the server's word of the login, and the tab
+  # sends nothing that a reply naming Bob could answer. It must learn of the login from the tab
+  # that made it. The second tab opens only once Ann's stream is held, since a reconnect that came
+  # after the login would carry Bob's cookie. The hold stays on for the whole test, so the
+  # logging-in tab's own stream can't hear of the login before the login's reply does.
+  feature "follows a login in another tab that its reconnecting stream missed", %{
+    session: session,
+    bob: bob
+  } do
+    ann = log_in_as_ann(session)
+    first = tab_handle(ann)
+
+    ann
+    |> set_cookie(SSE.subscribe_delay_cookie(), "8000")
+    |> current_instance_id()
+    |> simulate_sse_disconnect()
+
+    logging_in =
+      ann
+      |> await_held_stream()
+      |> open_tab_unmounted(IdentityChangePage)
+      |> await_page_mount(IdentityChangePage)
+
+    second = tab_handle(logging_in)
+
+    logging_in
+    |> focus_tab(first)
+    |> assert_script_result(@stream_connected_script, false)
+    |> focus_tab(second)
+    |> click(button("Log in as Bob"))
+    |> assert_text(css("#result"), "logged_in_as_bob")
+    |> focus_tab(first)
+    |> assert_serves_bob()
+    |> assert_same_page_load()
+    |> assert_wrote_as(bob)
   end
 end
