@@ -364,6 +364,173 @@ describe("LocalDatabase", () => {
     });
   });
 
+  // The client holds only the rows of a lazy type its queries loaded, so no marker makes one whole.
+  describe("a lazy type", () => {
+    const NOTE = "MyApp.Note";
+    const PRODUCT = "MyApp.Product";
+    const SHOP = "MyApp.Shop";
+
+    beforeEach(() => {
+      globalThis.Hologram.sync = {
+        lazyTypes: [PRODUCT],
+        model: {
+          [NOTE]: {
+            attributes: {id: "id", shop_id: "id"},
+            relationships: {},
+            serverOnly: [],
+          },
+          [PRODUCT]: {
+            attributes: {id: "id"},
+            relationships: {},
+            serverOnly: [],
+          },
+          [SHOP]: {
+            attributes: {id: "id"},
+            relationships: {
+              notes: {toMany: true, type: NOTE},
+              products: {toMany: true, type: PRODUCT},
+            },
+            serverOnly: [],
+          },
+        },
+      };
+
+      Model.reset();
+    });
+
+    afterEach(() => {
+      delete globalThis.Hologram.sync;
+      Model.reset();
+    });
+
+    it("isLazyType() answers whether the bundle declares the type lazy", () => {
+      assert.isTrue(LocalDatabase.isLazyType(PRODUCT));
+      assert.isFalse(LocalDatabase.isLazyType(NOTE));
+    });
+
+    it("isLazyType() answers false for a bundle with no list", () => {
+      delete globalThis.Hologram.sync.lazyTypes;
+
+      assert.isFalse(LocalDatabase.isLazyType(PRODUCT));
+    });
+
+    it("hasLazyTypes() answers whether the bundle declares any type lazy", () => {
+      assert.isTrue(LocalDatabase.hasLazyTypes());
+
+      globalThis.Hologram.sync.lazyTypes = [];
+
+      assert.isFalse(LocalDatabase.hasLazyTypes());
+    });
+
+    it("markAllSynced() keeps a carried lazy row and sweeps an eager one", () => {
+      LocalDatabase.putRow(PRODUCT, {id: "p1"});
+      LocalDatabase.putRow(NOTE, {id: "n1"});
+      LocalDatabase.markCarried(PRODUCT, "p1");
+      LocalDatabase.markCarried(NOTE, "n1");
+
+      LocalDatabase.markAllSynced();
+
+      assert.isNotNull(LocalDatabase.getRow(PRODUCT, "p1"));
+      assert.isNull(LocalDatabase.getRow(NOTE, "n1"));
+      assert.deepEqual(LocalDatabase.carriedEntries(), [[PRODUCT, "p1"]]);
+    });
+
+    it("markTypesSynced() neither marks a lazy type nor sweeps its carried rows", () => {
+      LocalDatabase.putRow(PRODUCT, {id: "p1"});
+      LocalDatabase.markCarried(PRODUCT, "p1");
+
+      LocalDatabase.markTypesSynced([PRODUCT]);
+
+      assert.isNotNull(LocalDatabase.getRow(PRODUCT, "p1"));
+      assert.deepEqual(LocalDatabase.carriedEntries(), [[PRODUCT, "p1"]]);
+      assert.deepEqual(LocalDatabase.syncedState().types, []);
+    });
+
+    it("isTypeSynced() answers false once everything is marked", () => {
+      LocalDatabase.markAllSynced();
+
+      assert.isFalse(LocalDatabase.isTypeSynced(PRODUCT));
+      assert.isTrue(LocalDatabase.isTypeSynced(NOTE));
+    });
+
+    it("countsLocally() answers false for a count reading it once everything is marked", () => {
+      LocalDatabase.syncCountTypes = {"a/count/": [NOTE, PRODUCT]};
+
+      LocalDatabase.markAllSynced();
+
+      assert.isFalse(LocalDatabase.countsLocally("a/count/"));
+    });
+
+    // A snapshot of an earlier build can hold a count with no types, which may read a lazy type.
+    it("countsLocally() answers false for a count with no types once everything is marked", () => {
+      LocalDatabase.markAllSynced();
+
+      assert.isFalse(LocalDatabase.countsLocally("a/count/"));
+    });
+
+    it("carryCounts() keeps a count reading it once everything is marked", () => {
+      LocalDatabase.markAllSynced();
+
+      LocalDatabase.carryCounts({"a/count/": 3}, {"a/count/": [PRODUCT]});
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 3});
+    });
+
+    it("restoreCountEntries() files a count reading it that the client counted before a refill", () => {
+      LocalDatabase.markAllSynced();
+      LocalDatabase.beginRefill();
+
+      LocalDatabase.restoreCountEntries([["a/count/", 3, [PRODUCT]]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 3});
+    });
+
+    it("restoreCountEntries() files a count saved with no types that the client counted before a refill", () => {
+      LocalDatabase.markAllSynced();
+      LocalDatabase.beginRefill();
+
+      LocalDatabase.restoreCountEntries([["a/count/", 3, null]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 3});
+    });
+
+    describe("withoutStoredTypes()", () => {
+      const records = () => [
+        {facts: {}, id: "p1", row: {id: "p1"}, type: PRODUCT},
+        {facts: {}, id: "n1", row: {id: "n1"}, type: NOTE},
+        {
+          facts: {notes: ["n1"], products: ["p1"]},
+          id: "s1",
+          row: {id: "s1"},
+          type: SHOP,
+        },
+      ];
+
+      it("takes away the rows of the given types and the pairs naming them", () => {
+        const [, note] = records();
+
+        const shop = {
+          facts: {notes: ["n1"]},
+          id: "s1",
+          row: {id: "s1"},
+          type: SHOP,
+        };
+
+        assert.deepStrictEqual(
+          LocalDatabase.withoutStoredTypes(records(), new Set([PRODUCT])),
+          {kept: [note, shop], removed: [[PRODUCT, "p1"]], rewritten: [shop]},
+        );
+      });
+
+      it("keeps every record when no type is given", () => {
+        assert.deepStrictEqual(
+          LocalDatabase.withoutStoredTypes(records(), new Set()),
+          {kept: records(), removed: [], rewritten: []},
+        );
+      });
+    });
+  });
+
   describe("countEntries()", () => {
     const TASK = "MyApp.Task";
 

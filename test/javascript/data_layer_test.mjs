@@ -369,6 +369,67 @@ describe("DataLayer", () => {
       assert.deepStrictEqual(answer(false), Type.integer(42));
     });
 
+    // The client holds only the rows of a lazy type its queries loaded, so no marker makes a count
+    // over one local.
+    describe("a count reading a lazy type", () => {
+      beforeEach(() => {
+        globalThis.Hologram.sync.lazyTypes = [TASK];
+      });
+
+      it("keeps carrying once the whole pot is complete", () => {
+        countReading("MyApp.Lazy", [TASK]);
+        LocalDatabase.syncCounts = {
+          [carriedKey("MyApp.Lazy", "count", notDoneCount())]: 42,
+        };
+        LocalDatabase.markAllSynced();
+
+        const result = DataLayer.answerDerivedQuery(
+          "MyApp.Lazy",
+          Type.atom("count"),
+          [],
+          notDoneCount(),
+        );
+
+        assert.deepStrictEqual(result, Type.integer(42));
+      });
+
+      it("keeps carrying once its types are marked", () => {
+        countReading("MyApp.Lazy", [TASK]);
+        LocalDatabase.syncCounts = {
+          [carriedKey("MyApp.Lazy", "count", notDoneCount())]: 42,
+        };
+        LocalDatabase.markTypesSynced([TASK]);
+
+        const result = DataLayer.answerDerivedQuery(
+          "MyApp.Lazy",
+          Type.atom("count"),
+          [],
+          notDoneCount(),
+        );
+
+        assert.deepStrictEqual(result, Type.integer(42));
+      });
+
+      it("counts a count reading no lazy type locally once the whole pot is complete", () => {
+        globalThis.Hologram.sync.lazyTypes = ["MyApp.Project"];
+
+        countReading("MyApp.Eager", [TASK]);
+        LocalDatabase.syncCounts = {
+          [carriedKey("MyApp.Eager", "count", notDoneCount())]: 42,
+        };
+        LocalDatabase.markAllSynced();
+
+        const result = DataLayer.answerDerivedQuery(
+          "MyApp.Eager",
+          Type.atom("count"),
+          [],
+          notDoneCount(),
+        );
+
+        assert.deepStrictEqual(result, Type.integer(1));
+      });
+    });
+
     it("leaves a query that does not count alone", () => {
       LocalDatabase.syncCounts = {
         [carriedKey("MyApp.NotCounting", "tasks", sortedByTitle())]: 42,

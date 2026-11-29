@@ -124,6 +124,9 @@ export default class LocalDatabase {
 
   static #syncedTypes = new Set();
 
+  // The bundle's lazy types (Hologram.sync.lazyTypes) as a set, with the list it was made from.
+  static #lazy = {list: null, set: new Set()};
+
   // type -> relationship -> source id -> Set of the ids its stored set names and the set held here
   // doesn't: a set a page filed is the fresher, so restoring leaves it and the stored one stays as
   // it was. A pair a cut stream left there would come back on a later page load, so a drop naming
@@ -273,7 +276,8 @@ export default class LocalDatabase {
   }
 
   // Whether the client counts the query under the given key for itself: it holds every row of each
-  // type the query reads, or everything. A count carried with no types waits for everything.
+  // type the query reads, or everything, and none of them is lazy. A count carried with no types
+  // waits for everything, and never counts locally while the bundle declares a lazy type.
   static countsLocally(key) {
     return LocalDatabase.#isCountable(LocalDatabase.syncCountTypes[key]);
   }
@@ -663,8 +667,23 @@ export default class LocalDatabase {
     return LocalDatabase.#syncedAll;
   }
 
+  // Whether the bundle declares the given entity type lazy (`sync_mode: :lazy`). No marker makes
+  // such a type whole: the client holds only the rows its queries loaded, so a sweep or a count
+  // over it would take part of the type for all of it.
+  static isLazyType(type) {
+    return LocalDatabase.#lazyTypes().has(type);
+  }
+
   static isTypeSynced(type) {
-    return LocalDatabase.#syncedAll || LocalDatabase.#syncedTypes.has(type);
+    return (
+      !LocalDatabase.isLazyType(type) &&
+      (LocalDatabase.#syncedAll || LocalDatabase.#syncedTypes.has(type))
+    );
+  }
+
+  // Whether the bundle declares any entity type lazy.
+  static hasLazyTypes() {
+    return LocalDatabase.#lazyTypes().size > 0;
   }
 
   // Everything marked complete so far, as one value: whether all of it is, and which types are.
@@ -731,7 +750,11 @@ export default class LocalDatabase {
 
     // This marker also ends a catch-up, whose store was never cleared, so a pair naming a swept row
     // can be stored. Only the pair leaves it, as for a row dropped by id (see Deltas.apply).
-    const swept = LocalDatabase.#sweepCarried(() => true);
+    //
+    // A lazy row is left: the fill never sends a lazy type, so its absence says nothing.
+    const swept = LocalDatabase.#sweepCarried(
+      (type) => !LocalDatabase.isLazyType(type),
+    );
 
     for (const [type, ids] of swept) {
       LocalDatabase.deleteFactsNaming(type, ids, {writeHolders: false});
@@ -745,6 +768,7 @@ export default class LocalDatabase {
   // browser was away.
   //
   // Only for a type marked for the first time, for the same reason the whole pot's is swept once.
+  // Never for a lazy type, which the fill never sends.
   //
   // `appliedSeq` is how far this client's batches are in what the fill read of the types, which
   // settles the rows answers filed meanwhile (see #settlePromoted). A row taken away leaves the
@@ -752,7 +776,11 @@ export default class LocalDatabase {
   // which storing keeps.
   static markTypesSynced(types, appliedSeq = null) {
     const marked = new Set(
-      types.filter((type) => !LocalDatabase.#syncedTypes.has(type)),
+      types.filter(
+        (type) =>
+          !LocalDatabase.#syncedTypes.has(type) &&
+          !LocalDatabase.isLazyType(type),
+      ),
     );
 
     for (const type of marked) {
@@ -942,6 +970,66 @@ export default class LocalDatabase {
     LocalDatabase.#fileFinal();
   }
 
+  // The given store records without the rows of the given types and the pairs naming them, which
+  // is what a page load leaves of the rows a type stored before the bundle declared it lazy (see
+  // Durability.restore): the fill no longer sends the type, so nothing would ever sweep them, nor
+  // the pairs, which the fill no longer keeps current either. Answers the records kept, the
+  // [type, id] of each one taken away, and the kept records that lost a pair, to store again.
+  static withoutStoredTypes(records, types) {
+    if (types.size === 0) {
+      return {kept: records, removed: [], rewritten: []};
+    }
+
+    const naming = new Map();
+
+    for (const type of types) {
+      for (const [holderType, names] of LocalDatabase.#setsNaming(type)) {
+        if (!naming.has(holderType)) {
+          naming.set(holderType, new Set());
+        }
+
+        for (const name of names) {
+          naming.get(holderType).add(name);
+        }
+      }
+    }
+
+    const kept = [];
+    const removed = [];
+    const rewritten = [];
+
+    for (const record of records) {
+      if (types.has(record.type)) {
+        removed.push([record.type, record.id]);
+
+        continue;
+      }
+
+      const names = naming.get(record.type);
+      const facts = record.facts ?? {};
+
+      if (
+        names === undefined ||
+        !Object.keys(facts).some((name) => names.has(name))
+      ) {
+        kept.push(record);
+
+        continue;
+      }
+
+      const copy = Object.assign({}, record, {
+        facts: Object.fromEntries(
+          Object.entries(facts).filter(([name]) => !names.has(name)),
+        ),
+      });
+
+      kept.push(copy);
+      rewritten.push(copy);
+    }
+
+    return {kept, removed, rewritten};
+  }
+
   // Files a row the store holds as the store holds it, over anything held under its id, with the
   // numbers the store says it waits for - what a tab taking up the store's place does with each of
   // its rows (see Tabs.#takeStore), after `takeStoredFinal`. A number this tab's page showed stays
@@ -1107,12 +1195,33 @@ export default class LocalDatabase {
     delete LocalDatabase.syncCountTypes[key];
   }
 
+  // A count reading a lazy type is never countable: the client holds only part of the type.
   static #isCountable(types) {
     return (
-      LocalDatabase.#syncedAll ||
-      (types !== undefined &&
-        types.every((type) => LocalDatabase.#syncedTypes.has(type)))
+      !LocalDatabase.#readsLazyType(types) &&
+      (LocalDatabase.#syncedAll ||
+        (types !== undefined &&
+          types.every((type) => LocalDatabase.#syncedTypes.has(type))))
     );
+  }
+
+  static #lazyTypes() {
+    const list = globalThis.Hologram.sync?.lazyTypes ?? null;
+
+    if (LocalDatabase.#lazy.list !== list) {
+      LocalDatabase.#lazy = {list, set: new Set(list ?? [])};
+    }
+
+    return LocalDatabase.#lazy.set;
+  }
+
+  // A count with no types, which a snapshot of an earlier build can hold, may read one.
+  static #readsLazyType(types) {
+    if (types === undefined || types === null) {
+      return LocalDatabase.hasLazyTypes();
+    }
+
+    return types.some((type) => LocalDatabase.isLazyType(type));
   }
 
   // Oldest first, which is the order the keys are in. The kept ones were filed last, so the walk
@@ -1140,9 +1249,10 @@ export default class LocalDatabase {
 
   static #wasCountable(types) {
     return (
-      LocalDatabase.#everSyncedAll ||
-      (types !== undefined &&
-        types.every((type) => LocalDatabase.#everSyncedTypes.has(type)))
+      !LocalDatabase.#readsLazyType(types) &&
+      (LocalDatabase.#everSyncedAll ||
+        (types !== undefined &&
+          types.every((type) => LocalDatabase.#everSyncedTypes.has(type))))
     );
   }
 

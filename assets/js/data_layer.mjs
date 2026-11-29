@@ -1388,8 +1388,9 @@ export default class DataLayer {
       return null;
     }
 
-    // Every count is local once the client holds every row, so no key needs spelling.
-    if (LocalDatabase.isAllSynced()) {
+    // Every count is local once the client holds every row, so no key needs spelling - unless the
+    // bundle has lazy types, whose rows the client never holds all of (see countsLocally).
+    if (LocalDatabase.isAllSynced() && !LocalDatabase.hasLazyTypes()) {
       return null;
     }
 
