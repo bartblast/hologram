@@ -411,14 +411,16 @@ defmodule Hologram.Realtime.SSE do
         {:halt, conn}
 
       # The sync session found its client's gap can't be caught up, the log having moved since the
-      # start's check. The client is told to resync and filled by a session started in its place, as
-      # on a change of identity, with no reconnect. One from a session this stream already replaced
-      # is passed over.
+      # start's check, or since a check the pool turned away. The client is told to resync and
+      # filled by a session started in its place, as on a change of identity, with no reconnect.
+      # That session reads how far the replica's batches are applied itself, on sync's pool, rather
+      # than this stream asking the app's again, which may be the one turning reads away. One from a
+      # session this stream already replaced is passed over.
       {:sync_refill, ^sync_session, reason} ->
         send(self(), {:sync_resync, reason})
         stop_sync_session(sync_session)
 
-        {conn, new_sync_session} = start_syncing(conn, user_id, false)
+        {conn, new_sync_session} = start_syncing(conn, user_id, false, false)
 
         {:cont, conn, session_id, user_id, new_sync_session}
 
@@ -686,6 +688,22 @@ defmodule Hologram.Realtime.SSE do
     ]
   end
 
+  # How far the given replica's batches are applied, as the stream hands it to a session started
+  # with the given start (see `read_sync_start/6`), nil for no replica. Read by the stream, beside
+  # the identity it is read for, unless the pool just turned the start's check away or the start
+  # says not to: the session then reads it itself, once its turn comes, and one checkout fewer
+  # queued on the app's pool sends the first heartbeat sooner. Public so tests can reach it without
+  # standing up a stream.
+  @doc false
+  @spec start_applied_seq(map, String.t() | nil) :: non_neg_integer | nil | :unread
+  def start_applied_seq(_start, nil), do: nil
+
+  def start_applied_seq(%{check_refused?: true}, _replica_id), do: :unread
+
+  def start_applied_seq(%{reads_applied_seq?: false}, _replica_id), do: :unread
+
+  def start_applied_seq(_start, replica_id), do: read_applied_seq(replica_id)
+
   # How far the given replica's batches are applied, nil for no replica, or `:unread` when the pool
   # turns the read away - the session then reads it itself, once its turn comes (see
   # `Hologram.Sync.Session`). Public so tests can reach it without standing up a stream.
@@ -721,7 +739,7 @@ defmodule Hologram.Realtime.SSE do
       Logger.warning(
         "Hologram: the database pool turned away the migration history a sync stream of an " <>
           "older build needs, so the stream ends and the browser comes back: " <>
-          Exception.message(error)
+          first_line(error)
       )
 
       :refused
@@ -1190,8 +1208,18 @@ defmodule Hologram.Realtime.SSE do
   defp warn_start_read_refused(what, error) do
     Logger.warning(
       "Hologram: the database pool turned away a sync stream's #{what} as it started, so its " <>
-        "session reads it once its turn comes: " <> Exception.message(error)
+        "session reads it once its turn comes: " <> first_line(error)
     )
+  end
+
+  # A pool's refusal explains itself over several lines, and a wave of refused starts logs one
+  # warning each: the first line says what happened.
+  defp first_line(error) do
+    error
+    |> Exception.message()
+    |> String.split("\n", parts: 2)
+    |> hd()
+    |> String.trim()
   end
 
   defp own_identities(instance_id, session_id, user_id) do
@@ -1252,14 +1280,7 @@ defmodule Hologram.Realtime.SSE do
     :ok = maybe_send_resync(start.resync_reason)
 
     replica_id = verified_replica_id(greeting, conn, user_id)
-
-    # Read here, beside the identity it is read for, unless the pool just turned the start's check
-    # away: the session then reads it itself, once its turn comes, and one checkout fewer queued
-    # here sends the first heartbeat sooner.
-    applied_seq =
-      if start.check_refused? and replica_id, do: :unread, else: read_applied_seq(replica_id)
-
-    connection = %{applied_seq: applied_seq, replica_id: replica_id}
+    connection = %{applied_seq: start_applied_seq(start, replica_id), replica_id: replica_id}
 
     {:ok, session} =
       user_id
@@ -1278,7 +1299,9 @@ defmodule Hologram.Realtime.SSE do
   #
   # `resume?` is false for a client being filled again from nothing, which is what a change of
   # identity leaves it needing - the place it named belongs to a store it has been told to drop.
-  defp start_syncing(conn, user_id, resume? \\ true) do
+  # `reads_applied_seq?` is false for a session to read how far the replica's batches are applied
+  # itself (see `start_applied_seq/2`).
+  defp start_syncing(conn, user_id, resume? \\ true, reads_applied_seq? \\ true) do
     greeting = greeting(conn)
 
     case check_handshake(greeting) do
@@ -1290,6 +1313,8 @@ defmodule Hologram.Realtime.SSE do
       {:sync, page, cursor, policy_hash, stale_rules?, serving} ->
         case read_sync_start(cursor, user_id, policy_hash, stale_rules?, resume?, serving) do
           {:ok, start} ->
+            start = Map.put(start, :reads_applied_seq?, reads_applied_seq?)
+
             start_session(conn, greeting, user_id, page, policy_hash, start)
 
           # A hold began after the handshake looked: the client waits for the compile like one
@@ -1301,7 +1326,7 @@ defmodule Hologram.Realtime.SSE do
           # from - and nothing was sent yet: the start is made again from the handshake, under the
           # rules and the model the build has now.
           :rules_changed ->
-            start_syncing(conn, user_id, resume?)
+            start_syncing(conn, user_id, resume?, reads_applied_seq?)
         end
 
       {:reload, reason} ->

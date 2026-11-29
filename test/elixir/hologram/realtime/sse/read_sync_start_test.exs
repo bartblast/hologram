@@ -41,6 +41,12 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
     :ok
   end
 
+  defp log_lines(log) do
+    log
+    |> String.trim()
+    |> String.split("\n")
+  end
+
   # The hash a place filled by this build names its types by.
   defp types_hash, do: Cursor.types_hash(@synced_types, false, Model.hash())
 
@@ -316,6 +322,21 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
       assert log =~ "the database pool turned away a sync stream's catch-up check"
     end
 
+    # A wave of refused starts logs a warning each, and the pool explains its refusal over several
+    # lines.
+    test "says what happened in one line" do
+      place = seed()
+      cursor = Cursor.encode(place, Oplog.log_id(), @policy_hash, types_hash())
+
+      log =
+        capture_log(fn ->
+          run_on_refusing_pool(fn -> read_sync_start(cursor, nil, @policy_hash, false, true) end)
+        end)
+
+      assert [line] = log_lines(log)
+      assert line =~ "connection not available and request was dropped from queue"
+    end
+
     # The rules and types a place names are compared before anything is read.
     test "still tells a cursor judged under other rules to resync" do
       place = seed()
@@ -327,6 +348,36 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
                run_on_refusing_pool(fn ->
                  read_sync_start(cursor, nil, @policy_hash, false, true)
                end)
+    end
+  end
+
+  describe "start_applied_seq/2" do
+    setup do
+      Connection.transaction(fn ->
+        Record.claim!(@replica_id, 5, nil, "h")
+        Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
+      end)
+
+      :ok
+    end
+
+    test "answers nil for no replica" do
+      assert start_applied_seq(%{check_refused?: false}, nil) == nil
+    end
+
+    test "reads how far the replica's batches are applied" do
+      assert start_applied_seq(%{check_refused?: false}, @replica_id) == 5
+    end
+
+    # The pool just turned the check away, so the session reads it on sync's pool instead.
+    test "leaves it to the session after a refused check" do
+      assert start_applied_seq(%{check_refused?: true}, @replica_id) == :unread
+    end
+
+    # A session filling a client in place of one that couldn't catch it up reads it on sync's pool.
+    test "leaves it to the session when the start says not to read it" do
+      assert start_applied_seq(%{check_refused?: false, reads_applied_seq?: false}, @replica_id) ==
+               :unread
     end
   end
 
@@ -376,6 +427,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
         end)
 
       assert log =~ "the database pool turned away the migration history"
+      assert [_line] = log_lines(log)
     end
   end
 end

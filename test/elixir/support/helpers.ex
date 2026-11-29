@@ -528,7 +528,14 @@ defmodule Hologram.Test.Helpers do
     try do
       Connection.with_connection(pool, fun)
     after
+      # Stopped only once the holder has checked its connection back in and gone.
+      ref = Process.monitor(holder)
       send(holder, :release)
+
+      receive do
+        {:DOWN, ^ref, :process, ^holder, _reason} -> :ok
+      end
+
       GenServer.stop(pool)
     end
   end

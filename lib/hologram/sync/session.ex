@@ -122,18 +122,20 @@ defmodule Hologram.Sync.Session do
 
   `:read_gap` reads what a returning client missed - absent for one arriving with nothing, in which
   case every row it may see is sent. It answers what `Hologram.Sync.Catchup.gap/4` answers: the
-  effects since the client's place, or why it has to be sent everything again, in which case the
-  client is sent `{:sync_refill, session, reason}`, the session tells nothing more, and it stops
-  once the client sends `:sync_stop`, having started a session filling it in this one's place.
-  Given one, the client keeps what it already holds and is told what the gap changed of it.
-  Handed over as a reader rather than as the effects, because the gap is read only once the
+  effects since the client's place, or why it has to be sent everything again. Given the effects,
+  the client keeps what it already holds and is told what the gap changed of it. Given a reason,
+  the client is sent `{:sync_refill, session, reason}`, the session tells nothing more, and it
+  stops once the client sends `:sync_stop`, having started a session filling it in this one's
+  place. Handed over as a reader rather than as the effects, because the gap is read only once the
   session has joined the node's sessions - a change committed before then is in the gap, and one
-  committed after reaches the session as a batch - and the read runs in this process. Whether a gap can be had at all is decided before the session starts, since it is a
-  question about the log rather than about this client - the session's own read finding it can't
-  is the log having moved since, a gap that outgrew a replay or a deploy landing in between. A
-  batch read from a place below the edge read before the gap is passed over whenever it reaches
-  the session, as a first arrival's is: the gap holds it, and its rows can be older than the
-  catch-up's. Any other batch reaching the session during the catch-up is told after it.
+  committed after reaches the session as a batch - and the read runs in this process. Whether a
+  gap can be had at all is decided before the session starts, since it is a question about the log
+  rather than about this client. The session's own read is the one that decides when the log moved
+  since, with a gap that outgrew a replay or a deploy landing in between, or when the pool turned
+  the stream's check away and nothing decided it before. A batch read from a place below the edge
+  read before the gap is passed over whenever it reaches the session, as a first arrival's is: the
+  gap holds it, and its rows can be older than the catch-up's. Any other batch reaching the session
+  during the catch-up is told after it.
 
   `:read_fill` reads what a client arriving with nothing is sent of one entity type, answering what
   `Hologram.Sync.Fill.read/4` answers, which it defaults to. Handed over as a reader for the same
@@ -857,8 +859,6 @@ defmodule Hologram.Sync.Session do
     state.resuming or MapSet.member?(state.announced, :all)
   end
 
-  # Nil is "no number", never zero: a replica that has had nothing applied and one this stream
-  # cannot name are both spoken of by saying nothing.
   # The number the stream couldn't read (see `:applied_seq` in the moduledoc), read once the
   # session has joined the node's sessions, so a batch confirmed after the read reaches it as a
   # batch. Read before anything compares against it, since `:unread` would outrank every number.
@@ -868,6 +868,8 @@ defmodule Hologram.Sync.Session do
 
   defp read_applied_seq(state), do: state
 
+  # Nil is "no number", never zero: a replica that has had nothing applied and one this stream
+  # cannot name are both spoken of by saying nothing.
   defp higher_seq(nil, seq), do: seq
 
   defp higher_seq(seq, nil), do: seq
