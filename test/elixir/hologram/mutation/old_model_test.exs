@@ -4,6 +4,8 @@ defmodule Hologram.Mutation.OldModelTest do
 
   import Hologram.Mutation
 
+  alias Hologram.Auth
+  alias Hologram.Auth.RoleGrant
   alias Hologram.DB
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
@@ -16,10 +18,21 @@ defmodule Hologram.Mutation.OldModelTest do
   alias Hologram.Server
   alias Hologram.Sync.Lens
   alias Hologram.Test.Fixtures.Entity.Module14
+  alias Hologram.Test.Fixtures.Entity.Module15, as: Tag
+  alias Hologram.Test.Fixtures.Entity.Module53, as: Note
+  alias Hologram.Test.Fixtures.Job.Module1, as: Job
+  alias Hologram.Test.Fixtures.Mutation.Module6, as: Ticket
+  alias Hologram.Test.Fixtures.Policy.Module2, as: Shared
   alias Hologram.Test.Fixtures.Policy.Module59, as: Task
   alias Hologram.Test.Fixtures.Policy.Module60, as: Label
 
   @old_hash "0ld"
+
+  # The names a type renamed since had at the batch's point.
+  @old_job Hologram.Test.Fixtures.Job.OldJob
+  @old_note Hologram.Test.Fixtures.Entity.OldNote
+  @old_shared Hologram.Test.Fixtures.Policy.OldShared
+  @old_ticket Hologram.Test.Fixtures.Mutation.OldTicket
   @old_version "20260101000000"
   @current_version "20260201000000"
 
@@ -34,7 +47,9 @@ defmodule Hologram.Mutation.OldModelTest do
 
   # The history as the migration table and the release's migrations give it, stood in the
   # history's cache: the batch's point has a task whose `phase`, `signer`, `count` and `labels` are
-  # called `stage`, `signed_by`, `tally` and `tags`, and the file after it renames them.
+  # called `stage`, `signed_by`, `tally` and `tags`, a shared row type whose `member` role is called
+  # `associate`, a note type whose `kind` :x is called :ex, and a job and a ticket type, each of
+  # the four types under another name - and the file after it renames them all.
   defp stand_history(recorded \\ %{@old_version => @old_hash, @current_version => Model.hash()}) do
     migrations = [
       %{
@@ -44,7 +59,23 @@ defmodule Hologram.Mutation.OldModelTest do
           %{op: :add_attribute, entity: Task, name: :stage, type: :string, opts: []},
           %{op: :add_attribute, entity: Task, name: :signed_by, type: :string, opts: []},
           %{op: :add_attribute, entity: Task, name: :tally, type: :integer, opts: []},
-          %{op: :add_relationship, entity: Task, name: :tags, type: [Label], opts: []}
+          %{op: :add_relationship, entity: Task, name: :tags, type: [Label], opts: []},
+          %{op: :create_entity, entity: @old_shared},
+          %{op: :add_attribute, entity: @old_shared, name: :public, type: :boolean, opts: []},
+          %{op: :add_role, entity: @old_shared, name: :associate, opts: []},
+          %{op: :create_entity, entity: @old_note},
+          %{
+            op: :add_attribute,
+            entity: @old_note,
+            name: :kind,
+            type: :enum,
+            opts: [values: [:ex, :y]]
+          },
+          %{op: :create_entity, entity: @old_job},
+          %{op: :create_entity, entity: Tag},
+          %{op: :create_entity, entity: @old_ticket},
+          %{op: :add_attribute, entity: @old_ticket, name: :status, type: :string, opts: []},
+          %{op: :add_relationship, entity: @old_ticket, name: :tags, type: [Tag], opts: []}
         ],
         version: @old_version
       },
@@ -53,7 +84,13 @@ defmodule Hologram.Mutation.OldModelTest do
           %{op: :rename_attribute, entity: Task, from: :stage, to: :phase},
           %{op: :rename_attribute, entity: Task, from: :signed_by, to: :signer},
           %{op: :rename_attribute, entity: Task, from: :tally, to: :count},
-          %{op: :rename_relationship, entity: Task, from: :tags, to: :labels}
+          %{op: :rename_relationship, entity: Task, from: :tags, to: :labels},
+          %{op: :rename_entity, from: @old_shared, to: Shared},
+          %{op: :rename_role, entity: Shared, from: :associate, to: :member},
+          %{op: :rename_entity, from: @old_note, to: Note},
+          %{op: :rename_enum_value, entity: Note, attribute: :kind, from: :ex, to: :x},
+          %{op: :rename_entity, from: @old_job, to: Job},
+          %{op: :rename_entity, from: @old_ticket, to: Ticket}
         ],
         version: @current_version
       }
@@ -63,6 +100,12 @@ defmodule Hologram.Mutation.OldModelTest do
     history = %{History.build(recorded, migrations) | model_hash: Model.hash()}
 
     :persistent_term.put({History, :history, Model.hash()}, {:ok, history})
+  end
+
+  defp create_user(email) do
+    %{email: email}
+    |> Module14.new()
+    |> DB.create!()
   end
 
   defp create_task(values \\ %{phase: "draft"}) do
@@ -88,6 +131,26 @@ defmodule Hologram.Mutation.OldModelTest do
        "status" => "rejected",
        "write" => index
      }}
+  end
+
+  # A grant on the given row as an old tab sends it: under the type and role labels its model had,
+  # and the id those labels derive.
+  defp old_grant(op, user_id, resource, role) do
+    entity_type = Codec.encode_enum_value(@old_shared)
+    role = Atom.to_string(role)
+
+    %{
+      "op" => op,
+      "type" => inspect(RoleGrant),
+      "id" => RoleGrant.derive_id_from_labels(user_id, entity_type, resource.id, role),
+      "data" => %{
+        "entity_id" => resource.id,
+        "entity_type" => entity_type,
+        "role" => role,
+        "user_id" => user_id
+      },
+      "stamp" => System.os_time(:millisecond) * 1024
+    }
   end
 
   defp server(user_id \\ nil), do: %Server{user_id: user_id}
@@ -181,6 +244,123 @@ defmodule Hologram.Mutation.OldModelTest do
     refute Map.has_key?(answer["kept"]["0"], "phase")
 
     assert EntityOperations.get(Task, task.id).phase == "draft"
+  end
+
+  test "lands an old create of a renamed type with a renamed enum value" do
+    id = Entity.generate_id()
+
+    write = %{
+      "op" => "create",
+      "type" => inspect(@old_note),
+      "id" => id,
+      "data" => %{"kind" => "ex", "title" => "old"},
+      "stamp" => System.os_time(:millisecond) * 1024
+    }
+
+    assert run(envelope([write]), server()) ==
+             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+    assert %Note{kind: :x, title: "old"} = EntityOperations.get(Note, id)
+  end
+
+  test "lands an old job create under its renamed job type" do
+    user = create_user("old-job@example.com")
+    id = Entity.generate_id()
+
+    write = %{
+      "op" => "create",
+      "type" => inspect(@old_job),
+      "id" => id,
+      "data" => %{},
+      "stamp" => System.os_time(:millisecond) * 1024
+    }
+
+    assert run(envelope([write]), server(user.id)) ==
+             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+    assert %Job{status: :queued, actor_id: actor_id} = EntityOperations.get(Job, id)
+    assert actor_id == user.id
+  end
+
+  test "lands an old grant under a renamed type and role, under the id its new labels derive" do
+    member = create_user("old-grant-member@example.com")
+    user = create_user("old-grant-user@example.com")
+    resource = DB.create!(Shared.new())
+
+    Auth.grant_role(member, :member, resource)
+
+    write = old_grant("create", user.id, resource, :associate)
+
+    assert run(envelope([write]), server(member.id)) ==
+             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+    id = RoleGrant.derive_id(user.id, Shared, resource.id, :member)
+
+    assert id != write["id"]
+    assert %RoleGrant{role: :member, user_id: user_id} = EntityOperations.get(RoleGrant, id)
+    assert user_id == user.id
+  end
+
+  test "revokes the grant an old revocation under a renamed type and role states" do
+    member = create_user("old-revoke-member@example.com")
+    user = create_user("old-revoke-user@example.com")
+    resource = DB.create!(Shared.new())
+
+    Auth.grant_role(member, :member, resource)
+    Auth.grant_role(user, :member, resource)
+
+    id = RoleGrant.derive_id(user.id, Shared, resource.id, :member)
+
+    assert EntityOperations.get(RoleGrant, id) != nil
+
+    write = old_grant("delete", user.id, resource, :associate)
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server(member.id))
+
+    assert EntityOperations.get(RoleGrant, id) == nil
+  end
+
+  test "lands an old call of a renamed type whole" do
+    ticket =
+      [status: "open"]
+      |> Ticket.new()
+      |> DB.create!()
+
+    tag =
+      %{label: "plain", token: "t"}
+      |> Tag.new()
+      |> DB.create!()
+
+    writes = [
+      %{
+        "op" => "update",
+        "type" => inspect(@old_ticket),
+        "id" => ticket.id,
+        "data" => %{"status" => "closed"},
+        "stamp" => stamp_above(ticket)
+      },
+      %{
+        "op" => "add_relationship",
+        "type" => inspect(@old_ticket),
+        "id" => ticket.id,
+        "relationship" => "tags",
+        "target_id" => tag.id,
+        "same_call" => true
+      }
+    ]
+
+    assert run(envelope(writes), server()) ==
+             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+    assert EntityOperations.get(Ticket, ticket.id).status == "closed"
+
+    statement =
+      ~s|SELECT count(*) FROM "hologram_data"."#{DB.join_table_name(Ticket, :tags)}" | <>
+        ~s|WHERE "source_id" = $1 AND "target_id" = $2|
+
+    params = [Codec.encode(ticket.id, :id), Codec.encode(tag.id, :id)]
+
+    assert {:ok, %Postgrex.Result{rows: [[1]]}} = Connection.query(statement, params)
   end
 
   test "still refuses a batch built against a model the history can't place" do
@@ -282,6 +462,118 @@ defmodule Hologram.Mutation.OldModelTest do
     record_under_earlier_model(batch["replica_id"])
 
     assert run(batch, server()) == {:ok, %{first | "kept" => %{}}}
+  end
+
+  # A node on a newer model rewrote the batch and recorded its answer, and a node whose model the
+  # batch was built against finds that record: its rows are spelled in the newer model's names. One
+  # model can't stand for both nodes, so only the rows are asserted on.
+  test "leaves out the rows of a rewritten answer recorded under another model for a current batch" do
+    task = create_task()
+    seen = task.__meta__.revisions.phase
+    newer = seen + 1_000_000
+
+    set_revisions(Task, task.id, %{"phase" => newer})
+
+    write =
+      update_write(task, %{"stage" => "review"}, based_on: %{"stage" => seen}, stamp: newer - 1)
+
+    batch = envelope([write])
+
+    assert {:ok, %{"kept" => %{"0" => _row}}} = run(batch, server())
+
+    record_under_earlier_model(batch["replica_id"])
+
+    current = %{
+      batch
+      | "model_hash" => Model.hash(),
+        "writes" => [
+          %{write | "data" => %{"phase" => "review"}, "based_on" => %{"phase" => seen}}
+        ]
+    }
+
+    assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(current, server())
+    assert kept == %{}
+  end
+
+  test "reads a grant again for a resent old batch whose answer its own model recorded" do
+    member = create_user("native-member@example.com")
+    user = create_user("native-user@example.com")
+    resource = DB.create!(Shared.new())
+
+    Auth.grant_role(member, :member, resource)
+    Auth.grant_role(user, :member, resource)
+
+    id = RoleGrant.derive_id(user.id, Shared, resource.id, :member)
+
+    write = %{
+      "op" => "create",
+      "type" => inspect(RoleGrant),
+      "id" => id,
+      "data" => %{
+        "entity_id" => resource.id,
+        "entity_type" => inspect(Shared),
+        "role" => "member",
+        "user_id" => user.id
+      },
+      "stamp" => System.os_time(:millisecond) * 1024
+    }
+
+    # Answered by a node running the model the batch was built against: the grant is held already.
+    batch = envelope([write], model_hash: Model.hash())
+
+    assert {:ok, %{"kept" => %{"0" => %{"id" => ^id}}}} = run(batch, server(member.id))
+
+    Auth.revoke_role(user, :member, resource)
+
+    assert {:ok, %{"kept" => %{"0" => %{"$withheld" => true}}}} =
+             run(%{batch | "model_hash" => @old_hash}, server(member.id))
+  end
+
+  test "answers a grant made again since for a resent old revocation its own model recorded" do
+    member = create_user("native-revoke-member@example.com")
+    user = create_user("native-revoke-user@example.com")
+    resource = DB.create!(Shared.new())
+
+    Auth.grant_role(member, :member, resource)
+    Auth.grant_role(user, :member, resource)
+
+    id = RoleGrant.derive_id(user.id, Shared, resource.id, :member)
+
+    write = %{
+      "op" => "delete",
+      "type" => inspect(RoleGrant),
+      "id" => id,
+      "data" => %{
+        "entity_id" => resource.id,
+        "entity_type" => inspect(Shared),
+        "role" => "member",
+        "user_id" => user.id
+      },
+      "stamp" => System.os_time(:millisecond) * 1024
+    }
+
+    # Answered by a node running the model the batch was built against.
+    batch = envelope([write], model_hash: Model.hash())
+
+    assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(batch, server(member.id))
+    assert kept == %{}
+    assert EntityOperations.get(RoleGrant, id) == nil
+
+    Auth.grant_role(user, :member, resource)
+
+    # The resend as the old tab spells it: under the labels its model had and the id they derive.
+    resend = %{
+      batch
+      | "model_hash" => @old_hash,
+        "writes" => [old_grant("delete", user.id, resource, :associate)]
+    }
+
+    assert {:ok, %{"kept" => %{"0" => row}}} = run(resend, server(member.id))
+
+    assert row["id"] == id
+    assert row["user_id"] == user.id
+    assert row["entity_type"] == inspect(@old_shared)
+    assert row["role"] == "associate"
   end
 
   test "keeps a withheld row in a resent old batch's answer recorded under an earlier model" do

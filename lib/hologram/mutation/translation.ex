@@ -16,10 +16,14 @@ defmodule Hologram.Mutation.Translation do
   # each rewritten write came from, and what each write's fields are called now and were called
   # then.
 
+  alias Hologram.Auth.RoleGrant
   alias Hologram.DB.Codec
+  alias Hologram.Entity.Validator
   alias Hologram.Migration.History
 
   @edge_ops ["add_relationship", "delete_relationship"]
+
+  @grant_label Codec.encode_enum_value(RoleGrant)
 
   # Keyed by the index of the write as the batch spelled it, written as a string, the way every
   # answer keys its writes.
@@ -95,9 +99,72 @@ defmodule Hologram.Mutation.Translation do
     end
   end
 
+  # A type is named by its label, in a write's own type and, on a grant, in the type the grant is
+  # scoped to - the only place a type is a value, as the grant store's entity_type column is the
+  # only one a type rename relabels at rest. What a write's fields were called goes with the type.
+  defp step({%{op: :rename_entity} = op, _pre_model, _post_model}, walked) do
+    from = Codec.encode_enum_value(op.from)
+    to = Codec.encode_enum_value(op.to)
+
+    walked
+    |> update_writes(from, &Map.put(&1, "type", to))
+    |> move_renamed(from, to)
+    |> update_writes(
+      @grant_label,
+      &relabel_grant(&1, "entity_type", from, to, fn _data -> true end)
+    )
+  end
+
+  # A value is spelled by its label, which only a write's values carry.
+  defp step({%{op: :rename_enum_value} = op, _pre_model, _post_model}, walked) do
+    attribute = Atom.to_string(op.attribute)
+    from = Codec.encode_enum_value(op.from)
+    to = Codec.encode_enum_value(op.to)
+
+    update_writes(walked, Codec.encode_enum_value(op.entity), fn
+      %{"data" => %{^attribute => ^from} = data} = entry ->
+        Map.put(entry, "data", Map.put(data, attribute, to))
+
+      entry ->
+        entry
+    end)
+  end
+
+  # A role of one type shares its label with the same name on any other, so only the grants scoped
+  # to that type are its own. A global role's label is its module, which nothing else holds.
+  defp step({%{op: :rename_role, entity: entity_type} = op, _pre_model, _post_model}, walked) do
+    scope = Codec.encode_enum_value(entity_type)
+    from = Codec.encode_enum_value(op.from)
+    to = Codec.encode_enum_value(op.to)
+
+    update_writes(
+      walked,
+      @grant_label,
+      &relabel_grant(&1, "role", from, to, fn data -> data["entity_type"] == scope end)
+    )
+  end
+
+  defp step({%{op: :rename_role} = op, _pre_model, _post_model}, walked) do
+    from = Codec.encode_enum_value(op.from)
+    to = Codec.encode_enum_value(op.to)
+
+    update_writes(
+      walked,
+      @grant_label,
+      &relabel_grant(&1, "role", from, to, fn _data -> true end)
+    )
+  end
+
   # Every other op leaves a write as it is: its additions, constraints and the like are judged by
   # the current rules when the rewritten batch is parsed and applied.
   defp step(_step, walked), do: walked
+
+  defp move_renamed(walked, from, to) do
+    case Map.pop(walked.renamed, from) do
+      {nil, _renamed} -> walked
+      {names, rest} -> %{walked | renamed: Map.put(rest, to, names)}
+    end
+  end
 
   # Each current name a rename reached, mapped to the name the batch spelled it by. A name renamed
   # back to itself is the batch's own again.
@@ -110,6 +177,44 @@ defmodule Hologram.Mutation.Translation do
 
     %{walked | renamed: Map.put(walked.renamed, label, names)}
   end
+
+  # A grant's id is derived from its labels, so a grant relabeled takes the id its new labels derive,
+  # as the grants at rest do. Only an id its old labels derived moves: any other is no id an older
+  # client minted, and is left for the parse to refuse, rather than made right by the rewriting.
+  defp relabel_grant(%{"data" => %{} = data} = entry, column, from, to, scoped?) do
+    if data[column] == from and scoped?.(data) do
+      relabeled = Map.put(data, column, to)
+
+      old_id = grant_id(data)
+
+      case entry do
+        %{"id" => ^old_id} when old_id != nil ->
+          %{entry | "data" => relabeled, "id" => grant_id(relabeled)}
+
+        _not_derived ->
+          %{entry | "data" => relabeled}
+      end
+    else
+      entry
+    end
+  end
+
+  defp relabel_grant(entry, _column, _from, _to, _scoped?), do: entry
+
+  # The derivation reads the number an id spells, and raises on text that spells none.
+  defp grant_id(%{"user_id" => user_id, "role" => role} = data)
+       when is_binary(user_id) and is_binary(role) do
+    entity_type = data["entity_type"]
+    entity_id = data["entity_id"]
+
+    if Validator.attribute_value_valid?(user_id, :id) and
+         (entity_id == nil or Validator.attribute_value_valid?(entity_id, :id)) and
+         (entity_type == nil or is_binary(entity_type)) do
+      RoleGrant.derive_id_from_labels(user_id, entity_type, entity_id, role)
+    end
+  end
+
+  defp grant_id(_data), do: nil
 
   defp rename_edge(%{"op" => op, "relationship" => from} = entry, from, to)
        when op in @edge_ops do

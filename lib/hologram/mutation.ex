@@ -101,8 +101,8 @@ defmodule Hologram.Mutation do
   # The claim lost to an arrival that has COMMITTED by now: a unique violation against a row still
   # uncommitted blocks until that transaction ends, and one that ends by aborting leaves the key
   # free - so the only way to lose the key is to lose it to a batch that finished, answer and all.
-  defp answer_from_race(envelope, actor_id) do
-    case recorded_answer(envelope, actor_id) do
+  defp answer_from_race(envelope, raw, actor_id) do
+    case recorded_answer(envelope, raw, actor_id) do
       nil ->
         raise "batch #{envelope.replica_id}/#{envelope.seq} lost its claim to an arrival that left no answer"
 
@@ -120,7 +120,7 @@ defmodule Hologram.Mutation do
   defp apply_batch(envelope, raw, server_struct, translation) do
     record_actor_id = Auth.canonical_id(server_struct.user_id)
 
-    case recorded_answer(envelope, record_actor_id) do
+    case recorded_answer(envelope, raw, record_actor_id) do
       nil -> apply_new_batch(envelope, raw, server_struct, record_actor_id, translation)
       answer -> answer
     end
@@ -231,10 +231,10 @@ defmodule Hologram.Mutation do
     # writes, its effects and its claim on the record back with it.
     case result do
       {:ok, answer} ->
-        {:ok, answer}
+        {:ok, old_answer(answer, translation)}
 
       {:error, :duplicate} ->
-        answer_from_race(envelope, record_actor_id)
+        answer_from_race(envelope, raw, record_actor_id)
 
       {:error, {:rejected, index, reason}} ->
         keep_refused(envelope, raw, record_actor_id, refusal(index, reason, translation))
@@ -635,7 +635,7 @@ defmodule Hologram.Mutation do
       Record.refuse!(batch.replica_id, batch.seq, actor_id, batch.model_hash, raw, answer)
     end
 
-    recorded_answer(batch, actor_id) || {:ok, answer}
+    recorded_answer(batch, raw, actor_id) || {:ok, answer}
   end
 
   defp lock_row(write, index) do
@@ -665,6 +665,8 @@ defmodule Hologram.Mutation do
   # rewritten writes to say what type each row is are gone, as on a replay after a deploy since:
   # answered with nothing in its place, the browser keeps what it holds. A withheld row names no
   # field, so it is answered withheld either way, which keeps the browser off the write's row.
+  defp old_answer(answer, nil), do: answer
+
   defp old_answer(%{"status" => "confirmed"} = answer, translation) do
     positions = translation.info.positions
 
@@ -863,9 +865,12 @@ defmodule Hologram.Mutation do
   end
 
   # Asked of an envelope, or of the identity of a batch that has none: a batch no parse got through
-  # has no writes to read a grant by again, and is a refusal in any case. What a rewritten batch's
-  # answer recorded of the rewriting is the caller's to speak of (see `old_answer/2`).
-  defp recorded_answer(batch, actor_id) do
+  # has no writes to read a grant by again, and is a refusal in any case. The batch as it arrived
+  # says whether the answer is a rewritten batch's: one built against an older model, or one whose
+  # record says it was rewritten, which a node on a newer model does during a deploy. That answer
+  # is given in the batch's own terms, the way a resend of it is (see `replay/3`), whichever path
+  # found the record.
+  defp recorded_answer(batch, raw, actor_id) do
     case Record.find(batch.replica_id, batch.seq) do
       nil ->
         nil
@@ -874,9 +879,11 @@ defmodule Hologram.Mutation do
         nil
 
       %{actor_id: ^actor_id, result: result} ->
-        writes = Map.get(batch, :writes, [])
-
-        {:ok, current_answer(Map.delete(result, "$translation"), writes, actor_id)}
+        if Map.has_key?(result, "$translation") or raw["model_hash"] != Model.hash() do
+          {:ok, replay(result, raw, actor_id)}
+        else
+          {:ok, current_answer(result, Map.get(batch, :writes, []), actor_id)}
+        end
 
       _another_sessions ->
         {:ok, rejection(nil, :forged_client)}
@@ -946,7 +953,7 @@ defmodule Hologram.Mutation do
   defp refuse_unread(envelope, raw, server_struct, answer) do
     record_actor_id = Auth.canonical_id(server_struct.user_id)
 
-    case recorded_answer(envelope, record_actor_id) do
+    case recorded_answer(envelope, raw, record_actor_id) do
       nil -> keep_refused(envelope, raw, record_actor_id, answer)
       answer -> answer
     end
@@ -974,7 +981,7 @@ defmodule Hologram.Mutation do
   defp replay(result, raw, actor_id) do
     case Map.pop(result, "$translation") do
       {nil, answer} ->
-        answer
+        native_answer(answer, raw, actor_id)
 
       {%{"model_hash" => model_hash, "names" => names, "positions" => positions}, answer} ->
         info = %{left_out: %{}, names: names, positions: positions}
@@ -990,6 +997,41 @@ defmodule Hologram.Mutation do
         end
     end
   end
+
+  # Recorded by a node whose model the batch was built against, so in the batch's own terms, each
+  # write at its own place. Its grant rows are read again by their own columns, as a current
+  # batch's are: one whose labels were renamed since reads no row under its old id, and is answered
+  # withheld. A grant a revocation of it took out and someone made again since is read by the
+  # writes the resend rewrites to, which say what the revocation is called now - only while the
+  # rewriting keeps every write at its place, since the answer names them by it - and goes back
+  # through the batch's lens like any rewritten batch's row.
+  defp native_answer(%{"status" => "confirmed", "kept" => kept} = answer, raw, actor_id) do
+    rejudged = current_answer(answer, [], actor_id)
+    places = own_places(raw)
+
+    case retranslate(raw, places) do
+      {translated, writes} ->
+        info = %{left_out: %{}, names: %{}, positions: places}
+
+        remade =
+          writes
+          |> remade_grants(kept, actor_id)
+          |> old_kept(%{info: info, raw: raw, translated: translated})
+
+        %{rejudged | "kept" => Map.merge(remade, rejudged["kept"])}
+
+      nil ->
+        rejudged
+    end
+  end
+
+  defp native_answer(answer, _raw, actor_id), do: current_answer(answer, [], actor_id)
+
+  defp own_places(%{"writes" => entries}) when is_list(entries) do
+    Enum.to_list(0..(length(entries) - 1)//1)
+  end
+
+  defp own_places(_raw), do: []
 
   defp retranslate(raw, positions) do
     with {:ok, steps} <- History.steps_since(raw["model_hash"]),
@@ -1063,14 +1105,9 @@ defmodule Hologram.Mutation do
   end
 
   defp recorded_translated_answer(raw, actor_id) do
-    with {:ok, identity} <- Envelope.identity(raw),
-         %{actor_id: recorded_actor_id, result: result} when result != nil <-
-           Record.find(identity.replica_id, identity.seq) do
-      if recorded_actor_id == actor_id,
-        do: {:ok, replay(result, raw, actor_id)},
-        else: {:ok, rejection(nil, :forged_client)}
-    else
-      _unrecorded -> nil
+    case Envelope.identity(raw) do
+      {:ok, identity} -> recorded_answer(identity, raw, actor_id)
+      :error -> nil
     end
   end
 
@@ -1082,10 +1119,7 @@ defmodule Hologram.Mutation do
 
         warn_left_out(info.left_out, raw)
 
-        case parse_and_apply(translated, server_struct, translation) do
-          {:ok, answer} -> {:ok, old_answer(answer, translation)}
-          {:invalid, message} -> {:invalid, message}
-        end
+        parse_and_apply(translated, server_struct, translation)
 
       _unknown ->
         {:ok, rejection(nil, :stale_build)}
