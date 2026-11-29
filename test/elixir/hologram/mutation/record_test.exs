@@ -182,6 +182,12 @@ defmodule Hologram.Mutation.RecordTest do
 
       assert highest_confirmed_seq(@replica_id) == 1
     end
+
+    test "raises the error of a pool that turns the read away" do
+      assert_raise DBConnection.ConnectionError, fn ->
+        run_on_refusing_pool(fn -> highest_confirmed_seq(@replica_id) end)
+      end
+    end
   end
 
   describe "refuse!/6" do
