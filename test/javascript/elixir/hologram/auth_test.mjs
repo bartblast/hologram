@@ -2637,6 +2637,15 @@ describe("Elixir_Hologram_Auth", () => {
       assert.deepStrictEqual(folderReads([noPublic]), Type.boolean(false));
     });
 
+    // A resync for other rules forgets them, since rules changed only where the browser can't see
+    // keep their keys.
+    it("grants nothing on a verdict held from before a resync for other rules", () => {
+      putFolder({[KEY]: true});
+      LocalDatabase.forgetVerdicts();
+
+      assert.deepStrictEqual(folderReads([noPublic]), Type.boolean(false));
+    });
+
     it("grants nothing on a row the server has not sent", () => {
       assert.deepStrictEqual(folderReads([noPublic]), Type.boolean(false));
     });

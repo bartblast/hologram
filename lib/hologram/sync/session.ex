@@ -78,12 +78,12 @@ defmodule Hologram.Sync.Session do
   round never tells, reads it here, and claims it as final once what it reads after holds it. It
   defaults to reading the node's published limit.
 
-  `:policy_hash` is the hash of the rules this session judges rows by (see
-  `Hologram.Policy.hash/0`), taken once where the session is started and stamped on every place a
-  frame hands over: a place is a claim about what the client holds, and what it holds is what these
-  rules let it see. Taken once rather than read per frame, because the rules can change under a
-  running session - a live reload does that - and a place stamped with the new rules would vouch
-  for rows the old ones decided.
+  `:policy_hash` names the rules this session judges rows by, as a cursor names them (see
+  `Hologram.Policy.cursor_hash/0`), taken once where the session is started and stamped on every
+  place a frame hands over: a place is a claim about what the client holds, and what it holds is
+  what these rules let it see. Taken once rather than read per frame, because the rules can change
+  under a running session - a live reload does that - and a place stamped with the new rules would
+  vouch for rows the old ones decided.
 
   `:types_hash` is the hash of the entity types sync sends, whether the browser checks permissions
   and the model the rows are read under (see `Hologram.Sync.Cursor.types_hash/3`), taken where the
