@@ -139,6 +139,10 @@ defmodule Hologram.Sync.Session do
   read, packed, answering what `Hologram.Sync.Fill.read_ids/2` answers, which it defaults to - a
   reader for the same reason.
 
+  `:read_held_rows` reads the rows of the given ids of one entity type, answering what
+  `Hologram.Sync.Fill.read_held_rows/5` answers, which it defaults to - a reader for the same
+  reason.
+
   `:read_part` reads, for a returning client, its user's part of one chunk of the gap, answering
   what `Hologram.Sync.Live.part/6` answers, which it defaults to - a reader for the same reason.
 
@@ -208,6 +212,7 @@ defmodule Hologram.Sync.Session do
       read_final: Keyword.get(opts, :read_final, &FinalSeq.published/0),
       read_fill: Keyword.get(opts, :read_fill, &Fill.read/4),
       read_gap: read_gap,
+      read_held_rows: Keyword.get(opts, :read_held_rows, &Fill.read_held_rows/5),
       read_ids: Keyword.get(opts, :read_ids, &Fill.read_ids/2),
       read_part: Keyword.get(opts, :read_part, &Live.part/6),
       replica_id: Keyword.get(opts, :replica_id),
@@ -955,16 +960,26 @@ defmodule Hologram.Sync.Session do
 
   # The rows of the given type the client is sent whole: every one its user may read, bar the ones
   # the lens keeps from it, with their sets left without them.
-  defp read_rows(%{lens: nil} = state, entity_type, synced_types) do
-    state.read_fill.(entity_type, state.actor_user_id, state.replica_id, synced_types)
+  defp read_rows(state, entity_type, synced_types) do
+    entity_type
+    |> state.read_fill.(state.actor_user_id, state.replica_id, synced_types)
+    |> servable_rows(state.lens)
   end
 
-  defp read_rows(state, entity_type, synced_types) do
-    {rows, read_seq} =
-      state.read_fill.(entity_type, state.actor_user_id, state.replica_id, synced_types)
+  # The rows of the given type the client holds, as `read_rows/3` reads them: those of them its
+  # user may still read, bar the ones the lens keeps from it.
+  defp read_held_rows(state, entity_type, synced_types) do
+    ids = Held.ids(state.pot.held, entity_type)
 
-    servable =
-      for row <- rows, Lens.servable?(state.lens, row), do: Lens.servable_members(state.lens, row)
+    entity_type
+    |> state.read_held_rows.(ids, state.actor_user_id, state.replica_id, synced_types)
+    |> servable_rows(state.lens)
+  end
+
+  defp servable_rows(read, nil), do: read
+
+  defp servable_rows({rows, read_seq}, lens) do
+    servable = for row <- rows, Lens.servable?(lens, row), do: Lens.servable_members(lens, row)
 
     {servable, read_seq}
   end
@@ -1008,8 +1023,18 @@ defmodule Hologram.Sync.Session do
   # dropping every row missing from part of a list would drop the rest of it. A row of the type the
   # client's own batch creates after the read, its answer filing it before this frame lands, goes
   # with the rest until that batch is told, once the catch-up is over.
+  #
+  # A lazy type (`sync_mode: :lazy`) is read only for the rows of it the client holds: the grant
+  # hands over none it doesn't, since only the queries reading the type send its rows, and drops
+  # the held ones its user may no longer read by id. Nor is a keep list told: the client drops
+  # every row a list leaves out, and it holds only some of the rows its user may read.
   defp reread_type(entity_type, state, synced_types, trust_held?, keep_salt, created) do
-    {rows, read_seq} = read_rows(state, entity_type, synced_types)
+    lazy? = Reflection.lazy_entity?(entity_type)
+
+    {rows, read_seq} =
+      if lazy?,
+        do: read_held_rows(state, entity_type, synced_types),
+        else: read_rows(state, entity_type, synced_types)
 
     read_pairs = &Live.pairs_touching(&1, synced_types)
 
@@ -1034,7 +1059,7 @@ defmodule Hologram.Sync.Session do
     %{state | pot: pot}
     |> send_news(news, %{}, higher_seq(state.applied_seq, read_seq), created)
     |> send_verdict_patches(stale)
-    |> send_keep(entity_type, keep_salt, rows)
+    |> send_keep(entity_type, if(not lazy?, do: keep_salt), rows)
   end
 
   defp send_verdict_patches(state, []), do: state

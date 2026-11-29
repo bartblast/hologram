@@ -7,6 +7,7 @@ defmodule Hologram.Sync.FillTest do
   alias Hologram.Auth
   alias Hologram.DB
   alias Hologram.DB.Connection
+  alias Hologram.Entity
   alias Hologram.Mutation.Record
   alias Hologram.Query.Stage
   alias Hologram.Sync.FillTest.EagerNote
@@ -167,6 +168,71 @@ defmodule Hologram.Sync.FillTest do
       confirmed(@replica_id, 1)
 
       assert read(Module2, nil, nil, [Module2]) == {[], nil}
+    end
+  end
+
+  describe "read_held_rows/5" do
+    test "answers the rows of the given ids the user may read" do
+      user = policy_user("fill_held@example.com")
+      public = policy_entity(true)
+      granted = policy_entity(false)
+      hidden = policy_entity(false)
+      policy_entity(true)
+
+      Auth.grant_role(user, :viewer, granted)
+
+      {rows, _applied_seq} =
+        read_held_rows(
+          PolicyModule1,
+          [public.id, granted.id, hidden.id],
+          user.id,
+          nil,
+          [PolicyModule1]
+        )
+
+      assert sorted_ids(rows) == Enum.sort([public.id, granted.id])
+    end
+
+    test "includes only the targets of a set the user may read" do
+      public = policy_entity(true)
+      private = policy_entity(false)
+      container = DB.create!(PolicyModule3.new())
+
+      add_relationship(PolicyModule3, container.id, :children, public.id)
+      add_relationship(PolicyModule3, container.id, :children, private.id)
+
+      {[row], _applied_seq} =
+        read_held_rows(PolicyModule3, [container.id], nil, nil, [PolicyModule1, PolicyModule3])
+
+      assert sorted_ids(row.children) == [public.id]
+    end
+
+    # Past the first chunk of ids, so the rows of every chunk are answered.
+    test "answers the rows of every chunk of ids" do
+      first = policy_entity(true)
+      last = policy_entity(true)
+      missing = for _index <- 1..600, do: Entity.generate_id()
+
+      ids = [first.id | missing] ++ [last.id]
+
+      {rows, _applied_seq} = read_held_rows(PolicyModule1, ids, nil, nil, [PolicyModule1])
+
+      assert sorted_ids(rows) == Enum.sort([first.id, last.id])
+    end
+
+    test "answers the highest sequence number the replica has had confirmed" do
+      public = policy_entity(true)
+      confirmed(@replica_id, 1)
+      confirmed(@replica_id, 2)
+
+      assert {[_row], 2} = read_held_rows(PolicyModule1, [public.id], nil, @replica_id, [])
+    end
+
+    test "reads nothing given no ids" do
+      policy_entity(true)
+      confirmed(@replica_id, 1)
+
+      assert read_held_rows(PolicyModule1, [], nil, @replica_id, [PolicyModule1]) == {[], nil}
     end
   end
 

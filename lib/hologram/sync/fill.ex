@@ -32,6 +32,8 @@ defmodule Hologram.Sync.Fill do
   alias Hologram.Reflection
   alias Hologram.Sync.PackedIds
 
+  @held_chunk_size 500
+
   @doc """
   Returns the rows of the given entity type the given user may read, as the fill sends them (see
   `term/2`), with the highest sequence number at which the given replica has had a batch confirmed,
@@ -66,6 +68,64 @@ defmodule Hologram.Sync.Fill do
       # Sync sends every number as stored: the client holds back the ones above the final it is
       # told, so it shows each number once it is final, without the row being sent again.
       |> QueryRunner.run_policied(DB.mapping(), actor_user_id, raw: true)
+
+    {rows, applied_seq}
+  end
+
+  @doc """
+  Returns the rows of the given ids of the given entity type the given user may read, as `read/4`
+  reads them, with the same number, both read in one snapshot: what a client holding those rows,
+  and only those, is told of them again - the rows of a lazy type (`sync_mode: :lazy`) it holds,
+  when a grant moved what its user may read of every row of the type. An id whose row is gone or
+  the user may not read is left out.
+
+  Read by chunks of #{@held_chunk_size} ids, so a client holding many rows never makes one
+  statement of them all. Given no ids, reads nothing and has no number.
+  """
+  @spec read_held_rows(
+          module,
+          list(Entity.id()),
+          Hologram.Server.identity_id() | nil,
+          String.t() | nil,
+          list(module)
+        ) :: {list(struct), non_neg_integer | nil}
+  def read_held_rows(entity_type, ids, actor_user_id, replica_id, synced_types) do
+    {:ok, read} =
+      Connection.snapshot(fn ->
+        read_held_rows_now(entity_type, ids, actor_user_id, replica_id, synced_types)
+      end)
+
+    read
+  end
+
+  @doc """
+  Reads what `read_held_rows/5` reads in whatever transaction the caller is in, as `read_now/4`
+  reads what `read/4` does.
+  """
+  @spec read_held_rows_now(
+          module,
+          list(Entity.id()),
+          Hologram.Server.identity_id() | nil,
+          String.t() | nil,
+          list(module)
+        ) :: {list(struct), non_neg_integer | nil}
+  def read_held_rows_now(entity_type, ids, actor_user_id, replica_id, synced_types)
+
+  def read_held_rows_now(_entity_type, [], _actor_user_id, _replica_id, _synced_types),
+    do: {[], nil}
+
+  def read_held_rows_now(entity_type, ids, actor_user_id, replica_id, synced_types) do
+    applied_seq = replica_id && Record.highest_confirmed_seq(replica_id)
+    all = term(entity_type, synced_types)
+
+    rows =
+      ids
+      |> Enum.chunk_every(@held_chunk_size)
+      |> Enum.flat_map(fn chunk ->
+        all
+        |> Stage.filter(id: {:in, chunk})
+        |> QueryRunner.run_policied(DB.mapping(), actor_user_id, raw: true)
+      end)
 
     {rows, applied_seq}
   end

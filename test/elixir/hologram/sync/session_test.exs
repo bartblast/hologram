@@ -26,6 +26,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Sync.Fill
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Gate
+  alias Hologram.Sync.Held
   alias Hologram.Sync.Lens
   alias Hologram.Sync.Live
   alias Hologram.Sync.PackedIds
@@ -47,6 +48,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Test.Fixtures.Policy.Module19, as: PolicyLabel
   alias Hologram.Test.Fixtures.Policy.Module3, as: PolicyParent
   alias Hologram.Test.Fixtures.Policy.Module5, as: PolicyModule5
+  alias Hologram.Test.Fixtures.Policy.Module64, as: LazyPolicy
 
   use_module_stub :query_cache
   use_module_stub :sync_page_types
@@ -161,6 +163,7 @@ defmodule Hologram.Sync.SessionTest do
     end
 
     read_fill = Keyword.get(opts, :read_fill, &read_fill_in_sandbox/4)
+    read_held_rows = Keyword.get(opts, :read_held_rows, &Fill.read_held_rows_now/5)
     read_ids = Keyword.get_lazy(opts, :read_ids, &read_ids_in_sandbox/0)
 
     opts =
@@ -176,6 +179,11 @@ defmodule Hologram.Sync.SessionTest do
         enter_sandbox.()
 
         read_fill.(entity_type, actor_user_id, replica_id, synced_types)
+      end)
+      |> Keyword.put(:read_held_rows, fn entity_type, ids, actor_user_id, replica_id, types ->
+        enter_sandbox.()
+
+        read_held_rows.(entity_type, ids, actor_user_id, replica_id, types)
       end)
       |> Keyword.put(:read_ids, fn entity_type, actor_user_id ->
         enter_sandbox.()
@@ -1478,6 +1486,37 @@ defmodule Hologram.Sync.SessionTest do
              end)
     end
 
+    # The client holds only the rows of a lazy type its queries brought, so a list of the ones to
+    # keep would drop the rest of what its user may read.
+    test "tells no keep list of a lazy type once a grant on all of it is gone", %{user: user} do
+      test_pid = self()
+
+      LazyPolicy.new()
+      |> DB.create!()
+      |> then(&Auth.grant_role(user, :viewer, &1))
+
+      read_held_rows = fn entity_type, ids, actor_user_id, replica_id, synced_types ->
+        send(test_pid, {:read_held_rows, entity_type, ids})
+
+        Fill.read_held_rows_now(entity_type, ids, actor_user_id, replica_id, synced_types)
+      end
+
+      grant = %{type_grant(user) | "entity_type" => "Hologram.Test.Fixtures.Policy.Module64"}
+
+      start_session!(
+        actor_user_id: user.id,
+        gap: [logged_grant_delete(grant)],
+        read_held_rows: read_held_rows,
+        synced_types: [LazyPolicy]
+      )
+
+      refute Enum.any?(await_frames(), fn {deltas, _seq} ->
+               Enum.any?(deltas, &(&1.op == :keep_hashed))
+             end)
+
+      assert_received {:read_held_rows, LazyPolicy, []}
+    end
+
     # The reread hands every row of the type over, so a later chunk writing one of them sends it no
     # second time.
     test "hands a row of a type read again whole over once, whatever later chunks write", %{
@@ -2441,6 +2480,80 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_receive {:sync_deltas, _cursor, [%{id: ^id, op: :unsync_entity}], _applied_seq,
                       _final_seq}
+    end
+
+    test "drops a held row of a lazy type once a grant on all of it is taken" do
+      user =
+        %{email: "viewer@example.com"}
+        |> Module14.new()
+        |> DB.create!()
+
+      held = DB.create!(LazyPolicy.new())
+
+      Auth.grant_role(user, :viewer, LazyPolicy)
+      page_types(%{})
+
+      session = start_session!(actor_user_id: user.id, synced_types: [LazyPolicy])
+      await_fill()
+      hold(session, LazyPolicy, [held.id])
+
+      Auth.revoke_role(user, :viewer, LazyPolicy)
+
+      send(
+        session,
+        {:live, hand_built_part(synced_types: [LazyPolicy], whole_types: [LazyPolicy])}
+      )
+
+      assert_receive {:sync_deltas, _cursor, [%{id: id, op: :unsync_entity}], _applied_seq,
+                      _final_seq}
+
+      assert id == held.id
+    end
+
+    # Only the queries reading a lazy type send its rows, so the grant reads only the held ones.
+    test "hands over no row of a lazy type a grant on all of it opens, and keeps the held ones" do
+      test_pid = self()
+
+      user =
+        %{email: "viewer@example.com"}
+        |> Module14.new()
+        |> DB.create!()
+
+      held = DB.create!(LazyPolicy.new())
+      DB.create!(LazyPolicy.new())
+
+      read_held_rows = fn entity_type, ids, actor_user_id, replica_id, synced_types ->
+        send(test_pid, {:read_held_rows, entity_type, ids})
+
+        Fill.read_held_rows_now(entity_type, ids, actor_user_id, replica_id, synced_types)
+      end
+
+      page_types(%{})
+
+      session =
+        start_session!(
+          actor_user_id: user.id,
+          read_held_rows: read_held_rows,
+          synced_types: [LazyPolicy]
+        )
+
+      await_fill()
+      hold(session, LazyPolicy, [held.id])
+
+      Auth.grant_role(user, :viewer, LazyPolicy)
+
+      send(
+        session,
+        {:live, hand_built_part(synced_types: [LazyPolicy], whole_types: [LazyPolicy])}
+      )
+
+      await_live(session)
+
+      assert_received {:read_held_rows, LazyPolicy, [held_id]}
+      assert held_id == held.id
+
+      refute_received {:sync_deltas, _cursor, [_delta | _deltas], _applied_seq, _final_seq}
+      assert Held.ids(:sys.get_state(session).pot.held, LazyPolicy) == [held.id]
     end
 
     # The client's batch 8 commits after the batch holding its batch 7 was read, and before the
@@ -4003,6 +4116,14 @@ defmodule Hologram.Sync.SessionTest do
     }
     |> Map.merge(Map.new(fields))
     |> then(&Map.put_new(&1, :final_seq, elem(&1.place, 0)))
+  end
+
+  # Has the session take the client to hold the given rows of the given type, as the rows of a lazy
+  # type a client's queries brought are held.
+  defp hold(session, entity_type, ids) do
+    :sys.replace_state(session, fn state ->
+      %{state | pot: %{state.pot | held: Held.add(state.pot.held, entity_type, ids)}}
+    end)
   end
 
   # Drops what the session sent so far, so a test reads only what follows.
