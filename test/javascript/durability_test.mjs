@@ -2855,6 +2855,27 @@ describe("Durability", () => {
       assert.equal(restoring.firstCall.args[2], "place-1");
     });
 
+    it("answers whether the database put a stored record over a page's row", async () => {
+      await seedPreviousLoad();
+      await Durability.open();
+      await Durability.load();
+
+      sinon.stub(LocalDatabase, "restore").returns(true);
+
+      assert.isTrue(Durability.restore(true).replaced);
+    });
+
+    it("answers that nothing was put over a page's row when it refuses the rows", async () => {
+      await seedPreviousLoad({cursor: undefined});
+      await Durability.open();
+      await Durability.load();
+
+      const restoring = sinon.spy(LocalDatabase, "restore");
+
+      assert.isFalse(Durability.restore(true).replaced);
+      sinon.assert.notCalled(restoring);
+    });
+
     it("takes up no final point with rows it refuses", async () => {
       await seedPreviousLoad({cursor: undefined, finalSeq: 10});
       await Durability.open();

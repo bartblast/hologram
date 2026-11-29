@@ -1218,6 +1218,11 @@ export default class DataLayer {
       SyncStream.syncCursor = resumed.cursor;
     }
 
+    // The page rendered its own copies of the rows a stored record went over.
+    if (resumed?.replaced) {
+      SyncStream.scheduleRender();
+    }
+
     // What a Back before the first mount brought with it, now that the place is known. Only then:
     // filing trims the counts to the cap, and a page's own counts may go past it.
     if ($.#unfiledCounts.length > 0) {

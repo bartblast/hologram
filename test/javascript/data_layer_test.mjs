@@ -3597,6 +3597,31 @@ describe("DataLayer", () => {
 
       sinon.assert.calledOnce(restoring);
     });
+
+    // The page rendered its own copies of the rows the store put its records over.
+    it("renders again when the store put a record over a page's row", () => {
+      const rendering = sinon.stub(SyncStream, "scheduleRender");
+
+      sinon
+        .stub(Durability, "restore")
+        .returns({batches: [], cursor: null, replaced: true, seq: 0});
+
+      DataLayer.restore();
+
+      sinon.assert.calledOnce(rendering);
+    });
+
+    it("doesn't render again when the store put nothing over a page's row", () => {
+      const rendering = sinon.stub(SyncStream, "scheduleRender");
+
+      sinon
+        .stub(Durability, "restore")
+        .returns({batches: [], cursor: null, replaced: false, seq: 0});
+
+      DataLayer.restore();
+
+      sinon.assert.notCalled(rendering);
+    });
   });
 
   describe("rowsChangedSinceRender()", () => {

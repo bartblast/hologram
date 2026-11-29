@@ -991,7 +991,8 @@ export default class Durability {
 
   // Takes up what the previous page load left, and answers the three things the runtime resumes
   // from: the place to greet the stream with, the number to count batches on from, and the batches
-  // this page may send.
+  // this page may send. Also whether a stored record went over a row the page carried, which the
+  // screen still shows as the page had it (see LocalDatabase.restore).
   //
   // `leader` says whether this tab is the one that speaks to the store for the group of tabs
   // sharing it. A FOLLOWER ASKS ONE THING OF THE STORE: whose it is. One store serves every user of
@@ -1009,9 +1010,8 @@ export default class Durability {
   // are about to complete - refused, nothing would bring that half back.
   //
   // SYNCHRONOUS, and called after the page has mounted rather than before. After, because the rows
-  // the page itself carried are the freshest thing this client has - the server rendered them for
-  // this request - so they go in first and a stored row fills only what the page said nothing
-  // about. Synchronous, because everything the mount leads to runs in one continuation, which is
+  // the page itself carried go in first, and the stored place settles which copy of a row both
+  // hold stays (see LocalDatabase.restore). Synchronous, because everything the mount leads to runs in one continuation, which is
   // what puts this ahead of the first local write without anything having to race.
   //
   // Answers NOTHING when there is nothing to take up - a browser with no durable storage, and
@@ -1067,9 +1067,9 @@ export default class Durability {
     const owner = LocalDatabase.actorUserId ?? null;
     const storedPair = loaded.replicas[Durability.#ownerKey(owner)] ?? null;
 
-    if (takesRows) {
-      LocalDatabase.restore(loaded.records, loaded.finalSeq, loaded.cursor);
-    }
+    const replaced = takesRows
+      ? LocalDatabase.restore(loaded.records, loaded.finalSeq, loaded.cursor)
+      : false;
 
     // A page load offers a fresh pair and a browser already holding one for this user ignores it -
     // re-minting per load would abandon the numbering its batches are identified by. Taken up
@@ -1128,6 +1128,7 @@ export default class Durability {
       batches: loaded.queue.filter((record) => record.actorUserId === owner),
       cursor: takesRows ? loaded.cursor : null,
       readForeign: !leader && ownerChanged,
+      replaced,
       seq,
     };
   }

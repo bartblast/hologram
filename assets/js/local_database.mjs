@@ -976,8 +976,12 @@ export default class LocalDatabase {
   //
   // A stored row can hold a number the stored point doesn't reach, which goes back beside it (see
   // #holdStoredAbove). The noted point is used up: the rows filed from here on aren't judged by it.
+  //
+  // Answers whether a stored record went over a held row, since the screen shows the page's values
+  // until something renders it again.
   static restore(records, finalSeq = null, cursor = null) {
     const ahead = LocalDatabase.#isStoreAhead(cursor);
+    let replaced = false;
 
     LocalDatabase.#carriedPoint = null;
     LocalDatabase.raiseFinal(finalSeq);
@@ -996,6 +1000,7 @@ export default class LocalDatabase {
       if (held && ahead) {
         LocalDatabase.putStored(type, row, record.waiting);
         LocalDatabase.unmarkCarried(type, id);
+        replaced = true;
 
         for (const [relationship, targetIds] of Object.entries(facts)) {
           LocalDatabase.replaceFacts(type, relationship, id, targetIds);
@@ -1023,6 +1028,8 @@ export default class LocalDatabase {
     }
 
     LocalDatabase.#fileFinal();
+
+    return replaced;
   }
 
   // Files a row the store holds as the store holds it, over anything held under its id, with the

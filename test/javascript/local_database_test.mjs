@@ -1873,6 +1873,58 @@ describe("LocalDatabase", () => {
       });
     });
 
+    describe("its answer", () => {
+      it("is true when a stored record went over a held row", () => {
+        LocalDatabase.putRow(TASK, {id: "t1", title: "Ship it"});
+        LocalDatabase.noteCarriedPoint("10");
+
+        assert.isTrue(
+          LocalDatabase.restore(
+            [record("t2"), record("t1", {title: "Draft copy"})],
+            null,
+            "12.7.1700000000000000",
+          ),
+        );
+      });
+
+      it("is false when the page's rows stay", () => {
+        LocalDatabase.putRow(TASK, {id: "t1", title: "Ship it"});
+        LocalDatabase.noteCarriedPoint("100");
+
+        assert.isFalse(
+          LocalDatabase.restore(
+            [record("t1", {title: "Draft copy"})],
+            null,
+            "12.7.1700000000000000",
+          ),
+        );
+      });
+
+      it("is false when only rows the page didn't carry were filed", () => {
+        LocalDatabase.putRow(TASK, {id: "t1", title: "Ship it"});
+
+        assert.isFalse(
+          LocalDatabase.restore(
+            [record("t2", {title: "Draft copy"})],
+            null,
+            "12.7.1700000000000000",
+          ),
+        );
+      });
+
+      it("is false for a held row's gone snapshot", () => {
+        LocalDatabase.putRow(TASK, {id: "t1", title: "Ship it"});
+
+        assert.isFalse(
+          LocalDatabase.restore(
+            [{facts: {}, id: "t1", row: null, type: TASK}],
+            null,
+            "12.7.1700000000000000",
+          ),
+        );
+      });
+    });
+
     describe("the noted point", () => {
       const restoreHeld = () => {
         LocalDatabase.putRow(TASK, {id: "t1", title: "Ship it"});
