@@ -216,10 +216,11 @@ export default class DataLayer {
   }
 
   // Opens a new stream when a command's or a save's reply, or a tag another tab posted (see
-  // IdentityBroadcast), names an identity this tab doesn't follow, and its handshake follows it (see takeHandshake). The server tells every stream of the
-  // session of a change, but a stream whose request left with the previous cookie, and which
-  // started listening just after the change was told, never hears of it and goes on serving the
-  // previous user. When the stream told this tab first, the tags match and nothing is done.
+  // IdentityBroadcast), names an identity this tab doesn't follow, and its handshake follows it
+  // (see takeHandshake). The server tells every stream of the session of a change, but a stream
+  // whose request left with the previous cookie, and which started listening just after the change
+  // was told, never hears of it and goes on serving the previous user. When the stream told this
+  // tab first, the tags match and nothing is done.
   //
   // The reply and the stream's word on the change race each other, and the reply usually wins, so
   // the stream gets a moment to tell the tab before it's given up on. A new stream throws away the

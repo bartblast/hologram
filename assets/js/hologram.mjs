@@ -2383,12 +2383,19 @@ export default class Hologram {
     }
 
     // The page is being left, for good or into the browser's back/forward cache.
-    window.addEventListener("pagehide", () => Sse.suspend());
+    window.addEventListener("pagehide", () => {
+      Sse.suspend();
+      IdentityBroadcast.suspend();
+    });
 
     window.addEventListener("pageshow", (event) => {
       // A page the browser brings back from its back/forward cache.
       if (event.persisted) {
-        Hologram.checkIdentity();
+        const leaveCount = IdentityBroadcast.leaveCount;
+
+        Hologram.checkIdentity().then(() =>
+          IdentityBroadcast.resume(leaveCount),
+        );
         Sse.resume();
       }
 
@@ -2463,11 +2470,11 @@ export default class Hologram {
       },
     });
 
-    // Only with a data layer, whose catch-up is what a tag another tab posts leads to: without one
-    // there is nothing to catch up. And only after its boot, which copies the tracker's tag into the
-    // tag the stream follows: a tag taken in before that would have the first handshake name it as
-    // followed over the previous user's rows, while one taken in after makes the handshake name
-    // another tag than the followed one, which the stream then follows.
+    // Only with a data layer, whose catch-up is what a tag another tab posts leads to: without
+    // one there is nothing to catch up. And only after its boot, which copies the tracker's tag
+    // into the tag the stream follows: a tag taken in before that would have the first handshake
+    // name it as followed over the previous user's rows, while one taken in after makes the
+    // handshake name another tag than the followed one, which the stream then follows.
     if (Hologram.dataLayer) {
       IdentityBroadcast.start();
     }

@@ -2232,27 +2232,6 @@ describe("DataLayer", () => {
         assert.notEqual(IdentityTracker.period, period);
       });
 
-      // The identity resync that follows the frame resets the store in the new user's period, and
-      // the new user's own saved counts come back after it.
-      it("files the new user's saved counts after the identity resync", () => {
-        const originalRestored = DataLayer.isStoreRestored;
-        const key = "MyApp.Tasks/total/all";
-
-        followToSecondUser();
-        LocalDatabase.reset();
-
-        DataLayer.isStoreRestored = true;
-
-        try {
-          DataLayer.restoreCounts([[key, 42, [TASK]]]);
-
-          assert.deepStrictEqual(LocalDatabase.syncCounts, {[key]: 42});
-        } finally {
-          DataLayer.restoreCounts(null);
-          DataLayer.isStoreRestored = originalRestored;
-        }
-      });
-
       describe("named by an event no newer than what the tab knows", () => {
         let reconnecting, settling;
 

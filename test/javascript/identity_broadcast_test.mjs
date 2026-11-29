@@ -12,6 +12,7 @@ class FakeBroadcastChannel {
   static instances = [];
 
   constructor(name) {
+    this.closed = false;
     this.name = name;
     this.onmessage = null;
     this.posts = [];
@@ -19,9 +20,19 @@ class FakeBroadcastChannel {
     FakeBroadcastChannel.instances.push(this);
   }
 
+  close() {
+    this.closed = true;
+  }
+
   postMessage(message) {
     this.posts.push(message);
   }
+}
+
+function responseNaming(tag) {
+  return {
+    headers: {get: (name) => (name === IdentityTracker.HEADER ? tag : null)},
+  };
 }
 
 describe("IdentityBroadcast", () => {
@@ -131,6 +142,146 @@ describe("IdentityBroadcast", () => {
       FakeBroadcastChannel.instances[0].onmessage({data: "6.bob"});
 
       sinon.assert.calledOnceWithExactly(receiving, "6.bob");
+    });
+  });
+
+  // Through Client.observeIdentity, which takes in every response's tag.
+  describe("confirm()", () => {
+    function posts() {
+      return FakeBroadcastChannel.instances[0].posts;
+    }
+
+    // The stream moved the tracker before the login's cookie landed.
+    it("posts the tag again when a response names it", () => {
+      IdentityBroadcast.start();
+      IdentityTracker.observe("6.bob");
+
+      Client.observeIdentity(responseNaming("6.bob"));
+
+      assert.deepStrictEqual(posts(), ["5.ann", "6.bob", "6.bob"]);
+    });
+
+    it("posts a tag once however many responses name it", () => {
+      IdentityBroadcast.start();
+      IdentityTracker.observe("6.bob");
+
+      Client.observeIdentity(responseNaming("6.bob"));
+      Client.observeIdentity(responseNaming("6.bob"));
+
+      assert.deepStrictEqual(posts(), ["5.ann", "6.bob", "6.bob"]);
+    });
+
+    it("posts a tag a response moved the tracker to only as it moves", () => {
+      IdentityBroadcast.start();
+
+      Client.observeIdentity(responseNaming("6.bob"));
+      Client.observeIdentity(responseNaming("6.bob"));
+
+      assert.deepStrictEqual(posts(), ["5.ann", "6.bob"]);
+    });
+
+    it("posts the document's tag again for no response", () => {
+      IdentityBroadcast.start();
+
+      Client.observeIdentity(responseNaming("5.ann"));
+
+      assert.deepStrictEqual(posts(), ["5.ann"]);
+    });
+
+    it("posts nothing for a response that names an identity the session has left", () => {
+      IdentityBroadcast.start();
+      IdentityTracker.observe("6.bob");
+
+      Client.observeIdentity(responseNaming("5.ann"));
+
+      assert.deepStrictEqual(posts(), ["5.ann", "6.bob"]);
+    });
+
+    it("posts nothing for a response with no tag", () => {
+      IdentityBroadcast.start();
+      IdentityTracker.observe("6.bob");
+
+      Client.observeIdentity(responseNaming(null));
+
+      assert.deepStrictEqual(posts(), ["5.ann", "6.bob"]);
+    });
+
+    it("posts nothing before the channel opens", () => {
+      IdentityTracker.observe("6.bob");
+      Client.observeIdentity(responseNaming("6.bob"));
+
+      IdentityBroadcast.start();
+
+      assert.deepStrictEqual(posts(), ["6.bob"]);
+    });
+  });
+
+  describe("suspend() and resume()", () => {
+    it("closes the channel and posts nothing while it's closed", () => {
+      IdentityBroadcast.start();
+      IdentityBroadcast.suspend();
+
+      IdentityTracker.observe("6.bob");
+
+      const channel = FakeBroadcastChannel.instances[0];
+
+      assert.isTrue(channel.closed);
+      assert.isNull(IdentityBroadcast.channel);
+      assert.deepStrictEqual(channel.posts, ["5.ann"]);
+    });
+
+    it("opens the channel again and posts the tag the tracker holds", () => {
+      IdentityBroadcast.start();
+      IdentityBroadcast.suspend();
+      IdentityTracker.observe("6.bob");
+
+      IdentityBroadcast.resume(IdentityBroadcast.leaveCount);
+
+      assert.equal(FakeBroadcastChannel.instances.length, 2);
+
+      const channel = FakeBroadcastChannel.instances[1];
+
+      assert.equal(IdentityBroadcast.channel, channel);
+      assert.deepStrictEqual(channel.posts, ["6.bob"]);
+
+      IdentityTracker.observe("7.cid");
+
+      assert.deepStrictEqual(channel.posts, ["6.bob", "7.cid"]);
+    });
+
+    it("opens nothing for a page whose channel was never opened", () => {
+      IdentityBroadcast.suspend();
+      IdentityBroadcast.resume(IdentityBroadcast.leaveCount);
+
+      assert.equal(FakeBroadcastChannel.instances.length, 0);
+      assert.isNull(IdentityBroadcast.channel);
+    });
+
+    it("opens nothing for a page left again before the identity check answered", () => {
+      IdentityBroadcast.start();
+      IdentityBroadcast.suspend();
+
+      const leaveCount = IdentityBroadcast.leaveCount;
+
+      IdentityBroadcast.suspend();
+      IdentityBroadcast.resume(leaveCount);
+
+      assert.equal(FakeBroadcastChannel.instances.length, 1);
+      assert.isNull(IdentityBroadcast.channel);
+
+      IdentityBroadcast.resume(IdentityBroadcast.leaveCount);
+
+      assert.equal(FakeBroadcastChannel.instances.length, 2);
+    });
+
+    it("opens the channel once for a second resume", () => {
+      IdentityBroadcast.start();
+      IdentityBroadcast.suspend();
+
+      IdentityBroadcast.resume(IdentityBroadcast.leaveCount);
+      IdentityBroadcast.resume(IdentityBroadcast.leaveCount);
+
+      assert.equal(FakeBroadcastChannel.instances.length, 2);
     });
   });
 
@@ -249,6 +400,31 @@ describe("IdentityBroadcast", () => {
 
       sinon.assert.calledTwice(settling);
       sinon.assert.calledOnce(catchingUp);
+    });
+
+    // The post that came after the login's cookie landed while the run's last ask was out.
+    it("asks once more when a tag was posted during a run that gave up", async () => {
+      answer("5.ann", "5.ann", "5.ann", "6.bob");
+
+      const first = IdentityBroadcast.receive("6.bob");
+      await IdentityBroadcast.receive("6.bob");
+      await first;
+
+      sinon.assert.callCount(settling, 4);
+      sinon.assert.calledWithExactly(settling.getCall(3), "6.bob");
+      sinon.assert.calledOnceWithExactly(catchingUp, {settling: null});
+      assert.equal(IdentityTracker.tag, "6.bob");
+    });
+
+    it("gives up after the extra ask when it answers the tag the tracker holds", async () => {
+      answer("5.ann");
+
+      const first = IdentityBroadcast.receive("6.bob");
+      await IdentityBroadcast.receive("6.bob");
+      await first;
+
+      sinon.assert.callCount(settling, 4);
+      sinon.assert.notCalled(catchingUp);
     });
 
     it("runs again once a run has ended", async () => {

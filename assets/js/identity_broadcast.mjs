@@ -21,14 +21,53 @@ import IdentityTracker from "./identity_tracker.mjs";
 // moves the tracker. Then the same catch-up a reply runs decides whether the stream reconnects:
 // one that heard the change itself, or serves the user who is signed in, is kept.
 //
-// No tab posts back and forth: a tab posts only when its tracker moves, and a tab that already
-// holds the tag only runs the catch-up, which moves no tracker by itself.
+// The asks end after a few seconds, and a login's reply can take longer. So a tab posts a tag
+// again when a response names it after its tracker moved to it some other way: the response came
+// with its cookie, so the other tabs' asks now answer the new tag. A tab whose run gave up still
+// holds the previous tag, and the second post starts it on a new run. A tag is posted twice at
+// most, and once when a response is what moved the tracker.
+//
+// No tab posts back and forth: a tab posts only when its tracker moves or a response confirms its
+// tag, and a tab that already holds the tag only runs the catch-up, which moves no tracker by
+// itself.
 export default class IdentityBroadcast {
   static CHANNEL_NAME = "hologram:identity";
 
   static channel = null;
 
+  // How many times the page has been left. A page brought back from the back/forward cache reads
+  // it before its identity check, and opens the channel only if it wasn't left again meanwhile.
+  static leaveCount = 0;
+
+  // The last tag posted after its cookie landed.
+  static #confirmedTag = null;
+
+  // The latest tag posted while a run was under way, if any (see receive).
+  static #heardTag = null;
+
   static #receiving = false;
+
+  // Whether the channel was closed for the back/forward cache, to be opened again on the way back.
+  static #suspended = false;
+
+  // Takes in the tag a response named, and whether the response moved the tracker to it. Posts it
+  // when the tracker holds it and it hasn't been posted since its cookie landed. A tag the
+  // response moved the tracker to was posted as it moved, after the cookie.
+  static confirm(tag, {moved}) {
+    if (
+      $.channel === null ||
+      !IdentityTracker.isCurrentTag(tag) ||
+      tag === $.#confirmedTag
+    ) {
+      return;
+    }
+
+    $.#confirmedTag = tag;
+
+    if (!moved) {
+      $.post(tag);
+    }
+  }
 
   // Posts a tag to the other tabs. Runs inside IdentityTracker.observe, which runs inside the
   // handling of a reply, a page or a stream frame, so a failing post is dropped rather than failing
@@ -58,13 +97,17 @@ export default class IdentityBroadcast {
       return;
     }
 
+    // A message that lands while a run is under way starts no run of its own: the run ends as
+    // soon as the tracker moves, whichever tag moves it. But it can be the post that came after
+    // the login's cookie, landing while the run's last ask was out with the previous one, so a
+    // run that heard one asks once more before it gives up.
     if ($.#receiving) {
+      $.#heardTag = tag;
       return;
     }
 
-    // A message that lands while a run is under way is ignored: the run ends as soon as the
-    // tracker moves, whichever tag moves it.
     $.#receiving = true;
+    $.#heardTag = null;
 
     try {
       const held = IdentityTracker.tag;
@@ -84,16 +127,45 @@ export default class IdentityBroadcast {
           return;
         }
       }
+
+      // Named, so that an ask this tab already had out, which can have left before the cookie,
+      // is followed by another unless the tracker then holds the tag (see Client.settleIdentity).
+      while ($.#heardTag !== null) {
+        const heard = $.#heardTag;
+
+        $.#heardTag = null;
+
+        await Client.settleIdentity(heard);
+
+        if (IdentityTracker.tag !== held) {
+          Client.catchUpIdentity({settling: null});
+          return;
+        }
+      }
     } finally {
       $.#receiving = false;
     }
   }
 
+  // Opens the channel again for a page the browser brings back from its back/forward cache, once
+  // the identity has been checked, and posts the tag that check left. Takes the leave count read
+  // before the check: a page left again meanwhile is back in the cache, and stays closed until
+  // it's brought back next. Does nothing unless suspend closed the channel.
+  static resume(leaveCount) {
+    if (!$.#suspended || leaveCount !== $.leaveCount) {
+      return;
+    }
+
+    $.#suspended = false;
+    $.start();
+  }
+
   // Opens the channel, in a browser that has one. Also posts the tag the document was rendered
   // for: a document loaded after a login made outside Hologram's client - a plain form post and a
-  // redirect - carries the new tag, and the tabs that were open learn of it from that.
+  // redirect - carries the new tag, and the tabs that were open learn of it from that. The
+  // document came with its cookie, so the post confirms the tag.
   //
-  // The channel stays open for the page's life, like the tab group's (see Tabs).
+  // The channel stays open while the page is shown (see suspend).
   static start() {
     if (typeof globalThis.BroadcastChannel === "undefined" || $.channel) {
       return;
@@ -104,14 +176,35 @@ export default class IdentityBroadcast {
 
     IdentityTracker.onChange = (tag) => $.post(tag);
 
+    $.#confirmedTag = IdentityTracker.tag;
+
     if (IdentityTracker.tag !== null) {
       $.post(IdentityTracker.tag);
     }
   }
 
-  // Test-only: forgets a run under way.
+  // Closes the channel when the page is left: an open BroadcastChannel can keep a page out of the
+  // browser's back/forward cache, and it can be the page's only one, as the tab group opens its
+  // own only with a durable store (see Tabs). A tag the tracker moves to meanwhile isn't posted.
+  static suspend() {
+    $.leaveCount += 1;
+
+    if ($.channel === null) {
+      return;
+    }
+
+    $.channel.close();
+    $.channel = null;
+    $.#suspended = true;
+  }
+
+  // Test-only: forgets a run under way, the confirmed tag, the leaves and a suspension.
   static reset() {
+    $.#confirmedTag = null;
+    $.#heardTag = null;
+    $.leaveCount = 0;
     $.#receiving = false;
+    $.#suspended = false;
   }
 }
 

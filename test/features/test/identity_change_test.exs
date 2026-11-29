@@ -108,15 +108,17 @@ defmodule HologramFeatureTests.IdentityChangeTest do
   end
 
   # A stream held before it subscribes to the announcements has joined the live reload topic but
-  # isn't in the subscription registry yet, which it joins only after it subscribes.
-  defp await_held_stream(session, attempts_left \\ 200)
+  # isn't in the subscription registry yet, which it joins only after it subscribes. The killed
+  # stream it replaces can stay on the topic for a moment after it's down, since the registry drops
+  # it asynchronously, so it's left out by its pid and by being dead.
+  defp await_held_stream(session, killed_pid, attempts_left \\ 200)
 
-  defp await_held_stream(_session, 0) do
+  defp await_held_stream(_session, _killed_pid, 0) do
     raise Wallaby.ExpectationNotMetError,
           "Timed out waiting for a stream held before it subscribes"
   end
 
-  defp await_held_stream(session, attempts_left) do
+  defp await_held_stream(session, killed_pid, attempts_left) do
     attached =
       SubscriptionRegistry.ets_table_name()
       |> :ets.tab2list()
@@ -125,13 +127,37 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     held? =
       Hologram.PubSub
       |> Registry.lookup("hologram_live_reload")
-      |> Enum.any?(fn {pid, _value} -> not MapSet.member?(attached, pid) end)
+      |> Enum.any?(fn {pid, _value} ->
+        pid != killed_pid and Process.alive?(pid) and not MapSet.member?(attached, pid)
+      end)
 
     if held? do
       session
     else
       Process.sleep(50)
-      await_held_stream(session, attempts_left - 1)
+      await_held_stream(session, killed_pid, attempts_left - 1)
+    end
+  end
+
+  # The live stream the tab's instance is attached by, the one simulate_sse_disconnect kills.
+  defp attached_stream(instance_id, attempts_left \\ 100) do
+    sse_pid =
+      case :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id) do
+        [{^instance_id, entry}] -> entry.sse_pid
+        [] -> nil
+      end
+
+    cond do
+      sse_pid && Process.alive?(sse_pid) ->
+        sse_pid
+
+      attempts_left > 0 ->
+        Process.sleep(50)
+        attached_stream(instance_id, attempts_left - 1)
+
+      true ->
+        raise Wallaby.ExpectationNotMetError,
+              "Timed out waiting for the stream of instance #{inspect(instance_id)}"
     end
   end
 
@@ -371,14 +397,17 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     ann = log_in_as_ann(session)
     first = tab_handle(ann)
 
-    ann
-    |> set_cookie(SSE.subscribe_delay_cookie(), "8000")
-    |> current_instance_id()
-    |> simulate_sse_disconnect()
+    instance_id =
+      ann
+      |> set_cookie(SSE.subscribe_delay_cookie(), "8000")
+      |> current_instance_id()
+
+    killed_pid = attached_stream(instance_id)
+    simulate_sse_disconnect(instance_id)
 
     logging_in =
       ann
-      |> await_held_stream()
+      |> await_held_stream(killed_pid)
       |> open_tab_unmounted(IdentityChangePage)
       |> await_page_mount(IdentityChangePage)
 
