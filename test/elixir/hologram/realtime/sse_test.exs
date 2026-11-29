@@ -1212,6 +1212,40 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
+  describe "process_message/4 on {:sync_refill, ...}" do
+    # Started as a stream connecting now would be: this greeting names another model, so starting
+    # it tells the client to reload, which is how the test sees it started without a database.
+    test "tells the client to resync and starts a session in place of the one that asked" do
+      conn = prepared_greeting_conn()
+      old_session = sync_session_stub()
+      ref = Process.monitor(old_session)
+
+      send(self(), {:sync_refill, old_session, :gap_too_large})
+
+      assert {:cont, _conn, "session-1", 7, nil} =
+               process_message(conn, "session-1", 7, sync_session: old_session)
+
+      assert_received {:sync_resync, :gap_too_large}
+      assert_receive {:DOWN, ^ref, :process, ^old_session, :normal}
+      assert_received {:sync_reload, :model_hash}
+      {:links, links} = Process.info(self(), :links)
+      refute old_session in links
+    end
+
+    test "passes over one from a session the stream replaced" do
+      conn = prepared_greeting_conn()
+      replaced_session = spawn(fn -> :ok end)
+      session = sync_session_stub()
+
+      send(self(), {:sync_refill, replaced_session, :gap_too_large})
+
+      assert {:cont, ^conn} = process_message(conn, "session-1", 7, sync_session: session)
+
+      refute_received {:sync_resync, _reason}
+      refute_received {:sync_reload, _reason}
+    end
+  end
+
   describe "process_message/4 on {:compilation_error, ...}" do
     test "pushes a compilation_error SSE event" do
       conn = prepared_test_conn()

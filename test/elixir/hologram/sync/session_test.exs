@@ -649,28 +649,22 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_synced, :all, _cursor, _final_seq}
     end
 
-    test "cuts the client off when the log says it has to be sent everything again" do
-      test_pid = self()
-
-      # Held until the test is watching, since a session already gone reports no reason.
-      session =
-        start_session!(
-          read_gap: fn ->
-            send(test_pid, {:reading_gap, self()})
-
-            receive do
-              :answer_gap -> {:full_resync, :gap_too_large}
-            end
-          end
-        )
-
+    # The stream starts a session filling the client in this one's place, so this one tells
+    # nothing more, and stops once the stream asks it to: ending on its own, it would take down a
+    # stream that doesn't trap exits.
+    test "asks the stream to fill the client again when the log says it has to be" do
+      session = start_session!(read_gap: fn -> {:full_resync, :gap_too_large} end)
       ref = Process.monitor(session)
 
-      assert_receive {:reading_gap, ^session}
-      send(session, :answer_gap)
+      assert_receive {:sync_refill, ^session, :gap_too_large}, 1_000
+      refute_receive {:DOWN, ^ref, :process, ^session, _reason}, 100
 
-      assert_receive {:DOWN, ^ref, :process, ^session, {:full_resync, :gap_too_large}}
-      refute_received {:sync_synced, :all, _cursor, _final_seq}
+      send(session, {:live, hand_built_part(whole_types: [PolicyModule1])})
+      send(session, :sync_stop)
+
+      assert_receive {:DOWN, ^ref, :process, ^session, :normal}
+      refute_received {:sync_deltas, _cursor, _deltas, _claim, _final_seq}
+      refute_received {:sync_synced, _scope, _cursor, _final_seq}
     end
 
     # The batch reaches the session before the catch-up is over, dated at the gap's edge, so it is

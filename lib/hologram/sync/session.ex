@@ -122,12 +122,13 @@ defmodule Hologram.Sync.Session do
 
   `:read_gap` reads what a returning client missed - absent for one arriving with nothing, in which
   case every row it may see is sent. It answers what `Hologram.Sync.Catchup.gap/4` answers: the
-  effects since the client's place, or why it has to be sent everything again, which ends the session with `{:full_resync, reason}` so the
-  client comes back through the doors. Given one, the client keeps what it already holds and is told
-  what the gap changed of it. Handed over as a reader rather than as the effects, because the gap is
-  read only once the session has joined the node's sessions - a change committed before then is in
-  the gap, and one committed after reaches the session as a batch - and the read runs in this
-  process. Whether a gap can be had at all is decided before the session starts, since it is a
+  effects since the client's place, or why it has to be sent everything again, in which case the
+  client is sent `{:sync_refill, session, reason}`, the session tells nothing more, and it stops
+  once the client sends `:sync_stop`, having started a session filling it in this one's place.
+  Given one, the client keeps what it already holds and is told what the gap changed of it.
+  Handed over as a reader rather than as the effects, because the gap is read only once the
+  session has joined the node's sessions - a change committed before then is in the gap, and one
+  committed after reaches the session as a batch - and the read runs in this process. Whether a gap can be had at all is decided before the session starts, since it is a
   question about the log rather than about this client - the session's own read finding it can't
   is the log having moved since, a gap that outgrew a replay or a deploy landing in between. A
   batch read from a place below the edge read before the gap is passed over whenever it reaches
@@ -576,8 +577,19 @@ defmodule Hologram.Sync.Session do
         |> caught_up(edge, joined_final)
 
       {:full_resync, reason} ->
-        cut(held, {:full_resync, reason})
+        refill(held, reason)
     end
+  end
+
+  # A client the gap can't catch up is sent everything again, by a session the stream starts in
+  # this one's place, as on a change of identity - so it is told without coming back through the
+  # doors. This one tells nothing more from here, and stops once the stream asks it to (see
+  # `handle_info(:sync_stop, state)`): ending on its own, it would take down a stream that doesn't
+  # trap exits, through the link between them.
+  defp refill(state, reason) do
+    send(state.outbox.client, {:sync_refill, self(), reason})
+
+    %{state | cut: {:refill, reason}}
   end
 
   defp read_held(state) do

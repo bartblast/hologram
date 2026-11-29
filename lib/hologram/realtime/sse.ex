@@ -410,6 +410,21 @@ defmodule Hologram.Realtime.SSE do
       {:EXIT, ^sync_session, _reason} ->
         {:halt, conn}
 
+      # The sync session found its client's gap can't be caught up, the log having moved since the
+      # start's check. The client is told to resync and filled by a session started in its place, as
+      # on a change of identity, with no reconnect. One from a session this stream already replaced
+      # is passed over.
+      {:sync_refill, ^sync_session, reason} ->
+        send(self(), {:sync_resync, reason})
+        stop_sync_session(sync_session)
+
+        {conn, new_sync_session} = start_syncing(conn, user_id, false)
+
+        {:cont, conn, session_id, user_id, new_sync_session}
+
+      {:sync_refill, _other_session, _reason} ->
+        {:cont, conn}
+
       # A live reload whose compile failed, Elixir's or Hologram's. Forwarded as it came:
       # the tab shows it until a live reload compiles.
       {:compilation_error, lines} ->
@@ -1263,11 +1278,17 @@ defmodule Hologram.Realtime.SSE do
 
   defp restart_syncing(conn, session, old_user_id, new_user_id, identity_tag) do
     send(self(), {:sync_resync, identity_resync_reason(old_user_id, new_user_id), identity_tag})
+    stop_sync_session(session)
 
+    start_syncing(conn, new_user_id, false)
+  end
+
+  # Asked rather than stopped, and unlinked first (see restart_syncing/5).
+  defp stop_sync_session(session) do
     Process.unlink(session)
     send(session, :sync_stop)
 
-    start_syncing(conn, new_user_id, false)
+    :ok
   end
 
   # The client drops its rows at once only for `:identity`, since those were somebody else's. A new
