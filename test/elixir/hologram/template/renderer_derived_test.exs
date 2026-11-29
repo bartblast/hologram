@@ -1093,7 +1093,24 @@ defmodule Hologram.Template.RendererDerivedTest do
         |> Enum.sort()
 
       assert length(count_keys) == 2
-      assert Map.fetch!(boot_data, "syncLazyKeys") == count_keys
+
+      assert boot_data
+             |> Map.fetch!("syncLazyKeys")
+             |> Map.keys()
+             |> Enum.sort() == count_keys
+    end
+
+    test "carries nil for a count's rows" do
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [Entity2])
+      QueryCache.init(nil)
+
+      create_entities()
+
+      assert Module175
+             |> render_page_html()
+             |> boot_data()
+             |> Map.fetch!("syncLazyKeys")
+             |> Map.values() == [nil, nil]
     end
 
     test "carries the key of a query whose include reads a lazy type" do
@@ -1105,11 +1122,30 @@ defmodule Hologram.Template.RendererDerivedTest do
                |> render_page_html()
                |> boot_data()
                |> Map.fetch!("syncLazyKeys")
+               |> Map.keys()
 
       assert String.starts_with?(
                key,
                ~s|{"cardinality":"set","entity":"#{inspect(Module3)}","filter":[],"include":{"a":{"cardinality":"set","entity":"#{inspect(Entity2)}"|
              )
+    end
+
+    test "carries the ids of the rows a query was answered with" do
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [Entity2])
+      QueryCache.init(nil)
+
+      {:ok, required} = create(Module1.new())
+
+      {:ok, source} =
+        %{c_id: required.id}
+        |> Module3.new()
+        |> create()
+
+      assert Module167
+             |> render_page_html()
+             |> boot_data()
+             |> Map.fetch!("syncLazyKeys")
+             |> Map.values() == [[source.id]]
     end
 
     test "carries no key for a page whose queries read eager types only" do
@@ -1118,7 +1154,7 @@ defmodule Hologram.Template.RendererDerivedTest do
 
       html = render_page_html(Module175)
 
-      assert String.contains?(html, ~s|"syncLazyKeys":[]|)
+      assert String.contains?(html, ~s|"syncLazyKeys":{}|)
     end
   end
 

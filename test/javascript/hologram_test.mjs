@@ -6504,7 +6504,7 @@ describe("Hologram", () => {
           actorUserId: "u02x9QDX4pOzriCIlt0xKjn",
           syncCountTypes: {},
           syncCounts: {},
-          syncLazyKeys: [],
+          syncLazyKeys: {},
           syncRows,
         });
 
@@ -6576,7 +6576,7 @@ describe("Hologram", () => {
           identityPeriod: IdentityTracker.documentPeriod,
           syncCountTypes: {},
           syncCounts: {},
-          syncLazyKeys: [],
+          syncLazyKeys: {},
           syncRows,
         });
       });
@@ -10259,7 +10259,7 @@ describe("Hologram", () => {
         actorUserId: "02x9QDX4pOzriCIlt0xKjn",
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
-        syncLazyKeys: ['{"entity":"App.Task"}'],
+        syncLazyKeys: {'{"entity":"App.Task"}': []},
         syncRows: syncRows,
       });
 
@@ -10310,7 +10310,7 @@ describe("Hologram", () => {
         identityPeriod: IdentityTracker.documentPeriod,
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
-        syncLazyKeys: ['{"entity":"App.Task"}'],
+        syncLazyKeys: {'{"entity":"App.Task"}': []},
         syncRows: syncRows,
       });
     });

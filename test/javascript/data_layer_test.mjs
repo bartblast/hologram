@@ -1097,7 +1097,7 @@ describe("DataLayer", () => {
     it("marks the lazy queries the page answered carried", () => {
       DataLayer.ingestMountData({
         actorUserId: null,
-        syncLazyKeys: ['{"a":1}'],
+        syncLazyKeys: {'{"a":1}': []},
         syncRows: {},
       });
 
@@ -2479,12 +2479,12 @@ describe("DataLayer", () => {
 
       // The previous user's carried queries go with their rows, and then the page files its own.
       it("marks the lazy queries the page answered carried for the user it follows", () => {
-        LocalDatabase.carryQueries(['{"earlier":1}']);
+        LocalDatabase.carryQueries({'{"earlier":1}': []});
 
         DataLayer.ingestMountData({
           actorUserId: "u2",
           identityPeriod: IdentityTracker.period,
-          syncLazyKeys: ['{"later":1}'],
+          syncLazyKeys: {'{"later":1}': []},
           syncRows: {},
         });
 

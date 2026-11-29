@@ -335,17 +335,38 @@ describe("LocalDatabase", () => {
 
   describe("carryQueries()", () => {
     it("marks each of the given lazy queries carried", () => {
-      LocalDatabase.carryQueries(['{"a":1}', '{"b":2}']);
+      LocalDatabase.carryQueries({'{"a":1}': [], '{"b":2}': []});
 
       assert.equal(LocalDatabase.queryState('{"a":1}'), "carried");
       assert.equal(LocalDatabase.queryState('{"b":2}'), "carried");
     });
 
     it("keeps the queries an earlier page carried", () => {
-      LocalDatabase.carryQueries(['{"a":1}']);
-      LocalDatabase.carryQueries(['{"b":2}']);
+      LocalDatabase.carryQueries({'{"a":1}': []});
+      LocalDatabase.carryQueries({'{"b":2}': []});
 
       assert.equal(LocalDatabase.queryState('{"a":1}'), "carried");
+    });
+  });
+
+  describe("queryRootIds()", () => {
+    it("answers the ids of the rows a carried query was answered with, in order", () => {
+      LocalDatabase.carryQueries({'{"a":1}': ["r2", "r1"]});
+
+      assert.deepStrictEqual(LocalDatabase.queryRootIds('{"a":1}'), [
+        "r2",
+        "r1",
+      ]);
+    });
+
+    it("answers null for a carried count", () => {
+      LocalDatabase.carryQueries({'{"a":1}': null});
+
+      assert.isNull(LocalDatabase.queryRootIds('{"a":1}'));
+    });
+
+    it("answers null for a query this tab knows nothing of", () => {
+      assert.isNull(LocalDatabase.queryRootIds('{"a":1}'));
     });
   });
 
@@ -746,7 +767,7 @@ describe("LocalDatabase", () => {
 
     // The rows the render carried stay held, so they still answer its queries.
     it("keeps the queries a page carried", () => {
-      LocalDatabase.carryQueries(['{"a":1}']);
+      LocalDatabase.carryQueries({'{"a":1}': []});
 
       LocalDatabase.beginRefill();
 
@@ -2978,7 +2999,7 @@ describe("LocalDatabase", () => {
 
   describe("reset()", () => {
     it("drops the queries a page carried", () => {
-      LocalDatabase.carryQueries(['{"a":1}']);
+      LocalDatabase.carryQueries({'{"a":1}': []});
 
       LocalDatabase.reset();
 

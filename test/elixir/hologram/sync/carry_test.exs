@@ -445,7 +445,7 @@ defmodule Hologram.Sync.CarryTest do
     end
   end
 
-  describe "collect_lazy_key/1" do
+  describe "collect_lazy_key/2" do
     test "records the spelling of a query reading a lazy type" do
       lazy_types([Module2])
 
@@ -454,17 +454,53 @@ defmodule Hologram.Sync.CarryTest do
         |> Stage.filter(c: "p1")
         |> Stage.normalize()
 
-      collect_lazy_key(term)
+      collect_lazy_key(term, [])
 
-      assert take_lazy_keys() == [spell_query(term)]
+      assert take_lazy_keys() == %{spell_query(term) => []}
     end
 
-    test "records a count reading a lazy type" do
+    test "records the ids of the rows of a set in its order" do
       lazy_types([Module2])
 
-      collect_lazy_key(total_term())
+      term = Stage.normalize(Module2)
 
-      assert take_lazy_keys() == [spell_query(total_term())]
+      collect_lazy_key(term, [%Module2{id: "r2"}, %Module2{id: "r1"}])
+
+      assert take_lazy_keys() == %{spell_query(term) => ["r2", "r1"]}
+    end
+
+    test "records the id of the row a query of one row answered with" do
+      lazy_types([Module2])
+
+      term =
+        Module2
+        |> Stage.one()
+        |> Stage.normalize()
+
+      collect_lazy_key(term, %Module2{id: "r1"})
+
+      assert take_lazy_keys() == %{spell_query(term) => ["r1"]}
+    end
+
+    test "records no ids for a query of one row that matched none" do
+      lazy_types([Module2])
+
+      term =
+        Module2
+        |> Stage.one()
+        |> Stage.normalize()
+
+      collect_lazy_key(term, nil)
+
+      assert take_lazy_keys() == %{spell_query(term) => []}
+    end
+
+    test "records a count reading a lazy type, with no rows" do
+      lazy_types([Module2])
+
+      collect_lazy_key(total_term(), 3)
+
+      assert take_lazy_keys() == %{spell_query(total_term()) => nil}
     end
 
     test "records a query whose path reads a lazy type" do
@@ -475,44 +511,44 @@ defmodule Hologram.Sync.CarryTest do
         |> Stage.filter([{[:c, :id], {:!=, nil}}])
         |> Stage.normalize()
 
-      collect_lazy_key(term)
+      collect_lazy_key(term, [])
 
-      assert take_lazy_keys() == [spell_query(term)]
+      assert take_lazy_keys() == %{spell_query(term) => []}
     end
 
     test "records nothing for a query reading eager types only" do
       lazy_types([Module1])
 
-      collect_lazy_key(Stage.normalize(Module2))
+      collect_lazy_key(Stage.normalize(Module2), [])
 
-      assert take_lazy_keys() == []
+      assert take_lazy_keys() == %{}
     end
 
     # The client never subscribes to a term it can't build.
     test "records nothing for a trusted term" do
       lazy_types([Module2])
 
-      collect_lazy_key(%{Stage.normalize(Module2) | trust: true})
+      collect_lazy_key(%{Stage.normalize(Module2) | trust: true}, [])
 
-      assert take_lazy_keys() == []
+      assert take_lazy_keys() == %{}
     end
 
     test "records nothing for a term with a source" do
       lazy_types([Module2])
 
-      collect_lazy_key(%{Stage.normalize(Module2) | source: {Module26, [:messages]}})
+      collect_lazy_key(%{Stage.normalize(Module2) | source: {Module26, [:messages]}}, [])
 
-      assert take_lazy_keys() == []
+      assert take_lazy_keys() == %{}
     end
 
     # The key names the query alone, so two fields running it share one subscription.
     test "records a query run twice once" do
       lazy_types([Module2])
 
-      collect_lazy_key(total_term())
-      collect_lazy_key(total_term())
+      collect_lazy_key(total_term(), 3)
+      collect_lazy_key(total_term(), 3)
 
-      assert take_lazy_keys() == [spell_query(total_term())]
+      assert take_lazy_keys() == %{spell_query(total_term()) => nil}
     end
   end
 
@@ -991,11 +1027,11 @@ defmodule Hologram.Sync.CarryTest do
     test "clears the lazy query keys a previous render gathered" do
       lazy_types([Module2])
 
-      collect_lazy_key(total_term())
+      collect_lazy_key(total_term(), 3)
 
       start()
 
-      assert take_lazy_keys() == []
+      assert take_lazy_keys() == %{}
     end
 
     test "arms the grant-scope recorder" do
@@ -1091,26 +1127,26 @@ defmodule Hologram.Sync.CarryTest do
   end
 
   describe "take_lazy_keys/0" do
-    test "returns the keys sorted" do
+    test "returns each key with the ids of the rows its query was answered with" do
       lazy_types([Module2])
 
       first = c_count_term("p1")
-      second = c_count_term("p2")
+      second = Stage.normalize(Module2)
 
-      collect_lazy_key(second)
-      collect_lazy_key(first)
+      collect_lazy_key(first, 3)
+      collect_lazy_key(second, [%Module2{id: "r1"}])
 
-      assert take_lazy_keys() == [spell_query(first), spell_query(second)]
+      assert take_lazy_keys() == %{spell_query(first) => nil, spell_query(second) => ["r1"]}
     end
 
     test "leaves nothing behind for the next render" do
       lazy_types([Module2])
 
-      collect_lazy_key(total_term())
+      collect_lazy_key(total_term(), 3)
 
       take_lazy_keys()
 
-      assert take_lazy_keys() == []
+      assert take_lazy_keys() == %{}
     end
   end
 end

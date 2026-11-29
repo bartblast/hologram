@@ -131,7 +131,8 @@ export default class LocalDatabase {
   // QuerySpelling.spell), each with its state. A query reading a lazy type can't be answered from
   // whatever rows of the type are held, since the client holds only the rows its queries loaded.
   // A carried query is one a page's render answered in full: the rows it read came with the page,
-  // so they are the whole answer until the query's own subscription is ready.
+  // so they are the whole answer until the query's own subscription is ready. Each holds the ids
+  // of the rows it was answered with, in order (rootIds), or null for a count.
   //
   // Not stored and not part of the identity's rows: a refill keeps it, since the rows the render
   // carried stay held, and a reset wipes it with them.
@@ -255,11 +256,21 @@ export default class LocalDatabase {
     LocalDatabase.#trimCounts(new Set(Object.keys(counts)));
   }
 
-  // Marks the given lazy queries carried, the ones a page's render answered in full.
-  static carryQueries(keys) {
-    for (const key of keys) {
-      LocalDatabase.#queries.set(key, {state: "carried"});
+  // Marks the given lazy queries carried, the ones a page's render answered in full, given as
+  // key -> the ids of the rows the render answered it with, in order, or null for a count.
+  static carryQueries(queries) {
+    for (const [key, rootIds] of Object.entries(queries)) {
+      LocalDatabase.#queries.set(key, {
+        rootIds: rootIds ?? null,
+        state: "carried",
+      });
     }
+  }
+
+  // The ids of the rows the lazy query under the given key was answered with, in order, or null
+  // when they aren't known.
+  static queryRootIds(key) {
+    return LocalDatabase.#queries.get(key)?.rootIds ?? null;
   }
 
   // The state of the lazy query under the given key, or null for one this tab knows nothing of.

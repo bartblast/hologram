@@ -3237,7 +3237,7 @@ defmodule Hologram.Template.RendererTest do
       assert mount_data.page_params == %{}
       assert mount_data.sync_count_types == %{}
       assert mount_data.sync_counts == %{}
-      assert mount_data.sync_lazy_keys == []
+      assert mount_data.sync_lazy_keys == %{}
       assert mount_data.sync_rows == %{}
       assert %{"page" => %{module: Module48}} = mount_data.component_registry
     end

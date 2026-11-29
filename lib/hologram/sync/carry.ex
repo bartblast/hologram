@@ -97,30 +97,37 @@ defmodule Hologram.Sync.Carry do
   end
 
   @doc """
-  Records the key of the given normalized query term when it reads a lazy entity type, and returns
-  :ok. A query reading only eager types records nothing.
+  Records the key of the given normalized query term when it reads a lazy entity type, with the
+  ids of the rows the given result of it holds, and returns :ok. A query reading only eager types
+  records nothing.
 
   A lazy type's rows reach the client only through the queries reading them, so the client can't
   tell a complete answer from part of one by the rows it holds. What it is told is which queries
-  this render answered in full: until its own subscription to one is ready, the rows the render
-  carried for it are the whole answer.
+  this render answered in full, and with which rows: until its own subscription to one is ready,
+  the rows the render carried for it, in the order the render read them, are the whole answer.
+  Other rows the client holds may match the query too and shift its window, so the answer is
+  those rows, not the query run again over what the client holds. A count has no rows behind it,
+  so it records nil - its number is carried beside it (see `collect_count/4`).
 
   The key is the query's spelling alone (see `spell_query/1`), without the component or the field
   running it, so two fields running one query share it. A term spelled as unknown - a trusted one,
   or one with a source - is never one the client subscribes to, so it records nothing.
   """
-  @spec collect_lazy_key(Query.t()) :: :ok
-  def collect_lazy_key(%Query{source: nil, trust: false} = term) do
+  @spec collect_lazy_key(Query.t(), [struct] | struct | integer | nil) :: :ok
+  def collect_lazy_key(%Query{source: nil, trust: false} = term, result) do
     if term
        |> Window.entity_types()
        |> Enum.any?(&QueryCache.lazy?/1) do
-      Process.put(@lazy_keys_key, MapSet.put(gathered_lazy_keys(), spell_query(term)))
+      Process.put(
+        @lazy_keys_key,
+        Map.put(gathered_lazy_keys(), spell_query(term), root_ids(result))
+      )
     end
 
     :ok
   end
 
-  def collect_lazy_key(_term), do: :ok
+  def collect_lazy_key(_term, _result), do: :ok
 
   @doc """
   Records that a permission check asked the grant store about the given user and scope, and
@@ -248,16 +255,17 @@ defmodule Hologram.Sync.Carry do
   end
 
   @doc """
-  Returns the keys of the lazy queries gathered so far, sorted, and clears what was gathered (see
-  `collect_lazy_key/1`).
+  Returns the keys of the lazy queries gathered so far, each with the ids of the rows the render
+  answered it with, in order, or nil for a count, and clears what was gathered (see
+  `collect_lazy_key/2`).
   """
-  @spec take_lazy_keys() :: [String.t()]
+  @spec take_lazy_keys() :: %{String.t() => [any] | nil}
   def take_lazy_keys do
     keys = gathered_lazy_keys()
 
     Process.delete(@lazy_keys_key)
 
-    Enum.sort(keys)
+    keys
   end
 
   @doc """
@@ -336,7 +344,7 @@ defmodule Hologram.Sync.Carry do
 
   defp gathered_counts, do: Process.get(@counts_key, %{})
 
-  defp gathered_lazy_keys, do: Process.get(@lazy_keys_key, MapSet.new())
+  defp gathered_lazy_keys, do: Process.get(@lazy_keys_key, %{})
 
   # Ordered by id within each type, so that one render's rows are spelled the same way twice -
   # what a map hands its values over in follows the hashes of the keys.
@@ -354,6 +362,16 @@ defmodule Hologram.Sync.Carry do
   # One row can be reached from several props, and the same row twice is the same row - what
   # tells two apart is the pair of what they are and which one they are.
   defp key(%entity_type{id: id}), do: {entity_type, id}
+
+  # The ids of the rows a query's result holds at its top level, in its order: a set's rows, the
+  # one row, or none. A count holds no rows.
+  defp root_ids(result) when is_integer(result), do: nil
+
+  defp root_ids(nil), do: []
+
+  defp root_ids(results) when is_list(results), do: Enum.map(results, & &1.id)
+
+  defp root_ids(%{id: id}), do: [id]
 
   defp spell_alternatives(alternatives) do
     spelled_alternatives =

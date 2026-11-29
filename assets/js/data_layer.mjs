@@ -704,8 +704,9 @@ export default class DataLayer {
       LocalDatabase.actorEntityId = mountData.actorEntityId ?? null;
       Deltas.apply(mountData.syncRows, {insertOnly: true});
 
-      // The lazy queries this render answered, which the rows it read answer in full.
-      LocalDatabase.carryQueries(mountData.syncLazyKeys ?? []);
+      // The lazy queries this render answered, each with the rows it answered it with, which are
+      // the whole answer.
+      LocalDatabase.carryQueries(mountData.syncLazyKeys ?? {});
 
       // A count has no rows behind it, so the rows cannot carry one - the numbers this render
       // answered with travel beside them. They join the ones earlier visits carried rather than
