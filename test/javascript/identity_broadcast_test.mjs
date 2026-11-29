@@ -345,11 +345,23 @@ describe("IdentityBroadcast", () => {
       sinon.assert.calledOnce(catchingUp);
     });
 
-    it("ignores a tag from before the one the tracker holds", async () => {
+    it("asks once about a tag from before the one the tracker holds", async () => {
+      answer("5.ann");
+
       await IdentityBroadcast.receive("4.bob");
 
-      sinon.assert.notCalled(settling);
+      sinon.assert.calledOnce(settling);
       sinon.assert.notCalled(catchingUp);
+    });
+
+    // A late response set the other tab's cookie back.
+    it("catches up when the answer to a tag from before the one the tracker holds moves it", async () => {
+      answer("4.bob");
+
+      await IdentityBroadcast.receive("4.bob");
+
+      sinon.assert.calledOnceWithExactly(catchingUp, {settling: null});
+      assert.equal(IdentityTracker.tag, "4.bob");
     });
 
     it("asks the server and catches up once the answer moves the tracker", async () => {

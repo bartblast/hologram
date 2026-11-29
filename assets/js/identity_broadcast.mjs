@@ -87,8 +87,13 @@ export default class IdentityBroadcast {
   // stream: a page that took the tag in but takes longer than the catch-up's delay to mount sees
   // the catch-up open a new stream first, and when it mounts before that stream's handshake
   // answers, it opens another one and drops the first. Rare, and nothing is lost but the stream.
+  //
+  // A tag from before the one the tracker holds gets one ask, not a run: a tab that lags behind
+  // posts one as it catches up, but so does a tab whose cookie a late response set back, which the
+  // tab has to follow (see Client.settleIdentity). The post came after that tab's response, so
+  // the cookie has landed, and the ask checks an older answer again before taking it.
   static async receive(tag) {
-    if (typeof tag !== "string" || IdentityTracker.isOlder(tag)) {
+    if (typeof tag !== "string") {
       return;
     }
 
@@ -111,7 +116,11 @@ export default class IdentityBroadcast {
     try {
       const held = IdentityTracker.tag;
 
-      for (const delayMs of Client.IDENTITY_ASK_DELAYS_MS) {
+      const delays = IdentityTracker.isOlder(tag)
+        ? [0]
+        : Client.IDENTITY_ASK_DELAYS_MS;
+
+      for (const delayMs of delays) {
         if (delayMs > 0) {
           await new Promise((resolve) => setTimeout(resolve, delayMs));
         }
@@ -145,14 +154,14 @@ export default class IdentityBroadcast {
       // A tag heard during the run that the tracker didn't move to gets a run of its own: the run
       // ended on another tag, say one the stream moved the tracker to while it waited, or one a
       // tab that lags behind posted after it. Each one is kept, since a later one can be older.
-      const heard = [...$.#heardTags];
+      const heard = [...$.#heardTags].filter(
+        (tag) => tag !== IdentityTracker.tag,
+      );
 
       $.#heardTags.clear();
 
       for (const tag of heard) {
-        if (tag !== IdentityTracker.tag) {
-          await $.receive(tag);
-        }
+        await $.receive(tag);
       }
     }
   }
