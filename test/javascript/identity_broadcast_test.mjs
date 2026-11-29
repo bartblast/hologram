@@ -439,6 +439,19 @@ describe("IdentityBroadcast", () => {
       assert.equal(IdentityTracker.tag, "7.cid");
     });
 
+    it("runs again for a tag heard before an older one that the run ended on", async () => {
+      answer("5.ann", "6.bob", "7.cid");
+
+      const first = IdentityBroadcast.receive("6.bob");
+      await IdentityBroadcast.receive("7.cid");
+      await IdentityBroadcast.receive("6.bob");
+      await first;
+
+      sinon.assert.calledThrice(settling);
+      sinon.assert.calledTwice(catchingUp);
+      assert.equal(IdentityTracker.tag, "7.cid");
+    });
+
     it("runs again once a run has ended", async () => {
       answer("5.ann");
       await IdentityBroadcast.receive("6.bob");

@@ -42,8 +42,8 @@ export default class IdentityBroadcast {
   // The last tag posted after its cookie landed.
   static #confirmedTag = null;
 
-  // The latest tag posted while a run was under way, if any (see receive).
-  static #heardTag = null;
+  // The tags posted while a run was under way, in the order they came (see receive).
+  static #heardTags = new Set();
 
   static #receiving = false;
 
@@ -102,12 +102,11 @@ export default class IdentityBroadcast {
     // the login's cookie, landing while the run's last ask was out with the previous one, so a
     // run that heard one asks once more before it gives up.
     if ($.#receiving) {
-      $.#heardTag = tag;
+      $.#heardTags.add(tag);
       return;
     }
 
     $.#receiving = true;
-    $.#heardTag = null;
 
     try {
       const held = IdentityTracker.tag;
@@ -130,10 +129,8 @@ export default class IdentityBroadcast {
 
       // Named, so that an ask this tab already had out, which can have left before the cookie,
       // is followed by another unless the tracker then holds the tag (see Client.settleIdentity).
-      while ($.#heardTag !== null) {
-        const heard = $.#heardTag;
-
-        $.#heardTag = null;
+      for (const heard of $.#heardTags) {
+        $.#heardTags.delete(heard);
 
         await Client.settleIdentity(heard);
 
@@ -146,13 +143,16 @@ export default class IdentityBroadcast {
       $.#receiving = false;
 
       // A tag heard during the run that the tracker didn't move to gets a run of its own: the run
-      // ended on another tag, say one the stream moved the tracker to while it waited.
-      const heard = $.#heardTag;
+      // ended on another tag, say one the stream moved the tracker to while it waited, or one a
+      // tab that lags behind posted after it. Each one is kept, since a later one can be older.
+      const heard = [...$.#heardTags];
 
-      $.#heardTag = null;
+      $.#heardTags.clear();
 
-      if (heard !== null && heard !== IdentityTracker.tag) {
-        await $.receive(heard);
+      for (const tag of heard) {
+        if (tag !== IdentityTracker.tag) {
+          await $.receive(tag);
+        }
       }
     }
   }
@@ -211,7 +211,7 @@ export default class IdentityBroadcast {
   // Test-only: forgets a run under way, the confirmed tag, the leaves and a suspension.
   static reset() {
     $.#confirmedTag = null;
-    $.#heardTag = null;
+    $.#heardTags.clear();
     $.leaveCount = 0;
     $.#receiving = false;
     $.#suspended = false;
