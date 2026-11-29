@@ -308,6 +308,38 @@ describe("ComponentRegistry", () => {
         ]),
       );
     });
+
+    it("puts the map of the fields that aren't ready, and drops it once all are ready", () => {
+      const unready = Type.map([[Type.atom("double"), Type.boolean(true)]]);
+      const key = Type.atom("__hologram_unready__");
+
+      ComponentRegistry.entries = Type.map([
+        [
+          cid3,
+          Type.map([
+            [Type.atom("module"), module3],
+            [Type.atom("struct"), Type.componentStruct({state: state3})],
+          ]),
+        ],
+      ]);
+
+      ComponentRegistry.putComponentDerived(cid3, newDerived, unready);
+
+      assert.deepStrictEqual(
+        Erlang_Maps["get/2"](key, ComponentRegistry.getComponentStruct(cid3)),
+        unready,
+      );
+
+      ComponentRegistry.putComponentDerived(cid3, newDerived);
+
+      assert.deepStrictEqual(
+        Erlang_Maps["is_key/2"](
+          key,
+          ComponentRegistry.getComponentStruct(cid3),
+        ),
+        Type.boolean(false),
+      );
+    });
   });
 
   describe("putComponentEmittedContext()", () => {

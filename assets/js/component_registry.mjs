@@ -87,11 +87,23 @@ export default class ComponentRegistry {
   }
 
   // Optimized (mutates derived field in-place)
-  static putComponentDerived(cid, derived) {
+  //
+  // With the names of the fields that aren't ready, as the map Hologram.Component.ready?/2 reads
+  // under the struct's __hologram_unready__ key, or null when every field is ready.
+  static putComponentDerived(cid, derived, unready = null) {
     const key = Type.encodeMapKey(cid);
     const entry = ComponentRegistry.entries.data[key][1];
     const componentStruct = entry.data["atom(struct)"][1];
     componentStruct.data["atom(derived)"][1] = derived;
+
+    if (unready === null) {
+      delete componentStruct.data["atom(__hologram_unready__)"];
+    } else {
+      componentStruct.data["atom(__hologram_unready__)"] = [
+        Type.atom("__hologram_unready__"),
+        unready,
+      ];
+    }
 
     ComponentRegistry.currentDerivedCids.add(key);
   }

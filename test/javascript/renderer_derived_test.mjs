@@ -1355,7 +1355,31 @@ describe("Renderer derived fields", () => {
     });
   });
 
+  // Mirrors "ready?/2" in test/elixir/hologram/component_test.exs, which reads the names put here.
   describe("a field reading a lazy type", () => {
+    const UNREADY = "__hologram_unready__";
+
+    const unreadyNames = (term) =>
+      Object.values(fieldOf(term, UNREADY).data)
+        .map(([name]) => name.value)
+        .sort();
+
+    const hasUnready = (term) =>
+      Object.hasOwn(term.data, Type.encodeMapKey(Type.atom(UNREADY)));
+
+    const defineRipeWithDependent = (moduleName) =>
+      defineComponent(moduleName, {
+        derived: [
+          derivedEntry("ripe", Type.list([Type.alias(ROW)]), [], ripeRows),
+          derivedEntry("ripe_count", Type.atom("integer"), ["ripe"], (ripe) =>
+            Type.integer(ripe.data.length),
+          ),
+          derivedEntry("label", Type.atom("string"), [], () =>
+            Type.bitstring("fruit"),
+          ),
+        ],
+      });
+
     const carryRipe = (rootIds) =>
       LocalDatabase.carryQueries({
         [QuerySpelling.spell(
@@ -1373,6 +1397,60 @@ describe("Renderer derived fields", () => {
       render(statefulNode("MyApp.LazyRipe"));
 
       assert.deepStrictEqual(renderedVar("ripe"), Type.list());
+    });
+
+    it("names the field that isn't ready, and a field computed from it, in the vars", () => {
+      defineRipeWithDependent("MyApp.LazyRipeDependent");
+
+      render(statefulNode("MyApp.LazyRipeDependent"));
+
+      assert.deepStrictEqual(unreadyNames(renderedVars), [
+        "ripe",
+        "ripe_count",
+      ]);
+    });
+
+    it("names the fields that aren't ready in the struct an action reads", () => {
+      defineRipeWithDependent("MyApp.LazyRipeStruct");
+
+      render(statefulNode("MyApp.LazyRipeStruct"));
+
+      assert.deepStrictEqual(
+        unreadyNames(ComponentRegistry.getComponentStruct(CID)),
+        ["ripe", "ripe_count"],
+      );
+    });
+
+    it("names nothing once the query is ready", () => {
+      defineRipeWithDependent("MyApp.LazyRipeReady");
+
+      render(statefulNode("MyApp.LazyRipeReady"));
+
+      carryRipe(["r3", "r1"]);
+
+      render(statefulNode("MyApp.LazyRipeReady"));
+
+      assert.deepStrictEqual(names(renderedVar("ripe")), ["cherry", "banana"]);
+      assert.deepStrictEqual(renderedVar("ripe_count"), Type.integer(2));
+      assert.isFalse(hasUnready(renderedVars));
+      assert.isFalse(hasUnready(ComponentRegistry.getComponentStruct(CID)));
+    });
+
+    it("names the field that isn't ready in a stateless component's vars", () => {
+      defineRipe("MyApp.LazyRipeStateless");
+
+      render(componentNode("MyApp.LazyRipeStateless"));
+
+      assert.deepStrictEqual(renderedVar("ripe"), Type.list());
+      assert.deepStrictEqual(unreadyNames(renderedVars), ["ripe"]);
+    });
+
+    it("names the fields that aren't ready in the struct init gets", () => {
+      defineRipeWithDependent("MyApp.LazyRipeInit");
+
+      render(statefulNode("MyApp.LazyRipeInit"));
+
+      assert.deepStrictEqual(unreadyNames(initStruct), ["ripe", "ripe_count"]);
     });
 
     const defineSearch = (moduleName) =>
@@ -1402,6 +1480,7 @@ describe("Renderer derived fields", () => {
       renderSearch("MyApp.LazySearch", "all");
 
       assert.deepStrictEqual(names(renderedVar("found")), ["banana"]);
+      assert.deepStrictEqual(unreadyNames(renderedVars), ["found"]);
     });
 
     it("holds no answer from before a plain value", () => {
@@ -1438,6 +1517,7 @@ describe("Renderer derived fields", () => {
       render(statefulNode("MyApp.LazyFirst"));
 
       assert.deepStrictEqual(renderedVar("first"), Type.nil());
+      assert.deepStrictEqual(unreadyNames(renderedVars), ["first"]);
     });
 
     it("holds nil for a count until the page carries it", () => {
@@ -1452,6 +1532,7 @@ describe("Renderer derived fields", () => {
       render(statefulNode("MyApp.LazyTotal"));
 
       assert.deepStrictEqual(renderedVar("total"), Type.nil());
+      assert.deepStrictEqual(unreadyNames(renderedVars), ["total"]);
     });
   });
 

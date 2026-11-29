@@ -127,6 +127,10 @@ const STYLE_TEXT_ESCAPES = {
 // One character class over the keys above, so the replace is a single pass.
 const STYLE_TEXT_ESCAPABLE_CHARS = /[\\"'\n\r\f\0<]/g;
 
+// The key the names of the derived fields that aren't ready are put under, in the vars a template
+// gets and the struct an action gets (see Hologram.Component.ready?/2).
+const UNREADY_KEY = "__hologram_unready__";
+
 // The tag names whose case the HTML parser restores inside <svg>. Everywhere else a tag name has
 // no case at all: the tokenizer lowercases it before anything else sees it, and only these names
 // are given their spelling back.
@@ -303,6 +307,8 @@ export default class Renderer {
       ComponentRegistry.getComponentModule(cid),
     );
 
+    const unready = new Set();
+
     const derived = Renderer.#computeDerived(
       moduleProxy,
       Renderer.#getDerivedEntries(moduleProxy),
@@ -311,9 +317,14 @@ export default class Renderer {
       Type.map(),
       false,
       cid,
+      unready,
     );
 
-    ComponentRegistry.putComponentDerived(cid, derived);
+    ComponentRegistry.putComponentDerived(
+      cid,
+      derived,
+      Renderer.#unreadyMap(unready),
+    );
   }
 
   // Based on render_tree/3
@@ -517,6 +528,8 @@ export default class Renderer {
 
     // Computed on every render, as a stateful component's are: the params, the state or the rows
     // they read may have changed since the last one.
+    const unready = new Set();
+
     ComponentRegistry.putComponentDerived(
       cid,
       Renderer.#computeDerived(
@@ -527,7 +540,9 @@ export default class Renderer {
         Type.map(),
         false,
         cid,
+        unready,
       ),
+      Renderer.#unreadyMap(unready),
     );
 
     const pageComponentStruct = ComponentRegistry.getComponentStruct(cid);
@@ -1428,7 +1443,10 @@ export default class Renderer {
   // any other result is checked against the field's type. Returns the computed values with the new
   // ones added.
   //
-  // The cid is the component's, or null for one rendered without a cid.
+  // The fields that aren't ready (see DataLayer.answerDerivedQuery) are added to the given set of
+  // names, the unready set, which the fields computed before them are already in: a field reading
+  // a field that isn't ready isn't ready either, since its value comes from the old answer. The cid
+  // is the component's, or null for one rendered without a cid.
   //
   // WARNING: must match compute/6 on the server, messages included - but for a value each tier
   // spells with its own inspect, which spell structs and the key order of maps differently, for a
@@ -1444,6 +1462,7 @@ export default class Renderer {
     computed,
     stateless,
     cid = null,
+    unready = new Set(),
   ) {
     if (entries.length === 0) {
       return computed;
@@ -1466,7 +1485,7 @@ export default class Renderer {
         ),
       );
 
-      const {value} = Renderer.#derivedValue(
+      const {ready, value} = Renderer.#derivedValue(
         Interpreter.callAnonymousFunction(entry.function, args),
         entry,
         moduleProxy,
@@ -1474,6 +1493,10 @@ export default class Renderer {
         args,
         cid,
       );
+
+      if (!ready || entry.args.some((name) => unready.has(name.value))) {
+        unready.add(entry.name.value);
+      }
 
       acc = Erlang_Maps["put/3"](entry.name, value, acc);
     }
@@ -2689,6 +2712,7 @@ export default class Renderer {
 
     let componentEmittedContext;
     let derived = null;
+    let unready = null;
 
     if (componentState === null) {
       // The declared defaults are in place before init/2 runs, so init/2 sees them and can override
@@ -2703,6 +2727,8 @@ export default class Renderer {
       const beforeInit = entries.filter((entry) => !entry.readsState);
       const afterInit = entries.filter((entry) => entry.readsState);
       const stateDefaults = Renderer.#getStateDefaults(moduleProxy);
+
+      unready = new Set();
 
       // A new component starts with no last answers, also under a cid another one had.
       const module = Interpreter.moduleExName(moduleProxy.__exModule__);
@@ -2719,16 +2745,20 @@ export default class Renderer {
         Type.map(),
         false,
         cid,
+        unready,
       );
 
-      const initialComponentStruct = Type.componentStruct({
-        derived: Erlang_Maps["merge/2"](
-          computedBeforeInit,
-          Renderer.#notComputed(afterInit),
-        ),
-        props,
-        state: stateDefaults,
-      });
+      const initialComponentStruct = Renderer.#withUnready(
+        Type.componentStruct({
+          derived: Erlang_Maps["merge/2"](
+            computedBeforeInit,
+            Renderer.#notComputed(afterInit),
+          ),
+          props,
+          state: stateDefaults,
+        }),
+        Renderer.#unreadyMap(unready),
+      );
 
       let componentStruct = moduleProxy["init/2"](
         props,
@@ -2756,6 +2786,7 @@ export default class Renderer {
         computedBeforeInit,
         false,
         cid,
+        unready,
       );
 
       componentStruct = Erlang_Maps["put/3"](
@@ -2788,7 +2819,7 @@ export default class Renderer {
         ComponentRegistry.getComponentEmittedContext(cid);
     }
 
-    return [componentState, componentEmittedContext, derived];
+    return [componentState, componentEmittedContext, derived, unready];
   }
 
   // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
@@ -3349,20 +3380,26 @@ export default class Renderer {
       //
       // WARNING: must match the stateless branch of render_tree/3 on the server.
       const entries = Renderer.#getDerivedEntries(moduleProxy);
+      const unready = new Set();
 
       const vars =
         entries.length === 0
           ? props
-          : Erlang_Maps["merge/2"](
-              props,
-              Renderer.#computeDerived(
-                moduleProxy,
-                entries,
+          : Renderer.#withUnready(
+              Erlang_Maps["merge/2"](
                 props,
-                Type.map(),
-                Type.map(),
-                true,
+                Renderer.#computeDerived(
+                  moduleProxy,
+                  entries,
+                  props,
+                  Type.map(),
+                  Type.map(),
+                  true,
+                  null,
+                  unready,
+                ),
               ),
+              Renderer.#unreadyMap(unready),
             );
 
       return Renderer.#renderTemplate(
@@ -4046,7 +4083,7 @@ export default class Renderer {
   }
 
   // Based on render_page_inside_layout/3
-  // Deps: [:maps.get/2, :maps.merge/2]
+  // Deps: [:maps.get/2, :maps.get/3, :maps.merge/2]
   static #renderPageInsideLayout(
     pageModuleProxy,
     pageParams,
@@ -4067,9 +4104,12 @@ export default class Renderer {
       pageComponentStruct,
     );
 
-    const vars = Erlang_Maps["merge/2"](
-      Erlang_Maps["merge/2"](pageParams, pageState),
-      pageDerived,
+    const vars = Renderer.#withUnready(
+      Erlang_Maps["merge/2"](
+        Erlang_Maps["merge/2"](pageParams, pageState),
+        pageDerived,
+      ),
+      Erlang_Maps["get/3"](Type.atom(UNREADY_KEY), pageComponentStruct, null),
     );
 
     const pageDom = Renderer.#evaluateTemplate(pageModuleProxy, vars);
@@ -4256,7 +4296,7 @@ export default class Renderer {
   ) {
     const cid = Erlang_Maps["get/2"](Type.atom("cid"), props);
 
-    const [componentState, componentEmittedContext, initDerived] =
+    const [componentState, componentEmittedContext, initDerived, initUnready] =
       Renderer.#maybeInitComponent(cid, moduleProxy, props);
 
     // Rewritten on every render rather than only at init, so a handler reading a prop gets the
@@ -4270,6 +4310,7 @@ export default class Renderer {
     // since or the latest render did not reach the target, when executeAction computes the
     // target's again first (see refreshDerived).
     const entries = Renderer.#getDerivedEntries(moduleProxy);
+    const unready = initUnready ?? new Set();
 
     const derived =
       initDerived ??
@@ -4281,11 +4322,14 @@ export default class Renderer {
         Type.map(),
         false,
         cid,
+        unready,
       );
+
+    const unreadyMap = Renderer.#unreadyMap(unready);
 
     // Written even for a component that declares none, since the write is what tells
     // executeAction the render reached it (see ComponentRegistry.isDerivedCurrent).
-    ComponentRegistry.putComponentDerived(cid, derived);
+    ComponentRegistry.putComponentDerived(cid, derived, unreadyMap);
 
     // WARNING: must match the vars of render_stateful_component/7 on the server.
     const propsAndState = Erlang_Maps["merge/2"](props, componentState);
@@ -4293,7 +4337,10 @@ export default class Renderer {
     const vars =
       entries.length === 0
         ? propsAndState
-        : Erlang_Maps["merge/2"](propsAndState, derived);
+        : Renderer.#withUnready(
+            Erlang_Maps["merge/2"](propsAndState, derived),
+            unreadyMap,
+          );
     const mergedContext = Erlang_Maps["merge/2"](
       context,
       componentEmittedContext,
@@ -4468,6 +4515,27 @@ export default class Renderer {
     );
   }
 
+  // The given unready set of field names as the map Hologram.Component.ready?/2 reads, or null
+  // when every field is ready.
+  static #unreadyMap(unready) {
+    if (unready.size === 0) {
+      return null;
+    }
+
+    return Type.map(
+      [...unready].map((name) => [Type.atom(name), Type.boolean(true)]),
+    );
+  }
+
+  // The given vars or component struct with the given unready map put in (see #unreadyMap), as
+  // Hologram.Component.ready?/2 reads it, or as they are when it is null.
+  // Deps: [:maps.put/3]
+  static #withUnready(map, unreadyMap) {
+    return unreadyMap === null
+      ? map
+      : Erlang_Maps["put/3"](Type.atom(UNREADY_KEY), unreadyMap, map);
+  }
+
   // Based on undefined_var_message/3
   //
   // WARNING: must match undefined_var_message/3 on the server character for character.
@@ -4476,7 +4544,7 @@ export default class Renderer {
   static #undefinedVarMessage(key, module, vars) {
     const names = Object.values(vars.data)
       .map(([name]) => name)
-      .filter((name) => Type.isAtom(name))
+      .filter((name) => Type.isAtom(name) && name.value !== UNREADY_KEY)
       .sort(Interpreter.compareTerms);
 
     const availableVars =

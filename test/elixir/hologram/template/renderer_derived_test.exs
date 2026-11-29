@@ -85,6 +85,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module192
   alias Hologram.Test.Fixtures.Template.Renderer.Module193
   alias Hologram.Test.Fixtures.Template.Renderer.Module194
+  alias Hologram.Test.Fixtures.Template.Renderer.Module195
 
   use_module_stub :asset_manifest_cache
   use_module_stub :asset_path_registry
@@ -1155,6 +1156,16 @@ defmodule Hologram.Template.RendererDerivedTest do
       html = render_page_html(Module175)
 
       assert String.contains?(html, ~s|"syncLazyKeys":{}|)
+    end
+
+    test "has every field ready in its template" do
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [Entity2])
+      QueryCache.init(nil)
+
+      {html, _component_registry, _server_struct} =
+        render_dom({:component, Module195, [], []}, @env, @server)
+
+      assert html == "items ready = true, item_count ready = true"
     end
   end
 

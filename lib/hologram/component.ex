@@ -111,7 +111,10 @@ defmodule Hologram.Component do
 
         import Hologram.Component,
           only:
-            unquote([derived: 3, prop: 2, prop: 3, state: 2, state: 3] ++ __helper_imports__())
+            unquote(
+              [derived: 3, prop: 2, prop: 3, ready?: 1, ready?: 2, state: 2, state: 3] ++
+                __helper_imports__()
+            )
 
         import Hologram.Router.Helpers, only: [asset_path: 1, page_path: 1, page_path: 2]
         import Hologram.Server, only: unquote(Hologram.Server.__helper_imports__())
@@ -294,6 +297,53 @@ defmodule Hologram.Component do
   @spec derived(atom, any, Macro.t()) :: Macro.t()
   defmacro derived(name, type, definition) do
     Derived.declaration(name, type, definition, __CALLER__)
+  end
+
+  @doc """
+  In a template, returns whether the given derived field shows the answer to its current query, as
+  `ready?(:products)`. In an action, use `ready?/2`.
+
+  A derived field whose query reads a lazy entity type (`sync_mode: :lazy`) shows its last answer
+  until the browser has the answer to its current query, and an empty one when it has none to
+  show: `[]` for a set of rows, nil for one row or a count. Any other field is always ready, and so
+  is every field while the server renders. A field computed from a field that isn't ready isn't
+  ready either.
+
+      {%if ready?(:products) and @products == []}
+        <p>No results</p>
+      {/if}
+  """
+  @spec ready?(atom) :: Macro.t()
+  defmacro ready?(field) do
+    # A template is a function of its vars, which hold what the renderer says isn't ready.
+    if Macro.Env.has_var?(__CALLER__, {:vars, nil}) do
+      quote do
+        vars
+        |> var!()
+        |> Hologram.Component.ready?(unquote(field))
+      end
+    else
+      raise Hologram.CompileError,
+        message:
+          "ready?/1 reads the vars of a template, so it can only be called in a template - " <>
+            "in an action, call ready?(component, #{Macro.to_string(field)})",
+        file: __CALLER__.file,
+        line: __CALLER__.line
+    end
+  end
+
+  @doc """
+  Returns whether the given derived field of the given component struct shows the answer to its
+  current query, as `ready?(component, :products)` in an action. See `ready?/1`.
+  """
+  @spec ready?(Component.t() | map, atom) :: boolean
+  def ready?(component, field) when is_map(component) and is_atom(field) do
+    # The renderer puts the names of the fields that aren't ready under this key, in the vars a
+    # template gets and the struct an action gets, only when there are any. The server answers every
+    # query in full, so it never puts any.
+    not (component
+         |> Map.get(:__hologram_unready__, %{})
+         |> Map.has_key?(field))
   end
 
   @doc """
