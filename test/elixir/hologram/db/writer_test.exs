@@ -44,6 +44,7 @@ defmodule Hologram.DB.WriterTest do
   alias Hologram.Test.Fixtures.Policy.Module58, as: ChangedProject
   alias Hologram.Test.Fixtures.Policy.Module59, as: ChangedTask
   alias Hologram.Test.Fixtures.Policy.Module60, as: ChangedLabel
+  alias Hologram.Test.Fixtures.Policy.Module64
   alias Hologram.Test.Fixtures.Policy.Module9
 
   defp create_user(email) do
@@ -312,6 +313,64 @@ defmodule Hologram.DB.WriterTest do
       Auth.grant_role(user, :editor, parent)
 
       assert {:ok, %PolicyModule11{}} = as_user(user, fn -> create(entity) end)
+    end
+
+    test "creates on a related row its rule holds for" do
+      user = create_user("unarchived_project_creator@example.com")
+
+      project =
+        %{archived: false}
+        |> ChangedProject.new()
+        |> DB.create!()
+
+      entity = Module64.new(project_id: project.id)
+
+      assert {:ok, %Module64{}} = as_user(user, fn -> create(entity) end)
+      assert DB.read(Module64, entity.id) != nil
+    end
+
+    test "refuses a related row its rule fails for" do
+      user = create_user("archived_project_creator@example.com")
+
+      project =
+        %{archived: true}
+        |> ChangedProject.new()
+        |> DB.create!()
+
+      entity = Module64.new(project_id: project.id)
+
+      expected_msg = "not allowed to create #{inspect(Module64)} #{inspect(entity.id)}"
+
+      assert_error AccessDeniedError, expected_msg, fn ->
+        as_user(user, fn -> create(entity) end)
+      end
+
+      assert DB.read(Module64, entity.id) == nil
+    end
+
+    test "answers a reference naming no row with its violations" do
+      user = create_user("missing_project_creator@example.com")
+      entity = Module64.new(project_id: Entity.generate_id())
+
+      assert as_user(user, fn -> create(entity) end) == {:error, %{project_id: [:not_found]}}
+      assert DB.read(Module64, entity.id) == nil
+    end
+
+    test "creates with no related row" do
+      user = create_user("projectless_creator@example.com")
+      entity = Module64.new()
+
+      assert {:ok, %Module64{}} = as_user(user, fn -> create(entity) end)
+      assert DB.read(Module64, entity.id) != nil
+    end
+
+    test "creates a row referencing itself" do
+      user = create_user("self_parent_creator@example.com")
+      id = Entity.generate_id()
+      entity = Module64.new(id: id, parent_id: id)
+
+      assert {:ok, %Module64{}} = as_user(user, fn -> create(entity) end)
+      assert DB.read(Module64, id).parent_id == id
     end
 
     test "stamps a job with the acting user" do

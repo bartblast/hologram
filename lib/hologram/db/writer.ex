@@ -20,6 +20,11 @@ defmodule Hologram.DB.Writer do
   # can make one value lose on purpose. A value that can't be on the row - it fails its declaration
   # or names a row that doesn't exist - reads as the stored one, and the executor answers it with
   # its violations.
+  #
+  # A rule reads a reference naming no row as nil, and another transaction can commit that row
+  # before the write's foreign key check finds it: a write that then lands on it went through on a
+  # row no rule judged, so it's refused and rolled back. An update learns which targets were absent
+  # from its own judging; an evaluated create reads every reference it sets before its rule does.
 
   alias Hologram.Auth
   alias Hologram.Auth.Context
@@ -27,6 +32,7 @@ defmodule Hologram.DB.Writer do
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
   alias Hologram.Entity.Metadata
+  alias Hologram.Entity.Validator
   alias Hologram.Job
   alias Hologram.MisuseError
   alias Hologram.Policy
@@ -42,14 +48,26 @@ defmodule Hologram.DB.Writer do
 
     {:ok, result} =
       Connection.retry_on_deadlock(fn ->
-        # The row being inserted is the struct in hand, so the claim is evaluated against it -
-        # inside the transaction the insert runs in, which is what holds the grants the answer
-        # rests on, and the related rows its delegations read, until the row lands.
-        evaluate!(stamped, :create, stamped)
+        if evaluated?(stamped) do
+          # The row being inserted is the struct in hand, so the claim is evaluated against it -
+          # inside the transaction the insert runs in, which is what holds the grants the answer
+          # rests on, and the related rows its delegations read, until the row lands. The
+          # references are read first: a target found stays locked for the rule, and one missing
+          # refuses the create if it lands. Read after the rule, a target committed in between
+          # would be found while the rule judged it absent.
+          absent = absent_references(stamped)
 
-        stamped
-        |> clean()
-        |> EntityOperations.create()
+          evaluate_operation!(:create, stamped)
+
+          stamped
+          |> clean()
+          |> EntityOperations.create()
+          |> refuse_absent_references!(stamped, absent)
+        else
+          stamped
+          |> clean()
+          |> EntityOperations.create()
+        end
       end)
 
     result
@@ -269,18 +287,14 @@ defmodule Hologram.DB.Writer do
   # operation on the session user's authority, with the anonymous semantics for a signed-out
   # visitor, which is what keeps every write a session makes evaluated. No claim and no session is
   # the trusted tier, and writes raw.
-  defp evaluate!(%{__meta__: %Metadata{claim: :trust}}, _operation, _row), do: :ok
+  defp evaluated?(%{__meta__: %Metadata{claim: :trust}}), do: false
 
-  defp evaluate!(%{__meta__: %Metadata{claim: :client}}, operation, row) do
-    evaluate_operation!(operation, row)
-  end
+  defp evaluated?(%{__meta__: %Metadata{claim: :client}}), do: true
 
-  defp evaluate!(_entity, operation, row) do
-    if Context.session?() do
-      evaluate_operation!(operation, row)
-    else
-      :ok
-    end
+  defp evaluated?(_entity), do: Context.session?()
+
+  defp evaluate!(entity, operation, row) do
+    if evaluated?(entity), do: evaluate_operation!(operation, row), else: :ok
   end
 
   # Asked with :held, so the grant rows the answer rests on, and the related rows its delegations
@@ -289,10 +303,46 @@ defmodule Hologram.DB.Writer do
     if Auth.can_from?(Context.actor_user_id(), operation, row, :held) do
       :ok
     else
-      raise Hologram.AccessDeniedError,
-        message: "not allowed to #{operation} #{inspect(row.__struct__)} #{inspect(row.id)}"
+      raise_denied!(operation, row)
     end
   end
+
+  defp raise_denied!(operation, row) do
+    raise Hologram.AccessDeniedError,
+      message: "not allowed to #{operation} #{inspect(row.__struct__)} #{inspect(row.id)}"
+  end
+
+  # The reference fields a create sets to an id no row holds yet. Each target found is read FOR KEY
+  # SHARE, the lock the insert's foreign key check takes on it a moment later anyway, so the create
+  # waits on nothing it wouldn't have waited on: the target can't be deleted or re-keyed until the
+  # commit, and the rule's own read of it holds its values. An invalid id is left to the insert,
+  # which answers it with violations, and so is a reference to the row being inserted, which no
+  # other transaction can commit and which this read would always find missing. Only a reference to
+  # the row's own type can be one: an id the row shares with a row of another type is read as any.
+  defp absent_references(%entity_type{id: id} = entity) do
+    entity_type.__relationships__()
+    |> Enum.reject(fn {_name, target_type, _opts} -> is_list(target_type) end)
+    |> Enum.flat_map(fn {name, target_type, _opts} ->
+      field = String.to_existing_atom("#{name}_id")
+      target_id = Map.fetch!(entity, field)
+
+      if target_id != nil and not (target_type == entity_type and target_id == id) and
+           Validator.attribute_value_valid?(target_id, :id) and
+           EntityOperations.get(target_type, target_id, lock: :key_share) == nil,
+         do: [field],
+         else: []
+    end)
+  end
+
+  # A create that landed with a reference its rule read as absent landed on a row the rule didn't
+  # judge, so it's refused and rolled back with its oplog entry and its creator's grants. Worded as
+  # the rule's own refusal, since whether a row exists isn't something a refusal may say. A create
+  # the foreign key refused answers with its violations, as it would have anyway.
+  defp refuse_absent_references!({:ok, _created}, entity, [_field | _rest]) do
+    raise_denied!(:create, entity)
+  end
+
+  defp refuse_absent_references!(result, _entity, _absent), do: result
 
   # The fields an update changes, as allow lines name them: an attribute by its name, a to-one by
   # its relationship's rather than its reference field's, a to-many by its own.
@@ -352,19 +402,8 @@ defmodule Hologram.DB.Writer do
 
   # An update is judged as any write is - by its claim, on the trusted tier not at all - but by
   # the fields it changes rather than the operation alone.
-  defp evaluate_update!(%{__meta__: %Metadata{claim: :trust}}, _row, _fields, _change),
-    do: @not_judged
-
-  defp evaluate_update!(%{__meta__: %Metadata{claim: :client}}, row, fields, change) do
-    check_fields!(row, fields, change)
-  end
-
-  defp evaluate_update!(_entity, row, fields, change) do
-    if Context.session?() do
-      check_fields!(row, fields, change)
-    else
-      @not_judged
-    end
+  defp evaluate_update!(entity, row, fields, change) do
+    if evaluated?(entity), do: check_fields!(row, fields, change), else: @not_judged
   end
 
   # Read as the transaction will commit it: nothing can change the row between the claim's
