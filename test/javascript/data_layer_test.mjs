@@ -85,11 +85,12 @@ describe("DataLayer", () => {
 
       assert.deepStrictEqual(
         DataLayer.answerDerivedQuery(
+          null,
           "MyApp.Tasks",
           Type.atom("total"),
           [],
           term,
-        ),
+        ).value,
         Type.integer(2),
       );
     });
@@ -107,11 +108,12 @@ describe("DataLayer", () => {
 
       assert.deepStrictEqual(
         DataLayer.answerDerivedQuery(
+          null,
           "MyApp.Tasks",
           Type.atom("total"),
           [],
           term,
-        ),
+        ).value,
         Type.integer(42),
       );
     });
@@ -121,11 +123,12 @@ describe("DataLayer", () => {
     describe("after another page's mount data", () => {
       const answerTotal = (term) =>
         DataLayer.answerDerivedQuery(
+          null,
           "MyApp.Tasks",
           Type.atom("total"),
           [],
           term,
-        );
+        ).value;
 
       const visitPages = (term) => {
         const key = `MyApp.Tasks/total/${QuerySpelling.spell(term)}`;
@@ -206,11 +209,12 @@ describe("DataLayer", () => {
 
     it("answers rows from the local database, boxed for the template", () => {
       const result = DataLayer.answerDerivedQuery(
+        null,
         "MyApp.Listing",
         Type.atom("tasks"),
         [],
         sortedByTitle(),
-      );
+      ).value;
 
       assert.deepStrictEqual(boxedTasks(result), allTasks());
     });
@@ -222,11 +226,12 @@ describe("DataLayer", () => {
       LocalDatabase.markAllSynced();
 
       const result = DataLayer.answerDerivedQuery(
+        null,
         "MyApp.Complete",
         Type.atom("count"),
         [],
         notDoneCount(),
-      );
+      ).value;
 
       assert.deepStrictEqual(result, Type.integer(1));
     });
@@ -237,6 +242,7 @@ describe("DataLayer", () => {
       const spell = sinon.spy(QuerySpelling, "spell");
 
       DataLayer.answerDerivedQuery(
+        null,
         "MyApp.Complete",
         Type.atom("count"),
         [],
@@ -263,11 +269,12 @@ describe("DataLayer", () => {
       LocalDatabase.markTypesSynced([TASK, "MyApp.Project"]);
 
       const result = DataLayer.answerDerivedQuery(
+        null,
         "MyApp.NavigatedTo",
         Type.atom("count"),
         [],
         notDoneCount(),
-      );
+      ).value;
 
       assert.deepStrictEqual(result, Type.integer(1));
     });
@@ -280,11 +287,12 @@ describe("DataLayer", () => {
       LocalDatabase.markTypesSynced([TASK]);
 
       const result = DataLayer.answerDerivedQuery(
+        null,
         "MyApp.NavigatedTo",
         Type.atom("count"),
         [],
         notDoneCount(),
-      );
+      ).value;
 
       assert.deepStrictEqual(result, Type.integer(42));
     });
@@ -300,11 +308,12 @@ describe("DataLayer", () => {
       LocalDatabase.markTypesSynced([TASK]);
 
       const result = DataLayer.answerDerivedQuery(
+        null,
         "MyApp.TakenOverPage",
         Type.atom("count"),
         [],
         notDoneCount(),
-      );
+      ).value;
 
       assert.deepStrictEqual(result, Type.integer(42));
     });
@@ -317,11 +326,12 @@ describe("DataLayer", () => {
       LocalDatabase.markTypesSynced([TASK]);
 
       const result = DataLayer.answerDerivedQuery(
+        null,
         "MyApp.Unlisted",
         Type.atom("count"),
         [],
         notDoneCount(),
-      );
+      ).value;
 
       assert.deepStrictEqual(result, Type.integer(42));
     });
@@ -335,11 +345,12 @@ describe("DataLayer", () => {
       };
 
       const result = DataLayer.answerDerivedQuery(
+        null,
         "MyApp.TwoInstances",
         Type.atom("count"),
         [Type.boolean(true)],
         doneCount(true),
-      );
+      ).value;
 
       assert.deepStrictEqual(result, Type.integer(7));
     });
@@ -359,11 +370,12 @@ describe("DataLayer", () => {
 
       const answer = (done) =>
         DataLayer.answerDerivedQuery(
+          null,
           "MyApp.TwoReads",
           Type.atom("count"),
           [Type.boolean(done)],
           doneCount(done),
-        );
+        ).value;
 
       assert.deepStrictEqual(answer(true), Type.integer(1));
       assert.deepStrictEqual(answer(false), Type.integer(42));
@@ -384,11 +396,12 @@ describe("DataLayer", () => {
         LocalDatabase.markAllSynced();
 
         const result = DataLayer.answerDerivedQuery(
+          null,
           "MyApp.Lazy",
           Type.atom("count"),
           [],
           notDoneCount(),
-        );
+        ).value;
 
         assert.deepStrictEqual(result, Type.integer(42));
       });
@@ -401,11 +414,12 @@ describe("DataLayer", () => {
         LocalDatabase.markTypesSynced([TASK]);
 
         const result = DataLayer.answerDerivedQuery(
+          null,
           "MyApp.Lazy",
           Type.atom("count"),
           [],
           notDoneCount(),
-        );
+        ).value;
 
         assert.deepStrictEqual(result, Type.integer(42));
       });
@@ -420,11 +434,12 @@ describe("DataLayer", () => {
         LocalDatabase.markAllSynced();
 
         const result = DataLayer.answerDerivedQuery(
+          null,
           "MyApp.Eager",
           Type.atom("count"),
           [],
           notDoneCount(),
-        );
+        ).value;
 
         assert.deepStrictEqual(result, Type.integer(1));
       });
@@ -436,13 +451,342 @@ describe("DataLayer", () => {
       };
 
       const result = DataLayer.answerDerivedQuery(
+        null,
         "MyApp.NotCounting",
         Type.atom("tasks"),
         [],
         sortedByTitle(),
-      );
+      ).value;
 
       assert.deepStrictEqual(boxedTasks(result), allTasks());
+    });
+
+    // The client holds only the rows of a lazy type some query loaded, so a query reading one is
+    // never answered from them: it waits until it is ready, holding its last ready answer.
+    describe("a query reading a lazy type", () => {
+      const CID = Type.bitstring("my_component");
+      const HELD_ID = "02wLIRxqmq3AUo6vl2OW37";
+      const one = ManuallyPortedElixirHologramQueryStage["one/1"];
+
+      const doneTasks = (done) =>
+        DataLayer.normalizeQuery(
+          filter(
+            Type.alias(TASK),
+            Type.list([Type.tuple([Type.atom("done"), Type.boolean(done)])]),
+          ),
+        );
+
+      const taskById = (id) =>
+        DataLayer.normalizeQuery(
+          one(
+            filter(
+              Type.alias(TASK),
+              Type.list([Type.tuple([Type.atom("id"), Type.bitstring(id)])]),
+            ),
+          ),
+        );
+
+      const answer = (cid, term) =>
+        DataLayer.answerDerivedQuery(
+          cid,
+          "MyApp.Lazy",
+          Type.atom("tasks"),
+          [],
+          term,
+        );
+
+      const carry = (term, rootIds) =>
+        LocalDatabase.carryQueries({[QuerySpelling.spell(term)]: rootIds});
+
+      const titles = (result) =>
+        boxedTasks(result).map(([_type, title]) => title);
+
+      beforeEach(() => {
+        globalThis.Hologram.sync.lazyTypes = [TASK];
+      });
+
+      it("answers an empty set, not ready, for a set nothing carried", () => {
+        assert.deepStrictEqual(answer(CID, sortedByTitle()), {
+          ready: false,
+          value: Type.list(),
+        });
+      });
+
+      it("answers nil, not ready, for one row nothing carried", () => {
+        const term = DataLayer.normalizeQuery(one(Type.alias(TASK)));
+
+        assert.deepStrictEqual(answer(CID, term), {
+          ready: false,
+          value: Type.nil(),
+        });
+      });
+
+      it("answers nil, not ready, for a count nothing carried", () => {
+        assert.deepStrictEqual(answer(CID, notDoneCount()), {
+          ready: false,
+          value: Type.nil(),
+        });
+      });
+
+      it("answers a carried query with the rows it was answered with, in their order", () => {
+        LocalDatabase.putRow(TASK, {
+          done: true,
+          id: "t3",
+          title: "Ask Bob",
+          title$sort: "ask bob",
+        });
+
+        carry(sortedByTitle(), ["t2", "t1"]);
+
+        const result = answer(CID, sortedByTitle());
+
+        assert.isTrue(result.ready);
+        assert.deepStrictEqual(titles(result.value), ["Call Ann", "Buy milk"]);
+      });
+
+      it("answers one held row asked for by its id at once", () => {
+        LocalDatabase.putRow(TASK, {
+          done: false,
+          id: HELD_ID,
+          title: "Ask Bob",
+          title$sort: "ask bob",
+        });
+
+        const result = answer(CID, taskById(HELD_ID));
+
+        assert.isTrue(result.ready);
+
+        assert.deepStrictEqual(
+          result.value.data[Type.encodeMapKey(Type.atom("title"))][1],
+          Type.bitstring("Ask Bob"),
+        );
+      });
+
+      it("answers one row asked for by its id once it is held, though the page's render found none", () => {
+        carry(taskById(HELD_ID), []);
+
+        assert.deepStrictEqual(answer(CID, taskById(HELD_ID)), {
+          ready: true,
+          value: Type.nil(),
+        });
+
+        LocalDatabase.putRow(TASK, {
+          done: false,
+          id: HELD_ID,
+          title: "Ask Bob",
+          title$sort: "ask bob",
+        });
+
+        assert.deepStrictEqual(
+          answer(CID, taskById(HELD_ID)).value.data[
+            Type.encodeMapKey(Type.atom("title"))
+          ][1],
+          Type.bitstring("Ask Bob"),
+        );
+      });
+
+      it("waits for one held row asked for by its id when it includes a lazy type", () => {
+        globalThis.Hologram.sync.model[TASK].relationships = {
+          parent: {toMany: false, type: TASK},
+        };
+
+        Model.reset();
+
+        LocalDatabase.putRow(TASK, {
+          done: false,
+          id: HELD_ID,
+          parent_id: null,
+          title: "Ask Bob",
+          title$sort: "ask bob",
+        });
+
+        const term = {
+          ...taskById(HELD_ID),
+          include: {parent: DataLayer.normalizeQuery(Type.alias(TASK))},
+        };
+
+        assert.deepStrictEqual(answer(CID, term), {
+          ready: false,
+          value: Type.nil(),
+        });
+      });
+
+      it("waits for one row asked for by an id that isn't held", () => {
+        assert.deepStrictEqual(answer(CID, taskById(HELD_ID)), {
+          ready: false,
+          value: Type.nil(),
+        });
+      });
+
+      it("holds the last ready answer while the new query isn't ready", () => {
+        carry(doneTasks(false), ["t1"]);
+        answer(CID, doneTasks(false));
+
+        const result = answer(CID, doneTasks(true));
+
+        assert.isFalse(result.ready);
+        assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
+      });
+
+      it("swaps the new answer in at once when the new query is ready", () => {
+        carry(doneTasks(false), ["t1"]);
+        answer(CID, doneTasks(false));
+        answer(CID, doneTasks(true));
+
+        carry(doneTasks(true), ["t2"]);
+
+        const result = answer(CID, doneTasks(true));
+
+        assert.isTrue(result.ready);
+        assert.deepStrictEqual(titles(result.value), ["Call Ann"]);
+      });
+
+      it("drops a row deleted since from the last ready answer", () => {
+        carry(sortedByTitle(), ["t1", "t2"]);
+        answer(CID, sortedByTitle());
+
+        LocalDatabase.deleteRow(TASK, "t1");
+
+        const result = answer(CID, doneTasks(true));
+
+        assert.isFalse(result.ready);
+        assert.deepStrictEqual(titles(result.value), ["Call Ann"]);
+      });
+
+      it("holds the last carried count while the new count isn't ready", () => {
+        LocalDatabase.syncCounts = {
+          [carriedKey("MyApp.Lazy", "tasks", notDoneCount())]: 42,
+        };
+
+        answer(CID, notDoneCount());
+
+        assert.deepStrictEqual(answer(CID, doneCount(true)), {
+          ready: false,
+          value: Type.integer(42),
+        });
+      });
+
+      it("holds no last answer once the field was answered without a lazy query", () => {
+        carry(doneTasks(false), ["t1"]);
+        answer(CID, doneTasks(false));
+
+        globalThis.Hologram.sync.lazyTypes = ["MyApp.Project"];
+        answer(CID, sortedByTitle());
+        globalThis.Hologram.sync.lazyTypes = [TASK];
+
+        assert.deepStrictEqual(answer(CID, doneTasks(true)), {
+          ready: false,
+          value: Type.list(),
+        });
+      });
+
+      it("holds no last answer from before an eager count the page carried", () => {
+        LocalDatabase.syncCounts = {
+          [carriedKey("MyApp.Lazy", "tasks", notDoneCount())]: 42,
+          [carriedKey("MyApp.Lazy", "tasks", doneCount(true))]: 7,
+        };
+
+        answer(CID, notDoneCount());
+
+        globalThis.Hologram.sync.lazyTypes = ["MyApp.Project"];
+        answer(CID, doneCount(true));
+        globalThis.Hologram.sync.lazyTypes = [TASK];
+
+        LocalDatabase.syncCounts = {};
+
+        assert.deepStrictEqual(answer(CID, doneCount(true)), {
+          ready: false,
+          value: Type.nil(),
+        });
+      });
+
+      describe("across renders", () => {
+        const OTHER_CID = Type.bitstring("other_component");
+
+        const renderAnswering = (...answered) => {
+          DataLayer.markRendered();
+          const results = answered.map(([cid, term]) => answer(cid, term));
+          DataLayer.rendered();
+
+          return results;
+        };
+
+        beforeEach(() => {
+          DataLayer.dropAnswers();
+          carry(doneTasks(false), ["t1"]);
+        });
+
+        it("holds the last answer of a component in each render", () => {
+          renderAnswering([CID, doneTasks(false)]);
+          renderAnswering([CID, doneTasks(true)]);
+
+          const [result] = renderAnswering([CID, doneTasks(true)]);
+
+          assert.isFalse(result.ready);
+          assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
+        });
+
+        it("holds no last answer of a component a finished render left out", () => {
+          renderAnswering([CID, doneTasks(false)]);
+          renderAnswering([OTHER_CID, doneTasks(false)]);
+
+          const [result] = renderAnswering([CID, doneTasks(true)]);
+
+          assert.deepStrictEqual(result, {ready: false, value: Type.list()});
+        });
+
+        it("holds the last answer of a component a render that raised left out", () => {
+          renderAnswering([CID, doneTasks(false)]);
+
+          DataLayer.markRendered();
+
+          const [result] = renderAnswering([CID, doneTasks(true)]);
+
+          assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
+        });
+
+        it("holds no last answer an action computed for a component that left the page", () => {
+          renderAnswering([CID, doneTasks(false)]);
+          renderAnswering([OTHER_CID, doneTasks(false)]);
+
+          answer(CID, doneTasks(false));
+
+          const [result] = renderAnswering([CID, doneTasks(true)]);
+
+          assert.deepStrictEqual(result, {ready: false, value: Type.list()});
+        });
+      });
+
+      it("holds no last answer from an earlier page's mount", () => {
+        carry(doneTasks(false), ["t1"]);
+        answer(CID, doneTasks(false));
+
+        DataLayer.ingestMountData({});
+
+        assert.deepStrictEqual(answer(CID, doneTasks(true)), {
+          ready: false,
+          value: Type.list(),
+        });
+      });
+
+      it("holds no last answer for a component rendered without a cid", () => {
+        carry(doneTasks(false), ["t1"]);
+        answer(null, doneTasks(false));
+
+        assert.deepStrictEqual(answer(null, doneTasks(true)), {
+          ready: false,
+          value: Type.list(),
+        });
+      });
+
+      it("answers a query reading no lazy type from the held rows", () => {
+        globalThis.Hologram.sync.lazyTypes = ["MyApp.Project"];
+
+        const result = answer(CID, sortedByTitle());
+
+        assert.isTrue(result.ready);
+        assert.deepStrictEqual(boxedTasks(result.value), allTasks());
+      });
     });
   });
 
@@ -2943,7 +3287,13 @@ describe("DataLayer", () => {
     let key, term;
 
     const answer = () =>
-      DataLayer.answerDerivedQuery("MyApp.Tasks", Type.atom("total"), [], term);
+      DataLayer.answerDerivedQuery(
+        null,
+        "MyApp.Tasks",
+        Type.atom("total"),
+        [],
+        term,
+      ).value;
 
     beforeEach(() => {
       globalThis.Hologram.sync = {

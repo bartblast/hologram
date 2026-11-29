@@ -1355,6 +1355,106 @@ describe("Renderer derived fields", () => {
     });
   });
 
+  describe("a field reading a lazy type", () => {
+    const carryRipe = (rootIds) =>
+      LocalDatabase.carryQueries({
+        [QuerySpelling.spell(
+          ManuallyPortedElixirHologramQueryStage["normalize/1"](ripeRows()),
+        )]: rootIds,
+      });
+
+    beforeEach(() => {
+      globalThis.Hologram.sync.lazyTypes = [ROW];
+    });
+
+    it("holds an empty set until the query is ready", () => {
+      defineRipe("MyApp.LazyRipe");
+
+      render(statefulNode("MyApp.LazyRipe"));
+
+      assert.deepStrictEqual(renderedVar("ripe"), Type.list());
+    });
+
+    const defineSearch = (moduleName) =>
+      defineComponent(moduleName, {
+        derived: [
+          derivedEntry(
+            "found",
+            Type.list([Type.alias(ROW)]),
+            ["mode"],
+            (mode) => (mode.value === "none" ? Type.list() : searchFor(mode)),
+          ),
+        ],
+        props: [declaration("mode")],
+      });
+
+    const searchFor = (mode) =>
+      mode.value === "ripe" ? ripeRows() : Type.alias(ROW);
+
+    const renderSearch = (moduleName, mode) =>
+      render(statefulNode(moduleName, [propDom("mode", Type.atom(mode))]));
+
+    it("holds the last ready answer while a later query isn't ready", () => {
+      defineSearch("MyApp.LazySearch");
+      carryRipe(["r1"]);
+
+      renderSearch("MyApp.LazySearch", "ripe");
+      renderSearch("MyApp.LazySearch", "all");
+
+      assert.deepStrictEqual(names(renderedVar("found")), ["banana"]);
+    });
+
+    it("holds no answer from before a plain value", () => {
+      defineSearch("MyApp.LazySearchCleared");
+      carryRipe(["r1"]);
+
+      renderSearch("MyApp.LazySearchCleared", "ripe");
+      renderSearch("MyApp.LazySearchCleared", "none");
+      renderSearch("MyApp.LazySearchCleared", "all");
+
+      assert.deepStrictEqual(renderedVar("found"), Type.list());
+    });
+
+    it("holds no answer of an earlier component under the cid", () => {
+      defineSearch("MyApp.LazySearchAgain");
+      carryRipe(["r1"]);
+
+      renderSearch("MyApp.LazySearchAgain", "ripe");
+      ComponentRegistry.clear();
+      renderSearch("MyApp.LazySearchAgain", "all");
+
+      assert.deepStrictEqual(renderedVar("found"), Type.list());
+    });
+
+    it("holds nil for one row until the query is ready", () => {
+      defineComponent("MyApp.LazyFirst", {
+        derived: [
+          derivedEntry("first", Type.alias(ROW), [], () =>
+            one(Type.alias(ROW)),
+          ),
+        ],
+      });
+
+      render(statefulNode("MyApp.LazyFirst"));
+
+      assert.deepStrictEqual(renderedVar("first"), Type.nil());
+    });
+
+    it("holds nil for a count until the page carries it", () => {
+      defineComponent("MyApp.LazyTotal", {
+        derived: [
+          derivedEntry("total", Type.atom("integer"), [], () =>
+            count(Type.alias(ROW)),
+          ),
+        ],
+      });
+
+      render(statefulNode("MyApp.LazyTotal"));
+
+      assert.deepStrictEqual(renderedVar("total"), Type.nil());
+    });
+  });
+
   describe("checks", () => {
     it("raises on a value of another type", () => {
       defineComponent("MyApp.WrongType", {

@@ -2810,6 +2810,9 @@ export default class Hologram {
       mountData = Hologram.#loadMountData();
     } else {
       $.#shouldLoadMountData = true;
+
+      // A restored page has no mount data to take in, which is what drops them otherwise.
+      Hologram.dataLayer?.dropAnswers();
     }
 
     if (!isPageModuleRegistered) {

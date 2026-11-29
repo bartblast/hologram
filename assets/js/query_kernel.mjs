@@ -91,6 +91,23 @@ export default class QueryKernel {
     }
   }
 
+  // Answers the term with the held rows of the given ids, in their order, rather than with the
+  // rows it matches: nodes for a set, one node or null for a single-result query. A row not held
+  // is left out. What each row includes is the term's, read over what is held now.
+  static runIds(term, ids) {
+    const context = QueryKernel.#newContext();
+
+    const rows = ids
+      .map((id) => LocalDatabase.getRow(term.entity, id))
+      .filter((row) => row !== null);
+
+    if (term.cardinality === "one") {
+      return rows.length > 0 ? QueryKernel.#node(rows[0], term, context) : null;
+    }
+
+    return rows.map((row) => QueryKernel.#node(row, term, context));
+  }
+
   // The held rows of the set a chain of relationships reaches from the given row, each once, read
   // the way a quantifier's source reads them - for a reader answering a quantifier over
   // relationships outside a run, like a permission check.

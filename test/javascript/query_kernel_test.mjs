@@ -837,6 +837,81 @@ describe("QueryKernel", () => {
     });
   });
 
+  describe("runIds()", () => {
+    const PROJECT = "MyApp.Project";
+    const TASK = "MyApp.Task";
+
+    const term = (overrides = {}) => ({
+      cardinality: "set",
+      entity: TASK,
+      filter: [["title", "==", "ada"]],
+      include: {},
+      skip: null,
+      sort: [["id", "asc"]],
+      take: 1,
+      ...overrides,
+    });
+
+    const ids = (nodes) => nodes.map((node) => node.row.id);
+
+    beforeEach(() => {
+      globalThis.Hologram.sync = {
+        model: {
+          [PROJECT]: {
+            attributes: {id: "id"},
+            enumValues: {},
+            relationships: {},
+            serverOnly: [],
+          },
+          [TASK]: {
+            attributes: {id: "id", title: "string"},
+            enumValues: {},
+            relationships: {project: {toMany: false, type: PROJECT}},
+            serverOnly: [],
+          },
+        },
+      };
+
+      LocalDatabase.reset();
+      Model.reset();
+
+      LocalDatabase.putRow(PROJECT, {id: "p1"});
+      LocalDatabase.putRow(TASK, {id: "t1", project_id: "p1", title: "ada"});
+      LocalDatabase.putRow(TASK, {id: "t2", project_id: null, title: "bob"});
+    });
+
+    it("answers the rows of the given ids in their order, matching or not", () => {
+      assert.deepEqual(ids(QueryKernel.runIds(term(), ["t2", "t1"])), [
+        "t2",
+        "t1",
+      ]);
+    });
+
+    it("leaves out a row that isn't held", () => {
+      assert.deepEqual(ids(QueryKernel.runIds(term(), ["t9", "t1"])), ["t1"]);
+    });
+
+    it("fills what the term includes", () => {
+      const including = term({
+        include: {project: {...term(), entity: PROJECT, filter: []}},
+      });
+
+      const [node] = QueryKernel.runIds(including, ["t1"]);
+
+      assert.equal(node.includes.project.row.id, "p1");
+    });
+
+    it("answers one node for a query of one row", () => {
+      const node = QueryKernel.runIds(term({cardinality: "one"}), ["t2"]);
+
+      assert.equal(node.row.id, "t2");
+    });
+
+    it("answers null for a query of one row with none held", () => {
+      assert.isNull(QueryKernel.runIds(term({cardinality: "one"}), ["t9"]));
+    });
+  });
+
   // Mirrors the interpreter's "run/3 - inverse includes" describe case for case, then the cases only
   // a client has: writes it has not sent yet, folded into what an inverse reads.
   describe("run() - inverse includes", () => {

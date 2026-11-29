@@ -310,6 +310,7 @@ export default class Renderer {
       Erlang_Maps["get/2"](Type.atom("state"), componentStruct),
       Type.map(),
       false,
+      cid,
     );
 
     ComponentRegistry.putComponentDerived(cid, derived);
@@ -525,6 +526,7 @@ export default class Renderer {
         ComponentRegistry.getComponentState(cid),
         Type.map(),
         false,
+        cid,
       ),
     );
 
@@ -1426,6 +1428,8 @@ export default class Renderer {
   // any other result is checked against the field's type. Returns the computed values with the new
   // ones added.
   //
+  // The cid is the component's, or null for one rendered without a cid.
+  //
   // WARNING: must match compute/6 on the server, messages included - but for a value each tier
   // spells with its own inspect, which spell structs and the key order of maps differently, for a
   // claim of trust, which the client's trust/1 refuses in its own words where the field's function
@@ -1439,6 +1443,7 @@ export default class Renderer {
     state,
     computed,
     stateless,
+    cid = null,
   ) {
     if (entries.length === 0) {
       return computed;
@@ -1461,12 +1466,13 @@ export default class Renderer {
         ),
       );
 
-      const value = Renderer.#derivedValue(
+      const {value} = Renderer.#derivedValue(
         Interpreter.callAnonymousFunction(entry.function, args),
         entry,
         moduleProxy,
         module,
         args,
+        cid,
       );
 
       acc = Erlang_Maps["put/3"](entry.name, value, acc);
@@ -1688,7 +1694,10 @@ export default class Renderer {
   // The data layer answers the query (see DataLayer.answerDerivedQuery). The handle is read without
   // `?.`: a query reads rows of entity types, which only a build that declares them has, and that
   // build ships the data layer.
-  static #derivedValue(value, entry, moduleProxy, module, args) {
+  //
+  // Returns {ready, value}: a query's answer may not be ready yet (see
+  // DataLayer.answerDerivedQuery), any other value is.
+  static #derivedValue(value, entry, moduleProxy, module, args, cid) {
     if (Renderer.#isDerivedQuery(value, entry.type)) {
       const term = Hologram.dataLayer.normalizeQuery(value);
 
@@ -1696,6 +1705,7 @@ export default class Renderer {
       Renderer.#validateDerivedQuery(term, entry, module);
 
       return Hologram.dataLayer.answerDerivedQuery(
+        cid,
         module,
         entry.name,
         args,
@@ -1705,7 +1715,9 @@ export default class Renderer {
 
     Renderer.#validateDerivedValueType(value, entry, module);
 
-    return value;
+    Hologram.dataLayer?.forgetAnswer(cid, module, entry.name);
+
+    return {ready: true, value};
   }
 
   static #determineInputType(tagName, attrs) {
@@ -2692,6 +2704,13 @@ export default class Renderer {
       const afterInit = entries.filter((entry) => entry.readsState);
       const stateDefaults = Renderer.#getStateDefaults(moduleProxy);
 
+      // A new component starts with no last answers, also under a cid another one had.
+      const module = Interpreter.moduleExName(moduleProxy.__exModule__);
+
+      for (const entry of entries) {
+        Hologram.dataLayer?.forgetAnswer(cid, module, entry.name);
+      }
+
       const computedBeforeInit = Renderer.#computeDerived(
         moduleProxy,
         beforeInit,
@@ -2699,6 +2718,7 @@ export default class Renderer {
         stateDefaults,
         Type.map(),
         false,
+        cid,
       );
 
       const initialComponentStruct = Type.componentStruct({
@@ -2735,6 +2755,7 @@ export default class Renderer {
         initState,
         computedBeforeInit,
         false,
+        cid,
       );
 
       componentStruct = Erlang_Maps["put/3"](
@@ -4259,6 +4280,7 @@ export default class Renderer {
         componentState,
         Type.map(),
         false,
+        cid,
       );
 
     // Written even for a component that declares none, since the write is what tells

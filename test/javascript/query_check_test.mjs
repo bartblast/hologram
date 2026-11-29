@@ -281,6 +281,51 @@ describe("QueryCheck", () => {
     });
   });
 
+  describe("readTypes()", () => {
+    it("lists the type of the query and the types its includes reach, each once", () => {
+      const query = term(OWNER, {
+        include: {secret: term(SECRET), secrets: term(SECRET)},
+      });
+
+      assert.deepStrictEqual(QueryCheck.readTypes(query).sort(), [
+        OWNER,
+        SECRET,
+      ]);
+    });
+
+    it("lists a type the bundle's model doesn't hold", () => {
+      assert.deepStrictEqual(QueryCheck.readTypes(term("MyApp.Nope")), [
+        "MyApp.Nope",
+      ]);
+    });
+  });
+
+  describe("includeTypes()", () => {
+    it("lists nothing for a query with no includes", () => {
+      assert.deepStrictEqual(QueryCheck.includeTypes(term(OWNER)), []);
+    });
+
+    it("lists the types the includes reach, each once", () => {
+      const query = term(OWNER, {
+        include: {secret: term(SECRET), secrets: term(SECRET)},
+      });
+
+      assert.deepStrictEqual(QueryCheck.includeTypes(query), [SECRET]);
+    });
+
+    it("leaves out a type only the filter reads", () => {
+      const query = term(OWNER, {
+        filter: [[["secret", "label"], "==", "x"]],
+      });
+
+      assert.deepStrictEqual(QueryCheck.includeTypes(query), []);
+    });
+
+    it("lists nothing for a type the bundle's model doesn't hold", () => {
+      assert.deepStrictEqual(QueryCheck.includeTypes(term("MyApp.Nope")), []);
+    });
+  });
+
   describe("refusal()", () => {
     it("passes a query naming no server-only attribute", () => {
       assert.isNull(

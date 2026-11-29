@@ -138,6 +138,13 @@ export default class LocalDatabase {
   // carried stay held, and a reset wipes it with them.
   static #queries = new Map();
 
+  // The last ready answer of each derived field reading a lazy type, by the field's slot (see
+  // DataLayer.answerDerivedQuery): the key of the query it answered and that query's term, with
+  // the ids of the rows it answered with (rootIds), or the number for a count. A field whose
+  // current query isn't ready shows it, read over the held rows of those ids, so a row deleted
+  // since leaves it. Wiped by a reset with the rows and by a page mount, kept by a refill.
+  static #answers = new Map();
+
   // type -> relationship -> source id -> Set of the ids its stored set names and the set held here
   // doesn't: a set a page filed is the fresher, so restoring leaves it and the stored one stays as
   // it was. A pair a cut stream left there would come back on a later page load, so a drop naming
@@ -267,6 +274,16 @@ export default class LocalDatabase {
     }
   }
 
+  // The last ready answer kept for the given field slot, or null (see #answers).
+  static keptAnswer(slot) {
+    return LocalDatabase.#answers.get(slot) ?? null;
+  }
+
+  // Keeps the given ready answer as the given field slot's last one (see #answers).
+  static keepAnswer(slot, answer) {
+    LocalDatabase.#answers.set(slot, answer);
+  }
+
   // The ids of the rows the lazy query under the given key was answered with, in order, or null
   // when they aren't known.
   static queryRootIds(key) {
@@ -317,6 +334,25 @@ export default class LocalDatabase {
 
   static deleteFact(type, relationship, sourceId, targetId) {
     LocalDatabase.#facts[type]?.[relationship]?.[sourceId]?.delete(targetId);
+  }
+
+  // Drops the last ready answer kept for the given field slot (see #answers).
+  static dropAnswer(slot) {
+    LocalDatabase.#answers.delete(slot);
+  }
+
+  // Drops the last ready answers kept for any but the given field slots (see #answers).
+  static keepAnswersOf(slots) {
+    for (const slot of LocalDatabase.#answers.keys()) {
+      if (!slots.has(slot)) {
+        LocalDatabase.#answers.delete(slot);
+      }
+    }
+  }
+
+  // Drops every last ready answer kept (see #answers).
+  static dropAnswers() {
+    LocalDatabase.#answers.clear();
   }
 
   // A number counted for one user must never answer for another.
@@ -1171,6 +1207,7 @@ export default class LocalDatabase {
     LocalDatabase.#everSyncedAll = false;
     LocalDatabase.#everSyncedTypes = new Set();
     LocalDatabase.#carried = new Set();
+    LocalDatabase.#answers = new Map();
     LocalDatabase.#facts = {};
     LocalDatabase.#finalSeq = null;
     LocalDatabase.#promotedSeqs = new Map();

@@ -5154,6 +5154,7 @@ describe("Hologram", () => {
           dataLayer = {
             closeBatch: sinon.spy(),
             discardBatch: sinon.spy(),
+            dropAnswers: sinon.stub(),
             holdsOtherUser: sinon.stub().returns(true),
             ingestMountData: sinon.spy(),
             pageCounts: () => [],
@@ -5288,6 +5289,27 @@ describe("Hologram", () => {
 
             sinon.assert.notCalled(dataLayer.restore);
             sinon.assert.notCalled(reloadStub);
+          });
+
+          // The answers are the left page's, and no mount data comes to drop them. The drop raises
+          // so the mount stops there, before it registers the page for the tests after.
+          it("drops the last answers at the mount", async () => {
+            dataLayer.dropAnswers.throws(new Error("mount failed"));
+
+            await restore("history-snapshot-answers", "restored-answers");
+
+            sinon.assert.notCalled(dataLayer.dropAnswers);
+
+            try {
+              assert.throws(
+                () => bundleArrives("restored-answers"),
+                "mount failed",
+              );
+            } finally {
+              Hologram.isMounting = false;
+            }
+
+            sinon.assert.calledOnce(dataLayer.dropAnswers);
           });
 
           // A page that never got to mount left its data behind.

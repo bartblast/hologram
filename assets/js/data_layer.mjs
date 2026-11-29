@@ -36,6 +36,10 @@ const QUERY_REFUSALS_LIMIT = 5000;
 // The longest spelling the cache keeps, so that its limit bounds the memory it holds too.
 const QUERY_REFUSAL_KEY_LIMIT = 4096;
 
+// What #readyResult answers for a lazy query that isn't ready, which no result can be: a query of
+// one row answers null when no row matches.
+const NOT_READY = Symbol("not ready");
+
 // The client half of the data layer behind one class: each public static is a place where the
 // runtime hands control to the data layer. The data layer's own modules - the batches, the deltas,
 // the durable store, the local database, the model, the query kernel, the replica, the tabs and
@@ -54,6 +58,13 @@ export default class DataLayer {
   // The keys of the carried counts of the page on screen, which its snapshot saves. Those it arrived
   // with, so that a save before its first render keeps them, and those its renders answered with.
   static #shownCounts = new Set();
+
+  // The slots of the derived fields answered by a lazy query since the last render began (see
+  // answerDerivedQuery).
+  static #answeredSlots = new Set();
+
+  // The slots of those the last finished render showed, or null when the page has had none.
+  static #renderedSlots = null;
 
   // The counts of a restored page that came too early to be filed, which its next save keeps.
   static #unfiledCounts = [];
@@ -99,20 +110,63 @@ export default class DataLayer {
   // Based on run_query!/4
   //
   // Answers the given normalized term a derived field of the given module is defined by, for the
-  // given name. The arguments its function was called with are in the term, as the values it
-  // reads. The result is boxed here and
-  // nowhere else: rows live plain, and this is the boundary where one becomes something a
-  // template can read.
-  static answerDerivedQuery(module, name, args, term) {
+  // given name, in the component under the given cid - null for one rendered without a cid. The
+  // arguments its function was called with are in the term, as the values it reads. Returns
+  // {ready, value}: the value the field holds, and whether it is the answer to the term. The result
+  // is boxed here and nowhere else: rows live plain, and this is the boundary where one becomes
+  // something a template can read.
+  //
+  // A query reading a lazy type is never answered from whatever rows of the type are held, which
+  // are only the ones some query loaded. It is answered once it is ready (see #readyResult), and
+  // until then the field holds its last ready answer, read over the held rows it named, or an empty
+  // one when it has none: [] for a set, nil for one row or a count. Plain values, so a template, a
+  // field computed from it and the type check never see a special one. Only a component with a cid
+  // keeps a last answer, since nothing else tells one render's field from the next's.
+  static answerDerivedQuery(cid, module, name, args, term) {
+    const lazyKey = $.#lazyKey(term);
+
+    const slot =
+      cid === null || lazyKey === null
+        ? null
+        : $.#answerSlot(cid, module, name);
+
+    if (lazyKey === null) {
+      $.forgetAnswer(cid, module, name);
+    }
+
+    if (slot !== null) {
+      $.#answeredSlots.add(slot);
+    }
+
     const carried = $.#carriedCount(module, name, term);
 
     if (carried !== null) {
-      return Type.integer(carried);
+      if (slot !== null) {
+        LocalDatabase.keepAnswer(slot, {count: carried, key: lazyKey});
+      }
+
+      return {ready: true, value: Type.integer(carried)};
     }
 
-    const result = QueryKernel.run(term);
+    if (lazyKey === null) {
+      return {ready: true, value: Model.boxResult(term, QueryKernel.run(term))};
+    }
 
-    return Model.boxResult(term, result);
+    const result = $.#readyResult(lazyKey, term);
+
+    if (result === NOT_READY) {
+      return {ready: false, value: $.#keptValue(slot, term)};
+    }
+
+    if (slot !== null) {
+      LocalDatabase.keepAnswer(slot, {
+        key: lazyKey,
+        rootIds: $.#rootIds(term, result),
+        term,
+      });
+    }
+
+    return {ready: true, value: Model.boxResult(term, result)};
   }
 
   // What the data layer needs before the page mounts: the replica identity, the durable store and
@@ -656,6 +710,22 @@ export default class DataLayer {
     Batches.flush();
   }
 
+  // Drops every last ready answer kept (see answerDerivedQuery): a mounted page never shows what the
+  // page before it did.
+  static dropAnswers() {
+    $.#renderedSlots = null;
+    LocalDatabase.dropAnswers();
+  }
+
+  // Drops the last ready answer kept for the given field (see answerDerivedQuery), once the field
+  // holds a value no lazy query answered, or a new component takes the cid: a later query starts
+  // from no answer rather than from one the field stopped showing.
+  static forgetAnswer(cid, module, name) {
+    if (cid !== null) {
+      LocalDatabase.dropAnswer($.#answerSlot(cid, module, name));
+    }
+  }
+
   // Whether this tab holds writes only in its memory that it can still send, which a reload would
   // lose. A tab stopped over its model, or refused an identity, is left out: only a reload moves it
   // on.
@@ -677,6 +747,8 @@ export default class DataLayer {
   // A bundle built before any of this existed carries neither field - it leaves the database as it
   // was.
   static ingestMountData(mountData) {
+    $.dropAnswers();
+
     $.#shownCounts = new Set(Object.keys(mountData.syncCounts ?? {}));
     $.#unfiledCounts = [];
 
@@ -1056,8 +1128,17 @@ export default class DataLayer {
 
   // Called by every render: the rows the derived fields read are now the ones it computed them
   // from (see rowsChangedSinceRender).
+  //
+  // An action can compute the fields of a component that left the page, so what it kept since the
+  // last finished render goes unless that render showed the field (see rendered).
   static markRendered() {
     SyncStream.rowsChangedSinceRender = false;
+
+    if ($.#renderedSlots !== null) {
+      LocalDatabase.keepAnswersOf($.#renderedSlots);
+    }
+
+    $.#answeredSlots = new Set();
   }
 
   // Based on Stage.normalize/1
@@ -1141,8 +1222,14 @@ export default class DataLayer {
   }
 
   // Called by every render that finished: a tab the server stopped serving says so to the person
-  // (see ReloadNotice).
+  // (see ReloadNotice). The last ready answers of the fields it didn't show go: a component that
+  // left the page, like a closed popup, starts with none when it is shown again.
   static rendered() {
+    $.#renderedSlots = $.#answeredSlots;
+    $.#answeredSlots = new Set();
+
+    LocalDatabase.keepAnswersOf($.#renderedSlots);
+
     ReloadNotice.update(SyncStream.stopReason !== null);
   }
 
@@ -1369,6 +1456,12 @@ export default class DataLayer {
     return Replica.awaitingMint;
   }
 
+  // The slot the last ready answer of the given derived field is kept under, for the component
+  // under the given cid.
+  static #answerSlot(cid, module, name) {
+    return `${Type.encodeMapKey(cid)}/${module}/${name.value}`;
+  }
+
   // What a render that handed a page over counted, for as long as this client's own database cannot
   // count for itself.
   //
@@ -1411,6 +1504,106 @@ export default class DataLayer {
     }
 
     return carried;
+  }
+
+  // Whether the given term asks for one row by its id, which is held, with nothing lazy included:
+  // the row is all of its answer, and a held row gets every change and drop like any other.
+  static #isHeldById(term) {
+    if (
+      term.cardinality !== "one" ||
+      term.filter.length !== 1 ||
+      Number(term.skip ?? 0) !== 0
+    ) {
+      return false;
+    }
+
+    const clause = term.filter[0];
+
+    if (
+      !Array.isArray(clause) ||
+      clause[0] !== "id" ||
+      clause[1] !== "==" ||
+      (typeof clause[2] !== "string" && typeof clause[2] !== "number")
+    ) {
+      return false;
+    }
+
+    return (
+      LocalDatabase.getRow(term.entity, clause[2]) !== null &&
+      !QueryCheck.includeTypes(term).some((type) =>
+        LocalDatabase.isLazyType(type),
+      )
+    );
+  }
+
+  // The field's last ready answer kept under the given slot, read over the held rows it named, or
+  // the empty value of the given term's kind when there is none (see answerDerivedQuery).
+  static #keptValue(slot, term) {
+    const kept = slot === null ? null : LocalDatabase.keptAnswer(slot);
+
+    if (kept === null) {
+      return term.cardinality === "set" ? Type.list() : Type.nil();
+    }
+
+    if (Object.hasOwn(kept, "count")) {
+      return Type.integer(kept.count);
+    }
+
+    return Model.boxResult(
+      kept.term,
+      QueryKernel.runIds(kept.term, kept.rootIds),
+    );
+  }
+
+  // The key of the given term when it reads a lazy type, or null: the term's spelling, without the
+  // module or the field, so fields running one query share it (see QuerySpelling.spell).
+  static #lazyKey(term) {
+    if (
+      !LocalDatabase.hasLazyTypes() ||
+      !QueryCheck.readTypes(term).some((type) => LocalDatabase.isLazyType(type))
+    ) {
+      return null;
+    }
+
+    return QuerySpelling.spell(term);
+  }
+
+  // The answer to the given lazy term under the given key when it is ready, or NOT_READY. It is
+  // ready when it is carried - a page's render answered it in full - or ready, read in full for this
+  // tab, and then it is the rows it was answered with, in their order, when they are known: other
+  // held rows may match it too and shift its window. A count is ready only when it is carried
+  // (see #carriedCount). And a term asking for one held row by its id is ready at once.
+  static #readyResult(key, term) {
+    if (term.cardinality === "count") {
+      return NOT_READY;
+    }
+
+    // Before the carried rows, since a row created or loaded after a render that found none is the
+    // answer all the same.
+    if ($.#isHeldById(term)) {
+      return QueryKernel.run(term);
+    }
+
+    const state = LocalDatabase.queryState(key);
+
+    if (state === "carried" || state === "ready") {
+      const rootIds = LocalDatabase.queryRootIds(key);
+
+      return rootIds === null
+        ? QueryKernel.run(term)
+        : QueryKernel.runIds(term, rootIds);
+    }
+
+    return NOT_READY;
+  }
+
+  // The ids of the rows of the given unboxed result of the given term, in order.
+  static #rootIds(term, result) {
+    if (term.cardinality === "one") {
+      return result === null ? [] : [result.row.id];
+    }
+
+    return result.map((node) => node.row.id);
   }
 }
 

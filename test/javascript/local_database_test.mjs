@@ -349,6 +349,57 @@ describe("LocalDatabase", () => {
     });
   });
 
+  describe("keepAnswer() and keptAnswer()", () => {
+    it("answers null for a slot with no answer kept", () => {
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+    });
+
+    it("keeps each slot's latest answer", () => {
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+      LocalDatabase.keepAnswer("other_slot", {count: 2, key: "b"});
+      LocalDatabase.keepAnswer("my_slot", {count: 3, key: "c"});
+
+      assert.deepStrictEqual(LocalDatabase.keptAnswer("my_slot"), {
+        count: 3,
+        key: "c",
+      });
+    });
+  });
+
+  describe("dropAnswer()", () => {
+    it("drops the answer of the given slot only", () => {
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+      LocalDatabase.keepAnswer("other_slot", {count: 2, key: "b"});
+
+      LocalDatabase.dropAnswer("my_slot");
+
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+      assert.isNotNull(LocalDatabase.keptAnswer("other_slot"));
+    });
+  });
+
+  describe("keepAnswersOf()", () => {
+    it("drops the answers of every slot but the given ones", () => {
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+      LocalDatabase.keepAnswer("other_slot", {count: 2, key: "b"});
+
+      LocalDatabase.keepAnswersOf(new Set(["other_slot"]));
+
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+      assert.isNotNull(LocalDatabase.keptAnswer("other_slot"));
+    });
+  });
+
+  describe("dropAnswers()", () => {
+    it("drops the answers of every slot", () => {
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+
+      LocalDatabase.dropAnswers();
+
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+    });
+  });
+
   describe("queryRootIds()", () => {
     it("answers the ids of the rows a carried query was answered with, in order", () => {
       LocalDatabase.carryQueries({'{"a":1}': ["r2", "r1"]});
@@ -2998,6 +3049,14 @@ describe("LocalDatabase", () => {
   });
 
   describe("reset()", () => {
+    it("drops the answers kept for derived fields", () => {
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+
+      LocalDatabase.reset();
+
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+    });
+
     it("drops the queries a page carried", () => {
       LocalDatabase.carryQueries({'{"a":1}': []});
 

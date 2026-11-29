@@ -41,11 +41,7 @@ export default class QueryCheck {
 
     const syncedSet = new Set(synced);
 
-    const readTypes = Model.isEntityType(term.entity)
-      ? QueryCheck.#readTypes(term, new Set())
-      : [term.entity];
-
-    const unsynced = [...new Set(readTypes)]
+    const unsynced = QueryCheck.readTypes(term)
       .filter((type) => !syncedSet.has(type))
       .sort();
 
@@ -56,6 +52,36 @@ export default class QueryCheck {
     const rows = unsynced.length === 1 ? "its rows" : "their rows";
 
     return `reads ${unsynced.join(", ")}, which browser code never names, so sync never sends ${rows} - name the entity type, or the relationship or derived field leading to it, as written in browser code, like include(project) or %Project{}`;
+  }
+
+  // Based on Hologram.Sync.Window.entity_types/1
+  //
+  // The entity types the given normalized query term reads: its own, the ones its paths,
+  // quantifiers, derived fields and includes reach, each once. The walk unsyncedRefusal checks.
+  static readTypes(term) {
+    return Model.isEntityType(term.entity)
+      ? [...new Set(QueryCheck.#readTypes(term, new Set()))]
+      : [term.entity];
+  }
+
+  // The entity types the includes of the given normalized query term read, each once - the rows
+  // a row of its answer embeds.
+  static includeTypes(term) {
+    if (!Model.isEntityType(term.entity)) {
+      return [];
+    }
+
+    const seen = new Set();
+
+    const derivedTypes = Object.keys(term.include).flatMap((name) =>
+      QueryCheck.#derivedTypes(term.entity, name, seen),
+    );
+
+    const subTermTypes = QueryCheck.#subTerms(term).flatMap((subTerm) =>
+      QueryCheck.#readTypes(subTerm, seen),
+    );
+
+    return [...new Set([...derivedTypes, ...subTermTypes])];
   }
 
   // Based on the chains Hologram.Query.Stage's relationship_chains/1 lists: the relationships each
