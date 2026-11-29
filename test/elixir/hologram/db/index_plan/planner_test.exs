@@ -19,11 +19,18 @@ defmodule Hologram.DB.IndexPlan.PlannerTest do
   # is the one the plan reads. The tables are empty, so the planner would scan them otherwise.
   # Unnamed, so the statement is planned with its values, as the runner's are.
   defp explain(query, policy \\ nil, settings \\ []) do
-    mapping = DB.mapping()
     term = Stage.normalize(query)
 
+    explain_planned(term, term, policy, settings)
+  end
+
+  # As explain/3, but with the plan's indexes the ones the given planned term needs - a term with a
+  # placeholder the run term binds.
+  defp explain_planned(planned_term, term, policy, settings) do
+    mapping = DB.mapping()
+
     plan =
-      term
+      planned_term
       |> IndexPlan.needs(mapping, policy)
       |> IndexPlan.select(mapping)
 
@@ -144,6 +151,37 @@ defmodule Hologram.DB.IndexPlan.PlannerTest do
 
     assert read_index_names(nodes) == [index_name]
     refute "Sort" in node_types(nodes)
+  end
+
+  test "reads a bounded descending sort on a column that can be nil in the index's order" do
+    query =
+      Module2
+      |> sort(b: :desc)
+      |> take(5)
+
+    {[index_name], nodes} = explain(query, nil, ["enable_sort = off"])
+
+    assert read_index_names(nodes) == [index_name]
+    refute "Sort" in node_types(nodes)
+  end
+
+  test "reads a bounded sort with a placeholder direction on a column that can be nil in the index's order, either way" do
+    planned = %{Stage.normalize(Module2) | sort: [{:b, {:placeholder, :dir}}], take: 5}
+
+    for direction <- [:asc, :desc] do
+      query =
+        Module2
+        |> sort(b: ^direction)
+        |> take(5)
+        |> Stage.normalize()
+
+      {index_names, nodes} = explain_planned(planned, query, nil, ["enable_sort = off"])
+
+      assert length(index_names) == 2
+      assert [index_name] = read_index_names(nodes)
+      assert index_name in index_names
+      refute "Sort" in node_types(nodes)
+    end
   end
 
   test "reads the related rows of an inverse level through the plan's index" do

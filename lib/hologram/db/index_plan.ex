@@ -137,7 +137,8 @@ defmodule Hologram.DB.IndexPlan do
   @doc """
   Returns the names of the indexes of the given schema (see `Hologram.DB.Introspection.schema/0`)
   the index plan owns: the plain btree ones named `...$idx` that aren't unique, ascending columns
-  with or without NULLS FIRST. Introspection marks any other shape with `:non_plain`. One under another name is the drift check's.
+  with or without NULLS FIRST. Introspection marks any other shape with `:non_plain`. One under
+  another name is the drift check's.
   """
   @spec owned_index_names(%{atom => any}) :: MapSet.t(String.t())
   def owned_index_names(schema) do
@@ -252,23 +253,27 @@ defmodule Hologram.DB.IndexPlan do
   @doc """
   Returns the indexes that serve the given access needs over the tables of the given mapping, as
   `%{table => %{name => %{columns:, nulls_distinct: true, unique: false}}}`, the shape
-  `Hologram.DB.Schema` holds indexes in - the same plan whatever order the needs come in.
+  `Hologram.DB.Schema` holds indexes in, with :nulls_first listing in column order the columns an
+  index holds NULLS FIRST when it holds any - the same plan whatever order the needs come in.
 
   An index serves a need when its first columns are the need's equality columns in any order,
-  followed by its range column, then by its order columns. The primary key and the model's unique
-  indexes count, so a need they serve adds nothing. The others are merged into as few indexes as
-  serve them all, greedily: taken from the fewest equality columns up, a need extends an index
-  whose columns are all among its equality columns, with the rest of them sorted by name, then its
-  range and order columns - the largest such index, the first created among equals - and otherwise
-  starts one of its own. An index whose columns lead another's
-  is dropped, the longer one serving all it does. A need naming a table or a column the mapping
-  doesn't hold is left out, since a live reload reconciles the model before the build writes fresh
-  needs, and so is one naming a raw string column: no plan index ever holds one.
+  followed by its range column, then by its order columns, each of those NULLS FIRST exactly when
+  the need marks it in :nulls_first. The primary key and the model's unique indexes count, holding
+  no column NULLS FIRST, so a need they serve adds nothing. The others are merged into as few
+  indexes as serve them all, greedily: taken from the fewest equality columns up, a need extends an
+  index whose columns are all among its equality columns, with the rest of them sorted by name,
+  then its range and order columns, NULLS FIRST where it marks them - the largest such index, the
+  first created among equals - and otherwise starts one of its own. An index whose columns lead
+  another's, holding those columns NULLS FIRST as the longer one does, is dropped, the longer one
+  serving all it does. A need naming a table or a column the mapping doesn't hold is left out,
+  since a live reload reconciles the model before the build writes fresh needs, and so is one
+  naming a raw string column: no plan index ever holds one.
 
-  Each index is named `<table segments>_<columns>_$idx`, fitted the way every derived name is (see
-  `Hologram.DB.Mapper.fit_identifier/3`). Of two indexes of one table deriving one name, the first by
-  its columns keeps it and each other one carries a 4-byte digest of its columns after them. Raises
-  Hologram.CompileError when indexes of two tables derive the same name.
+  Each index is named `<table segments>_<columns>_$idx`, a column it holds NULLS FIRST as
+  `<column>$nf`, fitted the way every derived name is (see `Hologram.DB.Mapper.fit_identifier/3`).
+  Of two indexes of one table deriving one name, the first by its name segments keeps it and each
+  other one carries a 4-byte digest of its segments after them. Raises Hologram.CompileError when
+  indexes of two tables derive the same name.
   """
   @spec select(list(need), %{module => %{atom => any}}) :: %{String.t() => %{String.t() => map}}
   def select(needs, mapping) do
@@ -290,16 +295,24 @@ defmodule Hologram.DB.IndexPlan do
         |> Enum.map(&within_column_limit/1)
         |> Enum.uniq()
         |> without_prefixes()
-        |> Enum.map(& &1.columns)
         |> name_indexes(table, table_info)
       end)
 
     validate_names!(indexes)
 
-    Enum.reduce(indexes, %{}, fn {table, name, columns, _declaration}, acc ->
-      definition = %{columns: columns, nulls_distinct: true, unique: false}
+    Enum.reduce(indexes, %{}, fn {table, name, index, _declaration}, acc ->
+      definition = index_definition(index)
       Map.update(acc, table, %{name => definition}, &Map.put(&1, name, definition))
     end)
+  end
+
+  defp index_definition(index) do
+    definition = %{columns: index.columns, nulls_distinct: true, unique: false}
+
+    case Enum.filter(index.columns, &MapSet.member?(index.nulls_first, &1)) do
+      [] -> definition
+      nulls_first -> Map.put(definition, :nulls_first, nulls_first)
+    end
   end
 
   # The read rules join the statement as one OR group of their alternatives, ANDed with the filter -
@@ -455,39 +468,52 @@ defmodule Hologram.DB.IndexPlan do
 
   # By the fewest equality columns first, since an index can grow from them to serve more - the
   # rest of the rank only makes it a total order, so the plan never depends on the needs' order.
-  defp need_rank(need),
-    do: {MapSet.size(need.eq), Enum.sort(need.eq), need.range || "", need.order}
+  defp need_rank(need) do
+    {MapSet.size(need.eq), Enum.sort(need.eq), need.range || "", need.order,
+     Enum.sort(need.nulls_first)}
+  end
 
   # Places a need into the indexes chosen so far, newest first: served by a key or a chosen index,
-  # extending the largest chosen index it can, or as an index of its own.
+  # extending the largest chosen index it can, or as an index of its own. A key holds no column
+  # NULLS FIRST.
   defp place_need(need, chosen, keys) do
     cond do
-      Enum.any?(keys, &serves?(&1, need)) or Enum.any?(chosen, &serves?(&1.columns, need)) ->
+      Enum.any?(keys, &serves?(%{columns: &1, nulls_first: MapSet.new()}, need)) or
+          Enum.any?(chosen, &serves?(&1, need)) ->
         chosen
 
       extended = extension_target(need, chosen) ->
         Enum.map(chosen, &extended_if(&1, extended, need))
 
       true ->
-        [extend(%{columns: []}, need) | chosen]
+        [extend(%{columns: [], nulls_first: MapSet.new()}, need) | chosen]
     end
   end
 
   # PostgreSQL builds an index of at most 32 columns and refuses a wider one, which would then fail
   # every build. An index's leading columns serve what the whole would, as far as they go, so a
   # wider one keeps its first 32 - only a query naming that many columns at once gets there.
-  defp within_column_limit(index), do: %{index | columns: Enum.take(index.columns, @max_columns)}
+  defp within_column_limit(index) do
+    columns = Enum.take(index.columns, @max_columns)
+
+    %{index | columns: columns, nulls_first: only_columns(index.nulls_first, columns)}
+  end
 
   # An index whose columns lead another's serves nothing the longer one doesn't, since a need reads
-  # only an index's leading columns - as when two needs fix the same columns and their orders nest.
+  # only an index's leading columns - as when two needs fix the same columns and their orders nest -
+  # unless the two hold one of those columns NULLS FIRST differently.
   defp without_prefixes(indexes) do
     Enum.reject(indexes, fn index ->
       Enum.any?(indexes, fn other ->
         length(other.columns) > length(index.columns) and
-          List.starts_with?(other.columns, index.columns)
+          List.starts_with?(other.columns, index.columns) and
+          only_columns(other.nulls_first, index.columns) == index.nulls_first
       end)
     end)
   end
+
+  defp only_columns(nulls_first, columns),
+    do: MapSet.intersection(nulls_first, MapSet.new(columns))
 
   defp extended_if(index, index, need), do: extend(index, need)
 
@@ -506,22 +532,32 @@ defmodule Hologram.DB.IndexPlan do
       |> MapSet.difference(MapSet.new(index.columns))
       |> Enum.sort()
 
-    %{columns: index.columns ++ added_eq ++ List.wrap(need.range) ++ need.order}
+    %{
+      columns: index.columns ++ added_eq ++ List.wrap(need.range) ++ need.order,
+      nulls_first: MapSet.union(index.nulls_first, need.nulls_first)
+    }
   end
 
   # An index serves a need when it leads with the need's equality columns, in any order, then holds
-  # its range column, then its order columns.
-  defp serves?(columns, need) do
+  # its range column, then its order columns - each of those NULLS FIRST exactly when the need marks
+  # it, since Postgres reads an index in order only when its nulls sit where the ordering puts them.
+  # An equality fixes its column, so where its nulls sit doesn't matter.
+  defp serves?(index, need) do
     eq_size = MapSet.size(need.eq)
-    {lead, rest} = Enum.split(columns, eq_size)
+    {lead, rest} = Enum.split(index.columns, eq_size)
+    ordered = List.wrap(need.range) ++ need.order
 
     MapSet.new(lead) == need.eq and length(lead) == eq_size and
-      List.starts_with?(rest, List.wrap(need.range) ++ need.order)
+      List.starts_with?(rest, ordered) and
+      Enum.all?(
+        ordered,
+        &(MapSet.member?(index.nulls_first, &1) == MapSet.member?(need.nulls_first, &1))
+      )
   end
 
   defp collision_declarations(group) do
     group
-    |> Enum.map(fn {_table, _name, _columns, declaration} -> declaration end)
+    |> Enum.map(fn {_table, _name, _index, declaration} -> declaration end)
     |> Enum.sort()
     |> Enum.join(", ")
   end
@@ -572,31 +608,51 @@ defmodule Hologram.DB.IndexPlan do
 
   # Columns join their names with `_`, so two indexes of one table can derive one name -
   # `["public", "id"]` and `["public_id"]`. Nobody declared either, so there is nothing to rename:
-  # the first by its columns keeps the name, and each other one carries a digest of its columns.
-  # A name an index of another table derives stays a collision (see validate_names!/1).
-  defp name_indexes(column_lists, table, table_info) do
-    column_lists
-    |> Enum.group_by(&Mapper.fit_identifier(table_info.segments, &1, "$idx"))
-    |> Enum.sort()
-    |> Enum.flat_map(fn {name, columns_group} ->
-      [first | rest] = Enum.sort(columns_group)
-
-      [{name, first} | Enum.map(rest, &{digested_name(&1, table_info), &1})]
+  # the first by its name segments keeps the name, and each other one carries a digest of them.
+  # A name an index of another table derives stays a collision (see validate_names!/1). A column an
+  # index holds NULLS FIRST names it as `<column>$nf`, so two indexes differing only in that derive
+  # two names.
+  defp name_indexes(indexes, table, table_info) do
+    indexes
+    |> Enum.map(&{name_segments(&1), &1})
+    |> Enum.group_by(fn {segments, _index} ->
+      Mapper.fit_identifier(table_info.segments, segments, "$idx")
     end)
-    |> Enum.map(fn {name, columns} ->
-      declaration = "#{table_info.declaration} by #{Enum.join(columns, ", ")}"
+    |> Enum.sort()
+    |> Enum.flat_map(fn {name, group} ->
+      [{_segments, first} | rest] = Enum.sort_by(group, &elem(&1, 0))
 
-      {table, name, columns, declaration}
+      [
+        {name, first}
+        | Enum.map(rest, fn {segments, index} -> {digested_name(segments, table_info), index} end)
+      ]
+    end)
+    |> Enum.map(fn {name, index} ->
+      declaration = "#{table_info.declaration} by #{declared_columns(index)}"
+
+      {table, name, index, declaration}
     end)
   end
 
-  defp digested_name(columns, table_info) do
+  defp name_segments(index) do
+    Enum.map(index.columns, fn column ->
+      if MapSet.member?(index.nulls_first, column), do: column <> "$nf", else: column
+    end)
+  end
+
+  defp declared_columns(index) do
+    Enum.map_join(index.columns, ", ", fn column ->
+      if MapSet.member?(index.nulls_first, column), do: column <> " NULLS FIRST", else: column
+    end)
+  end
+
+  defp digested_name(segments, table_info) do
     digest =
-      columns
+      segments
       |> Enum.join(",")
       |> CryptographicUtils.short_digest(4)
 
-    Mapper.fit_identifier(table_info.segments, Enum.concat(columns, [digest]), "$idx")
+    Mapper.fit_identifier(table_info.segments, Enum.concat(segments, [digest]), "$idx")
   end
 
   # Index names live in one namespace per schema, across tables. A plan index ends in `$idx`, which
