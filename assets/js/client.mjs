@@ -113,7 +113,7 @@ export default class Client {
   // checked, not just one that moved the tracker: one turned away because the stream serves the
   // previous user names the tag the tracker already holds. Not for a page: a page for another user
   // follows it at mount and then opens a stream that presents the new page's receipts, and a
-  // prefetched one isn't on screen.
+  // prefetched one isn't on screen. A tag another tab posted leads here too (see IdentityBroadcast).
   //
   // Takes what observeIdentity answered.
   static catchUpIdentity({settling}) {

@@ -35,6 +35,10 @@ export default class IdentityTracker {
   // document's own, so this is what tells a period of this document's from another document's.
   static periods = new Set();
 
+  // Called with the new tag each time the tag changes, so that other tabs can be told of it (see
+  // IdentityBroadcast). Null while nothing listens.
+  static onChange = null;
+
   // The tag of the identity the latest response was made for. Null while none is known.
   static tag = null;
 
@@ -94,6 +98,8 @@ export default class IdentityTracker {
       $.tag = tag;
       $.period = Utils.uuidv7();
       $.periods.add($.period);
+
+      $.onChange?.(tag);
     }
 
     return $.period;

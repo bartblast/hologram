@@ -215,8 +215,8 @@ export default class DataLayer {
     return Batches.carryAcrossSuspension(promise);
   }
 
-  // Opens a new stream when a command's or a save's reply names an identity this tab doesn't
-  // follow, and its handshake follows it (see takeHandshake). The server tells every stream of the
+  // Opens a new stream when a command's or a save's reply, or a tag another tab posted (see
+  // IdentityBroadcast), names an identity this tab doesn't follow, and its handshake follows it (see takeHandshake). The server tells every stream of the
   // session of a change, but a stream whose request left with the previous cookie, and which
   // started listening just after the change was told, never hears of it and goes on serving the
   // previous user. When the stream told this tab first, the tags match and nothing is done.
@@ -1153,7 +1153,7 @@ export default class DataLayer {
     }
   }
 
-  // Whether the tab holds a reply's identity no stream has told it of, nor is about to (see
+  // Whether the tab holds an identity no stream has told it of, nor is about to (see
   // catchUpIdentity).
   static #needsCatchUp() {
     const tag = IdentityTracker.tag;

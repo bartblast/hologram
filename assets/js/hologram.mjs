@@ -18,6 +18,7 @@ import GlobalRegistry from "./global_registry.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
 import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
+import IdentityBroadcast from "./identity_broadcast.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import Interpreter from "./interpreter.mjs";
 import JsInterop from "./js_interop.mjs";
@@ -2461,6 +2462,15 @@ export default class Hologram {
         token: globalThis.Hologram.replicaToken,
       },
     });
+
+    // Only with a data layer, whose catch-up is what a tag another tab posts leads to: without one
+    // there is nothing to catch up. And only after its boot, which copies the tracker's tag into the
+    // tag the stream follows: a tag taken in before that would have the first handshake name it as
+    // followed over the previous user's rows, while one taken in after makes the handshake name
+    // another tag than the followed one, which the stream then follows.
+    if (Hologram.dataLayer) {
+      IdentityBroadcast.start();
+    }
 
     App.maybeLoadInstanceId();
     Client.connect(false);
