@@ -587,8 +587,9 @@ defmodule HologramFeatureTests.SyncTest do
 
   # A deploy that changes only policies moves no row and leaves the model hash as it was, so the
   # client's place is the one thing that can say its rows were judged by other rules. The lever is
-  # the server's own policy hash: standing another one in the cache `Policy.hash/0` answers from is
-  # what a node running a build with other rules answers by, provoked without building one.
+  # the hash the server names its rules by in a place: standing another one in the cache
+  # `Policy.cursor_hash/0` answers from is what a node running a build with other rules answers by,
+  # provoked without building one.
   feature "tells a client returning under other rules to start over", %{session: _session} do
     %{public: true, title: "held_under_the_old_rules"}
     |> Document.new()
@@ -609,8 +610,8 @@ defmodule HologramFeatureTests.SyncTest do
     :ok = SyncClient.close(departing_client)
 
     on_exit(&Policy.reset_model_facts_cache/0)
-    :persistent_term.put({Policy, :hash}, "fedcba9876543210fedcba9876543210")
-    assert Policy.hash() == "fedcba9876543210fedcba9876543210"
+    :persistent_term.put({Policy, :cursor_hash}, "fedcba9876543210fedcba9876543210")
+    assert Policy.cursor_hash() == "fedcba9876543210fedcba9876543210"
 
     returning_client = connect(cursor: cursor)
 
