@@ -704,6 +704,9 @@ export default class DataLayer {
       LocalDatabase.actorEntityId = mountData.actorEntityId ?? null;
       Deltas.apply(mountData.syncRows, {insertOnly: true});
 
+      // The lazy queries this render answered, which the rows it read answer in full.
+      LocalDatabase.carryQueries(mountData.syncLazyKeys ?? []);
+
       // A count has no rows behind it, so the rows cannot carry one - the numbers this render
       // answered with travel beside them. They join the ones earlier visits carried rather than
       // replace them: Back or Forward reads no mount data, so a page it returns to has only those.

@@ -426,6 +426,7 @@ defmodule Hologram.Template.Renderer do
           page_params: %{param: "value"},
           sync_count_types: %{},
           sync_counts: %{},
+          sync_lazy_keys: [],
           sync_rows: %{}
         },
         server_struct: %Server{session: %{user_id: 123}},
@@ -442,6 +443,7 @@ defmodule Hologram.Template.Renderer do
             page_params: %{atom => any},
             sync_count_types: %{String.t() => [String.t()]},
             sync_counts: %{String.t() => integer},
+            sync_lazy_keys: [String.t()],
             sync_rows: map
           },
           server_struct: Server.t(),
@@ -563,6 +565,7 @@ defmodule Hologram.Template.Renderer do
       page_params: params,
       sync_count_types: Carry.take_count_types(),
       sync_counts: Carry.take_counts(),
+      sync_lazy_keys: Carry.take_lazy_keys(),
       sync_rows: Carry.take(final_server_struct.user_id)
     }
 
@@ -2262,6 +2265,11 @@ defmodule Hologram.Template.Renderer do
     if is_integer(result) do
       Carry.collect_count(module, name, term, result)
     end
+
+    # A lazy type's rows reach the client only through the queries reading them, so the client is
+    # told which ones this render answered in full, to answer them from the rows it carried until
+    # its own subscription is ready.
+    Carry.collect_lazy_key(term)
 
     if read_term == term, do: result, else: included_as_asked(result, term)
   end

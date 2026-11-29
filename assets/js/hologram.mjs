@@ -1493,6 +1493,7 @@ export default class Hologram {
       subReceiptDrops: Deserializer.deserialize(bootData.subReceiptDrops),
       syncCountTypes: bootData.syncCountTypes,
       syncCounts: bootData.syncCounts,
+      syncLazyKeys: bootData.syncLazyKeys,
       syncRows: bootData.syncRows,
     };
   }
@@ -2741,6 +2742,7 @@ export default class Hologram {
       identityPeriod: IdentityTracker.documentPeriod,
       syncCountTypes: $.#bootData.syncCountTypes,
       syncCounts: $.#bootData.syncCounts,
+      syncLazyKeys: $.#bootData.syncLazyKeys,
       syncRows: $.#bootData.syncRows,
     });
 
@@ -3184,6 +3186,7 @@ export default class Hologram {
       subReceiptDrops: Deserializer.deserialize(payload.subReceiptDrops),
       syncCountTypes: payload.syncCountTypes,
       syncCounts: payload.syncCounts,
+      syncLazyKeys: payload.syncLazyKeys,
       syncRows: payload.syncRows,
     };
 

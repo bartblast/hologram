@@ -607,6 +607,7 @@ defmodule Hologram.ControllerTest do
           page_params: %{key: "value"},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
+          sync_lazy_keys: ["{\"entity\":\"MyApp.Post\"}"],
           sync_rows: %{"posts" => []}
         },
         page_digest: "abcdef1234567890",
@@ -648,6 +649,7 @@ defmodule Hologram.ControllerTest do
                :subReceiptDrops,
                :syncCountTypes,
                :syncCounts,
+               :syncLazyKeys,
                :syncRows
              ]
     end
@@ -692,6 +694,7 @@ defmodule Hologram.ControllerTest do
       assert decoded["replicaToken"] == "my_replica_token"
       assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
       assert decoded["syncCounts"] == %{"posts" => 2}
+      assert decoded["syncLazyKeys"] == [~S|{"entity":"MyApp.Post"}|]
       assert decoded["syncRows"] == %{"posts" => []}
     end
   end
@@ -707,6 +710,7 @@ defmodule Hologram.ControllerTest do
           page_params: %{},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
+          sync_lazy_keys: ["{\"entity\":\"MyApp.Post\"}"],
           sync_rows: %{"posts" => []}
         },
         page_digest: "abcdef1234567890",
@@ -769,6 +773,7 @@ defmodule Hologram.ControllerTest do
 
       assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
       assert decoded["syncCounts"] == %{"posts" => 2}
+      assert decoded["syncLazyKeys"] == [~S|{"entity":"MyApp.Post"}|]
       assert decoded["syncRows"] == %{"posts" => []}
     end
 
@@ -824,6 +829,7 @@ defmodule Hologram.ControllerTest do
                :subReceiptDrops,
                :syncCountTypes,
                :syncCounts,
+               :syncLazyKeys,
                :syncRows,
                :tree,
                :type

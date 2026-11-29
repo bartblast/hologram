@@ -127,6 +127,16 @@ export default class LocalDatabase {
   // The bundle's lazy types (Hologram.sync.lazyTypes) as a set, with the list it was made from.
   static #lazy = {list: null, set: new Set()};
 
+  // The lazy queries this tab knows of, by key (the spelling of the query, see
+  // QuerySpelling.spell), each with its state. A query reading a lazy type can't be answered from
+  // whatever rows of the type are held, since the client holds only the rows its queries loaded.
+  // A carried query is one a page's render answered in full: the rows it read came with the page,
+  // so they are the whole answer until the query's own subscription is ready.
+  //
+  // Not stored and not part of the identity's rows: a refill keeps it, since the rows the render
+  // carried stay held, and a reset wipes it with them.
+  static #queries = new Map();
+
   // type -> relationship -> source id -> Set of the ids its stored set names and the set held here
   // doesn't: a set a page filed is the fresher, so restoring leaves it and the stored one stays as
   // it was. A pair a cut stream left there would come back on a later page load, so a drop naming
@@ -243,6 +253,18 @@ export default class LocalDatabase {
     }
 
     LocalDatabase.#trimCounts(new Set(Object.keys(counts)));
+  }
+
+  // Marks the given lazy queries carried, the ones a page's render answered in full.
+  static carryQueries(keys) {
+    for (const key of keys) {
+      LocalDatabase.#queries.set(key, {state: "carried"});
+    }
+  }
+
+  // The state of the lazy query under the given key, or null for one this tab knows nothing of.
+  static queryState(key) {
+    return LocalDatabase.#queries.get(key)?.state ?? null;
   }
 
   // The given carried counts that are still held and that the client can't count yet, as
@@ -1141,6 +1163,7 @@ export default class LocalDatabase {
     LocalDatabase.#facts = {};
     LocalDatabase.#finalSeq = null;
     LocalDatabase.#promotedSeqs = new Map();
+    LocalDatabase.#queries = new Map();
     LocalDatabase.#storedFactRemovals = [];
     LocalDatabase.#storedOnlyFacts = {};
     LocalDatabase.#syncedAll = false;

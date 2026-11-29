@@ -21,6 +21,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Entity.NotIncluded
   alias Hologram.Entity.ServerOnly
   alias Hologram.Policy
+  alias Hologram.Reflection
   alias Hologram.Server
   alias Hologram.Sync.Carry
   alias Hologram.Sync.FinalSeq
@@ -1056,6 +1057,68 @@ defmodule Hologram.Template.RendererDerivedTest do
 
       assert String.contains?(html, ~s|"syncCounts":{}|)
       assert String.contains?(html, ~s|"syncCountTypes":{}|)
+    end
+  end
+
+  # A lazy type's rows reach the client only through the queries reading them, so the page names
+  # the queries its render answered in full, by the query alone.
+  describe "the lazy queries a page hands its client" do
+    setup do
+      setup_page_rendering([
+        {Module167, :dummy_module_167_digest},
+        {Module175, :dummy_module_175_digest}
+      ])
+
+      :ok
+    end
+
+    test "carries the key of each query reading a lazy type" do
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [Entity2])
+      QueryCache.init(nil)
+
+      create_entities()
+
+      boot_data =
+        Module175
+        |> render_page_html()
+        |> boot_data()
+
+      count_prefix = "#{inspect(Module174)}/total/"
+
+      count_keys =
+        boot_data
+        |> Map.fetch!("syncCounts")
+        |> Map.keys()
+        |> Enum.map(&String.replace_prefix(&1, count_prefix, ""))
+        |> Enum.sort()
+
+      assert length(count_keys) == 2
+      assert Map.fetch!(boot_data, "syncLazyKeys") == count_keys
+    end
+
+    test "carries the key of a query whose include reads a lazy type" do
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [Entity2])
+      QueryCache.init(nil)
+
+      assert [key] =
+               Module167
+               |> render_page_html()
+               |> boot_data()
+               |> Map.fetch!("syncLazyKeys")
+
+      assert String.starts_with?(
+               key,
+               ~s|{"cardinality":"set","entity":"#{inspect(Module3)}","filter":[],"include":{"a":{"cardinality":"set","entity":"#{inspect(Entity2)}"|
+             )
+    end
+
+    test "carries no key for a page whose queries read eager types only" do
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [])
+      QueryCache.init(nil)
+
+      html = render_page_html(Module175)
+
+      assert String.contains?(html, ~s|"syncLazyKeys":[]|)
     end
   end
 

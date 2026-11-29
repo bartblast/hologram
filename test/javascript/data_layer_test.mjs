@@ -1094,6 +1094,16 @@ describe("DataLayer", () => {
       });
     });
 
+    it("marks the lazy queries the page answered carried", () => {
+      DataLayer.ingestMountData({
+        actorUserId: null,
+        syncLazyKeys: ['{"a":1}'],
+        syncRows: {},
+      });
+
+      assert.equal(LocalDatabase.queryState('{"a":1}'), "carried");
+    });
+
     // The server sends a user id no user entity can have as it is, beside no entity id.
     it("files a user id no user entity can have beside no entity id", () => {
       DataLayer.ingestMountData({
@@ -2465,6 +2475,21 @@ describe("DataLayer", () => {
         mount("u2");
 
         assert.isTrue(SyncStream.awaitingIdentity);
+      });
+
+      // The previous user's carried queries go with their rows, and then the page files its own.
+      it("marks the lazy queries the page answered carried for the user it follows", () => {
+        LocalDatabase.carryQueries(['{"earlier":1}']);
+
+        DataLayer.ingestMountData({
+          actorUserId: "u2",
+          identityPeriod: IdentityTracker.period,
+          syncLazyKeys: ['{"later":1}'],
+          syncRows: {},
+        });
+
+        assert.isNull(LocalDatabase.queryState('{"earlier":1}'));
+        assert.equal(LocalDatabase.queryState('{"later":1}'), "carried");
       });
 
       // Its response carries no pair.

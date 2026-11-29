@@ -1167,6 +1167,7 @@ defmodule Hologram.Controller do
       subReceiptDrops: serialize_to_fragment(sub_receipt_drops),
       syncCountTypes: mount_data.sync_count_types,
       syncCounts: mount_data.sync_counts,
+      syncLazyKeys: mount_data.sync_lazy_keys,
       syncRows: mount_data.sync_rows
     }
   end

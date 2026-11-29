@@ -333,6 +333,28 @@ describe("LocalDatabase", () => {
     });
   });
 
+  describe("carryQueries()", () => {
+    it("marks each of the given lazy queries carried", () => {
+      LocalDatabase.carryQueries(['{"a":1}', '{"b":2}']);
+
+      assert.equal(LocalDatabase.queryState('{"a":1}'), "carried");
+      assert.equal(LocalDatabase.queryState('{"b":2}'), "carried");
+    });
+
+    it("keeps the queries an earlier page carried", () => {
+      LocalDatabase.carryQueries(['{"a":1}']);
+      LocalDatabase.carryQueries(['{"b":2}']);
+
+      assert.equal(LocalDatabase.queryState('{"a":1}'), "carried");
+    });
+  });
+
+  describe("queryState()", () => {
+    it("answers null for a query this tab knows nothing of", () => {
+      assert.isNull(LocalDatabase.queryState('{"a":1}'));
+    });
+  });
+
   describe("countsLocally()", () => {
     const NOTE = "MyApp.Note";
     const TASK = "MyApp.Task";
@@ -720,6 +742,15 @@ describe("LocalDatabase", () => {
       assert.deepStrictEqual(LocalDatabase.syncCountTypes, {});
       assert.isFalse(LocalDatabase.isAllSynced());
       assert.isFalse(LocalDatabase.isTypeSynced(TASK));
+    });
+
+    // The rows the render carried stay held, so they still answer its queries.
+    it("keeps the queries a page carried", () => {
+      LocalDatabase.carryQueries(['{"a":1}']);
+
+      LocalDatabase.beginRefill();
+
+      assert.equal(LocalDatabase.queryState('{"a":1}'), "carried");
     });
 
     it("keeps a count the client can't count yet", () => {
@@ -2946,6 +2977,14 @@ describe("LocalDatabase", () => {
   });
 
   describe("reset()", () => {
+    it("drops the queries a page carried", () => {
+      LocalDatabase.carryQueries(['{"a":1}']);
+
+      LocalDatabase.reset();
+
+      assert.isNull(LocalDatabase.queryState('{"a":1}'));
+    });
+
     it("drops the rows, the facts, the completeness marks and what a page carried", () => {
       LocalDatabase.putRow("MyApp.Task", {id: "t1", title: "Draft copy"});
       LocalDatabase.addFact("MyApp.Project", "tasks", "p1", "t1");
