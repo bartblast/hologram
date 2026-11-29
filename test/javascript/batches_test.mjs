@@ -210,6 +210,102 @@ describe("Batches", () => {
       }
     });
 
+    // A read created before a frame's transaction sees the record unmarked, and the frame finds no
+    // held batch to mark: the batch the read takes up is landed against the frames handled while
+    // it was in flight.
+    describe("frames landed while the queue is read", () => {
+      const ROW = `${TODO} t1`;
+
+      const record = (seq) => ({
+        actorUserId: null,
+        landed: [],
+        seq,
+        writes: [creating("t1", "stored")],
+      });
+
+      let landedAtSend;
+
+      beforeEach(() => {
+        landedAtSend = [];
+
+        // A stored batch only goes out under the stored identity.
+        sinon.stub(Durability, "holdsIdentity").returns(true);
+
+        sendStub.callsFake(async (batch) => {
+          landedAtSend.push(batch.isLanded(0));
+
+          return confirmed();
+        });
+      });
+
+      const reading = () => {
+        let resolve;
+
+        const stub = sinon.stub(Durability, "queuedBatches");
+        stub.onFirstCall().returns(new Promise((done) => (resolve = done)));
+        stub.resolves([]);
+
+        return (records) => resolve(records);
+      };
+
+      it("lands the batch the read takes up", async () => {
+        const resolve = reading();
+        const flushing = Batches.flush();
+
+        await waitForEventLoop();
+
+        Batches.land(7, new Set([ROW]));
+        resolve([record(7)]);
+
+        await flushing;
+
+        assert.deepStrictEqual(landedAtSend, [true]);
+      });
+
+      it("leaves a batch above the frame's number alone", async () => {
+        const resolve = reading();
+        const flushing = Batches.flush();
+
+        await waitForEventLoop();
+
+        Batches.land(6, new Set([ROW]));
+        resolve([record(7)]);
+
+        await flushing;
+
+        assert.deepStrictEqual(landedAtSend, [false]);
+      });
+
+      // Its marks are in the store by the time the read is created.
+      it("leaves the batch alone when the frame was landed before the read", async () => {
+        Batches.land(7, new Set([ROW]));
+
+        sinon.stub(Durability, "queuedBatches").resolves([record(7)]);
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(landedAtSend, [false]);
+      });
+
+      it("forgets the frames once the read is over", async () => {
+        const resolve = reading();
+        const flushing = Batches.flush();
+
+        await waitForEventLoop();
+
+        Batches.land(7, new Set([ROW]));
+        resolve([]);
+
+        await flushing;
+
+        Durability.queuedBatches.resolves([record(7)]);
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(landedAtSend, [false]);
+      });
+    });
+
     // The first tab's restore writes a fresh pair without waiting, and sends right after: a reload
     // between the two would send the batch again under yet another pair.
     it("sends nothing until the identity written before it is stored", async () => {
