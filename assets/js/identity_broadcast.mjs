@@ -125,9 +125,11 @@ export default class IdentityBroadcast {
           await new Promise((resolve) => setTimeout(resolve, delayMs));
         }
 
-        // The stream can move the tracker while the run waits, which spares the ask.
+        // The stream can move the tracker while the run waits, which spares the ask. Named, so that
+        // an ask this tab already had out, which can have left before the other tab's response, is
+        // followed by another unless the tracker then holds the tag (see Client.settleIdentity).
         if (IdentityTracker.tag === held) {
-          await Client.settleIdentity();
+          await Client.settleIdentity(tag);
         }
 
         if (IdentityTracker.tag !== held) {

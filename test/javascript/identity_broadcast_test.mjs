@@ -350,7 +350,7 @@ describe("IdentityBroadcast", () => {
 
       await IdentityBroadcast.receive("4.bob");
 
-      sinon.assert.calledOnce(settling);
+      sinon.assert.calledOnceWithExactly(settling, "4.bob");
       sinon.assert.notCalled(catchingUp);
     });
 
@@ -369,7 +369,7 @@ describe("IdentityBroadcast", () => {
 
       await IdentityBroadcast.receive("6.bob");
 
-      sinon.assert.calledOnce(settling);
+      sinon.assert.calledOnceWithExactly(settling, "6.bob");
       sinon.assert.calledOnceWithExactly(catchingUp, {settling: null});
       assert.equal(IdentityTracker.tag, "6.bob");
     });
