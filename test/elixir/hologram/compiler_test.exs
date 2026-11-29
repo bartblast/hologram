@@ -3138,6 +3138,16 @@ defmodule Hologram.CompilerTest do
       allow :read, when: report.reviewed == true
     end
 
+    defmodule BakedServerOnlyDefault do
+      use Hologram.Entity
+
+      attribute :label, :string, default: "label-default"
+      attribute :note, :string, optional: true, server_only: true
+      attribute :token, :string, default: "token-default", server_only: true
+
+      allow :read
+    end
+
     defmodule BakedSharedProject do
       use Hologram.Entity
 
@@ -3495,6 +3505,18 @@ defmodule Hologram.CompilerTest do
       js = build_sync_constants_js(sync_constants)
 
       assert String.contains?(js, ~s/"defaults":{"c":Type.atom("x")}/)
+    end
+
+    test "leaves out the default of a server-only attribute" do
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BakedServerOnlyDefault])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(js, ~s/"defaults":{"label":Type.bitstring("label-default")}/)
+      refute String.contains?(js, "token-default")
     end
 
     # A construction naming two of them reports the FIRST, so the order is the refusal's rather
@@ -10401,6 +10423,13 @@ defmodule Hologram.CompilerTest do
       entry = decoded_rules([Entity13])["Hologram.Test.Fixtures.Entity.Module13"]
 
       assert entry["defaults"] == %{"public" => serialized(false)}
+    end
+
+    test "leaves out the default of a server-only attribute" do
+      entity_type = Hologram.CompilerTest.BakedServerOnlyDefault
+      entry = decoded_rules([entity_type])[inspect(entity_type)]
+
+      assert entry["defaults"] == %{"label" => serialized("label-default")}
     end
 
     test "serializes the terms among the constraints" do

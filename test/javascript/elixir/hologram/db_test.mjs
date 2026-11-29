@@ -14,6 +14,7 @@ import Bitstring from "../../../../assets/js/bitstring.mjs";
 import Clock from "../../../../assets/js/clock.mjs";
 import Deltas from "../../../../assets/js/deltas.mjs";
 import Elixir_Hologram_DB from "../../../../assets/js/elixir/hologram/db.mjs";
+import Elixir_Hologram_Entity from "../../../../assets/js/elixir/hologram/entity.mjs";
 import Elixir_Hologram_Query_Stage from "../../../../assets/js/elixir/hologram/query/stage.mjs";
 import {deriveGrantId} from "../../../../assets/js/elixir/hologram/auth.mjs";
 import LocalDatabase from "../../../../assets/js/local_database.mjs";
@@ -458,6 +459,24 @@ describe("Elixir_Hologram_DB", () => {
         "Hologram.MisuseError",
         ":api_token of MyApp.Doc is server-only - a browser cannot write it, set it in a command or a job",
       );
+    });
+
+    it("creates a struct built here of a type with a server-only default", () => {
+      globalThis.Hologram.sync.model[DOC].defaults = {
+        api_token: Type.bitstring("token-default"),
+      };
+
+      Model.reset();
+
+      const entity = Elixir_Hologram_Entity["new/2"](
+        Type.alias(DOC),
+        Type.map([[Type.atom("title"), Type.bitstring("x")]]),
+      );
+
+      const result = create(entity);
+
+      assert.deepStrictEqual(result.data[0], Type.atom("ok"));
+      assert.deepStrictEqual(Batches.current().writes[0].data, {title: "x"});
     });
 
     it("passes over a server-only attribute the row shows as a sentinel", () => {

@@ -5333,10 +5333,16 @@ defmodule Hologram.Compiler do
   # encoder keeps apart, and a struct built on the client has to hold the one that was declared.
   #
   # Only the attributes declaring one are named - an attribute with no default has nothing to
-  # apply, and the reader fills its field the way an absent value is filled anyway.
+  # apply, and the reader fills its field the way an absent value is filled anyway. A server-only
+  # attribute is left out whatever it declares: its default is one of its values, and the client is
+  # sent none of them.
   defp render_defaults(entity_type, encode_term) do
+    server_only_names = Entity.server_only_attribute_names(entity_type)
+
     entity_type.__attributes__()
-    |> Enum.filter(fn {_name, _type, opts} -> Keyword.has_key?(opts, :default) end)
+    |> Enum.filter(fn {name, _type, opts} ->
+      Keyword.has_key?(opts, :default) and name not in server_only_names
+    end)
     |> Enum.map(fn {name, _type, opts} ->
       default =
         opts
@@ -5553,7 +5559,7 @@ defmodule Hologram.Compiler do
   # from the value itself - a date, an enum, an id and a uuid all arrive as strings - so reading
   # one back means knowing the attribute it belongs to, which is what this says. Building one means
   # knowing what the declaration fills in for an attribute nobody set, which is what the defaults
-  # say.
+  # say, but for a server-only attribute, whose default stays on the server.
   #
   # It rides with the bundle rather than with the entity modules, for two reasons. A module says
   # this through functions nothing calls statically, so nothing keeps them: the caller names them
@@ -5561,7 +5567,7 @@ defmodule Hologram.Compiler do
   # bundle, while the database holds every type the app syncs - a row of a type the current page
   # never mentions still has to be read.
   #
-  # Server-only attributes are named here, values and all: what the client holds of one is the
+  # Server-only attributes are named here, without their values: what the client holds of one is the
   # knowledge that it exists and is not for it, which is what lets a read of that field say so
   # rather than answer nil.
   #

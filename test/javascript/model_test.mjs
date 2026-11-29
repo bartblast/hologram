@@ -1659,6 +1659,21 @@ describe("Model", () => {
   });
 
   // The order asserted is Date.compare/2's and DateTime.compare/2's over the same values.
+  describe("serverOnly()", () => {
+    it("builds the sentinel naming the attribute", () => {
+      assert.deepEqual(
+        Model.serverOnly("token"),
+        Type.map([
+          [Type.atom("__struct__"), Type.alias("Hologram.Entity.ServerOnly")],
+          [
+            Type.atom("__meta__"),
+            Type.map([[Type.atom("field"), Type.atom("token")]]),
+          ],
+        ]),
+      );
+    });
+  });
+
   describe("compareTemporal()", () => {
     // Within one year the month and day decide, below 0 and past 9999 as anywhere else, and a year
     // of four digits against a wider one is a comparison of years rather than characters.

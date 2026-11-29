@@ -15,10 +15,17 @@ import Utils from "../../utils.mjs";
 // What it answers is what the server answers, in the same words: every refusal below mirrors one
 // in Hologram.Entity, and the tests are the Elixir ones case for case.
 //
-// One deliberate difference, in MISUSE rather than in behaviour: the original folds its values
-// through Map.new/1, so handing it something that is neither a map nor a keyword list raises
-// Protocol.UndefinedError. Rebuilding that exception here would say more about Enumerable than
-// about entities, so the refusal below names what a caller may pass instead.
+// Two deliberate differences:
+//
+// - In misuse: the original folds its values through Map.new/1, so handing it something that is
+// neither a map nor a keyword list raises Protocol.UndefinedError. Rebuilding that exception here
+// would say more about Enumerable than about entities, so the refusal below names what a caller may
+// pass instead.
+//
+// - In server-only attributes: one nobody set holds the ServerOnly sentinel here, as in a row from
+// the server, where the original fills in its default or nil. The model carries no default of one,
+// and the sentinel stands whether or not it declares one, so a client can't tell which do. The
+// server fills the default in when it makes the row.
 
 // The name every entity field carrying the framework's own state is spelled with. It is settable
 // like any other field, which is what struct!/2 does with it, rather than being one of the
@@ -51,6 +58,10 @@ function attributeValue(entry, given, name) {
 
   if (name === "id") {
     return Elixir_Hologram_Entity["generate_id/0"]();
+  }
+
+  if (entry.serverOnly.has(name)) {
+    return Model.serverOnly(name);
   }
 
   return Model.own(entry.defaults, name) ?? Type.nil();
