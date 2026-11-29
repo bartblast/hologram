@@ -225,6 +225,12 @@ defmodule Hologram.DB.OplogTest do
 
       assert log_id() == nil
     end
+
+    test "raises the error of a pool that turns the read away" do
+      assert_raise DBConnection.ConnectionError, fn ->
+        run_on_refusing_pool(fn -> log_id() end)
+      end
+    end
   end
 
   describe "entry_at/1" do
@@ -364,6 +370,12 @@ defmodule Hologram.DB.OplogTest do
 
       refute holds_place?({seq, tx + 1, inserted_at})
       refute holds_place?({seq, tx, inserted_at + 1})
+    end
+
+    test "raises the error of a pool that turns the read away" do
+      assert_raise DBConnection.ConnectionError, fn ->
+        run_on_refusing_pool(fn -> holds_place?({1, 1, 1}) end)
+      end
     end
   end
 
@@ -591,6 +603,12 @@ defmodule Hologram.DB.OplogTest do
       seq = seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       assert count_after(seq, 10, "seeded") == {0, false}
+    end
+
+    test "raises the error of a pool that turns the read away" do
+      assert_raise DBConnection.ConnectionError, fn ->
+        run_on_refusing_pool(fn -> count_after(0, 10, "seeded") end)
+      end
     end
   end
 
