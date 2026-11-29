@@ -17,6 +17,9 @@ defmodule Hologram.Sync.Pot do
   # | no       | yes  | either  | to drop it, which it no longer holds     |
   # | no       | no   | either  | nothing - not even that the row exists   |
   #
+  # A row of a lazy type (`sync_mode: :lazy`) the client doesn't hold is told nothing either, even
+  # one its user may read: only the queries reading the type send its rows (see `judge_type/4`).
+  #
   # Bar a row the client's own batch created that its user may not read. The client files it once
   # the batch is confirmed, whatever its session was told, so it is told to drop it, by id, which
   # tells the client nothing it doesn't know. One its user may read is handed over whole, like any
@@ -37,6 +40,7 @@ defmodule Hologram.Sync.Pot do
   # client used to hold: that a pair naming it was removed, even one added after it was dropped.
 
   alias Hologram.Entity
+  alias Hologram.Reflection
   alias Hologram.Sync.Fill
   alias Hologram.Sync.Held
   alias Hologram.Sync.PackedIds
@@ -73,8 +77,8 @@ defmodule Hologram.Sync.Pot do
   at all - or, when held isn't trusted, whole again. So a replay is no way to send a frame that
   never arrived.
 
-  Given `trust_held?: false`, every row the user may read is handed over whole, held or not, and
-  none patched: for a batch that may already be in some of what the client holds and not in the
+  Given `trust_held?: false`, every row the user may read is handed over whole, held or not - bar
+  a lazy type's the client doesn't hold - and none patched: for a batch that may already be in some of what the client holds and not in the
   rest, so what it holds of a row can be right while the pairs filed under other rows naming it are
   not. Handing the row over states its sets and tells those pairs.
 
@@ -88,7 +92,8 @@ defmodule Hologram.Sync.Pot do
   Given `created:`, the rows the client's own batches in the part created, per entity type, packed
   (see `Hologram.Sync.Live.parts/7`'s `own_puts`): the client files those itself once their batch
   is confirmed, so the ones the user may not read and the session doesn't take the client to hold
-  are dropped, by id, like a held row the user may no longer read. Judged against the part's
+  are dropped, by id, like a held row the user may no longer read, and the ones it may read are
+  handed over whole, a lazy type's too (see the comment above). Judged against the part's
   `readable` alone, not its `checked`: a catch-up's chunk has the rows an earlier chunk settled taken
   out of both, and a settled row the user may read was handed over, so it is held. They stay out of
   `hidden`, which would drop them again.
@@ -99,7 +104,7 @@ defmodule Hologram.Sync.Pot do
     trust_held? = Keyword.get(opts, :trust_held?, true)
     created = Keyword.get(opts, :created, %{})
 
-    judged = Enum.map(part.checked, &judge_type(&1, pot.held, part, trust_held?))
+    judged = Enum.map(part.checked, &judge_type(&1, pot.held, part, {trust_held?, created}))
 
     appeared =
       Enum.flat_map(judged, fn {_entity_type, appeared, _patched, _unsynced} -> appeared end)
@@ -393,7 +398,12 @@ defmodule Hologram.Sync.Pot do
 
   # How each checked row of one type is judged: the rows handed over whole, the patches, and the
   # ids dropped.
-  defp judge_type({entity_type, packed_ids}, held, part, trust_held?) do
+  #
+  # A row of a lazy type (`sync_mode: :lazy`) the client doesn't hold is not handed over: only the
+  # queries reading the type send its rows, and a batch is no query. Bar a row the client's own batch
+  # created, which it files itself whatever it is told - handed over, it is held, so it gets the
+  # changes and drops a held row gets.
+  defp judge_type({entity_type, packed_ids}, held, part, {trust_held?, created}) do
     {held_packed, _not_held} = Held.split(held, entity_type, packed_ids)
 
     held_ids =
@@ -402,10 +412,16 @@ defmodule Hologram.Sync.Pot do
       |> MapSet.new()
 
     readable = Map.get(part.readable, entity_type, %{})
+    lazy? = Reflection.lazy_entity?(entity_type)
+    created_ids = Map.get(created, entity_type, "")
 
     appeared =
       readable
-      |> Enum.reject(fn {id, _row} -> trust_held? and MapSet.member?(held_ids, id) end)
+      |> Enum.filter(fn {id, _row} ->
+        if MapSet.member?(held_ids, id),
+          do: not trust_held?,
+          else: not lazy? or PackedIds.member?(created_ids, id)
+      end)
       |> Enum.sort_by(fn {id, _row} -> id end)
       |> Enum.map(fn {_id, row} -> row end)
 

@@ -13,7 +13,9 @@ defmodule Hologram.Sync.Fill do
   # Each set holds only the targets the user may read, since an include is read through the
   # target type's own read rules. A to-one adds nothing beside its reference field, and an inverse
   # of a to-one nothing beside the reference fields of its rows. A set whose targets are of a type
-  # sync sends nothing of is left out: it would name rows the browser never gets.
+  # sync sends nothing of is left out: it would name rows the browser never gets. So is one whose
+  # targets are of a lazy type (`sync_mode: :lazy`), which is never filled: only the queries reading
+  # it send its rows, and those bring the pairs with them.
   #
   # The rows and the number saying how far the browser's own batches are in them are read in one
   # snapshot. A frame's number lands the browser's pending batches on the rows that frame carries,
@@ -27,6 +29,7 @@ defmodule Hologram.Sync.Fill do
   alias Hologram.Mutation.Record
   alias Hologram.Query
   alias Hologram.Query.Stage
+  alias Hologram.Reflection
   alias Hologram.Sync.PackedIds
 
   @doc """
@@ -87,19 +90,20 @@ defmodule Hologram.Sync.Fill do
 
   @doc false
   # The sets a row of the given entity type is sent with: its to-many relationships and its inverses
-  # of a to-many whose other end is of one of the given synced types - the ones `term/2` includes.
+  # of a to-many whose other end is of one of the given synced types and isn't lazy - the ones
+  # `term/2` includes.
   @spec set_names(module, MapSet.t(module)) :: list(atom)
   def set_names(entity_type, synced) do
     to_many =
       for {name, [target], _opts} <- entity_type.__relationships__(),
-          MapSet.member?(synced, target),
+          filled?(target, synced),
           do: name
 
     to_many_inverses =
       for {name, _type, _opts} <- entity_type.__inverse_relationships__(),
           inverse = Entity.inverse_relationship(entity_type, name),
           not inverse.reference?,
-          MapSet.member?(synced, inverse.target),
+          filled?(inverse.target, synced),
           do: name
 
     Enum.sort(to_many ++ to_many_inverses)
@@ -108,7 +112,7 @@ defmodule Hologram.Sync.Fill do
   @doc """
   Returns the query term the fill reads the given entity type with: every row of it, with every
   to-many relationship and every inverse of a to-many whose target is one of the given synced
-  types included.
+  types, and not a lazy one, included.
   """
   @spec term(module, list(module)) :: Query.t()
   def term(entity_type, synced_types) do
@@ -117,5 +121,11 @@ defmodule Hologram.Sync.Fill do
     entity_type
     |> set_names(synced)
     |> Enum.reduce(Stage.normalize(entity_type), &Stage.include(&2, &1))
+  end
+
+  # Whether the fill sends every row of the given entity type the user may read: one of the given
+  # synced types, and not one only the queries reading it send rows of.
+  defp filled?(entity_type, synced) do
+    MapSet.member?(synced, entity_type) and not Reflection.lazy_entity?(entity_type)
   end
 end

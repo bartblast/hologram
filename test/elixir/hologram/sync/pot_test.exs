@@ -8,6 +8,7 @@ defmodule Hologram.Sync.PotTest do
   alias Hologram.Sync.PackedIds
   alias Hologram.Sync.Pot
   alias Hologram.Test.Fixtures.Entity.Module30
+  alias Hologram.Test.Fixtures.Entity.Module59, as: Catalog
   alias Hologram.Test.Fixtures.Policy.Module17, as: Project
   alias Hologram.Test.Fixtures.Policy.Module19, as: Label
   alias Hologram.Test.Fixtures.Policy.Module20, as: Task
@@ -567,6 +568,64 @@ defmodule Hologram.Sync.PotTest do
       {news, _told} = decide(Pot.new(), part)
 
       assert news.hidden == []
+    end
+  end
+
+  describe "decide/3 - a lazy type" do
+    test "tells nothing of a row the user may read that the client doesn't hold" do
+      part = part(readable: [%Catalog{id: @id_1, name: "new"}])
+
+      {news, told} = decide(Pot.new(), part)
+
+      assert news.appeared == []
+      assert Held.ids(told.held, Catalog) == []
+    end
+
+    test "tells nothing of a row the client doesn't hold when held isn't trusted" do
+      part = part(readable: [%Catalog{id: @id_1, name: "new"}])
+
+      {news, told} = decide(Pot.new(), part, trust_held?: false)
+
+      assert news.appeared == []
+      assert Held.ids(told.held, Catalog) == []
+    end
+
+    test "patches a held row with the attributes the batch wrote" do
+      catalog = %Catalog{id: @id_1, name: "renamed"}
+      part = part(readable: [catalog], written: %{@id_1 => MapSet.new(["name"])})
+
+      {news, _told} = decide(pot(%{Catalog => [@id_1]}), part)
+
+      assert news.appeared == []
+      assert news.patched == [{catalog, %{name: "renamed"}}]
+    end
+
+    test "hands a held row over whole when held isn't trusted" do
+      part = part(readable: [%Catalog{id: @id_1, name: "new"}, %Catalog{id: @id_2, name: "new"}])
+
+      {news, told} = decide(pot(%{Catalog => [@id_1]}), part, trust_held?: false)
+
+      assert [%Catalog{id: @id_1}] = news.appeared
+      assert Held.ids(told.held, Catalog) == [@id_1]
+    end
+
+    test "drops a held row the user may no longer read" do
+      part = part(unreadable: %{Catalog => [@id_1]})
+
+      {news, told} = decide(pot(%{Catalog => [@id_1]}), part)
+
+      assert news.unsynced == [{@id_1, Catalog}]
+      assert Held.ids(told.held, Catalog) == []
+    end
+
+    # The client files it itself once the batch is confirmed.
+    test "hands a created row the user may read over whole, and holds it" do
+      part = part(readable: [%Catalog{id: @id_1, name: "new"}, %Catalog{id: @id_2, name: "new"}])
+
+      {news, told} = decide(Pot.new(), part, created: created(%{Catalog => [@id_1]}))
+
+      assert [%Catalog{id: @id_1}] = news.appeared
+      assert Held.ids(told.held, Catalog) == [@id_1]
     end
   end
 

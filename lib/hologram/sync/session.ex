@@ -30,6 +30,7 @@ defmodule Hologram.Sync.Session do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Policy.Edges
+  alias Hologram.Reflection
   alias Hologram.Sync.Catchup
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Fill
@@ -402,16 +403,20 @@ defmodule Hologram.Sync.Session do
   # type the user may read when the row is read, and a row of a type read later can be gone or
   # hidden by then and never reach the client - so the rows the sets name that the client never got
   # are kept among the ones it was told to drop, and a later removal of a pair naming one is told.
+  #
+  # A lazy type (`sync_mode: :lazy`) is never filled, nor declared complete: only the queries
+  # reading it send its rows.
   defp fill(state, {edge_seq, _tx, _at} = edge, joined_final) do
     state = %{state | final_seq: max(edge_seq, joined_final), held_below: edge_seq, place: edge}
     synced_types = state.synced_types
+    filled_types = Enum.reject(synced_types, &Reflection.lazy_entity?/1)
 
     page_types =
       state.page_types
-      |> MapSet.intersection(MapSet.new(synced_types))
+      |> MapSet.intersection(MapSet.new(filled_types))
       |> Enum.sort()
 
-    fill_order = page_types ++ (synced_types -- page_types)
+    fill_order = page_types ++ (filled_types -- page_types)
 
     # A session cut while filling reads no further type: nothing it reads would reach the client.
     {filled, named} =
@@ -546,9 +551,13 @@ defmodule Hologram.Sync.Session do
     end
   end
 
+  # A lazy type isn't read: a client holds only the rows of it its queries brought, never every row
+  # its user may read, so what it holds of one is what it says it holds.
   defp read_held(state) do
     held =
-      Enum.reduce(state.synced_types, Held.new(), fn entity_type, acc ->
+      state.synced_types
+      |> Enum.reject(&Reflection.lazy_entity?/1)
+      |> Enum.reduce(Held.new(), fn entity_type, acc ->
         Held.put(acc, entity_type, read_ids(state, entity_type))
       end)
 

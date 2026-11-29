@@ -41,6 +41,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Test.Fixtures.Entity.Module3
   alias Hologram.Test.Fixtures.Entity.Module39
   alias Hologram.Test.Fixtures.Entity.Module40
+  alias Hologram.Test.Fixtures.Entity.Module59, as: LazyModule
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module17, as: PolicyProject
   alias Hologram.Test.Fixtures.Policy.Module19, as: PolicyLabel
@@ -315,6 +316,15 @@ defmodule Hologram.Sync.SessionTest do
     end
   end
 
+  # The deltas the session has sent so far, flushed from the mailbox.
+  defp flush_deltas(acc \\ []) do
+    receive do
+      {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq} -> flush_deltas(acc ++ deltas)
+    after
+      0 -> acc
+    end
+  end
+
   defp await_fill(acc \\ []) do
     receive do
       {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq} -> await_fill(acc ++ deltas)
@@ -482,6 +492,24 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_receive {:sync_synced, :all, _cursor, _final_seq}
       refute_received {:sync_deltas, _cursor, _deltas, _seq, _final_seq}
+    end
+
+    # A client holds only the rows of a lazy type its queries brought, never every row its user
+    # may read.
+    test "reads no held ids of a lazy type" do
+      test_pid = self()
+
+      read_ids = fn entity_type, _actor_user_id ->
+        send(test_pid, {:read_ids, entity_type})
+
+        PackedIds.pack([])
+      end
+
+      start_session!(gap: [], read_ids: read_ids, synced_types: [LazyModule, Module2])
+
+      assert_receive {:sync_synced, :all, _cursor, _final_seq}
+      assert_received {:read_ids, Module2}
+      refute_received {:read_ids, LazyModule}
     end
 
     # Every save at or below the edge ended before the gap was read, so the numbers up to it are
@@ -1861,6 +1889,27 @@ defmodule Hologram.Sync.SessionTest do
                {:types, [PolicyModule5], nil},
                :all
              ]
+    end
+
+    # Only the queries reading a lazy type send its rows, so none is filled, even the page's own.
+    test "fills no lazy type and never says one is complete" do
+      page_types(%{@page => [LazyModule, PolicyModule1]})
+
+      lazy =
+        %{name: "lazy"}
+        |> LazyModule.new()
+        |> DB.create!()
+
+      start_session!(synced_types: [LazyModule, Module2, PolicyModule1, PolicyModule5])
+
+      assert synced_scopes() == [
+               {:types, [PolicyModule1], nil},
+               {:types, [Module2], nil},
+               {:types, [PolicyModule5], nil},
+               :all
+             ]
+
+      refute lazy.id in Enum.map(flush_deltas(), & &1.id)
     end
 
     test "fills every synced type for a build with no page types" do

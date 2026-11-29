@@ -9,6 +9,8 @@ defmodule Hologram.Sync.FillTest do
   alias Hologram.DB.Connection
   alias Hologram.Mutation.Record
   alias Hologram.Query.Stage
+  alias Hologram.Sync.FillTest.EagerNote
+  alias Hologram.Sync.FillTest.LazyLabel
   alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.PackedIds
   alias Hologram.Test.Fixtures.Entity.Module14
@@ -195,6 +197,20 @@ defmodule Hologram.Sync.FillTest do
   end
 
   describe "term/2" do
+    defmodule LazyLabel do
+      use Hologram.Entity, sync_mode: :lazy
+
+      relationship :notes, [Hologram.Sync.FillTest.EagerNote], inverse: labels
+      relationship :pins, [Hologram.Sync.FillTest.EagerNote]
+    end
+
+    defmodule EagerNote do
+      use Hologram.Entity
+
+      relationship :labels, [Hologram.Sync.FillTest.LazyLabel]
+      relationship :pinned_by, [Hologram.Sync.FillTest.LazyLabel], inverse: pins
+    end
+
     test "includes every to-many relationship whose target is synced" do
       assert term(Module28, [Module26, Module28, Module29]) ==
                Module28
@@ -220,6 +236,19 @@ defmodule Hologram.Sync.FillTest do
 
     test "leaves out an inverse of a to-many whose target is not synced" do
       assert term(Module29, [Module29]) == Stage.normalize(Module29)
+    end
+
+    # Only the queries reading a lazy type send its rows, and they bring the pairs with them.
+    test "leaves out a set and an inverse of a to-many whose target is of a lazy type" do
+      assert term(EagerNote, [EagerNote, LazyLabel]) == Stage.normalize(EagerNote)
+    end
+
+    test "includes the sets of a lazy type whose target is of an eager one" do
+      assert term(LazyLabel, [EagerNote, LazyLabel]) ==
+               LazyLabel
+               |> Stage.normalize()
+               |> Stage.include(:notes)
+               |> Stage.include(:pins)
     end
   end
 end
