@@ -14,6 +14,7 @@ defmodule Hologram.Reflection do
     :entity?,
     :policy?,
     :role?,
+    :lazy_entity?,
     :user_entity?,
     :protocol?,
     :protocol_implementation?,
@@ -130,6 +131,7 @@ defmodule Hologram.Reflection do
         entity?: false,
         policy?: false,
         role?: false,
+        lazy_entity?: false,
         user_entity?: false,
         protocol?: false,
         protocol_implementation?: false,
@@ -165,6 +167,7 @@ defmodule Hologram.Reflection do
             entity?: boolean,
             policy?: boolean,
             role?: boolean,
+            lazy_entity?: boolean,
             user_entity?: boolean,
             protocol?: boolean,
             protocol_implementation?: boolean,
@@ -223,6 +226,7 @@ defmodule Hologram.Reflection do
         entity?: {:__is_hologram_entity__, 0} in exports,
         policy?: {:__is_hologram_policy__, 0} in exports,
         role?: {:__is_hologram_role__, 0} in exports,
+        lazy_entity?: {:__is_hologram_lazy_entity__, 0} in exports,
         user_entity?: {:__is_hologram_user_entity__, 0} in exports,
         protocol?: protocol?,
         protocol_implementation?: protocol_implementation?,
@@ -614,6 +618,22 @@ defmodule Hologram.Reflection do
   @spec job?(term) :: boolean
   def job?(term) do
     elixir_module?(term) && has_function?(term, :__is_hologram_job__, 0)
+  end
+
+  @doc """
+  Returns true if the given term is an entity type module declared with sync_mode: :lazy, or false otherwise.
+
+  ## Examples
+
+      iex> lazy_entity?(MyProduct)
+      true
+
+      iex> lazy_entity?(MyPost)
+      false
+  """
+  @spec lazy_entity?(term) :: boolean
+  def lazy_entity?(term) do
+    entity?(term) && has_function?(term, :__is_hologram_lazy_entity__, 0)
   end
 
   @doc """
