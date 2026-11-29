@@ -147,9 +147,10 @@ defmodule HologramFeatureTests.DurabilityTest do
   # record, in the same transaction as the row.
   #
   # The gate is armed on a fresh stream, and the vote's frame is held behind the reconnect's marker
-  # until the answer is in. The later tab is a second one rather than a reload, so the batch it
-  # takes up goes out through the first tab, which holds it unanswered: the server's answer to it
-  # would correct what the later tab shows.
+  # until the answer is in. The later tab is a second one rather than a reload: a reload would send
+  # the batch again, and the server's answer would correct what it shows. The first tab leads and
+  # settled the batch, so it never sends it again (see Batches.adopt), and the later tab goes on
+  # showing what it took up from the store.
   feature "counts a moved counter once when its delete is lost and its frame lands after the answer",
           %{session: session} do
     filled =
@@ -178,24 +179,12 @@ defmodule HologramFeatureTests.DurabilityTest do
 
     assert %Todo{votes: 1} = await_server_votes(1)
 
-    first = tab_handle(answered)
-
-    later =
-      answered
-      |> await_held(~s(event.type === "sync_deltas"))
-      |> release_sync_frames()
-      |> await_durable_writes()
-      |> hold_mutation_requests()
-      |> open_tab(ActionWritesPage)
-      |> await_pending_writes(1)
-      |> assert_text(css("#todos"), "alpha 1")
-
-    later
-    |> focus_tab(first)
-    |> release_mutations()
-
-    later
-    |> await_pending_writes(0)
+    answered
+    |> await_held(~s(event.type === "sync_deltas"))
+    |> release_sync_frames()
+    |> await_durable_writes()
+    |> open_tab(ActionWritesPage)
+    |> await_pending_writes(1)
     |> assert_text(css("#todos"), "alpha 1")
 
     assert [%Todo{votes: 1}] = DB.read(Todo)

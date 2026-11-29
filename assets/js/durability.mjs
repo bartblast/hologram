@@ -696,6 +696,10 @@ export default class Durability {
   // Only the records of this tab's user, the ones it would take up (see Batches.adopt), and only
   // where a mark moved, with the marks a record already holds kept. The counter is not touched,
   // for the reason persistLanded gives.
+  //
+  // The marks go down even when the rows are refused (see #whileOwned), since the queue stays
+  // writable per user: they say what the server's rows hold, and a later fill brings those rows.
+  // Whenever the rows do go down, the marks go down with them.
   static persistFrame(
     records,
     cursor,
@@ -717,11 +721,11 @@ export default class Durability {
       const entities = transaction.objectStore(ENTITIES);
       const meta = transaction.objectStore(META);
 
-      Durability.#whileOwned(transaction, () => {
-        if (marks !== null) {
-          Durability.#landQueued(transaction.objectStore(QUEUE), marks);
-        }
+      if (marks !== null) {
+        Durability.#landQueued(transaction.objectStore(QUEUE), marks);
+      }
 
+      Durability.#whileOwned(transaction, () => {
         for (const record of records) {
           if (record.row === null) {
             entities.delete([record.type, record.id]);

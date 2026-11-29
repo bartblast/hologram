@@ -367,10 +367,9 @@ defmodule HologramFeatureTests.MultiTabTest do
   # that already holds it is the following tab's own delete of the record, or the mark the frame
   # stores on it.
   #
-  # The new leader's read of the queue is held until its frame has landed, since it would otherwise
-  # take the batch up first, and the frame would then mark the batch it holds. Its sends are held
-  # too: the batch it takes up would go out, and the server's answer to it would correct what the
-  # later tab shows.
+  # The new leader's frames are held until the frame is in, so the later tab opens only once that
+  # frame is stored. The new leader settled the batch on its answer, so it never takes it up or sends it
+  # again (see Batches.adopt), and the later tab goes on showing what it took up from the store.
   feature "counts a moved counter once when the leading tab closes with its delete lost",
           %{session: session} do
     filled =
@@ -414,15 +413,12 @@ defmodule HologramFeatureTests.MultiTabTest do
     |> focus_tab(second)
     |> await_pending_writes(0)
     |> await_durable_writes()
-    |> hold_mutation_requests()
     |> hold_sync_frames()
-    |> block_queue()
     |> focus_tab(first)
     |> close_tab(second)
     |> await_leader()
     |> await_held(~s(event.type === "sync_deltas"))
     |> release_sync_frames()
-    |> unblock_store()
     |> await_durable_writes()
     |> open_tab(ActionWritesPage)
     |> assert_text(css("#todos"), "alpha 1")
@@ -432,10 +428,8 @@ defmodule HologramFeatureTests.MultiTabTest do
 
   # The leading tab's delete of a refused batch is lost and the tab closes, so the record stays
   # for a tab loading later to take up and show the refused write again. No frame lands a refused
-  # batch, so only the following tab's own delete of the record keeps it out.
-  #
-  # The new leader's sends are held, since the batch it would take up and send again would be
-  # refused again, and its delete would hide the record from the later tab.
+  # batch, so only the following tab's own delete of the record keeps it out. The new leader
+  # settled the batch on its answer, so it never sends it again (see Batches.adopt).
   feature "keeps a refused write out of a later tab when the leading tab closes with its delete lost",
           %{session: session} do
     %{slug: "taken", title: "taken"}
@@ -471,7 +465,6 @@ defmodule HologramFeatureTests.MultiTabTest do
     later =
       told
       |> await_durable_writes()
-      |> hold_mutation_requests()
       |> focus_tab(first)
       |> close_tab(second)
       |> await_leader()

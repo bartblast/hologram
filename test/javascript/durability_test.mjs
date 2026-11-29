@@ -2296,8 +2296,9 @@ describe("Durability", () => {
         assert.deepStrictEqual(await storedMarks(), [{landed: [], seq: 7}]);
       });
 
-      // The rows stay out, so the marks have to as well.
-      it("marks nothing when the store belongs to another user", async () => {
+      // The rows stay out, but the queue is kept per user and the marks say what the server's rows
+      // hold, which a later fill brings: left unmarked, the record would be folded over them.
+      it("marks this user's record when the store belongs to another user", async () => {
         await Durability.open();
         await Durability.load();
         await storeBatch(7, null);
@@ -2311,7 +2312,7 @@ describe("Durability", () => {
           landing(7),
         );
 
-        assert.deepStrictEqual(await storedMarks(), [{landed: [], seq: 7}]);
+        assert.deepStrictEqual(await storedMarks(), [{landed: [0], seq: 7}]);
         assert.deepStrictEqual(await readAll("entities"), []);
       });
 

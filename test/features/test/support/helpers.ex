@@ -702,30 +702,7 @@ defmodule HologramFeatureTests.Helpers do
   """
   @spec block_store(Wallaby.Session.t()) :: Wallaby.Session.t()
   def block_store(session) do
-    hold_object_stores(session, ["entities", "meta"])
-  end
-
-  @doc """
-  Holds every read and write of this browser's local store that touches its queue of writes, in
-  every tab, until `unblock_store/1`, then returns the `session`. Armed again while it holds, it
-  holds on as it is.
-
-  The same hold as `block_store/1`, over the `queue` object store alone, so the rows, the place and
-  the identity stay free: a frame stored with no landing still lands, and a tab taking the lead
-  still opens its stream, while its read of the queue waits.
-
-  What it buys a test: a frame arriving while a tab's read of the queue is out. That read takes a
-  few milliseconds in the wild, and the frame a server round trip, so the read always wins.
-  """
-  @spec block_queue(Wallaby.Session.t()) :: Wallaby.Session.t()
-  def block_queue(session) do
-    hold_object_stores(session, ["queue"])
-  end
-
-  defp hold_object_stores(session, store_names) do
     script = """
-    const storeNames = arguments[0];
-
     if (globalThis.__hologramStoreBlock?.released === false) {
       return;
     }
@@ -746,9 +723,9 @@ defmodule HologramFeatureTests.Helpers do
 
         gate.db = db;
 
-        const held = db
-          .transaction(storeNames, "readwrite")
-          .objectStore(storeNames[0]);
+        const meta = db
+          .transaction(["entities", "meta"], "readwrite")
+          .objectStore("meta");
 
         // A transaction commits once it has no request left, so the next read is asked for in the
         // callback of the last one, until the test lets go.
@@ -758,7 +735,7 @@ defmodule HologramFeatureTests.Helpers do
             return;
           }
 
-          held.get("cursor").onsuccess = () => {
+          meta.get("cursor").onsuccess = () => {
             gate.active = true;
             read();
           };
@@ -769,7 +746,7 @@ defmodule HologramFeatureTests.Helpers do
     });
     """
 
-    Browser.execute_script(session, script, [store_names])
+    Browser.execute_script(session, script)
 
     await_script(session, "return globalThis.__hologramStoreBlock?.active === true;")
   end
