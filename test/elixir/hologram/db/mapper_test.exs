@@ -1079,6 +1079,30 @@ defmodule Hologram.DB.MapperTest do
       end
     end
 
+    test "derives a nullable system column for a system attribute the term makes optional" do
+      system_attributes =
+        Enum.map(Entity.system_attributes(), fn
+          {:updated_at, type, opts} -> {:updated_at, type, Keyword.put(opts, :optional, true)}
+          system_attribute -> system_attribute
+        end)
+
+      model = %{
+        Model.empty()
+        | entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+          system_attributes: system_attributes,
+          user_entity: Module14
+      }
+
+      mapping = derive_from_model!(model)
+
+      for entity_type <- [Module14, RoleGrant] do
+        columns = Enum.filter(mapping[entity_type].columns, &(&1.source == :system))
+
+        assert Enum.find(columns, &(&1.name == "updated_at")).null == true
+        assert Enum.find(columns, &(&1.name == "created_at")).null == false
+      end
+    end
+
     test "derives a grant store reference from the options the term's fixed shape gives it" do
       role_grant = %{
         RoleGrant.fixed_shape()

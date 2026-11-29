@@ -874,11 +874,12 @@ defmodule Hologram.DB.Mapper do
 
   defp strip_root(segments, _root), do: segments
 
-  # The system columns every row carries beside its id, in the system attributes' order.
+  # The system columns every row carries beside its id, in the system attributes' order. The id
+  # column stays the mapper's own (id_column/0).
   defp stamp_columns(system_attributes, segments) do
     system_attributes
     |> Enum.reject(fn {name, _type, _opts} -> name == :id end)
-    |> Enum.map(fn {name, type, _opts} ->
+    |> Enum.map(fn {name, type, opts} ->
       %{
         name: Atom.to_string(name),
         type: type,
@@ -886,7 +887,7 @@ defmodule Hologram.DB.Mapper do
         collation: nil,
         enum_values: nil,
         default: nil,
-        null: false,
+        null: Keyword.get(opts, :optional) == true,
         references: nil,
         fk_constraint: nil,
         source: :system

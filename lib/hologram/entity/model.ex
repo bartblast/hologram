@@ -133,7 +133,8 @@ defmodule Hologram.Entity.Model do
   :system_attributes is the attributes every row carries beside the ones it declares, the grant
   store's included, in the shape `Hologram.Entity.system_attributes/0` returns, from the running
   Hologram like :role_grant, so the physical mapping derives the system columns a row was written
-  under. A Hologram version that changes them changes every hash. No fold op touches it.
+  under: it takes each one's name, type and optionality from the term, and the id column stays the
+  mapper's own. A Hologram version that changes them changes every hash. No fold op touches it.
   """
   @spec from_modules(list(module), list(module)) :: %{atom => any}
   def from_modules(entity_types, role_modules \\ []) do
