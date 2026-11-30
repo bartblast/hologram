@@ -252,7 +252,7 @@ export default class LocalDatabase {
         LocalDatabase.markCarried(type, id);
 
         if (LocalDatabase.isLazyType(type)) {
-          LocalDatabase.#refilled.add(`${type}${SEPARATOR}${id}`);
+          LocalDatabase.markRefilled(type, id);
         }
       }
     }
@@ -366,7 +366,7 @@ export default class LocalDatabase {
   // This client's own pending batches holding a write of any of the given types that the root ids of
   // the lazy query under the given key don't cover, in the order they were made.
   static uncoveredBatches(key, types) {
-    const appliedSeq = LocalDatabase.#queries.get(key)?.appliedSeq ?? null;
+    const appliedSeq = LocalDatabase.queryAppliedSeq(key);
 
     return Overlay.batchesOf(types).filter(
       (batch) => !LocalDatabase.#covers(appliedSeq, batch),
@@ -387,6 +387,12 @@ export default class LocalDatabase {
   // when they aren't known.
   static queryRootIds(key) {
     return LocalDatabase.#queries.get(key)?.rootIds ?? null;
+  }
+
+  // The number of the last of this client's own batches the server read the lazy query under the
+  // given key with, or null for none or one that isn't known.
+  static queryAppliedSeq(key) {
+    return LocalDatabase.#queries.get(key)?.appliedSeq ?? null;
   }
 
   // The state of the lazy query under the given key, or null for one this tab knows nothing of.
@@ -873,6 +879,16 @@ export default class LocalDatabase {
     );
   }
 
+  // Whether the given row is held only on an earlier word of the server's (see #carried).
+  static isCarried(type, id) {
+    return LocalDatabase.#carried.has(`${type}${SEPARATOR}${id}`);
+  }
+
+  // Whether the given row is held since before a refill (see #refilled).
+  static isRefilled(type, id) {
+    return LocalDatabase.#refilled.has(`${type}${SEPARATOR}${id}`);
+  }
+
   // The held rows of lazy types, as a list of [type, id].
   static lazyRows() {
     return [...LocalDatabase.#lazyTypes()].flatMap((type) =>
@@ -894,7 +910,7 @@ export default class LocalDatabase {
   // given, or its creation for a row never updated: the highest one known, which can still be
   // waiting beside the row (see #waiting).
   static presentedSeq(type, id) {
-    if (LocalDatabase.#refilled.has(`${type}${SEPARATOR}${id}`)) {
+    if (LocalDatabase.isRefilled(type, id)) {
       return null;
     }
 
@@ -929,6 +945,11 @@ export default class LocalDatabase {
   static markPromoted(type, id, seq) {
     LocalDatabase.#promotedSeqs.set(`${type}${SEPARATOR}${id}`, seq);
     LocalDatabase.markCarried(type, id);
+  }
+
+  // A row held since before a refill, in this tab or in the one that handed it over.
+  static markRefilled(type, id) {
+    LocalDatabase.#refilled.add(`${type}${SEPARATOR}${id}`);
   }
 
   static unmarkCarried(type, id) {

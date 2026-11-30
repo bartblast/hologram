@@ -477,6 +477,16 @@ describe("LocalDatabase", () => {
         LocalDatabase.unmarkCarried(TASK, "t1");
         assert.equal(seq(), "5");
       });
+
+      it("is null for a row another tab kept from before a refill", () => {
+        LocalDatabase.putRow(TASK, {id: "t1", server_updated_seq: 5});
+        assert.isFalse(LocalDatabase.isRefilled(TASK, "t1"));
+
+        LocalDatabase.markRefilled(TASK, "t1");
+
+        assert.isTrue(LocalDatabase.isRefilled(TASK, "t1"));
+        assert.isNull(seq());
+      });
     });
   });
 
@@ -697,6 +707,21 @@ describe("LocalDatabase", () => {
         LocalDatabase.uncoveredBatches("my_key", ["MyApp.Note"]),
         [],
       );
+    });
+  });
+
+  describe("queryAppliedSeq()", () => {
+    it("answers the number the query was read with", () => {
+      LocalDatabase.readyQuery("a", ["r1"], 4);
+
+      assert.equal(LocalDatabase.queryAppliedSeq("a"), 4);
+    });
+
+    it("answers null for a carried query, and for one this tab knows nothing of", () => {
+      LocalDatabase.carryQueries({a: ["r1"]});
+
+      assert.isNull(LocalDatabase.queryAppliedSeq("a"));
+      assert.isNull(LocalDatabase.queryAppliedSeq("b"));
     });
   });
 
