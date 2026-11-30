@@ -8,8 +8,8 @@ defmodule Hologram.Migration.HistoryCheck do
   alias Hologram.DB.TermCodec
   alias Hologram.Migration.Value
 
-  # What documents the code. The sources are compared without it.
-  @ignored_attributes [:doc, :moduledoc, :spec]
+  # What documents the code, types included. The sources are compared without it.
+  @ignored_attributes [:doc, :moduledoc, :opaque, :spec, :type, :typedoc, :typep]
 
   @doc """
   Returns the recorded migrations (see `Hologram.DB.ModelHistory.fetch_migrations/0`) that the given
@@ -23,8 +23,9 @@ defmodule Hologram.Migration.HistoryCheck do
   well, when both are there.
 
   The sources are compared as code. The names of the modules they define, the uses of such a name
-  in its own module, and the docs and specs of their functions are left out, and so are comments and
-  formatting.
+  in its own module, and the docs, specs and types are left out, and so are comments, line endings
+  and the layout `mix format` changes. A rewrite of the code itself counts, one that means the same too,
+  like those of `mix format --migrate`.
 
   A recorded version newer than every file is not reported: it's what an older release finds after
   a newer one migrated the database. Neither is one applied after every migration that has a file,
@@ -72,16 +73,19 @@ defmodule Hologram.Migration.HistoryCheck do
     |> TermCodec.encode()
   end
 
+  # A multi-line string holds the line endings of its file, which follow the checkout the build read.
   # Text that doesn't parse, as what an older Elixir took may not, stays text, which equals no code.
   defp comparable_source(text) do
-    case Code.string_to_quoted(text, emit_warnings: false) do
+    lf_text = String.replace(text, "\r\n", "\n")
+
+    case Code.string_to_quoted(lf_text, emit_warnings: false) do
       {:ok, ast} ->
         ast
         |> unname_modules()
         |> Macro.postwalk(&comparable_node/1)
 
       {:error, _reason} ->
-        text
+        lf_text
     end
   end
 

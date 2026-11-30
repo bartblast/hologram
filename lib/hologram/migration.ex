@@ -29,7 +29,8 @@ defmodule Hologram.Migration do
   Once a database has run a migration, its file stays as it is: that database never runs it
   again, so an edit would reach only the databases that haven't run it yet. The database keeps
   the ops and the file's text, and each boot warns of an applied migration whose file no longer
-  matches them or is gone. Comments, formatting and docs may change.
+  matches them or is gone. Comments, docs, specs and types may change, and so may the layout,
+  as `mix format` changes it.
 
   Ops are declarations, recorded where they are written: aliases in an op resolve at that
   line, and an op inside an `if`, a comprehension or other module-body code is recorded

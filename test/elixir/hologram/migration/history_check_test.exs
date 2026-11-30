@@ -321,6 +321,27 @@ defmodule Hologram.Migration.HistoryCheckTest do
       assert report(@fn_body, body) == []
     end
 
+    test "reports nothing for a multi-line string read with other line endings" do
+      body =
+        edit(@fn_body, "@separator \"-\"", """
+        @separator \"\"\"
+        -
+        \"\"\"\
+        """)
+
+      migration = migration(body)
+      crlf_migration = %{migration | source: String.replace(migration.source, "\n", "\r\n")}
+
+      assert changed([record(migration)], [crlf_migration], @hologram_version) == []
+      assert changed([record(crlf_migration)], [migration], @hologram_version) == []
+    end
+
+    test "reports a line break edited to an escaped one of another kind" do
+      body = edit(@fn_body, "@separator \"-\"", ~S(@separator "\n"))
+
+      assert report(body, edit(body, ~S("\n"), ~S("\r\n"))) == [{:edited, @version, @path}]
+    end
+
     test "reports nothing for a renamed module that calls its own function by its name" do
       migration = migration(@fn_body)
       source = edit(migration.source, "-> slug(title)", "-> MyApp.V#{@version}.slug(title)")
@@ -371,6 +392,24 @@ defmodule Hologram.Migration.HistoryCheckTest do
       assert report(recorded_body, body) == []
       assert report(body, edit(body, "Joins", "Hyphenates")) == []
       assert report(body, edit(body, "@moduledoc false", "@moduledoc \"Slugs.\"")) == []
+    end
+
+    test "reports nothing for an added or edited type or typedoc" do
+      types = """
+      @typedoc "A title."
+      @type title :: String.t()
+      @typep slug :: String.t()
+      @opaque words :: {title(), slug()}
+
+      """
+
+      body = types <> @fn_body
+
+      assert report(@fn_body, body) == []
+      assert report(body, edit(body, "A title", "The title")) == []
+      assert report(body, edit(body, "title :: String.t()", "title :: binary()")) == []
+      assert report(body, edit(body, "slug :: String.t()", "slug :: binary()")) == []
+      assert report(body, edit(body, "{title(), slug()}", "{slug(), title()}")) == []
     end
 
     test "reports an edited fn body" do
