@@ -7,6 +7,8 @@ defmodule Hologram.Mutation.Body do
   # configured it with.
 
   # In bytes of the JSON of a batch's writes.
+  # IMPORTANT: Config.maxBatchSize in assets/js/config.mjs is the hand-ported twin, pinned on both
+  # tiers - always update both together.
   @max_batch_size 8_000_000
 
   # Room for the rest of the envelope (the ids, the token and the model hash, a few KB).

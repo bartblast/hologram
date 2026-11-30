@@ -4,6 +4,13 @@ export default class Config {
   static clientFetchTimeoutMs = 3000;
   static fetchPageTimeoutMs = 3000;
 
+  // How many bytes the JSON of a batch's writes may take. A write that would take the batch over it
+  // is refused in the action that makes it.
+  // IMPORTANT: @max_batch_size in Hologram.Mutation.Body is the hand-ported twin, pinned on both
+  // tiers - always update both together ("max_batch_size/0" in
+  // test/elixir/hologram/mutation/body_test.exs, "maxBatchSize" in test/javascript/config_test.mjs).
+  static maxBatchSize = 8_000_000;
+
   // How long a mutation POST may go unanswered before the client gives up on it, on top of the time
   // its body gets to upload (see mutationUploadBytesPerSecond). Policy rather than a measured bound:
   // giving up early costs one resend, which the batch's id makes idempotent, and giving up late
