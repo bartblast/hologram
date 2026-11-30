@@ -267,11 +267,8 @@ defmodule HologramFeatureTests.MutationsTest do
 
     fetch("/hologram/mutation", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Csrf-Token": globalThis.Hologram.csrfToken
-      },
-      body: JSON.stringify(payload)
+      headers: {"X-Csrf-Token": globalThis.Hologram.csrfToken},
+      body: new TextEncoder().encode(JSON.stringify(payload))
     })
       .then((response) => response.ok ? response.json() : {status: response.status})
       .then((json) => { globalThis.__mutationResponse = json; });

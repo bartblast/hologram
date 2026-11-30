@@ -3859,6 +3859,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     } do
       assert {Hologram.AccessDeniedError, :message, 1} in result
       assert {Hologram.AssetNotFoundError, :message, 1} in result
+      assert {Hologram.BatchTooLargeError, :message, 1} in result
       assert {Hologram.MisuseError, :message, 1} in result
       assert {Hologram.WriteError, :message, 1} in result
     end

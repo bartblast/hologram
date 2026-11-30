@@ -670,6 +670,11 @@ export default class DataLayer {
     );
   }
 
+  // Whether a write is on its way to the server right now, which a reload would cut off.
+  static isSending() {
+    return Batches.isSending();
+  }
+
   // Before the first render, so that a prop reading a query answers from the database rather than
   // from nothing - the rows the server read to render this page are the rows those queries need,
   // and they go in through the same ingest the stream uses. Every page visit carries again, which

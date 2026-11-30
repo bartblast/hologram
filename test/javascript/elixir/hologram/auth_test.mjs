@@ -2,6 +2,7 @@
 
 import {
   assert,
+  assertBatchLimit,
   assertBoxedError,
   defineRuntimeGlobals,
   sinon,
@@ -7238,6 +7239,12 @@ describe("grant_role/3", () => {
       "grant_role was called after the signed-in user changed while this action was suspended - writes made for the new user belong in a new action",
     );
   });
+
+  it("raises when the write takes the batch over its size limit", () => {
+    assertBatchLimit(() =>
+      grant(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
+    );
+  });
 });
 
 describe("the trust claim on the grant verbs", () => {
@@ -7641,6 +7648,12 @@ describe("revoke_role/3", () => {
       () => revoke(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
       "Hologram.MisuseError",
       "revoke_role was called after the signed-in user changed while this action was suspended - writes made for the new user belong in a new action",
+    );
+  });
+
+  it("raises when the write takes the batch over its size limit", () => {
+    assertBatchLimit(() =>
+      revoke(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
     );
   });
 });

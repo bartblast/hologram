@@ -3,6 +3,7 @@
 import Bitstring from "../../bitstring.mjs";
 import Clock from "../../clock.mjs";
 import {
+  appendWrites,
   currentBatch,
   isServerOnlySentinel,
   validateChangeNames,
@@ -2058,7 +2059,8 @@ const Elixir_Hologram_Auth = {
 
     const batch = currentBatch("grant_role");
 
-    batch.append(
+    appendWrites(
+      batch,
       grantEntry(userId, entityType, entityId, roleName, actorUserId),
     );
 
@@ -2178,7 +2180,7 @@ const Elixir_Hologram_Auth = {
 
     // The delete carries the grant it revokes: the server's gate is asked about the grant the
     // write states, so a row it no longer holds is refused or confirmed the same as one it does.
-    batch.append({
+    appendWrites(batch, {
       based_on: {...(held["$revisions"] ?? {})},
       data: {
         entity_id: entityId,

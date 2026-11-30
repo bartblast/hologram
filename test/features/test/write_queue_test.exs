@@ -138,6 +138,54 @@ defmodule HologramFeatureTests.WriteQueueTest do
     assert [%Todo{title: "alpha"}] = await_server_todos(1)
   end
 
+  # A proxy in front of the server can have a limit lower than the server's, and answers for it. The
+  # writes behind the refused batch must still go out, so the second one is made while the first is
+  # held.
+  feature "refuses a batch answered with a 413 and sends the writes behind it", %{
+    session: session
+  } do
+    session =
+      session
+      |> visit(WriteQueuePage)
+      |> await_local_fill()
+      |> refuse_next_batch_as_too_large()
+      |> hold_mutation_requests()
+      |> click(button("Create alpha"))
+      |> assert_text(css("#todos"), "alpha 0")
+      |> click(button("Create gamma"))
+      |> assert_text(css("#todos"), "gamma 0")
+      |> await_pending_writes(2)
+      |> release_mutations()
+
+    assert [%{"reason" => ":batch_too_large", "seq" => 1, "write" => nil}] =
+             await_rejected_writes(session)
+
+    session
+    |> await_pending_writes(0)
+    |> assert_text(css("#todos"), "gamma 0")
+
+    refute_text(session, css("#todos"), "alpha")
+
+    assert [%Todo{title: "gamma"}] = await_server_todos(1)
+  end
+
+  # The action's only write is over the limit, so nothing of it is kept: no row, and no batch to send.
+  feature "refuses a write over the batch limit in the action and sends the next one", %{
+    session: session
+  } do
+    session
+    |> visit(WriteQueuePage)
+    |> await_local_fill()
+    |> click(button("Create oversized"))
+    |> assert_text(css("#result"), ~r/^this action's writes are too big to send: \d+ bytes/)
+    |> refute_has(css("#todos li"))
+    |> await_pending_writes(0)
+    |> click(button("Create alpha"))
+    |> assert_text(css("#todos"), "alpha 0")
+
+    assert [%Todo{title: "alpha"}] = await_server_todos(1)
+  end
+
   # A refusal that lands on a page that did not make the write. Uniqueness is a question about rows
   # the client does not hold, so the create passes in the browser, is stored, and is refused only
   # when the NEXT page load sends it - and that page has to roll back a row it restored from the
