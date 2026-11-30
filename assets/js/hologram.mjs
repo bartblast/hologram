@@ -2139,6 +2139,9 @@ export default class Hologram {
 
     const popstate = ++$.#popstateCount;
 
+    const isOvertaken = () =>
+      popstate !== $.#popstateCount || navigation !== $.navigationCount;
+
     try {
       await $.#savePageSnapshot();
 
@@ -2147,6 +2150,22 @@ export default class Hologram {
         event.state === null
           ? null
           : await $.#getPageSnapshot(event.state, entryUrl);
+
+      // The server can be asked only over the socket, which a document that hasn't rendered may not
+      // have opened yet, and a failure to ask then reloads the document. If the socket doesn't open
+      // in time, that is what happens.
+      if (
+        pageSnapshot !== null &&
+        Hologram.virtualDocument === null &&
+        $.#isServerAskedForRestore(pageSnapshot) &&
+        !Client.isConnected()
+      ) {
+        await Client.whenConnected(Config.clientFetchTimeoutMs);
+
+        if (isOvertaken()) {
+          return;
+        }
+      }
 
       // A snapshot is not restored when it was taken for another identity, where it can hold
       // another user's state, or with code other than the page's current one. Asked before
@@ -2160,7 +2179,7 @@ export default class Hologram {
       // The reads above can finish in any order, and the browser is on a later popstate's entry. Or
       // a navigation started while they ran, a Link clicked on the page still on screen, say, and
       // that is what the visitor did last.
-      if (popstate !== $.#popstateCount || navigation !== $.navigationCount) {
+      if (isOvertaken()) {
         return;
       }
 
@@ -2194,9 +2213,7 @@ export default class Hologram {
     // until its page arrives.
     const epoch = $.registryEpoch;
     const isSuperseded = () =>
-      Math.max($.domEpoch, $.registryEpoch) !== epoch ||
-      popstate !== $.#popstateCount ||
-      navigation !== $.navigationCount;
+      Math.max($.domEpoch, $.registryEpoch) !== epoch || isOvertaken();
 
     // The history id stays the page being left's until the registry holds the page of the entry
     // the browser went to: a snapshot saved meanwhile is of the page still on screen, and belongs
@@ -2319,7 +2336,7 @@ export default class Hologram {
         },
         (_resp) => {
           // This popstate cancelled the first mount, so a document that hasn't rendered would stay
-          // unmounted. Its socket may simply not be open yet.
+          // unmounted.
           if (Hologram.virtualDocument === null) {
             if (!isSuperseded()) {
               $.reloadHistoryEntry();
@@ -2666,6 +2683,15 @@ export default class Hologram {
     return (
       Date.now() - Hologram.prefetchedPages.get(mapKey).timestamp >
       Config.fetchPageTimeoutMs
+    );
+  }
+
+  // Whether restoring the snapshot takes asking the server for its page's bundle: to load it, or,
+  // where live reload runs, to tell whether the snapshot is outdated (see #isSnapshotOutdated).
+  static #isServerAskedForRestore(pageSnapshot) {
+    return (
+      globalThis.Hologram.config.liveReload ||
+      !$.#isPageModuleRegistered(pageSnapshot.pageModule)
     );
   }
 

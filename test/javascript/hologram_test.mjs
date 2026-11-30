@@ -6563,7 +6563,11 @@ describe("Hologram", () => {
       // that document's, and the tag it was stamped with.
       const seedSnapshot = (
         historyId,
-        {identityPeriod = IdentityTracker.period, identityTag} = {},
+        {
+          identityPeriod = IdentityTracker.period,
+          identityTag,
+          snapshotPageModule = pageModule,
+        } = {},
       ) =>
         sessionStorage.setItem(
           snapshotKeyOf(historyId),
@@ -6575,7 +6579,7 @@ describe("Hologram", () => {
               identityPeriod,
               ...(identityTag === undefined ? {} : {identityTag}),
               instanceId: "restored-instance",
-              pageModule,
+              pageModule: snapshotPageModule,
               pageParams: Type.map(),
               scrollPosition: [0, 0],
               subscriptionReceipts: [],
@@ -6590,11 +6594,13 @@ describe("Hologram", () => {
         fetchPageStub,
         fetchStub,
         instanceId,
+        isConnectedStub,
         originalBootFields,
         reloadStub;
 
       beforeEach(() => {
         Hologram.virtualDocument = null;
+        isConnectedStub = sinon.stub(Client, "isConnected").returns(true);
         reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
         instanceId = App.instanceId;
 
@@ -6653,6 +6659,7 @@ describe("Hologram", () => {
         fetchStub.restore();
         fetchPageStub.restore();
         consoleErrorStub.restore();
+        isConnectedStub.restore();
         reloadStub.restore();
 
         document.head
@@ -6780,7 +6787,7 @@ describe("Hologram", () => {
         sinon.assert.notCalled(dataLayer.ingestMountData);
       });
 
-      // The socket opens after boot, and the popstate has cancelled the mount that was waiting.
+      // The popstate has cancelled the mount that was waiting.
       it("reloads when the page's digest can't be fetched", async () => {
         fetchStub.callsFake((_pageModule, _onSuccess, onFail) => {
           onFail();
@@ -6890,6 +6897,208 @@ describe("Hologram", () => {
 
         assert.instanceOf(raised, HologramRuntimeError);
         sinon.assert.notCalled(reloadStub);
+      });
+
+      describe("whose socket is not open yet", () => {
+        let settleSocket, whenConnectedStub;
+
+        // As in Client.fetchPageDigest, which fails at once while the socket isn't open.
+        beforeEach(() => {
+          isConnectedStub.returns(false);
+
+          whenConnectedStub = sinon.stub(Client, "whenConnected").returns(
+            new Promise((resolve) => {
+              settleSocket = (isOpen) => {
+                isConnectedStub.returns(isOpen);
+                resolve(isOpen);
+              };
+            }),
+          );
+
+          fetchStub.callsFake(async (_pageModule, onSuccess, onFail) => {
+            if (!Client.isConnected()) {
+              onFail?.();
+              throw new Error("Failed to send message");
+            }
+
+            return onSuccess ? onSuccess("restored-1") : "restored-1";
+          });
+        });
+
+        afterEach(() => {
+          whenConnectedStub.restore();
+        });
+
+        it("restores the entry once the socket opens", async () => {
+          seedSnapshot("history-socket-1");
+
+          const restoring = Hologram.handlePopstateEvent({
+            state: "history-socket-1",
+          });
+
+          await waitForEventLoop();
+
+          sinon.assert.calledOnceWithExactly(
+            whenConnectedStub,
+            Config.clientFetchTimeoutMs,
+          );
+
+          sinon.assert.notCalled(fetchStub);
+
+          settleSocket(true);
+          await restoring;
+
+          assert.equal(Hologram.historyId, "history-socket-1");
+          sinon.assert.calledOnce(dataLayer.ingestMountData);
+          sinon.assert.notCalled(reloadStub);
+        });
+
+        // An ask that fails counts as a snapshot that fits.
+        it("asks whether the snapshot is outdated only once the socket opens", async () => {
+          const originalLiveReload = globalThis.Hologram.config.liveReload;
+          const fitsStub = sinon
+            .stub(LiveReload, "snapshotFits")
+            .returns(false);
+
+          globalThis.Hologram.config.liveReload = true;
+
+          seedSnapshot("history-socket-2");
+
+          try {
+            const restoring = Hologram.handlePopstateEvent({
+              state: "history-socket-2",
+            });
+
+            await waitForEventLoop();
+            settleSocket(true);
+            await restoring;
+
+            sinon.assert.calledOnce(fitsStub);
+            sinon.assert.notCalled(dataLayer.ingestMountData);
+            sinon.assert.calledOnce(reloadStub);
+          } finally {
+            fitsStub.restore();
+            globalThis.Hologram.config.liveReload = originalLiveReload;
+          }
+        });
+
+        it("reloads the entry when the socket doesn't open in time", async () => {
+          seedSnapshot("history-socket-3");
+          history.replaceState("history-socket-3", null);
+
+          try {
+            const restoring = Hologram.handlePopstateEvent({
+              state: "history-socket-3",
+            });
+
+            await waitForEventLoop();
+            sinon.assert.notCalled(reloadStub);
+
+            settleSocket(false);
+            await restoring;
+
+            sinon.assert.calledOnce(reloadStub);
+            sinon.assert.notCalled(dataLayer.ingestMountData);
+            assert.isTrue(Hologram.wasReloadedForHistoryEntry());
+          } finally {
+            history.replaceState(null, null);
+          }
+        });
+
+        it("leaves the entry to a navigation that started meanwhile", async () => {
+          const originalLiveReload = globalThis.Hologram.config.liveReload;
+          globalThis.Hologram.config.liveReload = true;
+
+          seedSnapshot("history-socket-4");
+
+          try {
+            const restoring = Hologram.handlePopstateEvent({
+              state: "history-socket-4",
+            });
+
+            await waitForEventLoop();
+            sinon.assert.calledOnce(whenConnectedStub);
+
+            Hologram.navigationCount += 1;
+            settleSocket(false);
+            await restoring;
+
+            sinon.assert.notCalled(fetchStub);
+            sinon.assert.notCalled(reloadStub);
+            sinon.assert.notCalled(dataLayer.ingestMountData);
+          } finally {
+            globalThis.Hologram.config.liveReload = originalLiveReload;
+          }
+        });
+
+        it("doesn't wait for an entry with no snapshot", async () => {
+          await Hologram.handlePopstateEvent({state: "history-socket-5"});
+
+          sinon.assert.notCalled(whenConnectedStub);
+          sinon.assert.calledOnce(reloadStub);
+        });
+
+        it("doesn't wait when the tab holds the page's code", async () => {
+          const heldModule = Type.atom(
+            "Elixir.Hologram.Test.Fixtures.HeldBeforeFirstMount",
+          );
+
+          const assetPathEntries = AssetPathRegistry.entries;
+          const renderStub = sinon.stub(Hologram, "render");
+          const scrollToStub = sinon.stub(window, "scrollTo");
+          const sseStartStub = sinon.stub(Sse, "start");
+
+          window.requestAnimationFrame = (callback) => callback();
+          globalThis.Hologram.assetManifest = {};
+          Hologram.dataLayer = null;
+
+          seedSnapshot("history-socket-7", {snapshotPageModule: heldModule});
+          seedSnapshot("history-socket-8", {snapshotPageModule: heldModule});
+
+          try {
+            // The mount is what registers the module.
+            isConnectedStub.returns(true);
+            await Hologram.handlePopstateEvent({state: "history-socket-7"});
+
+            ScriptRegistry.statuses.set("restored-1", "loaded");
+            MountGate.settle();
+            sinon.assert.calledOnce(renderStub);
+
+            isConnectedStub.returns(false);
+            fetchStub.resetHistory();
+            await Hologram.handlePopstateEvent({state: "history-socket-8"});
+
+            assert.equal(Hologram.historyId, "history-socket-8");
+            sinon.assert.notCalled(whenConnectedStub);
+            sinon.assert.notCalled(fetchStub);
+            sinon.assert.notCalled(reloadStub);
+          } finally {
+            delete window.requestAnimationFrame;
+            delete globalThis.Hologram.assetManifest;
+            AssetPathRegistry.entries = assetPathEntries;
+            LiveReload.pageBundleDigests.delete(heldModule.value);
+            Hologram.isMounting = false;
+            Hologram.isPageShown = false;
+            renderStub.restore();
+            scrollToStub.restore();
+            sseStartStub.restore();
+          }
+        });
+
+        it("doesn't wait once the document has rendered", async () => {
+          Hologram.virtualDocument = {sel: "html", data: {}, children: []};
+          seedSnapshot("history-socket-6");
+
+          // The ask fails, and raises once the document has rendered.
+          await Hologram.handlePopstateEvent({
+            state: "history-socket-6",
+          }).catch(() => null);
+
+          Hologram.deadEpochs.clear();
+
+          sinon.assert.notCalled(whenConnectedStub);
+          sinon.assert.calledOnce(fetchStub);
+        });
       });
 
       describe("two popstates that overlap", () => {
@@ -9916,6 +10125,7 @@ describe("Hologram", () => {
       let answerDigest;
 
       const fetchStub = sinon.stub(Client, "fetchPageDigest");
+      const isConnectedStub = sinon.stub(Client, "isConnected").returns(true);
 
       fetchStub.onFirstCall().returns(
         new Promise((_resolve, reject) => {
@@ -9945,6 +10155,7 @@ describe("Hologram", () => {
         await deciding;
       } finally {
         fetchStub.restore();
+        isConnectedStub.restore();
         globalThis.Hologram.config.liveReload = originalLiveReload;
         clearIdentityTracker();
       }
