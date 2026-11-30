@@ -110,7 +110,7 @@ describe("Renderer derived fields", () => {
 
   const defineComponent = (
     moduleName,
-    {derived = [], init = null, props = [], state = []},
+    {derived = [], init = null, props = [], state = [], template = null},
   ) => {
     defineFunction(moduleName, "__derived__", 0, () => Type.list(derived));
     defineFunction(moduleName, "__props__", 0, () => Type.list(props));
@@ -136,6 +136,10 @@ describe("Renderer derived fields", () => {
                 body: (bodyContext) => {
                   renderedVars = bodyContext.vars.vars;
                   renderedVarsByModule[moduleName] = bodyContext.vars.vars;
+
+                  if (template) {
+                    return template(bodyContext.vars.vars);
+                  }
 
                   return Type.list([
                     Type.tuple([Type.atom("text"), Type.bitstring("rendered")]),
@@ -1608,6 +1612,592 @@ describe("Renderer derived fields", () => {
 
       assert.deepStrictEqual(renderedVar("total"), Type.nil());
       assert.deepStrictEqual(unreadyNames(renderedVars), ["total"]);
+    });
+
+    // The records in the DOM are those Hologram.Template.PropReads makes from a template.
+    describe("handed on as a prop", () => {
+      const PARENT_CID = Type.bitstring("my_parent");
+
+      const reads = (...readNames) =>
+        Type.list(readNames.map((name) => Type.atom(name)));
+
+      const recorded = (entryDom, record) =>
+        Type.tuple([...entryDom.data, record]);
+
+      const spreadDom = (value) =>
+        Type.tuple([Type.atom("spread"), Type.tuple([value])]);
+
+      const nodeWith = (moduleName, propsDom, childrenDom) =>
+        Type.tuple([
+          Type.atom("component"),
+          Type.alias(moduleName),
+          Type.list(propsDom),
+          Type.list(childrenDom),
+        ]);
+
+      const elementNode = (tagName, attrsDom, childrenDom) =>
+        Type.tuple([
+          Type.atom("element"),
+          Type.bitstring(tagName),
+          Type.list(attrsDom),
+          Type.list(childrenDom),
+        ]);
+
+      const slotNode = () => elementNode("slot", [], []);
+
+      const itemsProp = (vars, name = "ripe") =>
+        recorded(propDom("items", fieldOf(vars, name)), reads(name));
+
+      const defineParent = (moduleName, template) =>
+        defineComponent(moduleName, {
+          derived: [
+            derivedEntry("ripe", Type.list([Type.alias(ROW)]), [], ripeRows),
+            derivedEntry("label", Type.atom("string"), [], () =>
+              Type.bitstring("fruit"),
+            ),
+          ],
+          template: (vars) => Type.list(template(vars)),
+        });
+
+      const defineChild = (moduleName, opts = {}) =>
+        defineComponent(moduleName, {
+          props: [declaration("cid"), declaration("items")],
+          ...opts,
+        });
+
+      const renderParent = (moduleName) =>
+        render(componentNode(moduleName, [propDom("cid", PARENT_CID)]));
+
+      const unreadyIn = (moduleName) => {
+        const vars = renderedVarsByModule[moduleName];
+
+        return hasUnready(vars) ? unreadyNames(vars) : [];
+      };
+
+      it("makes the prop not ready, in the vars and in the structs init and an action get", () => {
+        defineChild("MyApp.PropChild");
+        defineParent("MyApp.PropParent", (vars) => [
+          statefulNode("MyApp.PropChild", [itemsProp(vars)]),
+        ]);
+
+        renderParent("MyApp.PropParent");
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropChild"), ["items"]);
+        assert.deepStrictEqual(unreadyNames(initStruct), ["items"]);
+        assert.deepStrictEqual(
+          unreadyNames(ComponentRegistry.getComponentStruct(CID)),
+          ["items"],
+        );
+      });
+
+      it("makes the prop of a stateless component not ready", () => {
+        defineChild("MyApp.PropStatelessChild");
+        defineParent("MyApp.PropStatelessParent", (vars) => [
+          componentNode("MyApp.PropStatelessChild", [itemsProp(vars)]),
+        ]);
+
+        renderParent("MyApp.PropStatelessParent");
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropStatelessChild"), [
+          "items",
+        ]);
+      });
+
+      it("leaves a prop reading only ready fields ready", () => {
+        defineChild("MyApp.PropReadyChild");
+        defineParent("MyApp.PropReadyParent", (vars) => [
+          statefulNode("MyApp.PropReadyChild", [itemsProp(vars, "label")]),
+        ]);
+
+        renderParent("MyApp.PropReadyParent");
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropReadyChild"), []);
+      });
+
+      it("leaves a prop with nothing recorded ready", () => {
+        defineChild("MyApp.PropPlainChild");
+        defineParent("MyApp.PropPlainParent", () => [
+          statefulNode("MyApp.PropPlainChild", [
+            propDom("items", Type.integer(1)),
+          ]),
+        ]);
+
+        renderParent("MyApp.PropPlainParent");
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropPlainChild"), []);
+      });
+
+      it("makes a field computed from the prop not ready, before and after init", () => {
+        defineChild("MyApp.PropFieldChild", {
+          derived: [
+            derivedEntry("size", Type.atom("integer"), ["items"], (items) =>
+              Type.integer(items.data.length),
+            ),
+            derivedEntry(
+              "steps",
+              Type.atom("integer"),
+              ["size", "step"],
+              (size, step) => Type.integer(size.value + step.value),
+              true,
+            ),
+            derivedEntry("label", Type.atom("string"), [], () =>
+              Type.bitstring("fruit"),
+            ),
+          ],
+          state: [
+            declaration("step", [[Type.atom("default"), Type.integer(1)]]),
+          ],
+        });
+        defineParent("MyApp.PropFieldParent", (vars) => [
+          statefulNode("MyApp.PropFieldChild", [itemsProp(vars)]),
+        ]);
+
+        renderParent("MyApp.PropFieldParent");
+
+        assert.deepStrictEqual(unreadyNames(initStruct), ["items", "size"]);
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropFieldChild"), [
+          "items",
+          "size",
+          "steps",
+        ]);
+
+        renderParent("MyApp.PropFieldParent");
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropFieldChild"), [
+          "items",
+          "size",
+          "steps",
+        ]);
+      });
+
+      it("makes a lazy field with the prop as an argument not ready", () => {
+        defineChild("MyApp.PropLazyChild", {
+          derived: [
+            derivedEntry("found", Type.list([Type.alias(ROW)]), ["items"], () =>
+              Type.alias(ROW),
+            ),
+          ],
+        });
+        defineParent("MyApp.PropLazyParent", (vars) => [
+          statefulNode("MyApp.PropLazyChild", [itemsProp(vars)]),
+        ]);
+
+        LocalDatabase.carryQueries({
+          [QuerySpelling.spell(
+            ManuallyPortedElixirHologramQueryStage["normalize/1"](
+              Type.alias(ROW),
+            ),
+          )]: ["r2"],
+        });
+
+        renderParent("MyApp.PropLazyParent");
+
+        assert.deepStrictEqual(
+          names(fieldOf(renderedVarsByModule["MyApp.PropLazyChild"], "found")),
+          ["apple"],
+        );
+        assert.deepStrictEqual(unreadyIn("MyApp.PropLazyChild"), [
+          "found",
+          "items",
+        ]);
+      });
+
+      it("goes through a component in between", () => {
+        defineChild("MyApp.PropGrandchild", {
+          props: [declaration("rows")],
+        });
+        defineChild("MyApp.PropMiddle", {
+          template: (vars) =>
+            Type.list([
+              componentNode("MyApp.PropGrandchild", [
+                recorded(
+                  propDom("rows", fieldOf(vars, "items")),
+                  reads("items"),
+                ),
+              ]),
+            ]),
+        });
+        defineParent("MyApp.PropGrandparent", (vars) => [
+          componentNode("MyApp.PropMiddle", [itemsProp(vars)]),
+        ]);
+
+        renderParent("MyApp.PropGrandparent");
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropGrandchild"), ["rows"]);
+      });
+
+      it("makes every prop of an expression that takes the whole vars not ready", () => {
+        defineChild("MyApp.PropVarsChild");
+        defineParent("MyApp.PropVarsParent", () => [
+          statefulNode("MyApp.PropVarsChild", [
+            recorded(propDom("items", Type.integer(1)), Type.atom("all")),
+          ]),
+        ]);
+
+        renderParent("MyApp.PropVarsParent");
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropVarsChild"), ["items"]);
+      });
+
+      it("makes no prop of an expression that takes the whole vars not ready when every field is ready", () => {
+        carryRipe(["r1"]);
+        defineChild("MyApp.PropVarsReadyChild");
+        defineParent("MyApp.PropVarsReadyParent", () => [
+          statefulNode("MyApp.PropVarsReadyChild", [
+            recorded(propDom("items", Type.integer(1)), Type.atom("all")),
+          ]),
+        ]);
+
+        renderParent("MyApp.PropVarsReadyParent");
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropVarsReadyChild"), []);
+      });
+
+      it("reaches components inside loop items, elements and comments", () => {
+        defineChild("MyApp.PropInLoop");
+        defineChild("MyApp.PropInElement");
+        defineChild("MyApp.PropInComment");
+
+        defineParent("MyApp.PropNestedParent", (vars) => [
+          Type.list([
+            Type.tuple([
+              Type.atom("loop_item"),
+              Type.nil(),
+              Type.list([componentNode("MyApp.PropInLoop", [itemsProp(vars)])]),
+            ]),
+          ]),
+          elementNode(
+            "div",
+            [],
+            [componentNode("MyApp.PropInElement", [itemsProp(vars)])],
+          ),
+          Type.tuple([
+            Type.atom("public_comment"),
+            Type.list([
+              componentNode("MyApp.PropInComment", [itemsProp(vars)]),
+            ]),
+          ]),
+        ]);
+
+        renderParent("MyApp.PropNestedParent");
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropInLoop"), ["items"]);
+        assert.deepStrictEqual(unreadyIn("MyApp.PropInElement"), ["items"]);
+        assert.deepStrictEqual(unreadyIn("MyApp.PropInComment"), ["items"]);
+      });
+
+      it("makes the prop of a component a dynamic tag renders not ready", () => {
+        defineFunction(
+          "MyApp.PropDynamicChild",
+          "__is_hologram_component__",
+          0,
+          () => Type.boolean(true),
+        );
+        defineChild("MyApp.PropDynamicChild");
+        defineParent("MyApp.PropDynamicParent", (vars) => [
+          Type.tuple([
+            Type.atom("dynamic_tag"),
+            Type.tuple([Type.alias("MyApp.PropDynamicChild")]),
+            Type.list([itemsProp(vars)]),
+            Type.list(),
+          ]),
+        ]);
+
+        renderParent("MyApp.PropDynamicParent");
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropDynamicChild"), ["items"]);
+      });
+
+      it("renders an element of a dynamic tag as without a record", () => {
+        const dynamicElement = (...attrsDom) =>
+          Type.tuple([
+            Type.atom("dynamic_tag"),
+            Type.tuple([Type.bitstring("div")]),
+            Type.list(attrsDom),
+            Type.list(),
+          ]);
+
+        const titleAttr = propDom("title", Type.bitstring("abc"));
+
+        const spread = spreadDom(
+          Type.keywordList([[Type.atom("lang"), Type.bitstring("en")]]),
+        );
+
+        defineParent("MyApp.PropDynamicElement", () => [
+          dynamicElement(
+            recorded(titleAttr, reads("ripe")),
+            recorded(spread, reads("ripe")),
+          ),
+        ]);
+
+        assert.deepStrictEqual(
+          renderParent("MyApp.PropDynamicElement"),
+          render(Type.list([dynamicElement(titleAttr, spread)])),
+        );
+      });
+
+      it("looks the names in slot content up in the component that supplies it", () => {
+        defineChild("MyApp.PropSlotted");
+
+        // Its own ripe is ready.
+        defineComponent("MyApp.PropSlotReadyHolder", {
+          derived: [
+            derivedEntry("ripe", Type.atom("string"), [], () =>
+              Type.bitstring("ripe"),
+            ),
+          ],
+          template: () => Type.list([slotNode()]),
+        });
+
+        defineParent("MyApp.PropSlotParent", (vars) => [
+          nodeWith(
+            "MyApp.PropSlotReadyHolder",
+            [],
+            [componentNode("MyApp.PropSlotted", [itemsProp(vars)])],
+          ),
+        ]);
+
+        renderParent("MyApp.PropSlotParent");
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropSlotted"), ["items"]);
+      });
+
+      it("doesn't look the names in slot content up in the component that renders it", () => {
+        defineChild("MyApp.PropSlottedReady");
+
+        // Its own ripe isn't ready.
+        defineParent("MyApp.PropSlotHolder", () => [
+          nodeWith("MyApp.PropSlotInner", [], [slotNode()]),
+        ]);
+
+        defineComponent("MyApp.PropSlotInner", {
+          template: () => Type.list([slotNode()]),
+        });
+
+        defineComponent("MyApp.PropSlotReadyParent", {
+          derived: [
+            derivedEntry("ripe", Type.atom("string"), [], () =>
+              Type.bitstring("ripe"),
+            ),
+          ],
+          template: (vars) =>
+            Type.list([
+              nodeWith(
+                "MyApp.PropSlotHolder",
+                [],
+                [componentNode("MyApp.PropSlottedReady", [itemsProp(vars)])],
+              ),
+            ]),
+        });
+
+        renderParent("MyApp.PropSlotReadyParent");
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropSlotHolder"), ["ripe"]);
+        assert.deepStrictEqual(unreadyIn("MyApp.PropSlottedReady"), []);
+      });
+
+      it("makes the prop ready again once the field is", () => {
+        defineChild("MyApp.PropSwapChild");
+        defineParent("MyApp.PropSwapParent", (vars) => [
+          statefulNode("MyApp.PropSwapChild", [itemsProp(vars)]),
+        ]);
+
+        renderParent("MyApp.PropSwapParent");
+        carryRipe(["r3", "r1"]);
+        renderParent("MyApp.PropSwapParent");
+
+        assert.deepStrictEqual(
+          names(fieldOf(renderedVarsByModule["MyApp.PropSwapChild"], "items")),
+          ["cherry", "banana"],
+        );
+        assert.deepStrictEqual(unreadyIn("MyApp.PropSwapChild"), []);
+        assert.isFalse(hasUnready(ComponentRegistry.getComponentStruct(CID)));
+      });
+
+      it("keeps the prop not ready when the fields are computed again before an action", () => {
+        defineChild("MyApp.PropActionChild", {
+          derived: [
+            derivedEntry("size", Type.atom("integer"), ["items"], (items) =>
+              Type.integer(items.data.length),
+            ),
+          ],
+        });
+        defineParent("MyApp.PropActionParent", (vars) => [
+          statefulNode("MyApp.PropActionChild", [itemsProp(vars)]),
+        ]);
+
+        renderParent("MyApp.PropActionParent");
+        SyncStream.rowsChangedSinceRender = true;
+
+        const refreshDerived = sinon.spy(Renderer, "refreshDerived");
+
+        let actionStruct = null;
+
+        sinon
+          .stub(Interpreter, "callNamedFunction")
+          .callsFake((_module, _fun, args) => {
+            actionStruct = args.data[2];
+
+            return actionStruct;
+          });
+
+        sinon.stub(Hologram, "render").callsFake(() => null);
+
+        Hologram.executeAction(
+          Type.actionStruct({
+            name: Type.atom("pick"),
+            params: Type.map(),
+            target: CID,
+          }),
+        );
+
+        sinon.assert.calledOnceWithExactly(refreshDerived, CID);
+        assert.deepStrictEqual(unreadyNames(actionStruct), ["items", "size"]);
+      });
+
+      it("names the prop of the latest render when that render raised", () => {
+        let raises = false;
+
+        defineChild("MyApp.PropRaisingChild", {
+          derived: [
+            derivedEntry("size", Type.atom("integer"), ["items"], (items) => {
+              if (raises) {
+                Interpreter.raiseArgumentError("my message");
+              }
+
+              return Type.integer(items.data.length);
+            }),
+          ],
+        });
+
+        let record = reads("label");
+
+        defineParent("MyApp.PropRaisingParent", (vars) => [
+          statefulNode("MyApp.PropRaisingChild", [
+            recorded(propDom("items", fieldOf(vars, "ripe")), record),
+          ]),
+        ]);
+
+        renderParent("MyApp.PropRaisingParent");
+        assert.isFalse(hasUnready(ComponentRegistry.getComponentStruct(CID)));
+
+        raises = true;
+        record = reads("ripe");
+        assert.throw(() => renderParent("MyApp.PropRaisingParent"));
+
+        raises = false;
+        Renderer.refreshDerived(CID);
+
+        assert.deepStrictEqual(
+          unreadyNames(ComponentRegistry.getComponentStruct(CID)),
+          ["items", "size"],
+        );
+      });
+
+      it("keeps the field not ready when a later render raised before computing it", () => {
+        let raises = false;
+
+        defineChild("MyApp.PropKeptChild", {
+          derived: [
+            derivedEntry("size", Type.atom("integer"), ["items"], (items) => {
+              if (raises) {
+                Interpreter.raiseArgumentError("my message");
+              }
+
+              return Type.integer(items.data.length);
+            }),
+          ],
+        });
+
+        let record = reads("ripe");
+
+        defineParent("MyApp.PropKeptParent", (vars) => [
+          statefulNode("MyApp.PropKeptChild", [
+            recorded(propDom("items", fieldOf(vars, "ripe")), record),
+          ]),
+        ]);
+
+        renderParent("MyApp.PropKeptParent");
+
+        raises = true;
+        record = reads("label");
+        assert.throw(() => renderParent("MyApp.PropKeptParent"));
+
+        assert.deepStrictEqual(
+          unreadyNames(ComponentRegistry.getComponentStruct(CID)),
+          ["size"],
+        );
+      });
+
+      it("takes a lazy field's own readiness anew when the fields are computed again before an action", () => {
+        defineRipeWithDependent("MyApp.PropActionOwn");
+
+        render(statefulNode("MyApp.PropActionOwn"));
+        carryRipe(["r1"]);
+        Renderer.refreshDerived(CID);
+
+        assert.isFalse(hasUnready(ComponentRegistry.getComponentStruct(CID)));
+      });
+
+      it("leaves a prop from a context and one holding its default ready", () => {
+        defineChild("MyApp.PropOtherSources", {
+          props: [
+            declaration("items"),
+            declaration("shown", [
+              [Type.atom("from_context"), Type.atom("shown")],
+            ]),
+            declaration("size", [[Type.atom("default"), Type.integer(1)]]),
+          ],
+        });
+        defineParent("MyApp.PropOtherSourcesParent", (vars) => [
+          componentNode("MyApp.PropOtherSources", [
+            itemsProp(vars),
+            recorded(propDom("shown", Type.integer(2)), reads("ripe")),
+          ]),
+        ]);
+
+        Renderer.renderDom(
+          componentNode("MyApp.PropOtherSourcesParent", [
+            propDom("cid", PARENT_CID),
+          ]),
+          Type.map([[Type.atom("shown"), Type.integer(3)]]),
+          slots,
+          defaultTarget,
+          parentTagName,
+        );
+
+        assert.deepStrictEqual(
+          fieldOf(renderedVarsByModule["MyApp.PropOtherSources"], "shown"),
+          Type.integer(3),
+        );
+        assert.deepStrictEqual(unreadyIn("MyApp.PropOtherSources"), ["items"]);
+      });
+
+      it("takes the modifiers of an event for no record", () => {
+        const eventDom = Type.tuple([
+          ...propDom("$resize", Type.atom("pick")).data,
+          Type.map([[Type.atom("once"), Type.boolean(true)]]),
+        ]);
+
+        defineChild("MyApp.PropEventChild");
+        defineParent("MyApp.PropEventParent", (vars) => [
+          Type.tuple([
+            Type.atom("dynamic_tag"),
+            Type.tuple([Type.bitstring("button")]),
+            Type.list([eventDom]),
+            Type.list([
+              componentNode("MyApp.PropEventChild", [itemsProp(vars)]),
+            ]),
+          ]),
+        ]);
+
+        Renderer.resizeBindings = [];
+        renderParent("MyApp.PropEventParent");
+
+        assert.isTrue(Renderer.resizeBindings[0].once);
+        assert.deepStrictEqual(unreadyIn("MyApp.PropEventChild"), ["items"]);
+      });
     });
   });
 
