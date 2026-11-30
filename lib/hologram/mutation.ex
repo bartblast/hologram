@@ -40,6 +40,7 @@ defmodule Hologram.Mutation do
   alias Hologram.Mutation.Write
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
+  alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.WireData
 
   # How far ahead of this node's wall clock a writer's stamp may run. A stamp is stored as given -
@@ -48,9 +49,8 @@ defmodule Hologram.Mutation do
   # unfair tiebreak for at most this long. The number is policy: its floor is real (a synchronized
   # device is within milliseconds, an unsynchronized one drifts seconds to minutes, so under a
   # minute would refuse honest clients), its ceiling is judgement, and five minutes is where
-  # Kerberos put its skew tolerance for the same reason. Overridable per app under the :mutation
-  # key, since a managed fleet can afford a tighter one.
-  @default_clock_allowance_ms 300_000
+  # Kerberos put its skew tolerance for the same reason.
+  @clock_allowance_ms 300_000
 
   @type rejection ::
           :actor_not_found
@@ -73,22 +73,25 @@ defmodule Hologram.Mutation do
   A batch already answered is answered from its record rather than evaluated a second time, and
   only for the user who sent it. It is the same batch whichever replica sends it again, and an
   answer recorded for another replica says so.
+
+  The answer to a batch that landed names, as `"log_id"`, the log the numbers of its rows come from,
+  unless no log is known (see `Hologram.Sync.FinalSeq.log_id/0`). It's the log known as the answer is
+  sent, so a replay names the one its rows are read under, and the record holds none.
+
+  Only tests give the `:clock_allowance_ms` option, to reach the clock allowance with a stamp close
+  to the server's clock.
   """
-  @spec run(map, Server.t()) :: {:ok, map} | {:invalid, String.t()}
-  def run(raw, server_struct) do
+  @spec run(map, Server.t(), keyword) :: {:ok, map} | {:invalid, String.t()}
+  def run(raw, server_struct, opts \\ []) do
+    valid_opts = Keyword.validate!(opts, clock_allowance_ms: @clock_allowance_ms)
+
     cond do
       # Checked before anything is parsed: a client built against another model is told exactly
       # that, rather than tripping over a field name its model no longer has.
       not is_binary(raw["model_hash"]) -> {:invalid, "model_hash must be a string"}
       raw["model_hash"] != Model.hash() -> {:ok, rejection(nil, :stale_build)}
-      true -> parse_and_apply(raw, server_struct)
+      true -> put_log_id(parse_and_apply(raw, server_struct, valid_opts[:clock_allowance_ms]))
     end
-  end
-
-  defp allowance_ms do
-    :hologram
-    |> Application.get_env(:mutation, [])
-    |> Keyword.get(:clock_allowance_ms, @default_clock_allowance_ms)
   end
 
   # The claim lost to an arrival that has COMMITTED by now: a conflict with a row still uncommitted
@@ -111,11 +114,11 @@ defmodule Hologram.Mutation do
   # The record names a batch's sender as the data layer stores a user, so a user id no user
   # entity can have - an app's own serial id - is recorded as nobody, a visitor's batch. The writes
   # still run under the user id itself, which is acting and so judged rather than trusted.
-  defp apply_batch(envelope, raw, server_struct) do
+  defp apply_batch(envelope, raw, server_struct, clock_allowance_ms) do
     record_actor_id = Auth.canonical_id(server_struct.user_id)
 
     with nil <- recorded_answer(envelope, record_actor_id),
-         :ok <- check_clocks(envelope.writes) do
+         :ok <- check_clocks(envelope.writes, clock_allowance_ms) do
       apply_new_batch(envelope, raw, server_struct, record_actor_id)
     else
       {:rejected, index, reason} -> {:ok, rejection(index, reason)}
@@ -400,11 +403,11 @@ defmodule Hologram.Mutation do
   # and refusing it there would tell the browser that a change already saved was lost.
   # Not covered: a resend that comes while the first send still runs on another server finds no
   # record yet, so it can be refused for its clock though the first send lands.
-  defp check_clocks(writes) do
+  defp check_clocks(writes, clock_allowance_ms) do
     writes
     |> Enum.with_index()
     |> Enum.find_value(:ok, fn {write, index} ->
-      if clock_off?(write), do: {:rejected, index, :clock}
+      if clock_off?(write, clock_allowance_ms), do: {:rejected, index, :clock}
     end)
   end
 
@@ -413,10 +416,10 @@ defmodule Hologram.Mutation do
   # the same write says it was based on - a writer's stamp is above everything it has seen, so this
   # is a clock that went backwards, and the executor would raise the stamp to the stored revision
   # plus one on the way in, which is the one rewrite the design forbids.
-  defp clock_off?(%Write{stamp: nil}), do: false
+  defp clock_off?(%Write{stamp: nil}, _clock_allowance_ms), do: false
 
-  defp clock_off?(%Write{stamp: stamp, based_on: based_on}) do
-    Clock.wall_clock_ms(stamp) > System.os_time(:millisecond) + allowance_ms() or
+  defp clock_off?(%Write{stamp: stamp, based_on: based_on}, clock_allowance_ms) do
+    Clock.wall_clock_ms(stamp) > System.os_time(:millisecond) + clock_allowance_ms or
       Enum.any?(based_on, fn {_name, revision} -> stamp <= revision end)
   end
 
@@ -644,10 +647,10 @@ defmodule Hologram.Mutation do
     end
   end
 
-  defp parse_and_apply(raw, server_struct) do
+  defp parse_and_apply(raw, server_struct, clock_allowance_ms) do
     case parse(raw) do
       {:ok, envelope} ->
-        apply_batch(envelope, raw, server_struct)
+        apply_batch(envelope, raw, server_struct, clock_allowance_ms)
 
       {:invalid, message} ->
         {:invalid, message}
@@ -669,6 +672,18 @@ defmodule Hologram.Mutation do
   end
 
   defp put_created(verdicts, _write), do: verdicts
+
+  # Only an answer that can carry a row names the log. A row it carries is numbered by the log: one
+  # the batch reads as it runs, or a grant a replay reads again (see current_answer/3). The columns
+  # of an update carry no numbers, and the browser takes none from the row a delete is answered with.
+  defp put_log_id({:ok, %{"status" => "confirmed"} = answer} = result) do
+    case FinalSeq.log_id() do
+      nil -> result
+      log_id -> {:ok, Map.put(answer, "log_id", log_id)}
+    end
+  end
+
+  defp put_log_id(result), do: result
 
   # The batch is recorded under another replica, so no frame of this one's stream will ever name it,
   # and the browser has to leave its rows to the stream. Said of this arrival only, so it is added to

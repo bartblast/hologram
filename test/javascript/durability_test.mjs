@@ -423,6 +423,8 @@ describe("Durability", () => {
 
   describe("clear()", () => {
     it("drops the rows and the place, and keeps what this browser did", async () => {
+      LocalDatabase.enterLog("log-1");
+
       await Durability.open();
       await Durability.load();
       await Durability.persistFrame(
@@ -445,6 +447,7 @@ describe("Durability", () => {
       assert.deepStrictEqual(await readAll("entities"), []);
       assert.isUndefined(await readMeta("cursor"));
       assert.isUndefined(await readMeta("finalSeq"));
+      assert.isUndefined(await readMeta("logId"));
       assert.isUndefined(await readMeta("write"));
 
       assert.equal(await readMeta("actorUserId"), "u1");
@@ -645,6 +648,24 @@ describe("Durability", () => {
 
       assert.equal((await readPair()).id, "r-stored");
       assert.equal(await readMeta("seq"), 41);
+    });
+
+    it("drops the log id", async () => {
+      LocalDatabase.enterLog("log-1");
+
+      await Durability.open();
+      await Durability.load();
+      await Durability.persistFrame(
+        [taskRecord("t1", "Draft copy")],
+        "place-1",
+      );
+
+      assert.equal(await readMeta("logId"), "log-1");
+
+      await Durability.persistFrame([unstorableRecord()], "place-2");
+
+      assert.equal(Durability.mode, "memory");
+      assert.isUndefined(await readMeta("logId"));
     });
 
     // The stored queue goes out again under them, which is what lets the server answer a batch it
@@ -2055,6 +2076,34 @@ describe("Durability", () => {
       assert.equal(await readMeta("finalSeq"), 12);
     });
 
+    it("leaves the stored final point alone for a frame of the same log naming no place", async () => {
+      LocalDatabase.enterLog("log-1");
+
+      await Durability.open();
+      await Durability.load();
+      await Durability.persistFrame([], "place-1", [], 12);
+      await Durability.persistFrame([], null, [], 20);
+
+      assert.equal(await readMeta("finalSeq"), 12);
+      assert.equal(await readMeta("logId"), "log-1");
+    });
+
+    it("takes the stored final point away for a frame of another log naming no place", async () => {
+      LocalDatabase.enterLog("log-1");
+
+      await Durability.open();
+      await Durability.load();
+      await Durability.persistFrame([], "place-1", [], 12);
+
+      LocalDatabase.enterLog("log-2");
+
+      await Durability.persistFrame([], null, [], null);
+
+      assert.equal(await readMeta("cursor"), "place-1");
+      assert.isUndefined(await readMeta("finalSeq"));
+      assert.equal(await readMeta("logId"), "log-2");
+    });
+
     it("takes the stored final point away for a place told with none", async () => {
       await Durability.open();
       await Durability.load();
@@ -2062,6 +2111,50 @@ describe("Durability", () => {
       await Durability.persistFrame([], "place-2", [], null);
 
       assert.isUndefined(await readMeta("finalSeq"));
+    });
+
+    for (const [name, cursor] of [
+      ["a place", "place-1"],
+      ["no place", null],
+    ]) {
+      it(`writes the log id with a frame naming ${name}`, async () => {
+        LocalDatabase.enterLog("log-1");
+
+        await Durability.open();
+        await Durability.load();
+        await Durability.persistFrame([], cursor);
+
+        assert.equal(await readMeta("logId"), "log-1");
+      });
+    }
+
+    it("writes the log id held when the frame was handed over", async () => {
+      LocalDatabase.enterLog("log-1");
+
+      await Durability.open();
+      await Durability.load();
+
+      const persisting = Durability.persistFrame([], "place-1");
+
+      LocalDatabase.enterLog("log-2");
+
+      await persisting;
+
+      assert.equal(await readMeta("logId"), "log-1");
+    });
+
+    it("takes the stored log id away when the log held is not known", async () => {
+      LocalDatabase.enterLog("log-1");
+
+      await Durability.open();
+      await Durability.load();
+      await Durability.persistFrame([], "place-1");
+
+      LocalDatabase.forgetFinal();
+
+      await Durability.persistFrame([], null);
+
+      assert.isUndefined(await readMeta("logId"));
     });
 
     it("writes a row's waiting numbers with its record", async () => {
@@ -2824,6 +2917,14 @@ describe("Durability", () => {
       assert.equal((await Durability.readBase("place-0")).finalSeq, 12);
     });
 
+    it("answers the log id stored with the rows", async () => {
+      await seedPreviousLoad({logId: "log-1"});
+      await Durability.open();
+      await Durability.load();
+
+      assert.equal((await Durability.readBase("place-0")).logId, "log-1");
+    });
+
     it("answers the stored place and every row, when the place differs", async () => {
       await seedPreviousLoad();
       await Durability.open();
@@ -2833,6 +2934,7 @@ describe("Durability", () => {
         cursor: "place-1",
         finalSeq: null,
         landed: [],
+        logId: null,
         owner: "u1",
         records: [taskRecord("t1", "Draft copy")],
         writeId: null,
@@ -2864,6 +2966,7 @@ describe("Durability", () => {
           cursor: "place-1",
           finalSeq: null,
           landed: [],
+          logId: null,
           owner: "u1",
           records: [taskRecord("t1", "Draft copy")],
           writeId: "write-1",
@@ -2880,6 +2983,7 @@ describe("Durability", () => {
         cursor: "place-1",
         finalSeq: null,
         landed: [],
+        logId: null,
         owner: "u1",
         records: [taskRecord("t1", "Draft copy")],
         writeId: null,
@@ -2908,6 +3012,7 @@ describe("Durability", () => {
         cursor: "place-1",
         finalSeq: null,
         landed: [],
+        logId: null,
         owner: "u1",
         records: [taskRecord("t1", "Draft copy")],
         writeId: null,
@@ -2961,6 +3066,7 @@ describe("Durability", () => {
         cursor: "place-2",
         finalSeq: null,
         landed: [],
+        logId: null,
         owner: "u1",
         records: [taskRecord("t1", "Draft copy"), taskRecord("t2", "Later")],
         writeId: Durability.writeId,
@@ -2987,6 +3093,7 @@ describe("Durability", () => {
         cursor: "place-1",
         finalSeq: null,
         landed: [],
+        logId: null,
         owner: "u1",
         records: [taskRecord("t1", "Draft copy")],
         writeId: null,
@@ -3272,6 +3379,40 @@ describe("Durability", () => {
       assert.equal(await readMeta("finalSeq"), 20);
     });
 
+    it("rewrites the log id with the place", async () => {
+      await seedPreviousLoad({logId: "log-1"});
+      await Durability.open();
+      await Durability.load();
+
+      LocalDatabase.enterLog("log-2");
+
+      await Durability.repair([taskRecord("t2", "second")], "place-2", 20);
+
+      assert.equal(await readMeta("logId"), "log-2");
+    });
+
+    it("takes the stored log id away when the log held is not known", async () => {
+      await seedPreviousLoad({logId: "log-1"});
+      await Durability.open();
+      await Durability.load();
+
+      await Durability.repair([taskRecord("t2", "second")], "place-2", 20);
+
+      assert.isUndefined(await readMeta("logId"));
+    });
+
+    it("leaves the stored log id alone when the store already holds the place", async () => {
+      await seedPreviousLoad({logId: "log-1"});
+      await Durability.open();
+      await Durability.load();
+
+      LocalDatabase.enterLog("log-2");
+
+      await Durability.repair([taskRecord("t2", "second")], "place-1", 20);
+
+      assert.equal(await readMeta("logId"), "log-1");
+    });
+
     // A store with no place may have been cleared by a start-over nobody heard of, and whatever
     // emptied it, the rows the tab holds are not what it vouches for - so the tab starts over.
     it("writes nothing and says so when the store holds no place", async () => {
@@ -3406,7 +3547,12 @@ describe("Durability", () => {
         },
       ]);
 
-      await writeMeta({actorUserId: "u1", cursor: "place-1", finalSeq: 10});
+      await writeMeta({
+        actorUserId: "u1",
+        cursor: "place-1",
+        finalSeq: 10,
+        logId: "log-1",
+      });
 
       LocalDatabase.actorUserId = "u1";
 
@@ -3416,6 +3562,7 @@ describe("Durability", () => {
       Durability.restore(true);
 
       assert.equal(LocalDatabase.finalSeq(), 10);
+      assert.equal(LocalDatabase.logId(), "log-1");
 
       assert.equal(
         LocalDatabase.baseRow("MyApp.Task", "t1").server_updated_seq,
@@ -4061,8 +4208,8 @@ describe("Durability", () => {
   describe("claim()", () => {
     const replica = {id: "r-claimed", token: "statement-claimed"};
 
-    it("wipes another owner's rows, place and write id, and writes the owner and the pair", async () => {
-      await seedPreviousLoad({write: "write-1"});
+    it("wipes another owner's rows, place, log and write id, and writes the owner and the pair", async () => {
+      await seedPreviousLoad({logId: "log-1", write: "write-1"});
       await Durability.open();
       await Durability.load();
 
@@ -4070,6 +4217,7 @@ describe("Durability", () => {
 
       assert.deepStrictEqual(await readAll("entities"), []);
       assert.isUndefined(await readMeta("cursor"));
+      assert.isUndefined(await readMeta("logId"));
       assert.isUndefined(await readMeta("write"));
       assert.equal(await readMeta("actorUserId"), "u2");
       assert.deepStrictEqual(await readPair("u2"), replica);

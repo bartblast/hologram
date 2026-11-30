@@ -4,6 +4,7 @@ defmodule Hologram.DB.OplogTest do
   import Hologram.DB.Oplog
 
   alias Hologram.Auth.Context
+  alias Hologram.DB.Authority
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.ModelHistory
@@ -58,7 +59,7 @@ defmodule Hologram.DB.OplogTest do
   defp rows do
     statement = """
     SELECT "op", "type", "entity_id", "data", "model_hash", "mutation_ref", "actor_id",
-           "revisions", "old"
+           "authority", "revisions", "old"
     FROM "hologram_system"."oplog"
     ORDER BY "seq"
     """
@@ -73,11 +74,13 @@ defmodule Hologram.DB.OplogTest do
                         model_hash,
                         mutation_ref,
                         actor_id,
+                        authority,
                         revisions,
                         old
                       ] ->
       %{
         actor_id: Codec.decode(actor_id, :id),
+        authority: authority,
         data: data,
         entity_id: Codec.decode(entity_id, :id),
         model_hash: model_hash,
@@ -108,8 +111,9 @@ defmodule Hologram.DB.OplogTest do
        ) do
     statement = """
     INSERT INTO "hologram_system"."oplog"
-      ("op", "type", "entity_id", "data", "tx", "model_hash", "revisions", "mutation_ref", "old")
-    VALUES ($1, $2, $3, $4, $5, 'seeded', $6, $7, $8)
+      ("op", "type", "entity_id", "data", "tx", "model_hash", "authority", "revisions", "mutation_ref",
+       "old")
+    VALUES ($1, $2, $3, $4, $5, 'seeded', 'framework', $6, $7, $8)
     RETURNING "seq"
     """
 
@@ -878,8 +882,11 @@ defmodule Hologram.DB.OplogTest do
     # indifferent: what reads an op matches it against atoms and leaves an unknown one alone.
     test "keeps an op this build does not know as the label it was written with" do
       statement = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_hash")
-      VALUES ('op_from_a_newer_build', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'seeded')
+      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_hash", "authority")
+      VALUES (
+        'op_from_a_newer_build', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'seeded',
+        'framework'
+      )
       RETURNING "seq"
       """
 
@@ -924,9 +931,12 @@ defmodule Hologram.DB.OplogTest do
           %{op: :patch_entity, entity_type: Module2, entity_id: @entity_id, data: %{b: index}}
         end)
 
-      assert append(effects) == :ok
+      assert Authority.with_authority(:trust, fn -> append(effects) end) == :ok
 
-      assert Enum.map(rows(), & &1.data["b"]) == Enum.to_list(1..7_300)
+      rows = rows()
+
+      assert Enum.map(rows, & &1.data["b"]) == Enum.to_list(1..7_300)
+      assert Enum.all?(rows, &(&1.authority == "trust"))
     end
 
     test "records an entity's attributes under the type's declared name" do
@@ -1086,6 +1096,40 @@ defmodule Hologram.DB.OplogTest do
       assert append([effect]) == :ok
 
       assert [%{actor_id: nil}] = rows()
+    end
+
+    test "records the authority the write was made under" do
+      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+
+      assert Authority.with_authority(:rules, fn -> append([effect]) end) == :ok
+
+      assert [%{authority: "rules"}] = rows()
+    end
+
+    test "records the framework's authority for a write made under none" do
+      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+
+      assert append([effect]) == :ok
+
+      assert [%{authority: "framework"}] = rows()
+    end
+
+    test "records the authority on every effect of one append" do
+      effects = [
+        %{op: :put_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "x"}},
+        %{
+          op: :add_relationship,
+          entity_type: Module3,
+          entity_id: @entity_id,
+          relationship: :a,
+          target_id: @target_id
+        },
+        %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+      ]
+
+      assert Authority.with_authority(:trust, fn -> append(effects) end) == :ok
+
+      assert Enum.map(rows(), & &1.authority) == ["trust", "trust", "trust"]
     end
 
     test "records the batch an effect was written under" do

@@ -426,6 +426,7 @@ defmodule Hologram.Template.Renderer do
           page_params: %{param: "value"},
           sync_count_types: %{},
           sync_counts: %{},
+          sync_log_id: "0123456789abcdef0123456789abcdef",
           sync_point: "1234",
           sync_rows: %{}
         },
@@ -443,6 +444,7 @@ defmodule Hologram.Template.Renderer do
             page_params: %{atom => any},
             sync_count_types: %{String.t() => [String.t()]},
             sync_counts: %{String.t() => integer},
+            sync_log_id: String.t() | nil,
             sync_point: String.t(),
             sync_rows: map
           },
@@ -561,7 +563,9 @@ defmodule Hologram.Template.Renderer do
     # point is the final limit the render read under: every save at or below it had ended, so the
     # rows lack only changes above it, which tells the browser whether its stored place is past
     # them. It goes as a string, since a JavaScript number can't hold every bigint - the limit a
-    # test sandbox reads (see FinalSeq.all_final/0) is 2^63 - 1.
+    # test sandbox reads (see FinalSeq.all_final/0) is 2^63 - 1. The log id names the log the point
+    # was worked out in, the only one it says anything about, and is nil when the point comes from
+    # no log (see FinalSeq.log_id/0).
     mount_data = %{
       actor_user_id: final_server_struct.user_id,
       component_registry: component_registry_for_client,
@@ -569,6 +573,7 @@ defmodule Hologram.Template.Renderer do
       page_params: params,
       sync_count_types: Carry.take_count_types(),
       sync_counts: Carry.take_counts(),
+      sync_log_id: FinalSeq.log_id(),
       sync_point: Integer.to_string(FinalSeq.current()),
       sync_rows: Carry.take(final_server_struct.user_id)
     }

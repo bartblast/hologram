@@ -47,6 +47,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
   @module2_table ~s("hologram_data"."test_fixtures_entity_module2")
 
+  @module4_table ~s("hologram_data"."test_fixtures_entity_module4")
+
   @reset_hint " - or run mix holo.db.reset to start over, which deletes this database's " <>
                 "Hologram data"
 
@@ -210,11 +212,11 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       """)
   end
 
-  defp insert_module4_row(c_value) do
+  defp insert_module4_row(c_value, b_value \\ "2026-01-01 00:00:00+00") do
     insert_statement = """
     INSERT INTO "hologram_data"."test_fixtures_entity_module4"
       ("id", "a", "b", "c", "d", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
-    VALUES ('00000000-0000-0000-0000-000000000001', '2026-01-01', '2026-01-01 00:00:00+00',
+    VALUES ('00000000-0000-0000-0000-000000000001', '2026-01-01', '#{b_value}',
             '#{c_value}', 1.5, '2026-01-01 00:00:00+00', '2026-01-01 00:00:00+00', 0, '2026-01-01 00:00:00+00', 0, '2026-01-01 00:00:00+00', '{}')
     """
 
@@ -595,6 +597,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert rows == [
                ["actor_id", "uuid", false],
+               ["authority", "text", true],
                ["data", "jsonb", false],
                ["entity_id", "uuid", true],
                ["inserted_at", "timestamp with time zone", true],
@@ -703,9 +706,9 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert create_system_tables() == :ok
 
       insert = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "model_hash")
-      VALUES ('put_entity', 'MyApp.Task', '00000000-0000-4000-8000-000000000001', 'abc123'),
-             ('del_entity', 'MyApp.Task', '00000000-0000-4000-8000-000000000002', 'abc123')
+      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "model_hash", "authority")
+      VALUES ('put_entity', 'MyApp.Task', '00000000-0000-4000-8000-000000000001', 'abc123', 'framework'),
+             ('del_entity', 'MyApp.Task', '00000000-0000-4000-8000-000000000002', 'abc123', 'framework')
       """
 
       {:ok, _result} = Connection.query(insert)
@@ -1458,6 +1461,44 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert Introspection.schema() == expected_schema(context)
     end
 
+    # A run sets UTC for the sandbox's whole transaction, so the zone is set again after the one
+    # that creates the table.
+    test "converts a date to UTC midnight in a session outside UTC" do
+      reconcile(reconcile_context([Module4]))
+      insert_module4_row("x")
+
+      context =
+        [Module4]
+        |> reconcile_context()
+        |> update_mapping_column(Module4, "a", &%{&1 | sql_type: "timestamptz"})
+
+      {:ok, _result} = Connection.query("SET LOCAL TimeZone TO 'America/New_York'")
+
+      reconcile(context)
+
+      {:ok, %{rows: rows}} = Connection.query(~s(SELECT "a" FROM #{@module4_table}))
+
+      assert rows == [[~U[2026-01-01 00:00:00.000000Z]]]
+    end
+
+    test "converts a UTC midnight to its date in a session outside UTC" do
+      reconcile(reconcile_context([Module4]))
+      insert_module4_row("x")
+
+      context =
+        [Module4]
+        |> reconcile_context()
+        |> update_mapping_column(Module4, "b", &%{&1 | sql_type: "date"})
+
+      {:ok, _result} = Connection.query("SET LOCAL TimeZone TO 'America/New_York'")
+
+      reconcile(context)
+
+      {:ok, %{rows: rows}} = Connection.query(~s(SELECT "b" FROM #{@module4_table}))
+
+      assert rows == [[~D[2026-01-01]]]
+    end
+
     test "converges an enum value removal when no rows hold it" do
       reconcile(reconcile_context([Module4]))
 
@@ -1828,6 +1869,29 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       expected_msg =
         ~s(1 row in "test_fixtures_entity_module2"."c" ) <>
           "cannot convert from text to int8 - " <>
+          "fix the data or remove the attribute and re-add it with the new type"
+
+      assert_error RuntimeError, expected_msg, fn ->
+        reconcile(context)
+      end
+    end
+
+    test "raises for a datetime off UTC midnight that a session outside UTC would convert to a date" do
+      reconcile(reconcile_context([Module4]))
+
+      # Midnight in New York.
+      insert_module4_row("x", "2026-01-01 05:00:00+00")
+
+      context =
+        [Module4]
+        |> reconcile_context()
+        |> update_mapping_column(Module4, "b", &%{&1 | sql_type: "date"})
+
+      {:ok, _result} = Connection.query("SET LOCAL TimeZone TO 'America/New_York'")
+
+      expected_msg =
+        ~s(1 row in "test_fixtures_entity_module4"."b" ) <>
+          "cannot convert from timestamptz to date - " <>
           "fix the data or remove the attribute and re-add it with the new type"
 
       assert_error RuntimeError, expected_msg, fn ->

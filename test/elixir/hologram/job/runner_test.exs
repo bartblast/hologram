@@ -7,6 +7,7 @@ defmodule Hologram.Job.RunnerTest do
   alias Hologram.Auth
   alias Hologram.Auth.Context
   alias Hologram.DB
+  alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
   alias Hologram.Entity
@@ -17,6 +18,7 @@ defmodule Hologram.Job.RunnerTest do
   alias Hologram.Test.Fixtures.Entity.Module2, as: Entity2
   alias Hologram.Test.Fixtures.Job.Module1
   alias Hologram.Test.Fixtures.Job.Module3
+  alias Hologram.Test.Fixtures.Policy.Module9, as: PolicyModule9
 
   # The worker's lock connection, a session of its own beside the sandboxed one: advisory locks are
   # the database's, so what it holds is seen by every other session whatever the sandbox has not
@@ -66,6 +68,18 @@ defmodule Hologram.Job.RunnerTest do
     create = fn -> Job.create!(Module3, [outcome: outcome], trust: true) end
 
     if user, do: as_user(user, create), else: create.()
+  end
+
+  # The log's entries for the given row, in order, as {authority, actor id}.
+  defp oplog_authorities(entity_id) do
+    statement =
+      ~s|SELECT "authority", "actor_id" FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "entity_id" = $1 ORDER BY "seq"|
+
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(entity_id, :id)])
+
+    Enum.map(rows, fn [authority, actor_id] -> {authority, Codec.decode(actor_id, :id)} end)
   end
 
   describe "claim/3" do
@@ -202,6 +216,13 @@ defmodule Hologram.Job.RunnerTest do
       assert row.attempt == 0
       assert lock_free?(job)
     end
+
+    test "records the claim as the framework's own write", %{run_lock: run_lock} do
+      job = Job.create!(Module1)
+
+      assert {:claimed, _job} = claim(Module1, job.id, run_lock)
+      assert oplog_authorities(job.id) == [{"server", nil}, {"framework", nil}]
+    end
   end
 
   describe "invoke/1" do
@@ -308,6 +329,23 @@ defmodule Hologram.Job.RunnerTest do
     test "lands a write of a job created with no actor" do
       assert invoke(job(:create_row)) == :done
       assert [%Entity2{c: "by job"}] = DB.read(Entity2)
+    end
+
+    test "records the rules and the user for a write of a job run as its user" do
+      user = create_user("rules-writer@example.com")
+
+      assert invoke(job(:create_allowed_row, user)) == :done
+      assert [entity] = DB.read(PolicyModule9)
+      assert oplog_authorities(entity.id) == [{"rules", user.id}]
+    end
+
+    test "records the server for a write of a job run as the server" do
+      user = create_user("server-writer@example.com")
+      job = job(:create_row)
+
+      assert as_user(user, fn -> invoke(job) end) == :done
+      assert [entity] = DB.read(Entity2)
+      assert oplog_authorities(entity.id) == [{"server", nil}]
     end
   end
 
@@ -535,6 +573,21 @@ defmodule Hologram.Job.RunnerTest do
       assert as_user(user, fn -> process(Module3, job.id, run_lock) end) == :done
       assert EntityOperations.get(Module3, job.id).status == :done
     end
+
+    test "records the outcome as the framework's own write", %{run_lock: run_lock} do
+      user = create_user("framework-recorder@example.com")
+      job = job(:create_allowed_row, user)
+
+      assert process(Module3, job.id, run_lock) == :done
+
+      # The create, the attempt count the helper sets, the claim and the outcome.
+      assert oplog_authorities(job.id) == [
+               {"trust", user.id},
+               {"framework", nil},
+               {"framework", nil},
+               {"framework", nil}
+             ]
+    end
   end
 
   describe "lock_name/2" do
@@ -734,6 +787,19 @@ defmodule Hologram.Job.RunnerTest do
     test "leaves a job that is gone" do
       assert time_out(Module1, Entity.generate_id(), 5_000) == :ok
     end
+
+    test "records the failure as the framework's own write" do
+      job = abandoned_job()
+
+      assert time_out(Module1, job.id, 5_000) == :ok
+
+      # The create, the update leaving it running and the failure.
+      assert oplog_authorities(job.id) == [
+               {"server", nil},
+               {"framework", nil},
+               {"framework", nil}
+             ]
+    end
   end
 
   describe "sweep/2" do
@@ -838,6 +904,19 @@ defmodule Hologram.Job.RunnerTest do
 
       assert EntityOperations.get(Module1, module_1_job.id).status == :failed
       assert EntityOperations.get(Module3, module_3_job.id).status == :failed
+    end
+
+    test "records the failure as the framework's own write" do
+      job = abandoned_job()
+
+      assert sweep([Module1], MapSet.new()) == :ok
+
+      # The create, the update leaving it running and the failure.
+      assert oplog_authorities(job.id) == [
+               {"server", nil},
+               {"framework", nil},
+               {"framework", nil}
+             ]
     end
   end
 end

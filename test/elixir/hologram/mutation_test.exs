@@ -16,6 +16,7 @@ defmodule Hologram.MutationTest do
   alias Hologram.Mutation.Record
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
+  alias Hologram.Sync.FinalSeq
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module15
@@ -160,7 +161,7 @@ defmodule Hologram.MutationTest do
   # the effects of the batch under test rather than everything the table happens to hold.
   defp oplog_rows(replica_id) do
     statement = """
-    SELECT "type", "entity_id", "actor_id", "mutation_ref"
+    SELECT "op", "type", "entity_id", "actor_id", "authority", "mutation_ref"
     FROM "hologram_system"."oplog"
     WHERE "mutation_ref"->>'replica_id' = $1
     ORDER BY "seq"
@@ -168,11 +169,13 @@ defmodule Hologram.MutationTest do
 
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [replica_id])
 
-    Enum.map(rows, fn [type, entity_id, actor_id, mutation_ref] ->
+    Enum.map(rows, fn [op, type, entity_id, actor_id, authority, mutation_ref] ->
       %{
         actor_id: Codec.decode(actor_id, :id),
+        authority: authority,
         entity_id: Codec.decode(entity_id, :id),
         mutation_ref: mutation_ref,
+        op: op,
         type: type
       }
     end)
@@ -390,6 +393,118 @@ defmodule Hologram.MutationTest do
 
       assert [%{actor_id: actor_id}] = oplog_rows(replica_id)
       assert actor_id == user.id
+    end
+
+    test "records the rules as the authority of a user's create, update and delete" do
+      user = create_user("rules-authority@example.com")
+      created_id = Entity.generate_id()
+      updated_row = create_authored(user, priority: 5)
+      deleted_row = create_authored(user, priority: 5)
+      replica_id = Entity.generate_id()
+
+      writes = [
+        create_write(MutationModule1, created_id, %{"author_id" => user.id}),
+        update_write(MutationModule1, updated_row.id, %{"priority" => 9},
+          based_on: based_on(updated_row),
+          stamp: stamp_above(updated_row)
+        ),
+        delete_write(MutationModule1, deleted_row.id,
+          based_on: based_on(deleted_row),
+          stamp: stamp_above(deleted_row)
+        )
+      ]
+
+      assert {:ok, %{"status" => "confirmed", "dropped" => dropped}} =
+               run(envelope(writes, replica_id: replica_id), server(user.id))
+
+      assert dropped == %{}
+
+      # The create's creator grant is recorded under an authority of its own.
+      rows =
+        replica_id
+        |> oplog_rows()
+        |> Enum.reject(&(&1.type == "Hologram.Auth.RoleGrant"))
+
+      assert Enum.map(rows, &{&1.op, &1.entity_id, &1.authority, &1.actor_id}) == [
+               {"put_entity", created_id, "rules", user.id},
+               {"patch_entity", updated_row.id, "rules", user.id},
+               {"del_entity", deleted_row.id, "rules", user.id}
+             ]
+    end
+
+    test "records the rules as the authority of a user's grant and revocation" do
+      member = create_user("rules-authority-member@example.com")
+      granted = create_user("rules-authority-granted@example.com")
+      revoked = create_user("rules-authority-revoked@example.com")
+      resource = create_shared()
+      replica_id = Entity.generate_id()
+
+      Auth.grant_role(member, :member, resource)
+      Auth.grant_role(revoked, :member, resource)
+
+      row = EntityOperations.get(RoleGrant, grant_id(revoked.id, resource, :member))
+
+      writes = [
+        grant_write(granted.id, resource, :member),
+        revocation_write(revoked.id, resource, :member,
+          based_on: based_on(row),
+          stamp: stamp_above(row)
+        )
+      ]
+
+      assert {:ok, %{"status" => "confirmed", "dropped" => dropped}} =
+               run(envelope(writes, replica_id: replica_id), server(member.id))
+
+      assert dropped == %{}
+
+      rows = oplog_rows(replica_id)
+
+      assert Enum.map(rows, &{&1.op, &1.entity_id, &1.authority, &1.actor_id}) == [
+               {"put_entity", grant_id(granted.id, resource, :member), "rules", member.id},
+               {"del_entity", row.id, "rules", member.id}
+             ]
+    end
+
+    # The create makes the creator's grant itself, so only once it's revoked does the batch's own
+    # grant write a row. The revocation's stamp is ahead of the clock the create's grant is stamped
+    # from, so the revocation wins.
+    test "records the creator's grant as the authority of a grant beside its create" do
+      user = create_user("creator-authority@example.com")
+      entity = %MutationModule1{id: Entity.generate_id()}
+      grant_id = grant_id(user.id, entity, :maintainer)
+      replica_id = Entity.generate_id()
+      a_minute_ahead = (System.os_time(:millisecond) + 60_000) * 1024
+
+      writes = [
+        create_write(MutationModule1, entity.id, %{"author_id" => user.id}),
+        revocation_write(user.id, entity, :maintainer, stamp: a_minute_ahead),
+        grant_write(user.id, entity, :maintainer)
+      ]
+
+      assert {:ok, %{"status" => "confirmed"}} =
+               run(envelope(writes, replica_id: replica_id), server(user.id))
+
+      grants =
+        replica_id
+        |> oplog_rows()
+        |> Enum.filter(&(&1.type == "Hologram.Auth.RoleGrant"))
+
+      assert Enum.map(grants, &{&1.op, &1.entity_id, &1.authority, &1.actor_id}) == [
+               {"put_entity", grant_id, "creator_grant", user.id},
+               {"del_entity", grant_id, "rules", user.id},
+               {"put_entity", grant_id, "creator_grant", user.id}
+             ]
+    end
+
+    test "records the rules as the authority of a visitor's create" do
+      id = Entity.generate_id()
+      replica_id = Entity.generate_id()
+
+      assert {:ok, %{"status" => "confirmed"}} =
+               run(envelope([public_write(id)], replica_id: replica_id), server())
+
+      assert [%{actor_id: nil, authority: "rules", entity_id: ^id, op: "put_entity"}] =
+               oplog_rows(replica_id)
     end
 
     test "records the applied batch" do
@@ -2999,6 +3114,52 @@ defmodule Hologram.MutationTest do
                rejected(0, :clock)
 
       assert record(replica_id, 1) == nil
+    end
+
+    test "names the log the answer is sent under" do
+      batch = envelope([public_write(Entity.generate_id())])
+
+      assert {:ok, %{"status" => "confirmed", "log_id" => "log-1"}} =
+               FinalSeq.with_pinned(4_216, "log-1", fn -> run(batch, server()) end)
+    end
+
+    test "names the log a replay is sent under, not the one the batch landed under" do
+      %{holder: holder, write: write} = repeated_grant()
+      batch = envelope([write])
+
+      assert {:ok, %{"log_id" => "log-1", "kept" => kept}} =
+               FinalSeq.with_pinned(4_216, "log-1", fn -> run(batch, server(holder.id)) end)
+
+      assert {:ok, %{"log_id" => "log-2", "kept" => ^kept}} =
+               FinalSeq.with_pinned(4_216, "log-2", fn -> run(batch, server(holder.id)) end)
+    end
+
+    test "names no log in an answer sent while none is known, whatever log the batch landed under" do
+      batch = envelope([public_write(Entity.generate_id())])
+
+      FinalSeq.with_pinned(4_216, "log-1", fn -> run(batch, server()) end)
+
+      assert run(batch, server()) ==
+               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+    end
+
+    test "names no log in a refusal" do
+      raw = %{envelope([public_write(Entity.generate_id())]) | "model_hash" => "stale"}
+
+      assert {:ok, %{"status" => "rejected"} = answer} =
+               FinalSeq.with_pinned(4_216, "log-1", fn -> run(raw, server()) end)
+
+      refute Map.has_key?(answer, "log_id")
+    end
+
+    test "records no log id" do
+      replica_id = Entity.generate_id()
+      batch = envelope([public_write(Entity.generate_id())], replica_id: replica_id)
+
+      FinalSeq.with_pinned(4_216, "log-1", fn -> run(batch, server()) end)
+
+      assert record(replica_id, 1).result ==
+               %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
     end
 
     test "keeps no envelope of a batch that landed" do

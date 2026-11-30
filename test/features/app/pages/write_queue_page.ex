@@ -2,6 +2,7 @@ defmodule HologramFeatureTests.WriteQueuePage do
   use Hologram.Page
   use Hologram.DB
 
+  alias Hologram.BatchTooLargeError
   alias HologramFeatureTests.Components.ActionWrites.Todos
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.Entities.User
@@ -31,6 +32,7 @@ defmodule HologramFeatureTests.WriteQueuePage do
       <button $click={action: :create_alpha}> Create alpha </button>
       <button $click={action: :create_duplicate_slug}> Create a duplicate slug </button>
       <button $click={action: :create_gamma}> Create gamma </button>
+      <button $click={action: :create_oversized}> Create oversized </button>
       <button $click={command: :log_in_as_alice}> Log in as Alice </button>
       <button $click={command: :log_in_as_bob}> Log in as Bob </button>
       <button $click={action: :rename_alpha}> Rename alpha </button>
@@ -73,6 +75,19 @@ defmodule HologramFeatureTests.WriteQueuePage do
       |> DB.create()
 
     put_state(component, :result, "created_#{todo.title}")
+  end
+
+  # One title alone is over the batch limit, so the write is refused in the browser.
+  def action(:create_oversized, _params, component) do
+    {:ok, _todo} =
+      %{title: String.duplicate("x", 8_000_000)}
+      |> Todo.new()
+      |> DB.create()
+
+    put_state(component, :result, "created_oversized")
+  rescue
+    error in BatchTooLargeError ->
+      put_state(component, :result, error.message)
   end
 
   # Reads alpha from the client's own database - through the overlay, so a pending create of it

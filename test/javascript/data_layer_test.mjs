@@ -991,6 +991,16 @@ describe("DataLayer", () => {
     });
   });
 
+  it("isSending()", () => {
+    const isSending = sinon.stub(Batches, "isSending").returns(true);
+
+    assert.isTrue(DataLayer.isSending());
+
+    isSending.returns(false);
+
+    assert.isFalse(DataLayer.isSending());
+  });
+
   describe("ingestMountData()", () => {
     let applying;
 
@@ -1030,7 +1040,10 @@ describe("DataLayer", () => {
         syncRows: rows,
       });
 
-      sinon.assert.calledOnceWithExactly(applying, rows, {insertOnly: true});
+      sinon.assert.calledOnceWithExactly(applying, rows, {
+        insertOnly: true,
+        logId: null,
+      });
 
       assert.equal(LocalDatabase.actorEntityId, "u1");
       assert.equal(LocalDatabase.actorUserId, "u1");
@@ -1044,25 +1057,213 @@ describe("DataLayer", () => {
       });
     });
 
-    it("notes the point the page's render read at", () => {
+    it("notes the point the page's render read at, with the log it is in", () => {
       const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
 
       DataLayer.ingestMountData({
         actorUserId: null,
+        syncLogId: "log-1",
         syncPoint: "42",
         syncRows: {},
       });
 
-      sinon.assert.calledOnceWithExactly(noting, "42");
+      sinon.assert.calledOnceWithExactly(noting, "42", "log-1");
       sinon.assert.callOrder(noting, applying);
     });
 
-    it("notes no point for a page that carried none", () => {
+    it("notes no point and no log for a page that carried none", () => {
       const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
 
       DataLayer.ingestMountData({actorUserId: null, syncRows: {}});
 
-      sinon.assert.calledOnceWithExactly(noting, null);
+      sinon.assert.calledOnceWithExactly(noting, null, null);
+    });
+
+    describe("the log the page names", () => {
+      const TASK = "MyApp.Task";
+
+      const row = (id) => ({
+        $waiting: {server_updated_seq: 70},
+        id,
+        server_created_seq: 60,
+        server_updated_seq: null,
+      });
+
+      const mount = (id, logId) =>
+        DataLayer.ingestMountData({
+          actorUserId: null,
+          syncLogId: logId,
+          syncRows: {put_entity: {[TASK]: [row(id)]}},
+        });
+
+      beforeEach(() => {
+        applying.restore();
+
+        globalThis.Hologram.sync = {
+          model: {
+            [TASK]: {
+              attributes: {
+                id: "id",
+                server_created_seq: "integer",
+                server_updated_seq: "integer",
+              },
+              relationships: {},
+              serverOnly: [],
+            },
+          },
+        };
+
+        Model.reset();
+        LocalDatabase.reset();
+      });
+
+      afterEach(() => {
+        LocalDatabase.reset();
+        delete globalThis.Hologram.sync;
+        Model.reset();
+      });
+
+      const numbers = (shown, hidden) => ({
+        numbers: hidden === null ? {} : {server_updated_seq: hidden},
+        own: false,
+        shown: {server_created_seq: shown},
+      });
+
+      it("is entered at boot, before the page's rows are filed", () => {
+        mount("t1", "log-1");
+
+        assert.equal(LocalDatabase.logId(), "log-1");
+
+        assert.deepStrictEqual(
+          LocalDatabase.waitingNumbers(TASK, "t1"),
+          numbers(60, 70),
+        );
+      });
+
+      it("is entered by a page that carried no rows", () => {
+        DataLayer.ingestMountData({
+          actorUserId: null,
+          syncLogId: "log-1",
+          syncRows: {},
+        });
+
+        assert.equal(LocalDatabase.logId(), "log-1");
+      });
+
+      it("forgets a point held from a log not known", () => {
+        LocalDatabase.raiseFinal(100);
+
+        mount("t1", "log-1");
+
+        assert.isNull(LocalDatabase.finalSeq());
+        assert.isNull(LocalDatabase.baseRow(TASK, "t1").server_created_seq);
+      });
+
+      it("files the numbers of a page naming the log held", () => {
+        LocalDatabase.enterLog("log-1");
+        LocalDatabase.raiseFinal(100);
+
+        mount("t1", "log-1");
+
+        assert.equal(LocalDatabase.finalSeq(), 100);
+        assert.equal(LocalDatabase.baseRow(TASK, "t1").server_created_seq, 60);
+        assert.equal(LocalDatabase.baseRow(TASK, "t1").server_updated_seq, 70);
+      });
+
+      it("files no number of a page naming another log, and keeps the one held", () => {
+        LocalDatabase.enterLog("log-1");
+        LocalDatabase.raiseFinal(100);
+
+        mount("t1", "log-2");
+
+        assert.equal(LocalDatabase.logId(), "log-1");
+        assert.equal(LocalDatabase.finalSeq(), 100);
+        assert.isNull(LocalDatabase.baseRow(TASK, "t1").server_created_seq);
+        assert.isNull(LocalDatabase.baseRow(TASK, "t1").server_updated_seq);
+        assert.isNull(LocalDatabase.waitingNumbers(TASK, "t1"));
+      });
+
+      it("files only the shown numbers of a page naming no log", () => {
+        LocalDatabase.enterLog("log-1");
+
+        mount("t1", null);
+
+        assert.equal(LocalDatabase.logId(), "log-1");
+
+        assert.deepStrictEqual(
+          LocalDatabase.waitingNumbers(TASK, "t1"),
+          numbers(60, null),
+        );
+      });
+
+      it("takes the numbers as they come when no log is known on either side", () => {
+        mount("t1", undefined);
+
+        assert.isNull(LocalDatabase.logId());
+
+        assert.deepStrictEqual(
+          LocalDatabase.waitingNumbers(TASK, "t1"),
+          numbers(60, 70),
+        );
+      });
+
+      it("is the first page's when a second page names another", () => {
+        mount("t1", "log-1");
+        mount("t2", "log-2");
+
+        assert.equal(LocalDatabase.logId(), "log-1");
+
+        assert.deepStrictEqual(
+          LocalDatabase.waitingNumbers(TASK, "t1"),
+          numbers(60, 70),
+        );
+
+        assert.isNull(LocalDatabase.waitingNumbers(TASK, "t2"));
+      });
+
+      it("drops an earlier page's hidden numbers when that one named none", () => {
+        mount("t1", null);
+        mount("t2", "log-1");
+
+        assert.deepStrictEqual(
+          LocalDatabase.waitingNumbers(TASK, "t1"),
+          numbers(60, null),
+        );
+
+        assert.deepStrictEqual(
+          LocalDatabase.waitingNumbers(TASK, "t2"),
+          numbers(60, 70),
+        );
+      });
+
+      // The follow's reset would clear a log entered before it.
+      it("is entered after the reset that follows the page's user", () => {
+        LocalDatabase.enterLog("log-1");
+        LocalDatabase.actorUserId = "u1";
+        DataLayer.isStoreRestored = true;
+
+        sinon.stub(DataLayer, "followIdentity").callsFake(() => {
+          LocalDatabase.reset();
+        });
+
+        try {
+          DataLayer.ingestMountData({
+            actorUserId: "u2",
+            syncLogId: "log-2",
+            syncRows: {put_entity: {[TASK]: [row("t1")]}},
+          });
+        } finally {
+          DataLayer.isStoreRestored = false;
+          SyncStream.awaitingIdentity = false;
+        }
+
+        assert.equal(LocalDatabase.logId(), "log-2");
+
+        assert.deepStrictEqual(
+          LocalDatabase.waitingNumbers(TASK, "t1"),
+          numbers(60, 70),
+        );
+      });
     });
 
     // The server sends a user id no user entity can have as it is, beside no entity id.
@@ -1729,6 +1930,76 @@ describe("DataLayer", () => {
 
         sinon.assert.calledOnceWithExactly(applying, userRow, {
           insertOnly: true,
+          logId: null,
+        });
+      });
+
+      describe("the log the user row's message names", () => {
+        const userRow = {
+          put_entity: {
+            [TASK]: [
+              {
+                $waiting: {server_updated_seq: 70},
+                id: "entity-2",
+                server_created_seq: 60,
+                server_updated_seq: null,
+              },
+            ],
+          },
+        };
+
+        const numbers = (hidden) => ({
+          numbers: hidden,
+          own: false,
+          shown: {server_created_seq: 60},
+        });
+
+        it("is entered, and the row keeps its hidden numbers under it", () => {
+          followToSecondUser({logId: "log-1", userRow});
+
+          assert.equal(LocalDatabase.logId(), "log-1");
+
+          // A page naming the same log.
+          LocalDatabase.enterLog("log-1");
+
+          assert.deepStrictEqual(
+            LocalDatabase.waitingNumbers(TASK, "entity-2"),
+            numbers({server_updated_seq: 70}),
+          );
+        });
+
+        it("is entered in place of the log held for the previous user", () => {
+          LocalDatabase.enterLog("log-1");
+          LocalDatabase.raiseFinal(100);
+
+          followToSecondUser({logId: "log-2", userRow});
+
+          assert.equal(LocalDatabase.logId(), "log-2");
+          assert.isNull(LocalDatabase.finalSeq());
+
+          assert.deepStrictEqual(
+            LocalDatabase.waitingNumbers(TASK, "entity-2"),
+            numbers({server_updated_seq: 70}),
+          );
+        });
+
+        it("is not entered without a row", () => {
+          followToSecondUser({logId: "log-1"});
+
+          assert.isNull(LocalDatabase.logId());
+        });
+
+        it("is read as a page's naming no log when it is null", () => {
+          followToSecondUser({logId: null, userRow});
+
+          assert.isNull(LocalDatabase.logId());
+
+          LocalDatabase.enterLog("log-1");
+
+          assert.deepStrictEqual(
+            LocalDatabase.waitingNumbers(TASK, "entity-2"),
+            numbers({}),
+          );
         });
       });
 
@@ -1744,13 +2015,14 @@ describe("DataLayer", () => {
           );
 
         followToSecondUser({userRow});
-        LocalDatabase.noteCarriedPoint("100");
+        LocalDatabase.noteCarriedPoint("100", "log-1");
 
         LocalDatabase.restore(
           [{facts: {}, id: "entity-2", row: stored, type: "MyApp.User"}],
           null,
-          "50.7.1700000000000000",
+          "50.7.1700000000000000.log-1.p0.t0",
           true,
+          "log-1",
         );
 
         assert.deepStrictEqual(
@@ -2444,11 +2716,12 @@ describe("DataLayer", () => {
         DataLayer.ingestMountData({
           actorUserId: "u2",
           identityPeriod: IdentityTracker.period,
+          syncLogId: "log-1",
           syncPoint: "42",
           syncRows: {},
         });
 
-        sinon.assert.calledOnceWithExactly(noting, "42");
+        sinon.assert.calledOnceWithExactly(noting, "42", "log-1");
         sinon.assert.callOrder(resetting, noting);
       });
 
@@ -3981,7 +4254,8 @@ describe("DataLayer", () => {
         putMeta(transaction, {
           actorUserId: "u1",
           clock: 0,
-          cursor: "12.7.1700000000000000",
+          cursor: "12.7.1700000000000000.log-1.p0.t0",
+          logId: "log-1",
           "replica:u1": {id: "replica-1", token: "token-1"},
           seq: 0,
         });
@@ -4009,6 +4283,7 @@ describe("DataLayer", () => {
       DataLayer.ingestMountData({
         actorUserId: "u1",
         identityPeriod: IdentityTracker.period,
+        syncLogId: "log-1",
         syncPoint: "20",
         syncRows: {put_entity: {[TASK]: [{id: "t1", title: "the page's"}]}},
       });
@@ -4020,6 +4295,52 @@ describe("DataLayer", () => {
       assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "stored");
     });
 
+    // The stored place isn't past the page's point either way, and compares with it only in its own
+    // log.
+    for (const [kept, logId] of [
+      ["the page's", "log-1"],
+      ["the stored", "log-2"],
+    ]) {
+      it(`keeps ${kept} copy over a store of ${logId}, leading from it with a page of log-1`, async () => {
+        await writeStore((transaction) => {
+          putMeta(transaction, {
+            actorUserId: "u1",
+            clock: 0,
+            cursor: `12.7.1700000000000000.${logId}.p0.t0`,
+            logId,
+            "replica:u1": {id: "replica-1", token: "token-1"},
+            seq: 0,
+          });
+
+          transaction.objectStore("entities").put({
+            facts: {},
+            id: "t1",
+            row: {id: "t1", title: "the stored"},
+            type: TASK,
+          });
+        });
+
+        await DataLayer.boot({
+          readActorUserId: () => "u1",
+          replica: {id: "replica-2", token: "token-2"},
+        });
+
+        assert.isTrue(Tabs.leadsFromStore());
+
+        DataLayer.ingestMountData({
+          actorUserId: "u1",
+          identityPeriod: IdentityTracker.period,
+          syncLogId: "log-1",
+          syncPoint: "20",
+          syncRows: {put_entity: {[TASK]: [{id: "t1", title: "the page's"}]}},
+        });
+
+        DataLayer.restore();
+
+        assert.equal(LocalDatabase.baseRow(TASK, "t1").title, kept);
+      });
+    }
+
     // The tab files a move between its follow and its join. The tab leading the new user's group
     // sends it, and stores the frame and the landed mark before this tab reads, but the answer
     // reaches this tab only after its restore.
@@ -4028,7 +4349,7 @@ describe("DataLayer", () => {
         putMeta(transaction, {
           actorUserId: "u2",
           clock: 0,
-          cursor: "10.7.1700000000000000",
+          cursor: "10.7.1700000000000000.log-1.p0.t0",
           "replica:u2": {id: "replica-2", token: "token-2"},
           seq: 6,
         }),
@@ -4053,7 +4374,7 @@ describe("DataLayer", () => {
         const [filed] = Batches.pending;
 
         await writeStore((transaction) => {
-          putMeta(transaction, {cursor: "12.7.1700000000000000"});
+          putMeta(transaction, {cursor: "12.7.1700000000000000.log-1.p0.t0"});
 
           transaction
             .objectStore("queue")

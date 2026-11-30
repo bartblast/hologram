@@ -2461,6 +2461,68 @@ describe("Batches", () => {
       );
     });
 
+    describe("a batch too big to be sent", () => {
+      const tooLarge = () => ({
+        reason: Serializer.serialize(Type.atom("batch_too_large")),
+        status: "rejected",
+        write: null,
+      });
+
+      let forgetting, posting;
+
+      beforeEach(() => {
+        forgetting = sinon.stub(Durability, "forgetBatch");
+        posting = sinon.stub(Tabs, "post");
+
+        sendStub.onFirstCall().resolves(tooLarge());
+        sendStub.onSecondCall().resolves(confirmed());
+
+        sealed(creating("t1", "first"));
+        sealed(creating("t2", "second"));
+      });
+
+      it("is rejected whole with its reason", async () => {
+        await Batches.flush();
+
+        assert.isNull(LocalDatabase.getRow(TODO, "t1"));
+
+        assert.deepStrictEqual(Batches.rejectedSummaries(), [
+          {
+            reason: ":batch_too_large",
+            rows: [`${TODO} t1`],
+            seq: 1,
+            write: null,
+          },
+        ]);
+      });
+
+      it("lets the batch behind it go", async () => {
+        await Batches.flush();
+
+        assert.deepStrictEqual(
+          sendStub.getCalls().map((call) => call.args[0].seq),
+          [1, 2],
+        );
+
+        assert.deepStrictEqual(Batches.pending, []);
+        assert.equal(LocalDatabase.baseRow(TODO, "t2").title, "second");
+      });
+
+      it("is told to the group and forgotten", async () => {
+        await Batches.flush();
+
+        assert.isTrue(
+          posting.calledWithExactly({
+            answer: tooLarge(),
+            kind: "answered",
+            seq: 1,
+          }),
+        );
+
+        sinon.assert.calledWithExactly(forgetting, 1, sinon.match.object);
+      });
+    });
+
     it("forgets a confirmed batch", async () => {
       const forgetting = sinon.stub(Durability, "forgetBatch");
 
@@ -3188,6 +3250,72 @@ describe("Batches", () => {
     });
   });
 
+  describe("isSending()", () => {
+    const sent = async () => {
+      Batches.open("todos");
+      wrote("t1");
+      Batches.close();
+
+      let answer, fail;
+
+      const sending = new Promise((resolve) => {
+        sinon.stub(Mutations, "send").callsFake(() => {
+          resolve();
+
+          return new Promise((done, reject) => {
+            answer = done;
+            fail = reject;
+          });
+        });
+      });
+
+      const flushing = Batches.flush();
+
+      await sending;
+
+      return {answer, fail, flushing};
+    };
+
+    beforeEach(() => {
+      sinon.stub(SyncStream, "scheduleRender");
+      sinon.stub(console, "warn");
+    });
+
+    it("is false with nothing sent", () => {
+      assert.isFalse(Batches.isSending());
+    });
+
+    it("is true until the batch is answered", async () => {
+      const {answer, flushing} = await sent();
+
+      assert.isTrue(Batches.isSending());
+
+      answer({dropped: {}, kept: {}, status: "confirmed"});
+      await flushing;
+
+      assert.isFalse(Batches.isSending());
+    });
+
+    it("is false while a failed send waits to be tried again", async () => {
+      const {fail, flushing} = await sent();
+
+      fail(new Error("offline"));
+      await flushing;
+
+      assert.equal(Batches.pendingCount(), 1);
+      assert.isFalse(Batches.isSending());
+    });
+
+    it("is false after a send that raised", async () => {
+      const {fail, flushing} = await sent();
+
+      fail(new HologramRuntimeError("mutation failed"));
+      await flushing.catch(() => {});
+
+      assert.isFalse(Batches.isSending());
+    });
+  });
+
   describe("land()", () => {
     const sealed = (...writes) => {
       Batches.open("todos");
@@ -3665,6 +3793,29 @@ describe("Batches", () => {
       Batches.settle(3, {dropped: {}, kept: {}, status: "confirmed"});
 
       assert.isTrue(SyncStream.scheduleRender.called);
+    });
+
+    describe("the log the answer names", () => {
+      const promotedLogId = (answer) => {
+        const promoting = sinon.stub(Overlay, "promote");
+
+        queued(3, "t1");
+
+        Batches.settle(
+          3,
+          Object.assign({dropped: {}, kept: {}, status: "confirmed"}, answer),
+        );
+
+        return promoting.firstCall.args[2].logId;
+      };
+
+      it("goes with the promotion", () => {
+        assert.equal(promotedLogId({log_id: "log-1"}), "log-1");
+      });
+
+      it("is undefined when the answer names none", () => {
+        assert.isUndefined(promotedLogId({}));
+      });
     });
 
     describe("whether a fill is pending", () => {

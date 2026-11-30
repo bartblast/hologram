@@ -114,12 +114,19 @@ defmodule Hologram.Migration.ShadowVerifier do
   end
 
   # A crashed earlier run may have left the scratch database behind - it holds nothing
-  # worth keeping, so it is rebuilt from nothing.
+  # worth keeping, so it is rebuilt from nothing. From template0, the only template that
+  # can be copied with another encoding than its own: the server's default may not be UTF8,
+  # and Hologram claims only a UTF8 database.
   defp recreate_shadow!(maintenance_pid, shadow_database) do
     drop_shadow(maintenance_pid, shadow_database)
 
     quoted_database = Mapper.quote_identifier(shadow_database)
-    Postgrex.query!(maintenance_pid, "CREATE DATABASE #{quoted_database}", [])
+
+    Postgrex.query!(
+      maintenance_pid,
+      "CREATE DATABASE #{quoted_database} TEMPLATE template0 ENCODING 'UTF8'",
+      []
+    )
   end
 
   defp replay_and_check!(migrations, current_model) do

@@ -5,6 +5,8 @@ import Client from "./client.mjs";
 import Config from "./config.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Replica from "./replica.mjs";
+import Serializer from "./serializer.mjs";
+import Type from "./type.mjs";
 import Utils from "./utils.mjs";
 
 // The client side of the mutation endpoint: the envelope a batch of writes ships as, and the
@@ -31,10 +33,20 @@ export default class Mutations {
     };
   }
 
-  // Answers what the server said about a batch, in one of three shapes:
+  // The envelope's JSON as bytes, since a browser adds a content type to a string and none to
+  // bytes. The host's Plug.Parsers leaves a body without one unread, whatever it is configured with,
+  // so the server's mutation endpoint reads it, with a limit of its own.
+  static encodePayload(batch) {
+    return new TextEncoder().encode(
+      Utils.stringifyWellFormed($.buildPayload(batch)),
+    );
+  }
+
+  // Answers what became of a batch sent to the server, in one of three shapes:
   //
   //   {status: "confirmed", dropped, kept} - applied; dropped names the values that LOST and
-  //                                          kept the ones standing in their place
+  //                                          kept the ones standing in their place, with the log
+  //                                          their numbers come from as log_id, when it is known
   //   {status: "rejected", write, reason}  - refused; reason is a serialized term
   //   {status: "failed", httpStatus}       - no verdict at all, so the batch is still pending
   //
@@ -46,6 +58,10 @@ export default class Mutations {
   // of another replica, which is a batch resent after a switch of identity. Its rows are the
   // stream's to bring then (see Batches.settle).
   //
+  // A 413 is answered as a rejection of the whole batch, with the reason :batch_too_large, since the
+  // same bytes would be refused again on every resend. Its body is not read, since it can be a proxy's
+  // (with a limit lower than the server's), and so a page of its own.
+  //
   // The third is not a rejection and must never be treated as one: a 403 says the identity was
   // refused before the writes were read, and a network failure says nothing was read at all. What
   // the sender does about it is its own decision.
@@ -56,23 +72,28 @@ export default class Mutations {
   // The deadline is not politeness either: a request that connects and then goes quiet never
   // settles, and the sender loop holds its guard until it does - so one dead connection would stop
   // the queue for the life of the page rather than for one send. Aborting makes it an ordinary
-  // no-verdict answer, which the loop already keeps pending and tries again.
+  // no-verdict answer, which the loop already keeps pending and tries again. A big body gets longer,
+  // since it can't be told from a dead connection while it uploads.
   static async send(batch) {
+    const body = $.encodePayload(batch);
     const controller = new AbortController();
 
     const opts = {
       method: "POST",
       headers: {
-        "Content-Type": "application/json",
         "X-Csrf-Token": globalThis.Hologram.csrfToken,
       },
-      body: Utils.stringifyWellFormed($.buildPayload(batch)),
+      body,
       signal: controller.signal,
     };
 
+    const uploadTimeoutMs = Math.ceil(
+      (body.byteLength / Config.mutationUploadBytesPerSecond) * 1_000,
+    );
+
     const deadline = setTimeout(
       () => controller.abort(),
-      Config.mutationTimeoutMs,
+      Config.mutationTimeoutMs + uploadTimeoutMs,
     );
 
     // Checked once the answer is taken in, whatever came of it.
@@ -94,11 +115,19 @@ export default class Mutations {
         );
       }
 
+      if (response.status === 413) {
+        return {
+          reason: Serializer.serialize(Type.atom("batch_too_large")),
+          status: "rejected",
+          write: null,
+        };
+      }
+
       if (!response.ok) {
         return {httpStatus: response.status, status: "failed"};
       }
 
-      // Answered exactly as the server spelled it, the serialized reason of a refusal included.
+      // Answered exactly as the server spelled it, the serialized reason of its refusal included.
       // Reading that term is the queue's, at the one place a reason is ever looked at - which is
       // what leaves this answer a plain JSON value, and so something a browser can hand from one
       // tab to another the way it hands a frame.

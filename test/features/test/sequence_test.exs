@@ -15,6 +15,8 @@ defmodule HologramFeatureTests.SequenceTest do
   alias HologramFeatureTests.Entities.Notice
   alias HologramFeatureTests.SequencePage
 
+  @other_log_id String.duplicate("0", 32)
+
   setup do
     truncate_every_entity_table()
 
@@ -156,6 +158,55 @@ defmodule HologramFeatureTests.SequenceTest do
     |> await_local_read("Show updated", "updated", "first, second")
   end
 
+  # The stored place and point are rewritten to name another log, one that had gone further, as a
+  # database claimed again leaves them. The later notice's number is below that point, which says
+  # nothing about it.
+  #
+  # The stream is held back, so the server refuses the stored place long after the store is read.
+  # Only the store holds the gone notice, so the text with it is a render that read the store, and
+  # the text without it comes from the refill.
+  feature "never takes a number as final by a point stored from another log", %{session: session} do
+    session
+    |> visit(SequencePage, carried: :notices)
+    |> await_local_fill()
+
+    first = create_notice("first")
+    await_stored_final(session, first)
+
+    gone = create_notice("gone")
+
+    session
+    |> await_stored_final(gone)
+    |> simulate_slow_sse_attach(5_000)
+    |> put_store_in_other_log()
+
+    DB.delete!(Notice, gone.id)
+
+    held = hold_save("held")
+
+    create_notice("after")
+
+    session
+    |> visit("/sequence/notices")
+    |> await_page_mount(SequencePage)
+    |> assert_text(css("#numbers"), "gone (final)")
+    |> assert_script_result(
+      "return globalThis.Hologram.durability.cursor().split('.')[3];",
+      @other_log_id
+    )
+    |> assert_text(css("#numbers"), ~r/^after \(waiting\), first \(final\)$/)
+    |> await_local_fill()
+
+    shown = script_result(session, "return globalThis.__shownNumbers;")
+
+    refute Enum.any?(shown, &(&1 =~ "after (final)"))
+    assert "after (waiting), first (final), gone (final)" in shown
+
+    release_save(held)
+
+    assert_text(session, css("#numbers"), "after (final), first (final), held (final)")
+  end
+
   defp assert_number_held_across_reload(session, carried) do
     create_notice("first")
 
@@ -246,6 +297,51 @@ defmodule HologramFeatureTests.SequenceTest do
     end)
 
     FinalSeq.publish(0)
+  end
+
+  # Rewrites the stored place and final point to another log's, further on in it than the test's log
+  # gets. Run from a document with no tab of the group's, so nothing writes the store meanwhile.
+  defp put_store_in_other_log(session) do
+    script = """
+    return indexedDB.databases().then((databases) => new Promise((resolve, reject) => {
+      const name = databases
+        .map((database) => database.name)
+        .find((name) => name.startsWith("hologram."));
+
+      const opening = indexedDB.open(name);
+
+      opening.onerror = () => reject(opening.error);
+
+      opening.onsuccess = () => {
+        const db = opening.result;
+        const transaction = db.transaction("meta", "readwrite");
+        const meta = transaction.objectStore("meta");
+        const cursor = meta.get("cursor");
+        const finalSeq = meta.get("finalSeq");
+
+        transaction.onabort = () => reject(transaction.error);
+
+        transaction.oncomplete = () => {
+          db.close();
+          resolve(true);
+        };
+
+        finalSeq.onsuccess = () => {
+          const [seq, tx, insertedAt, _logId, ...hashes] = cursor.result.split(".");
+
+          const place = [Number(seq) + 1_000_000, tx, insertedAt, "#{@other_log_id}", ...hashes];
+
+          meta.put(place.join("."), "cursor");
+          meta.put(Number(finalSeq.result) + 1_000_000, "finalSeq");
+          meta.put("#{@other_log_id}", "logId");
+        };
+      };
+    }));
+    """
+
+    assert script_result(session, script) == true
+
+    session
   end
 
   # The created number the stored record of the given notice keeps waiting beside it, or nil.

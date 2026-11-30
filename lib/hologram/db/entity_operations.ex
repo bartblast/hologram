@@ -12,6 +12,7 @@ defmodule Hologram.DB.EntityOperations do
   alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.KernelUtils
   alias Hologram.DB
+  alias Hologram.DB.Authority
   alias Hologram.DB.Clock
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
@@ -82,9 +83,7 @@ defmodule Hologram.DB.EntityOperations do
             # The grants ride in the create's own transaction rather than opening one each -
             # a row never exists without its creator's roles, and a nested transaction per
             # grant would be a savepoint per grant once transactions nest.
-            entity
-            |> creator_grants()
-            |> Enum.each(&insert_if_absent/1)
+            insert_creator_grants(entity)
 
             stamped_entity
           end)
@@ -939,6 +938,13 @@ defmodule Hologram.DB.EntityOperations do
       end)
 
     Enum.join(values, ", ")
+  end
+
+  # The grants rest on the granted_to: :creator declaration, whatever let the create itself through.
+  defp insert_creator_grants(entity) do
+    grants = creator_grants(entity)
+
+    Authority.with_authority(:creator_grant, fn -> Enum.each(grants, &insert_if_absent/1) end)
   end
 
   defp insert_if_absent(entity) do

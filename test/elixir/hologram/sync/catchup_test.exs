@@ -29,8 +29,8 @@ defmodule Hologram.Sync.CatchupTest do
   # than the cap allows, and seeding those one at a time would dominate the suite.
   defp seed_many(count) do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_hash")
-    SELECT 'del_entity', 'Hologram.Test.Fixtures.Entity.Module2', $1, (200 + i)::text::xid8, $2
+    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_hash", "authority")
+    SELECT 'del_entity', 'Hologram.Test.Fixtures.Entity.Module2', $1, (200 + i)::text::xid8, $2, 'framework'
     FROM generate_series(1, $3) AS i
     RETURNING "seq", "tx", "inserted_at"
     """
@@ -63,8 +63,8 @@ defmodule Hologram.Sync.CatchupTest do
 
   defp seed(tx, model_hash \\ Model.hash()) do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_hash")
-    VALUES ('del_entity', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, $3)
+    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_hash", "authority")
+    VALUES ('del_entity', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, $3, 'framework')
     RETURNING "seq", "tx", "inserted_at"
     """
 

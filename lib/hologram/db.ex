@@ -447,6 +447,10 @@ defmodule Hologram.DB do
   string, `boolean`, `date` as a Date, `time` as a Time, `timestamptz` as a DateTime, an enum as
   its label string and `jsonb` as a map.
 
+  The statement runs with the time zone UTC, ISO dates and exact float text, whatever the server
+  sets, so a datetime's `due::date` is its UTC day - for another zone's day, name the zone with
+  `AT TIME ZONE`.
+
   `server_created_seq` and `server_updated_seq` come back as stored, and a stored number may not be
   final yet, so take a cursor or a read marker from a query, which hides a number until it is.
 
@@ -767,23 +771,32 @@ defmodule Hologram.DB do
   and a session caught claiming a job holds that job's row locked meanwhile, so no other node can
   claim it.
 
-  Best effort: a server refusing them - one compatible with PostgreSQL that lacks a setting - is
-  warned about (see Hologram.DB.Config.warn_keepalives_refused/1) and the connection used as it
-  is. Raising would leave the pool without a connection it could use, for good.
+  And the time zone UTC, ISO dates and exact float text (see
+  Hologram.DB.Config.conversion_statement/0). An included entity is read as JSON the server builds,
+  where the server's own settings could cost a float digits and give an early datetime an offset
+  that can't be parsed, and an SQL read would convert by them.
+
+  Best effort: a server refusing either - one compatible with PostgreSQL that lacks a setting - is
+  warned about (see Hologram.DB.Config.warn_keepalives_refused/1 and
+  Hologram.DB.Config.warn_conversions_refused/1) and the connection used as it is. Raising would
+  leave the pool without a connection it could use, for good. They are sent as two statements, so
+  that refusing one leaves the other in place.
   """
   @spec apply_session_settings(DBConnection.conn()) :: :ok
   def apply_session_settings(connection) do
-    case Postgrex.query(connection, Config.keepalive_statement(), []) do
-      {:ok, _result} ->
-        :ok
+    apply_settings(
+      connection,
+      Config.keepalive_statement(),
+      [],
+      &Config.warn_keepalives_refused/1
+    )
 
-      # The connection is gone, which the pool logs, and its replacement runs this again.
-      {:error, %DBConnection.ConnectionError{}} ->
-        :ok
-
-      {:error, error} ->
-        Config.warn_keepalives_refused(error)
-    end
+    apply_settings(
+      connection,
+      Config.conversion_statement(),
+      [false],
+      &Config.warn_conversions_refused/1
+    )
   end
 
   @doc """
@@ -1018,10 +1031,10 @@ defmodule Hologram.DB do
   in dev, schema reconciliation runs as a one-shot boot step right after the pool is up,
   and outside dev and test the migration applier runs there instead.
   The given opts override the resolved connection options - the test helper's ownership pool
-  among them, and :after_connect, which replaces the session settings rather than adding to them
-  (see apply_session_settings/1). The database is a VM-wide
-  singleton - starting while an instance is already running yields :ignore instead of
-  failing the caller's supervision tree.
+  among them, and :after_connect, which replaces the session settings, the keepalives and the
+  conversion settings alike, rather than adding to them (see apply_session_settings/1). The
+  database is a VM-wide singleton - starting while an instance is already running yields
+  :ignore instead of failing the caller's supervision tree.
   """
   @spec start_link(keyword) :: Supervisor.on_start()
   def start_link(opts \\ []) do
@@ -1073,6 +1086,20 @@ defmodule Hologram.DB do
       end
 
     Supervisor.init(children, strategy: :one_for_one)
+  end
+
+  defp apply_settings(connection, statement, params, warn_refused) do
+    case Postgrex.query(connection, statement, params) do
+      {:ok, _result} ->
+        :ok
+
+      # The connection is gone, which the pool logs, and its replacement runs this again.
+      {:error, %DBConnection.ConnectionError{}} ->
+        :ok
+
+      {:error, error} ->
+        warn_refused.(error)
+    end
   end
 
   # Which rows a filter keeps and the order a sort gives tell the value the rows' placeholders hide,

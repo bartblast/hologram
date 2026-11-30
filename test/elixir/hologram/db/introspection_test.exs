@@ -829,6 +829,7 @@ defmodule Hologram.DB.IntrospectionTest do
                  "failed"
                ],
                "test_fixtures_job_module3_outcome_$enum" => [
+                 "create_allowed_row",
                  "create_next",
                  "create_row",
                  "delete_self",

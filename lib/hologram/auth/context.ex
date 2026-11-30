@@ -79,6 +79,15 @@ defmodule Hologram.Auth.Context do
     :ok
   end
 
+  @doc false
+  # Returns true when the calling process carries a session, signed in or not. Unlike session?/0 it
+  # never raises, and it searches nothing and asks no node, so a process started for a session's work
+  # that carries none is simply not in one.
+  @spec in_session?() :: boolean
+  def in_session? do
+    match?({:session, _user_id}, Process.get(@actor_key))
+  end
+
   @doc """
   Returns true when the calling process is working for a session, signed in or not, or false when
   it is server code outside Hologram's request handling. Raises Hologram.MisuseError in a process
