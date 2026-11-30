@@ -51,6 +51,8 @@ defmodule Hologram.Mutation.TranslationTest do
     steps
   end
 
+  defp translate(raw, steps), do: translate(raw, steps, nil)
+
   defp batch(writes), do: %{"model_hash" => "0ld", "seq" => 1, "writes" => writes}
 
   defp update(data, opts \\ []) do
@@ -118,6 +120,8 @@ defmodule Hologram.Mutation.TranslationTest do
     assert raw["model_hash"] == "0ld"
 
     assert info == %{
+             filled: %{},
+             holds: %{},
              leads: %{},
              left_out: %{},
              names: %{"0" => %{"phase" => "stage"}},
@@ -774,9 +778,18 @@ defmodule Hologram.Mutation.TranslationTest do
 
   test "counts the links the batch adds to an old create for a count of its own to-many" do
     ops = [add(:tag_count, :integer, backfill: computed({:count, {:relationship, [:tags]}}))]
-    writes = [create(%{}), link("tags", "7"), link("tags", "8"), link("board", "9")]
 
-    assert {:ok, %{"writes" => [created | _links]}, _info} = translate(batch(writes), steps(ops))
+    writes = [
+      create(%{}),
+      create_label(%{}, "7"),
+      create_label(%{}, "8"),
+      create_label(%{}, "9"),
+      link("tags", "7"),
+      link("tags", "8"),
+      link("board", "9")
+    ]
+
+    assert {:ok, %{"writes" => [created | _writes]}, _info} = translate(batch(writes), steps(ops))
 
     assert created["data"]["tag_count"] == 2
   end
@@ -1230,9 +1243,17 @@ defmodule Hologram.Mutation.TranslationTest do
   test "counts only the links the batch leaves on an old create" do
     ops = [add(:tag_count, :integer, backfill: computed({:count, {:relationship, [:tags]}}))]
     unlink = %{link("tags", "7") | "op" => "delete_relationship"}
-    writes = [create(%{}), link("tags", "7"), link("tags", "8"), unlink]
 
-    assert {:ok, %{"writes" => [created | _edges]}, _info} = translate(batch(writes), steps(ops))
+    writes = [
+      create(%{}),
+      create_label(%{}, "7"),
+      create_label(%{}, "8"),
+      link("tags", "7"),
+      link("tags", "8"),
+      unlink
+    ]
+
+    assert {:ok, %{"writes" => [created | _writes]}, _info} = translate(batch(writes), steps(ops))
 
     assert created["data"]["tag_count"] == 1
   end
@@ -1452,6 +1473,85 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert created["data"] == %{"note" => "a!?", "stage" => "a"}
     assert info.left_out == %{}
+  end
+
+  test "says which fields a fill gave an old write and what each of its fields holds of it" do
+    both = computed({:concat, [name: [:stage], name: [:signed_by]]})
+    ops = [add(:note, :string, backfill: both), delete(:stage)]
+
+    write = update(%{"signed_by" => "b", "stage" => "a"})
+
+    assert {:ok, _raw, info} = translate(batch([write]), steps(ops))
+    assert info.filled == %{"0" => ["note"]}
+
+    assert info.holds == %{
+             "0" => %{"note" => ["signed_by", "stage"], "signed_by" => ["signed_by"]}
+           }
+  end
+
+  test "says a field of an old write holds nothing a link of the write holds" do
+    linked = computed({:function, Path, :join, [:stage, :board_id]})
+    ops = [add(:note, :string, backfill: linked), delete(:stage), widen(:board)]
+
+    write = update(%{"board_id" => "9", "stage" => "a"})
+
+    assert {:ok, _raw, info} = translate(batch([write]), steps(ops))
+    assert info.holds == %{"0" => %{"note" => ["stage"]}}
+  end
+
+  test "takes a field added since for no field an old write sent under its name" do
+    both = computed({:concat, [name: [:phase], name: [:signed_by]]})
+    ops = [@rename_stage, add(:stage, :string, backfill: both), delete(:signed_by)]
+
+    write = update(%{"signed_by" => "b", "stage" => "a"})
+
+    assert {:ok, %{"writes" => [updated]}, info} = translate(batch([write]), steps(ops))
+
+    assert updated["data"] == %{"phase" => "a", "stage" => "ab"}
+    assert info.filled == %{"0" => ["stage"]}
+    assert info.holds == %{"0" => %{"phase" => ["stage"], "stage" => ["signed_by", "stage"]}}
+  end
+
+  test "reads no links of another row of an old batch that came of a hidden reference" do
+    add_to_one = fn name, type, opts ->
+      %{op: :add_relationship, entity: Task, line: 1, name: name, type: type, opts: opts}
+    end
+
+    # The first task's `owner` is what its hidden `code` says.
+    model = Model.fold_op(@old_model, add_to_one.(:peer, Task, optional: true))
+    source = computed({:function, Function, :identity, [:code]})
+
+    ops = fn code_opts ->
+      [
+        add(:code, :string, code_opts),
+        add_to_one.(:owner, Label, optional: true, backfill: source),
+        widen(:owner),
+        add(:total, :integer,
+          optional: true,
+          backfill: computed({:count, {:relationship, [:peer, :owner]}})
+        )
+      ]
+    end
+
+    writes = [
+      create(%{"stage" => "9"}, id: "1"),
+      create(%{"peer_id" => "1"}, id: "2"),
+      create(%{}, id: "9", type: inspect(Label))
+    ]
+
+    total = fn code_opts ->
+      assert {:ok, %{"writes" => written}, _info} =
+               translate(batch(writes), steps(ops.(code_opts), model))
+
+      Enum.find_value(written, fn write ->
+        write["op"] == "create" and write["id"] == "2" and write["data"]["total"]
+      end)
+    end
+
+    for backfill <- ["9", computed({:concat, [name: [:stage], value: ""]})] do
+      assert total.(backfill: backfill) == 1
+      assert total.(backfill: backfill, server_only: true) == nil
+    end
   end
 
   test "leaves a sender's own value of a server-only field for the parse" do
@@ -1883,6 +1983,8 @@ defmodule Hologram.Mutation.TranslationTest do
     assert updated == Enum.at(writes, 1)
 
     assert info == %{
+             filled: %{},
+             holds: %{},
              leads: %{},
              left_out: %{},
              names: %{
@@ -2064,6 +2166,8 @@ defmodule Hologram.Mutation.TranslationTest do
     assert follower == Enum.at(writes, 1)
 
     assert info == %{
+             filled: %{},
+             holds: %{},
              leads: %{},
              left_out: %{},
              names: %{"0" => %{"board" => "board_id"}, "1" => %{"board" => "board_id"}},
@@ -2503,7 +2607,8 @@ defmodule Hologram.Mutation.TranslationTest do
     raw = %{"model_hash" => "0ld", "writes" => "nope"}
 
     assert translate(raw, steps([@rename_stage])) ==
-             {:ok, raw, %{leads: %{}, left_out: %{}, names: %{}, positions: []}}
+             {:ok, raw,
+              %{filled: %{}, holds: %{}, leads: %{}, left_out: %{}, names: %{}, positions: []}}
 
     malformed = batch([1, %{"type" => 2}])
 

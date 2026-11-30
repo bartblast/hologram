@@ -10,11 +10,22 @@ defmodule Hologram.Mutation.Translation.Fill do
   # writes set, where those win their merge. Every other row is read as it is at rest, and so are the
   # system fields of a row the batch changes.
   #
+  # The sender chooses what a write links to, so a row at rest other than the write's own is read only
+  # when the acting user may read it as it stands there, and counts as missing otherwise: left out of
+  # a set, as a row that is nowhere is, and not to be read through a reference.
+  #
+  # A field server-only in the running model is one no client is told of, so a fill reads it of
+  # the write's own row alone, and of any other row only as the sender itself set it, its merge
+  # won or not: what such a row holds of it at rest, or a fill gave the batch's write of it, can't
+  # be read. Neither can a value of another row of the batch that a fill made from such a field.
+  # Both are the hidden fields of a write.
+  #
   # What is read at rest is read under the names it has now, and cast back to the types the model at
   # the op gives it, an enum value to the label it had there. A to-one a write of the batch sets is
   # followed by the reference it sets, into the type the to-one points at in that model, whatever
   # became of the relationship since.
 
+  alias Hologram.Auth
   alias Hologram.DB
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
@@ -48,14 +59,18 @@ defmodule Hologram.Mutation.Translation.Fill do
           type: atom
         }
 
-  # Where the walk stands when a write is filled: the rows the batch writes as they're spelled right
-  # before the op, the write's type, the index it arrived at and the model right before the op, the
-  # steps after it and the running model. The unreadable fields are those of the write whose values
-  # can't be known: one a fill couldn't give it, and one holding a value no cast took.
+  # Where the walk stands when a write is filled: the acting user, the rows the batch writes as
+  # they're spelled right before the op, the write's type, the index it arrived at and the model right
+  # before the op, the steps after it and the running model. The hidden fields are, by the index of the
+  # write holding them, those no other row's fill may read, as the batch right before the op spells
+  # them. The unreadable fields are those of the write whose values can't be known: one a fill couldn't
+  # give it, and one holding a value no cast took.
   @type context :: %{
+          actor_id: Entity.id() | nil,
           batch: BatchRows.t(),
           current: %{atom => any},
           entity: module,
+          hidden: %{non_neg_integer => MapSet.t(field)},
           index: non_neg_integer,
           later: list(History.step()),
           model: %{atom => any},
@@ -125,18 +140,22 @@ defmodule Hologram.Mutation.Translation.Fill do
 
   @doc """
   Returns the value the given fill gives the given create or update, as the wire carries it, with
-  the fields of the write the fill read, spelled by the names the model at the op gives them.
+  the fields of the write the fill read, spelled by the names the model at the op gives them, and
+  whether the field is hidden from the fills of other rows: it is server-only in the running model, or
+  the fill made it from a field that is, or from a hidden one, and not as the sender set it.
 
   Returns `:skip` when the write's values, or the values or ids it reads of the batch, don't decode,
   for the parse to refuse, when an update's row is neither at rest nor made by the batch, and when the
-  fill can't read its source: a field or a row gone since, a field of a write of the batch whose value
-  can't be known, or a value at rest no cast takes back to the type the field had, as an enum value
-  that had no label at the op. A fill that raises is skipped too. Returns `:unfillable` instead for a
-  create of a member required right after the op and in the running model.
+  fill can't read its source: a field or a row gone since, a row the acting user may not read, a field
+  of another row that is server-only in the running model, at rest or as a fill gave it, or a hidden
+  one, a field of a write of the batch whose value can't be known, or a value at rest no cast takes
+  back to the type the field had, as an enum value that had no label at the op. A fill that raises is
+  skipped too. Returns `:unfillable` instead for a create of a member required right after the op and
+  in the running model.
   """
-  @spec value(t, map, context) :: {:ok, any, list(String.t())} | :skip | :unfillable
-  def value(%{backfill: {:constant, value}} = fill, _entry, _context) do
-    {:ok, Codec.encode_wire(value, fill.type), []}
+  @spec value(t, map, context) :: {:ok, any, list(String.t()), boolean} | :skip | :unfillable
+  def value(%{backfill: {:constant, value}} = fill, _entry, context) do
+    {:ok, Codec.encode_wire(value, fill.type), [], server_only_fill?(fill, context)}
   end
 
   def value(%{backfill: {:computed, term}} = fill, entry, context) do
@@ -145,7 +164,7 @@ defmodule Hologram.Mutation.Translation.Fill do
     # A write of a type gone since is refused or dropped further on in the walk.
     with {:ok, _current_type} <- skip_gone(forward_type(context, context.entity)),
          {:ok, carried} <- carried_values(entry, own, context),
-         {:ok, row} <- read_row(term, entry, context),
+         {:ok, row, made_from_hidden?} <- read_row(term, entry, context),
          {:ok, value} <- evaluate(term, row, fill.type) do
       read =
         term
@@ -153,7 +172,7 @@ defmodule Hologram.Mutation.Translation.Fill do
         |> Enum.filter(fn {_field, name} -> Map.has_key?(carried, name) end)
         |> Enum.map(&elem(&1, 0))
 
-      {:ok, value, read}
+      {:ok, value, read, made_from_hidden? or server_only_fill?(fill, context)}
     else
       :unreadable ->
         if entry["op"] == "create" and fill.required and required?(fill, context),
@@ -178,27 +197,114 @@ defmodule Hologram.Mutation.Translation.Fill do
     end
   end
 
+  # A fill gives a relationship a reference, which is never server-only.
+  defp server_only_fill?(%{kind: :relationship}, _context), do: false
+
+  defp server_only_fill?(fill, context),
+    do: server_only?(context, context.entity, fill.member)
+
   # Read from the batch alone, and when anything at rest has to be read too, all over, from one
-  # snapshot.
+  # snapshot. With the row comes whether the fill made its value from a hidden field, or from a
+  # server-only one not as the sender set it.
   defp read_row(term, entry, context) do
     label = Codec.encode_enum_value(context.entity)
     life = BatchRows.of_write(context.batch, label, entry["id"], context.index)
     row = {entry["id"], life}
     paths = read_paths(term)
 
-    # A row the batch deletes is filled with what it and the rows deleted with it were.
-    context = Map.merge(context, %{at_rest?: false, keep_gone?: life.gone})
+    # A row the batch deletes is filled with what it and the rows deleted with it were. A row a create
+    # makes is nowhere at rest, so a row there under its id isn't the write's own.
+    context =
+      Map.merge(context, %{
+        at_rest?: false,
+        hide_own?: false,
+        keep_gone?: life.gone,
+        own: {context.entity, entry["id"], life.base}
+      })
 
-    case read_own(row, paths, context) do
+    case read_marked(row, paths, context) do
       :at_rest ->
         {:ok, read} =
-          Connection.snapshot(fn -> read_own(row, paths, %{context | at_rest?: true}) end)
+          Connection.snapshot(fn -> read_marked(row, paths, %{context | at_rest?: true}) end)
 
         read
 
       read ->
         read
     end
+  end
+
+  # What is read of the write's own row is made from a hidden field when it can't be read with its own
+  # hidden fields kept back as any other row's are, which only a read naming one has to be asked.
+  defp read_marked({_id, life} = row, paths, context) do
+    with {:ok, read} <- read_own(row, paths, context) do
+      hidden? =
+        names_hidden?(paths, life, context) and
+          not match?({:ok, _read}, read_own(row, paths, %{context | hide_own?: true}))
+
+      {:ok, read, hidden?}
+    end
+  end
+
+  defp names_hidden?(paths, life, context) do
+    hidden =
+      Enum.reduce(life.changes, MapSet.new(), fn {_entry, index, _unreadable}, acc ->
+        MapSet.union(acc, Map.get(context.hidden, index, MapSet.new()))
+      end)
+
+    paths
+    |> Enum.flat_map(&path_fields(&1, context.entity, context.model))
+    |> Enum.any?(fn {entity_type, name} ->
+      server_only?(context, entity_type, name) or
+        (entity_type == context.entity and
+           (Atom.to_string(name) in hidden or {:links, Atom.to_string(name)} in hidden))
+    end)
+  end
+
+  # The fields the given path reads, each with its type, a reference it goes through by its field and a
+  # to-many by itself.
+  defp path_fields([], _entity_type, _model), do: []
+
+  defp path_fields([{type, ref} | rest], _entity_type, model),
+    do: [{type, reference_key(ref)} | path_fields(rest, type, model)]
+
+  defp path_fields([name | rest], entity_type, model) do
+    case member(model, entity_type, :relationship, name) do
+      {_name, [type], _opts} ->
+        [{entity_type, name} | path_fields(rest, type, model)]
+
+      {_name, type, _opts} ->
+        [
+          {entity_type, name},
+          {entity_type, reference_key(name)} | path_fields(rest, type, model)
+        ]
+
+      _field ->
+        [{entity_type, name}]
+    end
+  end
+
+  # Whether the field the given one of a type at the op is in the running model is server-only.
+  defp server_only?(context, entity_type, name) do
+    with {:ok, {current_type, current}} <- forward(context, entity_type, :field, name),
+         {_name, _type, opts} <- member(context.current, current_type, :attribute, current) do
+      opts[:server_only] == true
+    else
+      _gone_or_no_attribute -> false
+    end
+  end
+
+  # Whether a fill has the hidden fields of the given row to read: those of the write's own row alone.
+  defp reads_hidden?(source, entity_type, context),
+    do: not context.hide_own? and own?({source.id, source.life}, entity_type, context)
+
+  defp own?({id, life}, entity_type, context),
+    do: context.own == {entity_type, id, life.base}
+
+  defp hidden?(index, field, context) do
+    context.hidden
+    |> Map.get(index, MapSet.new())
+    |> MapSet.member?(field)
   end
 
   defp read_own({id, life}, paths, %{at_rest?: false} = context) do
@@ -411,7 +517,8 @@ defmodule Hologram.Mutation.Translation.Fill do
     end
   end
 
-  # A row referred to that is neither at rest nor in the batch can't be read.
+  # A row referred to that is neither at rest nor in the batch can't be read, and neither can one the
+  # acting user may not read.
   defp read_to_one(source, entity_type, name, subpaths, context) do
     target = target(context.model, entity_type, name)
 
@@ -427,32 +534,31 @@ defmodule Hologram.Mutation.Translation.Fill do
     end
   end
 
-  # The rows a to-many holds: those at rest under the batch's edges. A target is read only when the
-  # term reads more of it than that it is there, and one that is nowhere holds only its id.
+  # The rows a to-many holds: those at rest under the batch's edges. A target that is nowhere is left
+  # out, as one the acting user may not read is, so a count doesn't tell whether it's there.
   defp read_links(source, entity_type, name, subpaths, context) do
     target = target(context.model, entity_type, name)
 
     with {:ok, linked} <- linked_ids(source, entity_type, name, context),
-         ids = Enum.reject(linked, &gone?(&1, target, context)),
-         {:ok, sources} <- link_sources(ids, target, subpaths, context) do
-      map_ok(ids, &read_link(Map.fetch(sources, &1), &1, {target, subpaths}, context))
+         {:ok, sources} <- sources(linked, target, context) do
+      linked
+      |> Enum.filter(&Map.has_key?(sources, &1))
+      |> map_ok(&read_source(Map.fetch!(sources, &1), target, subpaths, context))
     end
   end
 
-  defp read_link({:ok, source}, _id, {target, subpaths}, context),
-    do: read_source(source, target, subpaths, context)
-
-  defp read_link(:error, id, _read, _context), do: {:ok, %{id: id}}
-
-  defp link_sources(_ids, _target, [], _context), do: {:ok, %{}}
-
-  defp link_sources(ids, target, _subpaths, context), do: sources(ids, target, context)
-
   defp linked_ids(source, entity_type, name, context) do
     field = Atom.to_string(name)
+    links = {:links, field}
     changes = source.life.changes
+    reads_hidden? = reads_hidden?(source, entity_type, context)
 
-    if Enum.any?(changes, fn {_entry, _index, unreadable} -> {:links, field} in unreadable end) do
+    unreadable? =
+      Enum.any?(changes, fn {_entry, index, unreadable} ->
+        links in unreadable or (hidden?(index, links, context) and not reads_hidden?)
+      end)
+
+    if unreadable? do
       :unreadable
     else
       with {:ok, stored_ids} <- stored_ids(source, entity_type, {entity_type, name}, context) do
@@ -524,16 +630,17 @@ defmodule Hologram.Mutation.Translation.Fill do
       read = if to_many?(context.model, owner, name), do: current_name, else: current
       {:ok, current_type} = forward_type(context, entity_type)
 
-      [row] = Loader.load(%{read => %{}}, current_type, [source.id], DB.mapping())
-
-      {:ok, Enum.map(row[read], & &1.id)}
+      case Loader.load(%{read => %{}}, current_type, [source.id], DB.mapping()) do
+        [row] -> {:ok, Enum.map(row[read], & &1.id)}
+        [] -> :unreadable
+      end
     else
       :unreadable
     end
   end
 
   # What the batch leaves of the rows of the given type at the op with the given ids, by id, without
-  # those it deletes and those that are nowhere.
+  # those it deletes, those that are nowhere and those the acting user may not read.
   defp sources(ids, entity_type, context) do
     label = Codec.encode_enum_value(entity_type)
 
@@ -569,23 +676,39 @@ defmodule Hologram.Mutation.Translation.Fill do
       {:ok,
        %{}
        |> Loader.load(current_type, ids, DB.mapping())
-       |> Map.new(&{&1.id, stored_source(&1, Map.fetch!(lives, &1.id), current_type)})}
+       |> Enum.flat_map(
+         &permitted_sources(&1, lives[&1.id], {entity_type, current_type}, context)
+       )
+       |> Map.new(&{&1.id, &1})}
+    end
+  end
+
+  # What the batch leaves of the given row at rest, unless the acting user may not read it. The
+  # write's own row is filled whether they may or not, as the rows at rest were. Only a write of the
+  # row's fields merges with the revisions it holds. A row gone between the two reads of it counts as
+  # missing.
+  defp permitted_sources(row, life, {entity_type, current_type}, context) do
+    own? = own?({row.id, life}, entity_type, context)
+    merges? = Enum.any?(life.changes, &changes_fields?/1)
+    reads? = merges? or not own?
+    stored = if reads?, do: EntityOperations.get(current_type, row.id)
+
+    cond do
+      reads? and stored == nil ->
+        []
+
+      own? or Auth.can?(context.actor_id, :read, stored) ->
+        revisions = if merges?, do: stored.__meta__.revisions, else: %{}
+
+        [%{source(row.id, life) | revisions: revisions, stored: row}]
+
+      true ->
+        []
     end
   end
 
   defp readable_type(entity_type, context) do
     with :error <- forward_type(context, entity_type), do: :unreadable
-  end
-
-  # Only a write of the row's fields merges with the revisions it holds. The snapshot the row was
-  # read from still has it.
-  defp stored_source(row, life, current_type) do
-    revisions =
-      if Enum.any?(life.changes, &changes_fields?/1),
-        do: EntityOperations.get(current_type, row.id).__meta__.revisions,
-        else: %{}
-
-    %{source(row.id, life) | revisions: revisions, stored: row}
   end
 
   defp changes_fields?({entry, _index, _unreadable}),
@@ -629,16 +752,30 @@ defmodule Hologram.Mutation.Translation.Fill do
 
   defp base_value(%{stored: :missing}, _field, _context), do: :skip
 
+  # A field server-only in the running model is read at rest of the write's own row alone.
   defp base_value(source, field, context) do
-    if stands?(context, field.entity, :field, field.name),
-      do: back_value(source.stored, field.entity, field.name, field.type, context),
-      else: :unreadable
+    cond do
+      not stands?(context, field.entity, :field, field.name) ->
+        :unreadable
+
+      not reads_hidden?(source, field.entity, context) and
+          server_only?(context, field.entity, field.name) ->
+        :unreadable
+
+      true ->
+        back_value(source.stored, field.entity, field.name, field.type, context)
+    end
   end
 
   # What the field holds after one more write of the batch, with the revision it has then, nil as
   # long as it's the one at rest.
   defp apply_change({entry, index, unreadable}, {value, revision} = acc, source, field, context) do
-    case {field.key in unreadable, part(entry, "data"), part(entry, "deltas")} do
+    unreadable? =
+      field.key in unreadable or
+        (hidden?(index, field.key, context) and
+           not reads_hidden?(source, field.entity, context))
+
+    case {unreadable?, part(entry, "data"), part(entry, "deltas")} do
       {true, _data, _deltas} ->
         {:ok, {:unreadable, revision}}
 
@@ -656,18 +793,22 @@ defmodule Hologram.Mutation.Translation.Fill do
     end
   end
 
-  # The values of the write being filled count whether they win or not.
+  # The values of the write being filled count whether they win or not. So does any of a field that is
+  # server-only in the running model: no merge decides on one, as none can land, and whether it would
+  # win tells when the field last changed, which no client is told.
   defp apply_value({entry, index}, {_value, revision} = acc, source, field, context) do
     with {:ok, decoded} <- decode_set(entry["data"][field.key], field.type) do
+      set = {{:set, decoded}, revision}
+
       case wins?(entry, revision, source, field, context) do
         {:ok, true} ->
           {:ok, {{:set, decoded}, next_revision(entry, revision, source, field, context)}}
 
         _lost_or_unknown when index == context.index ->
-          {:ok, {{:set, decoded}, revision}}
+          {:ok, set}
 
         {:ok, false} ->
-          {:ok, acc}
+          {:ok, if(server_only?(context, field.entity, field.name), do: set, else: acc)}
 
         failed ->
           failed
@@ -689,12 +830,16 @@ defmodule Hologram.Mutation.Translation.Fill do
   end
 
   # What an amount leaves of the value it moves. A value that can't be known stays one, until a later
-  # write sets the field, and a nil stays nil, as it does in the column.
+  # write sets the field, and a nil stays nil, as it does in the column. What an amount leaves of a
+  # field that is no counter can't be known, whatever the field holds, so nothing tells whether it's
+  # nil.
+  defp move(_value, _amount, _source, %{type: type}, _context) when type != :integer,
+    do: {:ok, :unreadable}
+
   defp move(value, amount, source, field, context) do
     case settled_value(value, source, field, context) do
       {:ok, nil} -> {:ok, {:set, nil}}
       {:ok, number} when is_integer(number) -> {:ok, {:set, number + amount}}
-      {:ok, _no_counter} -> :skip
       :unreadable -> {:ok, :unreadable}
       failed -> failed
     end

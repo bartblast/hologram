@@ -33,6 +33,7 @@ defmodule Hologram.Mutation.OldModelTest do
   alias Hologram.Test.Fixtures.Policy.Module38, as: Room
   alias Hologram.Test.Fixtures.Policy.Module59, as: Task
   alias Hologram.Test.Fixtures.Policy.Module60, as: Label
+  alias Hologram.Test.Fixtures.Policy.Module61, as: Board
 
   @old_hash "0ld"
 
@@ -1064,6 +1065,13 @@ defmodule Hologram.Mutation.OldModelTest do
     |> DB.create!()
   end
 
+  # A topic no one may read.
+  defp create_hidden_topic do
+    %{summary: "hidden"}
+    |> Topic.new()
+    |> DB.create!()
+  end
+
   defp typed_write(op, entity_type, id, data, opts \\ []) do
     %{
       "op" => op,
@@ -1379,6 +1387,670 @@ defmodule Hologram.Mutation.OldModelTest do
     assert EntityOperations.get(Note, note["id"]).title == "news"
   end
 
+  # The batch's point has a note's `user`, `room` and `topics` the file after it deletes, once the
+  # given ops are done and its given fields are filled. A user's `secret` and a topic's `code` are made
+  # server-only last, the user's under another name.
+  defp stand_linked_fills(fills, ops \\ []) do
+    Lens.reset_cache()
+
+    to_one = fn name, type ->
+      %{op: :add_relationship, entity: @old_note, name: name, type: type, opts: [optional: true]}
+    end
+
+    filled =
+      for {name, type, term, opts} <- fills do
+        %{
+          op: :add_attribute,
+          entity: Note,
+          line: 1,
+          name: name,
+          type: type,
+          opts: [{:backfill, %Value{term: term}} | opts]
+        }
+      end
+
+    deleted =
+      for name <- [:user, :room, :topics] do
+        %{op: :delete_relationship, entity: Note, name: name}
+      end
+
+    hidden = [
+      %{op: :rename_attribute, entity: Module14, from: :secret, to: :password_hash},
+      %{
+        op: :change_attribute,
+        entity: Module14,
+        name: :password_hash,
+        changes: [server_only: true]
+      },
+      %{op: :change_attribute, entity: Topic, name: :code, changes: [server_only: true]}
+    ]
+
+    optional = fn type, name ->
+      %{op: :add_attribute, entity: type, name: name, type: :string, opts: [optional: true]}
+    end
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: Module14},
+         %{op: :add_attribute, entity: Module14, name: :email, type: :string, opts: []},
+         optional.(Module14, :secret),
+         optional.(Module14, :copy),
+         optional.(Module14, :label),
+         %{op: :create_entity, entity: Room},
+         %{
+           op: :add_relationship,
+           entity: Room,
+           name: :owner,
+           type: Module14,
+           opts: [optional: true]
+         },
+         %{op: :create_entity, entity: Topic},
+         %{op: :add_attribute, entity: Topic, name: :summary, type: :string, opts: []},
+         to_one.(:user, Module14),
+         to_one.(:room, Room),
+         optional.(Topic, :code),
+         %{op: :add_relationship, entity: @old_note, name: :topics, type: [Topic], opts: []}
+       ], Enum.concat([ops, filled, deleted, hidden])}
+    )
+  end
+
+  test "fills an optional value of an old create only from a row its sender may read" do
+    stand_linked_fills([
+      {:title, :string, {:coalesce, [name: [:user, :email], value: "none"]}, [optional: true]}
+    ])
+
+    [user, other] = [create_user("read@example.com"), create_user("other@example.com")]
+    write = old_note_create(%{"user_id" => user.id})
+    left_out = %{"0" => %{"user_id" => user.id}}
+
+    assert {:ok, [filled], %{}} = translated([write], user.id)
+    assert filled["data"] == %{"title" => "read@example.com"}
+
+    # Another user, and a signed-out visitor.
+    for actor_id <- [other.id, nil] do
+      assert {:ok, [bare], ^left_out} = translated([write], actor_id)
+      assert bare["data"] == %{}
+    end
+
+    # A row that is nowhere gives the same outcome.
+    missing_id = Entity.generate_id()
+    missing = old_note_create(%{"user_id" => missing_id})
+
+    assert {:ok, [bare], %{"0" => %{"user_id" => ^missing_id}}} = translated([missing], user.id)
+    assert bare["data"] == %{}
+  end
+
+  test "refuses an old create whose required value is filled from a row its sender may not read" do
+    stand_linked_fills([{:title, :string, {:name, [:user, :email]}, []}])
+
+    [user, other] = [create_user("read@example.com"), create_user("other@example.com")]
+    write = old_note_create(%{"user_id" => user.id})
+
+    assert {:ok, [%{"data" => %{"title" => "read@example.com"}}], %{}} =
+             translated([write], user.id)
+
+    assert translated([write], other.id) == {:rejected, 0, :unfillable}
+    assert translated([write]) == {:rejected, 0, :unfillable}
+  end
+
+  test "lands an old create with nothing of a row its sender forged a reference deleted since to" do
+    stand_linked_fills([{:title, :string, {:name, [:user, :email]}, [optional: true]}])
+
+    [user, sender] = [create_user("read@example.com"), create_user("sender@example.com")]
+
+    for session <- [server(sender.id), server()] do
+      write = old_note_create(%{"user_id" => user.id})
+
+      capture_log(fn ->
+        assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope([write]), session)
+        assert answer["left_out"] == %{"0" => %{"user_id" => user.id}}
+      end)
+
+      assert EntityOperations.get(Note, write["id"]).title == nil
+    end
+
+    own = old_note_create(%{"user_id" => sender.id})
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope([own]), server(sender.id))
+    assert EntityOperations.get(Note, own["id"]).title == "sender@example.com"
+  end
+
+  test "fills an old create through no second hop its sender may not read" do
+    stand_linked_fills([{:title, :string, {:name, [:room, :owner, :email]}, [optional: true]}])
+
+    [owner, other] = [create_user("owner@example.com"), create_user("other@example.com")]
+
+    room =
+      %{owner_id: owner.id}
+      |> Room.new()
+      |> DB.create!()
+
+    write = old_note_create(%{"room_id" => room.id})
+
+    assert {:ok, [%{"data" => %{"title" => "owner@example.com"}}], %{}} =
+             translated([write], owner.id)
+
+    assert {:ok, [bare], _left_out} = translated([write], other.id)
+    assert bare["data"] == %{}
+  end
+
+  test "fills an old update from no row its sender may not read" do
+    stand_linked_fills([{:title, :string, {:name, [:user, :email]}, [optional: true]}])
+
+    [user, other] = [create_user("read@example.com"), create_user("other@example.com")]
+    write = old_note_update(create_note(%{title: "old"}), %{"user_id" => user.id})
+
+    assert {:ok, [%{"data" => %{"title" => "read@example.com"}}], %{}} =
+             translated([write], user.id)
+
+    left_out = %{"0" => %{"user_id" => user.id}}
+
+    assert translated([write], other.id) == {:ok, [], left_out}
+  end
+
+  test "reads no to-many target an old create's sender may not read" do
+    stand_linked_fills([
+      {:total, :integer, {:count, {:relationship, [:topics]}}, [optional: true]},
+      {:title, :string, {:most_common, {:relationship, [:topics]}, :summary}, [optional: true]}
+    ])
+
+    news = create_topic(%{})
+    [hidden, other_hidden] = [create_hidden_topic(), create_hidden_topic()]
+
+    note_id = Entity.generate_id()
+
+    filled = fn ids ->
+      edges =
+        for id <- ids do
+          %{
+            "op" => "add_relationship",
+            "type" => inspect(@old_note),
+            "id" => note_id,
+            "relationship" => "topics",
+            "target_id" => id
+          }
+        end
+
+      assert {:ok, [created], _left_out} = translated([old_note_create(%{}, note_id) | edges])
+
+      created["data"]
+    end
+
+    assert filled.([news.id]) == %{"total" => 1, "title" => "stored"}
+
+    assert filled.([news.id, hidden.id, other_hidden.id]) ==
+             %{"total" => 1, "title" => "stored"}
+
+    # A row that is nowhere counts as little.
+    assert filled.([hidden.id])["total"] == 0
+    assert filled.([Entity.generate_id()])["total"] == 0
+  end
+
+  test "counts no row pointing at a row at rest an old update's sender may not read" do
+    stand_topic_fill()
+
+    channel = create_channel("general")
+    topic = create_topic(%{channel_id: channel.id})
+
+    total = fn ->
+      {:ok, [filled], _left_out} = translated([channel_update(channel, %{"total" => nil})])
+
+      filled["data"]["total"]
+    end
+
+    assert total.() == 1
+
+    DB.update!(Topic, topic.id, %{summary: "hidden"})
+
+    assert total.() == 0
+  end
+
+  test "judges a row at rest an old batch changes as it stands there, and one it creates not at all" do
+    stand_title_fill({:name, [:channel, :summary]},
+      before: [
+        %{op: :change_relationship, entity: Note, name: :channel, changes: [type: Topic]}
+      ],
+      after: []
+    )
+
+    title = fn id, writes ->
+      assert {:ok, [filled | _writes], _left_out} =
+               translated([old_note_create(%{"channel_id" => id}) | writes])
+
+      filled["data"]["title"]
+    end
+
+    change = fn topic, summary ->
+      typed_write("update", Topic, topic.id, %{"summary" => summary}, stamp: stamp_above(topic))
+    end
+
+    readable = create_topic(%{})
+    hidden = create_hidden_topic()
+
+    assert title.(readable.id, [change.(readable, "hidden")]) == "hidden"
+    assert title.(hidden.id, [change.(hidden, "shown")]) == nil
+
+    id = Entity.generate_id()
+    created = typed_write("create", Topic, id, %{"summary" => "hidden"})
+
+    assert title.(id, [created]) == "hidden"
+  end
+
+  test "fills an old update from its own row whether its sender may read it or not" do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: Topic},
+         %{op: :add_attribute, entity: Topic, name: :summary, type: :string, opts: []},
+         %{op: :add_attribute, entity: Topic, name: :code, type: :string, opts: [optional: true]}
+       ],
+       [
+         %{
+           op: :change_attribute,
+           entity: Topic,
+           line: 1,
+           name: :code,
+           changes: [optional: false, backfill: %Value{term: {:name, [:summary]}}]
+         }
+       ]}
+    )
+
+    hidden = create_hidden_topic()
+    write = typed_write("update", Topic, hidden.id, %{"code" => nil}, stamp: stamp_above(hidden))
+
+    assert {:ok, [%{"data" => %{"code" => "hidden"}}], %{}} = translated([write])
+  end
+
+  defp create_secret_user do
+    %{email: "secret@example.com", password_hash: "hash"}
+    |> Module14.new()
+    |> DB.create!()
+  end
+
+  test "fills an old create from no field of another row that is server-only now" do
+    stand_linked_fills([
+      {:a, :string, {:name, [:user, :secret]}, [optional: true]},
+      {:b, :string, {:coalesce, [name: [:user, :secret], value: "none"]}, [optional: true]},
+      {:c, :string, {:name, [:room, :owner, :secret]}, [optional: true]},
+      {:d, :string, {:most_common, {:relationship, [:topics]}, :code}, [optional: true]},
+      {:title, :string, {:name, [:user, :email]}, [optional: true]}
+    ])
+
+    user = create_secret_user()
+    topic = create_topic(%{code: "hash"})
+
+    room =
+      %{owner_id: user.id}
+      |> Room.new()
+      |> DB.create!()
+
+    write = old_note_create(%{"user_id" => user.id, "room_id" => room.id})
+
+    link = %{
+      "op" => "add_relationship",
+      "type" => inspect(@old_note),
+      "id" => write["id"],
+      "relationship" => "topics",
+      "target_id" => topic.id
+    }
+
+    assert {:ok, [filled], _left_out} = translated([write, link], user.id)
+    assert filled["data"] == %{"title" => "secret@example.com"}
+  end
+
+  test "fills an old create through no server-only field of its own from one of another row" do
+    stand_linked_fills([
+      {:hidden, :string, {:name, [:user, :secret]}, [optional: true, server_only: true]},
+      {:title, :string, {:name, [:hidden]}, [optional: true]},
+      {:a, :string, {:coalesce, [name: [:hidden], value: "none"]}, [optional: true]}
+    ])
+
+    user = create_secret_user()
+    write = old_note_create(%{"user_id" => user.id})
+
+    assert {:ok, [bare], %{"0" => _user_id}} = translated([write], user.id)
+    assert bare["data"] == %{}
+  end
+
+  test "refuses an old create whose required value is filled from a server-only field of another row" do
+    stand_linked_fills([{:title, :string, {:name, [:user, :secret]}, []}])
+
+    user = create_secret_user()
+    write = old_note_create(%{"user_id" => user.id})
+
+    assert translated([write], user.id) == {:rejected, 0, :unfillable}
+  end
+
+  test "fills an old create from a server-only field of another row as its sender set it" do
+    stand_linked_fills([{:title, :string, {:name, [:user, :secret]}, [optional: true]}])
+
+    user = create_secret_user()
+
+    title = fn data, stamp ->
+      update = typed_write("update", Module14, user.id, data, stamp: stamp)
+      create = old_note_create(%{"user_id" => user.id})
+
+      assert {:ok, [created | _writes], _left_out} = translated([create, update], user.id)
+
+      created["data"]["title"]
+    end
+
+    above = stamp_above(user)
+
+    assert title.(%{"secret" => "sent"}, above) == "sent"
+    assert title.(%{"email" => "sent@example.com"}, above) == nil
+
+    # One that would lose its merge is read too, so that nothing tells when the field last changed.
+    assert title.(%{"secret" => "sent"}, 1) == "sent"
+
+    id = Entity.generate_id()
+    created = typed_write("create", Module14, id, %{"secret" => "sent"})
+    create = old_note_create(%{"user_id" => id})
+
+    assert {:ok, [filled | _writes], _left_out} = translated([create, created])
+    assert filled["data"] == %{"title" => "sent"}
+  end
+
+  test "fills an old create from no field of another row a fill made from a server-only one" do
+    # The user's `copy`, of `secret`, goes on to `label` through a rename and a fill of its own.
+    ops = [
+      %{
+        op: :change_attribute,
+        entity: Module14,
+        line: 1,
+        name: :copy,
+        changes: [optional: false, backfill: %Value{term: {:name, [:secret]}}]
+      },
+      %{op: :rename_attribute, entity: Module14, from: :copy, to: :copied},
+      %{
+        op: :change_attribute,
+        entity: Module14,
+        line: 1,
+        name: :label,
+        changes: [optional: false, backfill: %Value{term: {:name, [:copied]}}]
+      }
+    ]
+
+    stand_linked_fills(
+      [
+        {:a, :string, {:name, [:user, :copied]}, [optional: true]},
+        {:b, :string, {:name, [:user, :label]}, [optional: true]}
+      ],
+      ops
+    )
+
+    user = create_secret_user()
+
+    filled_at = fn writes ->
+      updates =
+        for {data, stamp} <- writes do
+          typed_write("update", Module14, user.id, data, stamp: stamp)
+        end
+
+      create = old_note_create(%{"user_id" => user.id})
+
+      assert {:ok, [created, updated | _writes], _left_out} =
+               translated([create | updates], user.id)
+
+      {updated["data"], created["data"]}
+    end
+
+    above = stamp_above(user)
+
+    filled = fn datas ->
+      datas
+      |> Enum.with_index(above)
+      |> filled_at.()
+    end
+
+    nils = %{"copy" => nil, "label" => nil}
+
+    # The user's own row is filled from its own hidden field.
+    assert filled.([nils]) == {%{"copied" => "hash", "label" => "hash"}, %{}}
+
+    # What its sender set the field to is passed on.
+    sent = Map.put(nils, "secret", "sent")
+
+    assert {%{"copied" => "sent", "label" => "sent"}, %{"a" => "sent", "b" => "sent"}} =
+             filled.([sent])
+
+    # It is whether an earlier update setting it would win its merge or not.
+    for stamp <- [1, above] do
+      assert {_updated, %{"a" => "sent", "b" => "sent"}} =
+               filled_at.([{%{"secret" => "sent"}, stamp}, {nils, above + 1}])
+    end
+
+    # So is a value set over the fill's later in the batch, and what a fill makes from it.
+    assert {%{"copied" => "hash", "label" => "later"}, %{"a" => "later", "b" => "later"}} =
+             filled.([nils, %{"copy" => "later"}])
+  end
+
+  test "fills an old create alike whether the server-only field an amount names holds a value or nil" do
+    copy = %{
+      op: :change_attribute,
+      entity: Module14,
+      line: 1,
+      name: :copy,
+      changes: [optional: false, backfill: %Value{term: {:name, [:secret]}}]
+    }
+
+    stand_linked_fills([{:a, :string, {:name, [:user, :copy]}, [optional: true]}], [copy])
+
+    for hash <- ["hash", nil] do
+      user =
+        %{email: "secret@example.com", password_hash: hash}
+        |> Module14.new()
+        |> DB.create!()
+
+      above = stamp_above(user)
+      moved = typed_write("update", Module14, user.id, %{}, stamp: above)
+
+      writes = [
+        old_note_create(%{"user_id" => user.id}),
+        Map.put(moved, "deltas", %{"secret" => 1}),
+        typed_write("update", Module14, user.id, %{"secret" => "sent"}, stamp: above + 1),
+        typed_write("update", Module14, user.id, %{"copy" => nil}, stamp: above + 2)
+      ]
+
+      assert {:ok, [created | _updates], _left_out} = translated(writes, user.id)
+      assert created["data"] == %{"a" => "sent"}
+    end
+  end
+
+  test "fills an old create from no server-only field a fill gave another row of the batch" do
+    pin = %{
+      op: :add_attribute,
+      entity: Module14,
+      line: 1,
+      name: :pin,
+      type: :string,
+      opts: [backfill: "1234", server_only: true]
+    }
+
+    mark = %{
+      op: :add_attribute,
+      entity: Module14,
+      line: 1,
+      name: :mark,
+      type: :string,
+      opts: [optional: true, backfill: %Value{term: {:name, [:pin]}}]
+    }
+
+    stand_linked_fills(
+      [
+        {:a, :string, {:name, [:user, :pin]}, [optional: true]},
+        {:b, :string, {:name, [:user, :mark]}, [optional: true]}
+      ],
+      [pin, mark]
+    )
+
+    id = Entity.generate_id()
+
+    writes = [
+      typed_write("create", Module14, id, %{"email" => "a"}),
+      old_note_create(%{"user_id" => id})
+    ]
+
+    assert {:ok, [user, note], _left_out} = translated(writes)
+    assert user["data"] == %{"email" => "a", "mark" => "1234"}
+    assert note["data"] == %{}
+  end
+
+  # The batch's point has a topic's `lead` to-one the file after it deletes, once it filled the topic's
+  # `copy` with the summary of its lead.
+  defp stand_lead_fill do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: Topic},
+         %{op: :add_attribute, entity: Topic, name: :summary, type: :string, opts: []},
+         %{op: :add_attribute, entity: Topic, name: :code, type: :string, opts: [optional: true]},
+         %{op: :add_relationship, entity: Topic, name: :lead, type: Topic, opts: [optional: true]}
+       ],
+       [
+         %{
+           op: :add_attribute,
+           entity: Topic,
+           line: 1,
+           name: :copy,
+           type: :string,
+           opts: [optional: true, backfill: %Value{term: {:name, [:lead, :summary]}}]
+         },
+         %{op: :delete_relationship, entity: Topic, name: :lead}
+       ]}
+    )
+  end
+
+  test "fills an old update through a reference back to its own row, which its sender may not read" do
+    stand_lead_fill()
+
+    hidden = create_hidden_topic()
+
+    write =
+      typed_write("update", Topic, hidden.id, %{"lead_id" => hidden.id},
+        stamp: stamp_above(hidden)
+      )
+
+    assert {:ok, [%{"data" => %{"copy" => "hidden"}}], %{}} = translated([write])
+  end
+
+  test "reads no row at rest an old create took the id of unless its sender may" do
+    stand_lead_fill()
+
+    copy = fn topic ->
+      create = typed_write("create", Topic, topic.id, %{"lead_id" => topic.id})
+      update = typed_write("update", Topic, topic.id, %{"code" => "a"}, stamp: stamp_above(topic))
+
+      assert {:ok, [created | _writes], _left_out} =
+               translated([create, delete_write(Topic, topic), update])
+
+      created["data"]["copy"]
+    end
+
+    [readable, hidden] = [create_topic(%{}), create_hidden_topic()]
+
+    assert copy.(readable) == "stored"
+    assert copy.(hidden) == nil
+  end
+
+  test "reads no row at rest deleted with an old create unless its sender may" do
+    stand_lead_fill()
+
+    copy = fn topic ->
+      id = Entity.generate_id()
+      create = typed_write("create", Topic, id, %{"lead_id" => topic.id})
+
+      assert {:ok, [created | _writes], _left_out} =
+               translated([
+                 create,
+                 delete_write(Topic, topic),
+                 %{delete_write(Topic, topic) | "id" => id}
+               ])
+
+      created["data"]["copy"]
+    end
+
+    [readable, hidden] = [create_topic(%{}), create_hidden_topic()]
+
+    assert copy.(readable) == "stored"
+    assert copy.(hidden) == nil
+  end
+
+  test "counts no row an old batch points at its own row unless its sender may read it" do
+    stand_topic_fill()
+
+    channel = create_channel("general")
+
+    total = fn topic ->
+      move =
+        typed_write("update", Topic, topic.id, %{"channel_id" => channel.id},
+          stamp: stamp_above(topic)
+        )
+
+      {:ok, [filled | _writes], _left_out} =
+        translated([channel_update(channel, %{"total" => nil}), move])
+
+      filled["data"]["total"]
+    end
+
+    [readable, hidden] = [create_topic(%{}), create_hidden_topic()]
+
+    assert total.(readable) == 1
+    assert total.(hidden) == 0
+  end
+
+  test "answers a resent old batch from its record once its sender may no longer read what filled it" do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: Topic},
+         %{op: :add_attribute, entity: Topic, name: :code, type: :string, opts: [optional: true]},
+         %{
+           op: :add_attribute,
+           entity: Topic,
+           name: :summary,
+           type: :string,
+           opts: [optional: true]
+         },
+         %{op: :add_relationship, entity: Topic, name: :lead, type: Topic, opts: [optional: true]}
+       ],
+       [
+         %{
+           op: :change_attribute,
+           entity: Topic,
+           line: 1,
+           name: :summary,
+           changes: [optional: false, backfill: %Value{term: {:name, [:lead, :summary]}}]
+         },
+         %{op: :delete_relationship, entity: Topic, name: :lead}
+       ]}
+    )
+
+    lead = create_topic(%{})
+
+    write =
+      "create"
+      |> typed_write(Topic, Entity.generate_id(), %{"code" => "a", "lead_id" => lead.id})
+      |> Map.delete("based_on")
+
+    batch = envelope([write])
+
+    assert {:ok, %{"status" => "confirmed"}} = first = run(batch, server())
+
+    DB.update!(Topic, lead.id, %{summary: "hidden"})
+
+    assert translated([write]) == {:rejected, 0, :unfillable}
+    assert run(batch, server()) == first
+    assert EntityOperations.get(Topic, write["id"]).summary == "stored"
+  end
+
   # The batch's point has a note's `owner` pointing at a channel, and the file after it fills the
   # note's `title` by the given term before giving `owner` the given type.
   defp stand_owner_change(term, type) do
@@ -1500,7 +2172,7 @@ defmodule Hologram.Mutation.OldModelTest do
       assert {:ok, %{"writes" => []}, %{left_out: %{"0" => %{"primary_id" => nil}}}} =
                [old_note_update(note, %{"primary_id" => nil})]
                |> envelope()
-               |> Translation.translate(steps)
+               |> Translation.translate(steps, nil)
     end
   end
 
@@ -1593,14 +2265,15 @@ defmodule Hologram.Mutation.OldModelTest do
     assert updated["data"] == %{"e" => "Ada stored", "title" => "Ada "}
   end
 
-  # The given writes rewritten along the stood history, with what is left out of them.
-  defp translated(writes) do
+  # The given writes of the given acting user rewritten along the stood history, with what is left
+  # out of them.
+  defp translated(writes, actor_id \\ nil) do
     {:ok, steps} = History.steps_since(@old_hash)
 
     with {:ok, %{"writes" => writes}, info} <-
            writes
            |> envelope()
-           |> Translation.translate(steps) do
+           |> Translation.translate(steps, actor_id) do
       {:ok, writes, info.left_out}
     end
   end
@@ -1903,7 +2576,7 @@ defmodule Hologram.Mutation.OldModelTest do
     assert {:ok, %{"writes" => [created]}, _info} =
              [old_note_create(data)]
              |> envelope()
-             |> Translation.translate(steps)
+             |> Translation.translate(steps, nil)
 
     created["data"]["total"]
   end
@@ -2009,7 +2682,7 @@ defmodule Hologram.Mutation.OldModelTest do
     assert {:ok, %{"writes" => [%{"op" => "add_relationship"}]}, _info} =
              [write]
              |> envelope()
-             |> Translation.translate(steps)
+             |> Translation.translate(steps, nil)
   end
 
   test "refuses an old create whose required server-only field only a backfill fills" do
@@ -2475,6 +3148,132 @@ defmodule Hologram.Mutation.OldModelTest do
              Record.find(batch["replica_id"], 1).result
 
     assert run(batch, server()) == first
+  end
+
+  # The batch's point has `first` as the text a note's and a board's title were split from, and the
+  # file after it renames it, fills the given fields of the type from it and then deletes it.
+  defp stand_dropped_fills(entity_type, fills) do
+    Lens.reset_cache()
+
+    filled =
+      for {name, term} <- fills do
+        %{
+          op: :add_attribute,
+          entity: entity_type,
+          line: 1,
+          name: name,
+          type: :string,
+          opts: [optional: true, backfill: %Value{term: term}]
+        }
+      end
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: Board},
+         %{op: :add_attribute, entity: Board, name: :first, type: :string, opts: []},
+         %{op: :add_attribute, entity: @old_note, name: :first, type: :string, opts: []},
+         %{op: :add_attribute, entity: @old_note, name: :b, type: :string, opts: []}
+       ],
+       Enum.concat([
+         [%{op: :rename_attribute, entity: entity_type, from: :first, to: :lead}],
+         filled,
+         [%{op: :delete_attribute, entity: entity_type, name: :lead}]
+       ])}
+    )
+  end
+
+  # The answer to an old update of a row whose given fields a newer edit set, and to a resend of it.
+  defp dropped(entity_type, row, newer, data) do
+    stamp = stamp_above(row)
+
+    set_revisions(entity_type, row.id, Map.new(newer, &{&1, stamp + 1_000_000}))
+
+    label = if entity_type == Note, do: @old_note, else: entity_type
+    batch = envelope([typed_write("update", label, row.id, data, stamp: stamp)])
+
+    {answer, _log} =
+      with_log(fn ->
+        assert {:ok, %{"status" => "confirmed"}} = answer = run(batch, server())
+        assert run(batch, server()) == answer
+
+        record_under_earlier_model(batch["replica_id"])
+
+        assert {:ok, %{"dropped" => dropped}} = run(batch, server())
+        assert dropped == elem(answer, 1)["dropped"]
+
+        elem(answer, 1)
+      end)
+
+    assert answer["left_out"] == nil
+
+    answer["dropped"]
+  end
+
+  test "answers a lost value a fill gave an old update by the value it was made from" do
+    term = {:concat, [name: [:lead], value: "!"]}
+
+    # A user who may read the row, and one who may only update it.
+    stand_dropped_fills(Note, title: term)
+    note = create_note(%{title: "newer"})
+
+    assert dropped(Note, note, ["title"], %{"first" => "old"}) == %{"0" => %{"first" => "old"}}
+    assert EntityOperations.get(Note, note.id).title == "newer"
+
+    stand_dropped_fills(Board, title: term)
+
+    board =
+      %{title: "newer"}
+      |> Board.new()
+      |> DB.create!()
+
+    assert dropped(Board, board, ["title"], %{"first" => "old"}) ==
+             %{"0" => %{"first" => "old"}}
+  end
+
+  test "answers no value of an old update something made from it landed of" do
+    stand_dropped_fills(Note, title: {:name, [:lead]}, a: {:name, [:lead]})
+
+    data = %{"first" => "old"}
+
+    one = create_note(%{title: "newer"})
+    assert dropped(Note, one, ["title"], data) == %{}
+
+    both = create_note(%{a: "newer", title: "newer"})
+    assert dropped(Note, both, ["a", "title"], data) == %{"0" => data}
+
+    none = create_note(%{a: "x"})
+    assert dropped(Note, none, [], data) == %{}
+  end
+
+  test "answers a value of an old update a fill read only once the field it was sent under is lost" do
+    stand_dropped_fills(Note, title: {:concat, [name: [:lead], name: [:b]]})
+
+    data = %{"first" => "old", "b" => "B"}
+
+    standing = create_note(%{b: "newer", title: "newer"})
+    assert dropped(Note, standing, ["title"], data) == %{"0" => %{"first" => "old"}}
+
+    lost = create_note(%{b: "newer", title: "newer"})
+    assert dropped(Note, lost, ["b", "title"], data) == %{"0" => data}
+
+    landed = create_note(%{b: "newer"})
+    assert dropped(Note, landed, ["b"], data) == %{"0" => %{"b" => "B"}}
+  end
+
+  test "answers a value of an old update through a field filled from one filled from it" do
+    stand_dropped_fills(Note,
+      title: {:name, [:lead]},
+      a: {:concat, [name: [:title], name: [:lead]]}
+    )
+
+    data = %{"first" => "old"}
+
+    note = create_note(%{a: "newer", title: "newer"})
+    assert dropped(Note, note, ["title"], data) == %{}
+
+    both = create_note(%{a: "newer", title: "newer"})
+    assert dropped(Note, both, ["a", "title"], data) == %{"0" => data}
   end
 
   test "answers a resent old batch from its record after a further deploy" do

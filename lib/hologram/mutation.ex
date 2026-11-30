@@ -663,11 +663,13 @@ defmodule Hologram.Mutation do
 
   # A rewritten batch's confirmation in the batch's own terms. Each write's entries go under the
   # place it had in the batch as sent, merged when one write became several. A dropped value takes
-  # the field name and value the write gave it. A kept row goes through the lens the batch's model
-  # is served by, the way a frame would reach its tab - left out when there is none, or when the
-  # rewritten writes to say what type each row is are gone, as on a replay after a deploy since:
-  # answered with nothing in its place, the browser keeps what it holds. A withheld row names no
-  # field, so it is answered withheld either way, which keeps the browser off the write's row.
+  # the field name and value the write gave it, and one a fill gave that the write didn't send is
+  # answered by what it was made from (see `old_dropped/3`). A kept row goes through the lens the
+  # batch's model is served by, the way a frame would reach its tab - left out when there is none,
+  # or when the rewritten writes to say what type each row is are gone, as on a replay after a
+  # deploy since: answered with nothing in its place, the browser keeps what it holds. A withheld
+  # row names no field, so it is answered withheld either way, which keeps the browser off the
+  # write's row.
   defp old_answer(answer, nil), do: answer
 
   defp old_answer(%{"status" => "confirmed"} = answer, translation) do
@@ -676,9 +678,11 @@ defmodule Hologram.Mutation do
     dropped =
       Enum.reduce(answer["dropped"], %{}, fn {key, values}, acc ->
         position = position_key(positions, String.to_integer(key))
-        old_values = old_dropped(values, position, translation)
 
-        Map.update(acc, position, old_values, &Map.merge(&1, old_values))
+        case old_dropped(values, position, translation) do
+          old_values when old_values == %{} -> acc
+          old_values -> Map.update(acc, position, old_values, &Map.merge(&1, old_values))
+        end
       end)
 
     %{answer | "dropped" => dropped, "kept" => old_kept(answer["kept"], translation)}
@@ -686,18 +690,47 @@ defmodule Hologram.Mutation do
 
   defp old_answer(answer, _translation), do: answer
 
-  defp old_dropped(values, position, translation) do
-    names = Map.get(translation.info.names, position, %{})
-    entry = Enum.at(translation.raw["writes"], String.to_integer(position))
+  # A value a fill gave is none the sender wrote, and can be of a row they may not read, so it never
+  # goes back. In its place go the values the write sent that it was made from, unless something
+  # holding them landed: the field they were sent under, or another made from them.
+  defp old_dropped(values, position, %{info: info, raw: raw}) do
+    names = Map.get(info.names, position, %{})
+    filled = Map.get(info.filled, position, [])
 
-    Map.new(values, fn {name, value} ->
-      old_name = Map.get(names, name, name)
-
-      case entry do
-        %{"data" => %{^old_name => old_value}} -> {old_name, old_value}
-        _filled -> {old_name, value}
+    sent =
+      case Enum.at(raw["writes"], String.to_integer(position)) do
+        %{"data" => %{} = data} -> data
+        _no_values -> %{}
       end
-    end)
+
+    info.holds
+    |> Map.get(position, %{})
+    |> lost_holds(values)
+    |> then(&Map.take(sent, &1))
+    |> Map.merge(
+      for {name, value} <- values, name not in filled, into: %{} do
+        old_name = Map.get(names, name, name)
+
+        {old_name, Map.get(sent, old_name, value)}
+      end
+    )
+  end
+
+  # The fields a write sent that only the lost of its fields hold.
+  defp lost_holds(holds, lost) do
+    {lost_fields, standing} = Map.split(holds, Map.keys(lost))
+
+    held_by = fn fields ->
+      fields
+      |> Map.values()
+      |> Enum.concat()
+    end
+
+    still_held = held_by.(standing)
+
+    lost_fields
+    |> held_by.()
+    |> Enum.reject(&(&1 in still_held))
   end
 
   defp old_kept(kept, _translation) when kept == %{}, do: %{}
@@ -893,13 +926,16 @@ defmodule Hologram.Mutation do
     end
   end
 
-  # A rewritten batch's confirmation is recorded with the model, places and names it was rewritten
-  # under, since it is recorded as the rewritten writes answered: a replay rereads a grant by the
-  # writes the resend rewrites to before the answer goes back in the batch's own terms.
+  # A rewritten batch's confirmation is recorded with the model, places, names and fills it was
+  # rewritten under, since it is recorded as the rewritten writes answered: a replay rereads a
+  # grant by the writes the resend rewrites to before the answer goes back in the batch's own
+  # terms.
   defp recorded_result(result, nil), do: result
 
   defp recorded_result(%{"status" => "confirmed"} = result, translation) do
     stored = %{
+      "filled" => translation.info.filled,
+      "holds" => translation.info.holds,
       "model_hash" => Model.hash(),
       "names" => translation.info.names,
       "positions" => translation.info.positions
@@ -989,10 +1025,17 @@ defmodule Hologram.Mutation do
       {nil, answer} ->
         native_answer(answer, raw, actor_id)
 
-      {%{"model_hash" => model_hash, "names" => names, "positions" => positions}, answer} ->
-        info = %{leads: %{}, left_out: %{}, names: names, positions: positions}
+      {%{"positions" => positions} = recorded, answer} ->
+        info = %{
+          filled: recorded["filled"],
+          holds: recorded["holds"],
+          leads: %{},
+          left_out: %{},
+          names: recorded["names"],
+          positions: positions
+        }
 
-        case model_hash == Model.hash() && retranslate(raw, positions) do
+        case recorded["model_hash"] == Model.hash() && retranslate(raw, positions, actor_id) do
           {translated, writes} ->
             answer
             |> current_answer(writes, actor_id)
@@ -1015,9 +1058,16 @@ defmodule Hologram.Mutation do
     rejudged = current_answer(answer, [], actor_id)
     places = own_places(raw)
 
-    case retranslate(raw, places) do
+    case retranslate(raw, places, actor_id) do
       {translated, writes} ->
-        info = %{leads: %{}, left_out: %{}, names: %{}, positions: places}
+        info = %{
+          filled: %{},
+          holds: %{},
+          leads: %{},
+          left_out: %{},
+          names: %{},
+          positions: places
+        }
 
         remade =
           writes
@@ -1039,9 +1089,12 @@ defmodule Hologram.Mutation do
 
   defp own_places(_raw), do: []
 
-  defp retranslate(raw, positions) do
+  # What an acting user may read decides what a rewriting fills, so a resend can rewrite otherwise
+  # once that changed. The recorded verdict stands all the same.
+  defp retranslate(raw, positions, actor_id) do
     with {:ok, steps} <- History.steps_since(raw["model_hash"]),
-         {:ok, translated, %{positions: ^positions}} <- Translation.translate(raw, steps),
+         {:ok, translated, %{positions: ^positions}} <-
+           Translation.translate(raw, steps, actor_id),
          {:ok, envelope} <- Envelope.parse(translated) do
       {translated, envelope.writes}
     else
@@ -1123,7 +1176,9 @@ defmodule Hologram.Mutation do
   defp translate_new(raw, server_struct) do
     case History.steps_since(raw["model_hash"]) do
       {:ok, steps} ->
-        case Translation.translate(raw, steps) do
+        actor_id = Auth.canonical_id(server_struct.user_id)
+
+        case Translation.translate(raw, steps, actor_id) do
           {:ok, translated, info} ->
             translation = %{info: info, raw: raw, translated: translated}
 

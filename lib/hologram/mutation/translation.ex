@@ -19,6 +19,7 @@ defmodule Hologram.Mutation.Translation do
 
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB.Codec
+  alias Hologram.Entity
   alias Hologram.Entity.Validator
   alias Hologram.Job
   alias Hologram.Migration.History
@@ -41,6 +42,8 @@ defmodule Hologram.Mutation.Translation do
   # answer keys its writes.
   @type info :: %{
           leads: %{non_neg_integer => non_neg_integer},
+          filled: %{String.t() => list(String.t())},
+          holds: %{String.t() => %{String.t() => list(String.t())}},
           left_out: %{String.t() => %{String.t() => any}},
           names: %{String.t() => %{String.t() => String.t()}},
           positions: list(non_neg_integer)
@@ -57,6 +60,11 @@ defmodule Hologram.Mutation.Translation do
   - `names` - per write as it arrived, each of its type's fields renamed since, under its current
     name, mapped to the name the write spelled it by, and each relationship widened since, mapped to
     the reference field it had
+  - `filled` - per write as it arrived, the fields a fill gave it that it didn't send, under their
+    current names
+  - `holds` - per write a fill gave a field, each of its fields under its current name, mapped to the
+    fields the write sent that it holds or was made from, spelled as it spelled them, without those a
+    link of the write holds, as a link is never kept out by a newer edit
   - `left_out` - per write as it arrived, the fields and values it carried that no current write
     can, spelled as it spelled them, its amounts under `"$deltas"`, and for a link added to a
     relationship deleted since, the target under the relationship, or what the write set the
@@ -86,7 +94,13 @@ defmodule Hologram.Mutation.Translation do
   walk, with no report of its own.
 
   A fill reads a row the batch makes or changes, the write's own included, as the whole batch leaves
-  it, and one the batch deletes as gone. Any other row is read as it is at rest.
+  it, and one the batch deletes as gone. Any other row is read as it is at rest. A row at rest other
+  than the write's own, one the batch changes included, is read only when the given acting user, nil
+  for a visitor, may read it as it stands there. One they may not read counts as missing: like a row
+  that is nowhere, it's left out of a set, and a fill reading through a reference to it can't read its
+  source. A field that is server-only in the current model is read from no row but the write's own,
+  unless the batch's sender set it there: a fill reading it can't read its source, nor can one reading
+  what a fill made from it in another row.
 
   A to-one of the write is read through by the reference the write carries, in the type the to-one
   pointed at then, whatever became of the relationship since. A write whose fill can't read its
@@ -103,20 +117,22 @@ defmodule Hologram.Mutation.Translation do
   a `same_call` marker is judged by the rewritten batch: one after a dropped write is taken off, and
   one on an edge after a create can join the create's link.
   """
-  @spec translate(map, list(History.step())) ::
+  @spec translate(map, list(History.step()), Entity.id() | nil) ::
           {:ok, map, info}
           | {:rejected, non_neg_integer,
              :deleted_role | :deleted_type | :unfillable | %{atom => list}}
-  def translate(raw, steps) do
+  def translate(raw, steps, actor_id) do
     case Map.get(raw, "writes") do
       entries when is_list(entries) ->
         call_starts = call_starts(entries)
 
         walked = %{
+          actor_id: actor_id,
           chunk: nil,
           chunk_filled: MapSet.new(),
           current: current_model(steps),
           filled: %{},
+          hidden: %{},
           holds: %{},
           later: steps,
           left_out: %{},
@@ -154,7 +170,8 @@ defmodule Hologram.Mutation.Translation do
         end
 
       _not_a_list ->
-        {:ok, raw, %{leads: %{}, left_out: %{}, names: %{}, positions: []}}
+        {:ok, raw,
+         %{filled: %{}, holds: %{}, leads: %{}, left_out: %{}, names: %{}, positions: []}}
     end
   end
 
@@ -196,12 +213,75 @@ defmodule Hologram.Mutation.Translation do
           do: {Integer.to_string(index), renamed}
 
     %{
+      filled: filled_fields(walked),
+      holds: held_fields(walked),
       leads: leads,
       left_out: walked.left_out,
       names: names,
       positions: Enum.map(walked.writes, &elem(&1, 1))
     }
   end
+
+  defp filled_fields(walked) do
+    for {%{"data" => %{} = data}, index} <- walked.writes,
+        fields = filled_names(walked, index, data),
+        fields != [],
+        into: %{},
+        do: {Integer.to_string(index), fields}
+  end
+
+  defp filled_names(walked, index, data) do
+    data
+    |> Map.keys()
+    |> Enum.filter(&filled?(walked, index, &1))
+  end
+
+  # Only a write a fill gave a field to needs them.
+  defp held_fields(walked) do
+    for {%{"data" => %{} = data} = entry, index} <- walked.writes,
+        is_map_key(walked.holds, index),
+        into: %{} do
+      linked = linked_holds(walked, index)
+
+      held =
+        Map.new(data, fn {field, _value} ->
+          names =
+            walked
+            |> holds_of(index, type_label(entry), field)
+            |> MapSet.difference(linked)
+            |> Enum.sort()
+
+          {field, names}
+        end)
+
+      {Integer.to_string(index), held}
+    end
+  end
+
+  defp linked_holds(walked, index) do
+    for {%{"op" => op, "relationship" => name} = edge, ^index} when op in @edge_ops <-
+          walked.writes,
+        held <- holds_of(walked, index, type_label(edge), {:links, name}),
+        into: MapSet.new(),
+        do: held
+  end
+
+  # What the write sent that the field holds: its own value, when it sent one, and what a fill made it
+  # from.
+  defp holds_of(walked, index, label, field) do
+    made_from =
+      walked.holds
+      |> Map.get(index, %{})
+      |> Map.get(field, MapSet.new())
+
+    if filled?(walked, index, field),
+      do: made_from,
+      else: MapSet.put(made_from, spelled(walked, label, field_name(field)))
+  end
+
+  defp field_name({:links, name}), do: name
+
+  defp field_name(field), do: field
 
   defp step({%{op: :rename_attribute} = op, _pre_model, _post_model, _chunk_model}, walked) do
     label = Codec.encode_enum_value(op.entity)
@@ -714,9 +794,11 @@ defmodule Hologram.Mutation.Translation do
 
       fill ->
         context = %{
+          actor_id: walked.actor_id,
           batch: batch_rows(before, fill),
           current: walked.current,
           entity: op.entity,
+          hidden: before.hidden,
           index: nil,
           later: walked.later,
           model: pre_model,
@@ -744,7 +826,9 @@ defmodule Hologram.Mutation.Translation do
     case fill_data(entry, fill, context) do
       %{} = data ->
         case Fill.value(fill, entry, context) do
-          {:ok, value, read} ->
+          {:ok, value, read, hidden?} ->
+            walked = put_hidden(walked, index, fill.field, hidden?)
+
             put_fill({entry, index}, walked, {fill, data, value, read}, context)
 
           failed ->
@@ -775,7 +859,7 @@ defmodule Hologram.Mutation.Translation do
 
     # A field the write didn't send under its name has nothing of the write's to answer with if
     # it goes later.
-    if sent?(walked, index, entry, fill.field) do
+    if sent?(walked, index, data, fill.field) do
       {{filled, index}, put_read(walked, index, label, read)}
     else
       {{filled, index},
@@ -850,14 +934,9 @@ defmodule Hologram.Mutation.Translation do
 
   defp fill_data(_entry, _fill, _context), do: nil
 
-  defp sent?(walked, index, entry, field) do
-    original = elem(walked.originals, index)
-
-    case Map.get(original, "data") do
-      %{} = data -> Map.has_key?(data, spelled(walked, type_label(entry), field))
-      _absent -> false
-    end
-  end
+  # A field of a name the write sent another field under, renamed or deleted since, is none it sent.
+  defp sent?(walked, index, data, field),
+    do: Map.has_key?(data, field) and not filled?(walked, index, field)
 
   # A filled field was written by no one the write knew of, so it is based on no revision.
   defp drop_revision(%{"based_on" => %{} = revisions} = entry, field) do
@@ -884,20 +963,16 @@ defmodule Hologram.Mutation.Translation do
   defp forget_filled(walked, _index, _field), do: walked
 
   # What each filled field of a write holds of what the write sent, by the names it sent it under:
-  # the fields its fill read, and what a field filled before held itself.
+  # the fields its fill read that the write sent, and what a field filled before held itself.
   defp put_hold(walked, _index, _label, _field, []), do: walked
 
   defp put_hold(walked, index, label, field, read) do
-    holds = Map.get(walked.holds, index, %{})
-
     held =
       Enum.reduce(read, MapSet.new(), fn name, acc ->
-        acc
-        |> MapSet.put(spelled(walked, label, name))
-        |> MapSet.union(Map.get(holds, name, MapSet.new()))
+        MapSet.union(acc, holds_of(walked, index, label, name))
       end)
 
-    %{walked | holds: Map.put(walked.holds, index, Map.put(holds, field, held))}
+    put_in(walked.holds[index], Map.put(walked.holds[index] || %{}, field, held))
   end
 
   defp release(%{holds: holds} = walked, index, field) when is_map_key(holds, index) do
@@ -905,6 +980,19 @@ defmodule Hologram.Mutation.Translation do
   end
 
   defp release(walked, _index, _field), do: walked
+
+  # The fields of a write no other row's fill may read, under their current names.
+  defp put_hidden(walked, index, field, true) do
+    update_in(walked.hidden[index], &MapSet.put(&1 || MapSet.new(), field))
+  end
+
+  defp put_hidden(walked, index, field, false), do: forget_hidden(walked, index, field)
+
+  defp forget_hidden(%{hidden: hidden} = walked, index, field) when is_map_key(hidden, index) do
+    update_in(walked.hidden[index], &MapSet.delete(&1, field))
+  end
+
+  defp forget_hidden(walked, _index, _field), do: walked
 
   defp put_unfilled(walked, index, field) do
     update_in(walked.unfilled[index], &MapSet.put(&1 || MapSet.new(), field))
@@ -927,6 +1015,7 @@ defmodule Hologram.Mutation.Translation do
   defp forget_field(walked, index, field) do
     walked
     |> forget_filled(index, field)
+    |> forget_hidden(index, field)
     |> forget_uncast(index, field)
     |> forget_unfilled(index, field)
     |> release(index, field)
@@ -953,6 +1042,7 @@ defmodule Hologram.Mutation.Translation do
   defp move_field_at(walked, index, from, to) do
     walked
     |> move_member(:filled, index, from, to)
+    |> move_member(:hidden, index, from, to)
     |> move_member(:unfilled, index, from, to)
     |> move_key(:holds, index, from, to)
     |> move_key(:uncast, index, from, to)
