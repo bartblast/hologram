@@ -28,6 +28,8 @@ defmodule Hologram.Migration.ExtractTest do
 
   @old_moment ~U[2020-01-01 00:00:00.000000Z]
 
+  @source_columns ~w($revisions code id server_updated_at server_updated_seq updated_at)
+
   setup %{scratch: scratch} do
     create =
       migration("20260813091522", [
@@ -169,6 +171,29 @@ defmodule Hologram.Migration.ExtractTest do
       )
   end
 
+  defp log do
+    {:ok, %{rows: rows}} =
+      Connection.query(
+        ~s|SELECT "seq", "op", "type", "entity_id", "data", "old", "revisions", "model_hash", | <>
+          ~s|"actor_id", "mutation_ref" FROM "hologram_system"."oplog" ORDER BY "seq"|
+      )
+
+    for [seq, op, type, entity_id, data, old, revisions, model_hash, actor_id, ref] <- rows do
+      %{
+        actor_id: actor_id,
+        data: data,
+        entity_id: entity_id,
+        model_hash: model_hash,
+        mutation_ref: ref,
+        old: old,
+        op: op,
+        revisions: revisions,
+        seq: seq,
+        type: type
+      }
+    end
+  end
+
   defp migration(version, ops) do
     %{version: version, path: "app/migrations/#{version}.ex", ops: ops}
   end
@@ -184,6 +209,12 @@ defmodule Hologram.Migration.ExtractTest do
       )
 
     for [code, missing? | values] <- rows, do: {code, if(missing?, do: nil, else: values)}
+  end
+
+  defp post_hash(%{first_model: first_model}, ops) do
+    first_model
+    |> Model.fold(ops)
+    |> Model.hash()
   end
 
   defp rows(table, columns, order_by) do
@@ -900,6 +931,516 @@ defmodule Hologram.Migration.ExtractTest do
         error = assert_raise Postgrex.Error, fn -> apply_file(context, ops) end
 
         assert error.postgres.constraint == "by_hand"
+      end)
+    end
+  end
+
+  describe "run/3, the log entries of a create backfill" do
+    defp delete_relationship(entity, name) do
+      %{op: :delete_relationship, entity: entity, name: name, line: 11}
+    end
+
+    defp entries(op, type), do: Enum.filter(log(), &(&1.op == op and &1.type == type))
+
+    defp entry_seqs(op, type) do
+      for entry <- entries(op, type), do: [entry.entity_id, entry.seq]
+    end
+
+    defp id_text(id), do: Codec.decode(id, :id)
+
+    defp json_moment(moment), do: DateTime.to_iso8601(moment)
+
+    defp rename(op, from, to) do
+      Map.merge(%{op: op, from: from, to: to, line: 12}, rename_entity(op))
+    end
+
+    defp rename_entity(:rename_attribute), do: %{entity: MyApp.Address}
+
+    defp rename_entity(:rename_entity), do: %{}
+
+    defp rename_entity(:rename_relationship), do: %{entity: MyApp.Trip}
+
+    defp widen(name, target) do
+      %{
+        op: :change_relationship,
+        entity: MyApp.Trip,
+        name: name,
+        changes: [type: [target], optional: false],
+        line: 8
+      }
+    end
+
+    test "hold each row made and each source row's new reference",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: [], city: [optional: true]], [extract(street: field(:street))])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+
+        assert apply_file(context, ops) == :ok
+
+        [[address_id, moment, address_seq, revisions]] =
+          rows(
+            "my_app_address",
+            ["id", "created_at", "server_created_seq", "$revisions"],
+            "id"
+          )
+
+        [[trip_id, trip_seq]] = rows("my_app_trip", ["id", "server_updated_seq"], "id")
+
+        hash = post_hash(context, ops)
+        stamp = revisions["street"]
+
+        assert log() == [
+                 %{
+                   actor_id: nil,
+                   data: %{
+                     "city" => nil,
+                     "created_at" => json_moment(moment),
+                     "id" => id_text(address_id),
+                     "server_created_at" => json_moment(moment),
+                     "server_updated_at" => json_moment(moment),
+                     "street" => "Main",
+                     "updated_at" => json_moment(moment)
+                   },
+                   entity_id: address_id,
+                   model_hash: hash,
+                   mutation_ref: nil,
+                   old: nil,
+                   op: "put_entity",
+                   revisions: %{"city" => stamp, "street" => stamp},
+                   seq: address_seq,
+                   type: "MyApp.Address"
+                 },
+                 %{
+                   actor_id: nil,
+                   data: %{
+                     "address_id" => id_text(address_id),
+                     "server_updated_at" => json_moment(moment)
+                   },
+                   entity_id: trip_id,
+                   model_hash: hash,
+                   mutation_ref: nil,
+                   old: %{"address_id" => nil},
+                   op: "patch_entity",
+                   revisions: %{"address_id" => stamp},
+                   seq: trip_seq,
+                   type: "MyApp.Trip"
+                 }
+               ]
+      end)
+    end
+
+    test "hold values of every kind in their JSON form", %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          attribute(MyApp.Address, :state, :enum,
+            values: [:zqx_only_here],
+            default: :zqx_only_here
+          ),
+          attribute(MyApp.Address, :day, :date, default: ~D[2026-01-02]),
+          attribute(MyApp.Address, :at, :datetime, default: ~U[2026-01-02 03:04:05Z]),
+          attribute(MyApp.Address, :hour, :time, default: ~T[03:04:05]),
+          attribute(MyApp.Address, :ratio, :float, default: 1.5),
+          attribute(MyApp.Address, :live, :boolean, default: true),
+          attribute(MyApp.Address, :token, :uuid,
+            default: "7f9c24e8-3b12-4c8f-9a6d-1e5b0c7d2a43"
+          ),
+          to_one(MyApp.Address, :resident, MyApp.User, optional: true),
+          extract(street: field(:street), resident: field(:owner_id))
+        ])
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user", [])
+        insert_trip("a", street: "Main", owner_id: user_id)
+
+        assert apply_file(context, ops) == :ok
+
+        assert [%{data: data}] = entries("put_entity", "MyApp.Address")
+
+        assert Map.take(data, ~w(state day at hour ratio live token resident_id)) == %{
+                 "at" => "2026-01-02T03:04:05.000000Z",
+                 "day" => "2026-01-02",
+                 "hour" => "03:04:05.000000",
+                 "live" => true,
+                 "ratio" => 1.5,
+                 "resident_id" => id_text(user_id),
+                 "state" => "zqx_only_here",
+                 "token" => "7f9c24e8-3b12-4c8f-9a6d-1e5b0c7d2a43"
+               }
+      end)
+    end
+
+    test "are one per row, under the row's serial, across pages", %{scratch: scratch} = context do
+      ops = create_address([street: []], [extract(street: field(:street))])
+
+      route(scratch, fn ->
+        insert_trips(2000)
+
+        assert apply_file(context, ops) == :ok
+
+        assert entry_seqs("put_entity", "MyApp.Address") ==
+                 rows("my_app_address", ["id", "server_created_seq"], "server_created_seq")
+
+        assert entry_seqs("patch_entity", "MyApp.Trip") ==
+                 rows("my_app_trip", ["id", "server_updated_seq"], "server_updated_seq")
+
+        assert length(log()) == 4000
+      end)
+    end
+
+    test "carry serials of their own across two creates into one target",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          extract(street: field(:street)),
+          to_one(MyApp.Trip, :billing, MyApp.Address, backfill: create(street: field(:city)))
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main", city: "Oslo")
+        insert_trip("b", street: "Side", city: "Rome")
+
+        assert apply_file(context, ops) == :ok
+
+        seqs = Enum.map(log(), & &1.seq)
+
+        assert length(seqs) == 8
+        assert Enum.uniq(seqs) == seqs
+
+        for {ref, column} <- [{"address_id", "address_id"}, {"billing_id", "billing_id"}] do
+          {:ok, %{rows: made}} =
+            Connection.query(
+              ~s|SELECT a."server_created_seq", a."id" FROM "hologram_data"."my_app_trip" t | <>
+                ~s|JOIN "hologram_data"."my_app_address" a ON a."id" = t."#{column}" | <>
+                ~s|ORDER BY t."id"|
+            )
+
+          made_seqs = Enum.map(made, &hd/1)
+          assert made_seqs == Enum.sort(made_seqs)
+
+          patched = for %{data: %{^ref => id}} <- entries("patch_entity", "MyApp.Trip"), do: id
+
+          assert Enum.sort(patched) ==
+                   made
+                   |> Enum.map(fn [_seq, id] -> id_text(id) end)
+                   |> Enum.sort()
+        end
+
+        # The second create's link is the row's last, and the first one's entry stays.
+        last_seqs = for [seq] <- rows("my_app_trip", ["server_updated_seq"], "id"), do: seq
+        billing = for %{data: %{"billing_id" => _id}} = entry <- log(), do: entry.seq
+
+        assert Enum.sort(last_seqs) == Enum.sort(billing)
+      end)
+    end
+
+    test "keep the put of a row a later create links, beside its patch",
+         %{scratch: scratch} = context do
+      ops = [
+        %{op: :create_entity, entity: MyApp.Address, line: 2},
+        attribute(MyApp.Address, :street, :string, []),
+        extract(street: field(:street)),
+        %{op: :create_entity, entity: MyApp.Place, line: 3},
+        attribute(MyApp.Place, :name, :string, []),
+        to_one(MyApp.Address, :place, MyApp.Place, backfill: create(name: field(:street)))
+      ]
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+
+        assert apply_file(context, ops) == :ok
+
+        [[place_id]] = rows("my_app_place", ["id"], "id")
+
+        [[address_id, created_seq, updated_seq]] =
+          rows("my_app_address", ["id", "server_created_seq", "server_updated_seq"], "id")
+
+        assert updated_seq > created_seq
+
+        assert [put] = entries("put_entity", "MyApp.Address")
+        assert {put.entity_id, put.seq} == {address_id, created_seq}
+        assert put.data["place_id"] == id_text(place_id)
+
+        assert [patch] = entries("patch_entity", "MyApp.Address")
+        assert {patch.entity_id, patch.seq} == {address_id, updated_seq}
+        assert patch.data["place_id"] == id_text(place_id)
+      end)
+    end
+
+    test "hold the names and values the rest of the file leaves", %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          extract(street: field(:street)),
+          rename(:rename_attribute, :street, :road),
+          rename(:rename_relationship, :address, :stay),
+          rename(:rename_entity, MyApp.Address, MyApp.Place),
+          rename(:rename_entity, MyApp.Trip, MyApp.Tour),
+          attribute(MyApp.Place, :rank, :integer, backfill: 7)
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+
+        assert apply_file(context, ops) == :ok
+
+        [[place_id]] = rows("my_app_place", ["id"], "id")
+
+        assert [put, patch] = log()
+
+        assert {put.op, put.type} == {"put_entity", "MyApp.Place"}
+        assert %{"rank" => 7, "road" => "Main"} = put.data
+        refute Map.has_key?(put.data, "street")
+
+        assert {patch.op, patch.type} == {"patch_entity", "MyApp.Tour"}
+        assert patch.data["stay_id"] == id_text(place_id)
+        assert patch.old == %{"stay_id" => nil}
+
+        assert Enum.uniq([put.model_hash, patch.model_hash]) == [post_hash(context, ops)]
+      end)
+    end
+
+    test "leave out a link the file drops again, whose source rows stay as they were",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          extract(street: field(:street)),
+          delete_relationship(MyApp.Trip, :address)
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+        trips = trip_rows()
+
+        assert apply_file(context, ops) == :ok
+        assert trip_rows() == trips
+
+        assert [%{op: "put_entity", type: "MyApp.Address"}] = log()
+      end)
+    end
+
+    # The second link keeps the row it's made for changed, and only that one is in the log.
+    test "leave out the dropped link of a row another create links",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          extract(street: field(:street)),
+          to_one(MyApp.Trip, :billing, MyApp.Address, backfill: create(street: field(:city))),
+          delete_relationship(MyApp.Trip, :address)
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main", city: "Oslo")
+
+        assert apply_file(context, ops) == :ok
+
+        [[trip_seq]] = rows("my_app_trip", ["server_updated_seq"], "id")
+
+        assert [%{data: %{"billing_id" => _id}, seq: ^trip_seq}] =
+                 entries("patch_entity", "MyApp.Trip")
+
+        assert length(entries("put_entity", "MyApp.Address")) == 2
+      end)
+    end
+
+    test "hold a pair for each link the file widens, the source rows staying as they were",
+         %{scratch: scratch} = context do
+      ops = [
+        %{
+          op: :change_relationship,
+          entity: MyApp.Trip,
+          name: :owner,
+          changes: [optional: false, backfill: create(nick: field(:street))],
+          line: 7
+        },
+        widen(:owner, MyApp.User),
+        delete_attribute(MyApp.Trip, :street),
+        rename(:rename_relationship, :owner, :guests),
+        rename(:rename_entity, MyApp.Trip, MyApp.Tour)
+      ]
+
+      route(scratch, fn ->
+        owner_id = insert_row("my_app_user", [])
+        insert_trip("a", street: "Main", owner_id: owner_id)
+        trip_id = insert_trip("b", street: "Side")
+        insert_trips(1200)
+        trips = rows("my_app_trip", @source_columns, "id")
+
+        assert apply_file(context, ops) == :ok
+        assert rows("my_app_tour", @source_columns, "id") == trips
+
+        pairs = rows("my_app_tour_guests_$join", ["source_id", "target_id"], "source_id")
+        made = for [_source_id, target_id] = pair <- pairs, target_id != owner_id, do: pair
+        assert length(made) == 1201
+
+        logged = entries("add_relationship", "MyApp.Tour")
+
+        assert for(entry <- logged, do: [entry.entity_id, entry.data]) ==
+                 for(
+                   [source_id, target_id] <- made,
+                   do: [
+                     source_id,
+                     %{"relationship" => "guests", "target_id" => id_text(target_id)}
+                   ]
+                 )
+
+        assert %{actor_id: nil, mutation_ref: nil, old: nil, revisions: nil} =
+                 pair = Enum.find(logged, &(&1.entity_id == trip_id))
+
+        assert pair.model_hash == post_hash(context, ops)
+
+        puts = entries("put_entity", "MyApp.User")
+        assert length(puts) == 1201
+        assert List.last(puts).seq < hd(logged).seq
+        assert length(log()) == 2402
+      end)
+    end
+
+    test "leave out the pairs of a widened link the file drops again",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          extract(street: field(:street)),
+          widen(:address, MyApp.Address),
+          delete_attribute(MyApp.Trip, :street),
+          delete_relationship(MyApp.Trip, :address)
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+
+        assert apply_file(context, ops) == :ok
+        assert [%{op: "put_entity", type: "MyApp.Address"}] = log()
+      end)
+    end
+
+    test "leave out a type the file drops again", %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          extract(street: field(:street)),
+          delete_relationship(MyApp.Trip, :address),
+          %{op: :delete_entity, entity: MyApp.Address, line: 12}
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+        trips = trip_rows()
+
+        assert apply_file(context, ops) == :ok
+        assert trip_rows() == trips
+        assert log() == []
+      end)
+    end
+
+    test "hold only the rows a tightening points anew", %{scratch: scratch} = context do
+      ops = [
+        %{
+          op: :change_relationship,
+          entity: MyApp.Trip,
+          name: :owner,
+          changes: [optional: false, backfill: create(nick: field(:street))],
+          line: 7
+        }
+      ]
+
+      route(scratch, fn ->
+        owner_id = insert_row("my_app_user", [])
+        insert_trip("a", street: "Main", owner_id: owner_id)
+        trip_id = insert_trip("b", street: "Side")
+
+        assert apply_file(context, ops) == :ok
+
+        assert [%{data: %{"nick" => "Side"}}] = entries("put_entity", "MyApp.User")
+        assert [%{entity_id: ^trip_id}] = entries("patch_entity", "MyApp.Trip")
+        assert length(log()) == 2
+      end)
+    end
+
+    test "hold the revision the row got, which never goes down", %{scratch: scratch} = context do
+      ops = [
+        %{
+          op: :change_relationship,
+          entity: MyApp.Trip,
+          name: :owner,
+          changes: [optional: false, backfill: create(nick: field(:street))],
+          line: 7
+        }
+      ]
+
+      ahead = 9_000_000_000_000_000
+
+      route(scratch, fn ->
+        ahead_id = insert_trip("a", street: "Main")
+        behind_id = insert_trip("b", street: "Side")
+
+        for {id, revision} <- [{ahead_id, ahead}, {behind_id, 5}] do
+          {:ok, _result} =
+            Connection.query(
+              ~s|UPDATE "hologram_data"."my_app_trip" SET "$revisions" = $2 WHERE "id" = $1|,
+              [id, %{"code" => 6, "owner_id" => revision}]
+            )
+        end
+
+        assert apply_file(context, ops) == :ok
+
+        [[%{"nick" => stamp}] | _rest] = rows("my_app_user", ["$revisions"], "nick")
+
+        assert rows("my_app_trip", ["code", "$revisions"], "code") == [
+                 ["a", %{"code" => 6, "owner_id" => ahead + 1}],
+                 ["b", %{"code" => 6, "owner_id" => stamp}]
+               ]
+
+        patches = entries("patch_entity", "MyApp.Trip")
+
+        assert Map.new(patches, &{&1.entity_id, &1.revisions}) == %{
+                 ahead_id => %{"owner_id" => ahead + 1},
+                 behind_id => %{"owner_id" => stamp}
+               }
+      end)
+    end
+
+    test "are none when no row qualifies", %{scratch: scratch} = context do
+      ops =
+        create_address([street: [optional: true]], [
+          extract([street: field(:street)], optional: true)
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a")
+        trips = trip_rows()
+
+        assert apply_file(context, ops) == :ok
+        assert for([row] <- trip_rows(), do: [Map.delete(row, "address_id")]) == trips
+        assert log() == []
+      end)
+    end
+
+    test "are written for the creates of each file", %{scratch: scratch} = context do
+      %{create: create, first_model: first_model} = context
+
+      second =
+        migration(
+          "20260813142237",
+          create_address([street: []], [extract(street: field(:street))])
+        )
+
+      third =
+        migration("20260813142238", [
+          to_one(MyApp.Trip, :billing, MyApp.Address, backfill: create(street: field(:city)))
+        ])
+
+      second_model = Model.fold(first_model, second.ops)
+      third_model = Model.fold(second_model, third.ops)
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main", city: "Oslo")
+
+        assert run([create, second, third], third_model, @context) == :ok
+
+        hashes = Enum.map([second_model, second_model, third_model, third_model], &Model.hash/1)
+
+        assert Enum.map(log(), & &1.model_hash) == hashes
       end)
     end
   end

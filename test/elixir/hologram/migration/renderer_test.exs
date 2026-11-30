@@ -594,6 +594,205 @@ defmodule Hologram.Migration.RendererTest do
     end
   end
 
+  describe "render/2, following the rows of a create backfill" do
+    setup do
+      pre_model =
+        model(%{MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}})
+
+      [pre_model: pre_model]
+    end
+
+    defp drop_link(entity, name) do
+      %{op: :delete_relationship, entity: entity, name: name, line: 9}
+    end
+
+    defp followed(later_ops, pre_model) do
+      ops = [
+        %{op: :create_entity, entity: MyApp.Address, line: 3},
+        added(MyApp.Address, :street, :string, optional: true),
+        extract(street: {:name, [:street]})
+        | later_ops
+      ]
+
+      %{created_rows: created_rows, transactional: transactional} = render(ops, pre_model)
+
+      marks =
+        for %{op: :create_rows} = op <- transactional, do: {op.number, op.link_kept}
+
+      {created_rows, marks}
+    end
+
+    defp widen(name) do
+      %{
+        op: :change_relationship,
+        entity: MyApp.Trip,
+        name: name,
+        changes: [type: [MyApp.Address], optional: false],
+        line: 8
+      }
+    end
+
+    test "names where they are when nothing below moves them", %{pre_model: pre_model} do
+      assert followed([], pre_model) ==
+               {[
+                  %{
+                    link: %{column: "address_id", table: "my_app_trip"},
+                    number: 1,
+                    pairs_table: nil,
+                    target_table: "my_app_address"
+                  }
+                ], [{1, true}]}
+    end
+
+    test "numbers the creates in the file's order", %{pre_model: pre_model} do
+      billing = %{extract(street: {:name, [:street]}) | name: :billing}
+
+      {created_rows, marks} =
+        followed([billing, drop_link(MyApp.Trip, :address)], pre_model)
+
+      assert created_rows == [
+               %{link: nil, number: 1, pairs_table: nil, target_table: "my_app_address"},
+               %{
+                 link: %{column: "billing_id", table: "my_app_trip"},
+                 number: 2,
+                 pairs_table: nil,
+                 target_table: "my_app_address"
+               }
+             ]
+
+      assert marks == [{1, false}, {2, true}]
+    end
+
+    test "follows renames of both types and of the to-one", %{pre_model: pre_model} do
+      later_ops = [
+        %{op: :rename_entity, from: MyApp.Trip, to: MyApp.Tour, line: 8},
+        %{op: :rename_relationship, entity: MyApp.Tour, from: :address, to: :stay, line: 9},
+        %{op: :rename_entity, from: MyApp.Address, to: MyApp.Place, line: 10}
+      ]
+
+      assert followed(later_ops, pre_model) ==
+               {[
+                  %{
+                    link: %{column: "stay_id", table: "my_app_tour"},
+                    number: 1,
+                    pairs_table: nil,
+                    target_table: "my_app_place"
+                  }
+                ], [{1, true}]}
+    end
+
+    test "loses a link dropped under a name a rename gave it", %{pre_model: pre_model} do
+      later_ops = [
+        %{op: :rename_relationship, entity: MyApp.Trip, from: :address, to: :stay, line: 8},
+        drop_link(MyApp.Trip, :stay)
+      ]
+
+      assert followed(later_ops, pre_model) ==
+               {[%{link: nil, number: 1, pairs_table: nil, target_table: "my_app_address"}],
+                [{1, false}]}
+    end
+
+    test "loses a link whose name the file gives a new to-one", %{pre_model: pre_model} do
+      again = %{
+        op: :add_relationship,
+        entity: MyApp.Trip,
+        name: :address,
+        type: MyApp.Address,
+        opts: [optional: true],
+        line: 10
+      }
+
+      assert followed([drop_link(MyApp.Trip, :address), again], pre_model) ==
+               {[%{link: nil, number: 1, pairs_table: nil, target_table: "my_app_address"}],
+                [{1, false}]}
+    end
+
+    test "loses the link and the rows of a target type dropped", %{pre_model: pre_model} do
+      later_ops = [
+        drop_link(MyApp.Trip, :address),
+        %{op: :delete_entity, entity: MyApp.Address, line: 10}
+      ]
+
+      assert followed(later_ops, pre_model) ==
+               {[%{link: nil, number: 1, pairs_table: nil, target_table: nil}], [{1, false}]}
+    end
+
+    test "loses the link of a source type dropped, and not the rows", %{pre_model: pre_model} do
+      later_ops = [%{op: :delete_entity, entity: MyApp.Trip, line: 10}]
+
+      assert followed(later_ops, pre_model) ==
+               {[%{link: nil, number: 1, pairs_table: nil, target_table: "my_app_address"}],
+                [{1, false}]}
+    end
+
+    test "follows a link the file widens through renames", %{pre_model: pre_model} do
+      later_ops = [
+        widen(:address),
+        %{op: :rename_relationship, entity: MyApp.Trip, from: :address, to: :stays, line: 9},
+        %{op: :rename_entity, from: MyApp.Trip, to: MyApp.Tour, line: 10},
+        %{op: :rename_entity, from: MyApp.Address, to: MyApp.Place, line: 11}
+      ]
+
+      assert followed(later_ops, pre_model) ==
+               {[
+                  %{
+                    link: nil,
+                    number: 1,
+                    pairs_table: "my_app_tour_stays_$join",
+                    target_table: "my_app_place"
+                  }
+                ], [{1, false}]}
+    end
+
+    test "widens a link under the name a rename gave it", %{pre_model: pre_model} do
+      later_ops = [
+        %{op: :rename_relationship, entity: MyApp.Trip, from: :address, to: :stays, line: 8},
+        widen(:stays)
+      ]
+
+      assert {[%{link: nil, pairs_table: "my_app_trip_stays_$join"}], [{1, false}]} =
+               followed(later_ops, pre_model)
+    end
+
+    test "leaves out the pairs of another link's widening", %{pre_model: pre_model} do
+      billing = %{extract(street: {:name, [:street]}) | name: :billing}
+
+      assert {[%{link: nil, pairs_table: "my_app_trip_address_$join"}, kept],
+              [{1, false}, {2, true}]} = followed([billing, widen(:address)], pre_model)
+
+      assert %{link: %{column: "billing_id"}, pairs_table: nil} = kept
+    end
+
+    test "loses the pairs of a source type dropped", %{pre_model: pre_model} do
+      later_ops = [widen(:address), %{op: :delete_entity, entity: MyApp.Trip, line: 10}]
+
+      assert {[%{link: nil, pairs_table: nil, target_table: "my_app_address"}], [{1, false}]} =
+               followed(later_ops, pre_model)
+    end
+
+    test "loses the pairs of a to-many dropped and added again", %{pre_model: pre_model} do
+      again = %{
+        op: :add_relationship,
+        entity: MyApp.Trip,
+        name: :address,
+        type: [MyApp.Address],
+        opts: [],
+        line: 10
+      }
+
+      later_ops = [widen(:address), drop_link(MyApp.Trip, :address), again]
+
+      assert {[%{link: nil, pairs_table: nil}], [{1, false}]} =
+               followed(later_ops, pre_model)
+    end
+
+    test "loses the pairs of a widened link dropped", %{pre_model: pre_model} do
+      assert followed([widen(:address), drop_link(MyApp.Trip, :address)], pre_model) ==
+               {[%{link: nil, number: 1, pairs_table: nil, target_table: "my_app_address"}],
+                [{1, false}]}
+    end
+  end
+
   describe "render/2, a cut leaving a delete apart from its cleanup" do
     setup do
       pre_model =

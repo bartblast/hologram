@@ -867,7 +867,13 @@ defmodule Hologram.Migrator do
     # get.
     Preflight.run!(render.tail, Introspection.schema(), mapping)
 
-    record_applied(version, context.timestamp, Model.hash(render.post_model))
+    model_hash = Model.hash(render.post_model)
+
+    # The log names a row's type and fields by the model its hash names, so the entries of the rows
+    # this file made are read from them here, once every op has run.
+    RowCreate.log!(render.created_rows, mapping, model_hash)
+
+    record_applied(version, context.timestamp, model_hash)
 
     :applied
   end

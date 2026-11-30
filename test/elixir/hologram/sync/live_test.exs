@@ -73,7 +73,7 @@ defmodule Hologram.Sync.LiveTest do
       entity_id: entity_id,
       mutation_ref: Keyword.get(opts, :mutation_ref),
       inserted_at: ~U[2026-11-24 00:00:00Z],
-      old: nil,
+      old: Keyword.get(opts, :old),
       op: op,
       seq: Keyword.get(opts, :seq, 100),
       tx: Keyword.get(opts, :tx, 1_000),
@@ -390,6 +390,27 @@ defmodule Hologram.Sync.LiveTest do
 
       assert unpacked(part.checked) == %{}
       assert part.written == %{}
+    end
+
+    # What a migration of a newer build logs of the rows it makes and the rows it points at them.
+    test "passes over a put of a type this build doesn't know and an attribute it doesn't declare",
+         context do
+      project = create!(PolicyModule17, public: true)
+      id = Entity.generate_id()
+
+      effects = [
+        effect(:put_entity, MyApp.KnownOnlyAsAtom, id, %{"id" => id, "street" => "Main"}),
+        effect(:put_entity, "MyApp.Unknown", id, %{"id" => id, "street" => "Main"}),
+        effect(:patch_entity, PolicyModule17, project.id, %{"unknown_address_id" => id},
+          old: %{"unknown_address_id" => nil}
+        )
+      ]
+
+      parts = parts(effects, context.sessions, context.edges, @synced, @place)
+      part = Map.fetch!(parts, nil)
+
+      assert unpacked(part.checked) == %{PolicyModule17 => ids([project])}
+      assert unpacked(part.moved) == %{}
     end
 
     test "passes over a pair of a to-many this build doesn't declare", context do

@@ -4,6 +4,9 @@ defmodule Hologram.Migration.Value.RowCreate do
   # Makes the rows of a create backfill: one row of the target for each source row that qualifies,
   # with the source row pointing at it. What the rows would hold is asked about before any of them
   # is written, since PostgreSQL's own errors name neither the backfill nor a way out.
+  #
+  # Each row made takes a serial, and so does each source row whose link the file keeps. The log has
+  # to hold an entry under each. The entries are written once the whole file has run, see log!/3.
 
   alias Hologram.DB.Clock
   alias Hologram.DB.Codec
@@ -19,10 +22,15 @@ defmodule Hologram.Migration.Value.RowCreate do
   # FillCheck's table is.
   @created ~s(pg_temp."$created")
 
+  # Every row the file's creates made, until its end: the number of the op, the source row and the
+  # serial its link took, which a later create linking the same row overwrites. NULL is a link the
+  # file drops or widens.
+  @logged ~s(pg_temp."$logged")
+
   @page_size 1000
 
   @doc """
-  Drops the pairs run!/1 kept, so another create of the same file can keep its own.
+  Drops the pairs run!/2 kept, so another create of the same file can keep its own.
   """
   @spec drop_created!() :: :ok
   def drop_created! do
@@ -32,7 +40,7 @@ defmodule Hologram.Migration.Value.RowCreate do
   end
 
   @doc """
-  Keeps the ids of the rows run!/1 made among the rows FillCheck reads back, and returns :ok.
+  Keeps the ids of the rows run!/2 made among the rows FillCheck reads back, and returns :ok.
   """
   @spec keep_filled_ids!() :: :ok
   def keep_filled_ids! do
@@ -40,12 +48,35 @@ defmodule Hologram.Migration.Value.RowCreate do
   end
 
   @doc """
+  Writes the log entries of the rows the file's creates made, given the rendered file's
+  `:created_rows`, the mapping of the model the file leaves and that model's hash, and returns :ok.
+  Each row made gets a `put_entity` and each source row linked a `patch_entity` with its new
+  reference, under the serial it took. They hold what the rows hold now, under the names the file
+  leaves. A link the file widened to a to-many gets an `add_relationship` instead. A row or a link
+  the file dropped again gets none. Drops what run!/2 kept for this.
+  """
+  @spec log!(list(map), %{module => map}, String.t()) :: :ok
+  def log!([], _mapping, _model_hash), do: :ok
+
+  def log!(created_rows, mapping, model_hash) do
+    if logged?() do
+      reads = Enum.flat_map(created_rows, &log_reads(&1, mapping))
+
+      Enum.each(reads, &log_pages!(&1, model_hash, nil))
+
+      {:ok, _result} = Connection.query("DROP TABLE #{@logged}")
+    end
+
+    :ok
+  end
+
+  @doc """
   Makes the rows of the given `create_rows` op and points their source rows at them. A source row
   already pointing at one is left alone, and so is one whose every given value is nil when the op
   skips those. Returns how many rows it made, keeping each with its source row until
-  drop_created!/0, for the current transaction at most. With none to make it keeps nothing, so an
-  empty database needs no temporary table. A tightening's source table is locked first, with or
-  without rows to make.
+  drop_created!/0 and for log!/3, for the current transaction at most. With none to make it keeps
+  nothing, so an empty database needs no temporary table. A tightening's source table is locked
+  first, with or without rows to make.
 
   A `:before_write` function is called once the rows to make are known, before their keys are
   checked and anything is written, with a query giving the rows and the parameters it binds.
@@ -106,6 +137,12 @@ defmodule Hologram.Migration.Value.RowCreate do
        ~s|JOIN #{@created} AS "$c" ON "$c"."source_id" = "$r0"."id" #{joins}|, params}
   end
 
+  defp field_name(%{source: {:attribute, name}}), do: Atom.to_string(name)
+
+  defp field_name(%{source: {:relationship, name}}), do: "#{name}_id"
+
+  defp field_name(%{source: :system, name: name}), do: name
+
   # The keys were free when they were asked about, but another session can take one, or change what
   # the op reads through a path or an aggregate. The target isn't locked: a request saving a row of
   # it and then a source row in one transaction would deadlock with that. An index that wasn't
@@ -121,6 +158,36 @@ defmodule Hologram.Migration.Value.RowCreate do
       {:error, error} ->
         raise error
     end
+  end
+
+  defp json(nil, _column), do: nil
+
+  # Stored and logged as the same label, which the running code may hold no atom for.
+  defp json(label, %{type: :enum}), do: label
+
+  defp json(value, %{type: type}) do
+    value
+    |> Codec.decode(type)
+    |> Codec.encode_json(type)
+  end
+
+  # The source rows' serials come from the statement that takes them.
+  # sobelow_skip ["SQL.Query"]
+  defp keep_logged!(op, link, params) do
+    FillCheck.create_temp_table!(
+      ~s|CREATE TEMP TABLE IF NOT EXISTS #{@logged} ("number" bigint, "source_id" uuid, | <>
+        ~s|"id" uuid, "link_seq" bigint, PRIMARY KEY ("number", "source_id")) ON COMMIT DROP|,
+      "a backfill creating rows"
+    )
+
+    {:ok, _result} =
+      Connection.query(
+        ~s|WITH "$linked" AS (#{link}) INSERT INTO #{@logged} | <>
+          ~s|SELECT $1::bigint, "source_id", "id", "link_seq" FROM "$linked"|,
+        [op.number | params]
+      )
+
+    :ok
   end
 
   # The source table is locked by now, so the statements after this one read the same rows.
@@ -143,6 +210,28 @@ defmodule Hologram.Migration.Value.RowCreate do
     :ok
   end
 
+  # Points the source rows at the rows made, with parameters from $2 on. A source row keeps its
+  # updated_at, as under any fill. One whose link the file drops or widens ends up unchanged, so
+  # nothing else of it is written. A source row the op tightens can hold a revision of the reference
+  # already, which a node whose clock ran ahead stored. GREATEST keeps it from going down.
+  defp link_statement(%{link_kept: false} = op, _stamp, _written_at) do
+    {~s|UPDATE #{qualified(op.table)} AS "$t" SET | <>
+       ~s|#{Mapper.quote_identifier(op.column)} = "$c"."id" | <>
+       ~s|FROM #{@created} AS "$c" WHERE "$t"."id" = "$c"."source_id" | <>
+       ~s|RETURNING "$c"."source_id", "$c"."id", NULL::bigint AS "link_seq"|, []}
+  end
+
+  defp link_statement(op, stamp, written_at) do
+    {~s|UPDATE #{qualified(op.table)} AS "$t" SET | <>
+       ~s|#{Mapper.quote_identifier(op.column)} = "$c"."id", "server_updated_at" = $2, | <>
+       ~s|"server_updated_seq" = #{Oplog.next_seq_sql()}, | <>
+       ~s|"$revisions" = "$t"."$revisions" \|\| jsonb_build_object($3::text, | <>
+       ~s|GREATEST($4::int8, COALESCE(("$t"."$revisions"->>$3::text)::int8, 0) + 1)) | <>
+       ~s|FROM #{@created} AS "$c" WHERE "$t"."id" = "$c"."source_id" | <>
+       ~s|RETURNING "$c"."source_id", "$c"."id", "$t"."server_updated_seq" AS "link_seq"|,
+     [written_at, op.column, stamp]}
+  end
+
   # The tightening below takes this lock anyway, and raising a weaker one to it can deadlock. Until
   # it's held, another session could add a row that would miss its value. An added to-one needs no
   # lock here: its ADD COLUMN holds this one.
@@ -155,6 +244,68 @@ defmodule Hologram.Migration.Value.RowCreate do
   end
 
   defp lock_source!(_op), do: :ok
+
+  defp log_effect([source_id, id], %{op: :add_relationship} = read) do
+    %{
+      op: read.op,
+      entity_type: read.entity_type,
+      entity_id: Codec.decode(source_id, :id),
+      data: %{relationship: read.relationship, target_id: Codec.decode(id, :id)}
+    }
+  end
+
+  defp log_effect([_source_id, id, seq, revisions | values], read) do
+    %{
+      op: read.op,
+      entity_type: read.entity_type,
+      entity_id: Codec.decode(id, :id),
+      data:
+        read.columns
+        |> Enum.zip(values)
+        |> Map.new(fn {column, value} -> {field_name(column), json(value, column)} end),
+      old: read.old,
+      revisions:
+        for(
+          column <- read.columns,
+          revision = revisions[column.name],
+          into: %{},
+          do: {field_name(column), revision}
+        ),
+      seq: seq
+    }
+  end
+
+  # sobelow_skip ["SQL.Query"]
+  defp log_pages!(read, model_hash, after_id) do
+    {:ok, %{rows: rows}} =
+      Connection.query(read.sql, [read.number, after_id, @page_size])
+
+    rows
+    |> Enum.map(&log_effect(&1, read))
+    |> Oplog.append_encoded(model_hash)
+
+    if length(rows) == @page_size do
+      [last_id | _rest] = List.last(rows)
+
+      log_pages!(read, model_hash, last_id)
+    end
+
+    :ok
+  end
+
+  defp log_reads(created, mapping) do
+    put_reads = if created.target_table, do: [put_read(created, mapping)], else: []
+    patch_reads = if created.link, do: [patch_read(created, mapping)], else: []
+    pair_reads = if created.pairs_table, do: [pair_read(created, mapping)], else: []
+
+    put_reads ++ patch_reads ++ pair_reads
+  end
+
+  defp logged? do
+    {:ok, %{rows: [[table]]}} = Connection.query("SELECT to_regclass('#{@logged}')::text")
+
+    table != nil
+  end
 
   # What an op skipping nils reads through a path or an aggregate isn't locked, so a row that
   # qualified may no longer do.
@@ -173,6 +324,47 @@ defmodule Hologram.Migration.Value.RowCreate do
     write!(op, checked_indexes)
 
     count
+  end
+
+  # The widening moved each link as it was made, so the rows kept are the pairs.
+  defp pair_read(created, mapping) do
+    {entity_type, join_table} =
+      Enum.find_value(mapping, fn {entity_type, entry} ->
+        join_table = Enum.find(entry.join_tables, &(&1.name == created.pairs_table))
+
+        join_table && {entity_type, join_table}
+      end)
+
+    %{
+      entity_type: entity_type,
+      number: created.number,
+      op: :add_relationship,
+      relationship: join_table.relationship,
+      sql: ~s|SELECT "source_id", "id" FROM #{page_sql()} ORDER BY "source_id"|
+    }
+  end
+
+  defp page_sql do
+    ~s|(SELECT * FROM #{@logged} WHERE "number" = $1 | <>
+      ~s|AND ($2::uuid IS NULL OR "source_id" > $2::uuid) ORDER BY "source_id" LIMIT $3) AS "$w"|
+  end
+
+  # What the write changes on a source row, as an update's entry holds it, without the updated_at
+  # the row keeps.
+  defp patch_read(created, mapping) do
+    {entity_type, entry} = table_entry(mapping, created.link.table)
+    link = Enum.find(entry.columns, &(&1.name == created.link.column))
+    server_updated_at = Enum.find(entry.columns, &(&1.name == "server_updated_at"))
+    columns = [link, server_updated_at]
+
+    %{
+      columns: columns,
+      entity_type: entity_type,
+      number: created.number,
+      old: %{field_name(link) => nil},
+      op: :patch_entity,
+      sql: read_sql(entry.table, ~s("$w"."source_id"), ~s("$w"."link_seq"), columns)
+    }
   end
 
   defp pluralize_rows(1), do: "1 row"
@@ -204,6 +396,26 @@ defmodule Hologram.Migration.Value.RowCreate do
     if length(source_ids) == @page_size,
       do: put_ids!(List.last(source_ids), new_count),
       else: new_count
+  end
+
+  # The columns EntityOperations logs of a row it creates.
+  defp put_read(created, mapping) do
+    {entity_type, entry} = table_entry(mapping, created.target_table)
+
+    columns =
+      Enum.reject(
+        entry.columns,
+        &(Mapper.derived?(&1) or Mapper.sequence?(&1) or &1.source == :revisions)
+      )
+
+    %{
+      columns: columns,
+      entity_type: entity_type,
+      number: created.number,
+      old: nil,
+      op: :put_entity,
+      sql: read_sql(entry.table, ~s("$w"."id"), ~s("$t"."server_created_seq"), columns)
+    }
   end
 
   defp qualified(table), do: ~s("#{Mapper.data_schema()}".#{Mapper.quote_identifier(table)})
@@ -239,6 +451,15 @@ defmodule Hologram.Migration.Value.RowCreate do
     )
   end
 
+  # Paged by the source row ahead of the join, so each page reads its own rows and not the table.
+  defp read_sql(table, id, seq, columns) do
+    selected = Enum.map_join(columns, ", ", &~s("$t".#{Mapper.quote_identifier(&1.name)}))
+
+    ~s|SELECT "$w"."source_id" AS "$source_id", #{id}, #{seq}, "$t"."$revisions", #{selected} | <>
+      ~s|FROM #{page_sql()} | <>
+      ~s|JOIN #{qualified(table)} AS "$t" ON "$t"."id" = #{id} ORDER BY "$w"."source_id"|
+  end
+
   @spec refuse!(%{atom => any}, String.t()) :: no_return
   defp refuse!(column, message) do
     raise ~s|the backfill of column "#{column.column}" on table "#{column.table}" | <> message
@@ -266,6 +487,10 @@ defmodule Hologram.Migration.Value.RowCreate do
     )
   end
 
+  defp table_entry(mapping, table) do
+    Enum.find(mapping, fn {_entity_type, entry} -> entry.table == table end)
+  end
+
   # Each as a condition over a new row, with the column and what a row meeting it breaks.
   defp value_checks(column) do
     quoted = ~s("$new".#{Mapper.quote_identifier(column.column)})
@@ -289,8 +514,6 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   defp value_checks(_kind, _column, _quoted), do: []
 
-  # The source row keeps its updated_at, as under any fill.
-  # sobelow_skip ["SQL.Query"]
   defp write!(op, checked_indexes) do
     # A migration can run before the node has made its clock.
     Clock.init()
@@ -306,16 +529,8 @@ defmodule Hologram.Migration.Value.RowCreate do
 
     insert_rows!(op, checked_indexes, insert, params)
 
-    {:ok, _result} =
-      Connection.query(
-        ~s|UPDATE #{qualified(op.table)} AS "$t" SET | <>
-          ~s|#{Mapper.quote_identifier(op.column)} = "$c"."id", "server_updated_at" = $1, | <>
-          ~s|"server_updated_seq" = #{Oplog.next_seq_sql()}, | <>
-          ~s|"$revisions" = "$t"."$revisions" \|\| $2::jsonb | <>
-          ~s|FROM #{@created} AS "$c" WHERE "$t"."id" = "$c"."source_id"|,
-        [written_at, %{op.column => stamp}]
-      )
+    {link, link_params} = link_statement(op, stamp, written_at)
 
-    :ok
+    keep_logged!(op, link, link_params)
   end
 end

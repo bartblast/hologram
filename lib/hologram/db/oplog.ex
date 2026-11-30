@@ -106,11 +106,24 @@ defmodule Hologram.DB.Oplog do
     mutation_ref = Ref.get()
 
     effects
-    |> Enum.chunk_every(@max_rows_per_insert)
-    |> Enum.each(&insert(&1, model_hash, actor_id, mutation_ref))
-
-    notify()
+    |> Enum.map(&Map.merge(&1, %{data: data(&1), old: old(&1)}))
+    |> insert_all(model_hash, actor_id, mutation_ref)
   end
+
+  @doc """
+  Appends one oplog entry for each of the given effects of a migration, in the caller's transaction,
+  and announces them the way `append/1` does. The effects are shaped as `append/1` takes them, but
+  their `:data` and `:old` are in JSON form already, since a migration's types need no compiled
+  module here that could say how to encode them. The `:data` of a relationship op holds its
+  `:relationship` and its `:target_id`.
+
+  The given model hash is the one of the model the migration leaves, which the running model can be
+  past. The entries carry no actor and no batch of client writes.
+  """
+  @spec append_encoded(list(map), String.t()) :: :ok
+  def append_encoded([], _model_hash), do: :ok
+
+  def append_encoded(effects, model_hash), do: insert_all(effects, model_hash, nil, nil)
 
   @doc """
   Returns the channel an append announces itself on, which is the one a listener waits on - the
@@ -672,6 +685,14 @@ defmodule Hologram.DB.Oplog do
     {:ok, _result} = Connection.query(statement, values)
   end
 
+  defp insert_all(effects, model_hash, actor_id, mutation_ref) do
+    effects
+    |> Enum.chunk_every(@max_rows_per_insert)
+    |> Enum.each(&insert(&1, model_hash, actor_id, mutation_ref))
+
+    notify()
+  end
+
   defp notify do
     {:ok, _result} = Connection.query("SELECT pg_notify($1, '')", [@channel])
 
@@ -693,11 +714,11 @@ defmodule Hologram.DB.Oplog do
       Atom.to_string(op),
       Codec.encode_enum_value(entity_type),
       Codec.encode(entity_id, :id),
-      data(effect),
+      Map.get(effect, :data),
       model_hash,
       actor_id,
       Map.get(effect, :revisions),
-      old(effect),
+      Map.get(effect, :old),
       mutation_ref
     ]
   end

@@ -213,6 +213,19 @@ defmodule Hologram.Sync.SearchTest do
       assert candidates(effects, @chain_edges) == %{rows: %{}, whole_types: %{}}
     end
 
+    # What a migration of a newer build logs of the rows it makes and the rows it points at them.
+    test "passes over a put of a type this node doesn't know and a reference it doesn't declare" do
+      data = %{"id" => @unknown_id, "street" => "Main"}
+
+      effects = [
+        effect(:put_entity, "MyApp.Gone", @unknown_id, data),
+        effect(:put_entity, MyApp.KnownOnlyAsAtom, @unknown_id, data),
+        effect(:patch_entity, PolicyModule1, @unknown_id, %{"unknown_address_id" => @unknown_id})
+      ]
+
+      assert candidates(effects, @chain_edges) == %{rows: %{}, whole_types: %{}}
+    end
+
     test "passes over an effect of an op this node doesn't know" do
       %{top: top} = seed_chain()
 

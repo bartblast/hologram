@@ -44,7 +44,11 @@ defmodule Hologram.Migration.Renderer do
   transaction, :tail after it commits - index builds on tables that already carry rows
   go concurrently, which PostgreSQL forbids inside a transaction. :added_columns names
   each column the transactional ops add, as the file leaves it, for the companion fill
-  that runs after them.
+  that runs after them. :created_rows names where the file leaves the rows of each create
+  backfill, which is what their log entries are written from at its end: the number its
+  :create_rows op carries, the :link column pointing at them, the :pairs_table joining them
+  to their source rows once the file widens that link and the :target_table holding them,
+  each nil when the file leaves none.
 
   A required column added without a backfill carries its declared default as one, and a
   column turning required carries it as its :fill, so what the rows that predate it
@@ -1254,9 +1258,13 @@ defmodule Hologram.Migration.Renderer do
   # under the old name to rename yet - and a drop after it takes the build back.
   #
   # The added columns are the same: their companions fill after every op has run, so each
-  # is named as the file leaves it, and one the file drops again has nothing to fill.
+  # is named as the file leaves it, and one the file drops again has nothing to fill. So are
+  # the link and the target table of each create backfill, for the log entries of the rows
+  # it makes, and the join table a widening moves the link to. Its op has to know whether
+  # the link stays too: a source row whose link the file drops or widens is left unchanged,
+  # so it can't take a serial.
   defp walk_ops(physical_ops) do
-    initial = %{added: [], born: MapSet.new(), pending: [], transactional: []}
+    initial = %{added: [], born: MapSet.new(), created: [], pending: [], transactional: []}
     walked = Enum.reduce(physical_ops, initial, &walk_op/2)
 
     tail =
@@ -1266,10 +1274,22 @@ defmodule Hologram.Migration.Renderer do
 
     %{
       added_columns: Enum.reverse(walked.added),
+      created_rows: Enum.reverse(walked.created),
       tail: tail,
-      transactional: Enum.reverse(walked.transactional)
+      transactional:
+        walked.transactional
+        |> Enum.reverse()
+        |> Enum.map(&put_link_kept(&1, walked.created))
     }
   end
+
+  defp put_link_kept(%{op: :create_rows, number: number} = op, created_rows) do
+    created = Enum.find(created_rows, &(&1.number == number))
+
+    Map.put(op, :link_kept, created.link != nil)
+  end
+
+  defp put_link_kept(op, _created_rows), do: op
 
   defp walk_op(%{op: :add_column} = op, walked) do
     added = %{op: :add_column, table: op.table, column: op.column}
@@ -1290,7 +1310,12 @@ defmodule Hologram.Migration.Renderer do
   defp walk_op(%{op: :drop_column} = op, walked) do
     added = Enum.reject(walked.added, &(&1.table == op.table and &1.column == op.column))
 
-    %{keep_op(op, walked) | added: added}
+    created =
+      map_links(walked.created, fn link ->
+        if link.table == op.table and link.column == op.column, do: nil, else: link
+      end)
+
+    %{keep_op(op, walked) | added: added, created: created}
   end
 
   defp walk_op(%{op: :drop_index} = op, walked) do
@@ -1301,19 +1326,41 @@ defmodule Hologram.Migration.Renderer do
 
   # A dropped table takes its indexes with it, and the diff emits no drop for them.
   defp walk_op(%{op: :drop_table} = op, walked) do
+    created =
+      walked.created
+      |> map_links(&if(&1.table == op.table, do: nil, else: &1))
+      |> replace_created_table(op.table, nil)
+
     %{
       keep_op(op, walked)
       | added: Enum.reject(walked.added, &(&1.table == op.table)),
         born: MapSet.delete(walked.born, op.table),
+        created: created,
         pending: Enum.reject(walked.pending, &(&1.table == op.table))
     }
   end
 
   # The target holds rows from here on, whatever the op finds to make when it applies.
   defp walk_op(%{op: :create_rows} = op, walked) do
-    kept = keep_fill(op, walked)
+    number = length(walked.created) + 1
 
-    %{kept | born: MapSet.delete(kept.born, op.entry.table)}
+    created = %{
+      link: %{column: op.column, table: op.table},
+      number: number,
+      pairs_table: nil,
+      target_table: op.entry.table
+    }
+
+    kept =
+      op
+      |> Map.put(:number, number)
+      |> keep_fill(walked)
+
+    %{
+      kept
+      | born: MapSet.delete(kept.born, op.entry.table),
+        created: [created | walked.created]
+    }
   end
 
   defp walk_op(%{op: :fill_column} = op, walked), do: keep_fill(op, walked)
@@ -1337,7 +1384,14 @@ defmodule Hologram.Migration.Renderer do
           added
       end)
 
-    %{keep_op(op, walked) | added: added, pending: pending}
+    created =
+      map_links(walked.created, fn link ->
+        if link.table == op.table and link.column == op.from,
+          do: %{link | column: op.to},
+          else: link
+      end)
+
+    %{keep_op(op, walked) | added: added, created: created, pending: pending}
   end
 
   defp walk_op(%{op: :rename_index} = op, walked) do
@@ -1363,12 +1417,30 @@ defmodule Hologram.Migration.Renderer do
 
     rename = &if(&1.table == op.from, do: %{&1 | table: op.to}, else: &1)
 
+    created =
+      walked.created
+      |> map_links(rename)
+      |> replace_created_table(op.from, op.to)
+
     %{
       keep_op(op, walked)
       | added: Enum.map(walked.added, rename),
         born: born,
+        created: created,
         pending: Enum.map(walked.pending, rename)
     }
+  end
+
+  # The drop of the column comes after, and takes the link with it.
+  defp walk_op(%{op: :widen_to_many} = op, walked) do
+    created =
+      Enum.map(walked.created, fn created ->
+        if created.link == %{column: op.column, table: op.table},
+          do: %{created | pairs_table: op.join_table},
+          else: created
+      end)
+
+    %{keep_op(op, walked) | created: created}
   end
 
   defp walk_op(op, walked), do: keep_op(op, walked)
@@ -1391,6 +1463,24 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp keep_op(op, walked), do: %{walked | transactional: [op | walked.transactional]}
+
+  defp map_links(created_rows, fun) do
+    Enum.map(created_rows, fn created ->
+      %{created | link: created.link && fun.(created.link)}
+    end)
+  end
+
+  defp replace_created_table(created_rows, from, to) do
+    replace = &if(&1 == from, do: to, else: &1)
+
+    Enum.map(created_rows, fn created ->
+      %{
+        created
+        | pairs_table: replace.(created.pairs_table),
+          target_table: replace.(created.target_table)
+      }
+    end)
+  end
 
   defp term(model) do
     model
