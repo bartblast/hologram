@@ -49,8 +49,8 @@ export default class Batch {
   // pending, still the user's unanswered work, and only the fold passes over it.
   landed = new Set();
 
-  // What the server refused, as its answer spells it - a deserialized term. A batch that was
-  // never refused carries none. Nothing app-facing reads it yet: a rejection after the client has
+  // Why it was refused, as the answer spells it - a deserialized term. A batch that was never
+  // refused carries none. Nothing app-facing reads it yet: a rejection after the client has
   // navigated away arrives when the component's page bundle is not even loaded, so the channel
   // that can always reach app code is a handler in the runtime bundle, and that is step 10's to
   // build beside the durable queue that makes it meaningful.
@@ -83,7 +83,7 @@ export default class Batch {
   target = null;
 
   // Which write a refusal named, by its index in `writes` - null for a refusal of the whole
-  // batch, which is what a forged client gets.
+  // batch, which is what a forged client or a 413 gets.
   write = null;
 
   writes = [];

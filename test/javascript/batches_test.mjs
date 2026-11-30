@@ -2461,6 +2461,68 @@ describe("Batches", () => {
       );
     });
 
+    describe("a batch too big to be sent", () => {
+      const tooLarge = () => ({
+        reason: Serializer.serialize(Type.atom("batch_too_large")),
+        status: "rejected",
+        write: null,
+      });
+
+      let forgetting, posting;
+
+      beforeEach(() => {
+        forgetting = sinon.stub(Durability, "forgetBatch");
+        posting = sinon.stub(Tabs, "post");
+
+        sendStub.onFirstCall().resolves(tooLarge());
+        sendStub.onSecondCall().resolves(confirmed());
+
+        sealed(creating("t1", "first"));
+        sealed(creating("t2", "second"));
+      });
+
+      it("is rejected whole with its reason", async () => {
+        await Batches.flush();
+
+        assert.isNull(LocalDatabase.getRow(TODO, "t1"));
+
+        assert.deepStrictEqual(Batches.rejectedSummaries(), [
+          {
+            reason: ":batch_too_large",
+            rows: [`${TODO} t1`],
+            seq: 1,
+            write: null,
+          },
+        ]);
+      });
+
+      it("lets the batch behind it go", async () => {
+        await Batches.flush();
+
+        assert.deepStrictEqual(
+          sendStub.getCalls().map((call) => call.args[0].seq),
+          [1, 2],
+        );
+
+        assert.deepStrictEqual(Batches.pending, []);
+        assert.equal(LocalDatabase.baseRow(TODO, "t2").title, "second");
+      });
+
+      it("is told to the group and forgotten", async () => {
+        await Batches.flush();
+
+        assert.isTrue(
+          posting.calledWithExactly({
+            answer: tooLarge(),
+            kind: "answered",
+            seq: 1,
+          }),
+        );
+
+        sinon.assert.calledWithExactly(forgetting, 1, sinon.match.object);
+      });
+    });
+
     it("forgets a confirmed batch", async () => {
       const forgetting = sinon.stub(Durability, "forgetBatch");
 

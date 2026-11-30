@@ -10,6 +10,8 @@ import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Mutations from "../../assets/js/mutations.mjs";
 import Replica from "../../assets/js/replica.mjs";
+import Serializer from "../../assets/js/serializer.mjs";
+import Type from "../../assets/js/type.mjs";
 
 describe("Mutations", () => {
   describe("send()", () => {
@@ -231,6 +233,26 @@ describe("Mutations", () => {
       });
     });
 
+    // The same bytes would be refused again on every resend, so it is final. A proxy answers it with
+    // a page of its own, so nothing in the body is an answer.
+    it("answers a rejection of the whole batch for a 413, reading no body", async () => {
+      responding("<html>413 Request Entity Too Large</html>", 413);
+
+      const response = await globalThis.fetch();
+
+      response.json = sinon.spy();
+      response.text = sinon.spy();
+
+      assert.deepStrictEqual(await Mutations.send(batch), {
+        reason: Serializer.serialize(Type.atom("batch_too_large")),
+        status: "rejected",
+        write: null,
+      });
+
+      sinon.assert.notCalled(response.json);
+      sinon.assert.notCalled(response.text);
+    });
+
     it("clears the deadline once the answer is read", async () => {
       const timers = sinon.useFakeTimers();
 
@@ -320,6 +342,24 @@ describe("Mutations", () => {
         });
 
         sinon.assert.calledOnce(catchingUp);
+      });
+
+      it("checks on a 413, taking in the tag the server's carries", async () => {
+        responding({}, 413, "2.tag-2");
+
+        assert.equal((await Mutations.send(batch)).status, "rejected");
+
+        assert.equal(IdentityTracker.tag, "2.tag-2");
+        sinon.assert.calledOnce(catchingUp);
+      });
+
+      // A proxy's 413 names no identity.
+      it("keeps the identity it knows on a 413 with no tag", async () => {
+        responding({}, 413);
+
+        assert.equal((await Mutations.send(batch)).status, "rejected");
+
+        assert.equal(IdentityTracker.tag, "1.tag-1");
       });
 
       it("checks on an envelope the endpoint could not parse", async () => {

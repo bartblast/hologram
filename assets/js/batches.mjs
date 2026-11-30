@@ -41,8 +41,8 @@ export default class Batches {
   // Sealed and waiting to ship, oldest first.
   static pending = [];
 
-  // Refused by the server, holding what it said. The queue surface an app can list, and the
-  // devtools inspector, are the readers.
+  // Refused, holding the reason - the server's, or a 413's (see Mutations.send). The queue surface
+  // an app can list, and the devtools inspector, are the readers.
   //
   // TODO: filled when the sender loop records a refusal.
   static rejected = [];
@@ -1387,9 +1387,8 @@ export default class Batches {
 
     batch.mark("rejected");
 
-    // Read HERE and nowhere earlier: the reason is a term the server serialized, and the answer
-    // carrying it stays a plain JSON value until it reaches the one reader that needs the term
-    // itself.
+    // Read HERE and nowhere earlier: the reason is a serialized term, and the answer carrying it
+    // stays a plain JSON value until it reaches the one reader that needs the term itself.
     batch.reason = Deserializer.deserialize(answer.reason);
 
     batch.write = answer.write;

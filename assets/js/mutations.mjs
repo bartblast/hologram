@@ -5,6 +5,8 @@ import Client from "./client.mjs";
 import Config from "./config.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Replica from "./replica.mjs";
+import Serializer from "./serializer.mjs";
+import Type from "./type.mjs";
 import Utils from "./utils.mjs";
 
 // The client side of the mutation endpoint: the envelope a batch of writes ships as, and the
@@ -40,7 +42,7 @@ export default class Mutations {
     );
   }
 
-  // Answers what the server said about a batch, in one of three shapes:
+  // Answers what became of a batch sent to the server, in one of three shapes:
   //
   //   {status: "confirmed", dropped, kept} - applied; dropped names the values that LOST and
   //                                          kept the ones standing in their place
@@ -54,6 +56,10 @@ export default class Mutations {
   // A confirmed answer also carries `other_replica: true` when the server answered it from a record
   // of another replica, which is a batch resent after a switch of identity. Its rows are the
   // stream's to bring then (see Batches.settle).
+  //
+  // A 413 is answered as a rejection of the whole batch, with the reason :batch_too_large, since the
+  // same bytes would be refused again on every resend. Its body is not read, since it can be a proxy's
+  // (with a limit lower than the server's), and so a page of its own.
   //
   // The third is not a rejection and must never be treated as one: a 403 says the identity was
   // refused before the writes were read, and a network failure says nothing was read at all. What
@@ -102,11 +108,19 @@ export default class Mutations {
         );
       }
 
+      if (response.status === 413) {
+        return {
+          reason: Serializer.serialize(Type.atom("batch_too_large")),
+          status: "rejected",
+          write: null,
+        };
+      }
+
       if (!response.ok) {
         return {httpStatus: response.status, status: "failed"};
       }
 
-      // Answered exactly as the server spelled it, the serialized reason of a refusal included.
+      // Answered exactly as the server spelled it, the serialized reason of its refusal included.
       // Reading that term is the queue's, at the one place a reason is ever looked at - which is
       // what leaves this answer a plain JSON value, and so something a browser can hand from one
       // tab to another the way it hands a frame.
