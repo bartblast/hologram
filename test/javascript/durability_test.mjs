@@ -405,6 +405,7 @@ describe("Durability", () => {
       assert.deepStrictEqual(await readAll("entities"), []);
       assert.isUndefined(await readMeta("cursor"));
       assert.isUndefined(await readMeta("finalSeq"));
+      assert.isUndefined(await readMeta("write"));
 
       assert.equal(await readMeta("actorUserId"), "u1");
       assert.equal(await readMeta("seq"), 41);
@@ -1415,6 +1416,31 @@ describe("Durability", () => {
     });
   });
 
+  describe("noteWrite()", () => {
+    it("takes an id when it knows of no write", () => {
+      Durability.noteWrite("write-1");
+
+      assert.equal(Durability.writeId, "write-1");
+    });
+
+    it("takes a newer id", () => {
+      Durability.writeId = "write-1";
+
+      Durability.noteWrite("write-2");
+
+      assert.equal(Durability.writeId, "write-2");
+    });
+
+    // A frame held while the tab started can be older than the rows it read from the store.
+    it("leaves an older id", () => {
+      Durability.writeId = "write-2";
+
+      Durability.noteWrite("write-1");
+
+      assert.equal(Durability.writeId, "write-2");
+    });
+  });
+
   describe("asking the browser to keep the data", () => {
     let persistStub, previousNavigator;
 
@@ -2134,6 +2160,114 @@ describe("Durability", () => {
       assert.equal(await readMeta("cursor"), "place-1");
     });
 
+    it("writes a fresh write id with the rows", async () => {
+      await Durability.open();
+      await Durability.load();
+      await Durability.persistFrame([taskRecord("t1", "Draft")], "place-1");
+
+      const first = await readMeta("write");
+
+      assert.isString(first);
+      assert.equal(Durability.writeId, first);
+
+      await Durability.persistFrame([taskRecord("t1", "Ship it")], "place-2");
+
+      const second = await readMeta("write");
+
+      assert.isTrue(second > first);
+      assert.equal(Durability.writeId, second);
+    });
+
+    // It changes the stored rows and leaves the place, so only the id tells them apart.
+    it("writes a fresh write id for a frame naming no place", async () => {
+      await Durability.open();
+      await Durability.load();
+      await Durability.persistFrame([], "place-1");
+
+      const first = await readMeta("write");
+
+      await Durability.persistFrame([taskRecord("t1", "Draft")], null);
+
+      const second = await readMeta("write");
+
+      assert.isTrue(second > first);
+      assert.equal(Durability.writeId, second);
+    });
+
+    // A message made in the same turn names the frame's write.
+    it("moves this tab's write id before the write lands", async () => {
+      await Durability.open();
+      await Durability.load();
+
+      const writing = Durability.persistFrame([], "place-1");
+      const id = Durability.writeId;
+
+      assert.isString(id);
+
+      await writing;
+
+      assert.equal(await readMeta("write"), id);
+    });
+
+    // Where the frame comes from a stream, as SyncStream.tell relies on it.
+    it("writes the write id the group is told of with the frame", async () => {
+      const listeners = {};
+      const posting = sinon.stub(Tabs, "post");
+
+      sinon.stub(SyncStream, "scheduleRender");
+      sinon.stub(Tabs, "postState");
+
+      await Durability.open();
+      await Durability.load();
+
+      SyncStream.listen({
+        addEventListener: (type, listener) => (listeners[type] = listener),
+      });
+
+      try {
+        listeners.sync_deltas({
+          data: JSON.stringify({
+            applied_seq: null,
+            cursor: "place-1",
+            deltas: {},
+            model_hash: "model-a",
+            protocol_version: 7,
+          }),
+        });
+
+        const [message, written] = posting.firstCall.args;
+
+        await written;
+
+        assert.isString(message.writeId);
+        assert.equal(await readMeta("write"), message.writeId);
+      } finally {
+        SyncStream.served = false;
+        SyncStream.servedModelHash = null;
+        SyncStream.syncCursor = null;
+      }
+    });
+
+    it("writes each frame's own write id when another follows before it lands", async () => {
+      await Durability.open();
+      await Durability.load();
+
+      const puts = sinon.spy(FDBObjectStore.prototype, "put");
+
+      const first = Durability.persistFrame([], "place-1");
+      const firstId = Durability.writeId;
+
+      const second = Durability.persistFrame([], "place-2");
+      const secondId = Durability.writeId;
+
+      await Promise.all([first, second]);
+
+      assert.deepStrictEqual(
+        puts.args.filter(([, key]) => key === "write").map(([id]) => id),
+        [firstId, secondId],
+      );
+    });
+
     it("writes where the clock stands", async () => {
       await Durability.open();
       await Durability.load();
@@ -2657,11 +2791,58 @@ describe("Durability", () => {
         landed: [],
         owner: "u1",
         records: [taskRecord("t1", "Draft copy")],
+        writeId: null,
       });
     });
 
-    // The same place is the same rows: every write of a place writes its rows with it.
-    it("answers the stored place and no rows, when the place is the one given", async () => {
+    // The same place and the same write are the same rows.
+    it("answers the stored place and no rows, when both the place and the write id are the ones given", async () => {
+      await seedPreviousLoad({write: "write-1"});
+      await Durability.open();
+      await Durability.load();
+
+      assert.deepStrictEqual(await Durability.readBase("place-1", "write-1"), {
+        cursor: "place-1",
+        owner: "u1",
+        records: null,
+        writeId: "write-1",
+      });
+    });
+
+    // What an untold frame naming no place leaves: other rows, at the place that stood.
+    for (const held of ["write-0", null]) {
+      it(`answers every row, when the place is the one given and the write id is another (given: ${held})`, async () => {
+        await seedPreviousLoad({write: "write-1"});
+        await Durability.open();
+        await Durability.load();
+
+        assert.deepStrictEqual(await Durability.readBase("place-1", held), {
+          cursor: "place-1",
+          finalSeq: null,
+          landed: [],
+          owner: "u1",
+          records: [taskRecord("t1", "Draft copy")],
+          writeId: "write-1",
+        });
+      });
+    }
+
+    it("answers every row, when a write id is given and the store has none", async () => {
+      await seedPreviousLoad();
+      await Durability.open();
+      await Durability.load();
+
+      assert.deepStrictEqual(await Durability.readBase("place-1", "write-1"), {
+        cursor: "place-1",
+        finalSeq: null,
+        landed: [],
+        owner: "u1",
+        records: [taskRecord("t1", "Draft copy")],
+        writeId: null,
+      });
+    });
+
+    it("answers the stored place and no rows, when neither side holds a write id", async () => {
       await seedPreviousLoad();
       await Durability.open();
       await Durability.load();
@@ -2670,6 +2851,7 @@ describe("Durability", () => {
         cursor: "place-1",
         owner: "u1",
         records: null,
+        writeId: null,
       });
     });
 
@@ -2684,6 +2866,7 @@ describe("Durability", () => {
         landed: [],
         owner: "u1",
         records: [taskRecord("t1", "Draft copy")],
+        writeId: null,
       });
     });
 
@@ -2697,13 +2880,30 @@ describe("Durability", () => {
         cursor: null,
         owner: "u1",
         records: null,
+        writeId: null,
       });
 
       assert.deepStrictEqual(await Durability.readBase(null), {
         cursor: null,
         owner: "u1",
         records: null,
+        writeId: null,
       });
+    });
+
+    it("answers no rows for a store with no place, whatever the write id", async () => {
+      await seedPreviousLoad({cursor: undefined, write: "write-1"});
+      await Durability.open();
+      await Durability.load();
+
+      for (const held of ["write-0", "write-1"]) {
+        assert.deepStrictEqual(await Durability.readBase("place-1", held), {
+          cursor: null,
+          owner: "u1",
+          records: null,
+          writeId: "write-1",
+        });
+      }
     });
 
     // What the tab that led wrote since this tab loaded.
@@ -2719,6 +2919,7 @@ describe("Durability", () => {
         landed: [],
         owner: "u1",
         records: [taskRecord("t1", "Draft copy"), taskRecord("t2", "Later")],
+        writeId: Durability.writeId,
       });
     });
 
@@ -2744,6 +2945,7 @@ describe("Durability", () => {
         landed: [],
         owner: "u1",
         records: [taskRecord("t1", "Draft copy")],
+        writeId: null,
       });
 
       await writing;
@@ -2831,7 +3033,7 @@ describe("Durability", () => {
   });
 
   describe("repair()", () => {
-    it("writes nothing when the store already holds the place", async () => {
+    it("writes nothing when the store already holds the place and neither side a write id", async () => {
       await seedPreviousLoad();
       await Durability.open();
       await Durability.load();
@@ -2849,6 +3051,150 @@ describe("Durability", () => {
         (await readAll("entities")).map((record) => record.id),
         ["t1"],
       );
+    });
+
+    it("writes nothing when the store holds the place and the write id", async () => {
+      await seedPreviousLoad({write: "write-1"});
+      await Durability.open();
+      await Durability.load();
+
+      Durability.writeId = "write-1";
+
+      assert.isFalse(
+        await Durability.repair([taskRecord("t2", "in memory")], "place-1"),
+      );
+
+      assert.deepStrictEqual(await readAll("entities"), [
+        taskRecord("t1", "Draft copy"),
+      ]);
+
+      assert.equal(await readMeta("write"), "write-1");
+      assert.equal(Durability.writeId, "write-1");
+    });
+
+    for (const held of ["write-0", null]) {
+      it(`rewrites the rows at the same place under another write id (held: ${held})`, async () => {
+        await seedPreviousLoad({write: "write-1"});
+        await Durability.open();
+        await Durability.load();
+
+        Durability.writeId = held;
+
+        assert.isFalse(
+          await Durability.repair([taskRecord("t2", "in memory")], "place-1"),
+        );
+
+        assert.deepStrictEqual(await readAll("entities"), [
+          taskRecord("t2", "in memory"),
+        ]);
+
+        assert.equal(await readMeta("cursor"), "place-1");
+      });
+    }
+
+    it("rewrites the rows at the same place when the store has no write id", async () => {
+      await seedPreviousLoad();
+      await Durability.open();
+      await Durability.load();
+
+      Durability.writeId = "write-1";
+
+      await Durability.repair([taskRecord("t2", "in memory")], "place-1");
+
+      assert.deepStrictEqual(await readAll("entities"), [
+        taskRecord("t2", "in memory"),
+      ]);
+    });
+
+    // Neither the store's nor the tab's own, so every tab that holds other rows takes up the store.
+    it("rewrites under a fresh write id", async () => {
+      await seedPreviousLoad({write: "write-1"});
+      await Durability.open();
+      await Durability.load();
+
+      Durability.writeId = "write-0";
+
+      await Durability.repair([taskRecord("t2", "in memory")], "place-2");
+
+      const stored = await readMeta("write");
+
+      assert.isString(stored);
+      assert.notInclude(["write-0", "write-1"], stored);
+      assert.equal(Durability.writeId, stored);
+    });
+
+    it("leaves the write id over a store that holds no place", async () => {
+      await seedPreviousLoad({cursor: undefined, write: "write-1"});
+      await Durability.open();
+      await Durability.load();
+
+      Durability.writeId = "write-0";
+
+      assert.isTrue(
+        await Durability.repair([taskRecord("t2", "in memory")], "place-2"),
+      );
+
+      assert.equal(await readMeta("write"), "write-1");
+      assert.equal(Durability.writeId, "write-0");
+    });
+
+    // The tab that led stored a frame naming no place and closed before telling anyone, so the tab
+    // that leads next holds the place the store stands at, and none of what the frame did.
+    describe("over a frame naming no place that no other tab heard", () => {
+      // Stored by the tab that led, as this tab never heard of it.
+      const storeUntold = async (records) => {
+        const held = Durability.writeId;
+
+        await Durability.persistFrame(records, null);
+
+        Durability.writeId = held;
+      };
+
+      beforeEach(async () => {
+        await seedPreviousLoad({write: "write-1"});
+        await Durability.open();
+        await Durability.load();
+
+        Durability.writeId = "write-1";
+      });
+
+      // The server sends nothing about a row this tab doesn't hold.
+      it("takes away a row the frame stored", async () => {
+        await storeUntold([taskRecord("t9", "Untold")]);
+
+        await Durability.repair([taskRecord("t1", "Draft copy")], "place-1");
+        await Durability.persistFrame([], "place-2");
+
+        assert.deepStrictEqual(await readAll("entities"), [
+          taskRecord("t1", "Draft copy"),
+        ]);
+
+        assert.equal(await readMeta("cursor"), "place-2");
+      });
+
+      it("takes away a pair the frame filed under a held row", async () => {
+        await storeUntold([
+          {...taskRecord("t1", "Draft copy"), facts: {tags: ["g9"]}},
+        ]);
+
+        await Durability.repair([taskRecord("t1", "Draft copy")], "place-1");
+
+        assert.deepStrictEqual(await readAll("entities"), [
+          taskRecord("t1", "Draft copy"),
+        ]);
+      });
+
+      it("brings back a row the frame took away", async () => {
+        await storeUntold([{id: "t1", row: null, type: "MyApp.Task"}]);
+
+        assert.deepStrictEqual(await readAll("entities"), []);
+
+        await Durability.repair([taskRecord("t1", "Draft copy")], "place-1");
+
+        assert.deepStrictEqual(await readAll("entities"), [
+          taskRecord("t1", "Draft copy"),
+        ]);
+      });
     });
 
     it("rewrites the rows and the place when the store names another", async () => {
@@ -2937,6 +3283,39 @@ describe("Durability", () => {
       );
 
       assert.equal(await readMeta("cursor"), "place-3");
+    });
+
+    // The frame's write lands after the repair's, so the store stands at the frame's id.
+    it("keeps the write id of a frame stored while it runs", async () => {
+      await seedPreviousLoad({write: "write-1"});
+      await Durability.open();
+      await Durability.load();
+
+      Durability.writeId = "write-0";
+
+      const puts = sinon.spy(FDBObjectStore.prototype, "put");
+
+      const repairing = Durability.repair(
+        [taskRecord("t2", "in memory")],
+        "place-2",
+      );
+
+      const persisting = Durability.persistFrame([], null);
+      const frameId = Durability.writeId;
+
+      await Promise.all([repairing, persisting]);
+
+      assert.equal(Durability.writeId, frameId);
+      assert.equal(await readMeta("write"), frameId);
+
+      const ids = puts.args
+        .filter(([, key]) => key === "write")
+        .map(([id]) => id);
+
+      assert.lengthOf(ids, 2);
+
+      // Ahead of the frame's, as the ids sort, since the frame's write lands after the repair's.
+      assert.isTrue(ids[0] < ids[1]);
     });
 
     // Skipped, the repair would leave the store naming another place with nothing to say so.
@@ -3050,6 +3429,53 @@ describe("Durability", () => {
 
       sinon.assert.notCalled(restoring);
     });
+
+    it("takes the stored write id with the rows", async () => {
+      await seedPreviousLoad({write: "write-1"});
+      await Durability.open();
+      await Durability.load();
+
+      Durability.restore(true);
+
+      assert.equal(Durability.writeId, "write-1");
+    });
+
+    it("holds no write id when the store has none", async () => {
+      await seedPreviousLoad();
+      await Durability.open();
+      await Durability.load();
+
+      Durability.writeId = "write-before";
+      Durability.restore(true);
+
+      assert.isNull(Durability.writeId);
+    });
+
+    it("holds no write id when it refuses the rows", async () => {
+      await seedPreviousLoad({cursor: undefined, write: "write-1"});
+      await Durability.open();
+      await Durability.load();
+
+      Durability.writeId = "write-before";
+      Durability.restore(true);
+
+      assert.isNull(Durability.writeId);
+    });
+
+    for (const leader of [true, false]) {
+      it(`holds no write id when the rows are another user's (leader: ${leader})`, async () => {
+        await seedPreviousLoad({write: "write-1"});
+        await Durability.open();
+        await Durability.load();
+
+        LocalDatabase.actorUserId = "u2";
+
+        Durability.writeId = "write-before";
+        Durability.restore(leader);
+
+        assert.isNull(Durability.writeId);
+      });
+    }
 
     it("answers that it took the rows", async () => {
       await seedPreviousLoad();
@@ -3591,8 +4017,8 @@ describe("Durability", () => {
   describe("claim()", () => {
     const replica = {id: "r-claimed", token: "statement-claimed"};
 
-    it("wipes another owner's rows and place, and writes the owner and the pair", async () => {
-      await seedPreviousLoad();
+    it("wipes another owner's rows, place and write id, and writes the owner and the pair", async () => {
+      await seedPreviousLoad({write: "write-1"});
       await Durability.open();
       await Durability.load();
 
@@ -3600,6 +4026,7 @@ describe("Durability", () => {
 
       assert.deepStrictEqual(await readAll("entities"), []);
       assert.isUndefined(await readMeta("cursor"));
+      assert.isUndefined(await readMeta("write"));
       assert.equal(await readMeta("actorUserId"), "u2");
       assert.deepStrictEqual(await readPair("u2"), replica);
     });
@@ -3747,6 +4174,12 @@ describe("Durability", () => {
       await expectOwnerUntouched();
     });
 
+    it("takes no frame's write id", async () => {
+      await Durability.persistFrame([], null);
+
+      assert.isUndefined(await readMeta("write"));
+    });
+
     it("still records where the clock stands", async () => {
       Clock.observe(1_756_100_000_999_000);
 
@@ -3776,6 +4209,17 @@ describe("Durability", () => {
       );
 
       await expectOwnerUntouched();
+    });
+
+    it("keeps its write id through a repair, and so does this tab", async () => {
+      await writeMeta({write: "write-1"});
+
+      Durability.writeId = "write-0";
+
+      await Durability.repair([taskRecord("t2", "Not theirs")], "place-1");
+
+      assert.equal(await readMeta("write"), "write-1");
+      assert.equal(Durability.writeId, "write-0");
     });
 
     it("does not read as placeless with no place of its own", async () => {
@@ -4204,6 +4648,14 @@ describe("Durability", () => {
       assert.equal(Durability.mode, "memory");
 
       db.close();
+    });
+
+    it("forgets the write id", async () => {
+      Durability.writeId = "write-1";
+
+      await Durability.reset();
+
+      assert.isNull(Durability.writeId);
     });
   });
 });

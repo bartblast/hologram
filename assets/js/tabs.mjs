@@ -403,6 +403,12 @@ export default class Tabs {
 
         SyncStream.receiveFrame(message.event, message.frame);
 
+        // A frame nothing was stored for names no write, and neither does one from a tab of an
+        // earlier build.
+        if (message.writeId !== undefined) {
+          Durability.noteWrite(message.writeId);
+        }
+
         // A place would name rows this tab never took up, and leading from it would ask the server
         // only for what changed since.
         if (Tabs.#readForeign) {
@@ -736,9 +742,10 @@ export default class Tabs {
   }
 
   // What this tab knows that a tab joining cannot read out of the store: the identity in use, the
-  // place the stream has reached, what the server has declared complete, the rules the stream
-  // syncs under, for a tab whose bundle answers by others, and why the server stopped serving the
-  // group, if it did.
+  // place the stream has reached, the last write of the stored rows this tab's rows take in (see
+  // Durability.writeId), what the server has declared complete, the rules the stream syncs under,
+  // for a tab whose bundle answers by others, and why the server stopped serving the group, if it
+  // did.
   //
   // What is complete travels twice: as `completeness`, the types and the whole pot, and as
   // `synced`, the list of scopes a tab of an earlier build iterates. Builds of one model and one
@@ -772,6 +779,7 @@ export default class Tabs {
         servedModelHash: SyncStream.servedModelHash,
         stopReason: SyncStream.stopReason,
         synced: completeness.all ? ["all"] : [],
+        writeId: Durability.writeId,
       },
       Durability.replicaWritten(),
     );
@@ -797,9 +805,10 @@ export default class Tabs {
       if (SyncStream.syncCursor === null) {
         Tabs.#startOver();
       } else {
-        // The store can name another place than this tab holds: the tab that was leading can have
-        // written a frame down and closed before telling the group of it. Carrying on would leave
-        // the store naming a place this tab does not hold the rows for (see Durability.repair).
+        // The store can name another place than this tab holds, or another write at the same place:
+        // the tab that was leading can have written a frame down and closed before telling the group
+        // of it. Carrying on would leave the store naming a place this tab does not hold the rows
+        // for (see Durability.repair).
         //
         // Or it can name none, which this tab cannot tell from the tab that was leading having
         // cleared it to start over and closed before saying so. Whatever emptied it, the rows this
@@ -910,12 +919,14 @@ export default class Tabs {
   // this tab holds none, since a place it has is one its own reading has already brought it to. A
   // stop is taken whenever the group names one.
   //
-  // Except where a tab that follows holds another place than the one the group names. Its own
-  // reading did not bring it there: the leader can have brought the store somewhere this tab never
-  // followed it to - a repair over the frames a leader closing wrote down without telling anyone -
-  // and its rows and place are no longer the store's, which the next tab to lead would trust them
-  // to be (see #lead). So it takes up the store again (see #takeStore). A state naming no place
-  // leaves it as it is: the leader is starting over, and the start-over that follows says so.
+  // Except where a tab that follows holds another place than the one the group names, or another
+  // write at the same place (see Durability.writeId). Its own reading did not bring it there: the
+  // leader can have brought the store somewhere this tab never followed it to - a repair over the
+  // frames a leader closing wrote down without telling anyone - and its rows and place are no longer
+  // the store's, which the next tab to lead would trust them to be (see #lead). So it takes up the
+  // store again (see #takeStore). A state naming no place leaves it as it is: the leader is starting
+  // over, and the start-over that follows says so. A state from a tab of an earlier build names no
+  // write, and is judged by its place alone.
   //
   // A tab that found another user's store at its restore goes back to the store too, whatever
   // place the state names. A leader refusing that store says so with a start-over before any state,
@@ -944,7 +955,10 @@ export default class Tabs {
     if (
       !Tabs.leader &&
       (Tabs.#readForeign ||
-        (message.cursor !== null && message.cursor !== SyncStream.syncCursor))
+        (message.cursor !== null &&
+          (message.cursor !== SyncStream.syncCursor ||
+            (message.writeId !== undefined &&
+              message.writeId !== Durability.writeId))))
     ) {
       Tabs.#readForeign = false;
       Tabs.#takeStore(message);
@@ -1008,11 +1022,11 @@ export default class Tabs {
     }
   }
 
-  // The store read again, for a tab that follows and holds another place than its group's state
-  // names (see #takeState) - and the tab starting up again while it reads: what the group says
-  // meanwhile is about the rows and the place the read brings, so it is held, and applied after
-  // in the order it arrived (see ready()). A lead the group hands this tab meanwhile is taken then
-  // too, from the place the read left - or from nowhere, when the read fails.
+  // The store read again, for a tab that follows and holds another place or another write than its
+  // group's state names (see #takeState) - and the tab starting up again while it reads: what the
+  // group says meanwhile is about the rows and the place the read brings, so it is held, and applied
+  // after in the order it arrived (see ready()). A lead the group hands this tab meanwhile is taken
+  // then too, from the place the read left - or from nowhere, when the read fails.
   //
   // The read starts as the state arrives, so after every write the state was posted behind: a
   // leader repairs the store before it says what it holds, and posts frames only once they are
@@ -1021,15 +1035,17 @@ export default class Tabs {
   //
   // What the store says decides:
   //
-  // - Its place is this tab's own: its rows are the store's, and only the group's claims are new.
+  // - Its place and its write are this tab's own: its rows are the store's, and only the group's
+  //   claims are new.
   // - It holds no place: the leader cleared it to start over, and the start-over that follows
   //   takes the rows and the place away. Only the rules and a stop are taken - completeness claimed
   //   over rows that are going would sweep the ones the fill is about to confirm.
   // - It belongs to somebody else: another user's tab filled it since. The tab leaves the group,
   //   as for a store it cannot read (see below).
-  // - It holds another place: every row the stream vouched for goes, and every row the store holds
-  //   comes in as the store holds it, and the place with them. A row only the page carried stays,
-  //   carried, for a completeness claim to judge. Then the claims, which are about those rows.
+  // - It holds another place, or another write at the same place: every row the stream vouched for
+  //   goes, and every row the store holds comes in as the store holds it, and the place and the
+  //   write with them. A row only the page carried stays, carried, for a completeness claim to
+  //   judge. Then the claims, which are about those rows.
   // - It cannot be read: the tab leaves the group, or starts over if the group handed it the lead
   //   meanwhile (see below).
   //
@@ -1048,7 +1064,11 @@ export default class Tabs {
     Tabs.#ready = false;
 
     const token = Tabs.#token;
-    const base = await Durability.readBase(SyncStream.syncCursor);
+
+    const base = await Durability.readBase(
+      SyncStream.syncCursor,
+      Durability.writeId,
+    );
 
     // Left the group while it read: whatever it holds now is its own.
     if (Tabs.#token !== token) {
@@ -1157,6 +1177,7 @@ export default class Tabs {
           // batch this tab holds unlanded, which promoted again would count a move twice.
           Batches.takeLanded(base.landed ?? []);
 
+          Durability.writeId = base.writeId;
           SyncStream.syncCursor = base.cursor;
           SyncStream.scheduleRender();
         }
