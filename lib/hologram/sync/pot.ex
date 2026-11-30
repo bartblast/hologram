@@ -337,6 +337,13 @@ defmodule Hologram.Sync.Pot do
   end
 
   @doc """
+  Returns the number of the last write to the given row. An insert sets both of a row's numbers, so
+  the creation's stands in only for a row without the other.
+  """
+  @spec row_seq(struct) :: non_neg_integer | nil
+  def row_seq(row), do: row.server_updated_seq || row.server_created_seq
+
+  @doc """
   Returns the rows the given part of a batch carries verdicts of that the client holds, as the
   session knew it before the batch, each with those verdicts (`{row, verdicts}`) - the rows whose
   verdicts may have moved without the row being handed over. A row the batch hands over whole is
@@ -351,6 +358,91 @@ defmodule Hologram.Sync.Pot do
           Held.member?(pot.held, entity_type, id),
           do: {Map.fetch!(readable, id), verdicts}
     end)
+  end
+
+  @doc """
+  Returns what a client presenting rows of lazy types it kept is told of them, given what the session
+  knows of it, and what the session knows once the client is told. The rows presented are given as
+  the number the client holds of each (see `row_seq/1`), nil for none, by id, per entity type. The
+  given rows are the ones of them the user may read, read by their ids without sets.
+
+  Every row the user may read is held from here on. One whose number is the one the client holds
+  is the row as the client holds it, so it is patched with its sets alone, which move without the
+  number: each as `decide/3` states it, judged by the given synced types. Any other is handed over
+  whole. A row the user may not read is told to drop.
+
+  The pairs naming a row the user may read, filed under the other rows the client holds, are told,
+  and for a row to drop that the session held, removed. A row to drop the session didn't hold is
+  told to drop alone, and isn't kept among the dropped: the client named its id, and telling the
+  pairs naming it would answer a guess. The pairs are read with the given function (see
+  `reread/5`), for the rows the user may read and the held ones to drop.
+  """
+  @spec verify(
+          t,
+          list(struct),
+          %{module => %{String.t() => non_neg_integer | nil}},
+          (%{module => list(String.t())} -> %{{module, atom, module} => binary}),
+          list(module)
+        ) :: {news, t}
+  def verify(pot, rows, presented, read_pairs, synced_types) do
+    readable = Enum.sort_by(rows, &{&1.__struct__, &1.id})
+    readable_keys = MapSet.new(readable, &{&1.__struct__, &1.id})
+
+    unreadable =
+      for {entity_type, seqs_by_id} <- presented,
+          {id, _seq} <- seqs_by_id,
+          not MapSet.member?(readable_keys, {entity_type, id}),
+          do: {id, entity_type}
+
+    unsynced = Enum.sort_by(unreadable, fn {id, entity_type} -> {entity_type, id} end)
+
+    dropped = Enum.filter(unsynced, fn {id, type} -> Held.member?(pot.held, type, id) end)
+    told = tell(pot, readable, dropped)
+
+    moved =
+      readable_keys
+      |> Enum.concat(Enum.map(dropped, fn {id, entity_type} -> {entity_type, id} end))
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    pairs = if moved == %{}, do: %{}, else: read_pairs.(moved)
+    lookup = lookup(pairs, [], moved)
+
+    edges =
+      readable
+      |> arrival_edges(lookup, told.held, readable_keys)
+      |> Enum.concat(departure_edges(dropped, lookup, told.held, readable_keys))
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    synced = MapSet.new(synced_types)
+
+    {same, moved_on} =
+      readable
+      |> Enum.map(fn row ->
+        names = Fill.synced_set_names(row.__struct__, synced)
+
+        told_row =
+          row
+          |> without_embedded()
+          |> with_sets(names, lookup, told.held)
+
+        {told_row, names}
+      end)
+      |> Enum.split_with(fn {row, _names} ->
+        seq = presented[row.__struct__][row.id]
+
+        seq != nil and seq == row_seq(row)
+      end)
+
+    news = %{
+      appeared: Enum.map(moved_on, fn {row, _names} -> row end),
+      edges: edges,
+      hidden: [],
+      patched: Enum.map(same, fn {row, names} -> {row, Map.take(row, names)} end),
+      unsynced: unsynced
+    }
+
+    {news, told}
   end
 
   # The pairs filed under the rows the client holds that name a row it is handed: none was told

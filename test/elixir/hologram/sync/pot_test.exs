@@ -993,4 +993,132 @@ defmodule Hologram.Sync.PotTest do
              ]
     end
   end
+
+  describe "row_seq/1" do
+    test "of the last update, or of the creation for a row without one" do
+      assert row_seq(%Catalog{server_created_seq: 3, server_updated_seq: 7}) == 7
+      assert row_seq(%Catalog{server_created_seq: 3, server_updated_seq: nil}) == 3
+    end
+  end
+
+  describe "verify/5" do
+    defp verify_rows(pot, rows, presented, pairs \\ %{}) do
+      verify(pot, rows, presented, read_pairs(pairs), [Catalog, Marker, Note])
+    end
+
+    test "holds a row with the number the client holds, and puts nothing of it" do
+      row = %Catalog{id: @id_1, server_created_seq: 3}
+
+      {news, told} = verify_rows(Pot.new(), [row], %{Catalog => %{@id_1 => 3}})
+
+      assert %{appeared: [], edges: [], hidden: [], unsynced: []} = news
+      assert [{%Catalog{id: @id_1}, changes}] = news.patched
+      assert changes == %{}
+      assert Held.ids(told.held, Catalog) == [@id_1]
+    end
+
+    test "hands over a row with another number than the client's, or with none" do
+      rows = [
+        %Catalog{id: @id_1, server_created_seq: 3, server_updated_seq: 9},
+        %Catalog{id: @id_2, server_created_seq: 3},
+        %Catalog{id: @id_3, server_created_seq: 3}
+      ]
+
+      presented = %{Catalog => %{@id_1 => 3, @id_2 => nil, @id_3 => 4}}
+
+      {news, told} = verify_rows(Pot.new(), rows, presented)
+
+      assert Enum.map(news.appeared, & &1.id) == [@id_1, @id_2, @id_3]
+      assert news.patched == []
+      assert Held.ids(told.held, Catalog) == [@id_1, @id_2, @id_3]
+    end
+
+    test "hands over a row with no number though the client has none of it" do
+      {news, _told} =
+        verify_rows(Pot.new(), [%Catalog{id: @id_1}], %{Catalog => %{@id_1 => nil}})
+
+      assert [%Catalog{id: @id_1}] = news.appeared
+      assert news.patched == []
+    end
+
+    test "tells to drop a row the user may not read, and keeps no note of one it didn't hold" do
+      test_pid = self()
+
+      read_pairs = fn ids_by_type ->
+        send(test_pid, {:read_pairs, ids_by_type})
+        pack_pairs(%{})
+      end
+
+      {news, told} =
+        verify(Pot.new(), [], %{Catalog => %{@id_1 => 3}}, read_pairs, [Catalog])
+
+      assert news.unsynced == [{@id_1, Catalog}]
+      assert news.edges == []
+      assert Held.ids(told.held, Catalog) == []
+      assert Held.ids(told.dropped, Catalog) == []
+      refute_received {:read_pairs, _ids}
+    end
+
+    test "removes the pairs naming a held row to drop, and none naming one not held" do
+      pairs = %{@markers => [{@id_1, @id_2}, {@id_1, @id_3}]}
+      presented = %{Marker => %{@id_2 => 3, @id_3 => 3}}
+
+      {news, told} =
+        verify_rows(pot(%{Marker => [@id_2], Note => [@id_1]}), [], presented, pairs)
+
+      assert news.edges == [edge(:del_relationship, Note, @id_1, "markers", @id_2)]
+      assert news.unsynced == [{@id_2, Marker}, {@id_3, Marker}]
+      assert Held.ids(told.held, Marker) == []
+      assert Held.ids(told.dropped, Marker) == [@id_2]
+    end
+
+    test "states the sets of every row, naming rows presented with it" do
+      rows = [
+        %Marker{id: @id_1, server_created_seq: 3},
+        %Marker{id: @id_2, server_created_seq: 8}
+      ]
+
+      presented = %{Marker => %{@id_1 => 3, @id_2 => 5}}
+      pairs = %{@near => [{@id_1, @id_2}, {@id_2, @id_1}, {@id_1, @id_3}]}
+
+      {news, _told} = verify_rows(Pot.new(), rows, presented, pairs)
+
+      assert [{%Marker{id: @id_1}, changes}] = news.patched
+      assert changes == %{near: [%Marker{id: @id_2}], notes: []}
+      assert [%Marker{id: @id_2, near: [%Marker{id: @id_1}]}] = news.appeared
+      assert news.edges == []
+    end
+
+    test "tells the pairs naming a row, filed under the rows the client holds" do
+      rows = [%Marker{id: @id_2, server_created_seq: 3}]
+
+      {news, _told} =
+        verify_rows(pot(%{Note => [@id_1]}), rows, %{Marker => %{@id_2 => 3}}, %{
+          @markers => [{@id_1, @id_2}]
+        })
+
+      assert news.edges == [edge(:add_relationship, Note, @id_1, "markers", @id_2)]
+    end
+
+    test "no longer takes a row it holds as dropped, and keeps the other held rows" do
+      pot =
+        %{Catalog => [@id_1, @id_2]}
+        |> pot()
+        |> Pot.drop(Catalog, [@id_1])
+
+      row = %Catalog{id: @id_1, server_created_seq: 3}
+      {_news, told} = verify_rows(pot, [row], %{Catalog => %{@id_1 => 3}})
+
+      assert Held.ids(told.dropped, Catalog) == []
+      assert Held.ids(told.held, Catalog) == [@id_1, @id_2]
+    end
+
+    test "reads no pairs when nothing is presented" do
+      {news, told} =
+        verify(Pot.new(), [], %{}, fn _ids -> flunk("read pairs") end, [Catalog])
+
+      assert news == %{appeared: [], edges: [], hidden: [], patched: [], unsynced: []}
+      assert told == Pot.new()
+    end
+  end
 end
