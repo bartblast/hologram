@@ -30,8 +30,8 @@ defmodule Hologram.Migration.ChangedFileTest do
                     "then, and make the change in a new migration"
 
   @missing_warning "Hologram: migration 20260813142237, which this database ran on 2026-08-13, has " <>
-                     "no file anymore - restore the file as it was then, and make the change in " <>
-                     "a new migration"
+                     "no file in this release - if it was deleted, restore it as it was " <>
+                     "then, and make the change in a new migration"
 
   # The file of a pending migration, for a boot that has to take the lock.
   @pending_version "20260815080000"

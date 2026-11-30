@@ -958,7 +958,8 @@ defmodule Hologram.Migrator do
 
   defp changed_file_message({:missing, version, _path}, row) do
     "migration #{version}, which this database ran on #{DateTime.to_date(row.applied_at)}, has " <>
-      "no file anymore - restore the file as it was then, and make the change in a new migration"
+      "no file in this release - if it was deleted, restore it as it was then, and make the " <>
+      "change in a new migration"
   end
 
   defp changes_phrase([_one]), do: "change has"
