@@ -70,6 +70,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Entities.Trip
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.Entities.Vault
+  alias HologramFeatureTests.Entities.Voucher
   alias HologramFeatureTests.Entities.Waybill
   alias HologramFeatureTests.Entities.Workshop
   alias HologramFeatureTests.Jobs.FlakyRun
@@ -83,6 +84,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTestsWeb.Plugs.SlowRuntime
   alias Wallaby.Browser
   alias Wallaby.Element
+  alias Wallaby.HTTPClient
   alias Wallaby.Query
   alias Wallaby.Query.ErrorMessage
   alias Wallaby.StaleReferenceError
@@ -349,6 +351,29 @@ defmodule HologramFeatureTests.Helpers do
   @spec await_held_all_marker(Wallaby.Session.t()) :: Wallaby.Session.t()
   def await_held_all_marker(session) do
     await_held(session, ~s|event.type === "synced" && JSON.parse(event.data).scope === "all"|)
+  end
+
+  @doc """
+  Blocks until the tab the session shows leads its group of tabs, then returns the `session`.
+
+  A tab takes the lead when the browser grants it the lock the tab before it was holding, which
+  happens whenever that tab goes, so this is polled rather than read.
+  """
+  @spec await_leader(Wallaby.Session.t(), non_neg_integer) :: Wallaby.Session.t()
+  def await_leader(session, attempts_left \\ 100)
+
+  def await_leader(session, 0) do
+    raise Wallaby.ExpectationNotMetError,
+          "Timed out waiting for the tab to take the lead, it reads #{inspect(leader?(session))}"
+  end
+
+  def await_leader(session, attempts_left) do
+    if leader?(session) do
+      session
+    else
+      Process.sleep(50)
+      await_leader(session, attempts_left - 1)
+    end
   end
 
   @doc """
@@ -859,6 +884,63 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Spoils the token of the replica identity this page presents, where the local store keeps it, and
+  returns the `session`.
+
+  What it buys a test: a stored identity the server no longer accepts for the next page load, the
+  way one is after the server's secret key changed.
+  """
+  @spec corrupt_stored_replica_token(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def corrupt_stored_replica_token(session) do
+    script = """
+    const replicaId = globalThis.Hologram.durability.replicaId();
+
+    return indexedDB.databases().then((databases) => new Promise((resolve, reject) => {
+      const name = databases
+        .map((database) => database.name)
+        .find((name) => name.startsWith("hologram."));
+
+      const opening = indexedDB.open(name);
+
+      opening.onerror = () => reject(opening.error);
+
+      opening.onsuccess = () => {
+        const db = opening.result;
+        const transaction = db.transaction("meta", "readwrite");
+
+        let corrupted = 0;
+
+        transaction.objectStore("meta").openCursor().onsuccess = (event) => {
+          const cursor = event.target.result;
+
+          if (cursor === null) {
+            return;
+          }
+
+          if (String(cursor.key).startsWith("replica:") && cursor.value.id === replicaId) {
+            cursor.update({...cursor.value, token: "x" + cursor.value.token});
+            corrupted++;
+          }
+
+          cursor.continue();
+        };
+
+        transaction.onabort = () => reject(transaction.error);
+
+        transaction.oncomplete = () => {
+          db.close();
+          resolve(corrupted);
+        };
+      };
+    }));
+    """
+
+    assert script_result(session, script) == 1, "the store doesn't keep this page's identity"
+
+    session
+  end
+
+  @doc """
   Returns the `instance_id` of the given `session`'s browser.
 
   Read from the browser's own JS context rather than from the registry, so it
@@ -923,6 +1005,20 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Deletes this browser's session cookie, then returns the `session`.
+
+  What it buys a test: the next request starts a new session, the way one does after the old
+  session expired, while everything the browser stored for its pages stays.
+  """
+  @spec delete_session_cookie(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def delete_session_cookie(session) do
+    # Wallaby can't delete a cookie, and the cookie is HTTP only, so no script of the page can.
+    {:ok, _response} = HTTPClient.request(:delete, session.url <> "/cookie/phoenix_session")
+
+    session
+  end
+
+  @doc """
   Makes every later delete from the `queue` object store of this tab's local store a no-op that
   succeeds, until the page goes away, then returns the `session`.
 
@@ -973,6 +1069,31 @@ defmodule HologramFeatureTests.Helpers do
         # Element not found - return immediately (fast path)
         error
     end
+  end
+
+  @doc """
+  Makes every later read of the whole `queue` object store of this tab's local store fail, until
+  the page goes away, then returns the `session`.
+
+  The store's connection is private to the page, so this wraps the browser's own `getAll`, which is
+  what reads the writes waiting to go out. Other tabs read the store as before. The read a frame
+  makes while it's being stored works as before too, since its failure would fail that write.
+  """
+  @spec fail_queue_reads(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def fail_queue_reads(session) do
+    script = """
+    const getAll = IDBObjectStore.prototype.getAll;
+
+    IDBObjectStore.prototype.getAll = function (...args) {
+      if (this.name === "queue" && this.transaction.mode === "readonly") {
+        throw new DOMException("The read failed", "UnknownError");
+      }
+
+      return getAll.apply(this, args);
+    };
+    """
+
+    Browser.execute_script(session, script)
   end
 
   @doc """
@@ -1036,6 +1157,70 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Arms, for every document this tab loads from now on, a gate on the answers to its mutation
+  requests that skips refusals of the identity, and drops the sync frames of any stream opened for
+  the replica `replica_id`. Returns the `session`. `release_mutations/1` opens the gate.
+
+  What it buys a test: a page load that has its identity refused and resends its batch under a new
+  one, with the rows the new identity's stream brings applied before the batch's answer. A frame
+  of the old identity's stream would mark the batch as landed, and whether one gets through before
+  the refusal depends on timing.
+
+  Only a new document's own scripts run before what it loads, so this goes through the browser's
+  DevTools rather than the page.
+  """
+  @spec hold_resent_answers_on_load(Wallaby.Session.t(), String.t()) :: Wallaby.Session.t()
+  def hold_resent_answers_on_load(session, replica_id) do
+    script = """
+    (() => {
+      const realFetch = globalThis.fetch.bind(globalThis);
+      const gate = {};
+
+      gate.gate = new Promise((resolve) => {
+        gate.release = resolve;
+      });
+
+      globalThis.__hologramMutationGate = gate;
+
+      globalThis.fetch = async (url, opts = {}) => {
+        const response = await realFetch(url, opts);
+
+        if (
+          typeof url === "string" &&
+          url.endsWith("/hologram/mutation") &&
+          response.status !== 403
+        ) {
+          gate.holding = true;
+          await gate.gate;
+        }
+
+        return response;
+      };
+
+      globalThis.EventSource = class extends globalThis.EventSource {
+        addEventListener(type, listener, ...rest) {
+          const isSyncFrame = type === "sync_deltas" || type === "synced";
+
+          if (isSyncFrame && this.url.includes(#{Jason.encode!(replica_id)})) {
+            return;
+          }
+
+          return super.addEventListener(type, listener, ...rest);
+        }
+      };
+    })();
+    """
+
+    {:ok, _response} =
+      HTTPClient.request(:post, session.session_url <> "/goog/cdp/execute", %{
+        cmd: "Page.addScriptToEvaluateOnNewDocument",
+        params: %{source: script}
+      })
+
+    session
+  end
+
+  @doc """
   Returns the URL of the app's plain HTTP listener, for a test that fetches from the server
   without a browser. The listener is up in HTTPS mode too, where `Endpoint.url/0` names the TLS
   listener: the clients such a test uses don't trust the test cert.
@@ -1045,6 +1230,14 @@ defmodule HologramFeatureTests.Helpers do
     url = %{Endpoint.struct_url() | port: port, scheme: "http"}
 
     URI.to_string(url)
+  end
+
+  @doc """
+  Returns whether the tab the session shows leads its group of tabs.
+  """
+  @spec leader?(Wallaby.Session.t()) :: boolean
+  def leader?(session) do
+    script_result(session, "return globalThis.Hologram.durability.leader();")
   end
 
   @doc """
@@ -1568,6 +1761,7 @@ defmodule HologramFeatureTests.Helpers do
         UpdateMemo,
         User,
         Vault,
+        Voucher,
         Waybill,
         Workshop
       ]

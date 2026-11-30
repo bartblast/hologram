@@ -16,6 +16,7 @@ defmodule Hologram.DB.Oplog do
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
   alias Hologram.Mutation.Ref
 
@@ -66,6 +67,12 @@ defmodule Hologram.DB.Oplog do
   listening for them. Appending nothing does nothing. A large append goes in as several statements,
   all in the caller's transaction, and wakes the dispatchers once.
 
+  The model the rows are stamped with is recorded in the same transaction when it isn't yet (see
+  `Hologram.DB.ModelHistory`), so a row in the log always has its model beside it. A transaction
+  recording a model waits for one that is recording it already to end, and the two deadlock when the
+  first then needs a row the second holds, which is why the boot and the reconciliation record the
+  model ahead of the writes.
+
   An effect names its `:op`, the `:entity_type` and `:entity_id` it happened to, and what the op
   carries: `:data` for `:put_entity` (every attribute), `:patch_entity` (the changed ones) and
   `:del_entity` (every attribute the row held when it was removed), `:relationship` and
@@ -101,7 +108,7 @@ defmodule Hologram.DB.Oplog do
   def append([]), do: :ok
 
   def append(effects) do
-    model_hash = Model.hash()
+    {model_hash, model} = Model.identified()
     actor_id = Codec.encode(Context.actor_entity_id(), :id)
     mutation_ref = Ref.get()
 
@@ -109,7 +116,12 @@ defmodule Hologram.DB.Oplog do
     |> Enum.chunk_every(@max_rows_per_insert)
     |> Enum.each(&insert(&1, model_hash, actor_id, mutation_ref))
 
-    notify()
+    if not notify(model_hash) do
+      hologram_version = to_string(Application.spec(:hologram, :vsn))
+      ModelHistory.record_model(model_hash, model, hologram_version)
+    end
+
+    :ok
   end
 
   @doc """
@@ -672,10 +684,20 @@ defmodule Hologram.DB.Oplog do
     {:ok, _result} = Connection.query(statement, values)
   end
 
-  defp notify do
-    {:ok, _result} = Connection.query("SELECT pg_notify($1, '')", [@channel])
+  # Wakes the dispatchers and returns whether the model under the given hash is recorded, in one
+  # statement, so that asking costs a write no round trip. Asked of the database each time: a cached
+  # yes would outlive a rolled back transaction, or a database reset under a running node.
+  defp notify(model_hash) do
+    statement = """
+    SELECT
+      pg_notify($1, ''),
+      EXISTS (SELECT FROM "#{Mapper.system_schema()}"."model" WHERE "hash" = $2)
+    """
 
-    :ok
+    {:ok, %Postgrex.Result{rows: [[_notified, recorded?]]}} =
+      Connection.query(statement, [@channel, model_hash])
+
+    recorded?
   end
 
   defp qualified_table do

@@ -823,9 +823,9 @@ export default class DataLayer {
       //
       // Except where the tab holds batches of a user that no store has: those wait here, and go out
       // under that user's pair once the user is signed in again. The server may have applied one
-      // whose answer never came, and only that pair tells it so. A pair its group shared comes back
-      // as shared: a number this tab spent under it would be recorded nowhere, so a batch with none
-      // still waits for a pair minted for this tab (see Batches.#numbered).
+      // whose answer never came, and only under that pair do frames name it. A pair its group
+      // shared comes back as shared: a number this tab spent under it would be recorded nowhere, so
+      // a batch with none still waits for a pair minted for this tab (see Batches.#numbered).
       if (Batches.heldFor(previous) && Replica.id !== null) {
         $.#heldPairs.set(previous, {
           minted: Replica.minted,
@@ -999,11 +999,11 @@ export default class DataLayer {
 
     // The store couldn't be read, or stopped while the tab moved: nothing left to share, so the tab
     // leads itself and lets go of the batches the store holds, as at boot. The tab leading the new
-    // user's group sends those, or the next page load does. Kept, each would be sent twice: by this
-    // tab, and from the store under another pair. The ones its actions sealed after the store
-    // stopped are kept: nothing else holds them (see Batches.disown). Its filings settle first,
-    // since that is what tells the two apart. The other tabs are told nothing, since the store
-    // failed only for this one.
+    // user's group sends those, or the next page load does. Kept, each would be sent twice, by this
+    // tab and from the store under another pair, and neither would hear the other's answer. The ones
+    // its actions sealed after the store stopped are kept: nothing else holds them (see
+    // Batches.disown). Its filings settle first, since that is what tells the two apart. The other
+    // tabs are told nothing, since the store failed only for this one.
     //
     // Its stream is a replica's of its own from here, served sync from no place, and it holds no
     // pair until that stream's handshake hands it one. Any fresh pair a handshake handed it while

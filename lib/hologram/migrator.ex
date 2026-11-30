@@ -10,13 +10,16 @@ defmodule Hologram.Migrator do
   alias Hologram.DB.IndexPlan
   alias Hologram.DB.Introspection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.Preflight
   alias Hologram.DB.Protocol
   alias Hologram.DB.Schema
   alias Hologram.DB.SchemaReconciler
   alias Hologram.DB.SortKey
+  alias Hologram.DB.TermCodec
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Migration.HistoryCheck
   alias Hologram.Migration.Loader
   alias Hologram.Migration.Renderer
   alias Hologram.Migration.Value.FillCheck
@@ -117,10 +120,10 @@ defmodule Hologram.Migrator do
   Applies the given migrations to the connected database, one transaction each, and
   returns the model the last of them leaves behind.
 
-  A file's statements and its bookkeeping row commit together, so the record can never
-  disagree with the schema, and a failure leaves the earlier files applied - every
-  inter-file state is a reviewed historical model state, which makes file boundaries the
-  right transaction boundaries. The migration lock is the caller's to hold, and it serializes
+  A file's statements, its bookkeeping row and the model it produces (see
+  `Hologram.DB.ModelHistory`) commit together, so the record can never disagree with the
+  schema, and a failure leaves the earlier files applied - every inter-file state is a reviewed
+  historical model state, which makes file boundaries the right transaction boundaries. The migration lock is the caller's to hold, and it serializes
   the appliers of a deploy: the first node does the work, the rest wait for the lock, then
   re-read the bookkeeping inside their own transaction and find each file already applied.
   Index builds that cannot run inside a transaction follow after the commit, under that same
@@ -339,22 +342,40 @@ defmodule Hologram.Migrator do
   end
 
   @doc """
-  Records the given migration version as applied at the given time, under the hash of the
-  model it produces, in the caller's transaction.
+  Records the given migration as applied at the given time by the given Hologram version, under
+  the hash of the given model, the one it produces, in the caller's transaction. The model is
+  recorded with it (see `Hologram.DB.ModelHistory`).
+
+  The row keeps the migration's ops, and the text of its file when the migration carries it, so what
+  ran here stays readable after the file is edited or removed.
 
   The hash is of the model as it stands at that point in the history rather than of the
   current one, so each row pairs a position in the chain with the model shape reached there -
   which is what lets a row written under an older model be traced back to the migration that
   produced it.
   """
-  @spec record_applied(String.t(), DateTime.t(), String.t()) :: :ok
-  def record_applied(version, timestamp, model_hash) do
+  @spec record_applied(%{atom => any}, DateTime.t(), String.t(), %{atom => any}) :: :ok
+  def record_applied(migration, timestamp, hologram_version, post_model) do
+    model_hash = Model.hash(post_model)
+
+    ModelHistory.record_model(model_hash, post_model, hologram_version)
+
     statement = """
-    INSERT INTO "#{Mapper.system_schema()}"."migration" ("version", "applied_at", "model_hash")
-    VALUES ($1, $2, $3)
+    INSERT INTO "#{Mapper.system_schema()}"."migration"
+      ("version", "applied_at", "model_hash", "ops", "source", "hologram_version")
+    VALUES ($1, $2, $3, $4::text::jsonb, $5, $6)
     """
 
-    {:ok, _result} = Connection.query(statement, [version, timestamp, model_hash])
+    params = [
+      migration.version,
+      timestamp,
+      model_hash,
+      TermCodec.encode(migration.ops),
+      Map.get(migration, :source),
+      hologram_version
+    ]
+
+    {:ok, _result} = Connection.query(statement, params)
 
     :ok
   end
@@ -435,7 +456,11 @@ defmodule Hologram.Migrator do
   Applies the given migrations' pending suffix to the connected database as the given
   model's history.
 
-  The not-covered check runs first, before any database access - then the guard claims
+  First, on a database that is managed and at the running system table layout, each applied
+  migration whose file changed since or is gone is logged as a warning (see
+  `Hologram.Migration.HistoryCheck`). That only reads, and the boot goes on whatever it finds.
+
+  The not-covered check runs next, before any change to the database - then the guard claims
   or verifies the database and brings its system tables to the running layout (one info
   line per step, see Hologram.DB.SchemaReconciler.upgrade_system_tables!/1), objects
   standing under names the current naming rule no longer derives are renamed (one info
@@ -449,7 +474,8 @@ defmodule Hologram.Migrator do
   ahead of its change instead and applies - unless the pending files also give the table a
   unique index, and a type change, fill or enum rebuild among them could change keys the
   dropped index would have been asked about (see removed_later?/4). The index repair and
-  the drift check come last.
+  the drift check come last, and then the given model is recorded (see
+  `Hologram.DB.ModelHistory`), also when no file was pending.
 
   The context carries the guard facts (:otp_app, :env) and the marker diagnostics
   (:hologram_version, :timestamp), and may carry :system_upgrades, steps in place of
@@ -489,6 +515,11 @@ defmodule Hologram.Migrator do
   sits idle between two statements: the slowest page of an Elixir backfill, or the sort and search
   keys a fill computes for its rows.
 
+  Its type changes, their checks and the backfills convert in UTC, with ISO dates and exact float
+  text, whatever the role or the database sets (see Hologram.DB.Config.conversion_statement/0), and
+  so does what the index builds on the session run. A server refusing that raises: converting by
+  unknown settings can lose data.
+
   It also runs with the pool's keepalives and user timeout (see
   Hologram.DB.Config.keepalive_statement/0): a node that vanishes holding the migration lock or the
   boot key holds up every other node's boot or index builds until the server drops its session.
@@ -522,6 +553,8 @@ defmodule Hologram.Migrator do
             'transaction_timeout'
           )
           """)
+
+        {:ok, _result} = Connection.query(Config.conversion_statement(), [false])
 
         apply_keepalives()
 
@@ -592,7 +625,7 @@ defmodule Hologram.Migrator do
         if migration.version in applied_versions() do
           :skipped
         else
-          apply_transactional(render, later_ops, migration.version, context)
+          apply_transactional(migration, render, later_ops, context)
         end
       end)
 
@@ -818,7 +851,7 @@ defmodule Hologram.Migrator do
 
   # The ops after each one - the rest of the file, its tail, then the later files - are what
   # drop_removed_indexes/3 looks ahead through.
-  defp apply_transactional(render, later_ops, version, context) do
+  defp apply_transactional(migration, render, later_ops, context) do
     page_size = Map.get(context, :grant_id_page_size, @grant_id_page_size)
 
     render.transactional
@@ -845,7 +878,10 @@ defmodule Hologram.Migrator do
     # get.
     Preflight.run!(render.tail, Introspection.schema(), mapping)
 
-    record_applied(version, context.timestamp, Model.hash(render.post_model))
+    # The model's row goes in under the locks of the file's DDL, unlike the reconciler's: no node
+    # writes under the model of a pending file, since a node records its model before it serves, so
+    # no writer holds the row.
+    record_applied(migration, context.timestamp, context.hologram_version, render.post_model)
 
     :applied
   end
@@ -919,6 +955,18 @@ defmodule Hologram.Migrator do
     fun.()
   catch
     :exit, _reason -> :ok
+  end
+
+  defp changed_file_message({:edited, version, path}, row) do
+    "migration #{version} (#{path}) no longer matches what this database ran on " <>
+      "#{DateTime.to_date(row.applied_at)} - restore the file as it was then, and make the " <>
+      "change in a new migration"
+  end
+
+  defp changed_file_message({:missing, version, _path}, row) do
+    "migration #{version}, which this database ran on #{DateTime.to_date(row.applied_at)}, has " <>
+      "no file in this release - if it was deleted, restore it as it was then, and make the " <>
+      "change in a new migration"
   end
 
   defp changes_phrase([_one]), do: "change has"
@@ -1435,6 +1483,24 @@ defmodule Hologram.Migrator do
     Enum.all?(applied, &MapSet.member?(known_versions, &1))
   end
 
+  defp log_changed_files(migrations, context) do
+    recorded = ModelHistory.fetch_migrations()
+    rows_by_version = Map.new(recorded, &{&1.version, &1})
+
+    recorded
+    |> HistoryCheck.changed(migrations, context.hologram_version)
+    |> Enum.each(fn {_kind, version, _path} = change ->
+      message = changed_file_message(change, Map.fetch!(rows_by_version, version))
+      Logger.warning("Hologram: " <> message)
+    end)
+  rescue
+    error ->
+      Logger.warning(
+        "Hologram: could not check the applied migrations against their files: " <>
+          Exception.message(error)
+      )
+  end
+
   defp log_rename(op) do
     kind =
       case op.op do
@@ -1447,6 +1513,16 @@ defmodule Hologram.Migrator do
     Logger.info(
       ~s(Hologram: renamed #{kind} "#{op.from}" to "#{op.to}" to follow the current naming rule)
     )
+  end
+
+  # Whether the database is claimed for this app and env and has its system tables at the running
+  # layout. False for a database it can't read that of, like a virgin one.
+  defp managed_at_running_layout?(context) do
+    hologram_schemas() == Enum.sort([Mapper.data_schema(), Mapper.system_schema()]) and
+      check_marker!(context) == :managed and
+      SchemaReconciler.pending_system_upgrades(context) == []
+  rescue
+    _error -> false
   end
 
   defp put_grant_id_page_size(%{op: :rederive_grant_ids} = op, page_size) do
@@ -1570,6 +1646,14 @@ defmodule Hologram.Migrator do
     walked.removed? and not (walked.written? and walked.unique?)
   end
 
+  # Only logs: the database ran those migrations and won't run them again, so the boot has nothing
+  # to refuse. A database the procedure is yet to claim, refuse or upgrade is left to it, since what
+  # it holds may be nobody's history or lack the columns read here. Past that, a failure here is
+  # logged rather than skipped, so a report that stopped working is noticed.
+  defp report_changed_files(migrations, context) do
+    if managed_at_running_layout?(context), do: log_changed_files(migrations, context)
+  end
+
   defp run_context do
     %{
       otp_app: Atom.to_string(Reflection.otp_app()),
@@ -1581,9 +1665,12 @@ defmodule Hologram.Migrator do
 
   # The not-covered check is pure, so it runs BEFORE the lock is taken: a deploy whose model
   # never became migrations refuses without first making the fleet queue for the privilege.
-  # Everything after it touches the schema and runs on the locked session - unless a read-only
+  # The changed files are reported ahead of it, since an edited file can be why it refuses.
+  # Everything after it that touches the schema runs on the locked session - unless a read-only
   # look finds nothing to do (see up_to_date?/3), which is every boot of a deploy but the first.
   defp run_migrations(migrations, current_model, context) do
+    report_changed_files(migrations, context)
+
     check_covered!(migrations, current_model)
 
     mapping = Mapper.derive_from_model!(current_model)
@@ -1597,7 +1684,9 @@ defmodule Hologram.Migrator do
       end)
     end
 
-    :ok
+    # The files that applied recorded theirs, but with none pending the model can still be new to
+    # the database: another Hologram version can hash the same declarations differently.
+    ModelHistory.record_model(current_model, context.hologram_version)
   end
 
   defp run_locked(migrations, mapping, context) do
@@ -1634,21 +1723,20 @@ defmodule Hologram.Migrator do
     end
   end
 
-  # Whether the database is claimed for this app and env, has its system tables at the running
-  # layout, has every migration of the chain applied, no model index missing or invalid, and no
-  # drift - what the locked procedure would end with, so the boot skips it, and a node never waits
-  # for the lock behind another node's index builds (see Hologram.DB.IndexBuilder). Read-only, so
-  # taking no lock is safe: a node seeing a state another node is changing at that moment finds
-  # something to do, or finds it already done. Anything it can't read - a virgin database, another
-  # app's, a newer layout - is something to do, which the locked procedure claims or refuses.
+  # Whether the database is claimed for this app and env with its system tables at the running layout
+  # (see managed_at_running_layout?/1), has every migration of the chain applied, no model index
+  # missing or invalid, and no drift - what the locked procedure would end with, so the boot skips
+  # it, and a node never waits for the lock behind another node's index builds (see
+  # Hologram.DB.IndexBuilder). Read-only, so taking no lock is safe: a node seeing a state another
+  # node is changing at that moment finds something to do, or finds it already done. Anything it
+  # can't read - a virgin database, another app's, a newer layout - is something to do, which the
+  # locked procedure claims or refuses.
   #
   # The invalid indexes are read last: a build in flight lists its index as present, invalid, from
   # its first moment, and an index only goes from invalid to valid, so one the reads before found
   # standing is either still invalid then, or built.
   defp up_to_date?(migrations, mapping, context) do
-    hologram_schemas() == Enum.sort([Mapper.data_schema(), Mapper.system_schema()]) and
-      check_marker!(context) == :managed and
-      SchemaReconciler.pending_system_upgrades(context) == [] and
+    managed_at_running_layout?(context) and
       pending(migrations, applied_versions()) == [] and
       missing_indexes(mapping) == [] and drift_ops(mapping) == [] and invalid_indexes() == []
   rescue

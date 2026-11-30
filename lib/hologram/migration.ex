@@ -19,11 +19,18 @@ defmodule Hologram.Migration do
   14 UTC timestamp digits like `20260813091500.ex`, and the module name ends in `V` followed
   by the same digits. The build refuses a migration module that breaks any of these.
 
-  The module's `__hologram_migration__/0` returns the version, the file path, and the ops
-  as a plain list of op maps: each flat op produces one map, and each entity block one map
-  per member op. Every op map carries :op, :line, and the op's payload. Entity types are
-  referenced by fully-qualified module name as spelled at that point in history - the name
-  stays a valid reference after the module is renamed or deleted.
+  The module's `__hologram_migration__/0` returns the version, the file path, the file's text -
+  nil when the build couldn't read it as text a database can hold - and the ops as a plain list
+  of op maps: each flat op produces one map, and each entity block one map per member op. Every
+  op map carries :op, :line, and the op's payload. Entity types are referenced by
+  fully-qualified module name as spelled at that point in history - the name stays a valid
+  reference after the module is renamed or deleted.
+
+  Once a database has run a migration, its file stays as it is: that database never runs it
+  again, so an edit would reach only the databases that haven't run it yet. The database keeps
+  the ops and the file's text, and each boot warns of an applied migration whose file no longer
+  matches them or is gone. Comments, docs, specs and types may change, and so may the layout,
+  as `mix format` changes it.
 
   Ops are declarations, recorded where they are written: aliases in an op resolve at that
   line, and an op inside an `if`, a comprehension or other module-body code is recorded
@@ -171,6 +178,7 @@ defmodule Hologram.Migration do
   field it names, and stands in the way of deleting one - the file deletes the key first.
   """
 
+  alias Hologram.DB.TermCodec
   alias Hologram.Migration.CallCheck
   alias Hologram.Migration.FieldAccess
   alias Hologram.Migration.FieldAccess.Definitions
@@ -357,13 +365,19 @@ defmodule Hologram.Migration do
 
     version = Path.basename(env.file, ".ex")
     path = Path.relative_to_cwd(env.file)
+    source = read_source(env.file)
 
     quote do
       unquote_splicing(functions)
 
       @doc false
       def __hologram_migration__ do
-        %{version: unquote(version), path: unquote(path), ops: List.flatten(unquote(ops))}
+        %{
+          version: unquote(version),
+          path: unquote(path),
+          ops: List.flatten(unquote(ops)),
+          source: unquote(source)
+        }
       end
     end
   end
@@ -381,6 +395,7 @@ defmodule Hologram.Migration do
     backfill_functions = Module.get_attribute(env.module, @backfill_functions_attribute)
 
     Value.validate_ops!(migration.ops, migration.path, env.module, backfill_functions)
+    validate_storable!(migration.ops, migration.path)
     Loader.verify_rename_order!(migration.ops, migration.path)
     Loader.validate_resolved!([migration], build_env())
   end
@@ -1185,6 +1200,18 @@ defmodule Hologram.Migration do
     {:__hologram_fn_backfill__, [], [index, Value.fn_value(reading), reading.body]}
   end
 
+  # The text of the migration's file, which the database keeps once the migration is applied. A
+  # compile of code that is in no file has none. A NUL, which Elixir takes in a literal, PostgreSQL
+  # refuses in text, so the deploy would fail on it.
+  defp read_source(file) do
+    with {:ok, text} <- File.read(file),
+         true <- String.valid?(text) and not String.contains?(text, <<0>>) do
+      text
+    else
+      _unreadable -> nil
+    end
+  end
+
   # The function an op is compiled into splices in the code an unquote outside a quote returns, so
   # quoted code in what it returns runs there, and an attribute it reads gets the value the module
   # body assigned last. Where whether the function splices is up to its other unquotes, which
@@ -1532,6 +1559,28 @@ defmodule Hologram.Migration do
             "op would record nil for it - ops are recorded wherever they are written, so " <>
             "write them outside if, case and the like:\n" <> lines
     end
+  end
+
+  # What the database couldn't keep of an op fails the build here, rather than the deploy that
+  # applies it. A struct built by hand with fields its type doesn't take raises what reading them
+  # raises.
+  defp validate_storable!(ops, file) do
+    Enum.each(ops, fn op ->
+      try do
+        TermCodec.encode(op)
+      rescue
+        error ->
+          reraise Hologram.CompileError,
+                  [
+                    message:
+                      "an op holds a value that can't be stored in the database - " <>
+                        Exception.message(error),
+                    file: file,
+                    line: op.line
+                  ],
+                  __STACKTRACE__
+      end
+    end)
   end
 
   # A fn's body is judged on its own once it's known to be Elixir - inside query(...) its calls are

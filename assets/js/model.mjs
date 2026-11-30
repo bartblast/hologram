@@ -384,6 +384,18 @@ export default class Model {
     return {...includedTerm, include};
   }
 
+  // What a server-only attribute holds on this client, naming the attribute in its internal
+  // __meta__ map - its value never leaves the server.
+  static serverOnly(name) {
+    return Type.map([
+      [Type.atom("__struct__"), Type.alias("Hologram.Entity.ServerOnly")],
+      [
+        Type.atom("__meta__"),
+        Type.map([[Type.atom("field"), Type.atom(name)]]),
+      ],
+    ]);
+  }
+
   // The fields a client may write, which is what a create's data carries and what the server's
   // Hologram.Mutation.Envelope.settable_fields/1 admits - the declared attributes plus a to-one's
   // reference field. Three kinds are left out and each for its own reason: the system attributes
@@ -725,13 +737,7 @@ export default class Model {
   // internal __meta__ map names the attribute, so a read of one reports which.
   static #boxAttribute(entry, name, attributeType, row) {
     if (entry.serverOnly.has(name)) {
-      return Type.map([
-        [Type.atom("__struct__"), Type.alias("Hologram.Entity.ServerOnly")],
-        [
-          Type.atom("__meta__"),
-          Type.map([[Type.atom("field"), Type.atom(name)]]),
-        ],
-      ]);
+      return Model.serverOnly(name);
     }
 
     return Model.boxValue(row[name], attributeType);

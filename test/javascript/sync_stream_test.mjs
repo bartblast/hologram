@@ -79,6 +79,8 @@ describe("SyncStream", () => {
 
     globalThis.window = originalWindow;
 
+    Durability.writeId = null;
+
     SyncStream.awaitingIdentity = false;
     SyncStream.awaitingPair = false;
     SyncStream.followedTag = null;
@@ -2867,7 +2869,25 @@ describe("SyncStream", () => {
         event: "sync_deltas",
         frame: JSON.parse(frame()),
         kind: "frame",
+        writeId: Durability.writeId,
       });
+
+      assert.isString(Durability.writeId);
+    });
+
+    it("names the write a completeness marker was stored under", () => {
+      const posting = sinon.stub(Tabs, "post");
+
+      eventSource.listeners.synced({
+        data: JSON.stringify({
+          cursor: "Nzc4LjA",
+          protocol_version: 1,
+          scope: "all",
+        }),
+      });
+
+      assert.isString(Durability.writeId);
+      assert.equal(posting.firstCall.args[0].writeId, Durability.writeId);
     });
 
     // The order is the whole reason a tab joining the group cannot miss a frame: the message goes
@@ -2922,6 +2942,8 @@ describe("SyncStream", () => {
     });
 
     it("hands over a completeness marker, a resync, a stale-bundle notice and the rules too", () => {
+      Durability.writeId = "write-1";
+
       globalThis.Hologram.sync = {model: {}, policyHash: "0123456789abcdef"};
 
       const posting = sinon.stub(Tabs, "post");
@@ -2968,6 +2990,11 @@ describe("SyncStream", () => {
       assert.isNull(posting.args[1][1]);
       assert.isNull(posting.args[2][1]);
       assert.isNull(posting.args[3][1]);
+
+      // And none of them names a write.
+      posting.args.forEach(([message]) =>
+        assert.notProperty(message, "writeId"),
+      );
     });
   });
 });

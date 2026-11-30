@@ -695,8 +695,17 @@ export default class SyncStream {
   // the store only after it has joined the group (see DataLayer.boot), so a frame posted before it
   // was listening is in the store it reads, and one posted after reaches it as this message. A
   // frame the store lost, because this tab closed before the write landed, was posted to nobody.
+  //
+  // A frame written down names its write (see Durability.writeId). It's this frame's, because the
+  // frame is told in the turn it's written in.
   static tell(event, frame, after = null) {
-    Tabs.post({event, frame, kind: "frame"}, after);
+    const message = {event, frame, kind: "frame"};
+
+    if (after !== null) {
+      message.writeId = Durability.writeId;
+    }
+
+    Tabs.post(message, after);
   }
 
   // Whether this tab has to hold its writes: the server would refuse them. That is a stop over the
