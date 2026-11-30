@@ -5,8 +5,8 @@
 // A replica is one browser's copy of the data, and the server mints its identity: an id and a
 // signed statement of whom that id belongs to, emitted into every initial page render. So every
 // page load OFFERS a fresh pair, and a browser that already remembers one ignores the offer -
-// re-minting per load would abandon the numbering its batches are identified by, and the server
-// would answer a new load's first batch from the record of the last load's first batch.
+// re-minting per load would abandon the numbering its batches are identified by, and no frame would
+// name a batch an earlier load sent.
 //
 // The offer is kept rather than dropped, because it is the recovery. A remembered statement stops
 // verifying when the session it was bound to is gone, or after the server's signing key is
@@ -74,8 +74,8 @@ export default class Replica {
 
   // Asks for a pair no other tab can hold, for a tab that counts its batches in memory. The pair in
   // its page can't be that: a browser can serve one cached page to two tabs, or again on Back, and
-  // each would count from 1 under it, so the server would answer one write from the record of
-  // another. The next stream handshake brings the pair, and nothing is sent until it has.
+  // each would count from 1 under it, so the server would refuse one of two batches. The
+  // next stream handshake brings the pair, and nothing is sent until it has.
   static requestMint() {
     Replica.awaitingMint = true;
   }

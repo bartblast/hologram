@@ -42,6 +42,10 @@ export default class Mutations {
   // write's position as a string, and their values are wire spellings - the same shape a frame
   // carries - so nothing here has to know what a column holds in order to pass it on.
   //
+  // A confirmed answer also carries `other_replica: true` when the server answered it from a record
+  // of another replica, which is a batch resent after a switch of identity. Its rows are the
+  // stream's to bring then (see Batches.settle).
+  //
   // The third is not a rejection and must never be treated as one: a 403 says the identity was
   // refused before the writes were read, and a network failure says nothing was read at all. What
   // the sender does about it is its own decision.
