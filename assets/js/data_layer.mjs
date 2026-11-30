@@ -1220,11 +1220,6 @@ export default class DataLayer {
       SyncStream.syncCursor = resumed.cursor;
     }
 
-    // The page rendered its own copies of the rows a stored record went over.
-    if (resumed?.replaced) {
-      SyncStream.scheduleRender();
-    }
-
     // What a Back before the first mount brought with it, now that the place is known. Only then:
     // filing trims the counts to the cap, and a page's own counts may go past it.
     if ($.#unfiledCounts.length > 0) {
@@ -1244,6 +1239,12 @@ export default class DataLayer {
   static #resume(resumed) {
     Batches.resumeFrom(resumed.seq);
     Batches.adopt(resumed.batches);
+
+    // The rows just taken up can hold writes of a batch this tab holds unlanded, filed before the
+    // move to another user's group, which promoted again would count a move twice.
+    if (resumed.tookRows) {
+      Batches.takeLanded(resumed.batches);
+    }
 
     // Everything this tab starts with is in place, so what the group has said since may land on it
     // - and whatever arrived while it was starting up is applied now, in the order it arrived.

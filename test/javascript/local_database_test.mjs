@@ -1858,14 +1858,12 @@ describe("LocalDatabase", () => {
           LocalDatabase.markCarried(TASK, "t1");
           LocalDatabase.noteCarriedPoint("100");
 
-          const replaced = LocalDatabase.restore(
+          LocalDatabase.restore(
             [record("t1", {title: "Draft copy"}, {tags: ["g1", "g2"]})],
             null,
             `${seq}.7.1700000000000000`,
             false,
           );
-
-          assert.isTrue(replaced);
 
           assert.deepStrictEqual(LocalDatabase.baseRow(TASK, "t1"), {
             id: "t1",
@@ -1915,62 +1913,6 @@ describe("LocalDatabase", () => {
         assert.deepStrictEqual(
           Array.from(LocalDatabase.baseTargetIds(TASK, "tags", "t1")),
           ["g1"],
-        );
-      });
-    });
-
-    describe("its answer", () => {
-      it("is true when a stored record went over a held row", () => {
-        LocalDatabase.putRow(TASK, {id: "t1", title: "Ship it"});
-        LocalDatabase.noteCarriedPoint("10");
-
-        assert.isTrue(
-          LocalDatabase.restore(
-            [record("t2"), record("t1", {title: "Draft copy"})],
-            null,
-            "12.7.1700000000000000",
-            true,
-          ),
-        );
-      });
-
-      it("is false when the page's rows stay", () => {
-        LocalDatabase.putRow(TASK, {id: "t1", title: "Ship it"});
-        LocalDatabase.noteCarriedPoint("100");
-
-        assert.isFalse(
-          LocalDatabase.restore(
-            [record("t1", {title: "Draft copy"})],
-            null,
-            "12.7.1700000000000000",
-            true,
-          ),
-        );
-      });
-
-      it("is false when only rows the page didn't carry were filed", () => {
-        LocalDatabase.putRow(TASK, {id: "t1", title: "Ship it"});
-
-        assert.isFalse(
-          LocalDatabase.restore(
-            [record("t2", {title: "Draft copy"})],
-            null,
-            "12.7.1700000000000000",
-            true,
-          ),
-        );
-      });
-
-      it("is false for a held row's gone snapshot", () => {
-        LocalDatabase.putRow(TASK, {id: "t1", title: "Ship it"});
-
-        assert.isFalse(
-          LocalDatabase.restore(
-            [{facts: {}, id: "t1", row: null, type: TASK}],
-            null,
-            "12.7.1700000000000000",
-            true,
-          ),
         );
       });
     });

@@ -991,8 +991,8 @@ export default class Durability {
 
   // Takes up what the previous page load left, and answers the three things the runtime resumes
   // from: the place to greet the stream with, the number to count batches on from, and the batches
-  // this page may send. Also whether a stored record went over a row the page carried, which the
-  // screen still shows as the page had it (see LocalDatabase.restore).
+  // this page may send. Also whether the stored rows were taken up, since the writes those batches
+  // say have landed are in them.
   //
   // `leader` says whether this tab is the one that speaks to the store for the group of tabs
   // sharing it. A FOLLOWER ASKS ONE THING OF THE STORE: whose it is. One store serves every user of
@@ -1072,14 +1072,14 @@ export default class Durability {
     const owner = LocalDatabase.actorUserId ?? null;
     const storedPair = loaded.replicas[Durability.#ownerKey(owner)] ?? null;
 
-    const replaced = takesRows
-      ? LocalDatabase.restore(
-          loaded.records,
-          loaded.finalSeq,
-          loaded.cursor,
-          leadsFromStore,
-        )
-      : false;
+    if (takesRows) {
+      LocalDatabase.restore(
+        loaded.records,
+        loaded.finalSeq,
+        loaded.cursor,
+        leadsFromStore,
+      );
+    }
 
     // A page load offers a fresh pair and a browser already holding one for this user ignores it -
     // re-minting per load would abandon the numbering its batches are identified by. Taken up
@@ -1138,8 +1138,8 @@ export default class Durability {
       batches: loaded.queue.filter((record) => record.actorUserId === owner),
       cursor: takesRows ? loaded.cursor : null,
       readForeign: !leader && ownerChanged,
-      replaced,
       seq,
+      tookRows: takesRows,
     };
   }
 

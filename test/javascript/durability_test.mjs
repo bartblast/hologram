@@ -2887,25 +2887,40 @@ describe("Durability", () => {
       sinon.assert.notCalled(restoring);
     });
 
-    it("answers whether the database put a stored record over a page's row", async () => {
+    it("answers that it took the rows", async () => {
       await seedPreviousLoad();
       await Durability.open();
       await Durability.load();
 
-      sinon.stub(LocalDatabase, "restore").returns(true);
-
-      assert.isTrue(Durability.restore(true).replaced);
+      assert.isTrue(Durability.restore(true).tookRows);
     });
 
-    it("answers that nothing was put over a page's row when it refuses the rows", async () => {
+    // The leader is filling right now, so the place can't tell.
+    it("answers that it took the rows as a follower, though no place is stored", async () => {
       await seedPreviousLoad({cursor: undefined});
       await Durability.open();
       await Durability.load();
 
-      const restoring = sinon.spy(LocalDatabase, "restore");
+      const resumed = Durability.restore(false);
 
-      assert.isFalse(Durability.restore(true).replaced);
-      sinon.assert.notCalled(restoring);
+      assert.isTrue(resumed.tookRows);
+      assert.isNotOk(resumed.cursor);
+    });
+
+    it("answers that it took no rows when it refuses them", async () => {
+      await seedPreviousLoad({cursor: undefined});
+      await Durability.open();
+      await Durability.load();
+
+      assert.isFalse(Durability.restore(true).tookRows);
+    });
+
+    it("answers that it took no rows as a follower of another user's store", async () => {
+      await seedPreviousLoad({actorUserId: "u9"});
+      await Durability.open();
+      await Durability.load();
+
+      assert.isFalse(Durability.restore(false).tookRows);
     });
 
     it("takes up no final point with rows it refuses", async () => {

@@ -1,6 +1,16 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+// Imported by path and installed by hand (see durability_test.mjs).
+import fakeIndexedDB from "../../assets/node_modules/fake-indexeddb/build/esm/fakeIndexedDB.js";
+import FDBKeyRange from "../../assets/node_modules/fake-indexeddb/build/esm/FDBKeyRange.js";
+
+import {
+  assert,
+  defineRuntimeGlobals,
+  registerWebApis,
+  sinon,
+  waitForEventLoop,
+} from "./support/helpers.mjs";
 
 import Batch from "../../assets/js/batch.mjs";
 import Batches from "../../assets/js/batches.mjs";
@@ -27,6 +37,7 @@ import Tabs from "../../assets/js/tabs.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
+registerWebApis();
 
 // Takes the sender wake-up a handshake's pair leaves for the stream's answer, which a later test
 // would otherwise take.
@@ -3627,29 +3638,31 @@ describe("DataLayer", () => {
       sinon.assert.calledOnce(restoring);
     });
 
-    // The page rendered its own copies of the rows the store put its records over.
-    it("renders again when the store put a record over a page's row", () => {
-      const rendering = sinon.stub(SyncStream, "scheduleRender");
+    // A row taken up can hold the writes the store says have landed, and one refused doesn't.
+    it("takes the landed marks of the stored batches with rows it takes up, before it says it is ready", () => {
+      const batches = [{seq: 7}];
+      const marking = sinon.stub(Batches, "takeLanded");
 
       sinon
         .stub(Durability, "restore")
-        .returns({batches: [], cursor: null, replaced: true, seq: 0});
+        .returns({batches, cursor: null, seq: 7, tookRows: true});
 
       DataLayer.restore();
 
-      sinon.assert.calledOnce(rendering);
+      sinon.assert.calledOnceWithExactly(marking, batches);
+      sinon.assert.callOrder(marking, readying);
     });
 
-    it("doesn't render again when the store put nothing over a page's row", () => {
-      const rendering = sinon.stub(SyncStream, "scheduleRender");
+    it("takes no landed marks with rows it refuses", () => {
+      const marking = sinon.stub(Batches, "takeLanded");
 
       sinon
         .stub(Durability, "restore")
-        .returns({batches: [], cursor: null, replaced: false, seq: 0});
+        .returns({batches: [], cursor: null, seq: 0, tookRows: false});
 
       DataLayer.restore();
 
-      sinon.assert.notCalled(rendering);
+      sinon.assert.notCalled(marking);
     });
   });
 
@@ -3889,6 +3902,318 @@ describe("DataLayer", () => {
       } finally {
         globalThis.Hologram.sync = sync;
       }
+    });
+  });
+
+  // Over a real store and a real election, for what the pieces do together.
+  describe("taking up the store of a running group", () => {
+    const TASK = "MyApp.Task";
+    const USER = "MyApp.User";
+
+    let originalTracker, previousIndexedDB, previousKeyRange, releases;
+
+    before(() => {
+      previousIndexedDB = globalThis.indexedDB;
+      previousKeyRange = globalThis.IDBKeyRange;
+
+      globalThis.indexedDB = fakeIndexedDB;
+      globalThis.IDBKeyRange = FDBKeyRange;
+    });
+
+    after(() => {
+      if (previousIndexedDB === undefined) {
+        delete globalThis.indexedDB;
+      } else {
+        globalThis.indexedDB = previousIndexedDB;
+      }
+
+      if (previousKeyRange === undefined) {
+        delete globalThis.IDBKeyRange;
+      } else {
+        globalThis.IDBKeyRange = previousKeyRange;
+      }
+    });
+
+    beforeEach(async () => {
+      originalTracker = {
+        documentPeriod: IdentityTracker.documentPeriod,
+        period: IdentityTracker.period,
+        periods: IdentityTracker.periods,
+        tag: IdentityTracker.tag,
+      };
+
+      releases = [];
+
+      globalThis.Hologram.sync = {
+        model: {
+          [TASK]: {
+            attributes: {id: "id", title: "string"},
+            relationships: {},
+            serverOnly: [],
+          },
+          [USER]: {
+            attributes: {id: "id", points: "integer"},
+            relationships: {},
+            serverOnly: [],
+          },
+        },
+        modelHash: "model-a",
+        policyHash: "0123456789abcdef",
+        protocolVersion: 7,
+      };
+
+      Model.reset();
+      Batches.reset();
+      Replica.reset();
+      LocalDatabase.reset();
+      IdentityTracker.init("1.tag-1");
+
+      DataLayer.isStoreRestored = false;
+      LocalDatabase.actorUserId = "u1";
+
+      sinon.stub(Batches, "flush");
+      sinon.stub(Sse, "reconnect");
+      sinon.stub(SyncStream, "scheduleRender");
+
+      await Durability.reset();
+    });
+
+    afterEach(async () => {
+      await Tabs.leave();
+
+      releases.forEach((release) => release());
+
+      await Durability.reset();
+
+      Object.assign(IdentityTracker, originalTracker);
+
+      Batches.reset();
+      Replica.reset();
+      LocalDatabase.reset();
+
+      DataLayer.isStoreRestored = false;
+      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorEntityId = null;
+      LocalDatabase.identityEndedPeriod = null;
+
+      SyncStream.awaitingIdentity = false;
+      SyncStream.awaitingPair = false;
+      SyncStream.followedTag = null;
+      SyncStream.rowsChangedSinceRender = false;
+      SyncStream.syncCursor = null;
+
+      Tabs.takingLead = false;
+
+      delete globalThis.Hologram.durability;
+      delete globalThis.Hologram.sync;
+      delete globalThis.Hologram.writes;
+    });
+
+    // Takes the group's lock the way another tab would, and answers what lets it go.
+    const holdLeaderLock = async (group) => {
+      let release;
+
+      const held = new Promise((resolve) => {
+        release = resolve;
+      });
+
+      await new Promise((granted) => {
+        navigator.locks.request(`${group}.leader`, () => {
+          granted();
+
+          return held;
+        });
+      });
+
+      releases.push(release);
+
+      return release;
+    };
+
+    // Writes to the store the way another tab would, over a connection of its own. The first one
+    // creates it, as durability_test.mjs does.
+    const writeStore = (write) =>
+      new Promise((resolve, reject) => {
+        const opening = globalThis.indexedDB.open(Durability.databaseName(), 1);
+
+        opening.onupgradeneeded = () => {
+          const db = opening.result;
+
+          db.createObjectStore("entities", {keyPath: ["type", "id"]});
+          db.createObjectStore("meta");
+          db.createObjectStore("queue", {keyPath: "seq"});
+        };
+
+        opening.onerror = () => reject(opening.error);
+
+        opening.onsuccess = () => {
+          const db = opening.result;
+
+          const transaction = db.transaction(
+            ["entities", "meta", "queue"],
+            "readwrite",
+          );
+
+          write(transaction);
+
+          transaction.onabort = () => reject(transaction.error);
+
+          transaction.oncomplete = () => {
+            db.close();
+            resolve();
+          };
+        };
+      });
+
+    const putMeta = (transaction, entries) => {
+      const meta = transaction.objectStore("meta");
+
+      for (const [key, value] of Object.entries(entries)) {
+        meta.put(value, key);
+      }
+    };
+
+    // The stored place isn't past the page's point, so a tab leading from it would keep the page's.
+    it("takes the stored record over the page's older row in a tab handed the lead while starting", async () => {
+      await writeStore((transaction) => {
+        putMeta(transaction, {
+          actorUserId: "u1",
+          clock: 0,
+          cursor: "12.7.1700000000000000",
+          "replica:u1": {id: "replica-1", token: "token-1"},
+          seq: 0,
+        });
+
+        transaction.objectStore("entities").put({
+          facts: {},
+          id: "t1",
+          row: {id: "t1", title: "stored"},
+          type: TASK,
+        });
+      });
+
+      const release = await holdLeaderLock(Durability.groupName("u1"));
+
+      await DataLayer.boot({
+        readActorUserId: () => "u1",
+        replica: {id: "replica-2", token: "token-2"},
+      });
+
+      release();
+      await waitForEventLoop();
+
+      assert.isTrue(Tabs.leader);
+
+      DataLayer.ingestMountData({
+        actorUserId: "u1",
+        identityPeriod: IdentityTracker.period,
+        syncPoint: "20",
+        syncRows: {put_entity: {[TASK]: [{id: "t1", title: "the page's"}]}},
+      });
+
+      assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "the page's");
+
+      DataLayer.restore();
+
+      assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "stored");
+    });
+
+    // The tab files a move between its follow and its join. The tab leading the new user's group
+    // sends it, and stores the frame and the landed mark before this tab reads, but the answer
+    // reaches this tab only after its restore.
+    it("counts a move once when the stored row already holds it", async () => {
+      await writeStore((transaction) =>
+        putMeta(transaction, {
+          actorUserId: "u2",
+          clock: 0,
+          cursor: "10.7.1700000000000000",
+          "replica:u2": {id: "replica-2", token: "token-2"},
+          seq: 6,
+        }),
+      );
+
+      await Durability.open();
+      await Tabs.join(Durability.groupName("u1"), {});
+      await holdLeaderLock(Durability.groupName("u2"));
+
+      const move = Tabs.move;
+
+      let seal;
+
+      const sealed = new Promise((resolve) => {
+        seal = resolve;
+      });
+
+      sinon.stub(Tabs, "move").callsFake(async (group) => {
+        await sealed;
+        await Batches.recorded();
+
+        const [filed] = Batches.pending;
+
+        await writeStore((transaction) => {
+          putMeta(transaction, {cursor: "12.7.1700000000000000"});
+
+          transaction
+            .objectStore("queue")
+            .put({...filed.record(), landed: [0]});
+
+          transaction.objectStore("entities").put({
+            facts: {},
+            id: "u2",
+            row: {$revisions: {}, id: "u2", points: 2},
+            type: USER,
+          });
+        });
+
+        return move.call(Tabs, group);
+      });
+
+      const readied = new Promise((resolve) => {
+        const ready = Tabs.ready;
+
+        sinon.stub(Tabs, "ready").callsFake((readForeign) => {
+          ready.call(Tabs, readForeign);
+          resolve();
+        });
+      });
+
+      DataLayer.followIdentity({
+        actorEntityId: "u2",
+        actorUserId: "u2",
+        identityTag: "2.tag-2",
+        userRow: {
+          put_entity: {[USER]: [{$revisions: {}, id: "u2", points: 1}]},
+        },
+      });
+
+      Batches.open("page");
+
+      Batches.current().append({
+        deltas: {points: 1},
+        id: "u2",
+        op: "update",
+        stamp: 1_798_246_400_125_952,
+        type: USER,
+      });
+
+      Batches.close();
+      seal();
+
+      await readied;
+
+      const [{seq}] = Batches.pending;
+
+      assert.equal(seq, 7);
+      assert.equal(LocalDatabase.getRow(USER, "u2").points, 2);
+
+      Tabs.receive({
+        answer: {dropped: {}, kept: {}, status: "confirmed"},
+        kind: "answered",
+        seq,
+      });
+
+      assert.deepStrictEqual(Batches.pending, []);
+      assert.equal(LocalDatabase.baseRow(USER, "u2").points, 2);
     });
   });
 

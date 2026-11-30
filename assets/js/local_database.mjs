@@ -984,9 +984,6 @@ export default class LocalDatabase {
   //
   // A stored row can hold a number the stored point doesn't reach, which goes back beside it (see
   // #holdStoredAbove). The noted point is used up: the rows filed from here on aren't judged by it.
-  //
-  // Answers whether a stored record went over a held row, since the screen shows the page's values
-  // until something renders it again.
   static restore(
     records,
     finalSeq = null,
@@ -994,7 +991,6 @@ export default class LocalDatabase {
     leadsFromStore = false,
   ) {
     const ahead = !leadsFromStore || LocalDatabase.#isStoreAhead(cursor);
-    let replaced = false;
 
     LocalDatabase.#carriedPoint = null;
     LocalDatabase.raiseFinal(finalSeq);
@@ -1013,7 +1009,6 @@ export default class LocalDatabase {
       if (held && ahead) {
         LocalDatabase.putStored(type, row, record.waiting);
         LocalDatabase.unmarkCarried(type, id);
-        replaced = true;
 
         for (const [relationship, targetIds] of Object.entries(facts)) {
           LocalDatabase.replaceFacts(type, relationship, id, targetIds);
@@ -1041,19 +1036,18 @@ export default class LocalDatabase {
     }
 
     LocalDatabase.#fileFinal();
-
-    return replaced;
   }
 
   // Files a row the store holds as the store holds it, over anything held under its id, with the
   // numbers the store says it waits for - what a tab taking up the store's place does with each of
-  // its rows (see Tabs.#takeStore), after `takeStoredFinal`. A number this tab's page showed stays
-  // when the store's version has it too, in the row or waiting: it is final on the server, so a
-  // list keeps ordering the row by it. Any other is another version's, and goes. They are the ones
-  // held beside the row now, and the given ones, which `shownNumbers` took before the row was
-  // dropped. The numbers the page's render hid go with the page's row, since they are its
-  // version's, and the store's row brings its own. A number the store's point doesn't reach goes
-  // back beside the row, as `restore` does with it.
+  // its rows (see Tabs.#takeStore), after `takeStoredFinal`, and `restore` with each one that goes
+  // over a held row, after `raiseFinal`. A number this tab's page showed stays when the store's
+  // version has it too, in the row or waiting: it is final on the server, so a list keeps ordering
+  // the row by it. Any other is another version's, and goes. They are the ones held beside the row
+  // now, and the given ones, which `shownNumbers` took before the row was dropped. The numbers the
+  // page's render hid go with the page's row, since they are its version's, and the store's row
+  // brings its own. A number the store's point doesn't reach goes back beside the row, as `restore`
+  // does with it.
   static putStored(type, row, waiting, shown = {}) {
     const kept = Object.entries(
       Object.assign({}, LocalDatabase.#waiting[type]?.[row.id]?.shown),
