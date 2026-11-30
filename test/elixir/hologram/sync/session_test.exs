@@ -1238,6 +1238,21 @@ defmodule Hologram.Sync.SessionTest do
       {deltas, Held.ids(:sys.get_state(session).pot.held, entity_type)}
     end
 
+    test "keeps a row an earlier chunk handed over" do
+      %{id: id} = create("created")
+      own_ref = ref(@replica_id, 4)
+
+      gap = [
+        logged(:patch_entity, Module2, id, %{"c" => "created"}, 301),
+        logged(:put_entity, Module2, id, %{"a" => true, "c" => "created"}, 302, own_ref)
+      ]
+
+      {deltas, held_ids} = come_back(gap, Module2)
+
+      assert [%{id: ^id, op: :put_entity}] = deltas
+      assert held_ids == [id]
+    end
+
     test "hands over a row of a lazy type an earlier chunk checked and didn't hand over" do
       %{id: id} =
         %{name: "shoes"}
@@ -5153,6 +5168,27 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_receive {:sync_query, {:ready, _key, [], nil}}, 1_000
       assert :sys.get_state(session).applied_seq == nil
+    end
+
+    test "marks a row the client's own batch created as its own when a rerun handed it over first" do
+      session = start_subscribed!(LazyModule, "all", [], replica_id: @replica_id)
+
+      row = catalog("shoes")
+      rename(row, "hats")
+      await_live(session)
+      assert_received {:sync_deltas, nil, [%{data: data, op: :put_entity}], nil, nil}
+      refute Map.has_key?(data, :"$own")
+      flush_messages()
+
+      route_created(row, ref(@replica_id, 4))
+
+      assert_receive {:sync_deltas, _cursor, [%{data: own_data, id: id, op: :put_entity}], 4,
+                      _final_seq},
+                     1_000
+
+      assert id == row.id
+      assert own_data[:"$own"] == true
+      assert Held.ids(:sys.get_state(session).pot.held, LazyModule) == [row.id]
     end
 
     test "refuses a query whose read is refused, and closes it" do

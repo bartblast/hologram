@@ -1341,6 +1341,25 @@ defmodule Hologram.Sync.Session do
 
   defp hold_withheld(pot, _part, _trust_held?), do: pot
 
+  # A read made after the rows committed and before their batch is told - of a lazy query, or of a
+  # whole type - hands them over with no mark, as the session doesn't know yet whose they are. Taken
+  # as not held, they are handed over again by their batch, marked as the client's own. Only the rows
+  # the part checks: one an earlier chunk of a catch-up settled is not handed over again (see
+  # `without_settled/2`), and stays held.
+  defp hand_over_again(pot, part, created) do
+    held =
+      Enum.reduce(created, pot.held, fn {entity_type, packed_ids}, acc ->
+        {checked_ids, _unchecked_ids} =
+          part.checked
+          |> Map.get(entity_type, "")
+          |> PackedIds.split(packed_ids)
+
+        Held.remove(acc, entity_type, PackedIds.unpack(checked_ids))
+      end)
+
+    %{pot | held: held}
+  end
+
   # The ids of the rows of the given type a returning client is taken to hold: those its user may
   # read, bar the ones the lens keeps from it, which only reading the rows tells apart.
   #
@@ -1651,14 +1670,15 @@ defmodule Hologram.Sync.Session do
     own_seq = state.replica_id && Map.get(part.own_seqs, state.replica_id)
     overtaking_seq = state.replica_id && Map.get(part.overtaking_seqs, state.replica_id)
 
+    created = own_puts(part, state.replica_id)
+
     placed = %{
       state
       | applied_seq: higher_seq(state.applied_seq, own_seq),
         final_seq: higher_seq(state.final_seq, part.final_seq),
-        place: max_place(state.place, part.place)
+        place: max_place(state.place, part.place),
+        pot: hand_over_again(state.pot, part, created)
     }
-
-    created = own_puts(part, state.replica_id)
 
     overtaken? = overtaken?(placed.applied_seq, overtaking_seq)
     trust_given? = Keyword.get(opts, :trust_held?, true)
