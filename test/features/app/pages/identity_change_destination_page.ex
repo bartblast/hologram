@@ -8,10 +8,9 @@ defmodule HologramFeatureTests.IdentityChangeDestinationPage do
   # A test arms this script through `sessionStorage` and reloads the page with its bundle held
   # back. The driver waits for that held bundle before it runs another command, so the script is
   # what presses Back: once the runtime has taken Back and Forward over from the document's inline
-  # listener and its socket is open, and before the page mounts. Before the socket opens, the tab
-  # can't ask for the page's digest and reloads the entry instead. The script also records every
-  # time the page Back restores shows anyone but the user, or rows other than theirs, since the
-  # driver looks only once it's all over.
+  # listener and its socket is open, and before the page mounts. The socket is open so that the wait
+  # for it isn't part of the test. The script also records every time the page Back restores shows
+  # anyone but the user, or rows other than theirs, since the driver looks only once it's all over.
   def template do
     ~HOLO"""
     <p id="destination_title">Identity change destination</p>

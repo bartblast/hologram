@@ -13,10 +13,15 @@ defmodule HologramFeatureTests.NavigationTest do
 
   # Whether OPFS holds a snapshot of the history entry the browser is on.
   @stored_in_opfs_script """
-  return navigator.storage
-    .getDirectory()
-    .then((root) => root.getFileHandle(`hologram_page_snapshot_${history.state}`))
-    .then(() => true, () => false);
+  return (async () => {
+    const root = await navigator.storage.getDirectory();
+
+    for await (const name of root.keys()) {
+      if (name.startsWith(`hologram_page_snapshot_${history.state}_`)) return true;
+    }
+
+    return false;
+  })().catch(() => false);
   """
 
   describe "link component" do

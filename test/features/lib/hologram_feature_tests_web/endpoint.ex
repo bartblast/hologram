@@ -18,6 +18,8 @@ defmodule HologramFeatureTestsWeb.Endpoint do
   plug HologramFeatureTestsWeb.Plugs.SlowPageBundle
   plug HologramFeatureTestsWeb.Plugs.SlowRuntime
 
+  plug HologramFeatureTestsWeb.Plugs.SlowHeadScript
+
   plug HologramFeatureTestsWeb.Plugs.PhoenixReloadFrame
 
   plug Plug.Static,
