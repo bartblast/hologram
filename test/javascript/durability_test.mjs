@@ -369,15 +369,49 @@ describe("Durability", () => {
 
     // A read that cannot be answered has lost nothing - the batches are still filed, and the next
     // send asks again - so it does not take the storage down the way a failed WRITE does.
-    it("answers nothing when the store cannot be read, and goes on storing", async () => {
+    it("answers null when the store cannot be read, and goes on storing", async () => {
       await Durability.open();
       await Durability.load();
       await writeBatches([batchRecord(2)]);
 
       sinon.stub(FDBObjectStore.prototype, "getAll").throws(new Error("read"));
 
-      assert.deepStrictEqual(await Durability.queuedBatches(), []);
+      assert.isNull(await Durability.queuedBatches());
       assert.equal(Durability.mode, "indexeddb");
+    });
+  });
+
+  describe("readLost()", () => {
+    it("lets go of the store, steps the tab down and keeps everything stored", async () => {
+      const losing = sinon.stub(Tabs, "storeLost");
+      const steppingDown = sinon.stub(Tabs, "stepDown");
+
+      await seedPreviousLoad();
+      await writeBatches([batchRecord(7)]);
+      await Durability.open();
+      await Durability.load();
+
+      Durability.readLost("the reason");
+
+      assert.equal(Durability.mode, "memory");
+      sinon.assert.calledOnce(steppingDown);
+      assert.isFalse(losing.called);
+
+      assert.include(Logger.getLogs(), "durable storage stopped (the reason)");
+
+      assert.equal((await readAll("entities")).length, 1);
+      assert.equal((await readAll("queue")).length, 1);
+      assert.equal(await readMeta("cursor"), "place-1");
+      assert.equal(await readMeta("seq"), 41);
+    });
+
+    it("does nothing in memory mode", () => {
+      const steppingDown = sinon.stub(Tabs, "stepDown");
+
+      Durability.readLost("the reason");
+
+      assert.isFalse(steppingDown.called);
+      assert.notInclude(Logger.getLogs() ?? "", "durable storage stopped");
     });
   });
 
