@@ -17,6 +17,8 @@ defmodule HologramFeatureTestsWeb.Endpoint do
   # Before Hologram.Router, which is what serves the page bundles this delays.
   plug HologramFeatureTestsWeb.Plugs.SlowPageBundle
 
+  plug HologramFeatureTestsWeb.Plugs.SlowHeadScript
+
   plug HologramFeatureTestsWeb.Plugs.PhoenixReloadFrame
 
   plug Plug.Static,

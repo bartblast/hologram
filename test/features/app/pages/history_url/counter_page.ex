@@ -2,6 +2,8 @@ defmodule HologramFeatureTests.HistoryUrl.CounterPage do
   use Hologram.Page
 
   alias Hologram.UI.Link
+  alias HologramFeatureTests.HistoryUrl.BackBeforeRuntimePage
+  alias HologramFeatureTests.HistoryUrl.BackBeforeSocketPage
   alias HologramFeatureTests.HistoryUrl.OtherPage
 
   route "/history-url/counter"
@@ -45,6 +47,8 @@ defmodule HologramFeatureTests.HistoryUrl.CounterPage do
     <p>
       <button $click="increment">Increment</button>
       <Link to={OtherPage}>Other page link</Link>
+      <Link to={BackBeforeRuntimePage}>Back before runtime link</Link>
+      <Link to={BackBeforeSocketPage}>Back before socket link</Link>
       <a href="/external">External link</a>
     </p>
     """

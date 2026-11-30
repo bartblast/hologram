@@ -1,8 +1,11 @@
 defmodule HologramFeatureTests.HistoryUrlTest do
   use HologramFeatureTests.TestCase, async: true
 
+  alias HologramFeatureTests.HistoryUrl.BackBeforeRuntimePage
   alias HologramFeatureTests.HistoryUrl.CounterPage
   alias HologramFeatureTests.HistoryUrl.OtherPage
+  alias HologramFeatureTestsWeb.Plugs.SlowHeadScript
+  alias HologramFeatureTestsWeb.Plugs.SlowPageBundle
 
   # The count is state only the counter page holds, so a page left with one shows it again only by
   # being restored.
@@ -100,5 +103,55 @@ defmodule HologramFeatureTests.HistoryUrlTest do
     |> assert_page(CounterPage)
     |> assert_query_string("?tab=1")
     |> assert_count(0)
+  end
+
+  # The reloaded document's own head script presses Back while the head script after it is held,
+  # so the browser is on the counter page's entry before the runtime's inline script runs (see
+  # BackBeforeRuntimeLayout).
+  feature "a document a Back reached before its scripts doesn't boot under the other URL", %{
+    session: session
+  } do
+    session
+    |> visit(CounterPage)
+    |> click(button("Increment"))
+    |> assert_count(1)
+    |> click(link("Back before runtime link"))
+    |> assert_page(BackBeforeRuntimePage)
+    |> set_cookie(SlowHeadScript.cookie(), "2000")
+    |> execute_script(~s/sessionStorage.setItem("history_url_back_before_runtime", "true");/)
+    |> mark_document()
+    |> reload()
+    |> wait_for_unmarked_document()
+    |> assert_page(CounterPage)
+    |> assert_count(1)
+    |> assert_script_result(
+      ~s/return sessionStorage.getItem("history_url_back_before_runtime_mounted");/,
+      "false"
+    )
+  end
+
+  # The reloaded document's own script presses Back and holds its socket from opening until the
+  # browser has gone back (see BackBeforeSocketPage). The page's bundle is held back from the
+  # navigation on, so the reload fetches it afresh rather than finding it in the browser's cache,
+  # and the page doesn't mount before that. The script marks the document it runs in, which is the
+  # one the counter page must be restored in.
+  feature "Back before the socket opens restores the entry's page without a reload", %{
+    session: session
+  } do
+    session
+    |> visit(CounterPage)
+    |> click(button("Increment"))
+    |> assert_count(1)
+    |> set_cookie(SlowPageBundle.cookie(), "4000")
+    |> click(link("Back before socket link"))
+    |> assert_has(css("#back_before_socket_title"))
+    |> execute_script(~s/sessionStorage.setItem("history_url_back_before_socket", "true");/)
+    |> mark_document()
+    |> reload()
+    |> wait_for_unmarked_document()
+    |> assert_page(CounterPage)
+    |> assert_count(1)
+    |> assert_same_page_load()
+    |> assert_script_result("return globalThis.__mountedBeforeBack;", false)
   end
 end
