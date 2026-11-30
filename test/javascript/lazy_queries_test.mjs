@@ -149,12 +149,10 @@ describe("LazyQueries", () => {
       showNextPage();
       await settle();
 
-      assert.deepStrictEqual(
-        posted()
-          .slice(2)
-          .map((ops) => ops.map(([op, key]) => [op, key[0]])),
-        [[["release", "a"]], [["release", "b"]]],
-      );
+      assert.deepStrictEqual(posted().slice(2), [
+        [["release", longKey("a")]],
+        [["release", longKey("b")]],
+      ]);
     });
 
     it("asks nothing for a query that came and went while a POST was out", async () => {
@@ -281,10 +279,10 @@ describe("LazyQueries", () => {
       LazyQueries.show(shown(longKey("a"), longKey("b")));
       await settle();
 
-      assert.deepStrictEqual(
-        posted().map((ops) => ops.map(([_op, key]) => key[0])),
-        [["a"], ["b"]],
-      );
+      assert.deepStrictEqual(posted(), [
+        [subscribe(longKey("a"))],
+        [subscribe(longKey("b"))],
+      ]);
     });
 
     it("presents the rows a page carried, ahead of the queries its render shows", async () => {

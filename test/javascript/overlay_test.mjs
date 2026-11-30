@@ -104,7 +104,7 @@ describe("Overlay", () => {
     it("answers the batches writing any of the types, in the order they were made", () => {
       const first = pushed(createWrite());
       pushed({...createWrite(), type: "MyApp.Note"});
-      const third = pushed(createWrite({id: "t3"}));
+      const third = pushed({...createWrite({id: "p1"}), type: "MyApp.Project"});
 
       assert.deepStrictEqual(Overlay.batchesOf([TODO, "MyApp.Project"]), [
         first,
@@ -186,10 +186,14 @@ describe("Overlay", () => {
     it("puts the batches back once the function raises", () => {
       const batch = pushed(createWrite());
 
-      assert.throws(() =>
-        Overlay.without([batch], () => {
-          throw new Error("my_error");
-        }),
+      assert.throws(
+        () =>
+          Overlay.without([batch], () => {
+            assert.isFalse(Overlay.holds(batch));
+
+            throw new Error("my_error");
+          }),
+        "my_error",
       );
 
       assert.isTrue(Overlay.holds(batch));

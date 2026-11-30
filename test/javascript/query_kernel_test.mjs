@@ -1203,7 +1203,13 @@ describe("QueryKernel", () => {
         [first, second, third],
       );
 
-      assert.deepEqual(changed.get("t3"), [first]);
+      assert.deepEqual(
+        changed,
+        new Map([
+          ["t1", [third]],
+          ["t3", [first]],
+        ]),
+      );
     });
 
     it("answers a batch moving a row that a later one moves again", () => {
