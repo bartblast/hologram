@@ -18,6 +18,7 @@ import Elixir_Hologram_Query_Stage from "../../../../assets/js/elixir/hologram/q
 import {deriveGrantId} from "../../../../assets/js/elixir/hologram/auth.mjs";
 import LocalDatabase from "../../../../assets/js/local_database.mjs";
 import Model from "../../../../assets/js/model.mjs";
+import QueryCheck from "../../../../assets/js/query_check.mjs";
 import Type from "../../../../assets/js/type.mjs";
 import Utils from "../../../../assets/js/utils.mjs";
 
@@ -3176,6 +3177,41 @@ describe("Elixir_Hologram_DB", () => {
       );
     });
 
+    // The browser holds only the rows of a lazy type its derived fields loaded.
+    it("refuses a query reading a lazy type", () => {
+      globalThis.Hologram.sync.lazyTypes = [TASK];
+
+      const expectedMsg = `DB.read can't answer the query: it reads ${TASK} (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command.`;
+
+      for (const query of [task, one(task), count(task)]) {
+        assertBoxedError(
+          () => read(query),
+          "Hologram.MisuseError",
+          expectedMsg,
+        );
+      }
+    });
+
+    // Naming a lazy type in browser code wouldn't let it be read here either.
+    it("tells a lazy type before a type sync doesn't send", () => {
+      globalThis.Hologram.sync.lazyTypes = [TASK];
+      globalThis.Hologram.sync.syncedTypes = [];
+
+      assertBoxedError(
+        () => read(task),
+        "Hologram.MisuseError",
+        `DB.read can't answer the query: it ${QueryCheck.lazyRefusal({cardinality: "set", entity: TASK, filter: [], include: {}, skip: null, sort: [], take: null})}`,
+      );
+    });
+
+    it("answers a query of another type than the lazy ones", () => {
+      globalThis.Hologram.sync.lazyTypes = [NOTE];
+
+      LocalDatabase.putRow(TASK, row(ID_1));
+
+      assert.equal(read(task).data.length, 1);
+    });
+
     it("answers the rows a filter admits", () => {
       LocalDatabase.putRow(TASK, row(ID_1));
       LocalDatabase.putRow(TASK, row(ID_2, {done: true}));
@@ -3252,6 +3288,16 @@ describe("Elixir_Hologram_DB", () => {
         () => readById(task, Type.bitstring(ID_1)),
         "Hologram.MisuseError",
         `DB.read can't answer the query: it reads ${TASK}, which browser code never names, so sync never sends its rows - name the entity type, or the relationship or derived field leading to it, as written in browser code, like include(project) or %Project{}`,
+      );
+    });
+
+    it("refuses a lazy type, as read/1 does", () => {
+      globalThis.Hologram.sync.lazyTypes = [TASK];
+
+      assertBoxedError(
+        () => readById(task, Type.bitstring(ID_1)),
+        "Hologram.MisuseError",
+        `DB.read can't answer the query: it reads ${TASK} (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command.`,
       );
     });
 

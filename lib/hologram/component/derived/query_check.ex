@@ -6,17 +6,38 @@ defmodule Hologram.Component.Derived.QueryCheck do
   # neither read a type no rule lets anyone read, nor name an attribute the browser never holds, nor
   # claim the server's authority.
   #
-  # WARNING: server_only_refusal/1 must match the client's QueryCheck (query_check.mjs), messages
-  # included. The client checks nothing else: its trust/1 refuses a claim of trust itself, and a type
-  # no rule lets anyone read is refused on the server's render only, since a deploy changing only the
-  # rules can leave an open tab's type with none, and that tab answers from the rows it holds rather
-  # than failing its render.
+  # It also tells why browser code can't read a query outside a derived field.
+  #
+  # WARNING: server_only_refusal/1 and lazy_refusal/1 must match the client's QueryCheck
+  # (query_check.mjs), messages included. The client checks nothing else: its trust/1 refuses a claim
+  # of trust itself, and a type no rule lets anyone read is refused on the server's render only, since
+  # a deploy changing only the rules can leave an open tab's type with none, and that tab answers from
+  # the rows it holds rather than failing its render.
 
   alias Hologram.Entity
   alias Hologram.Entity.Derived
   alias Hologram.Policy
   alias Hologram.Query
   alias Hologram.Query.Stage
+  alias Hologram.Query.Window
+  alias Hologram.Reflection
+
+  @doc """
+  Returns why browser code can't read the given normalized query term outside a derived field, as the
+  rest of a sentence about it, or nil when it can: it reads a lazy entity type (`sync_mode: :lazy`),
+  whose rows the browser holds only as its derived fields loaded them.
+  """
+  @spec lazy_refusal(Query.t()) :: String.t() | nil
+  def lazy_refusal(term) do
+    lazy_types =
+      term
+      |> Window.entity_types()
+      |> Enum.filter(&Reflection.lazy_entity?/1)
+
+    if lazy_types != [] do
+      "reads #{lazy_listing(lazy_types)} (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command."
+    end
+  end
 
   @doc """
   Returns why the given normalized query term can't be a derived field's query, as the rest of a
@@ -91,6 +112,14 @@ defmodule Hologram.Component.Derived.QueryCheck do
   defp declare_verb([_single_entity_type]), do: "declares"
 
   defp declare_verb(_entity_types), do: "declare"
+
+  # Sorted by name, as the client sorts them.
+  defp lazy_listing(lazy_types) do
+    lazy_types
+    |> Enum.map(&inspect/1)
+    |> Enum.sort()
+    |> Enum.join(", ")
+  end
 
   # A derived field holding a value includes no rows, so it names no type.
   defp included_entity_types(term) do

@@ -1,5 +1,6 @@
 "use strict";
 
+import LocalDatabase from "./local_database.mjs";
 import Model from "./model.mjs";
 
 // Based on Hologram.Component.Derived.QueryCheck
@@ -18,9 +19,30 @@ import Model from "./model.mjs";
 // It also tells whether the browser can answer a query at all: one reading a type sync never sends
 // - one no browser code names - answers from rows that are never kept current.
 //
-// WARNING: must match Hologram.Component.Derived.QueryCheck.server_only_refusal/1 and, for
-// unsyncedRefusal, validate_synced_types!/3 in Hologram.Template.Renderer, messages included.
+// And it tells which queries only a derived field may read (see lazyRefusal).
+//
+// WARNING: must match Hologram.Component.Derived.QueryCheck's server_only_refusal/1 and
+// lazy_refusal/1 and, for unsyncedRefusal, validate_synced_types!/3 in Hologram.Template.Renderer,
+// messages included.
 export default class QueryCheck {
+  // Why browser code can't read the given normalized query term outside a derived field, as the rest
+  // of a sentence about it, or null when it can: it reads a lazy type, whose rows the browser holds
+  // only as its derived fields loaded them.
+  static lazyRefusal(term) {
+    const lazyTypes = QueryCheck.#lazyTypes(term);
+
+    if (lazyTypes.length === 0) {
+      return null;
+    }
+
+    return `reads ${lazyTypes.sort().join(", ")} (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command.`;
+  }
+
+  // Whether the given normalized query term reads a lazy type.
+  static readsLazyType(term) {
+    return QueryCheck.#lazyTypes(term).length > 0;
+  }
+
   // Why the given normalized query term can't be a derived field's query, as the rest of a sentence
   // about it, or null when it can.
   static refusal(term) {
@@ -219,6 +241,16 @@ export default class QueryCheck {
     }
 
     return [...prefix, ...(Array.isArray(name) ? name : [name])];
+  }
+
+  static #lazyTypes(term) {
+    if (!LocalDatabase.hasLazyTypes()) {
+      return [];
+    }
+
+    return QueryCheck.readTypes(term).filter((type) =>
+      LocalDatabase.isLazyType(type),
+    );
   }
 
   static #operandName(operand) {

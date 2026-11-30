@@ -6,6 +6,7 @@ defmodule Hologram.Compiler.QueryChainsTest do
   alias Hologram.Compiler.IR
   alias Hologram.Test.Fixtures.Compiler.QueryChains.Module1
   alias Hologram.Test.Fixtures.Compiler.QueryChains.Module2
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module4
 
   defp chains(module, function, arity) do
     {_visibility, clauses} =
@@ -16,6 +17,10 @@ defmodule Hologram.Compiler.QueryChainsTest do
       |> Map.fetch!({function, arity})
 
     collect(clauses, {module, function, arity})
+  end
+
+  defp lazy_message(subject) do
+    "#{subject} reads Hologram.Test.Fixtures.Entity.Module59 (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command."
   end
 
   # A test that a query passes means nothing when no chain was collected to check, so one is.
@@ -64,6 +69,18 @@ defmodule Hologram.Compiler.QueryChainsTest do
 
     test "collects no chain for a query built in a helper" do
       assert chains(Module1, :through_helper, 0) == []
+    end
+
+    test "collects an entity module handed to the database as it is" do
+      assert [%{bare?: true, db_read: {:line, line}, root: root, steps: []}] =
+               chains(Module4, :bare, 0)
+
+      assert root == Hologram.Test.Fixtures.Entity.Module59
+      assert line == source_line(Module4, "def bare")
+    end
+
+    test "collects no chain for an entity module no database call reads" do
+      assert chains(Module4, :__props__, 0) == []
     end
 
     test "collects no chain for a query built in a reduce" do
@@ -337,6 +354,78 @@ defmodule Hologram.Compiler.QueryChainsTest do
       assert_raise Hologram.CompileError, ~r/claims the server's authority with trust\(\)/, fn ->
         validate_all!(Module1, :trusted, 0)
       end
+    end
+
+    test "refuses a database read of a lazy type, at the read" do
+      error =
+        assert_raise Hologram.CompileError, fn -> validate_all!(Module4, :piped, 1) end
+
+      assert error.message =~
+               lazy_message(
+                 "the query in Hologram.Test.Fixtures.Compiler.QueryChains.Module4.piped/1"
+               )
+
+      assert error.line == source_line(Module4, "|> take(5)") + 1
+    end
+
+    test "refuses a database read of a lazy type in a derived field's body" do
+      error =
+        assert_raise Hologram.CompileError, fn ->
+          validate_all!(Module4, :__derived_lazy_names__, 0)
+        end
+
+      assert error.message =~
+               lazy_message(
+                 "derived field :lazy_names in Hologram.Test.Fixtures.Compiler.QueryChains.Module4"
+               )
+    end
+
+    test "refuses a database read of one row of a lazy type by its id, at the read" do
+      error = assert_raise Hologram.CompileError, fn -> validate_all!(Module4, :by_id, 1) end
+
+      assert error.message =~ "by_id/1 reads Hologram.Test.Fixtures.Entity.Module59"
+      assert error.line == source_line(Module4, "def by_id") + 1
+    end
+
+    test "refuses a database read of a lazy type however its query is written" do
+      for {function, arity} <- [
+            bare: 0,
+            branch: 1,
+            counted: 0,
+            cut: 1,
+            in_fun: 1,
+            included: 0,
+            staged_branch: 1,
+            through_path: 0
+          ] do
+        assert_raise Hologram.CompileError,
+                     ~r"#{function}/#{arity} reads Hologram\.Test\.Fixtures\.Entity\.Module59 \(sync_mode: :lazy\)",
+                     fn -> validate_all!(Module4, function, arity) end
+      end
+    end
+
+    test "passes a database read of types that aren't lazy" do
+      assert validate_all!(Module4, :eager, 0) == :ok
+      assert validate_all!(Module4, :eager_bare, 0) == :ok
+      assert validate_all!(Module4, :eager_by_id, 1) == :ok
+      assert validate_all!(Module4, :pinned_attribute, 1) == :ok
+    end
+
+    test "passes a database read whose include of a lazy type a count after the cut drops" do
+      assert validate_all!(Module4, :included_then_counted, 1) == :ok
+    end
+
+    test "checks an entity module handed to the database as it is for nothing else" do
+      assert validate_all!(Module4, :dead_bare, 0) == :ok
+    end
+
+    test "passes a derived field's query over a lazy type" do
+      assert validate_all!(Module4, :__derived_lazy_rows__, 0) == :ok
+    end
+
+    test "leaves a query a variable holds to the run" do
+      assert [%{db_read: nil}] = chains(Module4, :through_variable, 0)
+      assert validate_all!(Module4, :through_variable, 0) == :ok
     end
 
     test "names a derived field by its name" do

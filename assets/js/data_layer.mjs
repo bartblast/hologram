@@ -1166,6 +1166,11 @@ export default class DataLayer {
     return ManuallyPortedElixirHologramQueryStage["normalize/1"](query);
   }
 
+  // Whether the given normalized term reads a lazy type (see QueryCheck).
+  static readsLazyType(term) {
+    return QueryCheck.readsLazyType(term);
+  }
+
   // An action's writes are one batch: opened when it starts, sealed when it returns, discarded
   // when it raises. That is what makes "the writes of one action" need no bookkeeping from the app
   // - a DB verb writes to whichever batch is open, and there is one open only while an action
@@ -1593,14 +1598,7 @@ export default class DataLayer {
   // The key of the given term when it reads a lazy type, or null: the term's spelling, without the
   // module or the field, so fields running one query share it (see QuerySpelling.spell).
   static #lazyKey(term) {
-    if (
-      !LocalDatabase.hasLazyTypes() ||
-      !QueryCheck.readTypes(term).some((type) => LocalDatabase.isLazyType(type))
-    ) {
-      return null;
-    }
-
-    return QuerySpelling.spell(term);
+    return QueryCheck.readsLazyType(term) ? QuerySpelling.spell(term) : null;
   }
 
   // The answer to the given lazy term under the given key when it is ready, or NOT_READY. It is

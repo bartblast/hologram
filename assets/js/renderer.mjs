@@ -1726,6 +1726,7 @@ export default class Renderer {
 
       Renderer.#validateDerivedQueryType(term, entry, module);
       Renderer.#validateDerivedQuery(term, entry, module);
+      Renderer.#validateDerivedArgs(term, entry, module, args);
 
       return Hologram.dataLayer.answerDerivedQuery(
         cid,
@@ -2430,6 +2431,28 @@ export default class Renderer {
     return inputType !== "checkbox" && inputType !== "radio";
   }
 
+  // Based on Hologram.Component.Derived's holds_query?/1
+  //
+  // Whether the value holds a query, anywhere inside it. Besides the struct a query the server built
+  // arrives as, a query is the plain object the ported query stages build, which has no boxed type.
+  static #holdsQuery(value) {
+    if ($.#isQueryObject(value) || Type.isStruct(value, "Hologram.Query")) {
+      return true;
+    }
+
+    if (Type.isList(value) || Type.isTuple(value)) {
+      return value.data.some((item) => $.#holdsQuery(item));
+    }
+
+    if (Type.isMap(value)) {
+      return Object.values(value.data).some(
+        ([key, item]) => $.#holdsQuery(key) || $.#holdsQuery(item),
+      );
+    }
+
+    return false;
+  }
+
   // Based on Hologram.Component.Derived's query?/2
   //
   // A query term is the plain object the ported query stages build, or the struct a query the
@@ -2437,11 +2460,7 @@ export default class Renderer {
   // for every row of it - for a field declared to hold its rows, since one holding a module as a
   // plain value, like one declared :atom, never is.
   static #isDerivedQuery(value, type) {
-    if (value !== null && typeof value === "object" && "entity" in value) {
-      return true;
-    }
-
-    if (Type.isStruct(value, "Hologram.Query")) {
+    if ($.#isQueryObject(value) || Type.isStruct(value, "Hologram.Query")) {
       return true;
     }
 
@@ -2553,6 +2572,11 @@ export default class Renderer {
     return (
       (Type.isMap(value) && !Type.isStruct(value)) || Type.isKeywordList(value)
     );
+  }
+
+  // Whether the value is the plain object the ported query stages build.
+  static #isQueryObject(value) {
+    return value !== null && typeof value === "object" && "entity" in value;
   }
 
   // Whether the value is what Phoenix.HTML.raw/1 returns.
@@ -4607,6 +4631,26 @@ export default class Renderer {
     if (!matches) {
       Interpreter.raiseMisuseError(
         `derived field ${Interpreter.inspect(entry.name)} in ${module} is declared ${Interpreter.inspect(type)}, but its query is ${Renderer.#derivedQueryDescription(term)}`,
+      );
+    }
+  }
+
+  // Based on Hologram.Component.Derived's validate_lazy_args!/4
+  //
+  // The server builds a lazy query again from the values of the field's arguments, which the browser
+  // sends it.
+  //
+  // WARNING: must match validate_query_args!/3 in Hologram.Component.Derived, message included.
+  static #validateDerivedArgs(term, entry, module, args) {
+    if (!Hologram.dataLayer.readsLazyType(term)) {
+      return;
+    }
+
+    const index = args.findIndex((arg) => $.#holdsQuery(arg));
+
+    if (index !== -1) {
+      Interpreter.raiseMisuseError(
+        `derived field ${Interpreter.inspect(entry.name)} in ${module} reads a lazy entity type (sync_mode: :lazy), but its argument ${Interpreter.inspect(entry.args[index])} holds a query, and the server can build a lazy query again only from plain values - build it in the child's field from plain values`,
       );
     }
   }

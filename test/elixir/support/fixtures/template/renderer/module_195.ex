@@ -3,9 +3,9 @@ defmodule Hologram.Test.Fixtures.Template.Renderer.Module195 do
   use Hologram.Component
   use Hologram.DB
 
-  alias Hologram.Test.Fixtures.Entity.Module2
+  alias Hologram.Test.Fixtures.Entity.Module59
 
-  derived :items, [Module2], fn -> Module2 end
+  derived :items, [Module59], fn -> Module59 end
   derived :item_count, :integer, fn items -> length(items) end
 
   @impl Component

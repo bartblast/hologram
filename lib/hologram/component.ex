@@ -4,6 +4,7 @@ defmodule Hologram.Component do
   alias Hologram.Compiler.AST
   alias Hologram.Component
   alias Hologram.Component.Derived
+  alias Hologram.Component.ReadyCheck
   alias Hologram.Realtime.Channel
   alias Hologram.Server
   alias Hologram.Server.Broadcast
@@ -309,6 +310,8 @@ defmodule Hologram.Component do
   is every field while the server renders. A field computed from a field that isn't ready isn't
   ready either.
 
+  The build warns about a field that is always ready, as far as its declared type tells.
+
       {%if ready?(:products) and @products == []}
         <p>No results</p>
       {/if}
@@ -317,6 +320,8 @@ defmodule Hologram.Component do
   defmacro ready?(field) do
     # A template is a function of its vars, which hold what the renderer says isn't ready.
     if Macro.Env.has_var?(__CALLER__, {:vars, nil}) do
+      ReadyCheck.record(field, __CALLER__)
+
       quote do
         vars
         |> var!()

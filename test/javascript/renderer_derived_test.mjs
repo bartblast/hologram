@@ -1399,6 +1399,81 @@ describe("Renderer derived fields", () => {
       assert.deepStrictEqual(renderedVar("ripe"), Type.list());
     });
 
+    describe("with an argument holding a query", () => {
+      const defineNarrowed = (moduleName) =>
+        defineComponent(moduleName, {
+          derived: [
+            derivedEntry(
+              "shown",
+              Type.list([Type.alias(ROW)]),
+              ["base"],
+              ripeRows,
+            ),
+          ],
+          props: [declaration("base")],
+        });
+
+      const assertRefused = (moduleName, base) => {
+        defineNarrowed(moduleName);
+
+        assertBoxedError(
+          () => render(statefulNode(moduleName, [propDom("base", base)])),
+          "Hologram.MisuseError",
+          `derived field :shown in ${moduleName} reads a lazy entity type (sync_mode: :lazy), but its argument :base holds a query, and the server can build a lazy query again only from plain values - build it in the child's field from plain values`,
+        );
+      };
+
+      it("refuses a query the browser built", () => {
+        assertRefused("MyApp.LazyArgBuilt", ripeRows());
+      });
+
+      it("refuses a query the server built", () => {
+        assertRefused(
+          "MyApp.LazyArgServer",
+          Type.struct("Hologram.Query", [
+            [Type.atom("entity"), Type.alias(ROW)],
+          ]),
+        );
+      });
+
+      it("refuses a query inside a list, a tuple or a map", () => {
+        assertRefused("MyApp.LazyArgList", Type.list([ripeRows()]));
+        assertRefused("MyApp.LazyArgTuple", Type.tuple([ripeRows()]));
+
+        assertRefused(
+          "MyApp.LazyArgMap",
+          Type.map([[Type.atom("query"), Type.list([ripeRows()])]]),
+        );
+      });
+
+      it("passes plain values", () => {
+        defineNarrowed("MyApp.LazyArgPlain");
+
+        const base = Type.map([
+          [Type.atom("ids"), Type.list([Type.integer(1)])],
+          [Type.atom("type"), Type.alias(ROW)],
+        ]);
+
+        render(statefulNode("MyApp.LazyArgPlain", [propDom("base", base)]));
+
+        assert.deepStrictEqual(renderedVar("shown"), Type.list());
+      });
+
+      it("passes a query for a field reading no lazy type", () => {
+        globalThis.Hologram.sync.lazyTypes = ["MyApp.Other"];
+        defineNarrowed("MyApp.LazyArgEager");
+
+        render(
+          statefulNode("MyApp.LazyArgEager", [propDom("base", ripeRows())]),
+        );
+
+        assert.deepStrictEqual(names(renderedVar("shown")), [
+          "banana",
+          "cherry",
+        ]);
+      });
+    });
+
     it("names the field that isn't ready, and a field computed from it, in the vars", () => {
       defineRipeWithDependent("MyApp.LazyRipeDependent");
 

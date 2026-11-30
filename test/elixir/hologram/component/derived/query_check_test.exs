@@ -11,6 +11,7 @@ defmodule Hologram.Component.Derived.QueryCheckTest do
   alias Hologram.Test.Fixtures.Entity.Module16, as: Entity16
   alias Hologram.Test.Fixtures.Entity.Module25, as: Entity25
   alias Hologram.Test.Fixtures.Entity.Module3, as: Entity3
+  alias Hologram.Test.Fixtures.Entity.Module59, as: LazyEntity
 
   @server_only_tail " - the client never holds those values, so it could not evaluate the reference " <>
                       "locally. Drop the reference, or read the rows through the trusted backend API."
@@ -70,6 +71,47 @@ defmodule Hologram.Component.Derived.QueryCheckTest do
     relationship :secrets, [Hologram.Test.Fixtures.Entity.Module15]
 
     allow :read
+  end
+
+  defmodule LazySibling do
+    use Hologram.Entity, sync_mode: :lazy
+
+    attribute :label, :string, optional: true
+
+    relationship :lazy, Hologram.Test.Fixtures.Entity.Module59
+
+    allow :read
+  end
+
+  # Mirrored by the lazyRefusal() cases of test/javascript/query_check_test.mjs.
+  describe "lazy_refusal/1" do
+    defp lazy_message(types) do
+      "reads #{types} (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command."
+    end
+
+    defp lazy_refusal_of(query) do
+      query
+      |> Stage.normalize()
+      |> lazy_refusal()
+    end
+
+    test "passes a query reading no lazy type" do
+      assert lazy_refusal_of(filter(Entity15, label == "shown")) == nil
+    end
+
+    test "refuses a query of a lazy type" do
+      message = lazy_message(inspect(LazyEntity))
+
+      assert lazy_refusal_of(LazyEntity) == message
+      assert lazy_refusal_of(count(LazyEntity)) == message
+    end
+
+    test "refuses a query reading lazy types through an include or a filter, naming them sorted" do
+      message = lazy_message("#{inspect(LazySibling)}, #{inspect(LazyEntity)}")
+
+      assert lazy_refusal_of(include(LazySibling, lazy)) == message
+      assert lazy_refusal_of(filter(LazySibling, lazy.name == "a")) == message
+    end
   end
 
   describe "refusal/1" do

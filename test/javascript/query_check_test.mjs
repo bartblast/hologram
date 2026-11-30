@@ -281,6 +281,76 @@ describe("QueryCheck", () => {
     });
   });
 
+  // Mirrors the lazy_refusal/1 cases of
+  // test/elixir/hologram/component/derived/query_check_test.exs.
+  describe("lazyRefusal()", () => {
+    const message = (types) =>
+      `reads ${types} (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command.`;
+
+    it("passes a query when the bundle declares no lazy type", () => {
+      assert.isNull(QueryCheck.lazyRefusal(term(OWNER)));
+    });
+
+    it("passes a query reading no lazy type", () => {
+      globalThis.Hologram.sync.lazyTypes = [DEAD];
+
+      assert.isNull(QueryCheck.lazyRefusal(term(OWNER)));
+    });
+
+    it("refuses a query of a lazy type", () => {
+      globalThis.Hologram.sync.lazyTypes = [OWNER];
+
+      assert.equal(QueryCheck.lazyRefusal(term(OWNER)), message(OWNER));
+    });
+
+    it("refuses a query whose include or filter reads a lazy type", () => {
+      globalThis.Hologram.sync.lazyTypes = [SECRET];
+
+      assert.equal(
+        QueryCheck.lazyRefusal(term(OWNER, {include: {secret: term(SECRET)}})),
+        message(SECRET),
+      );
+
+      assert.equal(
+        QueryCheck.lazyRefusal(
+          term(OWNER, {filter: [[["secret", "label"], "==", "x"]]}),
+        ),
+        message(SECRET),
+      );
+    });
+
+    it("names the lazy types sorted", () => {
+      globalThis.Hologram.sync.lazyTypes = [SECRET, OWNER];
+
+      assert.equal(
+        QueryCheck.lazyRefusal(term(SECRET, {include: {owner: term(OWNER)}})),
+        message(`${OWNER}, ${SECRET}`),
+      );
+    });
+  });
+
+  describe("readsLazyType()", () => {
+    it("doesn't hold when the bundle declares no lazy type", () => {
+      assert.isFalse(QueryCheck.readsLazyType(term(OWNER)));
+    });
+
+    it("doesn't hold for a query reading no lazy type", () => {
+      globalThis.Hologram.sync.lazyTypes = [DEAD];
+
+      assert.isFalse(QueryCheck.readsLazyType(term(OWNER)));
+    });
+
+    it("holds for a query reading a lazy type", () => {
+      globalThis.Hologram.sync.lazyTypes = [SECRET];
+
+      assert.isTrue(
+        QueryCheck.readsLazyType(
+          term(OWNER, {include: {secret: term(SECRET)}}),
+        ),
+      );
+    });
+  });
+
   describe("readTypes()", () => {
     it("lists the type of the query and the types its includes reach, each once", () => {
       const query = term(OWNER, {

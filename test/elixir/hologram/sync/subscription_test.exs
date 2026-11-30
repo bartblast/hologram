@@ -39,10 +39,16 @@ defmodule Hologram.Sync.SubscriptionTest do
     derived :eager, [Module2], fn -> Module2 end
     derived :exits, [LazyModule], fn -> exit(:boom) end
     derived :held, [LazyModule], fn -> raise(Hologram.StaleModelError, message: "held") end
+
+    derived :inspected, [LazyModule], fn nickname ->
+      filter(LazyModule, name == ^inspect(nickname))
+    end
+
     derived :mistyped, LazyModule, fn -> filter(LazyModule, name == "a") end
     derived :named, [LazyModule], fn nickname -> filter(LazyModule, name == ^nickname) end
     derived :plain, :string, fn nickname -> nickname end
     derived :raises, [LazyModule], fn -> raise("boom") end
+    derived :returned, [LazyModule], fn nickname -> nickname end
     derived :throws, [LazyModule], fn -> throw(:boom) end
     derived :trusted, [LazyModule], fn -> trust(LazyModule) end
 
@@ -309,6 +315,13 @@ defmodule Hologram.Sync.SubscriptionTest do
 
     test "refuses as raised a query a render refuses" do
       assert rebuild(all_key(), @module, "trusted", [], @opts) == {:refused, :raised}
+    end
+
+    test "refuses as raised arguments holding a query" do
+      query = named("a")
+
+      assert rebuild(key(query), @module, "returned", [query], @opts) == {:refused, :raised}
+      assert rebuild(key(query), @module, "inspected", [[query]], @opts) == {:refused, :raised}
     end
 
     test "raises while the model is held" do

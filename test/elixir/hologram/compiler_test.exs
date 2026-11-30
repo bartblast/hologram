@@ -2725,6 +2725,8 @@ defmodule Hologram.CompilerTest do
 
     test "refuses a kept page's query", %{module_info_plt: module_info_plt} do
       chain = %{
+        bare?: false,
+        db_read: nil,
         final_sort?: false,
         line: 1,
         mfa: {PageModule18, :template, 0},

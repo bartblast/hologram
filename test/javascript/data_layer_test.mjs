@@ -3221,6 +3221,41 @@ describe("DataLayer", () => {
     });
   });
 
+  describe("readsLazyType()", () => {
+    const TASK = "MyApp.Task";
+
+    beforeEach(() => {
+      globalThis.Hologram.sync = {
+        model: {
+          [TASK]: {
+            attributes: {id: "id", title: "string"},
+            relationships: {},
+            serverOnly: [],
+          },
+        },
+      };
+
+      Model.reset();
+    });
+
+    afterEach(() => {
+      Model.reset();
+      delete globalThis.Hologram.sync;
+    });
+
+    it("tells a query reading a lazy type from another", () => {
+      const term = DataLayer.normalizeQuery(Type.alias(TASK));
+
+      globalThis.Hologram.sync.lazyTypes = ["MyApp.Project"];
+
+      assert.isFalse(DataLayer.readsLazyType(term));
+
+      globalThis.Hologram.sync.lazyTypes = [TASK];
+
+      assert.isTrue(DataLayer.readsLazyType(term));
+    });
+  });
+
   describe("takeHandshake()", () => {
     const pair = {id: "replica-2", token: "token-2"};
 
