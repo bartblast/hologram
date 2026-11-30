@@ -8530,6 +8530,254 @@ defmodule Hologram.CompilerTest do
       assert hide_server_only_defaults(module_def) == module_def
     end
 
+    # Compiles an entity type that derives Inspect with the given options, see compile_with_inspect/2.
+    defp derive_inspect(module, derive_opts) do
+      code = """
+      defmodule #{inspect(module)} do
+        @derive {Inspect, #{inspect(derive_opts)}}
+        use Hologram.Entity
+
+        attribute :expires_on, :date, default: ~D[2031-02-03], server_only: true
+        attribute :label, :string, default: "label-default"
+        attribute :note, :string, optional: true, server_only: true
+        attribute :token, :string, default: "token-default", server_only: true
+      end
+      """
+
+      compile_with_inspect(module, code)
+    end
+
+    # Returns the given module the code defines, its Inspect implementation and the implementation's
+    # beam. Code compiled inside the test run carries no debug info unless asked for, and the compiler
+    # warns that an implementation of the already consolidated Inspect has no effect.
+    defp compile_with_inspect(module, code) do
+      debug_info? = Code.get_compiler_option(:debug_info)
+      Code.put_compiler_option(:debug_info, true)
+
+      {beams, _diagnostics} =
+        try do
+          Code.with_diagnostics(fn -> Code.compile_string(code) end)
+        after
+          Code.put_compiler_option(:debug_info, debug_info?)
+        end
+
+      impl = Module.safe_concat(Inspect, module)
+
+      on_exit(fn ->
+        for {beam_module, _beam} <- beams do
+          :code.purge(beam_module)
+          :code.delete(beam_module)
+        end
+      end)
+
+      {^impl, beam} = List.keyfind(beams, impl, 0)
+
+      {module, impl, beam}
+    end
+
+    # The defaults the given derived Inspect implementation compares the fields with, as IR by field
+    # name. They are the literal map the one case of that kind matches on.
+    defp inspect_defaults_ir(module_def) do
+      [%IR.MapType{data: data}] = literal_map_conditions(module_def.body.expressions)
+
+      Map.new(data, fn {%IR.AtomType{value: name}, value} -> {name, value} end)
+    end
+
+    defp literal_map_conditions(%IR.Case{condition: %IR.MapType{} = condition, clauses: clauses}) do
+      [condition | literal_map_conditions(clauses)]
+    end
+
+    defp literal_map_conditions(list) when is_list(list) do
+      Enum.flat_map(list, &literal_map_conditions/1)
+    end
+
+    defp literal_map_conditions(map) when is_map(map) do
+      map
+      |> Map.values()
+      |> literal_map_conditions()
+    end
+
+    defp literal_map_conditions(tuple) when is_tuple(tuple) do
+      tuple
+      |> Tuple.to_list()
+      |> literal_map_conditions()
+    end
+
+    defp literal_map_conditions(_ir), do: []
+
+    # The given module's IR with the defaults taken out of its derived Inspect implementation.
+    defp without_inspect_defaults(%IR.Case{condition: %IR.MapType{}} = ir_case) do
+      %{ir_case | condition: nil}
+    end
+
+    defp without_inspect_defaults(list) when is_list(list) do
+      Enum.map(list, &without_inspect_defaults/1)
+    end
+
+    defp without_inspect_defaults(map) when is_map(map) do
+      :maps.map(fn _key, value -> without_inspect_defaults(value) end, map)
+    end
+
+    defp without_inspect_defaults(tuple) when is_tuple(tuple) do
+      tuple
+      |> Tuple.to_list()
+      |> without_inspect_defaults()
+      |> List.to_tuple()
+    end
+
+    defp without_inspect_defaults(ir), do: ir
+
+    test "puts the placeholder in the listed optional fields of a derived Inspect" do
+      optional = [:expires_on, :label, :note, :token]
+      {_module, impl, beam} = derive_inspect(__MODULE__.InspectOptionalList, optional: optional)
+
+      module_def = IR.for_module(impl, beam)
+      result = hide_server_only_defaults(module_def)
+
+      assert inspect_defaults_ir(module_def).token == IR.for_term!("token-default")
+
+      assert inspect_defaults_ir(result) == %{
+               expires_on: IR.for_term!(%ServerOnly{__meta__: %{field: :expires_on}}),
+               label: IR.for_term!("label-default"),
+               note: IR.for_term!(%ServerOnly{__meta__: %{field: :note}}),
+               token: IR.for_term!(%ServerOnly{__meta__: %{field: :token}})
+             }
+
+      # Besides the defaults nothing changes, the patterns of the case included.
+      assert without_inspect_defaults(result) == without_inspect_defaults(module_def)
+
+      refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ "token-default"
+    end
+
+    test "puts the placeholder in a derived Inspect with all fields optional" do
+      {_module, impl, beam} = derive_inspect(__MODULE__.InspectOptionalAll, optional: :all)
+
+      module_def = IR.for_module(impl, beam)
+      result = hide_server_only_defaults(module_def)
+
+      expected =
+        Enum.reduce([:expires_on, :note, :token], inspect_defaults_ir(module_def), fn name, acc ->
+          %{acc | name => IR.for_term!(%ServerOnly{__meta__: %{field: name}})}
+        end)
+
+      assert expected.label == IR.for_term!("label-default")
+      assert inspect_defaults_ir(result) == expected
+
+      refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ "token-default"
+    end
+
+    test "puts the placeholder in a derived Inspect whatever the type of the default" do
+      module = __MODULE__.InspectTypes
+
+      code = """
+      defmodule #{inspect(module)} do
+        @derive {Inspect, optional: [:a, :b, :c, :d, :e, :f, :g]}
+        use Hologram.Entity
+
+        attribute :a, :boolean, default: true, server_only: true
+        attribute :b, :date, default: ~D[2031-02-03], server_only: true
+        attribute :c, :datetime, default: ~U[2031-02-03 04:05:06.000000Z], server_only: true
+        attribute :d, :enum, default: :x, server_only: true, values: [:x, :y]
+        attribute :e, :float, default: -1.5, server_only: true
+        attribute :f, :integer, default: -7, server_only: true
+        attribute :g, :time, default: ~T[04:05:06.000000], server_only: true
+      end
+      """
+
+      {_module, impl, beam} = compile_with_inspect(module, code)
+
+      result =
+        impl
+        |> IR.for_module(beam)
+        |> hide_server_only_defaults()
+
+      expected =
+        Map.new([:a, :b, :c, :d, :e, :f, :g], fn name ->
+          {name, IR.for_term!(%ServerOnly{__meta__: %{field: name}})}
+        end)
+
+      assert inspect_defaults_ir(result) == expected
+    end
+
+    test "keeps a derived Inspect without optional fields" do
+      {_module_1, impl_1, beam_1} = derive_inspect(__MODULE__.InspectOnly, only: [:label, :token])
+      {_module_2, impl_2, beam_2} = derive_inspect(__MODULE__.InspectExcept, except: [:token])
+
+      for {impl, beam} <- [{impl_1, beam_1}, {impl_2, beam_2}] do
+        module_def = IR.for_module(impl, beam)
+
+        assert hide_server_only_defaults(module_def) == module_def
+      end
+    end
+
+    test "keeps the derived Inspect of a struct that isn't an entity type" do
+      module = __MODULE__.InspectPlainStruct
+
+      code = """
+      defmodule #{inspect(module)} do
+        @derive {Inspect, optional: [:token]}
+        defstruct token: "token-default"
+      end
+      """
+
+      {_module, impl, beam} = compile_with_inspect(module, code)
+      module_def = IR.for_module(impl, beam)
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    test "keeps a hand-written Inspect implementation of an entity type" do
+      module = __MODULE__.InspectHandWritten
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :token, :string, default: "token-default", server_only: true
+
+        defimpl Inspect do
+          def inspect(entity, opts) do
+            labels = %{token: "token-default"}
+            field = opts.custom_options[:field]
+
+            # The shape of a derived lookup, with a value that isn't the default.
+            case %{token: "other"} do
+              %{^field => label} -> label
+              %{} -> ""
+            end
+
+            case %{token: "token-default"} do
+              %{token: "token-default"} -> labels.token
+              %{token: label} -> label <> entity.id
+            end
+          end
+        end
+      end
+      """
+
+      {_module, impl, beam} = compile_with_inspect(module, code)
+      module_def = IR.for_module(impl, beam)
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    test "leaves the derived Inspect the server runs with the defaults" do
+      {module, impl, _beam} = derive_inspect(__MODULE__.InspectServer, optional: [:token])
+
+      inspect_entity = fn entity ->
+        {doc, _opts} = impl.inspect(entity, %Inspect.Opts{})
+
+        doc
+        |> Inspect.Algebra.format(:infinity)
+        |> IO.iodata_to_binary()
+      end
+
+      entity = struct!(module)
+
+      refute inspect_entity.(entity) =~ "token:"
+      assert inspect_entity.(%{entity | token: "other"}) =~ ~s/token: "other"/
+    end
+
     test "encodes to JavaScript with no server-only default" do
       fun_defs =
         ReadersReport

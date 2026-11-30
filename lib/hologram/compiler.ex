@@ -828,8 +828,8 @@ defmodule Hologram.Compiler do
   compiles.
   A module with a consolidated beam on the code path is read from it, whatever beam the VM loaded the
   module from.
-  An entity type's IR holds no default of a server-only attribute in its struct, see
-  `hide_server_only_defaults/1`.
+  Neither an entity type's struct nor its derived `Inspect` implementation holds a default of a
+  server-only attribute in the IR, see `hide_server_only_defaults/1`.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_ir_plt_0/README.md
   """
@@ -2175,9 +2175,12 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the given module's IR as the client may have it: in the struct an entity type's
   `__struct__/0` and `__struct__/1` build, each server-only attribute holds `%ServerOnly{}` in place
-  of its default. The IR of a module that isn't an entity type is returned unchanged.
+  of its default, and so it does in the defaults that an `Inspect` implementation derived with
+  `optional:` for an entity type compares the fields with. A hand-written implementation that looks
+  a default up with the same code counts as derived. The IR of any other module is returned
+  unchanged.
 
-  The server runs the module itself, so a struct built there holds the declared default.
+  The server runs the modules themselves, so a struct built there holds the declared default.
   """
   @spec hide_server_only_defaults(IR.ModuleDefinition.t()) :: IR.ModuleDefinition.t()
   # The grant type declares no server-only attribute, and listing its attributes reads the compiled
@@ -2192,7 +2195,7 @@ defmodule Hologram.Compiler do
     if Enum.any?(module_def.body.expressions, &entity_marker?/1) do
       hide_entity_struct_defaults(module_def)
     else
-      module_def
+      hide_derived_inspect_defaults(module_def)
     end
   end
 
@@ -4372,13 +4375,34 @@ defmodule Hologram.Compiler do
     Enum.any?(props, &match?(%IR.TupleType{data: [%IR.AtomType{value: :spread}, _expr]}, &1))
   end
 
+  # Nothing tells a derived implementation from a hand-written one but the shape of the code, see
+  # put_inspect_defaults/2.
+  defp hide_derived_inspect_defaults(%IR.ModuleDefinition{} = module_def) do
+    entity_type = inspect_target(module_def)
+
+    if entity_type && entity_type != RoleGrant && Reflection.entity?(entity_type) do
+      sentinels = server_only_sentinels(entity_type)
+
+      hidden_values =
+        for {name, _type, opts} <- entity_type.__attributes__(),
+            sentinel = sentinels[name],
+            into: %{} do
+          default_ir = IR.for_term!(opts[:default])
+          {name, {sort_map_pairs(default_ir), sentinel}}
+        end
+
+      expressions = put_inspect_defaults(module_def.body.expressions, hidden_values)
+
+      %{module_def | body: %{module_def.body | expressions: expressions}}
+    else
+      module_def
+    end
+  end
+
   defp hide_entity_struct_defaults(%IR.ModuleDefinition{} = module_def) do
     module = module_def.module.value
 
-    sentinels =
-      module
-      |> Entity.server_only_attribute_names()
-      |> Map.new(&{&1, IR.for_term!(%ServerOnly{__meta__: %{field: &1}})})
+    sentinels = server_only_sentinels(module)
 
     expressions =
       Enum.map(module_def.body.expressions, fn
@@ -4390,6 +4414,40 @@ defmodule Hologram.Compiler do
       end)
 
     %{module_def | body: %{module_def.body | expressions: expressions}}
+  end
+
+  # What the given expressions' __impl__/1 returns for the given key, or nil when they define none.
+  defp impl_value(expressions, key) do
+    Enum.find_value(expressions, fn
+      %IR.FunctionDefinition{
+        name: :__impl__,
+        arity: 1,
+        clause: %IR.FunctionClause{
+          params: [%IR.AtomType{value: ^key}],
+          body: %IR.Block{expressions: [%IR.AtomType{value: value}]}
+        }
+      } ->
+        value
+
+      _expression ->
+        nil
+    end)
+  end
+
+  defp inspect_default(%IR.AtomType{value: name}, value, hidden_values) do
+    with {default, sentinel} <- hidden_values[name],
+         true <- sort_map_pairs(value) == default do
+      sentinel
+    else
+      _other_value -> value
+    end
+  end
+
+  defp inspect_default(_key, value, _hidden_values), do: value
+
+  # The module the given module implements Inspect for, or nil when it isn't an implementation of it.
+  defp inspect_target(%IR.ModuleDefinition{body: %IR.Block{expressions: expressions}}) do
+    if impl_value(expressions, :protocol) == Inspect, do: impl_value(expressions, :for)
   end
 
   # Only props whose value is known without running anything are judged. The comparison needs no
@@ -4878,6 +4936,42 @@ defmodule Hologram.Compiler do
     |> Enum.reject(fn {name, _value} -> String.starts_with?(name, "$") end)
   end
 
+  # Puts the sentinels in the defaults found in the given IR of an Inspect implementation. A derived
+  # implementation looks a default up with `case %{name: default} do %{^field => default} -> ...`, so
+  # only a literal map that a case matches with a pinned key is changed, where it holds the default a
+  # sentinel stands in for. The hidden values are {default, sentinel} pairs of IR by field name.
+  defp put_inspect_defaults(
+         %IR.Case{
+           condition: %IR.MapType{data: data},
+           clauses: [
+             %IR.Clause{match: %IR.MapType{data: [{%IR.PinOperator{}, _value}]}} | _clauses
+           ]
+         } = ir_case,
+         hidden_values
+       ) do
+    new_data =
+      Enum.map(data, fn {key, value} -> {key, inspect_default(key, value, hidden_values)} end)
+
+    %{ir_case | condition: %IR.MapType{data: new_data}}
+  end
+
+  defp put_inspect_defaults(list, hidden_values) when is_list(list) do
+    Enum.map(list, &put_inspect_defaults(&1, hidden_values))
+  end
+
+  defp put_inspect_defaults(map, hidden_values) when is_map(map) do
+    :maps.map(fn _key, value -> put_inspect_defaults(value, hidden_values) end, map)
+  end
+
+  defp put_inspect_defaults(tuple, hidden_values) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> put_inspect_defaults(hidden_values)
+    |> List.to_tuple()
+  end
+
+  defp put_inspect_defaults(ir, _hidden_values), do: ir
+
   defp put_recursion_loop(ref, usages, loop) do
     if Enum.any?(usages, &render_together?(&1, ref)), do: put_ref_loop(ref, loop), else: ref
   end
@@ -5017,6 +5111,14 @@ defmodule Hologram.Compiler do
     end
   end
 
+  # The placeholder each server-only attribute of the given entity type holds in the browser, as IR by
+  # attribute name.
+  defp server_only_sentinels(entity_type) do
+    entity_type
+    |> Entity.server_only_attribute_names()
+    |> Map.new(&{&1, IR.for_term!(%ServerOnly{__meta__: %{field: &1}})})
+  end
+
   # Mirrors evaluate_prop_value/1 in the renderer: a lone expression yields its term as it is, and
   # anything else is rendered to a string. So a value is known here only when the expression is a
   # literal, or when the value is text with nothing interpolated into it.
@@ -5026,6 +5128,23 @@ defmodule Hologram.Compiler do
   end
 
   defp shared_prefix_length(_first, _second), do: 0
+
+  # The given literal's IR with the pairs of each map in it sorted. The order a literal of a map or a
+  # struct (like a date) lists its pairs in differs between the beam and the IR of the same term.
+  defp sort_map_pairs(%IR.MapType{data: data}) do
+    sorted_data =
+      data
+      |> Enum.map(fn {key, value} -> {sort_map_pairs(key), sort_map_pairs(value)} end)
+      |> Enum.sort()
+
+    %IR.MapType{data: sorted_data}
+  end
+
+  defp sort_map_pairs(%{data: data} = ir) when is_list(data) do
+    %{ir | data: Enum.map(data, &sort_map_pairs/1)}
+  end
+
+  defp sort_map_pairs(ir), do: ir
 
   defp static_prop_value([
          %IR.TupleType{data: [%IR.AtomType{value: :expression}, %IR.TupleType{data: [expr]}]}
