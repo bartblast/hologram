@@ -20,9 +20,13 @@ defmodule Hologram.Auth.SpawnMark do
   # unmarked. Processes already running when that happens lose their mark, and what a request
   # already in flight starts afterwards, plain or through a supervisor, carries none. That's why
   # this process is supervised apart from the database unit, whose restarts would otherwise take it
-  # down.
+  # down. Marks are then lost only when this process ends, like when it's killed or stopped, or the
+  # Hologram app is stopped and started by hand while requests run, since a restart storm past
+  # Hologram.Supervisor's intensity stops the database too.
 
   use GenServer
+
+  require Logger
 
   @mark_flag :set_on_spawn
   @served_flag :timestamp
@@ -131,10 +135,29 @@ defmodule Hologram.Auth.SpawnMark do
   # tracer and refuses until the restart replaces it, rather than finding no session and passing.
   @impl GenServer
   def init(nil) do
+    # Only a supervisor's restart finds a handle, since an app's start forgets it first.
+    if trace_session() != nil do
+      Logger.warning(
+        "Hologram.Auth.SpawnMark restarted, so requests running at that moment may have lost their marks, and work they start from now on runs as server code"
+      )
+    end
+
     session = :trace.session_create(__MODULE__, self(), [])
     :persistent_term.put(@session_key, session)
 
     {:ok, session}
+  end
+
+  # The default callbacks raise on a message they don't know, and a raise here would clear every
+  # process' mark.
+  @impl GenServer
+  def handle_call(_message, _from, session) do
+    {:reply, {:error, :unknown_call}, session}
+  end
+
+  @impl GenServer
+  def handle_cast(_message, session) do
+    {:noreply, session}
   end
 
   defp trace_session do

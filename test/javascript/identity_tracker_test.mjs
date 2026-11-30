@@ -11,6 +11,7 @@ describe("IdentityTracker", () => {
 
   afterEach(() => {
     IdentityTracker.documentPeriod = null;
+    IdentityTracker.onChange = null;
     IdentityTracker.period = null;
     IdentityTracker.periods = new Set();
     IdentityTracker.tag = null;
@@ -96,6 +97,40 @@ describe("IdentityTracker", () => {
   });
 
   describe("observe()", () => {
+    describe("onChange", () => {
+      let changes;
+
+      beforeEach(() => {
+        changes = [];
+        IdentityTracker.onChange = (tag) => changes.push(tag);
+      });
+
+      it("is called with the new tag when the tag changes", () => {
+        IdentityTracker.observe("2.tag-2");
+
+        assert.deepStrictEqual(changes, ["2.tag-2"]);
+      });
+
+      it("is not called for the tag the tracker holds", () => {
+        IdentityTracker.observe("1.tag-1");
+
+        assert.deepStrictEqual(changes, []);
+      });
+
+      it("is not called for no tag", () => {
+        IdentityTracker.observe(null);
+        IdentityTracker.observe(undefined);
+
+        assert.deepStrictEqual(changes, []);
+      });
+
+      it("is not called by init()", () => {
+        IdentityTracker.init("2.tag-2");
+
+        assert.deepStrictEqual(changes, []);
+      });
+    });
+
     it("keeps the period while the tag stays the same", () => {
       const period = IdentityTracker.period;
 

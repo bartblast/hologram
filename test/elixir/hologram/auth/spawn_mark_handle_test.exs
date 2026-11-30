@@ -2,6 +2,7 @@ defmodule Hologram.Auth.SpawnMarkHandleTest do
   # Not async: these tests take away the trace session every process marks itself in.
   use Hologram.Test.BasicCase, async: false
 
+  import ExUnit.CaptureLog
   import Hologram.Auth.SpawnMark
 
   @session_key {Hologram.Auth.SpawnMark, :trace_session}
@@ -50,6 +51,26 @@ defmodule Hologram.Auth.SpawnMarkHandleTest do
       forget()
 
       assert forget() == :ok
+    end
+  end
+
+  describe "init/1" do
+    @warning "Hologram.Auth.SpawnMark restarted"
+
+    # Runs unnamed beside the run's tracer, whose handle is put back when the test ends.
+    defp start_tracer do
+      {:ok, tracer} = GenServer.start(Hologram.Auth.SpawnMark, nil)
+      on_exit(fn -> Process.exit(tracer, :kill) end)
+    end
+
+    test "logs a warning when an earlier tracer left its handle" do
+      assert capture_log(&start_tracer/0) =~ @warning
+    end
+
+    test "logs no warning on a first start" do
+      :persistent_term.erase(@session_key)
+
+      refute capture_log(&start_tracer/0) =~ @warning
     end
   end
 end

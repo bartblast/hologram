@@ -79,6 +79,8 @@ describe("SyncStream", () => {
 
     globalThis.window = originalWindow;
 
+    Durability.writeId = null;
+
     SyncStream.awaitingIdentity = false;
     SyncStream.awaitingPair = false;
     SyncStream.followedTag = null;
@@ -107,8 +109,8 @@ describe("SyncStream", () => {
         protocol_version: 1,
       });
 
-    const resyncFrame = () =>
-      JSON.stringify({protocol_version: 1, reason: "retention"});
+    const resyncFrame = (reason = "retention") =>
+      JSON.stringify({protocol_version: 1, reason});
 
     const syncedFrame = () =>
       JSON.stringify({protocol_version: 1, scope: "all"});
@@ -151,6 +153,60 @@ describe("SyncStream", () => {
       Model.reset();
 
       delete globalThis.Hologram.sync;
+    });
+
+    // Rules changed only where the browser can't see keep their verdict keys, so a verdict held
+    // from before would grant what the server may now refuse.
+    it("forgets held verdicts on a resync for other rules until the refill sends the row again", () => {
+      LocalDatabase.putRow(TASK, {
+        id: "t1",
+        title: "sent again",
+        $verdicts: {"delete:aa": true},
+      });
+
+      LocalDatabase.putRow(TASK, {
+        id: "t2",
+        title: "not sent yet",
+        $verdicts: {"delete:aa": true},
+      });
+
+      eventSource.listeners.sync_resync({data: resyncFrame("policy_hash")});
+
+      assert.deepStrictEqual(LocalDatabase.baseRow(TASK, "t1"), {
+        id: "t1",
+        title: "sent again",
+      });
+
+      assert.deepStrictEqual(LocalDatabase.baseRow(TASK, "t2"), {
+        id: "t2",
+        title: "not sent yet",
+      });
+
+      eventSource.listeners.sync_deltas({
+        data: deltasFrame([
+          {id: "t1", title: "sent again", $verdicts: {"delete:aa": false}},
+        ]),
+      });
+
+      assert.deepStrictEqual(LocalDatabase.baseRow(TASK, "t1").$verdicts, {
+        "delete:aa": false,
+      });
+
+      assert.notProperty(LocalDatabase.baseRow(TASK, "t2"), "$verdicts");
+    });
+
+    it("keeps held verdicts on a resync for another reason", () => {
+      LocalDatabase.putRow(TASK, {
+        id: "t1",
+        title: "held",
+        $verdicts: {"delete:aa": true},
+      });
+
+      eventSource.listeners.sync_resync({data: resyncFrame()});
+
+      assert.deepStrictEqual(LocalDatabase.baseRow(TASK, "t1").$verdicts, {
+        "delete:aa": true,
+      });
     });
 
     // The base takes the server's copy and the pending edit still shows on top of it, which is
@@ -1180,6 +1236,19 @@ describe("SyncStream", () => {
       );
 
       assert.equal(persisting.firstCall.args[1], "Nzc4LjA");
+    });
+
+    // The marks the frame puts on this browser's own batches go down with its rows, onto the
+    // stored records, whether or not this tab still holds the batch.
+    it("writes the frame's landing with its rows", () => {
+      const persisting = sinon.stub(Durability, "persistFrame");
+
+      eventSource.listeners.sync_deltas({data: frame({applied_seq: 7})});
+
+      assert.deepStrictEqual(persisting.firstCall.args[4], {
+        appliedSeq: 7,
+        rowKeys: new Set([`${TASK} t1`]),
+      });
     });
 
     // Mid-fill frames name no place, and the adapter leaves the stored one standing rather than
@@ -2619,7 +2688,25 @@ describe("SyncStream", () => {
         event: "sync_deltas",
         frame: JSON.parse(frame()),
         kind: "frame",
+        writeId: Durability.writeId,
       });
+
+      assert.isString(Durability.writeId);
+    });
+
+    it("names the write a completeness marker was stored under", () => {
+      const posting = sinon.stub(Tabs, "post");
+
+      eventSource.listeners.synced({
+        data: JSON.stringify({
+          cursor: "Nzc4LjA",
+          protocol_version: 1,
+          scope: "all",
+        }),
+      });
+
+      assert.isString(Durability.writeId);
+      assert.equal(posting.firstCall.args[0].writeId, Durability.writeId);
     });
 
     // The order is the whole reason a tab joining the group cannot miss a frame: the message goes
@@ -2674,6 +2761,8 @@ describe("SyncStream", () => {
     });
 
     it("hands over a completeness marker, a resync, a stale-bundle notice and the rules too", () => {
+      Durability.writeId = "write-1";
+
       globalThis.Hologram.sync = {model: {}, policyHash: "0123456789abcdef"};
 
       const posting = sinon.stub(Tabs, "post");
@@ -2720,6 +2809,11 @@ describe("SyncStream", () => {
       assert.isNull(posting.args[1][1]);
       assert.isNull(posting.args[2][1]);
       assert.isNull(posting.args[3][1]);
+
+      // And none of them names a write.
+      posting.args.forEach(([message]) =>
+        assert.notProperty(message, "writeId"),
+      );
     });
   });
 });

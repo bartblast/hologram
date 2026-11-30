@@ -68,22 +68,6 @@ defmodule Hologram.Compiler do
     {Hologram.Auth, :revoke_role, 4}
   ]
 
-  # The functions that run only on the server: the SQL surface, which reads the database through
-  # the driver and hands back names for SQL text. A page whose client code reaches one would have
-  # its server call tree transpiled into the bundle, down to the driver. The defaulted arities are
-  # functions of their own, each a vertex a page can reach.
-  @server_only_mfas [
-    {Hologram.DB, :join_table_name, 2},
-    {Hologram.DB, :schema_name, 0},
-    {Hologram.DB, :sql, 1},
-    {Hologram.DB, :sql, 2},
-    {Hologram.DB, :sql, 3},
-    {Hologram.DB, :sql!, 1},
-    {Hologram.DB, :sql!, 2},
-    {Hologram.DB, :sql!, 3},
-    {Hologram.DB, :table_name, 1}
-  ]
-
   # The calls an app spells an entity operation at, each with the position of the argument the
   # operation is read from.
   @operation_asks %{{Hologram.Auth, :can?, 3} => 1, {Hologram.Auth, :can?, 4} => 1}
@@ -569,7 +553,7 @@ defmodule Hologram.Compiler do
   @spec server_only_mfas() :: list(mfa)
   # None of these may be manually ported: a ported function leaves the graph the reach is listed
   # on, so the check could never see a page reaching it.
-  def server_only_mfas, do: @server_only_mfas
+  defdelegate server_only_mfas, to: CallGraph
 
   @doc """
   Refuses a page whose client code reaches a function that runs only on the server, or returns :ok.
@@ -585,10 +569,12 @@ defmodule Hologram.Compiler do
   """
   @spec validate_server_only_mfas!([{module, page_reach}]) :: :ok
   def validate_server_only_mfas!(reach_by_page) do
+    server_only_mfas = CallGraph.server_only_mfas()
+
     reach_by_page
     |> Enum.sort_by(fn {page_module, _reach} -> page_module end)
     |> Enum.each(fn {page_module, %{mfas: mfas}} ->
-      case Enum.find(mfas, &(&1 in @server_only_mfas)) do
+      case Enum.find(mfas, &(&1 in server_only_mfas)) do
         nil -> :ok
         mfa -> raise Hologram.CompileError, message: server_only_mfa_message(page_module, mfa)
       end
@@ -3633,27 +3619,6 @@ defmodule Hologram.Compiler do
 
   defp edge_entity_types(_checked_type, _edge), do: []
 
-  # The type of the rows of the set a quantifier's source leads to, from the row it is read on - the
-  # row the quantifier is about, the nearest of the given types, or the row that many out.
-  defp quantified_through_derived_set?({:outer, levels, hops}, types) do
-    types
-    |> Enum.at(levels)
-    |> Derived.through_set?(hops)
-  end
-
-  defp quantified_through_derived_set?(hops, [entity_type | _types_above]) do
-    Derived.through_set?(entity_type, hops)
-  end
-
-  defp quantified_type({:outer, levels, hops}, types) do
-    types
-    |> Enum.at(levels)
-    |> Derived.path_target(hops)
-  end
-
-  defp quantified_type(hops, [entity_type | _types_above]),
-    do: Derived.path_target(entity_type, hops)
-
   # Whether the given role reference, as {:to, reference}, or delegation, as {:via, via}, of a rule
   # is one the client can't decide, which it answers as unknown, leaving the rule to the server's
   # verdict on the operation.
@@ -5395,7 +5360,7 @@ defmodule Hologram.Compiler do
 
   defp render_derived_clause({quantifier, {source, clauses}}, types)
        when quantifier in [:all, :any, :none] do
-    related_type = quantified_type(source, types)
+    related_type = Policy.quantified_type(source, types)
 
     quantifier_js =
       quantifier
@@ -5860,7 +5825,11 @@ defmodule Hologram.Compiler do
     render_json_object(
       render_policy_exact(entity_type, rule) ++
         [
-          {"predicates", render_policy_predicates([entity_type], rule.predicates)},
+          {"predicates",
+           render_policy_predicates(
+             [entity_type],
+             Policy.masked_predicates([entity_type], rule.predicates)
+           )},
           {"to", render_policy_references(entity_type, rule.to, verdict_context)},
           {"via", render_policy_delegation(rule.via, verdict_context)}
         ]
@@ -5870,7 +5839,9 @@ defmodule Hologram.Compiler do
   # The clauses a rule reading the row after the change holds as written, which only a check of one
   # specific change reads. They're read with that row one level above the rule's own.
   defp render_policy_exact(entity_type, %{exact: %{predicates: predicates}}) do
-    predicates_js = render_policy_predicates([entity_type, entity_type], predicates)
+    types = [entity_type, entity_type]
+
+    predicates_js = render_policy_predicates(types, Policy.masked_predicates(types, predicates))
 
     [{"new", render_json_object([{"predicates", predicates_js}])}]
   end
@@ -5879,7 +5850,9 @@ defmodule Hologram.Compiler do
 
   # Triples, the same shape the client's query filters take - name, operator, value - so one
   # reader spells both. The types are those of the rows the clauses are read on, nearest first: the
-  # rule's own row alone outside any quantifier.
+  # rule's own row alone outside any quantifier. The predicates come masked (see
+  # Policy.masked_predicates/2): what a browser may not see stands as :server_only, the marker a
+  # client answers as unknown, so the bundle and the public hashes hide the same parts.
   defp render_policy_predicates(types, predicates) do
     predicates
     |> Enum.map_join(",", &render_policy_clause(types, &1))
@@ -5897,33 +5870,32 @@ defmodule Hologram.Compiler do
     render_json_object([{"or", alternatives_js}])
   end
 
+  # A part a client may not see - a predicate reading a server-only attribute, whose value no
+  # client holds, or a quantifier over a derived set, whose rows it never holds - is a marker the
+  # client answers as unknown, and what it compares stays off the bundle.
+  defp render_policy_clause(_types, :server_only), do: render_json_object([{"server", "true"}])
+
   # A quantifier is an object too, in the shape the kernel's filters take it: the set its source
   # leads to, read on the row it is about or on one above it, and the condition each of the set's
   # rows is matched with, read on that row with the rows above it. A deciding one renders the same,
-  # its predicates reading a server-only attribute each the marker (see the triple head): the rows
-  # the client holds of its set decide what one row can and leave the rest unknown. Over a derived
-  # set they decide nothing, so the whole quantifier is the marker a client answers as unknown, and
-  # what its condition compares stays off the bundle.
+  # its predicates reading a server-only attribute each the marker: the rows the client holds of its
+  # set decide what one row can and leave the rest unknown.
   defp render_policy_clause(types, {quantifier, {source, clauses}})
        when quantifier in [:all, :any, :none] do
-    if quantified_through_derived_set?(source, types) do
-      render_json_object([{"server", "true"}])
-    else
-      related_type = quantified_type(source, types)
+    related_type = Policy.quantified_type(source, types)
 
-      quantifier_js =
-        quantifier
-        |> Atom.to_string()
-        |> Jason.encode!()
+    quantifier_js =
+      quantifier
+      |> Atom.to_string()
+      |> Jason.encode!()
 
-      members = [
-        {"filter", render_policy_predicates([related_type | types], clauses)},
-        {"quantifier", quantifier_js},
-        {"source", render_derived_name(source)}
-      ]
+    members = [
+      {"filter", render_policy_predicates([related_type | types], clauses)},
+      {"quantifier", quantifier_js},
+      {"source", render_derived_name(source)}
+    ]
 
-      render_json_object(members)
-    end
+    render_json_object(members)
   end
 
   # A role asked of the row after the change: the chain to the row it's held on, that row's type and
@@ -5948,18 +5920,10 @@ defmodule Hologram.Compiler do
     render_json_object([{"can", "[#{operation_js},#{render_policy_name(chain)}]"}])
   end
 
-  # A predicate reading a server-only attribute, whose value no client holds, is a marker the client
-  # answers as unknown - its compared value stays off the bundle - wherever it stands: in a rule's
-  # predicates, in a quantifier's condition or in a nested one. Every other predicate is its triple:
-  # one reading a row of a type no client holds reads it as unknown unless an empty reference on its
-  # path reads no row.
-  defp render_policy_clause(types, {_name, _operator, _value} = clause) do
-    if reads_server_only?(types, clause) do
-      render_json_object([{"server", "true"}])
-    else
-      render_policy_triple(types, clause)
-    end
-  end
+  # A predicate is its triple: one reading a row of a type no client holds reads it as unknown
+  # unless an empty reference on its path reads no row.
+  defp render_policy_clause(types, {_name, _operator, _value} = clause),
+    do: render_policy_triple(types, clause)
 
   defp render_policy_triple(types, {name, operator, value}) do
     name_js = render_derived_name(name)
@@ -6266,31 +6230,6 @@ defmodule Hologram.Compiler do
       {_name, type, _opts} when is_atom(type) -> type
       _other -> :id
     end
-  end
-
-  # Whether the given predicate, read on the rows of the given types nearest first, reads a
-  # server-only attribute - of the row it is read on, of one a path leads to, or of a row above
-  # inside a quantifier - by its name or by an attribute operand. A predicate this renders as the
-  # marker has its client answer wait for the operation's verdict, so Policy.reads_server_only?/2
-  # must find it too, or the operation gets no verdict and the client never grants it.
-  defp reads_server_only?(types, {name, _operator, {:attribute, other}}) do
-    server_only_name?(name, types) or server_only_name?(other, types)
-  end
-
-  defp reads_server_only?(types, {name, _operator, _value}), do: server_only_name?(name, types)
-
-  defp server_only_name?({:outer, levels, name}, types) do
-    server_only_name?(name, [Enum.at(types, levels)])
-  end
-
-  defp server_only_name?(path, [entity_type | _types_above]) when is_list(path) do
-    {relationship_names, [name]} = Enum.split(path, -1)
-
-    server_only_name?(name, [Entity.path_target(entity_type, relationship_names)])
-  end
-
-  defp server_only_name?(name, [entity_type | _types_above]) do
-    name in Entity.server_only_attribute_names(entity_type)
   end
 
   # The components among the given modules, as the module info PLT records them: a module it does

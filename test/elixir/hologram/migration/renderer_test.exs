@@ -24,7 +24,7 @@ defmodule Hologram.Migration.RendererTest do
 
     user_entity = if Map.has_key?(entries, UserEntity), do: UserEntity
 
-    %{entities: entries, roles: %{}, user_entity: user_entity}
+    %{Model.empty() | entities: entries, roles: %{}, user_entity: user_entity}
   end
 
   defp op_kinds(ops), do: Enum.map(ops, & &1.op)
@@ -3090,12 +3090,13 @@ defmodule Hologram.Migration.RendererTest do
 
     test "renders a global role rename as the grant store's value rename" do
       pre = %{
-        entities: %{
-          MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []},
-          UserEntity => %{attributes: [], relationships: [], roles: [], uniques: []}
-        },
-        roles: %{MyApp.Roles.Moderator => %{extends: []}},
-        user_entity: UserEntity
+        Model.empty()
+        | entities: %{
+            MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []},
+            UserEntity => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
+          roles: %{MyApp.Roles.Moderator => %{extends: []}},
+          user_entity: UserEntity
       }
 
       ops = [
@@ -3511,12 +3512,13 @@ defmodule Hologram.Migration.RendererTest do
 
     test "renders a global role addition as the grant store's value" do
       pre = %{
-        entities: %{
-          MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []},
-          UserEntity => %{attributes: [], relationships: [], roles: [], uniques: []}
-        },
-        roles: %{},
-        user_entity: UserEntity
+        Model.empty()
+        | entities: %{
+            MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []},
+            UserEntity => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
+          roles: %{},
+          user_entity: UserEntity
       }
 
       ops = [%{op: :add_role, role: MyApp.Roles.Admin, opts: [], line: 3}]

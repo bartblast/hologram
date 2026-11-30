@@ -607,6 +607,7 @@ defmodule Hologram.ControllerTest do
           page_params: %{key: "value"},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
+          sync_point: "9007199254740993",
           sync_rows: %{"posts" => []}
         },
         page_digest: "abcdef1234567890",
@@ -648,6 +649,7 @@ defmodule Hologram.ControllerTest do
                :subReceiptDrops,
                :syncCountTypes,
                :syncCounts,
+               :syncPoint,
                :syncRows
              ]
     end
@@ -692,6 +694,7 @@ defmodule Hologram.ControllerTest do
       assert decoded["replicaToken"] == "my_replica_token"
       assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
       assert decoded["syncCounts"] == %{"posts" => 2}
+      assert decoded["syncPoint"] == "9007199254740993"
       assert decoded["syncRows"] == %{"posts" => []}
     end
   end
@@ -707,6 +710,7 @@ defmodule Hologram.ControllerTest do
           page_params: %{},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
+          sync_point: "9007199254740993",
           sync_rows: %{"posts" => []}
         },
         page_digest: "abcdef1234567890",
@@ -756,7 +760,9 @@ defmodule Hologram.ControllerTest do
     # before the render is patched in and never pays the escaping round trip the tree would cost.
     # The data layer reads the acting user and the rows as plain JSON, so they are nested as they
     # are rather than serialized as terms.
-    test "carries the acting user and the rows the render read as plain JSON", %{fields: fields} do
+    test "carries the acting user, the rows the render read and its point as plain JSON", %{
+      fields: fields
+    } do
       decoded =
         fields
         |> build_page_data_payload()
@@ -769,6 +775,7 @@ defmodule Hologram.ControllerTest do
 
       assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
       assert decoded["syncCounts"] == %{"posts" => 2}
+      assert decoded["syncPoint"] == "9007199254740993"
       assert decoded["syncRows"] == %{"posts" => []}
     end
 
@@ -824,6 +831,7 @@ defmodule Hologram.ControllerTest do
                :subReceiptDrops,
                :syncCountTypes,
                :syncCounts,
+               :syncPoint,
                :syncRows,
                :tree,
                :type
@@ -3593,7 +3601,13 @@ defmodule Hologram.ControllerTest do
       :sys.replace_state(pid, fn state ->
         %{
           state
-          | pass: %{hold: nil, ref: pass_ref, registries_reloaded?: true},
+          | pass: %{
+              cursor_hash_checked?: false,
+              cursor_hash_moved?: false,
+              hold: nil,
+              ref: pass_ref,
+              registries_reloaded?: true
+            },
             pending: MapSet.new([Module14])
         }
       end)

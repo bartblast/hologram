@@ -115,8 +115,9 @@ defmodule Hologram.Auth do
   and hasn't written yet, a check on, or delegating to, a row the browser created that the server
   hasn't sent back with its verdicts, a check about another user, or about a visitor in a signed-in
   session, a check while a write of the browser's the server hasn't answered names a type the
-  operation's rules read, and a rule delegating `:create` to a row whose create rules read a row the
-  browser doesn't hold.
+  operation's rules read, a check on a row held from before the rules changed, until sync sends it
+  again, and a rule delegating `:create` to a row whose create rules read a row the browser doesn't
+  hold.
   """
   @spec can?(struct | Server.identity_id() | nil, atom | {atom, atom | list(atom)}, struct) ::
           boolean
@@ -595,7 +596,8 @@ defmodule Hologram.Auth do
 
   Run the wrapped function in a process started for it. A long-lived process that runs one, handed
   over through `Agent.update/2` or a `GenServer` message, counts as having served a request from
-  then on, so the tasks a `Task.Supervisor` starts for it have to carry a user or claim trust.
+  then on, so the tasks a `Task.Supervisor` starts for it, and the processes it starts on another
+  node, have to carry a user or claim trust.
 
   Takes a function of no arguments, or of one for the likes of `Task.async_stream/3`, and returns a
   function of the same arity. It takes no user, so it can't be used to act as anyone else.

@@ -40,6 +40,7 @@ defmodule Hologram.Mutation.UnstorableTest do
 
   defp envelope(writes, replica_id \\ Entity.generate_id()) do
     %{
+      "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "replica_id" => replica_id,
       "model_hash" => Model.hash(),
@@ -164,7 +165,10 @@ defmodule Hologram.Mutation.UnstorableTest do
     capture_log(fn ->
       assert {:ok, %{"status" => "rejected"} = answer} = run(raw, %Server{user_id: user.id})
 
-      assert Record.find(replica_id, 1) == %{actor_id: user.id, result: answer}
+      user_id = user.id
+
+      assert %{actor_id: ^user_id, result: ^answer} =
+               Record.find(replica_id, 1, raw["batch_id"])
     end)
 
     {:ok, %Postgrex.Result{rows: [[kept]]}} =

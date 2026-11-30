@@ -27,7 +27,7 @@ defmodule Hologram.Sync.LensTest do
 
   # The model term at the tab's point. Only server-only attributes and the user entity type are
   # read from it.
-  @model %{entities: %{}, roles: %{}, user_entity: nil}
+  @model %{Model.empty() | entities: %{}, roles: %{}, user_entity: nil}
 
   defp trip_entry(budget_opts) do
     %{

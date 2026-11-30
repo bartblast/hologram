@@ -107,9 +107,9 @@ defmodule Hologram.Sync.Catchup do
   @doc """
   Returns the effects written since the given cursor, in seq order and without their payloads (see
   `Hologram.DB.Oplog.read_after/2`) - or why everything must be sent again: a cursor judged under
-  rules other than the given policy hash's (see `Hologram.Policy.hash/0`), and one filled with
-  entity types other than the given types hash's (see `Hologram.Sync.Cursor.types_hash/3`), among
-  the reasons.
+  rules other than the given policy hash's (see `Hologram.Policy.cursor_hash/0`), and one filled
+  with entity types other than the given types hash's (see `Hologram.Sync.Cursor.types_hash/3`),
+  among the reasons.
 
   What comes back names WHICH rows moved, never what they now hold - the values come from reading
   those rows as they stand. That is what makes the log safe to read as history: its order is not

@@ -367,7 +367,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
     table: "test_fixtures_entity_module2",
     eq: MapSet.new(["a"]),
     range: nil,
-    order: ["b"]
+    range_sorted: false,
+    order: ["b"],
+    nulls_first: MapSet.new()
   }
 
   # Pages whose inits put an Ecto schema into state; only the second calls a reflection function on
@@ -1398,14 +1400,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
       table: "test_fixtures_entity_module2",
       eq: MapSet.new(["b"]),
       range: nil,
-      order: []
+      range_sorted: false,
+      order: [],
+      nulls_first: MapSet.new()
     }
 
     rule_need = %{
       table: "test_fixtures_entity_module41",
       eq: MapSet.new(["public"]),
       range: nil,
-      order: []
+      range_sorted: false,
+      order: [],
+      nulls_first: MapSet.new()
     }
 
     assert filter_need in needs

@@ -161,6 +161,7 @@ defmodule Hologram.Sync.SessionTest do
       allow_into_sandbox(self(), test_pid)
     end
 
+    read_applied_seq = Keyword.get(opts, :read_applied_seq, &Record.highest_confirmed_seq/1)
     read_fill = Keyword.get(opts, :read_fill, &read_fill_in_sandbox/4)
     read_ids = Keyword.get_lazy(opts, :read_ids, &read_ids_in_sandbox/0)
 
@@ -173,6 +174,11 @@ defmodule Hologram.Sync.SessionTest do
       |> Keyword.put_new(:read_final, fn -> 0 end)
       |> Keyword.put_new(:policy_hash, @policy_hash)
       |> Keyword.put_new(:types_hash, @types_hash)
+      |> Keyword.put(:read_applied_seq, fn replica_id ->
+        enter_sandbox.()
+
+        read_applied_seq.(replica_id)
+      end)
       |> Keyword.put(:read_fill, fn entity_type, actor_user_id, replica_id, synced_types ->
         enter_sandbox.()
 
@@ -554,6 +560,22 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_deltas, _cursor, [%{id: _id}], 9, _final_seq}, 1_000
     end
 
+    # The stream couldn't read the number, so the session reads it before the catch-up.
+    test "reads the number the session wasn't given before the catch-up" do
+      moved = create("moved while away")
+
+      Connection.transaction(fn ->
+        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
+        Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
+      end)
+
+      gap = [logged(:patch_entity, Module2, moved.id, %{"c" => "moved"}, 301)]
+
+      start_session!(applied_seq: :unread, gap: gap, replica_id: @replica_id)
+
+      assert_receive {:sync_deltas, _cursor, [%{id: _id}], 5, _final_seq}, 1_000
+    end
+
     # The batch's transaction was open when the gap was read, below the gap's own, and committed
     # before the chunk's rows were read, which hold it.
     test "names this replica's batch the rows hold that committed below the gap's last effect" do
@@ -627,28 +649,37 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_synced, :all, _cursor, _final_seq}
     end
 
-    test "cuts the client off when the log says it has to be sent everything again" do
-      test_pid = self()
-
-      # Held until the test is watching, since a session already gone reports no reason.
-      session =
-        start_session!(
-          read_gap: fn ->
-            send(test_pid, {:reading_gap, self()})
-
-            receive do
-              :answer_gap -> {:full_resync, :gap_too_large}
-            end
-          end
-        )
-
+    # The stream starts a session filling the client in this one's place, so this one tells
+    # nothing more, and stops once the stream asks it to: ending on its own, it would take down a
+    # stream that doesn't trap exits.
+    test "asks the stream to fill the client again when the log says it has to be" do
+      session = start_session!(read_gap: fn -> {:full_resync, :gap_too_large} end)
       ref = Process.monitor(session)
 
-      assert_receive {:reading_gap, ^session}
-      send(session, :answer_gap)
+      assert_receive {:sync_refill, ^session, :gap_too_large}, 1_000
+      refute_receive {:DOWN, ^ref, :process, ^session, _reason}, 100
 
-      assert_receive {:DOWN, ^ref, :process, ^session, {:full_resync, :gap_too_large}}
-      refute_received {:sync_synced, :all, _cursor, _final_seq}
+      send(session, {:live, hand_built_part(whole_types: [PolicyModule1])})
+      send(session, :sync_stop)
+
+      assert_receive {:DOWN, ^ref, :process, ^session, :normal}
+      refute_received {:sync_deltas, _cursor, _deltas, _claim, _final_seq}
+      refute_received {:sync_synced, _scope, _cursor, _final_seq}
+    end
+
+    test "logs no error when the log says the client has to be sent everything again" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          session = start_session!(read_gap: fn -> {:full_resync, :gap_too_large} end)
+          ref = Process.monitor(session)
+
+          assert_receive {:sync_refill, ^session, :gap_too_large}, 1_000
+          send(session, :sync_stop)
+
+          assert_receive {:DOWN, ^ref, :process, ^session, _reason}
+        end)
+
+      refute log =~ "terminating"
     end
 
     # The batch reaches the session before the catch-up is over, dated at the gap's edge, so it is
@@ -1780,11 +1811,22 @@ defmodule Hologram.Sync.SessionTest do
     test "cuts a client that takes nothing for as long as the session waits" do
       {session, ref} = start_paced_session!(max_unwritten: 1, stall_ms: 0)
 
-      assert_receive {:DOWN, ^ref, :process, ^session, :client_stalled}
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :client_stalled}}
 
       assert_received {:read, Module2}
       assert_received {:read, PolicyModule1}
       refute_received {:read, PolicyModule5}
+    end
+
+    test "logs no error when it cuts a client that takes nothing" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          {session, ref} = start_paced_session!(max_unwritten: 1, stall_ms: 0)
+
+          assert_receive {:DOWN, ^ref, :process, ^session, _reason}
+        end)
+
+      refute log =~ "terminating"
     end
 
     test "stops with nothing to report when the stream asks while it waits" do
@@ -2003,7 +2045,7 @@ defmodule Hologram.Sync.SessionTest do
       create("first")
 
       Connection.transaction(fn ->
-        Record.claim!(@replica_id, 5, nil, "h")
+        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
         Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
       end)
 
@@ -2014,13 +2056,30 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_deltas, nil, _deltas, 5, _final_seq}
     end
 
+    # The stream couldn't read the number, so the session reads it before the fill.
+    test "reads the number the session wasn't given" do
+      create("first")
+
+      Connection.transaction(fn ->
+        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
+        Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
+      end)
+
+      page_types(%{@page => [Module2]})
+
+      start_session!(applied_seq: :unread, replica_id: @replica_id)
+
+      assert_receive {:sync_deltas, nil, _deltas, 5, _final_seq}
+      assert_receive {:sync_synced, {:types, [Module2], 5}, nil, _final_seq}
+    end
+
     # Every batch the session's own number counts committed before the read, so its writes are in
     # the rows too.
     test "never names a number below the one the session was given" do
       create("first")
 
       Connection.transaction(fn ->
-        Record.claim!(@replica_id, 5, nil, "h")
+        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
         Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
       end)
 
@@ -4198,6 +4257,42 @@ defmodule Hologram.Sync.SessionTest do
 
       assert id == arrived.id
       assert data[:"$verdicts"] == project_verdicts(false)
+    end
+  end
+
+  describe "handle {:cut, ...}" do
+    test "stops with the reason as a shutdown, logging no error" do
+      page_types(%{})
+      read_fill = fn _entity_type, _actor_user_id, _replica_id, _synced_types -> {[], nil} end
+
+      {reason, log} =
+        ExUnit.CaptureLog.with_log(fn ->
+          session = start_session!(read_fill: read_fill)
+          ref = Process.monitor(session)
+          assert_receive {:sync_synced, :all, _cursor, _final_seq}
+
+          send(session, {:cut, :why})
+
+          assert_receive {:DOWN, ^ref, :process, ^session, reason}
+          reason
+        end)
+
+      refute log =~ "terminating"
+      assert reason == {:shutdown, :why}
+    end
+
+    # A cut is the only stop made a shutdown: a session that crashes still writes its report.
+    test "leaves a crash logged as one" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          session = start_session!(read_gap: fn -> raise "gap unreadable" end)
+          ref = Process.monitor(session)
+
+          assert_receive {:DOWN, ^ref, :process, ^session, _reason}
+        end)
+
+      assert log =~ "terminating"
+      assert log =~ "gap unreadable"
     end
   end
 

@@ -96,6 +96,17 @@ defmodule Hologram.DB.Connection do
     Postgrex.query(current_connection(), statement, params, with_timeout_opt(opts))
   end
 
+  # A connection error answers the statement too, the pool turning its checkout away included, so
+  # a caller with nothing to do about an error gets the one it carries, not a failed match.
+  @doc false
+  @spec query!(String.t(), list, keyword) :: Postgrex.Result.t()
+  def query!(statement, params \\ [], opts \\ []) do
+    case query(statement, params, opts) do
+      {:ok, result} -> result
+      {:error, exception} -> raise exception
+    end
+  end
+
   @doc """
   Records that the given Ecto repo ran the given statement in the calling process, when the process
   is inside a transaction it opened. Ecto can't be stopped at the call, and its statement may have
