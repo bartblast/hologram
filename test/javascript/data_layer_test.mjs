@@ -991,6 +991,16 @@ describe("DataLayer", () => {
     });
   });
 
+  it("isSending()", () => {
+    const isSending = sinon.stub(Batches, "isSending").returns(true);
+
+    assert.isTrue(DataLayer.isSending());
+
+    isSending.returns(false);
+
+    assert.isFalse(DataLayer.isSending());
+  });
+
   describe("ingestMountData()", () => {
     let applying;
 

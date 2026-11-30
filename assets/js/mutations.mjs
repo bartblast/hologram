@@ -71,8 +71,10 @@ export default class Mutations {
   // The deadline is not politeness either: a request that connects and then goes quiet never
   // settles, and the sender loop holds its guard until it does - so one dead connection would stop
   // the queue for the life of the page rather than for one send. Aborting makes it an ordinary
-  // no-verdict answer, which the loop already keeps pending and tries again.
+  // no-verdict answer, which the loop already keeps pending and tries again. A big body gets longer,
+  // since it can't be told from a dead connection while it uploads.
   static async send(batch) {
+    const body = $.encodePayload(batch);
     const controller = new AbortController();
 
     const opts = {
@@ -80,13 +82,17 @@ export default class Mutations {
       headers: {
         "X-Csrf-Token": globalThis.Hologram.csrfToken,
       },
-      body: $.encodePayload(batch),
+      body,
       signal: controller.signal,
     };
 
+    const uploadTimeoutMs = Math.ceil(
+      (body.byteLength / Config.mutationUploadBytesPerSecond) * 1_000,
+    );
+
     const deadline = setTimeout(
       () => controller.abort(),
-      Config.mutationTimeoutMs,
+      Config.mutationTimeoutMs + uploadTimeoutMs,
     );
 
     // Checked once the answer is taken in, whatever came of it.

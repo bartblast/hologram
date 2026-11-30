@@ -102,6 +102,9 @@ export default class Batches {
   // while it runs, for a caller that has to know when it has finished.
   static #drain = null;
 
+  // Whether a request carrying a batch is out, unanswered (see isSending).
+  static #isRequestOut = false;
+
   // Batches let go of while their filing was still in flight (see disown).
   static #disowned = new WeakSet();
 
@@ -932,6 +935,12 @@ export default class Batches {
     return Batches.pending[0]?.seq ?? null;
   }
 
+  // Whether a batch is on its way to the server right now. Not between two tries of one, while the
+  // retry waits out its backoff.
+  static isSending() {
+    return Batches.#isRequestOut;
+  }
+
   static pendingCount() {
     return Batches.pending.length;
   }
@@ -1309,6 +1318,8 @@ export default class Batches {
   // said anything about the writes. A malformed envelope is NOT - that is this client's own bug,
   // and it is raised rather than retried forever.
   static async #answerFor(batch) {
+    Batches.#isRequestOut = true;
+
     try {
       return await Mutations.send(batch);
     } catch (error) {
@@ -1319,6 +1330,8 @@ export default class Batches {
       }
 
       return {httpStatus: error.message, status: "failed"};
+    } finally {
+      Batches.#isRequestOut = false;
     }
   }
 

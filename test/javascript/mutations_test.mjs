@@ -35,6 +35,23 @@ describe("Mutations", () => {
     const sentBody = () =>
       new TextDecoder().decode(fetchStub.firstCall.args[1].body);
 
+    // The body's upload time included.
+    const deadlineFor = (sentBatch) => {
+      const size = Mutations.encodePayload(sentBatch).length;
+
+      return Config.mutationTimeoutMs + Math.ceil(size / 4);
+    };
+
+    const hanging = () =>
+      (fetchStub = sinon.stub(globalThis, "fetch").callsFake(
+        (_url, opts) =>
+          new Promise((_resolve, reject) => {
+            opts.signal.addEventListener("abort", () =>
+              reject(opts.signal.reason),
+            );
+          }),
+      ));
+
     const responding = (body, status = 200, identityTag = null) =>
       (fetchStub = sinon.stub(globalThis, "fetch").resolves({
         headers: new Headers(
@@ -270,7 +287,7 @@ describe("Mutations", () => {
       });
 
       await Mutations.send(batch);
-      await timers.tickAsync(Config.mutationTimeoutMs);
+      await timers.tickAsync(deadlineFor(batch));
 
       assert.isFalse(signal.aborted);
     });
@@ -432,14 +449,7 @@ describe("Mutations", () => {
     it("gives up on a request that never answers", async () => {
       const timers = sinon.useFakeTimers();
 
-      sinon.stub(globalThis, "fetch").callsFake(
-        (_url, opts) =>
-          new Promise((_resolve, reject) => {
-            opts.signal.addEventListener("abort", () =>
-              reject(opts.signal.reason),
-            );
-          }),
-      );
+      hanging();
 
       let errorThrown = false;
 
@@ -449,10 +459,46 @@ describe("Mutations", () => {
         return error;
       });
 
-      await timers.tickAsync(Config.mutationTimeoutMs);
+      await timers.tickAsync(deadlineFor(batch) - 1);
+
+      assert.isFalse(
+        errorThrown,
+        "Expected the request to still be waited for",
+      );
+
+      await timers.tickAsync(1);
 
       assert.isTrue(errorThrown, "Expected the deadline to end the request");
       assert.equal((await caught).name, "AbortError");
+    });
+
+    // At 4,000 bytes a second, so 1 MB takes 250 s.
+    it("gives a big body time to upload", async () => {
+      const timers = sinon.useFakeTimers();
+
+      hanging();
+
+      const empty = {...batch, writes: [{data: {title: ""}}]};
+      const envelopeSize = Mutations.encodePayload(empty).length;
+      const title = "a".repeat(1_000_000 - envelopeSize);
+
+      Mutations.send({...batch, writes: [{data: {title}}]}).catch(() => {});
+
+      const {body, signal} = fetchStub.firstCall.args[1];
+
+      assert.equal(body.length, 1_000_000);
+
+      await timers.tickAsync(60_000);
+
+      assert.isFalse(signal.aborted);
+
+      await timers.tickAsync(219_999);
+
+      assert.isFalse(signal.aborted);
+
+      await timers.tickAsync(1);
+
+      assert.isTrue(signal.aborted);
     });
 
     // A body that never streams is the same silence as a request that never answers, so the
@@ -475,7 +521,7 @@ describe("Mutations", () => {
 
       Mutations.send(batch);
 
-      await timers.tickAsync(Config.mutationTimeoutMs);
+      await timers.tickAsync(deadlineFor(batch));
 
       assert.isTrue(signal.aborted);
     });

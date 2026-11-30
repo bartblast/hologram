@@ -3250,6 +3250,72 @@ describe("Batches", () => {
     });
   });
 
+  describe("isSending()", () => {
+    const sent = async () => {
+      Batches.open("todos");
+      wrote("t1");
+      Batches.close();
+
+      let answer, fail;
+
+      const sending = new Promise((resolve) => {
+        sinon.stub(Mutations, "send").callsFake(() => {
+          resolve();
+
+          return new Promise((done, reject) => {
+            answer = done;
+            fail = reject;
+          });
+        });
+      });
+
+      const flushing = Batches.flush();
+
+      await sending;
+
+      return {answer, fail, flushing};
+    };
+
+    beforeEach(() => {
+      sinon.stub(SyncStream, "scheduleRender");
+      sinon.stub(console, "warn");
+    });
+
+    it("is false with nothing sent", () => {
+      assert.isFalse(Batches.isSending());
+    });
+
+    it("is true until the batch is answered", async () => {
+      const {answer, flushing} = await sent();
+
+      assert.isTrue(Batches.isSending());
+
+      answer({dropped: {}, kept: {}, status: "confirmed"});
+      await flushing;
+
+      assert.isFalse(Batches.isSending());
+    });
+
+    it("is false while a failed send waits to be tried again", async () => {
+      const {fail, flushing} = await sent();
+
+      fail(new Error("offline"));
+      await flushing;
+
+      assert.equal(Batches.pendingCount(), 1);
+      assert.isFalse(Batches.isSending());
+    });
+
+    it("is false after a send that raised", async () => {
+      const {fail, flushing} = await sent();
+
+      fail(new HologramRuntimeError("mutation failed"));
+      await flushing.catch(() => {});
+
+      assert.isFalse(Batches.isSending());
+    });
+  });
+
   describe("land()", () => {
     const sealed = (...writes) => {
       Batches.open("todos");
