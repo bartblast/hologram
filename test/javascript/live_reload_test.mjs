@@ -307,6 +307,31 @@ describe("LiveReload", () => {
     });
   });
 
+  // Unlike snapshotFits(), whether live reload is on or not.
+  describe("snapshotMatches()", () => {
+    const snapshot = {
+      dataModelDigest: "model-1",
+      pageDigest: "page-1",
+      runtimeDigest: "runtime-1",
+    };
+
+    it("the code it was taken with", () => {
+      assert.isTrue(
+        LiveReload.snapshotMatches(snapshot, "page-1", "runtime-1", "model-1"),
+      );
+    });
+
+    for (const [name, digests] of [
+      ["page bundle", ["page-2", "runtime-1", "model-1"]],
+      ["runtime", ["page-1", "runtime-2", "model-1"]],
+      ["data model", ["page-1", "runtime-1", "model-2"]],
+    ]) {
+      it(`another ${name}`, () => {
+        assert.isFalse(LiveReload.snapshotMatches(snapshot, ...digests));
+      });
+    }
+  });
+
   it("showErrorOverlay()", () => {
     const showStub = sinon.stub(ErrorOverlay, "show");
 
