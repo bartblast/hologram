@@ -6,6 +6,7 @@ import {defineStructFunctions} from "./elixir/hologram/entity.mjs";
 import Durability from "./durability.mjs";
 import Hologram from "./hologram.mjs";
 import Interpreter from "./interpreter.mjs";
+import LazyQueries from "./lazy_queries.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Logger from "./logger.mjs";
 import Model from "./model.mjs";
@@ -13,7 +14,7 @@ import Replica from "./replica.mjs";
 import Sse from "./sse.mjs";
 import Tabs from "./tabs.mjs";
 
-// The sync half of the realtime stream: what the client greets the server with, the five sync
+// The sync half of the realtime stream: what the client greets the server with, the sync
 // kinds the stream delivers, and what a frame does to memory - shared with the tabs that are
 // handed a frame by the tab holding the stream.
 export default class SyncStream {
@@ -56,6 +57,10 @@ export default class SyncStream {
   // serves this bundle by its own rules (see rulesForGroup). Until then they are only what the
   // bundle was built with, which a deploy since can have left behind.
   static served = false;
+
+  // Why the server refused a lazy query this tab shows, over the code the tab runs, or null. Kept
+  // like stopReason, and apart from it, since it says nothing about the other tabs of the group.
+  static refusedReason = null;
 
   // Why the server stopped serving this tab, or null while it is served. Kept for the life of the
   // page: what the server compared was the bundle, and a bundle cannot change without a reload.
@@ -197,12 +202,12 @@ export default class SyncStream {
     return greeting;
   }
 
-  // The five sync kinds carry JSON rather than the JavaScript every other kind on this
+  // The sync kinds carry JSON rather than the JavaScript every other kind on this
   // stream is written in - a delta holds the values a database stores, and spelling those as
   // source costs ten times the bytes on the payload a whole-app fill is mostly made of.
   //
-  // Each of the five hands its MEMORY work to receiveFrame and does its own STORING here,
-  // which is what separates what a frame means from who received it.
+  // Each of the five the group shares hands its MEMORY work to receiveFrame and does its own
+  // STORING here, which is what separates what a frame means from who received it.
   static listen(eventSource) {
     // A new stream was opened under the session as it stands now.
     $.awaitingIdentity = false;
@@ -260,6 +265,15 @@ export default class SyncStream {
       $.tell("sync_deltas", frame, stored);
     });
 
+    // Not told to the group: this tab's own session answers it, for what this tab shows.
+    eventSource.addEventListener("sync_query", (event) => {
+      const frame = JSON.parse(event.data);
+
+      if (!$.dropsFrame("sync_query", frame)) {
+        $.receiveQuery(frame);
+      }
+    });
+
     eventSource.addEventListener("sync_reload", (event) => {
       const frame = JSON.parse(event.data);
 
@@ -300,6 +314,15 @@ export default class SyncStream {
       $.receiveFrame("sync_rules", frame);
 
       $.tell("sync_rules", frame);
+    });
+
+    // A session's first frame, with the token its client asks it by.
+    eventSource.addEventListener("sync_session", (event) => {
+      const frame = JSON.parse(event.data);
+
+      if (!$.dropsFrame("sync_session", frame)) {
+        LazyQueries.started(frame.token);
+      }
     });
 
     eventSource.addEventListener("synced", (event) => {
@@ -488,6 +511,9 @@ export default class SyncStream {
           if (frame.reason === "retention" || frame.reason === "cursor") {
             LocalDatabase.forgetFinal();
           }
+
+          // The session can have been shown these rows under the numbers they had.
+          LazyQueries.presentAll();
         }
 
         $.syncCursor = null;
@@ -568,6 +594,57 @@ export default class SyncStream {
         return written;
       }
     }
+  }
+
+  // Whether the person has to reload the page for this tab to be served in full again.
+  static isStopped() {
+    return $.stopReason !== null || $.refusedReason !== null;
+  }
+
+  // What the session answers of what this tab asked it (see LazyQueries). An answer to a query that
+  // left the screen since is let go.
+  static receiveQuery(frame) {
+    if (frame.scope === "held") {
+      $.#receiveHeld(frame.ids);
+
+      return;
+    }
+
+    if (!LazyQueries.isOpen(frame.key)) {
+      return;
+    }
+
+    switch (frame.scope) {
+      case "count":
+        LazyQueries.answered(frame.key);
+        LocalDatabase.putLiveCount(frame.key, frame.n);
+        break;
+
+      case "ready":
+        LazyQueries.answered(frame.key);
+        LocalDatabase.readyQuery(frame.key, frame.ids, frame.applied_seq);
+        break;
+
+      // A query over the limit on open ones is asked for again once another was closed. Any other
+      // reason is about the code this tab runs, which only a reload replaces, so the person is asked
+      // to, as for a bundle behind the server.
+      case "refused":
+        LazyQueries.refused(frame.key, frame.reason);
+        LocalDatabase.staleQuery(frame.key);
+
+        if (frame.reason !== "limit") {
+          Logger.debug(`Hologram: lazy query refused (${frame.reason})`);
+
+          $.refusedReason ??= frame.reason;
+        }
+
+        break;
+
+      default:
+        return;
+    }
+
+    $.scheduleRender();
   }
 
   // Keeps the model the server says it runs, answering whether that changed what this tab knew. A
@@ -690,6 +767,47 @@ export default class SyncStream {
   // frame the store lost, because this tab closed before the write landed, was posted to nobody.
   static tell(event, frame, after = null) {
     Tabs.post({event, frame, kind: "frame"}, after);
+  }
+
+  // The rows the session found this client may read, out of a page it was shown, as type -> ids.
+  // The pairs naming them in other rows go: the frames that follow tell the ones that stand. From
+  // here on the stream vouches for the rows, so they are stored.
+  static #receiveHeld(idsByType) {
+    // What a frame before it left (see LocalDatabase.takeStoredFactRemovals).
+    LocalDatabase.takeStoredFactRemovals();
+
+    const written = [];
+
+    for (const [type, ids] of Object.entries(idsByType)) {
+      LocalDatabase.deleteFactsNaming(type, new Set(ids), {
+        writeHolders: false,
+      });
+
+      for (const id of ids) {
+        LocalDatabase.unmarkCarried(type, id);
+
+        if (LocalDatabase.baseRow(type, id) !== null) {
+          written.push(`${type} ${id}`);
+        }
+      }
+    }
+
+    const factRemovals = LocalDatabase.takeStoredFactRemovals();
+
+    if (written.length > 0 || factRemovals.length > 0) {
+      Durability.persistFrame(
+        LocalDatabase.records(written),
+        null,
+        factRemovals,
+        LocalDatabase.finalSeq(),
+      );
+    }
+
+    if (Object.keys(idsByType).length > 0) {
+      $.scheduleRender();
+    }
+
+    LazyQueries.held();
   }
 
   // Whether this tab has to hold its writes: the server would refuse them. That is a stop over the

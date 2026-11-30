@@ -11,6 +11,7 @@ import Batches from "../../assets/js/batches.mjs";
 import Deltas from "../../assets/js/deltas.mjs";
 import Durability from "../../assets/js/durability.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
+import LazyQueries from "../../assets/js/lazy_queries.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Model from "../../assets/js/model.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
@@ -88,6 +89,7 @@ describe("SyncStream", () => {
     SyncStream.rules = null;
     SyncStream.served = false;
     SyncStream.servedModelHash = null;
+    SyncStream.refusedReason = null;
     SyncStream.stopReason = null;
     SyncStream.syncCursor = null;
   });
@@ -1458,6 +1460,234 @@ describe("SyncStream", () => {
     });
   });
 
+  describe("sync_session event", () => {
+    const session = () =>
+      eventSource.listeners.sync_session({
+        data: JSON.stringify({protocol_version: 3, token: "my_token"}),
+      });
+
+    it("starts asking the session", () => {
+      const starting = sinon.stub(LazyQueries, "started");
+
+      session();
+
+      sinon.assert.calledOnceWithExactly(starting, "my_token");
+    });
+
+    it("is dropped in a tab that doesn't lead its group", () => {
+      const starting = sinon.stub(LazyQueries, "started");
+      const originalLeader = Tabs.leader;
+      Tabs.leader = false;
+
+      try {
+        session();
+      } finally {
+        Tabs.leader = originalLeader;
+      }
+
+      sinon.assert.notCalled(starting);
+    });
+
+    it("is dropped while the tab waits to hear who its stream serves", () => {
+      const starting = sinon.stub(LazyQueries, "started");
+      SyncStream.awaitingIdentity = true;
+
+      session();
+
+      sinon.assert.notCalled(starting);
+    });
+  });
+
+  describe("sync_query event", () => {
+    const TASK = "MyApp.Task";
+
+    const query = (frame) =>
+      eventSource.listeners.sync_query({
+        data: JSON.stringify({protocol_version: 3, ...frame}),
+      });
+
+    beforeEach(() => {
+      LazyQueries.reset();
+      LazyQueries.show(
+        new Map([
+          ["my_key", {args: [], field: "tasks", module: "MyApp.Board"}],
+        ]),
+      );
+    });
+
+    afterEach(() => {
+      LazyQueries.reset();
+    });
+
+    it("takes a ready query's answer, and schedules a render", () => {
+      query({applied_seq: 4, ids: ["t2", "t1"], key: "my_key", scope: "ready"});
+
+      assert.equal(LocalDatabase.queryState("my_key"), "ready");
+      assert.deepStrictEqual(LocalDatabase.queryRootIds("my_key"), [
+        "t2",
+        "t1",
+      ]);
+      assert.equal(animationFrames.length, 1);
+    });
+
+    it("takes a live count, and schedules a render", () => {
+      query({applied_seq: null, key: "my_key", n: 0, scope: "count"});
+
+      assert.equal(LocalDatabase.liveCount("my_key"), 0);
+      assert.equal(animationFrames.length, 1);
+    });
+
+    for (const reason of ["raised", "stale"]) {
+      it(`makes a refused query stale, and asks the person to reload (${reason})`, () => {
+        query({key: "my_key", reason, scope: "refused"});
+
+        assert.equal(LocalDatabase.queryState("my_key"), "stale");
+        assert.isTrue(SyncStream.isStopped());
+        assert.equal(animationFrames.length, 1);
+
+        // The other tabs of the group aren't stopped by it.
+        assert.isNull(SyncStream.stopReason);
+      });
+    }
+
+    it("makes a query over the limit stale, and goes on being served", () => {
+      const refusing = sinon.spy(LazyQueries, "refused");
+
+      query({key: "my_key", reason: "limit", scope: "refused"});
+
+      sinon.assert.calledOnceWithExactly(refusing, "my_key", "limit");
+      assert.equal(LocalDatabase.queryState("my_key"), "stale");
+      assert.isFalse(SyncStream.isStopped());
+      assert.equal(animationFrames.length, 1);
+    });
+
+    it("lets go of an answer to a query that left the screen", () => {
+      query({applied_seq: null, ids: [], key: "other", scope: "ready"});
+      query({applied_seq: null, key: "other", n: 1, scope: "count"});
+      query({key: "other", reason: "stale", scope: "refused"});
+
+      assert.isNull(LocalDatabase.queryState("other"));
+      assert.isNull(LocalDatabase.liveCount("other"));
+      assert.isFalse(SyncStream.isStopped());
+      assert.equal(animationFrames.length, 0);
+    });
+
+    it("passes over a scope it does not know", () => {
+      query({key: "my_key", scope: "something_newer"});
+
+      assert.equal(animationFrames.length, 0);
+    });
+
+    it("is dropped in a tab that doesn't lead its group", () => {
+      const originalLeader = Tabs.leader;
+      Tabs.leader = false;
+
+      try {
+        query({applied_seq: null, ids: [], key: "my_key", scope: "ready"});
+      } finally {
+        Tabs.leader = originalLeader;
+      }
+
+      assert.isNull(LocalDatabase.queryState("my_key"));
+    });
+
+    it("isn't told to the group", () => {
+      const telling = sinon.stub(Tabs, "post");
+
+      query({applied_seq: null, ids: [], key: "my_key", scope: "ready"});
+
+      sinon.assert.notCalled(telling);
+    });
+
+    describe("of held rows", () => {
+      const PROJECT = "MyApp.Project";
+
+      let persisting;
+
+      beforeEach(() => {
+        globalThis.Hologram.sync = {
+          lazyTypes: [TASK],
+          model: {
+            [PROJECT]: {
+              attributes: {id: "id"},
+              relationships: {tasks: {toMany: true, type: TASK}},
+              serverOnly: [],
+            },
+            [TASK]: {
+              attributes: {id: "id"},
+              relationships: {},
+              serverOnly: [],
+            },
+          },
+        };
+
+        Model.reset();
+
+        persisting = sinon
+          .stub(Durability, "persistFrame")
+          .returns(Promise.resolve());
+
+        LocalDatabase.putRow(PROJECT, {id: "p1"});
+        LocalDatabase.putRow(TASK, {id: "t1"});
+        LocalDatabase.markCarried(TASK, "t1");
+        LocalDatabase.replaceFacts(PROJECT, "tasks", "p1", ["t1", "t2"]);
+      });
+
+      afterEach(() => {
+        delete globalThis.Hologram.sync;
+        Model.reset();
+      });
+
+      it("stores them as rows the stream vouched for", () => {
+        query({ids: {[TASK]: ["t1", "t3"]}, scope: "held"});
+
+        assert.deepStrictEqual(LocalDatabase.carriedEntries(), []);
+
+        const [records, cursor] = persisting.firstCall.args;
+
+        assert.deepStrictEqual(
+          records.map(({id, row}) => [id, row]),
+          [["t1", {id: "t1"}]],
+        );
+
+        assert.isNull(cursor);
+      });
+
+      it("drops the pairs naming them, here and in the store", () => {
+        query({ids: {[TASK]: ["t1"]}, scope: "held"});
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
+          new Set(["t2"]),
+        );
+
+        assert.deepStrictEqual(persisting.firstCall.args[2], [
+          {id: "p1", relationship: "tasks", targetIds: ["t1"], type: PROJECT},
+        ]);
+
+        assert.equal(animationFrames.length, 1);
+      });
+
+      it("tells the next page of rows can go out", () => {
+        const answering = sinon.stub(LazyQueries, "held");
+
+        query({ids: {[TASK]: ["t1"]}, scope: "held"});
+
+        sinon.assert.calledOnce(answering);
+      });
+
+      it("stores nothing when none is held, and still lets the next page go out", () => {
+        const answering = sinon.stub(LazyQueries, "held");
+
+        query({ids: {}, scope: "held"});
+
+        sinon.assert.notCalled(persisting);
+        sinon.assert.calledOnce(answering);
+        assert.equal(animationFrames.length, 0);
+      });
+    });
+  });
+
   describe("sync_reload event", () => {
     const envelope = (reason) =>
       JSON.stringify({protocol_version: 1, reason: reason});
@@ -2003,6 +2233,29 @@ describe("SyncStream", () => {
   });
 
   describe("sync_resync event", () => {
+    const resync = (reason) =>
+      eventSource.listeners.sync_resync({
+        data: JSON.stringify({protocol_version: 1, reason}),
+      });
+
+    it("presents the lazy rows again, whose numbers can be another log's now", () => {
+      const presenting = sinon.stub(LazyQueries, "presentAll");
+      const forgetting = sinon.spy(LocalDatabase, "forgetFinal");
+
+      resync("retention");
+
+      sinon.assert.calledOnce(presenting);
+      assert.isTrue(presenting.calledAfter(forgetting));
+    });
+
+    it("presents nothing once the rows are gone", () => {
+      const presenting = sinon.stub(LazyQueries, "presentAll");
+
+      resync("identity");
+
+      sinon.assert.notCalled(presenting);
+    });
+
     const TASK = "MyApp.Task";
 
     const envelope = (reason = "retention") =>
