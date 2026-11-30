@@ -8,6 +8,7 @@ defmodule Hologram.DB.SchemaReconciler do
   alias Hologram.DB.IndexPlan
   alias Hologram.DB.Introspection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.Oplog
   alias Hologram.DB.Preflight
   alias Hologram.DB.Schema
@@ -180,14 +181,15 @@ defmodule Hologram.DB.SchemaReconciler do
   validation (transformations the existing rows cannot follow fail with the ways out
   before any DDL runs), render and apply the DDL, update the managed-object registry from
   the op stream, and refresh the marker (last_reconciled_at, hologram_version). After the
-  transaction commits, each system table upgrade, each destructive action and each join
-  table rename is logged as one concise line. The context carries :mapping plus the guard
-  facts (:otp_app, :env) and the marker diagnostics (:hologram_version, :timestamp), and
-  optionally :plan, the indexes the model leaves to `Hologram.DB.IndexPlan` - the target
-  holds them beside the model's own, and they go through the same diff, alien check and
-  registry. Without one, the plan is the framework's own lookups'. It may also carry
-  :system_upgrades, steps in place of system_schema_upgrades/0's (see
-  system_schema_version/1).
+  transaction commits, each system table upgrade, each destructive action and each join table
+  rename is logged as one concise line, and the data model the context carries is recorded (see
+  `Hologram.DB.ModelHistory`). The context carries :mapping plus the guard facts (:otp_app, :env)
+  and the marker diagnostics (:hologram_version, :timestamp), and optionally :plan, the indexes the
+  model leaves to `Hologram.DB.IndexPlan` - the target holds them beside the model's own, and they
+  go through the same diff, alien check and registry. Without one, the plan is the framework's own
+  lookups'. It may also carry :model, the term of the data model the mapping is derived from,
+  without which none is recorded, and :system_upgrades, steps in place of
+  system_schema_upgrades/0's (see system_schema_version/1).
 
   In the dev env, every refusal mix holo.db.reset clears names it: those of ensure_managed!/1
   that it clears, a failed system table upgrade, an alien object, a primary key edited by hand
@@ -208,6 +210,8 @@ defmodule Hologram.DB.SchemaReconciler do
 
     log_system_upgrades(upgraded)
     log_notable_ops(result.ops, context.mapping)
+
+    record_model(context)
 
     result
   end
@@ -790,6 +794,18 @@ defmodule Hologram.DB.SchemaReconciler do
     ~s("#{Mapper.data_schema()}".#{Mapper.quote_identifier(table)})
   end
 
+  # A run that changes no schema records too: a model can change without its schema changing.
+  #
+  # Runs after the run's transaction, which holds the locks of its DDL until it ends: recording
+  # waits for a writer that is recording the same model, and that writer can need a table locked
+  # there, so the two would deadlock. A write landing in between records the model itself (see
+  # Hologram.DB.Oplog.append/1).
+  defp record_model(%{model: model} = context) do
+    ModelHistory.record_model(model, context.hologram_version)
+  end
+
+  defp record_model(_context), do: :ok
+
   defp record_op(%{op: :add_column} = op), do: register(:column, op.table, op.column)
 
   defp record_op(%{op: :add_enum_value}), do: :ok
@@ -934,8 +950,9 @@ defmodule Hologram.DB.SchemaReconciler do
   # The database table is the managed-database marker (single row, written by write_marker/1 at
   # the claim and refreshed by each reconciliation) - the schema_object table is the
   # managed-object registry - the migration table records the applied migration versions - the
-  # oplog table records the effect each write had, written in the writing transaction and read by
-  # the dispatcher -
+  # model table keeps the term of each data model under its hash (see `Hologram.DB.ModelHistory`) -
+  # the oplog table records the effect each write had, written in the writing transaction and read
+  # by the dispatcher -
   # the mutation table records each batch of client writes the server ANSWERED, by the
   # client that sent it and that client's sequence number, and by the batch's own id. Either key
   # stops a second record, and the id is what answers a batch arriving twice, under whichever
@@ -969,6 +986,9 @@ defmodule Hologram.DB.SchemaReconciler do
   # its rightmost page in the path of every write in the system to speed up an hourly
   # chore.
   #
+  # No foreign key ties a model_hash to the model table: checking one locks the model's row, the
+  # same row for every write of the fleet.
+  #
   # Every environment gets the same tables, and which of them a database uses follows
   # from how it is managed: reconciliation writes the registry and never the migration
   # table, the migration applier the other way around. One schema everywhere keeps
@@ -993,7 +1013,18 @@ defmodule Hologram.DB.SchemaReconciler do
         "version" text NOT NULL,
         "applied_at" timestamptz NOT NULL,
         "model_hash" text NOT NULL,
+        "ops" jsonb NOT NULL,
+        "source" text,
+        "hologram_version" text NOT NULL,
         PRIMARY KEY ("version")
+      )
+      """,
+      """
+      CREATE TABLE "#{system_schema}"."model" (
+        "hash" text PRIMARY KEY,
+        "term" jsonb NOT NULL,
+        "hologram_version" text NOT NULL,
+        "recorded_at" timestamptz NOT NULL DEFAULT now()
       )
       """,
       """
