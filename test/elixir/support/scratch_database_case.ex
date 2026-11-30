@@ -5,9 +5,11 @@ defmodule Hologram.Test.ScratchDatabaseCase do
   # see each other's work, and statements that refuse to run inside a transaction. The
   # sandboxed DatabaseCase wraps each test in one never-committed transaction, which puts
   # all three structurally out of its reach. Every test here gets a database of its own,
-  # created UTF8 from template0 before it runs and dropped after it, so "virgin" and "absent"
+  # created from template0 before it runs and dropped after it, so "virgin" and "absent"
   # are literally true and nothing a test leaves behind - a session lock held by a dead
-  # actor, a half-built index, a straggler session - reaches the next test.
+  # actor, a half-built index, a straggler session - reaches the next test. The database is
+  # UTF8, or has the encoding a @tag scratch_encoding: "LATIN1" names, under the C locale of
+  # libc, which takes any encoding whatever the server's default locale and provider.
   #
   # The gateway is pointed at the scratch database with route/2: the migrator and the
   # gateway keep calling Connection.query/transaction and follow the routing. Nothing
@@ -54,14 +56,14 @@ defmodule Hologram.Test.ScratchDatabaseCase do
     end
   end
 
-  setup do
+  setup context do
     database = "hologram_scratch_#{System.pid()}_#{System.unique_integer([:positive])}"
     quoted_database = Mapper.quote_identifier(database)
 
     with_maintenance_connection(fn connection ->
       Postgrex.query!(
         connection,
-        "CREATE DATABASE #{quoted_database} TEMPLATE template0 ENCODING 'UTF8'",
+        "CREATE DATABASE #{quoted_database} TEMPLATE template0 #{encoding_clause(context)}",
         []
       )
     end)
@@ -125,6 +127,12 @@ defmodule Hologram.Test.ScratchDatabaseCase do
   """
   @spec route(GenServer.server(), (-> any)) :: any
   def route(scratch, fun), do: Connection.with_connection(scratch, fun)
+
+  defp encoding_clause(%{scratch_encoding: encoding}) do
+    "ENCODING '#{encoding}' LOCALE_PROVIDER libc LOCALE 'C'"
+  end
+
+  defp encoding_clause(_context), do: "ENCODING 'UTF8'"
 
   defp with_maintenance_connection(fun) do
     connection_opts = Config.connection_opts([])
