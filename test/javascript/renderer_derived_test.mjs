@@ -1854,6 +1854,74 @@ describe("Renderer derived fields", () => {
         assert.deepStrictEqual(unreadyIn("MyApp.PropVarsReadyChild"), []);
       });
 
+      it("makes the declared props a spread sets not ready", () => {
+        defineChild("MyApp.PropSpreadChild", {
+          props: [declaration("items"), declaration("title")],
+        });
+        defineParent("MyApp.PropSpreadParent", () => [
+          componentNode("MyApp.PropSpreadChild", [
+            propDom("title", Type.bitstring("abc")),
+            recorded(
+              spreadDom(
+                Type.keywordList([
+                  [Type.atom("items"), Type.integer(1)],
+                  [Type.atom("other"), Type.integer(2)],
+                ]),
+              ),
+              reads("ripe"),
+            ),
+          ]),
+        ]);
+
+        renderParent("MyApp.PropSpreadParent");
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropSpreadChild"), ["items"]);
+      });
+
+      it("leaves a prop a spread sets ready when the spread reads only ready fields", () => {
+        defineChild("MyApp.PropSpreadReadyChild");
+        defineParent("MyApp.PropSpreadReadyParent", () => [
+          componentNode("MyApp.PropSpreadReadyChild", [
+            recorded(
+              spreadDom(
+                Type.keywordList([[Type.atom("items"), Type.integer(1)]]),
+              ),
+              reads("label"),
+            ),
+          ]),
+        ]);
+
+        renderParent("MyApp.PropSpreadReadyParent");
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropSpreadReadyChild"), []);
+      });
+
+      it("goes by the last entry that sets the prop", () => {
+        const unreadySpread = () =>
+          recorded(
+            spreadDom(
+              Type.keywordList([[Type.atom("items"), Type.integer(1)]]),
+            ),
+            reads("ripe"),
+          );
+        const readyItems = () => propDom("items", Type.integer(2));
+
+        defineChild("MyApp.PropLastReady");
+        defineChild("MyApp.PropLastUnready");
+        defineParent("MyApp.PropLastParent", () => [
+          componentNode("MyApp.PropLastReady", [unreadySpread(), readyItems()]),
+          componentNode("MyApp.PropLastUnready", [
+            readyItems(),
+            unreadySpread(),
+          ]),
+        ]);
+
+        renderParent("MyApp.PropLastParent");
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropLastReady"), []);
+        assert.deepStrictEqual(unreadyIn("MyApp.PropLastUnready"), ["items"]);
+      });
+
       it("reaches components inside loop items, elements and comments", () => {
         defineChild("MyApp.PropInLoop");
         defineChild("MyApp.PropInElement");

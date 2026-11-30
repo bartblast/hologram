@@ -1874,10 +1874,20 @@ export default class Renderer {
   }
 
   // Based on expand_prop/1
+  //
+  // A spread that isn't ready makes each prop it sets not ready.
   static #expandProp(propDom) {
-    return Renderer.#isSpread(propDom)
-      ? $.#expandSpreadProps(propDom.data[1].data[0])
-      : [propDom];
+    if (!Renderer.#isSpread(propDom)) {
+      return [propDom];
+    }
+
+    const propDoms = $.#expandSpreadProps(propDom.data[1].data[0]);
+
+    return Renderer.#isPropUnready(propDom)
+      ? propDoms.map((spreadPropDom) =>
+          Renderer.#markPropUnready(spreadPropDom),
+        )
+      : propDoms;
   }
 
   // Based on expand_prop_spreads/1
