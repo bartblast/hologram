@@ -1167,8 +1167,6 @@ describe("Elixir_Hologram_Entity", () => {
       );
     });
 
-    // Ruled 2026-08-28: a sentinel is not a value that failed a check, it is the absence of this
-    // client's permission to see one, so it is passed over.
     it("passes over a server-only value the client may not have", () => {
       const entity = doc();
       const sentinel = Type.struct(SERVER_ONLY, [
@@ -1185,6 +1183,21 @@ describe("Elixir_Hologram_Entity", () => {
       ]);
 
       assert.deepEqual(validate(withSentinel), Type.atom("ok"));
+    });
+
+    it("reports the sentinel in an attribute that isn't server-only", () => {
+      assert.deepEqual(
+        validate(doc({title: Model.serverOnly("title")})),
+        Type.tuple([
+          Type.atom("error"),
+          Type.map([
+            [
+              Type.atom("title"),
+              Type.list([Type.tuple([Type.atom("type"), Type.atom("string")])]),
+            ],
+          ]),
+        ]),
+      );
     });
 
     // The model carries no constraints of a server-only attribute, so only the server judges one.

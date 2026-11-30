@@ -35,8 +35,6 @@ const METADATA_FIELD = "__meta__";
 
 const ROLE_GRANT = "Hologram.Auth.RoleGrant";
 
-const SERVER_ONLY_STRUCT = "Hologram.Entity.ServerOnly";
-
 // The fields typeValid reads of each temporal struct.
 const DATE_FIELDS = ["calendar", "day", "month", "year"];
 
@@ -240,12 +238,6 @@ function attributeDataErrors(entry, data, name, attributeType) {
 
   if (Type.isNil(value)) {
     return optional ? [] : [errorTuple(name, Type.atom("required"))];
-  }
-
-  // A sentinel is not a value that failed a check, it is the absence of this client's permission
-  // to see one - judging it would judge the reader rather than the data.
-  if (Type.isStruct(value, SERVER_ONLY_STRUCT)) {
-    return [];
   }
 
   return valueErrors(entry, name, value, attributeType);
