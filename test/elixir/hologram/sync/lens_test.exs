@@ -539,10 +539,16 @@ defmodule Hologram.Sync.LensTest do
 
     test "the links among held rows go under the old names of their types and relationships" do
       lens =
-        resolved!([%{op: :rename_relationship, entity: Module30, from: :likes, to: :follows}])
+        resolved!([
+          %{op: :rename_relationship, entity: @trip, from: :likes, to: :follows},
+          %{op: :rename_entity, from: @trip, to: Module30}
+        ])
 
       links = edge_deltas(:add_relationship, ["follows", "followers"])
-      old_links = edge_deltas(:add_relationship, ["likes", "followers"])
+
+      old_links =
+        for link <- edge_deltas(:add_relationship, ["likes", "followers"]),
+            do: %{link | type: label(@trip)}
 
       assert message(lens, {:sync_query, {:held, %{"MyApp.Old" => [@id_1]}, links}}) ==
                {:sync_query, {:held, %{"MyApp.Old" => [@id_1]}, old_links}}
