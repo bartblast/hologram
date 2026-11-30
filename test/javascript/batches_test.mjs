@@ -3703,6 +3703,144 @@ describe("Batches", () => {
       });
     });
 
+    // The server's record of the batch is another replica's, so nothing marks its writes landed, and
+    // whether the base holds them can't be told.
+    describe("an answer recorded for another replica", () => {
+      const confirmed = {
+        dropped: {},
+        kept: {},
+        other_replica: true,
+        status: "confirmed",
+      };
+
+      const adopted = (seq, ...writes) => {
+        Batches.adopt([{actorUserId: null, landed: [], seq, writes}]);
+
+        return Batches.pending.find((batch) => batch.seq === seq);
+      };
+
+      const move = {
+        based_on: {},
+        data: {},
+        deltas: {votes: 1},
+        id: "t1",
+        op: "update",
+        stamp: STAMP,
+        type: TODO,
+      };
+
+      const update = (id, title, stamp) => ({
+        based_on: {},
+        data: {title},
+        id,
+        op: "update",
+        stamp,
+        type: TODO,
+      });
+
+      const putRow = (row) =>
+        LocalDatabase.putRow(TODO, {$revisions: {}, ...row});
+
+      it("doesn't count a move the base already holds again", () => {
+        putRow({id: "t1", title: "stored", votes: 1});
+        adopted(3, move);
+
+        Batches.settle(3, confirmed);
+
+        assert.equal(LocalDatabase.baseRow(TODO, "t1").votes, 1);
+        assert.equal(LocalDatabase.getRow(TODO, "t1").votes, 1);
+      });
+
+      it("doesn't file a create", () => {
+        queued(3, "t1");
+
+        Batches.settle(3, confirmed);
+
+        assert.isNull(LocalDatabase.baseRow(TODO, "t1"));
+        assert.isNull(LocalDatabase.getRow(TODO, "t1"));
+      });
+
+      it("doesn't apply a delete", () => {
+        putRow({id: "t1", title: "stored"});
+        adopted(3, {id: "t1", op: "delete", stamp: STAMP, type: TODO});
+
+        Batches.settle(3, confirmed);
+
+        assert.equal(LocalDatabase.baseRow(TODO, "t1").title, "stored");
+      });
+
+      it("doesn't file the values it kept", () => {
+        putRow({id: "t1", title: "stored"});
+        adopted(3, update("t1", "written", STAMP));
+
+        Batches.settle(3, {
+          ...confirmed,
+          kept: {0: {title: "kept", $revisions: {title: STAMP + 1}}},
+        });
+
+        assert.equal(LocalDatabase.baseRow(TODO, "t1").title, "stored");
+      });
+
+      it("takes the batch off the overlay and the queue", () => {
+        const later = adopted(4, update("t2", "later", STAMP));
+
+        queued(3, "t1");
+
+        Batches.settle(3, confirmed);
+
+        assert.deepStrictEqual(Batches.pending, [later]);
+        assert.isFalse(Overlay.names(TODO, "t1"));
+        assert.isTrue(SyncStream.scheduleRender.called);
+      });
+
+      it("still takes a refusal as a refusal", () => {
+        queued(3, "t1");
+
+        Batches.settle(3, {
+          other_replica: true,
+          reason: Serializer.serialize(Type.atom("nope")),
+          status: "rejected",
+          write: 0,
+        });
+
+        assert.deepStrictEqual(Batches.pending, []);
+        assert.isNull(LocalDatabase.getRow(TODO, "t1"));
+        assert.deepStrictEqual(Batches.rejected[0].reason, Type.atom("nope"));
+      });
+
+      it("files no part of the row a later batch updates", () => {
+        queued(3, "t1");
+        adopted(4, update("t1", "renamed", STAMP + 1));
+
+        Batches.settle(3, confirmed);
+        Batches.settle(4, {dropped: {}, kept: {}, status: "confirmed"});
+
+        assert.deepStrictEqual(Batches.pending, []);
+        assert.isNull(LocalDatabase.baseRow(TODO, "t1"));
+        assert.isNull(LocalDatabase.getRow(TODO, "t1"));
+      });
+
+      it("does the same in a tab told of the answer by another one", () => {
+        putRow({id: "t1", title: "stored", votes: 1});
+        adopted(3, move);
+
+        Tabs.receive({answer: confirmed, kind: "answered", seq: 3});
+
+        assert.deepStrictEqual(Batches.pending, []);
+        assert.equal(LocalDatabase.baseRow(TODO, "t1").votes, 1);
+        assert.equal(LocalDatabase.getRow(TODO, "t1").votes, 1);
+      });
+
+      it("promotes a move whose answer doesn't say so", () => {
+        putRow({id: "t1", title: "stored", votes: 1});
+        adopted(3, move);
+
+        Batches.settle(3, {dropped: {}, kept: {}, status: "confirmed"});
+
+        assert.equal(LocalDatabase.baseRow(TODO, "t1").votes, 2);
+      });
+    });
+
     // A tab that never took the batch up, or has settled it already, has nothing to do - and every
     // tab of the browser is told every answer.
     it("passes over a number it does not hold", () => {

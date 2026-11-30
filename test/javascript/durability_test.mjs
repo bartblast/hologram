@@ -334,23 +334,29 @@ describe("Durability", () => {
     it("answers the whole queue, oldest first", async () => {
       await Durability.open();
       await Durability.load();
-      await writeBatches([batchRecord(9), batchRecord(2), batchRecord(5)]);
+
+      const [second, fifth, ninth] = [2, 5, 9].map((seq) => batchRecord(seq));
+
+      await writeBatches([ninth, second, fifth]);
 
       assert.deepStrictEqual(await Durability.queuedBatches(), [
-        batchRecord(2),
-        batchRecord(5),
-        batchRecord(9),
+        second,
+        fifth,
+        ninth,
       ]);
     });
 
     it("answers only the records below a number, oldest first", async () => {
       await Durability.open();
       await Durability.load();
-      await writeBatches([batchRecord(9), batchRecord(2), batchRecord(5)]);
+
+      const [second, fifth, ninth] = [2, 5, 9].map((seq) => batchRecord(seq));
+
+      await writeBatches([ninth, second, fifth]);
 
       assert.deepStrictEqual(await Durability.queuedBatches(9), [
-        batchRecord(2),
-        batchRecord(5),
+        second,
+        fifth,
       ]);
     });
 
@@ -1593,7 +1599,11 @@ describe("Durability", () => {
       await Durability.fileBatch(batch);
 
       assert.equal(batch.seq, 1);
-      assert.deepStrictEqual(await readAll("queue"), [batchRecord(1)]);
+
+      assert.deepStrictEqual(await readAll("queue"), [
+        {...batchRecord(1), id: batch.id},
+      ]);
+
       assert.equal(await readMeta("seq"), 1);
       assert.equal(await readMeta("clock"), 1_756_100_000_123_004);
     });

@@ -915,8 +915,7 @@ export default class Tabs {
       // followed wrote none down, and one handed the lead while starting can have taken the group's
       // over the one its restore wrote (see ready()). AWAITED, as the 403 path in Batches.flush
       // awaits it: nothing is sent under an identity that is not recorded, or a reload after a lost
-      // answer would send the stored batch again under a new pair, and the server would apply it
-      // twice.
+      // answer would send the stored batch again under a new pair, which no frame names it under.
       //
       // Not for a visit that has ended: a tab that moved to another user's group since holds that
       // user's pair, or none, and the slot this would write is the group's.

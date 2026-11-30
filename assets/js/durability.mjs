@@ -23,8 +23,7 @@ import Utils from "./utils.mjs";
 // Beside the rows it holds what this BROWSER did rather than what the server said - the replica
 // identity, the batch counter and the clock. Those outlive a resync, a model change and somebody
 // else signing in, because none of the three makes them untrue: a number reused is a batch the
-// server answers from the record of a different batch, and a clock restarted low is a write the
-// server reads as moved.
+// server refuses, and a clock restarted low is a write the server reads as moved.
 //
 // And it holds the QUEUE: the batches this browser has written and not yet had an answer to,
 // which is the one thing here that is nobody else's copy of anything. A row can always be
@@ -42,9 +41,9 @@ import Utils from "./utils.mjs";
 //
 // The identity is kept PER USER, each under a key of its own in `meta`, because a replica's
 // numbering is that user's. A user who comes back to a browser somebody else used in between has to
-// send their queued batches under the pair they were numbered under, or a batch whose answer was
-// lost is applied a second time. And a tab whose store another user took can go on writing its own
-// pair without touching theirs.
+// send their queued batches under the pair they were numbered under: under another one no frame
+// names a batch whose answer was lost, and its rows are left to the stream (see Batches.settle).
+// And a tab whose store another user took can go on writing its own pair without touching theirs.
 //
 // ONE DATABASE PER MODEL VERSION, named for the layout of the store itself and the model this
 // bundle speaks. A deploy that changes the model lands in a new tab while an old tab is still open,
@@ -1352,8 +1351,8 @@ export default class Durability {
   // That includes the identity and its counter, which stay true: nothing spends a number under the
   // stored identity without the store (see Batches.#numbered). And the stored queue needs them. A
   // batch answered after this point may stay in the queue if its delete fails too (see
-  // forgetBatch). The next load then sends it again, and only under the same identity and number
-  // does the server answer it from its record rather than apply it twice.
+  // forgetBatch). The next load then sends it again, and only under the same identity do frames
+  // name it, so that its rows aren't left to the stream (see Batches.settle).
   //
   // The wipe deliberately does NOT go through the ordinary write path. A failure here must not
   // come back round to this function, and it cannot: nothing in this block reports one. That is
