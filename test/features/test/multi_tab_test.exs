@@ -29,10 +29,6 @@ defmodule HologramFeatureTests.MultiTabTest do
     :ok
   end
 
-  defp leader?(session) do
-    script_result(session, "return globalThis.Hologram.durability.leader();")
-  end
-
   # What a tab that files a batch and closes, or runs late, looks like to the others: the batch is
   # in the store and nobody hears of it.
   defp drop_sealed_messages(session) do
@@ -45,24 +41,6 @@ defmodule HologramFeatureTests.MultiTabTest do
       }
     };
     """)
-  end
-
-  # A tab takes the lead when the browser grants it the lock the tab before it was holding, which
-  # happens whenever that tab goes - so this is polled rather than read.
-  defp await_leader(session, attempts_left \\ 100)
-
-  defp await_leader(session, 0) do
-    raise Wallaby.ExpectationNotMetError,
-          "Timed out waiting for the tab to take the lead, it reads #{inspect(leader?(session))}"
-  end
-
-  defp await_leader(session, attempts_left) do
-    if leader?(session) do
-      session
-    else
-      Process.sleep(50)
-      await_leader(session, attempts_left - 1)
-    end
   end
 
   # How long a page bundle the browser has not fetched yet is held, which is how long a tab opened

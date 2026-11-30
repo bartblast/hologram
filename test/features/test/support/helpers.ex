@@ -352,6 +352,29 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Blocks until the tab the session shows leads its group of tabs, then returns the `session`.
+
+  A tab takes the lead when the browser grants it the lock the tab before it was holding, which
+  happens whenever that tab goes, so this is polled rather than read.
+  """
+  @spec await_leader(Wallaby.Session.t(), non_neg_integer) :: Wallaby.Session.t()
+  def await_leader(session, attempts_left \\ 100)
+
+  def await_leader(session, 0) do
+    raise Wallaby.ExpectationNotMetError,
+          "Timed out waiting for the tab to take the lead, it reads #{inspect(leader?(session))}"
+  end
+
+  def await_leader(session, attempts_left) do
+    if leader?(session) do
+      session
+    else
+      Process.sleep(50)
+      await_leader(session, attempts_left - 1)
+    end
+  end
+
+  @doc """
   Blocks until `count` tabs of this browser hold a tab group's leader lock (`:held`) or wait for
   it (`:pending`), then returns the `session`. Read from any tab of the browser, the one the
   session is looking at included, since locks are scoped to the origin.
@@ -1045,6 +1068,14 @@ defmodule HologramFeatureTests.Helpers do
     url = %{Endpoint.struct_url() | port: port, scheme: "http"}
 
     URI.to_string(url)
+  end
+
+  @doc """
+  Returns whether the tab the session shows leads its group of tabs.
+  """
+  @spec leader?(Wallaby.Session.t()) :: boolean
+  def leader?(session) do
+    script_result(session, "return globalThis.Hologram.durability.leader();")
   end
 
   @doc """
