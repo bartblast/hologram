@@ -6,6 +6,7 @@ import Deltas from "./deltas.mjs";
 import Durability from "./durability.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import Interpreter from "./interpreter.mjs";
+import LazyQueries from "./lazy_queries.mjs";
 import LocalDatabase from "./local_database.mjs";
 import ManuallyPortedElixirHologramAuth from "./elixir/hologram/auth.mjs";
 import ManuallyPortedElixirHologramDB from "./elixir/hologram/db.mjs";
@@ -65,6 +66,10 @@ export default class DataLayer {
 
   // The slots of those the last finished render showed, or null when the page has had none.
   static #renderedSlots = null;
+
+  // The lazy queries answered since the last render began, as key -> {args, field, module}, the args
+  // being the ones the field's function was called with (see LazyQueries.show).
+  static #shownQueries = new Map();
 
   // The counts of a restored page that came too early to be filed, which its next save keeps.
   static #unfiledCounts = [];
@@ -138,7 +143,12 @@ export default class DataLayer {
       $.#answeredSlots.add(slot);
     }
 
-    const carried = $.#carriedCount(module, name, term);
+    if (lazyKey !== null) {
+      $.#shownQueries.set(lazyKey, {args, field: name.value, module});
+    }
+
+    const carried =
+      $.#liveCount(lazyKey, term) ?? $.#carriedCount(module, name, term);
 
     if (carried !== null) {
       if (slot !== null) {
@@ -777,8 +787,17 @@ export default class DataLayer {
       Deltas.apply(mountData.syncRows, {insertOnly: true});
 
       // The lazy queries this render answered, each with the rows it answered it with, which are
-      // the whole answer.
-      LocalDatabase.carryQueries(mountData.syncLazyKeys ?? {});
+      // the whole answer. Not one the session keeps current, which has its changes since the
+      // render was made, and won't tell them again.
+      LocalDatabase.carryQueries(
+        Object.fromEntries(
+          Object.entries(mountData.syncLazyKeys ?? {}).filter(
+            ([key]) => !LazyQueries.keepsCurrent(key),
+          ),
+        ),
+      );
+
+      LazyQueries.pageCarried(Object.keys(mountData.syncLazyKeys ?? {}));
 
       // A count has no rows behind it, so the rows cannot carry one - the numbers this render
       // answered with travel beside them. They join the ones earlier visits carried rather than
@@ -1113,7 +1132,7 @@ export default class DataLayer {
     $.#reconnectsAfterMount = Sse.isStarted;
   }
 
-  // The four sync kinds the stream delivers (see SyncStream.listen). A tab the server refused an
+  // The sync kinds the stream delivers (see SyncStream.listen). A tab the server refused an
   // identity shows its pair only on a handshake, so when the signed-in user changes it asks again,
   // since its owner may be back.
   static listenToStream(eventSource) {
@@ -1139,6 +1158,7 @@ export default class DataLayer {
     }
 
     $.#answeredSlots = new Set();
+    $.#shownQueries = new Map();
   }
 
   // Based on Stage.normalize/1
@@ -1218,19 +1238,22 @@ export default class DataLayer {
   // tab across models, and in-app the next page would run the new build's code over this tab's
   // runtime and store (see SyncStream.servedAcrossModels). Only the first shows the reload notice.
   static stopped() {
-    return SyncStream.stopReason !== null || SyncStream.servedAcrossModels();
+    return SyncStream.isStopped() || SyncStream.servedAcrossModels();
   }
 
   // Called by every render that finished: a tab the server stopped serving says so to the person
   // (see ReloadNotice). The last ready answers of the fields it didn't show go: a component that
-  // left the page, like a closed popup, starts with none when it is shown again.
+  // left the page, like a closed popup, starts with none when it is shown again. The lazy queries
+  // it did show are the ones kept subscribed.
   static rendered() {
     $.#renderedSlots = $.#answeredSlots;
     $.#answeredSlots = new Set();
 
     LocalDatabase.keepAnswersOf($.#renderedSlots);
 
-    ReloadNotice.update(SyncStream.stopReason !== null);
+    LazyQueries.show($.#shownQueries);
+
+    ReloadNotice.update(SyncStream.isStopped());
   }
 
   // Replaces the stream when the mount that just ended moved this tab to another user (see
@@ -1410,6 +1433,11 @@ export default class DataLayer {
       : Type.nil();
   }
 
+  // The sync session ends with its stream.
+  static streamClosed() {
+    LazyQueries.disconnected();
+  }
+
   // The one signal that actually means the network is worth trying again. A batch whose send got
   // no answer is still pending, and this is what wakes the queue that stopped behind it.
   static streamOpened() {
@@ -1555,6 +1583,13 @@ export default class DataLayer {
     );
   }
 
+  // The number kept current for the given term, when it is a lazy count and has one, or null.
+  static #liveCount(key, term) {
+    return key !== null && term.cardinality === "count"
+      ? LocalDatabase.liveCount(key)
+      : null;
+  }
+
   // The key of the given term when it reads a lazy type, or null: the term's spelling, without the
   // module or the field, so fields running one query share it (see QuerySpelling.spell).
   static #lazyKey(term) {
@@ -1573,7 +1608,8 @@ export default class DataLayer {
   // tab, and then it is the rows it was answered with, in their order: other held rows may match it
   // too and shift its window. Only what this client's own writes change of it is worked out here,
   // where the answer doesn't cover them (see LocalDatabase.queryOwnIds). A count is ready only when
-  // it is carried (see #carriedCount). And a term asking for one held row by its id is ready at once.
+  // it is live or carried (see #liveCount and #carriedCount). And a term asking for one held row by
+  // its id is ready at once.
   static #readyResult(key, term) {
     if (term.cardinality === "count") {
       return NOT_READY;

@@ -9,6 +9,7 @@ import DataLayer from "../../assets/js/data_layer.mjs";
 import Deltas from "../../assets/js/deltas.mjs";
 import Durability from "../../assets/js/durability.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
+import LazyQueries from "../../assets/js/lazy_queries.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import ManuallyPortedElixirHologramAuth from "../../assets/js/elixir/hologram/auth.mjs";
 import ManuallyPortedElixirHologramDB from "../../assets/js/elixir/hologram/db.mjs";
@@ -816,6 +817,47 @@ describe("DataLayer", () => {
         assert.deepStrictEqual(titles(result.value), ["Call Ann"]);
       });
 
+      it("answers a count with its live number ahead of the one the page carried", () => {
+        LocalDatabase.syncCounts = {
+          [carriedKey("MyApp.Lazy", "tasks", notDoneCount())]: 42,
+        };
+
+        LocalDatabase.putLiveCount(QuerySpelling.spell(notDoneCount()), 0);
+
+        assert.deepStrictEqual(answer(CID, notDoneCount()), {
+          ready: true,
+          value: Type.integer(0),
+        });
+      });
+
+      it("holds the live number of a count that went stale, not ready", () => {
+        LocalDatabase.syncCounts = {
+          [carriedKey("MyApp.Lazy", "tasks", notDoneCount())]: 3,
+        };
+
+        LocalDatabase.putLiveCount(QuerySpelling.spell(notDoneCount()), 5);
+        answer(CID, notDoneCount());
+
+        LocalDatabase.staleQuery(QuerySpelling.spell(notDoneCount()));
+
+        assert.deepStrictEqual(answer(CID, notDoneCount()), {
+          ready: false,
+          value: Type.integer(5),
+        });
+      });
+
+      it("holds the last answer of a query that went stale, not ready", () => {
+        carry(doneTasks(false), ["t1"]);
+        answer(CID, doneTasks(false));
+
+        LocalDatabase.staleQuery(QuerySpelling.spell(doneTasks(false)));
+
+        const result = answer(CID, doneTasks(false));
+
+        assert.isFalse(result.ready);
+        assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
+      });
+
       it("holds the last carried count while the new count isn't ready", () => {
         LocalDatabase.syncCounts = {
           [carriedKey("MyApp.Lazy", "tasks", notDoneCount())]: 42,
@@ -860,6 +902,109 @@ describe("DataLayer", () => {
         assert.deepStrictEqual(answer(CID, doneCount(true)), {
           ready: false,
           value: Type.nil(),
+        });
+      });
+
+      describe("subscribing", () => {
+        const ARGS = [Type.integer(1)];
+
+        const answerWith = (cid, term, args) =>
+          DataLayer.answerDerivedQuery(
+            cid,
+            "MyApp.Lazy",
+            Type.atom("tasks"),
+            args,
+            term,
+          );
+
+        let showing;
+
+        beforeEach(() => {
+          LazyQueries.reset();
+          showing = sinon.spy(LazyQueries, "show");
+        });
+
+        afterEach(() => {
+          LazyQueries.reset();
+        });
+
+        it("shows the lazy queries the finished render answered, with what they were called with", () => {
+          DataLayer.markRendered();
+          answerWith(CID, doneTasks(false), ARGS);
+          answerWith(null, notDoneCount(), []);
+          DataLayer.rendered();
+
+          assert.deepStrictEqual(
+            [...showing.firstCall.args[0]],
+            [
+              [
+                QuerySpelling.spell(doneTasks(false)),
+                {args: ARGS, field: "tasks", module: "MyApp.Lazy"},
+              ],
+              [
+                QuerySpelling.spell(notDoneCount()),
+                {args: [], field: "tasks", module: "MyApp.Lazy"},
+              ],
+            ],
+          );
+        });
+
+        it("shows no query answered before the render", () => {
+          answerWith(CID, doneTasks(false), ARGS);
+          DataLayer.markRendered();
+          DataLayer.rendered();
+
+          assert.equal(showing.firstCall.args[0].size, 0);
+        });
+
+        it("shows no query reading no lazy type", () => {
+          globalThis.Hologram.sync.lazyTypes = ["MyApp.Project"];
+
+          DataLayer.markRendered();
+          answerWith(CID, doneTasks(false), ARGS);
+          DataLayer.rendered();
+
+          assert.equal(showing.firstCall.args[0].size, 0);
+        });
+
+        describe("a page's answer", () => {
+          const KEY = "my_key";
+
+          const mount = () =>
+            DataLayer.ingestMountData({
+              actorUserId: LocalDatabase.actorUserId,
+              syncLazyKeys: {[KEY]: ["t1"]},
+              syncRows: [],
+            });
+
+          it("replaces an answer the session doesn't keep current", () => {
+            LocalDatabase.readyQuery(KEY, ["t2"], null);
+
+            mount();
+
+            assert.equal(LocalDatabase.queryState(KEY), "carried");
+            assert.deepStrictEqual(LocalDatabase.queryRootIds(KEY), ["t1"]);
+          });
+
+          it("leaves an answer the session keeps current", () => {
+            sinon.stub(LazyQueries, "keepsCurrent").returns(true);
+            LocalDatabase.readyQuery(KEY, ["t2"], null);
+            LocalDatabase.putLiveCount(KEY, 3);
+
+            mount();
+
+            assert.equal(LocalDatabase.queryState(KEY), "ready");
+            assert.deepStrictEqual(LocalDatabase.queryRootIds(KEY), ["t2"]);
+            assert.equal(LocalDatabase.liveCount(KEY), 3);
+          });
+
+          it("has its rows presented after its render", () => {
+            const carrying = sinon.spy(LazyQueries, "pageCarried");
+
+            mount();
+
+            sinon.assert.calledOnceWithExactly(carrying, [KEY]);
+          });
         });
       });
 
@@ -4469,6 +4614,14 @@ describe("DataLayer", () => {
 
       assert.isTrue(DataLayer.wantsReplica());
     });
+  });
+
+  it("streamClosed()", () => {
+    const ending = sinon.stub(LazyQueries, "disconnected");
+
+    DataLayer.streamClosed();
+
+    sinon.assert.calledOnce(ending);
   });
 
   describe("streamOpened()", () => {

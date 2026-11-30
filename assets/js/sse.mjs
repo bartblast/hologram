@@ -214,6 +214,8 @@ export default class Sse {
 
     $.eventSource?.close();
 
+    Hologram.dataLayer?.streamClosed();
+
     GlobalRegistry.set("sseConnected?", false);
   }
 

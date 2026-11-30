@@ -1884,6 +1884,17 @@ describe("Sse", () => {
       sinon.assert.calledWithExactly(loggerDebugStub, "SSE stream lost: error");
     });
 
+    it("tells the data layer the stream closed", async () => {
+      stubHandshakeResponse();
+      const streamClosed = sinon.stub();
+
+      await Sse.connect();
+      Hologram.dataLayer = {streamClosed};
+      Sse.eventSource.onerror({type: "error"});
+
+      sinon.assert.calledOnce(streamClosed);
+    });
+
     it("closes the failed EventSource", async () => {
       stubHandshakeResponse();
 
