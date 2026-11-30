@@ -400,6 +400,159 @@ describe("LocalDatabase", () => {
     });
   });
 
+  describe("queryOwnIds()", () => {
+    const KEY = "my_key";
+
+    const pending = (seq = null) => {
+      const batch = new Batch("cid");
+
+      batch.append({id: "t1", op: "delete", stamp: 1, type: "MyApp.Task"});
+      batch.seq = seq;
+      Overlay.push(batch);
+
+      return batch;
+    };
+
+    const ownIds = () => [...LocalDatabase.queryOwnIds(KEY)];
+
+    const own = (ids, batch) => new Map(ids.map((id) => [id, [batch]]));
+
+    beforeEach(() => {
+      LocalDatabase.readyQuery(KEY, ["t1"], null);
+    });
+
+    it("answers none for a query this tab knows nothing of", () => {
+      assert.equal(LocalDatabase.queryOwnIds("other_key").size, 0);
+    });
+
+    it("answers the ids a pending batch changed", () => {
+      LocalDatabase.noteOwnRows(KEY, own(["t1", "t2"], pending()));
+
+      assert.deepStrictEqual(ownIds(), ["t1", "t2"]);
+    });
+
+    it("answers the ids a confirmed batch changed", () => {
+      const batch = pending(4);
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], batch));
+
+      Overlay.promote(batch, {}, {});
+
+      assert.deepStrictEqual(ownIds(), ["t1"]);
+    });
+
+    it("answers no ids a batch let go of unconfirmed changed", () => {
+      const batch = pending(4);
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], batch));
+
+      Overlay.remove(batch);
+
+      assert.deepStrictEqual(ownIds(), []);
+    });
+
+    it("answers an id while one of the batches that changed it stands", () => {
+      const refused = pending(5);
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], pending(4)));
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], refused));
+
+      Overlay.remove(refused);
+
+      assert.deepStrictEqual(ownIds(), ["t1"]);
+    });
+
+    it("answers no ids the query was read with the batch of", () => {
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], pending(4)));
+
+      LocalDatabase.readyQuery(KEY, ["t1"], 4);
+
+      assert.deepStrictEqual(ownIds(), []);
+    });
+
+    it("keeps the ids of a batch numbered above the one the query was read with", () => {
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], pending(5)));
+
+      LocalDatabase.readyQuery(KEY, ["t1"], 4);
+
+      assert.deepStrictEqual(ownIds(), ["t1"]);
+    });
+
+    it("keeps the ids of a batch not numbered yet", () => {
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], pending()));
+
+      LocalDatabase.readyQuery(KEY, ["t1"], 4);
+
+      assert.deepStrictEqual(ownIds(), ["t1"]);
+    });
+
+    it("keeps the ids when the query is carried again", () => {
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], pending()));
+
+      LocalDatabase.carryQueries({[KEY]: ["t1"]});
+
+      assert.deepStrictEqual(ownIds(), ["t1"]);
+    });
+  });
+
+  describe("readyQuery()", () => {
+    it("marks the query ready with the ids answering it, over the ones it was carried with", () => {
+      LocalDatabase.carryQueries({my_key: ["r1"]});
+
+      LocalDatabase.readyQuery("my_key", ["r2", "r1"], 3);
+
+      assert.equal(LocalDatabase.queryState("my_key"), "ready");
+      assert.deepStrictEqual(LocalDatabase.queryRootIds("my_key"), [
+        "r2",
+        "r1",
+      ]);
+    });
+  });
+
+  describe("uncoveredBatches()", () => {
+    const pending = (seq) => {
+      const batch = new Batch("cid");
+
+      batch.append({id: "t1", op: "delete", stamp: 1, type: "MyApp.Task"});
+      batch.seq = seq;
+      Overlay.push(batch);
+
+      return batch;
+    };
+
+    it("answers the batches the query wasn't read with", () => {
+      pending(3);
+      const higher = pending(4);
+      const unnumbered = pending(null);
+
+      LocalDatabase.readyQuery("my_key", [], 3);
+
+      assert.deepStrictEqual(
+        LocalDatabase.uncoveredBatches("my_key", ["MyApp.Task"]),
+        [higher, unnumbered],
+      );
+    });
+
+    it("answers every batch of a carried query", () => {
+      const batch = pending(1);
+
+      LocalDatabase.carryQueries({my_key: []});
+
+      assert.deepStrictEqual(
+        LocalDatabase.uncoveredBatches("my_key", ["MyApp.Task"]),
+        [batch],
+      );
+    });
+
+    it("leaves out the batches writing other types", () => {
+      pending(1);
+
+      LocalDatabase.carryQueries({my_key: []});
+
+      assert.deepStrictEqual(
+        LocalDatabase.uncoveredBatches("my_key", ["MyApp.Note"]),
+        [],
+      );
+    });
+  });
+
   describe("queryRootIds()", () => {
     it("answers the ids of the rows a carried query was answered with, in order", () => {
       LocalDatabase.carryQueries({'{"a":1}': ["r2", "r1"]});

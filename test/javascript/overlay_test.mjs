@@ -100,6 +100,62 @@ describe("Overlay", () => {
     return batch;
   };
 
+  describe("batchesOf()", () => {
+    it("answers the batches writing any of the types, in the order they were made", () => {
+      const first = pushed(createWrite());
+      pushed({...createWrite(), type: "MyApp.Note"});
+      const third = pushed(createWrite({id: "t3"}));
+
+      assert.deepStrictEqual(Overlay.batchesOf([TODO, "MyApp.Project"]), [
+        first,
+        third,
+      ]);
+    });
+
+    it("answers a batch whose write's frame has come back", () => {
+      const batch = pushed(createWrite());
+      batch.landed.add(0);
+
+      assert.deepStrictEqual(Overlay.batchesOf([TODO]), [batch]);
+    });
+  });
+
+  describe("holds()", () => {
+    it("holds a pushed batch until it is removed", () => {
+      const batch = pushed(createWrite());
+      assert.isTrue(Overlay.holds(batch));
+
+      Overlay.remove(batch);
+      assert.isFalse(Overlay.holds(batch));
+    });
+  });
+
+  describe("without()", () => {
+    it("runs the function over the rows as they stand without the given batches", () => {
+      const left = pushed(updateWrite({data: {title: "Left"}}));
+      pushed(updateWrite({data: {votes: 9}}));
+
+      const row = Overlay.without([left], () =>
+        Overlay.foldRow(TODO, "t1", base()),
+      );
+
+      assert.equal(row.title, "Draft copy");
+      assert.equal(row.votes, 9);
+    });
+
+    it("puts the batches back once the function raises", () => {
+      const batch = pushed(createWrite());
+
+      assert.throws(() =>
+        Overlay.without([batch], () => {
+          throw new Error("my_error");
+        }),
+      );
+
+      assert.isTrue(Overlay.holds(batch));
+    });
+  });
+
   describe("durability()", () => {
     it("reads a row no pending write names as confirmed", () => {
       assert.equal(Overlay.durability(TODO, "t1"), "confirmed");

@@ -132,7 +132,14 @@ export default class LocalDatabase {
   // whatever rows of the type are held, since the client holds only the rows its queries loaded.
   // A carried query is one a page's render answered in full: the rows it read came with the page,
   // so they are the whole answer until the query's own subscription is ready. Each holds the ids
-  // of the rows it was answered with, in order (rootIds), or null for a count.
+  // of the rows it was answered with, in order (rootIds), or null for a count, and the number of the
+  // last of this client's own batches the server read that answer with (appliedSeq), or null for none
+  // or one that isn't known.
+  //
+  // The rows whose place in the answer this client's own batches changed past that are kept with it
+  // (own, the id of each with the set of the batches that changed it): the ids know nothing
+  // of them. They outlive the overlay, since a batch's answer and its rows can come before the ids read
+  // with it do. A row goes once ids read with all its batches come, or they are let go of unconfirmed.
   //
   // Not stored and not part of the identity's rows: a refill keeps it, since the rows the render
   // carried stay held, and a reset wipes it with them.
@@ -268,10 +275,57 @@ export default class LocalDatabase {
   static carryQueries(queries) {
     for (const [key, rootIds] of Object.entries(queries)) {
       LocalDatabase.#queries.set(key, {
+        appliedSeq: null,
+        own: LocalDatabase.#queries.get(key)?.own ?? new Map(),
         rootIds: rootIds ?? null,
         state: "carried",
       });
     }
+  }
+
+  // Notes the rows whose places in the answer to the lazy query under the given key this client's own
+  // batches changed (see #queries), given as id -> the batches that changed the row's.
+  static noteOwnRows(key, changes) {
+    const own = LocalDatabase.#queries.get(key).own;
+
+    for (const [id, batches] of changes) {
+      own.set(id, new Set([...(own.get(id) ?? []), ...batches]));
+    }
+  }
+
+  // The ids of the rows whose place in the answer to the lazy query under the given key this client's
+  // own batches changed, where the query's root ids don't cover it (see #queries).
+  static queryOwnIds(key) {
+    const own = LocalDatabase.#queries.get(key)?.own ?? new Map();
+
+    return new Set(
+      [...own.keys()].filter((id) =>
+        [...own.get(id)].some(LocalDatabase.#stands),
+      ),
+    );
+  }
+
+  // Marks the given lazy query ready: the server read it with this client's own batches up to the
+  // given number, or null for none, and it was answered with the rows of the given ids, in order.
+  static readyQuery(key, rootIds, appliedSeq) {
+    const own = LocalDatabase.#queries.get(key)?.own ?? new Map();
+
+    LocalDatabase.#queries.set(key, {
+      appliedSeq,
+      own: LocalDatabase.#uncoveredOwn(own, appliedSeq),
+      rootIds,
+      state: "ready",
+    });
+  }
+
+  // This client's own pending batches holding a write of any of the given types that the root ids of
+  // the lazy query under the given key don't cover, in the order they were made.
+  static uncoveredBatches(key, types) {
+    const appliedSeq = LocalDatabase.#queries.get(key)?.appliedSeq ?? null;
+
+    return Overlay.batchesOf(types).filter(
+      (batch) => !LocalDatabase.#covers(appliedSeq, batch),
+    );
   }
 
   // The last ready answer kept for the given field slot, or null (see #answers).
@@ -1229,6 +1283,41 @@ export default class LocalDatabase {
     }
 
     return copy;
+  }
+
+  // Whether the server had applied the given batch when it had applied this client's own batches up to
+  // the given number. A batch with no number has not been sent.
+  static #covers(appliedSeq, batch) {
+    return (
+      Number.isInteger(appliedSeq) &&
+      batch.seq !== null &&
+      batch.seq <= appliedSeq
+    );
+  }
+
+  // Whether what the given batch wrote can show: it is pending, or confirmed and in the base rows.
+  static #stands(batch) {
+    return batch.promoted || Overlay.holds(batch);
+  }
+
+  // The given own rows (see #queries) without the batches the given number covers and the ones whose
+  // writes don't show, and without the rows left with none.
+  static #uncoveredOwn(own, appliedSeq) {
+    const left = new Map();
+
+    for (const [id, batches] of own) {
+      const uncovered = [...batches].filter(
+        (batch) =>
+          LocalDatabase.#stands(batch) &&
+          !LocalDatabase.#covers(appliedSeq, batch),
+      );
+
+      if (uncovered.length > 0) {
+        left.set(id, new Set(uncovered));
+      }
+    }
+
+    return left;
   }
 
   // The points a fill's markers gave their types go once the fill is over, or another starts: the
