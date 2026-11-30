@@ -618,6 +618,23 @@ defmodule Hologram.DB.DDLTest do
              ]
     end
 
+    test "renders NULLS FIRST after each column the op lists as nulls-first" do
+      op = %{
+        op: :create_index,
+        table: "task",
+        index: "task_project_id_score_rank_$idx",
+        columns: ["project_id", "score", "rank"],
+        nulls_distinct: true,
+        nulls_first: ["score", "rank"],
+        unique: false
+      }
+
+      assert statements(op) == [
+               ~s(CREATE INDEX "task_project_id_score_rank_$idx" ) <>
+                 ~s{ON "hologram_data"."task" ("project_id", "score" NULLS FIRST, "rank" NULLS FIRST)}
+             ]
+    end
+
     test "renders unique indexes comparing nulls as values" do
       op = %{
         op: :create_index,

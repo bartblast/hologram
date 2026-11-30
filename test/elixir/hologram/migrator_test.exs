@@ -833,16 +833,17 @@ defmodule Hologram.MigratorTest do
       ]
 
       model = %{
-        entities: %{
-          MyApp.Task => %{
-            attributes: [{:title, :string, []}],
-            relationships: [],
-            roles: [],
-            uniques: []
-          }
-        },
-        roles: %{},
-        user_entity: nil
+        Model.empty()
+        | entities: %{
+            MyApp.Task => %{
+              attributes: [{:title, :string, []}],
+              relationships: [],
+              roles: [],
+              uniques: []
+            }
+          },
+          roles: %{},
+          user_entity: nil
       }
 
       assert check_covered!(migrations, model) == :ok
@@ -863,11 +864,12 @@ defmodule Hologram.MigratorTest do
       ]
 
       model = %{
-        entities: %{
-          MyApp.Task => %{attributes: [{:title, :string, []}], relationships: [], roles: []}
-        },
-        roles: %{},
-        user_entity: nil
+        Model.empty()
+        | entities: %{
+            MyApp.Task => %{attributes: [{:title, :string, []}], relationships: [], roles: []}
+          },
+          roles: %{},
+          user_entity: nil
       }
 
       expected_msg =
@@ -886,12 +888,13 @@ defmodule Hologram.MigratorTest do
       ]
 
       model = %{
-        entities: %{
-          MyApp.Comment => %{attributes: [], relationships: [], roles: [], uniques: []},
-          MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
-        },
-        roles: %{MyApp.Roles.Admin => %{extends: []}},
-        user_entity: nil
+        Model.empty()
+        | entities: %{
+            MyApp.Comment => %{attributes: [], relationships: [], roles: [], uniques: []},
+            MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
+          roles: %{MyApp.Roles.Admin => %{extends: []}},
+          user_entity: nil
       }
 
       expected_msg =
@@ -910,9 +913,10 @@ defmodule Hologram.MigratorTest do
       # Adding user: true to an entity and not generating the migration leaves every
       # entity and role covered, so the designation is the whole of what is missing.
       model = %{
-        entities: %{MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}},
-        roles: %{},
-        user_entity: MyApp.Task
+        Model.empty()
+        | entities: %{MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}},
+          roles: %{},
+          user_entity: MyApp.Task
       }
 
       expected_msg =
@@ -929,12 +933,13 @@ defmodule Hologram.MigratorTest do
       ]
 
       model = %{
-        entities: %{
-          MyApp.Comment => %{attributes: [], relationships: [], roles: [], uniques: []},
-          MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
-        },
-        roles: %{},
-        user_entity: MyApp.Task
+        Model.empty()
+        | entities: %{
+            MyApp.Comment => %{attributes: [], relationships: [], roles: [], uniques: []},
+            MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
+          roles: %{},
+          user_entity: MyApp.Task
       }
 
       expected_msg =
@@ -1227,9 +1232,10 @@ defmodule Hologram.MigratorTest do
       migrations = []
 
       model = %{
-        entities: %{MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}},
-        roles: %{},
-        user_entity: nil
+        Model.empty()
+        | entities: %{MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}},
+          roles: %{},
+          user_entity: nil
       }
 
       assert_raise RuntimeError, fn -> run(migrations, model, @context) end

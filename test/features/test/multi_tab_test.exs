@@ -360,6 +360,122 @@ defmodule HologramFeatureTests.MultiTabTest do
     assert [%Todo{title: "alpha"}] = await_server_todos(1)
   end
 
+  # The leading tab's delete of an answered batch is lost and the tab closes, so the record stays
+  # for a tab loading later to take up. The frame carrying the move reaches the store only through
+  # the tab that takes the lead next, which let go of the batch on its answer: the tab that sent it
+  # held its frames until it closed. What keeps the later tab from folding the move over a row
+  # that already holds it is the following tab's own delete of the record, or the mark the frame
+  # stores on it.
+  #
+  # The new leader's frames are held until the frame is in, so the later tab opens only once that
+  # frame is stored. The new leader settled the batch on its answer, so it never takes it up or sends it
+  # again (see Batches.adopt), and the later tab goes on showing what it took up from the store.
+  feature "counts a moved counter once when the leading tab closes with its delete lost",
+          %{session: session} do
+    filled =
+      session
+      |> visit(ActionWritesPage)
+      |> click(button("Add one todo"))
+      |> assert_text(css("#todos"), "alpha 0")
+
+    assert [%Todo{votes: 0}] = await_server_todos(1)
+
+    first = tab_handle(filled)
+
+    following =
+      filled
+      |> await_pending_writes(0)
+      |> await_durable_writes()
+      |> open_tab(ActionWritesPage)
+      |> assert_text(css("#todos"), "alpha 0")
+
+    second = tab_handle(following)
+
+    held =
+      following
+      |> focus_tab(first)
+      |> hold_sync_frames()
+
+    simulate_sse_disconnect(current_instance_id(held))
+
+    answered =
+      held
+      |> await_held_all_marker()
+      |> drop_queue_deletes()
+      |> click(button("Vote"))
+      |> assert_text(css("#todos"), "alpha 1")
+      |> await_pending_writes(0)
+      |> await_held(~s(event.type === "sync_deltas"))
+
+    assert %Todo{votes: 1} = await_server_votes(1)
+
+    answered
+    |> focus_tab(second)
+    |> await_pending_writes(0)
+    |> await_durable_writes()
+    |> hold_sync_frames()
+    |> focus_tab(first)
+    |> close_tab(second)
+    |> await_leader()
+    |> await_held(~s(event.type === "sync_deltas"))
+    |> release_sync_frames()
+    |> await_durable_writes()
+    |> open_tab(ActionWritesPage)
+    |> assert_text(css("#todos"), "alpha 1")
+
+    assert [%Todo{votes: 1}] = DB.read(Todo)
+  end
+
+  # The leading tab's delete of a refused batch is lost and the tab closes, so the record stays
+  # for a tab loading later to take up and show the refused write again. No frame lands a refused
+  # batch, so only the following tab's own delete of the record keeps it out. The new leader
+  # settled the batch on its answer, so it never sends it again (see Batches.adopt).
+  feature "keeps a refused write out of a later tab when the leading tab closes with its delete lost",
+          %{session: session} do
+    %{slug: "taken", title: "taken"}
+    |> Todo.new()
+    |> DB.create!()
+
+    leading = visit(session, WriteQueuePage)
+
+    first = tab_handle(leading)
+
+    following =
+      leading
+      |> await_durable_writes()
+      |> open_tab(WriteQueuePage)
+      |> assert_text(css("#todos"), "taken 0")
+
+    second = tab_handle(following)
+
+    refused =
+      following
+      |> focus_tab(first)
+      |> drop_queue_deletes()
+      |> click(button("Create a duplicate slug"))
+
+    assert [%{"seq" => 1, "write" => 0}] = await_rejected_writes(refused)
+
+    refute_text(refused, css("#todos"), "dup")
+
+    told = focus_tab(refused, second)
+
+    assert [%{"seq" => 1, "write" => 0}] = await_rejected_writes(told)
+
+    later =
+      told
+      |> await_durable_writes()
+      |> focus_tab(first)
+      |> close_tab(second)
+      |> await_leader()
+      |> open_tab(WriteQueuePage)
+      |> assert_text(css("#todos"), "taken 0")
+
+    refute_text(later, css("#todos"), "dup")
+
+    assert [%Todo{title: "taken"}] = DB.read(Todo)
+  end
+
   # The later batch is announced and the earlier one isn't, so a sender that followed the
   # announcements alone would go past the earlier one and never send it.
   #

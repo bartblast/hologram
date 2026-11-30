@@ -923,6 +923,28 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Makes every later delete from the `queue` object store of this tab's local store a no-op that
+  succeeds, until the page goes away, then returns the `session`.
+
+  What it buys a test: a delete lost to a tab that closes before its transaction commits, with the
+  rest of the tab going on as if it had committed. The store's connection is private to the page,
+  so this wraps the browser's own `delete`, answering with a read of the same key instead: a
+  request that succeeds, so the transaction commits and nothing reads as a failed write.
+  """
+  @spec drop_queue_deletes(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def drop_queue_deletes(session) do
+    script = """
+    const original = IDBObjectStore.prototype.delete;
+
+    IDBObjectStore.prototype.delete = function (...args) {
+      return this.name === "queue" ? this.get(...args) : original.apply(this, args);
+    };
+    """
+
+    Browser.execute_script(session, script)
+  end
+
+  @doc """
   Executes a query for refute_has with optimized retry behavior.
 
   - Returns immediately if element is NOT found (fast path for refute_has)

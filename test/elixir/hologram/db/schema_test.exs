@@ -403,6 +403,66 @@ defmodule Hologram.DB.SchemaTest do
              ]
     end
 
+    test "emits create_index carrying the nulls-first columns of a target-only index" do
+      actual = %{tables: %{"task" => @task_table}, enum_types: %{}}
+
+      index = %{
+        columns: ["project_id"],
+        nulls_distinct: true,
+        nulls_first: ["project_id"],
+        unique: false
+      }
+
+      target = %{
+        tables: %{"task" => with_indexes(@task_table, %{"task_project_id_$idx" => index})},
+        enum_types: %{}
+      }
+
+      assert diff(actual, target) == [
+               %{
+                 op: :create_index,
+                 table: "task",
+                 index: "task_project_id_$idx",
+                 columns: ["project_id"],
+                 nulls_distinct: true,
+                 nulls_first: ["project_id"],
+                 unique: false
+               }
+             ]
+    end
+
+    test "emits drop plus create for an index differing only by its nulls-first columns" do
+      actual = %{
+        tables: %{"task" => with_index(@task_table, "task_project_id_$idx", ["project_id"])},
+        enum_types: %{}
+      }
+
+      index = %{
+        columns: ["project_id"],
+        nulls_distinct: true,
+        nulls_first: ["project_id"],
+        unique: false
+      }
+
+      target = %{
+        tables: %{"task" => with_indexes(@task_table, %{"task_project_id_$idx" => index})},
+        enum_types: %{}
+      }
+
+      assert diff(actual, target) == [
+               %{op: :drop_index, index: "task_project_id_$idx"},
+               %{
+                 op: :create_index,
+                 table: "task",
+                 index: "task_project_id_$idx",
+                 columns: ["project_id"],
+                 nulls_distinct: true,
+                 nulls_first: ["project_id"],
+                 unique: false
+               }
+             ]
+    end
+
     test "emits create_index carrying unique for a target-only unique index" do
       actual = %{tables: %{"task" => @task_table}, enum_types: %{}}
 

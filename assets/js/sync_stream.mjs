@@ -234,6 +234,9 @@ export default class SyncStream {
       // visit carries them again - and neither are the rows a confirmed batch promoted, since
       // the server sends its own frame for that change.
       //
+      // The marks the frame puts on this browser's own batches go down with them, onto the
+      // queue's records (see Durability.persistFrame).
+      //
       // Not awaited. What is on screen is already correct, and what this buys is only whether it
       // is still there after a reload. The other tabs are told once it has landed (see tell).
       const stored = Durability.persistFrame(
@@ -241,6 +244,7 @@ export default class SyncStream {
         frame.cursor,
         LocalDatabase.takeStoredFactRemovals(),
         LocalDatabase.finalSeq(),
+        {appliedSeq: frame.applied_seq, rowKeys: written},
       );
 
       $.tell("sync_deltas", frame, stored);
