@@ -17,16 +17,51 @@ defmodule HologramFeatureTests.LazyBackTest do
     |> DB.create!()
   end
 
-  # Blocks until a sync request sent since `forget_sync_requests/1` was answered.
-  defp await_sync_request(session) do
-    await_script(
-      session,
-      "return performance.getEntriesByType('resource').some((entry) => entry.name.endsWith('/hologram/sync'));"
-    )
+  # Blocks until every query named by `note_list_queries/1` was closed by a sync request that was
+  # answered.
+  defp await_list_queries_closed(session) do
+    await_script(session, """
+    const {closed, list} = globalThis.__syncOps;
+    return list.length > 0 && list.every((key) => closed.has(key));
+    """)
   end
 
-  defp forget_sync_requests(session) do
-    execute_script(session, "performance.clearResourceTimings();")
+  # Names the queries asked for since `record_sync_ops/1` as the list's.
+  defp note_list_queries(session) do
+    execute_script(session, """
+    const ops = globalThis.__syncOps;
+    ops.list = [...ops.asked];
+    """)
+  end
+
+  # Records the queries the sync requests ask for, and the ones the answered requests close.
+  defp record_sync_ops(session) do
+    execute_script(session, """
+    const recorded = {asked: new Set(), closed: new Set(), list: []};
+    const originalFetch = globalThis.fetch;
+
+    globalThis.__syncOps = recorded;
+
+    globalThis.fetch = async (...args) => {
+      const ops = args[0] === "/hologram/sync" ? JSON.parse(args[1].body).ops : [];
+
+      for (const [op, key] of ops) {
+        if (op === "subscribe") {
+          recorded.asked.add(key);
+        }
+      }
+
+      const response = await originalFetch(...args);
+
+      for (const [op, key] of ops) {
+        if (op === "release" && response.ok) {
+          recorded.closed.add(key);
+        }
+      }
+
+      return response;
+    };
+    """)
   end
 
   # Grows the list, opens a shoe from it and waits until the session was asked to close the list's
@@ -37,14 +72,15 @@ defmodule HologramFeatureTests.LazyBackTest do
     |> await_local_fill()
     |> await_stored_rows(Shoe, Enum.take(shoes, 5))
     |> mark_this_page_load()
+    |> record_sync_ops()
     |> click(button("Load more"))
     |> assert_text(css("#shoes"), ~r/^a,b,c,d,e,f,g,h,i,j$/)
     |> await_stored_rows(Shoe, Enum.take(shoes, 10))
-    |> forget_sync_requests()
+    |> note_list_queries()
     |> click(link("Open c"))
     |> assert_page(LazyShoePage, id: Enum.at(shoes, 2).id)
     |> assert_text(css("#shoe"), ~r/^c$/)
-    |> await_sync_request()
+    |> await_list_queries_closed()
   end
 
   # The request is held, so nothing the server says can be in what Back shows first.
