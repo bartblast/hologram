@@ -967,8 +967,7 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp fill_column_op(op, model, next_model, mapping, table, column) do
-    [%{backfill: {:computed, value}, kind: kind, nulls_only: nulls_only}] =
-      Value.fills([op], model)
+    %{backfill: {:computed, value}, kind: kind, nulls_only: nulls_only} = Value.fill(op, model)
 
     {^kind, {_name, type, rules} = member} = Value.fill_member(op, next_model)
     target = Value.fill_target(kind, member, op)

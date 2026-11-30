@@ -63,12 +63,26 @@ defmodule Hologram.Migration.Value do
   @typep scope :: %{args: list(atom), env: Macro.Env.t(), in_fn: boolean}
 
   @type fill :: %{
-          backfill: {:constant, any} | {:computed, %{term: Resolver.resolved(), type: any}},
-          entity: module,
+          optional(:create) => created_rows,
+          required(:backfill) =>
+            {:constant, any} | {:computed, %{term: Resolver.resolved(), type: any}},
+          required(:entity) => module,
+          required(:kind) => :attribute | :relationship,
+          required(:line) => pos_integer,
+          required(:member) => atom,
+          required(:nulls_only) => boolean
+        }
+
+  # What the rows of a create backfill hold: the members it gives, in the order written, then the
+  # ones it leaves out that declare a default. With skip_nil, a row whose every given value is nil
+  # creates none.
+  @type created_rows :: %{columns: list(created_column), skip_nil: boolean, target: module}
+
+  @type created_column :: %{
+          given: boolean,
           kind: :attribute | :relationship,
-          line: pos_integer,
-          member: atom,
-          nulls_only: boolean
+          member: tuple,
+          value: %{term: Resolver.resolved(), type: Resolver.type()}
         }
 
   # The largest position `at` takes: it's rendered into the statement as a literal.
@@ -115,6 +129,19 @@ defmodule Hologram.Migration.Value do
     case op_backfills(op) do
       [backfill | _rest] -> {:ok, backfill}
       [] -> :error
+    end
+  end
+
+  @doc """
+  Returns what the given op fills, as `fills/2` does and with the model right before the op, but a
+  create backfill too, with the rows it makes under :create. Returns nil for an op carrying no
+  backfill.
+  """
+  @spec fill(%{atom => any}, %{atom => any}) :: fill | nil
+  def fill(op, model) do
+    case fetch_backfill(op) do
+      {:ok, backfill} -> build_fill(backfill, op, model, Model.fold_op(model, op))
+      :error -> nil
     end
   end
 
@@ -183,8 +210,13 @@ defmodule Hologram.Migration.Value do
   computed, a computed one resolved against the model right before its op. An entry fills only the
   rows holding nil when its op turns a member required.
 
-  This is the one reading of a file's backfills, for the fold, the renderer and anything running
-  them on a single row.
+  A create backfill is left out, which translating old queued writes rests on: it makes rows of
+  another type, and running a backfill on a single row can't make any. A file moving attributes
+  with one reads here as deleting them, so what an old write holds for them is reported, not
+  carried over. A backfill reading through a link a create backfill makes stays, and finds no row
+  there for an old write. `fill/2` reads a create backfill for the renderer.
+
+  This is the one reading of a file's backfills, for anything running them on a single row.
   """
   @spec fills(list(%{atom => any}), %{atom => any}) :: list(fill)
   def fills(ops, pre_model) do
@@ -515,6 +547,25 @@ defmodule Hologram.Migration.Value do
 
   defp bare_scope(env), do: %{args: [], env: env, in_fn: false}
 
+  defp build_fill(backfill, op, model, next_model) do
+    {kind, member} = fill_member(op, next_model)
+
+    put_created_rows(
+      %{
+        backfill: resolved_backfill(backfill, op, kind, member, model),
+        entity: op.entity,
+        kind: kind,
+        line: op.line,
+        member: op.name,
+        nulls_only: op.op in [:change_attribute, :change_relationship]
+      },
+      backfill,
+      op,
+      member,
+      model
+    )
+  end
+
   # The outermost call, the stage Kernel's pipe passes its left side to. The migration's own pipe
   # is a call of its own.
   defp call_shape({:|>, _meta, [_left, {name, _call_meta, args}]} = pipe, env)
@@ -608,6 +659,16 @@ defmodule Hologram.Migration.Value do
   end
 
   defp create_pair({key, value}, _call, scope), do: {key, expression(value, scope)}
+
+  defp created_column({name, value}, given, entry) do
+    {kind, member} =
+      case List.keyfind(entry.attributes, name, 0) do
+        nil -> {:relationship, List.keyfind(entry.relationships, name, 0)}
+        attribute -> {:attribute, attribute}
+      end
+
+    %{given: given, kind: kind, member: member, value: value}
+  end
 
   # A word imported from Hologram.Query is still the word, and the call check refuses the import.
   defp elixir_imports(env, {name, _arity} = call) do
@@ -1140,26 +1201,33 @@ defmodule Hologram.Migration.Value do
   end
 
   defp prepend_fill(acc, op, model, next_model) do
-    case op_backfills(op) do
-      [] ->
-        acc
-
-      [backfill | _rest] ->
-        {kind, member} = fill_member(op, next_model)
-
-        [
-          %{
-            backfill: resolved_backfill(backfill, op, kind, member, model),
-            entity: op.entity,
-            kind: kind,
-            line: op.line,
-            member: op.name,
-            nulls_only: op.op in [:change_attribute, :change_relationship]
-          }
-          | acc
-        ]
+    case fetch_backfill(op) do
+      {:ok, %__MODULE__{term: {:create, _pairs}}} -> acc
+      {:ok, backfill} -> [build_fill(backfill, op, model, next_model) | acc]
+      :error -> acc
     end
   end
+
+  defp put_created_rows(fill, %__MODULE__{term: {:create, _pairs}}, op, member, model) do
+    %{backfill: {:computed, %{term: {:create, given}}}} = fill
+    {_name, target, opts} = member
+    entry = Map.fetch!(model.entities, target)
+
+    defaults =
+      Resolver.create_defaults!(given, model, op.entity, fill_target(fill.kind, member, op))
+
+    columns =
+      Enum.map(given, &created_column(&1, true, entry)) ++
+        Enum.map(defaults, &created_column(&1, false, entry))
+
+    Map.put(fill, :create, %{
+      columns: columns,
+      skip_nil: opts[:optional] == true,
+      target: target
+    })
+  end
+
+  defp put_created_rows(fill, _backfill, _op, _member, _model), do: fill
 
   # Whether a quote with the given args unquotes its body: true or false as its options spell it,
   # or :unknown when only the compiler can read them, like an attribute. With separate options,

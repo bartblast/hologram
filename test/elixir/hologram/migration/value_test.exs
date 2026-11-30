@@ -32,6 +32,184 @@ defmodule Hologram.Migration.ValueTest do
     term
   end
 
+  describe "fill/2" do
+    setup do
+      pre_model = %{
+        entities: %{
+          MyApp.Address => %{
+            attributes: [
+              {:street, :string, []},
+              {:verified, :boolean, [default: false]},
+              {:zip, :string, [optional: true]}
+            ],
+            relationships: [{:resident, MyApp.User, [optional: true]}],
+            roles: [],
+            uniques: []
+          },
+          MyApp.User => %{
+            attributes: [{:street, :string, [optional: true]}],
+            relationships: [{:address, MyApp.Address, [optional: true]}],
+            roles: [],
+            uniques: []
+          }
+        },
+        roles: %{},
+        user_entity: nil
+      }
+
+      [pre_model: pre_model]
+    end
+
+    defp create_op(opts) do
+      pairs = [resident: {:name, [:id]}, street: {:name, [:street]}]
+
+      %{
+        op: :add_relationship,
+        entity: MyApp.User,
+        name: :home,
+        type: MyApp.Address,
+        opts: Keyword.put(opts, :backfill, %Value{term: {:create, pairs}}),
+        line: 3
+      }
+    end
+
+    test "returns nil for an op carrying no backfill", %{pre_model: pre_model} do
+      op = %{op: :delete_attribute, entity: MyApp.User, name: :street, line: 3}
+
+      assert Value.fill(op, pre_model) == nil
+    end
+
+    test "returns the entry fills/2 has for any other backfill", %{pre_model: pre_model} do
+      op = %{
+        op: :add_attribute,
+        entity: MyApp.User,
+        name: :copy,
+        type: :string,
+        opts: [optional: true, backfill: %Value{term: {:name, [:street]}}],
+        line: 3
+      }
+
+      fill = Value.fill(op, pre_model)
+
+      assert [^fill] = Value.fills([op], pre_model)
+      refute Map.has_key?(fill, :create)
+    end
+
+    test "keeps a create backfill, with the rows it makes", %{pre_model: pre_model} do
+      resident = %{
+        term: {:name, [:id], {:reference, MyApp.User}},
+        type: {:reference, MyApp.User}
+      }
+
+      street = %{term: {:name, [:street], :string}, type: :string}
+
+      op = create_op([])
+
+      assert Value.fill(op, pre_model) == %{
+               backfill:
+                 {:computed,
+                  %{
+                    term: {:create, [resident: resident, street: street]},
+                    type: {:reference, MyApp.Address}
+                  }},
+               create: %{
+                 columns: [
+                   %{
+                     given: true,
+                     kind: :relationship,
+                     member: {:resident, MyApp.User, [optional: true]},
+                     value: resident
+                   },
+                   %{
+                     given: true,
+                     kind: :attribute,
+                     member: {:street, :string, []},
+                     value: street
+                   },
+                   %{
+                     given: false,
+                     kind: :attribute,
+                     member: {:verified, :boolean, [default: false]},
+                     value: %{term: {:value, false, :boolean}, type: :boolean}
+                   }
+                 ],
+                 skip_nil: false,
+                 target: MyApp.Address
+               },
+               entity: MyApp.User,
+               kind: :relationship,
+               line: 3,
+               member: :home,
+               nulls_only: false
+             }
+    end
+
+    test "skips the rows of nils for an optional to-one", %{pre_model: pre_model} do
+      op = create_op(optional: true)
+
+      assert %{create: %{skip_nil: true}} = Value.fill(op, pre_model)
+    end
+
+    test "skips no row for a to-one turning required", %{pre_model: pre_model} do
+      op = %{
+        op: :change_relationship,
+        entity: MyApp.User,
+        name: :address,
+        changes: [
+          optional: false,
+          backfill: %Value{term: {:create, [street: {:name, [:street]}]}}
+        ],
+        line: 3
+      }
+
+      assert %{create: %{skip_nil: false}, nulls_only: true} = Value.fill(op, pre_model)
+    end
+
+    test "leaves a given member's default out", %{pre_model: pre_model} do
+      op =
+        put_in(create_op([]).opts[:backfill], %Value{
+          term: {:create, [street: {:name, [:street]}, verified: {:value, true}]}
+        })
+
+      assert %{create: %{columns: [%{given: true}, %{given: true, value: verified}]}} =
+               Value.fill(op, pre_model)
+
+      assert verified == %{term: {:value, true, :boolean}, type: :boolean}
+    end
+
+    test "stores a default as a value of its type", %{pre_model: pre_model} do
+      pre_model =
+        update_in(
+          pre_model.entities[MyApp.Address].attributes,
+          &[{:height, :float, [default: 1, optional: true]} | &1]
+        )
+
+      op = create_op([])
+
+      assert %{create: %{columns: [_resident, _street, %{value: value}, _verified]}} =
+               Value.fill(op, pre_model)
+
+      assert value === %{term: {:value, 1.0, :float}, type: :float}
+    end
+
+    test "refuses a default its type doesn't hold at the op", %{pre_model: pre_model} do
+      pre_model =
+        update_in(
+          pre_model.entities[MyApp.Address].attributes,
+          &[{:state, :enum, [values: [:draft], default: :live]} | &1]
+        )
+
+      op = create_op([])
+
+      error =
+        assert_raise Hologram.CompileError, fn -> Value.fill(op, pre_model) end
+
+      assert error.message =~
+               "the backfill of :home on MyApp.User (line 3), in the default of :state, which " <>
+                 "its create leaves out, "
+    end
+  end
+
   describe "fills/2" do
     setup do
       pre_model = %{
@@ -213,6 +391,50 @@ defmodule Hologram.Migration.ValueTest do
       assert_raise Hologram.CompileError, ~r/fills a to-many relationship/, fn ->
         Value.fills(ops, pre_model)
       end
+    end
+
+    # Translating old queued writes rests on this: a fill it can't run mustn't reach it.
+    test "leaves a create backfill out", %{pre_model: pre_model} do
+      ops = [
+        %{
+          op: :create_entity,
+          entity: MyApp.Place,
+          line: 3
+        },
+        %{
+          op: :add_attribute,
+          entity: MyApp.Place,
+          name: :label,
+          type: :string,
+          opts: [],
+          line: 4
+        },
+        %{
+          op: :add_relationship,
+          entity: MyApp.Trip,
+          name: :place,
+          type: MyApp.Place,
+          opts: [backfill: %Value{term: {:create, [label: {:name, [:destination]}]}}],
+          line: 5
+        },
+        %{
+          op: :change_relationship,
+          entity: MyApp.Trip,
+          name: :owner,
+          changes: [optional: false, backfill: %Value{term: {:create, [name: {:value, "x"}]}}],
+          line: 6
+        },
+        %{
+          op: :add_attribute,
+          entity: MyApp.Trip,
+          name: :tier,
+          type: :string,
+          opts: [backfill: "standard"],
+          line: 7
+        }
+      ]
+
+      assert [%{member: :tier}] = Value.fills(ops, pre_model)
     end
 
     test "folds across a delete and the cleanup it needs", %{pre_model: pre_model} do
