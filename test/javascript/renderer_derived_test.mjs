@@ -1363,13 +1363,18 @@ describe("Renderer derived fields", () => {
   describe("a field reading a lazy type", () => {
     const UNREADY = "__hologram_unready__";
 
-    const unreadyNames = (term) =>
-      Object.values(fieldOf(term, UNREADY).data)
+    const namesIn = (unready) =>
+      Object.values(unready.data)
         .map(([name]) => name.value)
         .sort();
 
-    const hasUnready = (term) =>
-      Object.hasOwn(term.data, Type.encodeMapKey(Type.atom(UNREADY)));
+    const unreadyNames = (vars) => namesIn(fieldOf(vars, UNREADY));
+
+    const hasUnready = (vars) =>
+      Object.hasOwn(vars.data, Type.encodeMapKey(Type.atom(UNREADY)));
+
+    const structUnreadyNames = (componentStruct) =>
+      namesIn(fieldOf(fieldOf(componentStruct, "__meta__"), "unready"));
 
     const defineRipeWithDependent = (moduleName) =>
       defineComponent(moduleName, {
@@ -1495,8 +1500,87 @@ describe("Renderer derived fields", () => {
       render(statefulNode("MyApp.LazyRipeStruct"));
 
       assert.deepStrictEqual(
-        unreadyNames(ComponentRegistry.getComponentStruct(CID)),
+        structUnreadyNames(ComponentRegistry.getComponentStruct(CID)),
         ["ripe", "ripe_count"],
+      );
+    });
+
+    it("names them under no key the struct doesn't declare", () => {
+      defineRipeWithDependent("MyApp.LazyRipeDeclared");
+
+      render(statefulNode("MyApp.LazyRipeDeclared"));
+
+      const keys = [initStruct, ComponentRegistry.getComponentStruct(CID)].map(
+        (componentStruct) => Object.keys(componentStruct.data).sort(),
+      );
+
+      const declaredKeys = Object.keys(Type.componentStruct().data).sort();
+
+      assert.deepStrictEqual(keys, [declaredKeys, declaredKeys]);
+    });
+
+    it("names the same in the vars and in the struct", () => {
+      defineRipeWithDependent("MyApp.LazyRipeSame");
+
+      render(statefulNode("MyApp.LazyRipeSame"));
+
+      assert.deepStrictEqual(
+        fieldOf(renderedVars, UNREADY),
+        ComponentRegistry.getUnready(ComponentRegistry.getComponentStruct(CID)),
+      );
+    });
+
+    it("names the fields that aren't ready in a struct saved by a build that had no metadata struct", () => {
+      defineRipeWithDependent("MyApp.LazyRipeSaved");
+
+      render(statefulNode("MyApp.LazyRipeSaved"));
+
+      const componentStruct = ComponentRegistry.getComponentStruct(CID);
+      delete componentStruct.data["atom(__meta__)"];
+
+      Renderer.refreshDerived(CID);
+
+      assert.deepStrictEqual(structUnreadyNames(componentStruct), [
+        "ripe",
+        "ripe_count",
+      ]);
+
+      delete componentStruct.data["atom(__meta__)"];
+
+      render(statefulNode("MyApp.LazyRipeSaved"));
+
+      assert.deepStrictEqual(structUnreadyNames(componentStruct), [
+        "ripe",
+        "ripe_count",
+      ]);
+    });
+
+    it("names nothing in the struct of another component", () => {
+      defineRipe("MyApp.LazyRipeOne");
+      defineComponent("MyApp.LazyRipeOther", {});
+
+      const otherCid = Type.bitstring("other_component");
+
+      render(statefulNode("MyApp.LazyRipeOne"));
+
+      ComponentRegistry.putEntry(
+        otherCid,
+        Type.map([
+          [Type.atom("module"), Type.alias("MyApp.LazyRipeOther")],
+          [Type.atom("struct"), Type.componentStruct()],
+        ]),
+      );
+
+      Renderer.refreshDerived(otherCid);
+
+      assert.deepStrictEqual(
+        structUnreadyNames(ComponentRegistry.getComponentStruct(CID)),
+        ["ripe"],
+      );
+
+      assert.deepStrictEqual(
+        structUnreadyNames(ComponentRegistry.getComponentStruct(otherCid)),
+        [],
       );
     });
 
@@ -1512,7 +1596,10 @@ describe("Renderer derived fields", () => {
       assert.deepStrictEqual(names(renderedVar("ripe")), ["cherry", "banana"]);
       assert.deepStrictEqual(renderedVar("ripe_count"), Type.integer(2));
       assert.isFalse(hasUnready(renderedVars));
-      assert.isFalse(hasUnready(ComponentRegistry.getComponentStruct(CID)));
+      assert.deepStrictEqual(
+        structUnreadyNames(ComponentRegistry.getComponentStruct(CID)),
+        [],
+      );
     });
 
     it("names the field that isn't ready in a stateless component's vars", () => {
@@ -1529,7 +1616,10 @@ describe("Renderer derived fields", () => {
 
       render(statefulNode("MyApp.LazyRipeInit"));
 
-      assert.deepStrictEqual(unreadyNames(initStruct), ["ripe", "ripe_count"]);
+      assert.deepStrictEqual(structUnreadyNames(initStruct), [
+        "ripe",
+        "ripe_count",
+      ]);
     });
 
     const defineSearch = (moduleName) =>
@@ -1683,9 +1773,9 @@ describe("Renderer derived fields", () => {
         renderParent("MyApp.PropParent");
 
         assert.deepStrictEqual(unreadyIn("MyApp.PropChild"), ["items"]);
-        assert.deepStrictEqual(unreadyNames(initStruct), ["items"]);
+        assert.deepStrictEqual(structUnreadyNames(initStruct), ["items"]);
         assert.deepStrictEqual(
-          unreadyNames(ComponentRegistry.getComponentStruct(CID)),
+          structUnreadyNames(ComponentRegistry.getComponentStruct(CID)),
           ["items"],
         );
       });
@@ -1754,7 +1844,10 @@ describe("Renderer derived fields", () => {
 
         renderParent("MyApp.PropFieldParent");
 
-        assert.deepStrictEqual(unreadyNames(initStruct), ["items", "size"]);
+        assert.deepStrictEqual(structUnreadyNames(initStruct), [
+          "items",
+          "size",
+        ]);
 
         assert.deepStrictEqual(unreadyIn("MyApp.PropFieldChild"), [
           "items",
@@ -2080,7 +2173,10 @@ describe("Renderer derived fields", () => {
           ["cherry", "banana"],
         );
         assert.deepStrictEqual(unreadyIn("MyApp.PropSwapChild"), []);
-        assert.isFalse(hasUnready(ComponentRegistry.getComponentStruct(CID)));
+        assert.deepStrictEqual(
+          structUnreadyNames(ComponentRegistry.getComponentStruct(CID)),
+          [],
+        );
       });
 
       it("keeps the prop not ready when the fields are computed again before an action", () => {
@@ -2121,7 +2217,10 @@ describe("Renderer derived fields", () => {
         );
 
         sinon.assert.calledOnceWithExactly(refreshDerived, CID);
-        assert.deepStrictEqual(unreadyNames(actionStruct), ["items", "size"]);
+        assert.deepStrictEqual(structUnreadyNames(actionStruct), [
+          "items",
+          "size",
+        ]);
       });
 
       it("names the prop of the latest render when that render raised", () => {
@@ -2148,7 +2247,10 @@ describe("Renderer derived fields", () => {
         ]);
 
         renderParent("MyApp.PropRaisingParent");
-        assert.isFalse(hasUnready(ComponentRegistry.getComponentStruct(CID)));
+        assert.deepStrictEqual(
+          structUnreadyNames(ComponentRegistry.getComponentStruct(CID)),
+          [],
+        );
 
         raises = true;
         record = reads("ripe");
@@ -2158,7 +2260,7 @@ describe("Renderer derived fields", () => {
         Renderer.refreshDerived(CID);
 
         assert.deepStrictEqual(
-          unreadyNames(ComponentRegistry.getComponentStruct(CID)),
+          structUnreadyNames(ComponentRegistry.getComponentStruct(CID)),
           ["items", "size"],
         );
       });
@@ -2193,7 +2295,7 @@ describe("Renderer derived fields", () => {
         assert.throw(() => renderParent("MyApp.PropKeptParent"));
 
         assert.deepStrictEqual(
-          unreadyNames(ComponentRegistry.getComponentStruct(CID)),
+          structUnreadyNames(ComponentRegistry.getComponentStruct(CID)),
           ["size"],
         );
       });
@@ -2205,7 +2307,10 @@ describe("Renderer derived fields", () => {
         carryRipe(["r1"]);
         Renderer.refreshDerived(CID);
 
-        assert.isFalse(hasUnready(ComponentRegistry.getComponentStruct(CID)));
+        assert.deepStrictEqual(
+          structUnreadyNames(ComponentRegistry.getComponentStruct(CID)),
+          [],
+        );
       });
 
       it("leaves a prop from a context and one holding its default ready", () => {

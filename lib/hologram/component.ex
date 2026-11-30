@@ -4,6 +4,7 @@ defmodule Hologram.Component do
   alias Hologram.Compiler.AST
   alias Hologram.Component
   alias Hologram.Component.Derived
+  alias Hologram.Component.Metadata
   alias Hologram.Component.ReadyCheck
   alias Hologram.Realtime.Channel
   alias Hologram.Server
@@ -15,7 +16,8 @@ defmodule Hologram.Component do
             next_command: nil,
             next_page: nil,
             props: %{},
-            state: %{}
+            state: %{},
+            __meta__: %Metadata{}
 
   defmodule Action do
     defstruct delay: 0, name: nil, params: %{}, target: nil
@@ -41,7 +43,8 @@ defmodule Hologram.Component do
           next_command: Command.t() | nil,
           next_page: module | {module, keyword},
           props: %{atom => any},
-          state: %{atom => any}
+          state: %{atom => any},
+          __meta__: Metadata.t()
         }
 
   @doc """
@@ -336,7 +339,7 @@ defmodule Hologram.Component do
       quote do
         vars
         |> var!()
-        |> Hologram.Component.ready?(unquote(name))
+        |> Hologram.Component.ready_in_vars?(unquote(name))
       end
     else
       raise Hologram.CompileError,
@@ -352,12 +355,19 @@ defmodule Hologram.Component do
   Returns whether the given derived field or prop of the given component struct is ready, as
   `ready?(component, :products)` in an action. See `ready?/1`.
   """
-  @spec ready?(Component.t() | map, atom) :: boolean
-  def ready?(component, name) when is_map(component) and is_atom(name) do
-    # The renderer puts the names of the props and fields that aren't ready under this key, in the
-    # vars a template gets and the struct an action gets, only when there are any. The server answers
-    # every query in full, so it never puts any.
-    not (component
+  @spec ready?(Component.t(), atom) :: boolean
+  def ready?(%Component{} = component, name) when is_atom(name) do
+    # The client renderer puts the names of the props and fields that aren't ready here. The server
+    # answers every query in full, so it never puts any.
+    not Map.has_key?(component.__meta__.unready, name)
+  end
+
+  @doc false
+  @spec ready_in_vars?(map, atom) :: boolean
+  def ready_in_vars?(vars, name) when is_map(vars) and is_atom(name) do
+    # The client renderer puts the names ready?/2 reads from the struct under this key in the vars a
+    # template gets, only when there are any.
+    not (vars
          |> Map.get(:__hologram_unready__, %{})
          |> Map.has_key?(name))
   end

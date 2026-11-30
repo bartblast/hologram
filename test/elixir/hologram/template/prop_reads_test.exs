@@ -99,12 +99,7 @@ defmodule Hologram.Template.PropReadsTest do
     end
 
     test "a readiness check" do
-      assert reads("<MyComponent a={ready?(:x)} b={ready?(vars, :x)} c={ready?(vars, @y)} />") ==
-               [
-                 {"a", nil},
-                 {"b", nil},
-                 {"c", [:y]}
-               ]
+      assert reads("<MyComponent a={ready?(:x)} b={ready?(@y)} />") == [{"a", nil}, {"b", [:y]}]
     end
   end
 

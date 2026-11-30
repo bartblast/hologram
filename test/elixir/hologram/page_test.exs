@@ -4,6 +4,7 @@ defmodule Hologram.PageTest do
   import Hologram.Page
 
   alias Hologram.Component
+  alias Hologram.Component.Metadata
   alias Hologram.Server
   alias Hologram.Test.Fixtures.Page.Module1
   alias Hologram.Test.Fixtures.Page.Module17
@@ -453,7 +454,7 @@ defmodule Hologram.PageTest do
 
       assert module.action(:run, %{}, %Component{}).state == %{ready: true}
 
-      component = Map.put(%Component{}, :__hologram_unready__, %{items: true})
+      component = %Component{__meta__: %Metadata{unready: %{items: true}}}
 
       assert module.action(:run, %{}, component).state == %{ready: false}
     end

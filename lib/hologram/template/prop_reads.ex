@@ -142,12 +142,6 @@ defmodule Hologram.Template.PropReads do
     Map.get(scope, :vars, MapSet.new([name]))
   end
 
-  # Whether a field is ready is always known, unlike the field itself.
-  defp reads({:ready?, _meta, [{:vars, _vars_meta, context}, name]}, scope)
-       when is_atom(context) do
-    reads(name, scope)
-  end
-
   # A loop variable of this name hides the template's vars.
   defp reads({:vars, _meta, context}, scope) when is_atom(context) do
     Map.get(scope, :vars, :all)

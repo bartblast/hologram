@@ -127,8 +127,8 @@ const STYLE_TEXT_ESCAPES = {
 // One character class over the keys above, so the replace is a single pass.
 const STYLE_TEXT_ESCAPABLE_CHARS = /[\\"'\n\r\f\0<]/g;
 
-// The key the names of the props and derived fields that aren't ready are put under, in the vars a
-// template gets and the struct an action gets (see Hologram.Component.ready?/2).
+// The key the names of the props and derived fields that aren't ready are put under in the vars a
+// template gets (see Hologram.Component.ready_in_vars?/2).
 const UNREADY_KEY = "__hologram_unready__";
 
 // The tag names whose case the HTML parser restores inside <svg>. Everywhere else a tag name has
@@ -1108,7 +1108,7 @@ export default class Renderer {
           Type.keywordList([[Type.atom("expression"), Type.tuple([value])]]),
         ]);
 
-        return unreadyMap !== null && Type.encodeMapKey(name) in unreadyMap.data
+        return Type.encodeMapKey(name) in unreadyMap.data
           ? Renderer.#markPropUnready(propDom)
           : propDom;
       }),
@@ -2085,7 +2085,7 @@ export default class Renderer {
   // map per render, the catch nothing until something raises.
   // The new error carries the KeyError's stacktrace, as the server's reraise does, since that's
   // where the template's own frame is - a raise from here would only see the renderer's.
-  // Deps: [:maps.get/2, :maps.put/3]
+  // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
   static #evaluateTemplate(moduleProxy, vars) {
     const markedVars = Erlang_Maps["put/3"](
       Type.atom("__hologram_vars__"),
@@ -2121,7 +2121,7 @@ export default class Renderer {
 
     // The names recorded with its props are this template's own, while what it renders as slot
     // content is rendered by another component, so they are looked up here.
-    const unreadyMap = Renderer.#getUnreadyMap(vars);
+    const unreadyMap = Erlang_Maps["get/3"](Type.atom(UNREADY_KEY), vars, null);
 
     return unreadyMap === null
       ? dom
@@ -2382,13 +2382,6 @@ export default class Renderer {
     }
 
     return moduleProxy.__stateDefaults__;
-  }
-
-  // The unready map of the given vars or component struct (see #unreadyMap), or null when every prop
-  // and field is ready.
-  // Deps: [:maps.get/3]
-  static #getUnreadyMap(map) {
-    return Erlang_Maps["get/3"](Type.atom(UNREADY_KEY), map, null);
   }
 
   // autofocus is a boolean attribute, so its presence is what counts: a bare attribute renders as
@@ -2899,17 +2892,17 @@ export default class Renderer {
         unready,
       );
 
-      const initialComponentStruct = Renderer.#withUnready(
-        Type.componentStruct({
-          derived: Erlang_Maps["merge/2"](
-            computedBeforeInit,
-            Renderer.#notComputed(afterInit),
-          ),
-          props,
-          state: stateDefaults,
+      const initialComponentStruct = Type.componentStruct({
+        derived: Erlang_Maps["merge/2"](
+          computedBeforeInit,
+          Renderer.#notComputed(afterInit),
+        ),
+        meta: Type.componentMetadataStruct({
+          unready: Renderer.#unreadyMap(unready),
         }),
-        Renderer.#unreadyMap(unready),
-      );
+        props,
+        state: stateDefaults,
+      });
 
       let componentStruct = moduleProxy["init/2"](
         props,
@@ -2943,6 +2936,14 @@ export default class Renderer {
       componentStruct = Erlang_Maps["put/3"](
         Type.atom("derived"),
         derived,
+        componentStruct,
+      );
+
+      // Put anew as the derived fields are, so that the struct init/2 got keeps the names that agree
+      // with the derived fields it holds.
+      componentStruct = Erlang_Maps["put/3"](
+        Type.atom("__meta__"),
+        Type.componentMetadataStruct({unready: Renderer.#unreadyMap(unready)}),
         componentStruct,
       );
 
@@ -4276,7 +4277,7 @@ export default class Renderer {
       pageComponentStruct,
     );
 
-    const unreadyMap = Renderer.#getUnreadyMap(pageComponentStruct);
+    const unreadyMap = ComponentRegistry.getUnready(pageComponentStruct);
 
     const vars = Renderer.#withUnready(
       Erlang_Maps["merge/2"](
@@ -4696,13 +4697,8 @@ export default class Renderer {
     );
   }
 
-  // The given unready set of names as the map Hologram.Component.ready?/2 reads, or null when
-  // every prop and field is ready.
+  // The given unready set of names as the map Hologram.Component.ready?/2 reads.
   static #unreadyMap(unready) {
-    if (unready.size === 0) {
-      return null;
-    }
-
     return Type.map(
       [...unready].map((name) => [Type.atom(name), Type.boolean(true)]),
     );
@@ -4711,25 +4707,22 @@ export default class Renderer {
   // The set of the names of the props the given component struct holds that aren't ready. Derived
   // fields never go by the name of a prop, so the names of props can be told from theirs.
   static #unreadyPropNames(componentStruct, props) {
-    const unreadyMap = Renderer.#getUnreadyMap(componentStruct);
+    const unreadyMap = ComponentRegistry.getUnready(componentStruct);
 
-    const names =
-      unreadyMap === null
-        ? []
-        : Object.entries(unreadyMap.data)
-            .filter(([key]) => key in props.data)
-            .map(([_key, [name]]) => name.value);
+    const names = Object.entries(unreadyMap.data)
+      .filter(([key]) => key in props.data)
+      .map(([_key, [name]]) => name.value);
 
     return new Set(names);
   }
 
-  // The given vars or component struct with the given unready map put in (see #unreadyMap), as
-  // Hologram.Component.ready?/2 reads it, or as they are when it is null.
+  // The given vars with the given unready map put in (see #unreadyMap), as
+  // Hologram.Component.ready_in_vars?/2 reads it, or as they are when it is empty.
   // Deps: [:maps.put/3]
-  static #withUnready(map, unreadyMap) {
-    return unreadyMap === null
-      ? map
-      : Erlang_Maps["put/3"](Type.atom(UNREADY_KEY), unreadyMap, map);
+  static #withUnready(vars, unreadyMap) {
+    return Object.keys(unreadyMap.data).length === 0
+      ? vars
+      : Erlang_Maps["put/3"](Type.atom(UNREADY_KEY), unreadyMap, vars);
   }
 
   // Based on undefined_var_message/3

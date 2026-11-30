@@ -7,6 +7,7 @@ defmodule Hologram.ComponentTest do
   alias Hologram.Component
   alias Hologram.Component.Action
   alias Hologram.Component.Command
+  alias Hologram.Component.Metadata
   alias Hologram.Reflection
   alias Hologram.Server
   alias Hologram.Server.Broadcast
@@ -2370,15 +2371,52 @@ defmodule Hologram.ComponentTest do
     end
 
     test "is false for a field named as not ready" do
-      component = Map.put(%Component{}, :__hologram_unready__, %{items: true})
+      component = %Component{__meta__: %Metadata{unready: %{items: true}}}
 
       refute ready?(component, :items)
     end
 
     test "is true for a field other than the ones named as not ready" do
-      component = Map.put(%Component{}, :__hologram_unready__, %{items: true})
+      component = %Component{__meta__: %Metadata{unready: %{items: true}}}
 
       assert ready?(component, :label)
+    end
+
+    test "agrees with ready?/1 on the same names" do
+      {:module, module, _binary, _result} =
+        defmodule ReadyInBoth do
+          use Hologram.Component
+
+          @impl Component
+          def template do
+            ~HOLO"{ready?(:items)} {ready?(:label)}"
+          end
+        end
+
+      unready = %{items: true}
+      component = %Component{__meta__: %Metadata{unready: unready}}
+
+      assert module.template().(%{__hologram_unready__: unready}) == [
+               expression: {ready?(component, :items)},
+               text: " ",
+               expression: {ready?(component, :label)}
+             ]
+    end
+
+    test "raises for a map that isn't a component struct" do
+      assert_error FunctionClauseError, ~r/ready\?\/2/, fn ->
+        %{__hologram_unready__: %{items: true}}
+        |> wrap_term()
+        |> ready?(:items)
+      end
+    end
+
+    test "a struct with names that aren't ready inspects as a component struct" do
+      component = %Component{__meta__: %Metadata{unready: %{items: true}}}
+
+      assert component
+             |> inspect()
+             |> String.starts_with?("%Hologram.Component{")
     end
   end
 

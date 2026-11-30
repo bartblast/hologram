@@ -200,6 +200,31 @@ describe("ComponentRegistry", () => {
     });
   });
 
+  describe("getUnready()", () => {
+    it("gets the map of the names that aren't ready", () => {
+      const unready = Type.map([[Type.atom("a"), Type.boolean(true)]]);
+
+      const componentStruct = Type.componentStruct({
+        meta: Type.componentMetadataStruct({unready}),
+      });
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getUnready(componentStruct),
+        unready,
+      );
+    });
+
+    it("gets an empty map for a struct saved by a build that had no metadata struct", () => {
+      const componentStruct = Type.componentStruct();
+      delete componentStruct.data["atom(__meta__)"];
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getUnready(componentStruct),
+        Type.map(),
+      );
+    });
+  });
+
   describe("isCidRegistered()", () => {
     it("is registered", () => {
       assert.isTrue(ComponentRegistry.isCidRegistered(cid2));
@@ -311,7 +336,6 @@ describe("ComponentRegistry", () => {
 
     it("puts the map of the fields that aren't ready, and drops it once all are ready", () => {
       const unready = Type.map([[Type.atom("double"), Type.boolean(true)]]);
-      const key = Type.atom("__hologram_unready__");
 
       ComponentRegistry.entries = Type.map([
         [
@@ -326,18 +350,105 @@ describe("ComponentRegistry", () => {
       ComponentRegistry.putComponentDerived(cid3, newDerived, unready);
 
       assert.deepStrictEqual(
-        Erlang_Maps["get/2"](key, ComponentRegistry.getComponentStruct(cid3)),
+        ComponentRegistry.getUnready(
+          ComponentRegistry.getComponentStruct(cid3),
+        ),
         unready,
       );
 
       ComponentRegistry.putComponentDerived(cid3, newDerived);
 
       assert.deepStrictEqual(
-        Erlang_Maps["is_key/2"](
-          key,
+        ComponentRegistry.getUnready(
           ComponentRegistry.getComponentStruct(cid3),
         ),
-        Type.boolean(false),
+        Type.map(),
+      );
+    });
+
+    it("leaves the fields of another component sharing the metadata struct ready", () => {
+      const meta = Type.componentMetadataStruct();
+      const struct1 = Type.componentStruct({meta, state: state3});
+      const struct2 = Type.componentStruct({meta, state: state3});
+
+      const entries = [
+        [cid3, struct1],
+        [cid4, struct2],
+      ].map(([cid, struct]) => [
+        cid,
+        Type.map([
+          [Type.atom("module"), module3],
+          [Type.atom("struct"), struct],
+        ]),
+      ]);
+
+      ComponentRegistry.entries = Type.map(entries);
+
+      ComponentRegistry.putComponentDerived(
+        cid3,
+        newDerived,
+        Type.map([[Type.atom("double"), Type.boolean(true)]]),
+      );
+
+      assert.deepStrictEqual(ComponentRegistry.getUnready(struct2), Type.map());
+      assert.deepStrictEqual(meta, Type.componentMetadataStruct());
+    });
+
+    it("puts the derived fields and the names that aren't ready in a copy of the struct together", () => {
+      const unready = Type.map([[Type.atom("double"), Type.boolean(true)]]);
+      const componentStruct = Type.componentStruct({state: state3});
+
+      const copy = Erlang_Maps["put/3"](
+        Type.atom("state"),
+        Type.map(),
+        componentStruct,
+      );
+
+      ComponentRegistry.entries = Type.map([
+        [
+          cid3,
+          Type.map([
+            [Type.atom("module"), module3],
+            [Type.atom("struct"), componentStruct],
+          ]),
+        ],
+      ]);
+
+      ComponentRegistry.putComponentDerived(cid3, newDerived, unready);
+
+      assert.deepStrictEqual(
+        copy,
+        Type.componentStruct({
+          derived: newDerived,
+          meta: Type.componentMetadataStruct({unready}),
+        }),
+      );
+    });
+
+    it("puts the metadata struct in a struct saved by a build that had none", () => {
+      const unready = Type.map([[Type.atom("double"), Type.boolean(true)]]);
+      const componentStruct = Type.componentStruct({state: state3});
+      delete componentStruct.data["atom(__meta__)"];
+
+      ComponentRegistry.entries = Type.map([
+        [
+          cid3,
+          Type.map([
+            [Type.atom("module"), module3],
+            [Type.atom("struct"), componentStruct],
+          ]),
+        ],
+      ]);
+
+      ComponentRegistry.putComponentDerived(cid3, newDerived, unready);
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getComponentStruct(cid3),
+        Type.componentStruct({
+          derived: newDerived,
+          meta: Type.componentMetadataStruct({unready}),
+          state: state3,
+        }),
       );
     });
   });
@@ -437,7 +548,6 @@ describe("ComponentRegistry", () => {
 
     it("puts the map of the props that aren't ready in place of the earlier one", () => {
       const unready = Type.map([[Type.atom("prop_b"), Type.boolean(true)]]);
-      const key = Type.atom("__hologram_unready__");
 
       ComponentRegistry.entries = Type.map([
         [cid3, buildEntry(module3, emittedContext3, state3)],
@@ -446,24 +556,40 @@ describe("ComponentRegistry", () => {
       ComponentRegistry.putComponentProps(cid3, newProps, unready);
 
       assert.deepStrictEqual(
-        Erlang_Maps["get/2"](key, ComponentRegistry.getComponentStruct(cid3)),
+        ComponentRegistry.getUnready(
+          ComponentRegistry.getComponentStruct(cid3),
+        ),
         unready,
       );
 
       ComponentRegistry.putComponentProps(cid3, newProps);
 
       assert.deepStrictEqual(
-        Erlang_Maps["is_key/2"](
-          key,
+        ComponentRegistry.getUnready(
           ComponentRegistry.getComponentStruct(cid3),
         ),
-        Type.boolean(false),
+        Type.map(),
+      );
+    });
+
+    it("puts the metadata struct in a struct saved by a build that had none", () => {
+      const entry = buildEntry(module3, emittedContext3, state3);
+      delete entry.data["atom(struct)"][1].data["atom(__meta__)"];
+
+      ComponentRegistry.entries = Type.map([[cid3, entry]]);
+      ComponentRegistry.putComponentProps(cid3, newProps);
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getComponentStruct(cid3),
+        Type.componentStruct({
+          emittedContext: emittedContext3,
+          props: newProps,
+          state: state3,
+        }),
       );
     });
 
     it("keeps the names of derived fields that aren't ready, not those of earlier props", () => {
-      const key = Type.atom("__hologram_unready__");
-
       ComponentRegistry.entries = Type.map([
         [cid3, buildEntry(module3, emittedContext3, state3)],
       ]);
@@ -484,7 +610,9 @@ describe("ComponentRegistry", () => {
       );
 
       assert.deepStrictEqual(
-        Erlang_Maps["get/2"](key, ComponentRegistry.getComponentStruct(cid3)),
+        ComponentRegistry.getUnready(
+          ComponentRegistry.getComponentStruct(cid3),
+        ),
         Type.map([
           [Type.atom("field_a"), Type.boolean(true)],
           [Type.atom("prop_b"), Type.boolean(true)],
@@ -494,7 +622,9 @@ describe("ComponentRegistry", () => {
       ComponentRegistry.putComponentProps(cid3, newProps);
 
       assert.deepStrictEqual(
-        Erlang_Maps["get/2"](key, ComponentRegistry.getComponentStruct(cid3)),
+        ComponentRegistry.getUnready(
+          ComponentRegistry.getComponentStruct(cid3),
+        ),
         Type.map([[Type.atom("field_a"), Type.boolean(true)]]),
       );
     });
