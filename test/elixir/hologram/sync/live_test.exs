@@ -16,11 +16,13 @@ defmodule Hologram.Sync.LiveTest do
   alias Hologram.DB.Oplog
   alias Hologram.Entity
   alias Hologram.Policy.Edges
+  alias Hologram.Sync.Fill
   alias Hologram.Sync.Frame
   alias Hologram.Sync.PackedIds
   alias Hologram.Sync.Sessions
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module30
+  alias Hologram.Test.Fixtures.Entity.Module59, as: LazyModule
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module17, as: PolicyModule17
   alias Hologram.Test.Fixtures.Policy.Module18, as: PolicyModule18
@@ -735,6 +737,38 @@ defmodule Hologram.Sync.LiveTest do
              }
 
       assert parts[context.bob].written == %{}
+    end
+
+    test "names every attribute of a lazy type's row a later batch wrote", context do
+      row = create!(LazyModule, name: "shoes")
+      behind = create!(LazyModule, name: "hats")
+      DB.update!(LazyModule, row.id, name: "boots")
+
+      {[updated], _read_seq} = Fill.read_held_rows_now(LazyModule, [row.id], nil, nil, [])
+
+      effects = [
+        effect(:patch_entity, LazyModule, row.id, %{"name" => "boots"},
+          seq: updated.server_updated_seq
+        ),
+        effect(:patch_entity, LazyModule, behind.id, %{"name" => "hats"}, seq: 1)
+      ]
+
+      parts = parts(effects, context.sessions, context.edges, [LazyModule], @place)
+      part = Map.fetch!(parts, nil)
+
+      assert part.written == %{
+               row.id => MapSet.new(["name", "server_updated_seq"]),
+               behind.id =>
+                 MapSet.new([
+                   "created_at",
+                   "name",
+                   "server_created_at",
+                   "server_created_seq",
+                   "server_updated_at",
+                   "server_updated_seq",
+                   "updated_at"
+                 ])
+             }
     end
 
     test "counts a batch towards its replica's number whatever type its effect is of", context do
