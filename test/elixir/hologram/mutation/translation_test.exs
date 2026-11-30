@@ -57,11 +57,12 @@ defmodule Hologram.Mutation.TranslationTest do
     %{
       "op" => "update",
       "type" => Keyword.get(opts, :type, @label),
-      "id" => "1",
+      "id" => Keyword.get(opts, :id, "1"),
       "data" => data,
       "based_on" => Keyword.get(opts, :based_on, %{}),
       "deltas" => Keyword.get(opts, :deltas),
-      "stamp" => 5
+      "stamp" => 5,
+      "was" => Keyword.get(opts, :was)
     }
   end
 
@@ -679,6 +680,12 @@ defmodule Hologram.Mutation.TranslationTest do
     }
   end
 
+  defp joined_link(relationship, target_id) do
+    relationship
+    |> link(target_id)
+    |> Map.put("same_call", true)
+  end
+
   defp add(name, type, opts),
     do: %{op: :add_attribute, entity: Task, name: name, type: type, opts: opts, line: 1}
 
@@ -912,6 +919,584 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([update(%{"stage" => "many"})]), steps(ops))
 
     assert info.left_out == %{"0" => %{"stage" => "many"}}
+  end
+
+  defp widen(name, target \\ Label), do: change_relationship(name, type: [target])
+
+  defp change_relationship(name, changes),
+    do: %{op: :change_relationship, entity: Task, name: name, changes: changes}
+
+  test "turns an old create setting a to-one widened since into the create and a link" do
+    writes = [create(%{"board_id" => "7", "stage" => "a"}), update(%{"stage" => "b"})]
+
+    assert {:ok, %{"writes" => [created, link, updated]}, info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert created == create(%{"stage" => "a"})
+    assert link == link("board", "7")
+    assert updated == Enum.at(writes, 1)
+
+    assert info == %{
+             leads: %{},
+             left_out: %{},
+             names: %{
+               "0" => %{"board" => "board_id"},
+               "1" => %{"board" => "board_id"}
+             },
+             positions: [0, 0, 1]
+           }
+  end
+
+  test "turns an old update setting a to-one widened since into the update and a link of its call" do
+    writes = [
+      update(%{"board_id" => "7", "stage" => "a"}, based_on: %{"board_id" => 2, "stage" => 3}),
+      edge("add_relationship", same_call: true)
+    ]
+
+    assert {:ok, %{"writes" => [updated, link, follower]}, info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert updated["data"] == %{"stage" => "a"}
+    assert updated["based_on"] == %{"stage" => 3}
+    assert link == joined_link("board", "7")
+    assert follower == Enum.at(writes, 1)
+    assert info.positions == [0, 0, 1]
+    assert info.left_out == %{}
+  end
+
+  test "turns an old update setting only a to-one widened since into the link alone" do
+    writes = [
+      update(%{"stage" => "a"}),
+      update(%{"board_id" => "7"}),
+      edge("add_relationship", same_call: true)
+    ]
+
+    assert {:ok, %{"writes" => [_updated, link, follower]}, info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert link == link("board", "7")
+    assert follower == Enum.at(writes, 2)
+    assert info.positions == [0, 1, 2]
+    assert info.leads == %{}
+    assert info.left_out == %{}
+  end
+
+  test "keeps the update of a link whose amounts still move" do
+    write = update(%{"board_id" => "7"}, deltas: %{"tally" => 1})
+
+    assert {:ok, %{"writes" => [updated, link]}, _info} =
+             translate(batch([write]), steps([widen(:board)]))
+
+    assert updated["deltas"] == %{"tally" => 1}
+    assert link["same_call"] == true
+  end
+
+  test "drops an old update emptied by a later step, its link opening the call" do
+    write = update(%{"board_id" => "7", "stage" => "a"})
+
+    assert {:ok, %{"writes" => [link]}, info} =
+             translate(batch([write]), steps([widen(:board), delete(:stage)]))
+
+    assert link == link("board", "7")
+    assert info.positions == [0]
+    assert info.left_out == %{"0" => %{"stage" => "a"}}
+  end
+
+  test "turns an old update setting only two to-ones widened since into the links of one call" do
+    board_2 = %{op: :add_relationship, entity: Task, name: :board_2, type: Label, opts: []}
+    model = Model.fold_op(@old_model, board_2)
+    write = update(%{"board_id" => "7", "board_2_id" => "8"})
+
+    assert {:ok, %{"writes" => [first, second]}, info} =
+             translate(batch([write]), steps([widen(:board), widen(:board_2)], model))
+
+    assert first == link("board_2", "8")
+    assert second == joined_link("board", "7")
+    assert info.positions == [0, 0]
+  end
+
+  test "leaves out the nil an old write sets a to-one widened since to" do
+    writes = [
+      create(%{"board_id" => nil, "stage" => "a"}),
+      update(%{"board_id" => nil, "stage" => "b"}),
+      update(%{"board_id" => nil}, based_on: %{"board_id" => 2})
+    ]
+
+    assert {:ok, %{"writes" => [created, updated]}, info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert created["data"] == %{"stage" => "a"}
+    assert updated["data"] == %{"stage" => "b"}
+    assert info.positions == [0, 1]
+
+    assert info.left_out == %{"1" => %{"board_id" => nil}, "2" => %{"board_id" => nil}}
+  end
+
+  test "leaves out no nil an old create sent of a deleted or withheld field" do
+    ops = [
+      @rename_stage,
+      delete(:phase),
+      %{
+        op: :change_attribute,
+        entity: Task,
+        name: :signed_by,
+        changes: [server_only: true]
+      }
+    ]
+
+    writes = [
+      create(%{"signed_by" => nil, "stage" => nil}),
+      create(%{"signed_by" => "ann", "stage" => nil}),
+      update(%{"signed_by" => nil, "stage" => nil, "state" => "open"})
+    ]
+
+    assert {:ok, %{"writes" => [created, _created, updated]}, info} =
+             translate(batch(writes), steps(ops))
+
+    assert created["data"] == %{}
+    assert updated["data"] == %{"state" => "open"}
+
+    assert info.left_out == %{
+             "1" => %{"signed_by" => "ann"},
+             "2" => %{"signed_by" => nil, "stage" => nil}
+           }
+  end
+
+  test "judges the nil an old create sent by the value it sent, not by what a fill made of it" do
+    ops = [
+      %{
+        op: :change_attribute,
+        entity: Task,
+        name: :stage,
+        changes: [optional: false, backfill: "filled"],
+        line: 1
+      },
+      delete(:stage)
+    ]
+
+    model =
+      Model.fold_op(@old_model, %{
+        op: :change_attribute,
+        entity: Task,
+        name: :stage,
+        changes: [optional: true]
+      })
+
+    assert {:ok, %{"writes" => [created]}, info} =
+             translate(batch([create(%{"stage" => nil})]), steps(ops, model))
+
+    assert created["data"] == %{}
+    assert info.left_out == %{}
+  end
+
+  defp removal(relationship, target_id),
+    do: %{link(relationship, target_id) | "op" => "delete_relationship"}
+
+  defp joined_removal(relationship, target_id) do
+    relationship
+    |> removal(target_id)
+    |> Map.put("same_call", true)
+  end
+
+  test "turns an old update moving a to-one widened since into the link and the removal of its call" do
+    writes = [
+      update(%{"board_id" => "8", "stage" => "a"},
+        based_on: %{"board_id" => 2},
+        was: %{"board_id" => "7"}
+      ),
+      edge("add_relationship", same_call: true)
+    ]
+
+    assert {:ok, %{"writes" => [updated, link, removal, follower]}, info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert updated["data"] == %{"stage" => "a"}
+    assert updated["based_on"] == %{}
+    assert updated["was"] == %{}
+    assert link == joined_link("board", "8")
+    assert removal == joined_removal("board", "7")
+    assert follower == Enum.at(writes, 1)
+
+    assert info == %{
+             leads: %{},
+             left_out: %{},
+             names: %{"0" => %{"board" => "board_id"}, "1" => %{"board" => "board_id"}},
+             positions: [0, 0, 0, 1]
+           }
+  end
+
+  test "turns an old update only moving a to-one widened since into the link leading the removal" do
+    write = update(%{"board_id" => "8"}, was: %{"board_id" => "7"})
+
+    assert {:ok, %{"writes" => [link, removal]}, info} =
+             translate(batch([write]), steps([widen(:board)]))
+
+    assert link == link("board", "8")
+    assert removal == joined_removal("board", "7")
+    assert info.leads == %{}
+    assert info.positions == [0, 0]
+  end
+
+  test "turns an old update clearing a to-one widened since into the removal" do
+    writes = [
+      update(%{"board_id" => nil}, was: %{"board_id" => "7"}),
+      edge("add_relationship", same_call: true),
+      update(%{"board_id" => nil, "stage" => "a"}, was: %{"board_id" => "8"})
+    ]
+
+    assert {:ok, %{"writes" => [removal_1, follower, updated, removal_2]}, info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert removal_1 == removal("board", "7")
+    assert follower == Enum.at(writes, 1)
+    assert updated["data"] == %{"stage" => "a"}
+    assert removal_2 == joined_removal("board", "8")
+    assert info.leads == %{}
+    assert info.left_out == %{}
+    assert info.positions == [0, 1, 2, 2]
+  end
+
+  test "removes no target an old update of a to-one widened since doesn't move it off" do
+    writes = [
+      update(%{"board_id" => "7"}, was: %{"board_id" => "7"}),
+      update(%{"board_id" => "7"}, was: %{"board_id" => nil}),
+      update(%{"board_id" => nil}, was: %{"board_id" => nil})
+    ]
+
+    assert {:ok, %{"writes" => [link_1, link_2]}, info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert link_1 == link("board", "7")
+    assert link_2 == link("board", "7")
+    assert info.left_out == %{}
+    assert info.positions == [0, 1]
+  end
+
+  test "keeps the writes joined to an old update clearing a to-one widened since that held nothing" do
+    writes = [
+      update(%{"board_id" => nil}, was: %{"board_id" => nil}),
+      edge("add_relationship", same_call: true)
+    ]
+
+    assert {:ok, %{"writes" => [follower]}, info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert follower == edge("add_relationship")
+    assert info.leads == %{0 => 0}
+    assert info.positions == [1]
+  end
+
+  test "moves the link of a to-one widened since with each old update of a batch moving it" do
+    writes = [
+      create(%{"board_id" => "7"}),
+      update(%{"board_id" => "8"}, was: %{"board_id" => "7"}),
+      update(%{"board_id" => "9"}, was: %{"board_id" => "8"})
+    ]
+
+    assert {:ok, %{"writes" => [_created | edges]}, _info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert edges == [
+             link("board", "7"),
+             link("board", "8"),
+             joined_removal("board", "7"),
+             link("board", "9"),
+             joined_removal("board", "8")
+           ]
+  end
+
+  test "takes the previous target of a to-one through the renames before and after its widen" do
+    ops = [
+      %{op: :rename_relationship, entity: Task, from: :board, to: :panel},
+      %{op: :rename_relationship, entity: Task, from: :panel, to: :pane},
+      widen(:pane),
+      %{op: :rename_relationship, entity: Task, from: :pane, to: :sheets}
+    ]
+
+    write = update(%{"board_id" => "8"}, was: %{"board_id" => "7"})
+
+    assert {:ok, %{"writes" => [link, removal]}, info} = translate(batch([write]), steps(ops))
+
+    assert link == link("sheets", "8")
+    assert removal == joined_removal("sheets", "7")
+    assert info.names == %{"0" => %{"sheets" => "board_id"}}
+
+    assert {:ok, %{"writes" => [renamed]}, _info} =
+             translate(batch([write]), steps(Enum.take(ops, 2)))
+
+    assert renamed["data"] == %{"pane_id" => "8"}
+    assert renamed["was"] == %{"pane_id" => "7"}
+  end
+
+  test "takes the previous target of a to-one with the field when it's deleted" do
+    delete_board = %{op: :delete_relationship, entity: Task, name: :board}
+
+    writes = [
+      update(%{"board_id" => "8", "stage" => "a"}, was: %{"board_id" => "7"}),
+      update(%{"board_id" => nil}, was: %{"board_id" => "7"})
+    ]
+
+    assert {:ok, %{"writes" => [updated]}, info} =
+             translate(batch(writes), steps([delete_board]))
+
+    assert updated["data"] == %{"stage" => "a"}
+    assert updated["was"] == %{}
+    assert info.left_out == %{"0" => %{"board_id" => "8"}, "1" => %{"board_id" => nil}}
+  end
+
+  test "leaves out what an old update set a to-one widened and deleted since to, not what it was" do
+    ops = [widen(:board), %{op: :delete_relationship, entity: Task, name: :board}]
+
+    writes = [
+      update(%{"board_id" => "8"}, was: %{"board_id" => "7"}),
+      update(%{"board_id" => nil}, was: %{"board_id" => "7"}),
+      update(%{"board_id" => nil, "stage" => "a"}, was: %{"board_id" => nil})
+    ]
+
+    assert {:ok, %{"writes" => [updated]}, info} = translate(batch(writes), steps(ops))
+
+    assert updated["data"] == %{"stage" => "a"}
+    assert info.left_out == %{"0" => %{"board_id" => "8"}, "1" => %{"board_id" => nil}}
+  end
+
+  test "leaves out no nil of a to-one widened and deleted since that a fill read" do
+    ops = [
+      %{
+        op: :add_relationship,
+        entity: Task,
+        line: 1,
+        name: :owner,
+        type: Label,
+        opts: [optional: true, backfill: computed({:name, [:board_id]})]
+      },
+      widen(:board),
+      %{op: :delete_relationship, entity: Task, name: :board}
+    ]
+
+    write = update(%{"board_id" => nil}, was: %{"board_id" => "7"})
+
+    assert {:ok, %{"writes" => [updated]}, info} = translate(batch([write]), steps(ops))
+
+    assert updated["data"] == %{"owner_id" => nil}
+    assert info.left_out == %{}
+  end
+
+  test "links an old update's nil filled since to what it was filled with, off its previous target" do
+    model = Model.fold_op(@old_model, change_relationship(:board, optional: true))
+
+    tighten =
+      :board
+      |> change_relationship(optional: false, backfill: "9")
+      |> Map.put(:line, 1)
+
+    write = update(%{"board_id" => nil}, was: %{"board_id" => "7"})
+
+    assert {:ok, %{"writes" => [link, removal]}, info} =
+             translate(batch([write]), steps([tighten, widen(:board)], model))
+
+    assert link == link("board", "9")
+    assert removal == joined_removal("board", "7")
+    assert info.left_out == %{}
+  end
+
+  test "refuses an old update moving a to-one widened since of a type deleted since" do
+    writes = [
+      update(%{"stage" => "a"}, type: @old_task_label),
+      update(%{"board_id" => "8", "stage" => "a"}, was: %{"board_id" => "7"})
+    ]
+
+    assert translate(batch(writes), steps([widen(:board), %{op: :delete_entity, entity: Task}])) ==
+             {:rejected, 1, :deleted_type}
+  end
+
+  test "keeps the previous target of a to-one an old update sets that isn't widened" do
+    board_2 = %{op: :add_relationship, entity: Task, name: :board_2, type: Label, opts: []}
+    model = Model.fold_op(@old_model, board_2)
+
+    write =
+      update(%{"board_id" => "8", "board_2_id" => "6"},
+        was: %{"board_id" => "7", "board_2_id" => "5"}
+      )
+
+    assert {:ok, %{"writes" => [updated, _link, _removal]}, _info} =
+             translate(batch([write]), steps([widen(:board)], model))
+
+    assert updated["data"] == %{"board_2_id" => "6"}
+    assert updated["was"] == %{"board_2_id" => "5"}
+  end
+
+  test "leaves malformed previous targets for the parse to refuse" do
+    delete_board = %{op: :delete_relationship, entity: Task, name: :board}
+    rename_board = %{op: :rename_relationship, entity: Task, from: :board, to: :panel}
+
+    for was <- ["nope", 5, ["board_id"], %{"stage" => "7"}, %{"tags_id" => "7"}, %{1 => 2}],
+        ops <- [
+          [widen(:board)],
+          [widen(:board), delete(:stage)],
+          [delete_board],
+          [rename_board, widen(:panel)]
+        ] do
+      write = update(%{"board_id" => nil}, was: was)
+
+      assert {:ok, %{"writes" => [%{"op" => "update", "was" => ^was}]}, _info} =
+               translate(batch([write]), steps(ops))
+    end
+  end
+
+  test "leaves a previous target no update setting the reference carries for the parse to refuse" do
+    delete_board = %{op: :delete_relationship, entity: Task, name: :board}
+    not_setting = update(%{"stage" => "a"}, was: %{"board_id" => "7"})
+
+    for op <- [widen(:board), delete_board, delete(:stage)] do
+      assert {:ok, %{"writes" => [%{"op" => "update", "was" => %{"board_id" => "7"}}]}, _info} =
+               translate(batch([not_setting]), steps([op]))
+    end
+
+    created =
+      %{"board_id" => "8"}
+      |> create()
+      |> Map.put("was", %{"board_id" => "7"})
+
+    assert {:ok, %{"writes" => [%{"op" => "create", "was" => %{"board_id" => "7"}}, _link]},
+            _info} =
+             translate(batch([created]), steps([widen(:board)]))
+  end
+
+  test "leaves a previous target neither text nor nil for the parse to refuse" do
+    delete_board = %{op: :delete_relationship, entity: Task, name: :board}
+    write = update(%{"board_id" => nil}, was: %{"board_id" => 5})
+
+    for op <- [widen(:board), delete_board] do
+      assert {:ok, %{"writes" => [%{"op" => "update", "was" => %{"board_id" => 5}} | _edges]},
+              _info} = translate(batch([write]), steps([op]))
+    end
+  end
+
+  test "turns an old update moving two to-ones widened since into the edges of one call" do
+    board_2 = %{op: :add_relationship, entity: Task, name: :board_2, type: Label, opts: []}
+    model = Model.fold_op(@old_model, board_2)
+
+    write =
+      update(%{"board_id" => "8", "board_2_id" => nil},
+        was: %{"board_id" => "7", "board_2_id" => "5"}
+      )
+
+    assert {:ok, %{"writes" => edges}, info} =
+             translate(batch([write]), steps([widen(:board), widen(:board_2)], model))
+
+    assert edges == [
+             removal("board_2", "5"),
+             joined_link("board", "8"),
+             joined_removal("board", "7")
+           ]
+
+    assert info.leads == %{}
+    assert info.positions == [0, 0, 0]
+  end
+
+  test "takes the revision of a to-one widened since from an old delete" do
+    write = %{
+      "op" => "delete",
+      "type" => @label,
+      "id" => "1",
+      "based_on" => %{"board_id" => 2, "stage" => 3},
+      "stamp" => 5
+    }
+
+    assert {:ok, %{"writes" => [deleted]}, info} =
+             translate(batch([write]), steps([widen(:board)]))
+
+    assert deleted["based_on"] == %{"stage" => 3}
+    assert info.left_out == %{}
+  end
+
+  test "names the reference field for a relationship renamed before and after it was widened" do
+    ops = [
+      %{op: :rename_relationship, entity: Task, from: :board, to: :panel},
+      widen(:panel),
+      %{op: :rename_relationship, entity: Task, from: :panel, to: :sheets}
+    ]
+
+    assert {:ok, %{"writes" => [link]}, info} =
+             translate(batch([update(%{"board_id" => "7"})]), steps(ops))
+
+    assert link == link("sheets", "7")
+    assert info.names == %{"0" => %{"sheets" => "board_id"}}
+  end
+
+  test "leaves out a reference an old write set of a relationship widened and deleted since" do
+    ops = [
+      %{op: :rename_relationship, entity: Task, from: :board, to: :panel},
+      widen(:panel),
+      %{op: :delete_relationship, entity: Task, name: :panel}
+    ]
+
+    writes = [update(%{"board_id" => "7"}), create(%{"board_id" => "8", "stage" => "a"}, id: "2")]
+
+    assert {:ok, %{"writes" => [created]}, info} = translate(batch(writes), steps(ops))
+
+    assert created["data"] == %{"stage" => "a"}
+    assert info.names == %{}
+
+    assert info.left_out == %{"0" => %{"board_id" => "7"}, "1" => %{"board_id" => "8"}}
+  end
+
+  test "links an old create to what a to-one added and widened since was filled with" do
+    add_owner = %{
+      op: :add_relationship,
+      entity: Task,
+      line: 1,
+      name: :owner,
+      type: Label,
+      opts: [backfill: computed({:name, [:board_id]})]
+    }
+
+    writes = [create(%{"board_id" => "7"})]
+
+    assert {:ok, %{"writes" => [created, link]}, _info} =
+             translate(batch(writes), steps([add_owner, widen(:owner)]))
+
+    assert created["data"] == %{"board_id" => "7"}
+    assert link == link("owner", "7")
+
+    # The write sent nothing for it, so nothing of the write's goes with it.
+    delete_owner = %{op: :delete_relationship, entity: Task, name: :owner}
+
+    assert {:ok, %{"writes" => [_created]}, info} =
+             translate(batch(writes), steps([add_owner, widen(:owner), delete_owner]))
+
+    assert info.left_out == %{}
+  end
+
+  test "relabels the link of an old write whose type is renamed after a widen" do
+    new_task = Hologram.Test.Fixtures.Policy.NewTask
+    ops = [widen(:board), %{op: :rename_entity, from: Task, to: new_task}]
+
+    assert {:ok, %{"writes" => [created, link]}, _info} =
+             translate(batch([create(%{"board_id" => "7"})]), steps(ops))
+
+    assert created["type"] == inspect(new_task)
+    assert link["type"] == inspect(new_task)
+  end
+
+  test "keeps the reference an old write sets of a to-one retargeted or made optional since" do
+    writes = [update(%{"board_id" => "7"})]
+
+    ops = [
+      change_relationship(:board, type: Task),
+      change_relationship(:board, optional: true)
+    ]
+
+    assert {:ok, %{"writes" => ^writes}, %{positions: [0]}} =
+             translate(batch(writes), steps(ops))
+  end
+
+  test "leaves a call marker on an old update, its reference linked, for the parse to refuse" do
+    write = update(%{"board_id" => "7"})
+    marked = Map.put(write, "same_call", true)
+
+    assert {:ok, %{"writes" => [_lead, %{"op" => "update", "same_call" => true}, _link]}, _info} =
+             translate(batch([update(%{"stage" => "a"}), marked]), steps([widen(:board)]))
   end
 
   test "keeps each write at its place" do

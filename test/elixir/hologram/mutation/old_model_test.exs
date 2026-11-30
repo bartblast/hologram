@@ -27,6 +27,7 @@ defmodule Hologram.Mutation.OldModelTest do
   alias Hologram.Test.Fixtures.Job.Module1, as: Job
   alias Hologram.Test.Fixtures.Mutation.Module6, as: Ticket
   alias Hologram.Test.Fixtures.Policy.Module2, as: Shared
+  alias Hologram.Test.Fixtures.Policy.Module38, as: Room
   alias Hologram.Test.Fixtures.Policy.Module59, as: Task
   alias Hologram.Test.Fixtures.Policy.Module60, as: Label
 
@@ -205,7 +206,8 @@ defmodule Hologram.Mutation.OldModelTest do
       "id" => row.id,
       "data" => data,
       "based_on" => Keyword.get(opts, :based_on),
-      "stamp" => Keyword.get(opts, :stamp, stamp_above(row))
+      "stamp" => Keyword.get(opts, :stamp, stamp_above(row)),
+      "was" => Keyword.get(opts, :was)
     }
   end
 
@@ -841,6 +843,372 @@ defmodule Hologram.Mutation.OldModelTest do
     }
 
     assert {:ok, %{"status" => "rejected", "write" => 0}} = run(envelope([write]), server())
+  end
+
+  @widened "tags"
+
+  # The batch's point has a task's `tags` as a to-one, and the file after it widens it, renamed, to
+  # the `labels` it has now.
+  defp stand_widen do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[%{op: :change_relationship, entity: Task, name: :tags, changes: [type: Label]}],
+       [%{op: :change_relationship, entity: Task, name: :labels, changes: [type: [Label]]}]}
+    )
+  end
+
+  defp linked_label_ids(task_id), do: linked_ids(Task, :labels, task_id)
+
+  defp linked_ids(entity_type, relationship, id) do
+    statement =
+      ~s|SELECT "target_id" FROM "hologram_data"."#{DB.join_table_name(entity_type, relationship)}" | <>
+        ~s|WHERE "source_id" = $1|
+
+    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [Codec.encode(id, :id)])
+
+    rows
+    |> Enum.map(fn [target_id] -> Codec.decode(target_id, :id) end)
+    |> Enum.sort()
+  end
+
+  test "lands an old update's reference of a to-one widened since as a link beside the others" do
+    stand_widen()
+
+    task = create_task()
+    held = DB.create!(Label.new())
+    added = DB.create!(Label.new())
+
+    :ok = EntityOperations.add_relationship(Task, task.id, :labels, held.id)
+
+    write = update_write(task, %{"stage" => "review", "tags_id" => added.id})
+
+    assert run(envelope([write]), server()) ==
+             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+    assert EntityOperations.get(Task, task.id).phase == "review"
+    assert linked_label_ids(task.id) == Enum.sort([held.id, added.id])
+  end
+
+  test "lands an old update setting only a to-one widened since as a link" do
+    stand_widen()
+
+    task = create_task()
+    label = DB.create!(Label.new())
+
+    assert run(envelope([update_write(task, %{"tags_id" => label.id})]), server()) ==
+             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+    assert linked_label_ids(task.id) == [label.id]
+  end
+
+  defp create_write(data) do
+    %{
+      "op" => "create",
+      "type" => inspect(Task),
+      "id" => Entity.generate_id(),
+      "data" => data,
+      "stamp" => System.os_time(:millisecond) * 1024
+    }
+  end
+
+  defp delete_write(entity_type, row) do
+    %{
+      "op" => "delete",
+      "type" => inspect(entity_type),
+      "id" => row.id,
+      "stamp" => stamp_above(row)
+    }
+  end
+
+  test "moves the link of a to-one widened since an old update moves, beside the others" do
+    stand_widen()
+
+    task = create_task()
+    previous = DB.create!(Label.new())
+    other = DB.create!(Label.new())
+    target = DB.create!(Label.new())
+
+    :ok = EntityOperations.add_relationship(Task, task.id, :labels, previous.id)
+    :ok = EntityOperations.add_relationship(Task, task.id, :labels, other.id)
+
+    write =
+      update_write(task, %{"stage" => "review", "tags_id" => target.id},
+        was: %{"tags_id" => previous.id}
+      )
+
+    batch = envelope([write])
+    answer = {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+    assert run(batch, server()) == answer
+    assert EntityOperations.get(Task, task.id).phase == "review"
+    assert linked_label_ids(task.id) == Enum.sort([other.id, target.id])
+
+    # A batch sent again answers the same and writes nothing.
+    :ok = EntityOperations.add_relationship(Task, task.id, :labels, previous.id)
+
+    assert run(batch, server()) == answer
+    assert linked_label_ids(task.id) == Enum.sort([previous.id, other.id, target.id])
+  end
+
+  test "removes the link of a to-one widened since an old update clears" do
+    stand_widen()
+
+    task = create_task()
+    label = DB.create!(Label.new())
+    :ok = EntityOperations.add_relationship(Task, task.id, :labels, label.id)
+
+    write = update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => label.id})
+
+    assert run(envelope([write]), server()) ==
+             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+    assert linked_label_ids(task.id) == []
+  end
+
+  test "deletes the target an old batch cleared or moved a to-one widened since off" do
+    stand_widen()
+
+    cleared = create_task()
+    moved = create_task()
+    left = DB.create!(Label.new())
+    target = DB.create!(Label.new())
+
+    for task <- [cleared, moved] do
+      :ok = EntityOperations.add_relationship(Task, task.id, :labels, left.id)
+    end
+
+    writes = [
+      update_write(cleared, %{"tags_id" => nil}, was: %{"tags_id" => left.id}),
+      update_write(moved, %{"tags_id" => target.id}, was: %{"tags_id" => left.id}),
+      delete_write(Label, left)
+    ]
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
+
+    assert EntityOperations.get(Label, left.id) == nil
+    assert linked_label_ids(cleared.id) == []
+    assert linked_label_ids(moved.id) == [target.id]
+  end
+
+  test "deletes the target an earlier old batch cleared a to-one widened since off" do
+    stand_widen()
+
+    task = create_task()
+    label = DB.create!(Label.new())
+    :ok = EntityOperations.add_relationship(Task, task.id, :labels, label.id)
+
+    clear = update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => label.id})
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope([clear]), server())
+
+    assert {:ok, %{"status" => "confirmed"}} =
+             run(envelope([delete_write(Label, label)]), server())
+
+    assert EntityOperations.get(Label, label.id) == nil
+  end
+
+  test "lands only the last target of an old batch setting a to-one widened since over and over" do
+    stand_widen()
+
+    task = create_task()
+    [first, second, last] = for _index <- 1..3, do: DB.create!(Label.new())
+
+    # The first update sets a reference that was nil, and moves nothing.
+    writes = [
+      update_write(task, %{"tags_id" => first.id}, was: %{"tags_id" => nil}),
+      update_write(task, %{"tags_id" => second.id}, was: %{"tags_id" => first.id}),
+      update_write(task, %{"tags_id" => second.id}, was: %{"tags_id" => second.id}),
+      update_write(task, %{"tags_id" => last.id}, was: %{"tags_id" => second.id})
+    ]
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
+    assert linked_label_ids(task.id) == [last.id]
+  end
+
+  test "removes nothing when the previous target of a to-one widened since was moved off already" do
+    stand_widen()
+
+    task = create_task()
+    newer = DB.create!(Label.new())
+    stale = DB.create!(Label.new())
+    :ok = EntityOperations.add_relationship(Task, task.id, :labels, newer.id)
+
+    write = update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => stale.id})
+
+    assert run(envelope([write]), server()) ==
+             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+    assert linked_label_ids(task.id) == [newer.id]
+  end
+
+  test "leaves out an old update's clear of a to-one widened since not saying what it was" do
+    stand_widen()
+
+    task = create_task()
+    label = DB.create!(Label.new())
+    :ok = EntityOperations.add_relationship(Task, task.id, :labels, label.id)
+
+    assert {:ok, %{"status" => "confirmed", "left_out" => %{"0" => %{"tags_id" => nil}}}} =
+             run(envelope([update_write(task, %{"tags_id" => nil})]), server())
+
+    assert linked_label_ids(task.id) == [label.id]
+  end
+
+  test "moves the link of a to-one widened since of an old update whose other values lose" do
+    stand_widen()
+
+    task = create_task()
+    previous = DB.create!(Label.new())
+    target = DB.create!(Label.new())
+    :ok = EntityOperations.add_relationship(Task, task.id, :labels, previous.id)
+
+    seen = task.__meta__.revisions.phase
+    newer = seen + 1_000_000
+    set_revisions(Task, task.id, %{"phase" => newer})
+
+    write =
+      update_write(task, %{"stage" => "review", "tags_id" => target.id},
+        based_on: %{"stage" => seen},
+        stamp: newer - 1,
+        was: %{"tags_id" => previous.id}
+      )
+
+    assert {:ok, %{"status" => "confirmed", "dropped" => %{"0" => %{"stage" => "review"}}}} =
+             run(envelope([write]), server())
+
+    assert EntityOperations.get(Task, task.id).phase == "draft"
+    assert linked_label_ids(task.id) == [target.id]
+  end
+
+  test "judges the removal of an old update's previous target together with the rest of its call" do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: Room},
+         %{op: :add_relationship, entity: Room, name: :owner, type: Module14, opts: []},
+         %{op: :add_relationship, entity: Room, name: :tags, type: Tag, opts: []}
+       ], [%{op: :change_relationship, entity: Room, name: :tags, changes: [type: [Tag]]}]}
+    )
+
+    owner = create_user("owner@example.com")
+    heir = create_user("heir@example.com")
+
+    tag =
+      [token: "t"]
+      |> Tag.new()
+      |> DB.create!()
+
+    # Only its owner may update an archived room.
+    room =
+      [archived: true, owner_id: owner.id]
+      |> Room.new()
+      |> DB.create!()
+
+    :ok = EntityOperations.add_relationship(Room, room.id, :tags, tag.id)
+
+    write = %{
+      update_write(room, %{"owner_id" => heir.id, "tags_id" => nil},
+        was: %{"owner_id" => owner.id, "tags_id" => tag.id}
+      )
+      | "type" => inspect(Room)
+    }
+
+    assert {:ok, %{"status" => "rejected", "write" => 0}} =
+             run(envelope([write]), server(heir.id))
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server(owner.id))
+
+    assert EntityOperations.get(Room, room.id).owner_id == heir.id
+    assert linked_ids(Room, :tags, room.id) == []
+  end
+
+  test "answers nothing left out for an old create not setting a to-one widened since" do
+    stand_widen()
+
+    write = create_write(%{"stage" => "draft", "tags_id" => nil})
+
+    refute capture_log(fn ->
+             assert {:ok, answer} = run(envelope([write]), server())
+             refute Map.has_key?(answer, "left_out")
+           end) =~ "tags_id"
+  end
+
+  test "refuses an old update whose reference of a to-one widened since its policy refuses" do
+    stand_widen()
+
+    task = create_task()
+
+    blocked =
+      [blocked: true]
+      |> Label.new()
+      |> DB.create!()
+
+    writes = [
+      update_write(task, %{"stage" => "review"}),
+      update_write(task, %{"stage" => "done", "tags_id" => blocked.id}),
+      update_write(task, %{"stage" => "signed"})
+    ]
+
+    assert {:ok, %{"status" => "rejected", "write" => 1}} = run(envelope(writes), server())
+
+    assert EntityOperations.get(Task, task.id).phase == "draft"
+    assert linked_label_ids(task.id) == []
+  end
+
+  test "answers the writes after a link's at the places they had" do
+    stand_widen()
+
+    task = create_task()
+    label = DB.create!(Label.new())
+
+    writes = [
+      update_write(task, %{"stage" => "review", "tags_id" => label.id}),
+      update_write(task, %{"signed_by" => "far too long a name"})
+    ]
+
+    assert {:ok, %{"status" => "rejected", "write" => 1}} = run(envelope(writes), server())
+  end
+
+  test "refuses a malformed reference of a to-one widened since, naming the field it was set by" do
+    stand_widen()
+
+    task = create_task()
+
+    writes = [
+      update_write(task, %{"tags_id" => "nope"}),
+      update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => "nope"})
+    ]
+
+    for write <- writes do
+      answer = run(envelope([write]), server())
+
+      # Built after the run, as the refusal can't count on any module naming the old field's atom.
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      field = :"#{@widened}_id"
+
+      assert answer == rejected(0, %{field => [{:type, :id}]})
+    end
+  end
+
+  test "refuses a malformed previous target of a to-one widened since" do
+    stand_widen()
+
+    task = create_task()
+
+    for was <- [5, "nope", %{"tags_id" => 5}, %{"stage" => "x"}, %{"nope" => nil}] do
+      write = update_write(task, %{"stage" => "review", "tags_id" => nil}, was: was)
+
+      assert {:ok, %{"status" => "rejected", "reason" => reason, "write" => 0}} =
+               run(envelope([write]), server())
+
+      assert reason =~ "untranslatable"
+    end
+
+    assert EntityOperations.get(Task, task.id).phase == "draft"
   end
 
   test "still refuses a batch built against a model the history can't place" do

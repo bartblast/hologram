@@ -27,8 +27,9 @@ defmodule Hologram.Mutation.Translation do
 
   @edge_ops ["add_relationship", "delete_relationship"]
 
-  # The ops besides change_attribute whose backfill or declared default can fill a member.
-  @fill_ops [:add_attribute, :add_relationship, :change_relationship]
+  # The ops besides change_attribute and change_relationship whose backfill or declared default can
+  # fill a member.
+  @fill_ops [:add_attribute, :add_relationship]
 
   @framework_owned Enum.map(Job.framework_attribute_names(), &Atom.to_string/1)
 
@@ -52,10 +53,13 @@ defmodule Hologram.Mutation.Translation do
     rewritten write has, mapped to the index the call started at in the batch as it arrived, which
     a refusal of the call is answered under
   - `names` - per write as it arrived, each of its type's fields renamed since, under its current
-    name, mapped to the name the write spelled it by
+    name, mapped to the name the write spelled it by, and each relationship widened since, mapped to
+    the reference field it had
   - `left_out` - per write as it arrived, the fields and values it carried that no current write
     can, spelled as it spelled them, its amounts under `"$deltas"`, and for a link added to a
-    relationship deleted since, the target under the relationship
+    relationship deleted since, the target under the relationship, or what the write set the
+    reference to under its field when the relationship was widened before. A nil a create sent is
+    not one
 
   A write left with nothing to write is dropped, and so is a delete of a type deleted since, or a
   revocation of a role deleted since. Any other write of a deleted type, or grant of a deleted
@@ -64,6 +68,13 @@ defmodule Hologram.Mutation.Translation do
   type, or that moves a counter no longer an integer, with its violations as the reason, under the
   field's name as the write spelled it.
 
+  A to-one widened to a to-many since is set through a link: a create or an update setting it
+  becomes the write and the link, at the same index, or the link alone when an update carried
+  nothing else. An update that says which target the reference had before also becomes the removal
+  of the link to that target, unless it's the one it sets, and setting the reference to nil becomes
+  the removal alone, or nothing when it was nil before. A nil of an update that doesn't say what the
+  reference was is left out, as a to-many holds no nil.
+
   A member added since, or made required since, is filled the way the rows at rest were (see
   `Hologram.Mutation.Translation.Fill`): a create not carrying it, and a create or an update setting
   one made required to nil, take its backfill or declared default, and so does an update carrying a
@@ -71,8 +82,10 @@ defmodule Hologram.Mutation.Translation do
   field a fill read is not left out when it goes. A create whose fill reads a field of another row
   gone since, or whose fill raises, answers `{:rejected, index, :unfillable}`.
 
-  The rewritten batch keeps the batch's own model hash. Anything malformed is passed through as it
-  is, for the parse to refuse.
+  The rewritten batch keeps the batch's own model hash. Anything malformed left in it is passed
+  through as it is, for the parse to refuse. What the rewriting takes out or drops is not parsed, and
+  a `same_call` marker is judged by the rewritten batch: one after a dropped write is taken off, and
+  one on an edge after a create can join the create's link.
   """
   @spec translate(map, list(History.step())) ::
           {:ok, map, info}
@@ -92,6 +105,7 @@ defmodule Hologram.Mutation.Translation do
           refused: nil,
           renamed: %{},
           uncast: %{},
+          widened: MapSet.new(),
           writes: Enum.with_index(entries)
         }
 
@@ -107,7 +121,7 @@ defmodule Hologram.Mutation.Translation do
           nil ->
             walked = drop_emptied(walked)
 
-            {writes, leads} = open_calls(walked.writes, call_starts)
+            {writes, leads} = open_calls(walked, call_starts)
 
             {:ok, Map.put(raw, "writes", Enum.map(writes, &elem(&1, 0))),
              info(%{walked | writes: writes}, leads)}
@@ -263,7 +277,7 @@ defmodule Hologram.Mutation.Translation do
       field = "#{name}_id"
 
       walked
-      |> update_walked(label, &take_field(&1, &2, label, field))
+      |> update_walked(label, &take_reference(&1, &2, label, field))
       |> forget_renamed(label, [name, field])
     end
   end
@@ -330,6 +344,21 @@ defmodule Hologram.Mutation.Translation do
 
   defp step({%{op: kind}, _pre_model, _post_model} = step, walked) when kind in @fill_ops do
     fill_writes(walked, step)
+  end
+
+  # A to-one turned to-many is named by its edges from here on, which the write spelled by the
+  # reference field the relationship had.
+  defp step({%{op: :change_relationship} = op, pre_model, post_model} = step, walked) do
+    if to_many?(post_model, op.entity, op.name) and not to_many?(pre_model, op.entity, op.name) do
+      label = Codec.encode_enum_value(op.entity)
+      name = Atom.to_string(op.name)
+
+      walked
+      |> widen_writes(label, name)
+      |> put_widened_name(label, name)
+    else
+      fill_writes(walked, step)
+    end
   end
 
   # Every other op leaves a write as it is: its additions, constraints and the like are judged by
@@ -433,13 +462,14 @@ defmodule Hologram.Mutation.Translation do
   end
 
   # An update the walk took every value and amount from writes nothing, and is dropped - what it
-  # carried goes with the answer.
+  # carried goes with the answer, or is written by the edges that came of it. One whose previous
+  # targets aren't all those of references it set is left for the parse to refuse.
   defp drop_emptied(walked) do
     writes =
       Enum.reject(walked.writes, fn {entry, index} ->
         is_map(entry) and entry["op"] == "update" and
-          Map.has_key?(walked.left_out, Integer.to_string(index)) and
-          empty_part?(entry["data"]) and empty_part?(entry["deltas"])
+          (Map.has_key?(walked.left_out, Integer.to_string(index)) or index in walked.widened) and
+          Enum.all?(["data", "deltas", "was"], &empty_part?(entry[&1]))
       end)
 
     %{walked | writes: writes}
@@ -454,17 +484,26 @@ defmodule Hologram.Mutation.Translation do
   # A call whose leading write was dropped is led by the first of its writes left, which the
   # envelope admits only unmarked. A refusal of the call is still answered under the place the
   # call started at.
-  defp open_calls(writes, call_starts) do
+  defp open_calls(walked, call_starts) do
     {writes, {leads, _previous_call}} =
-      writes
+      walked.writes
       |> Enum.with_index()
       |> Enum.map_reduce({%{}, nil}, fn {{entry, index}, place}, {leads, previous_call} ->
         call = elem(call_starts, index)
 
-        if same_call?(entry) and call != index and call != previous_call do
-          {{Map.delete(entry, "same_call"), index}, {Map.put(leads, place, call), call}}
-        else
-          {{entry, index}, {leads, call}}
+        cond do
+          not same_call?(entry) or call == previous_call ->
+            {{entry, index}, {leads, call}}
+
+          call != index ->
+            {{Map.delete(entry, "same_call"), index}, {Map.put(leads, place, call), call}}
+
+          # An edge of an update dropped since, which led the call itself.
+          index in walked.widened ->
+            {{Map.delete(entry, "same_call"), index}, {leads, call}}
+
+          true ->
+            {{entry, index}, {leads, call}}
         end
       end)
 
@@ -707,6 +746,25 @@ defmodule Hologram.Mutation.Translation do
 
   defp grant_data(_entry), do: %{}
 
+  # A reference leaves with the target it was before the write.
+  defp take_reference({entry, index}, walked, label, field),
+    do: take_field({drop_was(entry, field), index}, walked, label, field)
+
+  # Only an update names a previous target, of a reference it sets, and any that isn't text or nil
+  # is left, with one named by any other write, for the parse to refuse.
+  defp drop_was(%{"op" => "update", "data" => data, "was" => targets} = entry, field)
+       when is_map_key(data, field) and is_map_key(targets, field) do
+    case targets do
+      %{^field => target_id} when target_id == nil or is_binary(target_id) ->
+        Map.put(entry, "was", Map.delete(targets, field))
+
+      _malformed ->
+        entry
+    end
+  end
+
+  defp drop_was(entry, _field), do: entry
+
   # The field leaves the write's values, amounts and revisions, and what the write carried of it
   # goes with the answer, as the write sent it.
   defp take_field({entry, index}, walked, label, field) do
@@ -783,7 +841,7 @@ defmodule Hologram.Mutation.Translation do
   end
 
   # An edge of a relationship gone is dropped. The target a link would have added goes with the
-  # answer, under the relationship as the write spelled it.
+  # answer, under the relationship as the write spelled it, and so does the nil a removal came of.
   defp take_edges(walked, label, name) do
     spelled = spelled(walked, label, name)
 
@@ -802,14 +860,7 @@ defmodule Hologram.Mutation.Translation do
        )
        when op in @edge_ops do
     if type_label(entry) == label do
-      target =
-        walked.originals
-        |> elem(index)
-        |> Map.get("target_id")
-
-      left_out = if op == "add_relationship", do: %{spelled => target}, else: %{}
-
-      {[], put_left_out(walked, index, left_out)}
+      {[], put_left_out(walked, index, sent_target(entry, index, walked, spelled))}
     else
       {[write], walked}
     end
@@ -817,9 +868,150 @@ defmodule Hologram.Mutation.Translation do
 
   defp take_edge(write, walked, _label, _name, _spelled), do: {[write], walked}
 
-  defp put_left_out(walked, _index, values) when values == %{}, do: walked
+  # The target as the write sent it: an edge's own, or the reference a to-one widened since was set
+  # to, which a fill may have given a write that didn't send it, or read. The removal of a target
+  # the write moved the reference off sent none, and neither did a write sending the removal itself.
+  defp sent_target(entry, index, walked, spelled) do
+    original = elem(walked.originals, index)
+    read = Map.get(walked.read, index, MapSet.new())
 
+    case {entry, original} do
+      {%{"op" => "add_relationship"}, %{"op" => op}} when op in @edge_ops ->
+        %{spelled => original["target_id"]}
+
+      {%{"op" => "add_relationship"}, _widened} ->
+        if spelled in read,
+          do: %{},
+          else: %{spelled => sent(original, "data", spelled, entry["target_id"])}
+
+      {_removal, %{"op" => "update", "data" => %{^spelled => nil}}} ->
+        if spelled in read, do: %{}, else: %{spelled => nil}
+
+      _no_nil_sent ->
+        %{}
+    end
+  end
+
+  # A create or an update setting the reference sets it through an edge of its own right after it,
+  # joined to an update's call. The rows at rest moved their reference into the set, so a link is
+  # added beside it, and only the target an update says the reference was is removed from it. With
+  # neither a target nor a previous one named, a reference set to nil has no edge to become, and is
+  # left out.
+  defp widen_writes(walked, label, name) do
+    widen = %{field: "#{name}_id", label: label, name: name}
+
+    {writes, walked} =
+      Enum.flat_map_reduce(walked.writes, walked, fn {entry, _index} = write, acc ->
+        if is_map(entry) and type_label(entry) == label,
+          do: widen_write(write, acc, widen),
+          else: {[write], acc}
+      end)
+
+    %{walked | writes: writes}
+  end
+
+  defp widen_write({entry, index} = write, walked, %{field: field, label: label} = widen) do
+    case reference_edges(entry, widen) do
+      nil ->
+        {taken, walked} = take_reference(write, walked, label, field)
+
+        {[taken], walked}
+
+      edges ->
+        taken =
+          entry
+          |> drop_was(field)
+          |> Map.update!("data", &Map.delete(&1, field))
+          |> drop_revision(field)
+
+        {[{taken, index} | Enum.map(edges, &{&1, index})], put_widened(walked, entry, index)}
+    end
+  end
+
+  # The edges the write's reference becomes, or nil when nothing it carries is one's to write.
+  # Neither target is read here, so one that's no id reaches the parse as an edge's.
+  defp reference_edges(%{"op" => "create", "data" => %{} = data} = entry, %{field: field} = widen) do
+    case data do
+      %{^field => target_id} when target_id != nil ->
+        [edge("add_relationship", entry["id"], target_id, widen)]
+
+      _not_setting_it ->
+        nil
+    end
+  end
+
+  defp reference_edges(%{"op" => "update", "data" => %{} = data} = entry, %{field: field} = widen) do
+    case {data, Map.get(entry, "was")} do
+      {%{^field => target_id}, %{^field => previous_id}} ->
+        added = if target_id != nil, do: [{"add_relationship", target_id}], else: []
+
+        removed =
+          if previous_id in [nil, target_id],
+            do: [],
+            else: [{"delete_relationship", previous_id}]
+
+        for {op, id} <- Enum.concat(added, removed) do
+          op
+          |> edge(entry["id"], id, widen)
+          |> Map.put("same_call", true)
+        end
+
+      {%{^field => target_id}, _not_named} when target_id != nil ->
+        link = edge("add_relationship", entry["id"], target_id, widen)
+
+        [Map.put(link, "same_call", true)]
+
+      _not_setting_it ->
+        nil
+    end
+  end
+
+  defp reference_edges(_entry, _widen), do: nil
+
+  defp edge(op, id, target_id, %{label: label, name: name}) do
+    %{
+      "op" => op,
+      "type" => label,
+      "id" => id,
+      "relationship" => name,
+      "target_id" => target_id
+    }
+  end
+
+  # An update marked same_call is no write a client sends, and isn't dropped for its edges.
+  defp put_widened(walked, entry, index) do
+    if same_call?(entry),
+      do: walked,
+      else: %{walked | widened: MapSet.put(walked.widened, index)}
+  end
+
+  defp put_widened_name(walked, label, name) do
+    field = "#{name}_id"
+
+    renamed =
+      walked.renamed
+      |> Map.get(label, %{})
+      |> Map.delete(field)
+      |> Map.put(name, spelled(walked, label, field))
+
+    %{walked | renamed: Map.put(walked.renamed, label, renamed)}
+  end
+
+  # A nil a create sent is no value lost, as the row held none: a browser sends one for every field
+  # it was given no value of.
   defp put_left_out(walked, index, values) do
+    case elem(walked.originals, index) do
+      %{"op" => "create"} ->
+        put_values(walked, index, Map.reject(values, fn {_name, value} -> value == nil end))
+
+      _other ->
+        put_values(walked, index, values)
+    end
+  end
+
+  defp put_values(walked, _index, values) when values == %{}, do: walked
+
+  defp put_values(walked, index, values) do
     left_out =
       Map.update(walked.left_out, Integer.to_string(index), values, fn current ->
         Map.merge(current, values, fn
@@ -906,7 +1098,7 @@ defmodule Hologram.Mutation.Translation do
   defp rename_edge(entry, _from, _to), do: entry
 
   defp rename_field(entry, from, to) do
-    Enum.reduce(["data", "deltas", "based_on"], entry, fn part, acc ->
+    Enum.reduce(["data", "deltas", "based_on", "was"], entry, fn part, acc ->
       case Map.get(acc, part) do
         fields when is_map(fields) -> Map.put(acc, part, rename_key(fields, from, to))
         _absent -> acc

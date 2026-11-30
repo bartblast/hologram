@@ -1071,11 +1071,14 @@ defmodule Hologram.Mutation do
   # Violations name the fields they're about. An exception names none.
   defp spelled_reason(%_struct{} = reason, _names), do: reason
 
+  # The old names come from the migration history, so they're bounded by the files.
+  # sobelow_skip ["DOS.StringToAtom"]
   defp spelled_reason(violations, names) when is_map(violations) and names != %{} do
     Map.new(violations, fn
       {field, messages} when is_atom(field) ->
         case Map.fetch(names, Atom.to_string(field)) do
-          {:ok, old_name} -> {String.to_existing_atom(old_name), messages}
+          # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+          {:ok, old_name} -> {String.to_atom(old_name), messages}
           :error -> {field, messages}
         end
 
