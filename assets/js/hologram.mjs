@@ -824,8 +824,8 @@ export default class Hologram {
   // has just rendered the document for, since a snapshot taken for another can hold another
   // user's state; and only into the code it was taken with, as a snapshot that does not fit
   // mounts from the state the server has just rendered instead. The snapshot is the one found under
-  // the URL the document was loaded under (see #getPageSnapshot), so a load the server redirected
-  // has none to restore.
+  // the URL the document was loaded under (see #getPageSnapshot). A Back or Forward load the server
+  // redirected has none to restore: in Chrome and Firefox it carries no id to look one up under.
   //
   // Any other load that finds the entry's id renders what the server has just sent: a reload, or
   // a link or location.assign() to the URL the tab already shows, which Chrome makes a load of the
@@ -1123,9 +1123,8 @@ export default class Hologram {
   // Made public to make tests easier
   //
   // Whether the document before this one reloaded into the entry the tab is on, for a Back or
-  // Forward it couldn't show itself. The URL has to match too: a server that answered the reload
-  // with a redirect keeps the entry's id, and the snapshot is of the page it moved away from.
-  // Answers once.
+  // Forward it couldn't show itself. The URL has to match too, since app code can push entries of
+  // its own with the id of the page's, and the note is for only one of them. Answers once.
   static wasReloadedForHistoryEntry() {
     try {
       const entry = sessionStorage.getItem($.#HISTORY_RELOAD_STORAGE_KEY);
@@ -2026,8 +2025,8 @@ export default class Hologram {
 
   // The snapshot saved for the given history entry under the given URL, or null when there is none.
   // An entry's id alone doesn't name its page: app code can push entries of its own with the id of
-  // the page's, and a server redirect keeps the entry's id under another URL. The URL stored in the
-  // snapshot is checked too, since the key holds only a hash of it.
+  // the page's. The URL stored in the snapshot is checked too, since the key holds only a hash of
+  // it.
   static async #getPageSnapshot(historyId, url) {
     const pageSnapshot = await $.#readPageSnapshot(
       $.pageSnapshotKey(historyId, url),

@@ -9969,12 +9969,12 @@ describe("Hologram", () => {
       assert.isFalse(Hologram.wasReloadedForHistoryEntry());
     });
 
-    // The server answered the reload with a redirect, which keeps the entry's id.
+    // App code can push entries of its own with the id of the page's.
     it("doesn't count under another URL", () => {
-      history.replaceState("entry-1", null, "/before-redirect");
+      history.replaceState("entry-1", null, "/page-1");
       Hologram.reloadHistoryEntry();
 
-      history.replaceState("entry-1", null, "/after-redirect");
+      history.replaceState("entry-1", null, "/page-2");
 
       assert.isFalse(Hologram.wasReloadedForHistoryEntry());
     });
