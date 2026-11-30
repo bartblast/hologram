@@ -77,9 +77,9 @@ export default class Hologram {
   // limit. Browsers stop at 20; this is lower because these hops are page renders, not lookups.
   static #MAX_REDIRECT_HOPS = 10;
 
-  // How long the note of a reload for an entry mismatch counts (see listenForPopstate). Long enough
-  // for the reloaded document to arrive, and short enough for a note left behind by a reload that
-  // went elsewhere not to meet a later mismatch.
+  // How long before the document's start the note of a reload for an entry mismatch counts (see
+  // listenForPopstate). Long enough for the browser to start the reload, and short enough for a note
+  // left behind by a reload that went elsewhere not to meet a later mismatch.
   static #MISMATCH_RELOAD_MAX_AGE_MS = 10_000;
 
   static #MISMATCH_RELOAD_STORAGE_KEY = "hologram_mismatch_reload";
@@ -3955,7 +3955,12 @@ export default class Hologram {
 
       sessionStorage.removeItem($.#MISMATCH_RELOAD_STORAGE_KEY);
 
-      return Date.now() - Number(reloadedAt) < $.#MISMATCH_RELOAD_MAX_AGE_MS;
+      // Up to the document's start, so that one that is slow to load still counts the note. It would
+      // reload forever otherwise. Not performance.timeOrigin, which the browser can take from a clock
+      // that drifts from this one.
+      const startedAt = Date.now() - performance.now();
+
+      return startedAt - Number(reloadedAt) < $.#MISMATCH_RELOAD_MAX_AGE_MS;
     } catch {
       return false;
     }

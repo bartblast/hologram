@@ -10145,7 +10145,11 @@ describe("Hologram", () => {
       const markerKey = "hologram_mismatch_reload";
       const now = 1_700_000_000_000;
 
-      let clock, originalNavigation, originalState, originalUrl;
+      let clock,
+        originalNavigation,
+        originalState,
+        originalUrl,
+        performanceNowStub;
 
       // Answers a function that turns it back on.
       const turnStorageOff = () => {
@@ -10160,6 +10164,7 @@ describe("Hologram", () => {
 
       beforeEach(() => {
         clock = sinon.useFakeTimers({now, toFake: ["Date"]});
+        performanceNowStub = sinon.stub(performance, "now").returns(0);
         originalNavigation = globalThis.navigation;
         originalState = history.state;
         originalUrl = window.location.href;
@@ -10170,6 +10175,7 @@ describe("Hologram", () => {
       });
 
       afterEach(() => {
+        performanceNowStub.restore();
         clock.restore();
         history.replaceState(originalState, null, originalUrl);
         sessionStorage.clear();
@@ -10245,6 +10251,16 @@ describe("Hologram", () => {
           sinon.assert.notCalled(reloadStub);
           assert.isNull(sessionStorage.getItem(markerKey));
           assert.isFalse(Hologram.wasReloadedForHistoryEntry());
+        });
+
+        it("boots right after a reload for a mismatch when the document took long to load", () => {
+          performanceNowStub.returns(60_000);
+          sessionStorage.setItem(markerKey, String(now - 60_000));
+
+          assert.isTrue(Hologram.listenForPopstate());
+
+          sinon.assert.notCalled(reloadStub);
+          assert.isNull(sessionStorage.getItem(markerKey));
         });
 
         it("reloads when the note of the mismatch is too old", () => {
