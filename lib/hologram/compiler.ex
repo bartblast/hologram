@@ -4377,7 +4377,10 @@ defmodule Hologram.Compiler do
   end
 
   defp has_spread?(props) do
-    Enum.any?(props, &match?(%IR.TupleType{data: [%IR.AtomType{value: :spread}, _expr]}, &1))
+    Enum.any?(
+      props,
+      &match?(%IR.TupleType{data: [%IR.AtomType{value: :spread}, _expr | _prop_reads]}, &1)
+    )
   end
 
   # Only props whose value is known without running anything are judged. The comparison needs no
@@ -4857,7 +4860,9 @@ defmodule Hologram.Compiler do
   defp prop_entries(props) do
     props
     |> Enum.flat_map(fn
-      %IR.TupleType{data: [%IR.StringType{value: name}, %IR.ListType{data: value_dom}]} ->
+      %IR.TupleType{
+        data: [%IR.StringType{value: name}, %IR.ListType{data: value_dom} | _prop_reads]
+      } ->
         [{name, static_prop_value(value_dom)}]
 
       _entry ->

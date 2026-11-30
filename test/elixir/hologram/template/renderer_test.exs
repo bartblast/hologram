@@ -995,6 +995,19 @@ defmodule Hologram.Template.RendererTest do
       assert render_dom(node, @env, @server) ==
                {"component vars = %{__hologram_vars__: true}", %{}, @server}
     end
+
+    test "recorded prop reads change nothing" do
+      node =
+        {:component, Module2,
+         [
+           {"a", [text: "ddd"]},
+           {"b", [expression: {222}], [:x]},
+           {"c", [text: "fff", expression: {333}, text: "hhh"], :all}
+         ], []}
+
+      assert render_dom(node, @env, @server) ==
+               {"<div>prop_a = ddd, prop_b = 222, prop_c = fff333hhh</div>", %{}, @server}
+    end
   end
 
   describe "component prop spread" do
@@ -1169,6 +1182,18 @@ defmodule Hologram.Template.RendererTest do
       assert_raise ArgumentError,
                    ~s(event bindings can't be set through a spread, got the "$click" key),
                    fn -> render_dom(node, @env, @server) end
+    end
+
+    test "recorded prop reads change nothing" do
+      node =
+        {:component, Module16,
+         [
+           {:spread, {%{prop_1: "my_value_1", prop_2: 1}}, [:x]},
+           {"prop_2", [expression: {2}], [:y]}
+         ], []}
+
+      assert {~s'component vars = %{__hologram_vars__: true, prop_1: &quot;my_value_1&quot;, prop_2: 2}',
+              _registry, _server_struct} = render_dom(node, @env, @server)
     end
   end
 
@@ -1782,6 +1807,19 @@ defmodule Hologram.Template.RendererTest do
 
       assert render_dom(node, @env, @server) == {~s(<img attr_1="aaa" />), %{}, @server}
     end
+
+    test "recorded prop reads change nothing" do
+      node =
+        {:dynamic_tag, {"div"},
+         [
+           {"title", [expression: {123}], [:x]},
+           {:spread, {%{lang: "aaa"}}, :all},
+           {"$click", [text: "my_action"], [debounce: 300]}
+         ], []}
+
+      assert render_dom(node, @env, @server) ==
+               {~s(<div title="123" lang="aaa"></div>), %{}, @server}
+    end
   end
 
   describe "dynamic tag node, component branch" do
@@ -1858,6 +1896,19 @@ defmodule Hologram.Template.RendererTest do
 
       assert render_dom(node, @env, @server) ==
                {"<div>prop_a = ddd, prop_b = 222, prop_c = fff</div>", %{}, @server}
+    end
+
+    test "recorded prop reads change nothing" do
+      node =
+        {:dynamic_tag, {Module2},
+         [
+           {"a", [text: "ddd"]},
+           {"b", [expression: {222}], [:x]},
+           {:spread, {%{c: "ccc"}}, :all}
+         ], []}
+
+      assert render_dom(node, @env, @server) ==
+               {"<div>prop_a = ddd, prop_b = 222, prop_c = ccc</div>", %{}, @server}
     end
   end
 

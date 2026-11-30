@@ -684,7 +684,11 @@ defmodule Hologram.Template.Renderer do
       validate_ref_tag(normalized_tag_name)
     end
 
-    render_tree({:element, normalized_tag_name, attrs_dom, children_dom}, env, server_struct)
+    render_tree(
+      {:element, normalized_tag_name, drop_prop_reads(attrs_dom), children_dom},
+      env,
+      server_struct
+    )
   end
 
   def render_tree({:dynamic_tag, {module}, props_dom, children_dom}, env, server_struct)
@@ -939,6 +943,7 @@ defmodule Hologram.Template.Renderer do
 
   defp cast_props(props_dom, module) do
     props_dom
+    |> drop_prop_reads()
     |> expand_prop_spreads()
     |> filter_allowed_props(module)
     |> Stream.map(&evaluate_prop_value/1)
@@ -1091,6 +1096,18 @@ defmodule Hologram.Template.Renderer do
   defp derived_compute_opts(module) do
     [run_query: &run_query!(module, &1, &2, &3)]
   end
+
+  # An event with modifiers is a tuple of three as well.
+  defp drop_attribute_prop_reads({"$" <> _event, _value_dom, _modifiers} = attr_dom), do: attr_dom
+
+  defp drop_attribute_prop_reads({name_or_spread, value, _prop_reads}),
+    do: {name_or_spread, value}
+
+  defp drop_attribute_prop_reads(attr_dom), do: attr_dom
+
+  # What Hologram.Template.PropReads records tells which props aren't ready, which on the server they
+  # always are.
+  defp drop_prop_reads(attrs_dom), do: Enum.map(attrs_dom, &drop_attribute_prop_reads/1)
 
   # WARNING: must match the client renderer's #duplicateRefMessage (renderer.mjs).
   defp duplicate_ref_message(ref, first_module, second_module) do

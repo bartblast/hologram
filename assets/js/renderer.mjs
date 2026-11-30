@@ -1802,13 +1802,14 @@ export default class Renderer {
     );
   }
 
-  // A spread entry is {:spread, {value}} - its name slot holds the :spread atom rather than a
-  // bitstring name. Event bindings can never come from a spread, since "$"-prefixed keys are
-  // rejected during expansion, so the binding collectors read names through this and skip spreads.
-  // They walk the unexpanded attribute list on purpose: their positional slot keys (debounce and
-  // throttle windows, once state) must not shift when a spread's entry count changes.
+  // A spread entry is {:spread, {value}} (see #isSpread) - its name slot holds the :spread atom
+  // rather than a bitstring name. Event bindings can never come from a spread, since "$"-prefixed
+  // keys are rejected during expansion, so the binding collectors read names through this and skip
+  // spreads. They walk the unexpanded attribute list on purpose: their positional slot keys
+  // (debounce and throttle windows, once state) must not shift when a spread's entry count
+  // changes.
   static #eventAttributeName(attrDom) {
-    return Type.isRecordTuple(attrDom, "spread", 2)
+    return Renderer.#isSpread(attrDom)
       ? null
       : Bitstring.toText(attrDom.data[0]);
   }
@@ -1822,7 +1823,7 @@ export default class Renderer {
   // later-wins rule intact. Only the block a single spread expands to is sorted, so attributes
   // written literally in the markup keep their authored position.
   static #expandAttribute(attrDom) {
-    if (!Type.isRecordTuple(attrDom, "spread", 2)) {
+    if (!Renderer.#isSpread(attrDom)) {
       return [[Bitstring.toText(attrDom.data[0]), attrDom.data[1]]];
     }
 
@@ -1839,7 +1840,7 @@ export default class Renderer {
   // literally keep behaving as they did.
   static #expandAttributeSpreads(attrsDom) {
     const hasSpread = attrsDom.data.some((attrDom) =>
-      Type.isRecordTuple(attrDom, "spread", 2),
+      Renderer.#isSpread(attrDom),
     );
 
     const expanded = attrsDom.data.flatMap((attrDom) =>
@@ -1851,7 +1852,7 @@ export default class Renderer {
 
   // Based on expand_prop/1
   static #expandProp(propDom) {
-    return Type.isRecordTuple(propDom, "spread", 2)
+    return Renderer.#isSpread(propDom)
       ? $.#expandSpreadProps(propDom.data[1].data[0])
       : [propDom];
   }
@@ -1866,7 +1867,7 @@ export default class Renderer {
   // Returns an array of prop tuples rather than a boxed list, since the caller iterates it anyway.
   static #expandPropSpreads(propsDom) {
     const hasSpread = propsDom.data.some((propDom) =>
-      Type.isRecordTuple(propDom, "spread", 2),
+      Renderer.#isSpread(propDom),
     );
 
     return hasSpread
@@ -2100,7 +2101,7 @@ export default class Renderer {
   static #explicitKey(propsDom) {
     for (const propDom of propsDom.data) {
       if (
-        Type.isRecordTuple(propDom, "spread", 2) ||
+        Renderer.#isSpread(propDom) ||
         Bitstring.toText(propDom.data[0]) !== "$key"
       ) {
         continue;
@@ -2585,6 +2586,14 @@ export default class Renderer {
       Type.isTuple(value) &&
       value.data.length === 2 &&
       Interpreter.isStrictlyEqual(value.data[0], Type.atom("safe"))
+    );
+  }
+
+  // A prop's spread may hold what Hologram.Template.PropReads records after its value.
+  static #isSpread(attrDom) {
+    return (
+      Type.isRecordTuple(attrDom, "spread", 2) ||
+      Type.isRecordTuple(attrDom, "spread", 3)
     );
   }
 
@@ -3994,7 +4003,7 @@ export default class Renderer {
     for (let index = attrsDom.data.length - 1; index >= 0; index -= 1) {
       const attrDom = attrsDom.data[index];
 
-      if (Type.isRecordTuple(attrDom, "spread", 2)) {
+      if (Renderer.#isSpread(attrDom)) {
         continue;
       }
 
@@ -4238,7 +4247,7 @@ export default class Renderer {
     for (let index = attrsDom.data.length - 1; index >= 0; index -= 1) {
       const attrDom = attrsDom.data[index];
 
-      if (Type.isRecordTuple(attrDom, "spread", 2)) {
+      if (Renderer.#isSpread(attrDom)) {
         continue;
       }
 
