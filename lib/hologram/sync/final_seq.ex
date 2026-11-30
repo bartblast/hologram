@@ -9,10 +9,15 @@ defmodule Hologram.Sync.FinalSeq do
   # works it out. The cell is made on the first publish; a node that has published nothing answers
   # 0, below every serial, so no number reads as final until the dispatcher's first round has run.
   #
-  # A render pins the limit once, so that every query of one page reads the same one: a number
+  # The limit is published with the id of the log it was worked out in (see
+  # `Hologram.DB.Oplog.log_id/0`), as a number is final only in its own log. The cell and the id
+  # are kept as one term, and another id comes with a new cell, so a reader never pairs the limit
+  # of one log with the id of another.
+  #
+  # A render pins the pair once, so that every query of one page reads the same limit: a number
   # shown in one list and hidden in another would leave the server's HTML disagreeing with what the
   # browser works out from the rows the page carries. The pin is the process's own: a process the
-  # render starts reads the published limit, which may have moved past the pinned one.
+  # render starts reads the published pair, which may have moved on from the pinned one.
   #
   # The sandbox mark is the process's own too, so a process a test starts reads the published
   # limit, 0 unless a dispatcher has run, and every number it reads is nil.
@@ -20,7 +25,7 @@ defmodule Hologram.Sync.FinalSeq do
   alias Hologram.DB.Connection
 
   @pin_key {__MODULE__, :pin}
-  @ref_key {__MODULE__, :ref}
+  @published_key {__MODULE__, :published}
 
   # Above every serial: a limit nothing is above.
   @all_final 9_223_372_036_854_775_807
@@ -41,38 +46,83 @@ defmodule Hologram.Sync.FinalSeq do
   """
   @spec current() :: non_neg_integer
   def current do
-    cond do
-      pinned = Process.get(@pin_key) -> pinned
-      Connection.sandboxed?() -> @all_final
-      true -> published()
+    {seq, _log_id} = current_pair()
+
+    seq
+  end
+
+  @doc """
+  Returns the id of the log the limit was worked out in (see `Hologram.DB.Oplog.log_id/0`): the
+  pinned one while a pin is set, else the published one, or nil when nothing was published or a
+  loss was found. It's sure to belong to the limit `current/0` returns only while a pin is set,
+  since another pair can be published between the two reads.
+
+  A process in a test's sandbox gets nil, as its limit comes from no log.
+  """
+  @spec log_id() :: String.t() | nil
+  def log_id do
+    {_seq, log_id} = current_pair()
+
+    log_id
+  end
+
+  @doc """
+  Publishes a new limit for every process on this node, worked out in the log already published.
+  """
+  @spec publish(non_neg_integer) :: :ok
+  def publish(seq) do
+    {_seq, log_id} = published_pair()
+
+    publish(seq, log_id)
+  end
+
+  @doc """
+  Publishes a new limit for every process on this node, with the id of the log it was worked out
+  in, or nil when it comes from no log.
+  """
+  @spec publish(non_neg_integer, String.t() | nil) :: :ok
+  def publish(seq, log_id) when is_integer(seq) and seq >= 0 do
+    case :persistent_term.get(@published_key, nil) do
+      {ref, ^log_id} ->
+        :atomics.put(ref, 1, seq)
+
+      # A persistent term put again makes every process copy it anew, so it's put only when the id
+      # changes. Only the node's dispatcher publishes, so two puts never race.
+      _none_or_other_log ->
+        ref = :atomics.new(1, signed: true)
+        :atomics.put(ref, 1, seq)
+        :persistent_term.put(@published_key, {ref, log_id})
     end
   end
 
   @doc """
-  Publishes a new limit for every process on this node.
-  """
-  @spec publish(non_neg_integer) :: :ok
-  def publish(seq) when is_integer(seq) and seq >= 0 do
-    :atomics.put(ref(), 1, seq)
-  end
-
-  @doc """
-  Runs the function with the limit pinned at the one published now, and restores what was pinned
-  before once it returns or raises. A pin already set is kept, so a pinned render calling another
-  keeps one limit throughout.
+  Runs the function with the limit and the log id pinned at the ones published now, and restores
+  what was pinned before once it returns or raises. A pin already set is kept, so a pinned render
+  calling another keeps one pair throughout.
   """
   @spec with_pinned((-> result)) :: result when result: any
   def with_pinned(fun) do
-    with_pinned(current(), fun)
+    {seq, log_id} = current_pair()
+
+    with_pinned(seq, log_id, fun)
   end
 
   @doc """
-  Runs the function with the limit pinned at the given one, and restores what was pinned before
-  once it returns or raises.
+  Runs the function with the limit pinned at the given one and no log id, and restores what was
+  pinned before once it returns or raises.
   """
   @spec with_pinned(non_neg_integer, (-> result)) :: result when result: any
-  def with_pinned(seq, fun) when is_integer(seq) and seq >= 0 do
-    previous = Process.put(@pin_key, seq)
+  def with_pinned(seq, fun) do
+    with_pinned(seq, nil, fun)
+  end
+
+  @doc """
+  Runs the function with the limit and the log id pinned at the given ones, and restores what was
+  pinned before once it returns or raises.
+  """
+  @spec with_pinned(non_neg_integer, String.t() | nil, (-> result)) :: result when result: any
+  def with_pinned(seq, log_id, fun) when is_integer(seq) and seq >= 0 do
+    previous = Process.put(@pin_key, {seq, log_id})
 
     try do
       fun.()
@@ -87,23 +137,23 @@ defmodule Hologram.Sync.FinalSeq do
   """
   @spec published() :: non_neg_integer
   def published do
-    case :persistent_term.get(@ref_key, nil) do
-      nil -> 0
-      ref -> :atomics.get(ref, 1)
+    {seq, _log_id} = published_pair()
+
+    seq
+  end
+
+  defp current_pair do
+    cond do
+      pinned = Process.get(@pin_key) -> pinned
+      Connection.sandboxed?() -> {@all_final, nil}
+      true -> published_pair()
     end
   end
 
-  # Made once per node and never replaced: a persistent term put again makes every process copy it
-  # anew. Only the node's dispatcher publishes, so two first publishes never race to make it.
-  defp ref do
-    case :persistent_term.get(@ref_key, nil) do
-      nil ->
-        ref = :atomics.new(1, signed: true)
-        :persistent_term.put(@ref_key, ref)
-        ref
-
-      ref ->
-        ref
+  defp published_pair do
+    case :persistent_term.get(@published_key, nil) do
+      nil -> {0, nil}
+      {ref, log_id} -> {:atomics.get(ref, 1), log_id}
     end
   end
 end

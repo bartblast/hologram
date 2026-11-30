@@ -70,6 +70,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Entities.Trip
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.Entities.Vault
+  alias HologramFeatureTests.Entities.Voucher
   alias HologramFeatureTests.Entities.Waybill
   alias HologramFeatureTests.Entities.Workshop
   alias HologramFeatureTests.Jobs.FlakyRun
@@ -1787,6 +1788,7 @@ defmodule HologramFeatureTests.Helpers do
         UpdateMemo,
         User,
         Vault,
+        Voucher,
         Waybill,
         Workshop
       ]

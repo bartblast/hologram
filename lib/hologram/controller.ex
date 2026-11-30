@@ -1157,8 +1157,9 @@ defmodule Hologram.Controller do
   end
 
   # The fields describing a page that the first page's boot data and a navigation's payload share.
-  # The acting user, the rows the render read and the point it read them at are plain JSON, which
-  # the data layer reads as it is, so they are nested as they are rather than serialized as terms.
+  # The acting user, the rows the render read, the point it read them at and the id of the log the
+  # point is from are plain JSON, which the data layer reads as it is, so they are nested as they
+  # are rather than serialized as terms.
   #
   # The acting user goes twice. As exact text (see Auth.owner_key/1), it names whose rows and queued
   # writes the browser holds, and two users of the same browser must stay apart there whatever their
@@ -1186,6 +1187,7 @@ defmodule Hologram.Controller do
       subReceiptDrops: serialize_to_fragment(sub_receipt_drops),
       syncCountTypes: mount_data.sync_count_types,
       syncCounts: mount_data.sync_counts,
+      syncLogId: mount_data.sync_log_id,
       syncPoint: mount_data.sync_point,
       syncRows: mount_data.sync_rows
     }

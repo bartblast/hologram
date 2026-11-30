@@ -6,6 +6,8 @@ defmodule Hologram.JobCreateTest do
 
   alias Hologram.AccessDeniedError
   alias Hologram.DB
+  alias Hologram.DB.Codec
+  alias Hologram.DB.Connection
   alias Hologram.MisuseError
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Job.Module1
@@ -25,6 +27,16 @@ defmodule Hologram.JobCreateTest do
     %{email: email}
     |> Module14.new()
     |> DB.create!()
+  end
+
+  defp oplog_authorities(entity_id) do
+    statement =
+      ~s|SELECT "authority", "actor_id" FROM "hologram_system"."oplog" WHERE "entity_id" = $1|
+
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(entity_id, :id)])
+
+    Enum.map(rows, fn [authority, actor_id] -> {authority, Codec.decode(actor_id, :id)} end)
   end
 
   describe "create/3" do
@@ -143,6 +155,13 @@ defmodule Hologram.JobCreateTest do
       assert {:ok, job} = as_user(user, fn -> create(Module2, %{}, trust: true) end)
       assert job.actor_id == user.id
       assert DB.read(Module2, job.id) != nil
+    end
+
+    test "records trust as the authority of a trust claim in a session" do
+      user = create_user("recorded-truster@example.com")
+
+      assert {:ok, job} = as_user(user, fn -> create(Module2, %{}, trust: true) end)
+      assert oplog_authorities(job.id) == [{"trust", user.id}]
     end
 
     test "creates a job type that declares no allow lines without an acting user" do

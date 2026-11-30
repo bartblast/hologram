@@ -3229,6 +3229,7 @@ defmodule Hologram.Template.RendererTest do
                :page_params,
                :sync_count_types,
                :sync_counts,
+               :sync_log_id,
                :sync_point,
                :sync_rows
              ]
@@ -3257,6 +3258,41 @@ defmodule Hologram.Template.RendererTest do
         end)
 
       assert mount_data.sync_point == "9007199254740993"
+    end
+
+    # A point says nothing of another log, so the browser reads it by the log the page names.
+    test "carries the id of the log the sync point is from" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module48,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      log_id = "0123456789abcdef0123456789abcdef"
+
+      %{mount_data: mount_data} =
+        FinalSeq.with_pinned(4_216, log_id, fn ->
+          render_page(Module48, @params, @server, @opts)
+        end)
+
+      assert mount_data.sync_log_id == log_id
+      assert mount_data.sync_point == "4216"
+    end
+
+    test "carries no log id when the sync point comes from no log" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module48,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      %{mount_data: mount_data} =
+        FinalSeq.with_pinned(4_216, fn ->
+          render_page(Module48, @params, @server, @opts)
+        end)
+
+      assert mount_data.sync_log_id == nil
+      assert mount_data.sync_point == "4216"
     end
   end
 

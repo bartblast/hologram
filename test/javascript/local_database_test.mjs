@@ -40,11 +40,15 @@ describe("LocalDatabase", () => {
     Overlay.push(batch);
   };
 
-  // Restores a store whose place isn't past the point the page's render read at, which keeps the
-  // rows the page carried (see LocalDatabase.restore).
+  // A stored place with the given seq in the given log.
+  const place = (seq, logId = "log-1") =>
+    `${seq}.7.1700000000000000.${logId}.p0.t0`;
+
+  // Restores a store of the page's log whose place isn't past the point the page's render read at,
+  // which keeps the rows the page carried (see LocalDatabase.restore).
   const restoreUnderPage = (records, finalSeq = null) => {
-    LocalDatabase.noteCarriedPoint("100");
-    LocalDatabase.restore(records, finalSeq, "100.7.1700000000000000", true);
+    LocalDatabase.noteCarriedPoint("100", "log-1");
+    LocalDatabase.restore(records, finalSeq, place("100"), true, "log-1");
   };
 
   describe("getRow() and baseRow()", () => {
@@ -1696,9 +1700,9 @@ describe("LocalDatabase", () => {
 
       it("puts the stored row, its numbers and its sets over the page's", () => {
         carry();
-        LocalDatabase.noteCarriedPoint("10");
+        LocalDatabase.noteCarriedPoint("10", "log-1");
 
-        LocalDatabase.restore([stored()], 12, "12.7.1700000000000000", true);
+        LocalDatabase.restore([stored()], 12, place("12"), true, "log-1");
 
         assert.deepStrictEqual(
           LocalDatabase.baseRow(PROJECT, "p1"),
@@ -1711,8 +1715,8 @@ describe("LocalDatabase", () => {
 
       it("writes the stored values when a later frame writes the row", () => {
         carry();
-        LocalDatabase.noteCarriedPoint("10");
-        LocalDatabase.restore([stored()], 12, "12.7.1700000000000000", true);
+        LocalDatabase.noteCarriedPoint("10", "log-1");
+        LocalDatabase.restore([stored()], 12, place("12"), true, "log-1");
 
         Deltas.apply({patch_entity: {[PROJECT]: [{id: "p1", note: "Final"}]}});
 
@@ -1727,30 +1731,26 @@ describe("LocalDatabase", () => {
       it("puts the stored row over a held one when no page was noted", () => {
         carry();
 
-        LocalDatabase.restore([stored()], 12, "12.7.1700000000000000", true);
+        LocalDatabase.restore([stored()], 12, place("12"), true, "log-1");
 
         assert.equal(LocalDatabase.baseRow(PROJECT, "p1").name, "Website v2");
       });
 
       for (const [name, note, cursor] of [
-        ["a page came without a point", [null, "100"], "12.7.1700000000000000"],
-        ["a page's point isn't digits", ["1e3"], "12.7.1700000000000000"],
+        ["a page came without a point", [null, "100"], place("12")],
+        ["a page's point isn't digits", ["1e3"], place("12")],
         ["the stored place is unknown", ["100"], null],
-        ["the stored place's seq is empty", ["100"], ".7.1700000000000000"],
-        [
-          "the stored place's seq isn't digits",
-          ["100"],
-          "12a.7.1700000000000000",
-        ],
+        ["the stored place's seq is empty", ["100"], place("")],
+        ["the stored place's seq isn't digits", ["100"], place("12a")],
       ]) {
         it(`puts the stored row over the page's when ${name}`, () => {
           carry();
 
           for (const point of note) {
-            LocalDatabase.noteCarriedPoint(point);
+            LocalDatabase.noteCarriedPoint(point, "log-1");
           }
 
-          LocalDatabase.restore([stored()], 12, cursor, true);
+          LocalDatabase.restore([stored()], 12, cursor, true, "log-1");
 
           assert.equal(LocalDatabase.baseRow(PROJECT, "p1").name, "Website v2");
         });
@@ -1759,24 +1759,25 @@ describe("LocalDatabase", () => {
       // Every held row is judged by one comparison, and the oldest render is the one behind.
       it("judges the pages noted by the lowest point", () => {
         carry();
-        LocalDatabase.noteCarriedPoint("20");
-        LocalDatabase.noteCarriedPoint("10");
-        LocalDatabase.noteCarriedPoint("30");
+        LocalDatabase.noteCarriedPoint("20", "log-1");
+        LocalDatabase.noteCarriedPoint("10", "log-1");
+        LocalDatabase.noteCarriedPoint("30", "log-1");
 
-        LocalDatabase.restore([stored()], 12, "12.7.1700000000000000", true);
+        LocalDatabase.restore([stored()], 12, place("12"), true, "log-1");
 
         assert.equal(LocalDatabase.baseRow(PROJECT, "p1").name, "Website v2");
       });
 
       it("compares points past what a Number holds exactly", () => {
         carry();
-        LocalDatabase.noteCarriedPoint("9007199254740992");
+        LocalDatabase.noteCarriedPoint("9007199254740992", "log-1");
 
         LocalDatabase.restore(
           [stored()],
           12,
-          "9007199254740993.7.1700000000000000",
+          place("9007199254740993"),
           true,
+          "log-1",
         );
 
         assert.equal(LocalDatabase.baseRow(PROJECT, "p1").name, "Website v2");
@@ -1784,7 +1785,7 @@ describe("LocalDatabase", () => {
 
       it("takes the stored waiting numbers and own flag", () => {
         carry();
-        LocalDatabase.noteCarriedPoint("10");
+        LocalDatabase.noteCarriedPoint("10", "log-1");
 
         LocalDatabase.restore(
           [
@@ -1800,8 +1801,9 @@ describe("LocalDatabase", () => {
             ),
           ],
           12,
-          "12.7.1700000000000000",
+          place("12"),
           true,
+          "log-1",
         );
 
         assert.deepStrictEqual(LocalDatabase.waitingNumbers(PROJECT, "p1"), {
@@ -1814,13 +1816,14 @@ describe("LocalDatabase", () => {
       // it.
       it("keeps only the page's shown numbers the stored version has", () => {
         carry({server_created_seq: 15, server_updated_seq: 18});
-        LocalDatabase.noteCarriedPoint("10");
+        LocalDatabase.noteCarriedPoint("10", "log-1");
 
         LocalDatabase.restore(
           [stored({server_created_seq: 15, server_updated_seq: 20})],
           12,
-          "12.7.1700000000000000",
+          place("12"),
           true,
+          "log-1",
         );
 
         assert.deepStrictEqual(LocalDatabase.waitingNumbers(PROJECT, "p1"), {
@@ -1832,16 +1835,130 @@ describe("LocalDatabase", () => {
 
       it("leaves a set the page stated and the stored record has none for", () => {
         carry();
-        LocalDatabase.noteCarriedPoint("10");
+        LocalDatabase.noteCarriedPoint("10", "log-1");
 
-        LocalDatabase.restore(
-          [stored({}, {})],
-          12,
-          "12.7.1700000000000000",
-          true,
-        );
+        LocalDatabase.restore([stored({}, {})], 12, place("12"), true, "log-1");
 
         assert.deepStrictEqual(tasks(), ["t1"]);
+      });
+
+      // The log was replaced after the page's render, and another tab stored rows of the new one.
+      // Its places start over, so the stored one is below the page's point and the row isn't sent
+      // again.
+      describe("by being in another log", () => {
+        const carryUnder = (logId, attributes = {}) => {
+          LocalDatabase.enterLog(logId);
+
+          Deltas.apply(
+            {
+              put_entity: {
+                [PROJECT]: [project({tasks: ["t1"], ...attributes})],
+              },
+            },
+            {insertOnly: true, logId},
+          );
+
+          LocalDatabase.noteCarriedPoint("900", logId);
+        };
+
+        const restoreAt40 = (logId = "log-2", records = [stored()]) =>
+          LocalDatabase.restore(records, 12, place("40", logId), true, logId);
+
+        it("puts the stored row, its numbers and its sets over the page's", () => {
+          carryUnder("log-1");
+          restoreAt40();
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseRow(PROJECT, "p1"),
+            stored().row,
+          );
+          assert.isNull(LocalDatabase.waitingNumbers(PROJECT, "p1"));
+          assert.deepStrictEqual(tasks(), ["t1", "t2"]);
+          assert.deepStrictEqual(LocalDatabase.carriedEntries(), []);
+        });
+
+        // The same serial in two logs is two saves.
+        it("keeps none of the page's shown numbers, though the stored version has the same one", () => {
+          carryUnder("log-1", {server_created_seq: 15});
+
+          restoreAt40("log-2", [
+            stored({server_created_seq: 15, server_updated_seq: 20}),
+          ]);
+
+          assert.deepStrictEqual(LocalDatabase.waitingNumbers(PROJECT, "p1"), {
+            numbers: {server_created_seq: 15, server_updated_seq: 20},
+            own: false,
+          });
+        });
+
+        it("writes the stored values when a later frame writes the row", () => {
+          carryUnder("log-1");
+          restoreAt40();
+
+          Deltas.apply({
+            patch_entity: {[PROJECT]: [{id: "p1", note: "Final"}]},
+          });
+
+          const [record] = LocalDatabase.records([`${PROJECT} p1`]);
+
+          assert.equal(record.row.name, "Website v2");
+          assert.equal(record.row.note, "Final");
+        });
+
+        it("leaves the page's row over a store of the page's log", () => {
+          carryUnder("log-1");
+          restoreAt40("log-1");
+
+          assert.equal(LocalDatabase.baseRow(PROJECT, "p1").name, "Website");
+          assert.deepStrictEqual(tasks(), ["t1"]);
+        });
+
+        for (const [name, pageLogId, storeLogId] of [
+          ["the page names no log", null, "log-1"],
+          ["the store names no log", "log-1", null],
+          ["neither names a log", null, null],
+        ]) {
+          it(`puts the stored row over the page's when ${name}`, () => {
+            carryUnder(pageLogId);
+            restoreAt40(storeLogId);
+
+            assert.equal(
+              LocalDatabase.baseRow(PROJECT, "p1").name,
+              "Website v2",
+            );
+          });
+        }
+
+        // The second page's rows are judged by the same comparison as the first's.
+        for (const [name, logId] of [
+          ["of another log", "log-2"],
+          ["naming no log", null],
+        ]) {
+          for (const point of ["950", "850"]) {
+            for (const storeLogId of ["log-1", "log-2"]) {
+              it(`puts the stored row of ${storeLogId} over the page's after a second page ${name}, at ${point}`, () => {
+                carryUnder("log-1");
+                LocalDatabase.noteCarriedPoint(point, logId);
+
+                restoreAt40(storeLogId);
+
+                assert.equal(
+                  LocalDatabase.baseRow(PROJECT, "p1").name,
+                  "Website v2",
+                );
+              });
+            }
+          }
+        }
+
+        it("leaves the page's row after a second page of the same log", () => {
+          carryUnder("log-1");
+          LocalDatabase.noteCarriedPoint("950", "log-1");
+
+          restoreAt40("log-1");
+
+          assert.equal(LocalDatabase.baseRow(PROJECT, "p1").name, "Website");
+        });
       });
     });
 
@@ -1856,13 +1973,14 @@ describe("LocalDatabase", () => {
           LocalDatabase.putRow(TASK, {id: "t1", title: "Ship it"});
           LocalDatabase.replaceFacts(TASK, "tags", "t1", ["g1"]);
           LocalDatabase.markCarried(TASK, "t1");
-          LocalDatabase.noteCarriedPoint("100");
+          LocalDatabase.noteCarriedPoint("100", "log-1");
 
           LocalDatabase.restore(
             [record("t1", {title: "Draft copy"}, {tags: ["g1", "g2"]})],
             null,
-            `${seq}.7.1700000000000000`,
+            place(seq),
             false,
+            "log-1",
           );
 
           assert.deepStrictEqual(LocalDatabase.baseRow(TASK, "t1"), {
@@ -1889,13 +2007,14 @@ describe("LocalDatabase", () => {
           const carried = {id: "t1", title: "Ship it"};
 
           LocalDatabase.putRow(TASK, carried);
-          LocalDatabase.noteCarriedPoint("100");
+          LocalDatabase.noteCarriedPoint("100", "log-1");
 
           LocalDatabase.restore(
             [record("t1", {title: "Draft copy"})],
             null,
-            `${seq}.7.1700000000000000`,
+            place(seq),
             true,
+            "log-1",
           );
 
           assert.strictEqual(LocalDatabase.baseRow(TASK, "t1"), carried);
@@ -1924,41 +2043,66 @@ describe("LocalDatabase", () => {
         LocalDatabase.restore(
           [record("t1", {title: "Draft copy"})],
           null,
-          "50.7.1700000000000000",
+          place("50"),
           true,
+          "log-1",
         );
 
         return LocalDatabase.baseRow(TASK, "t1").title;
       };
 
       it("is cleared by a reset", () => {
-        LocalDatabase.noteCarriedPoint("100");
+        LocalDatabase.noteCarriedPoint("100", "log-1");
         LocalDatabase.reset();
 
         assert.equal(restoreHeld(), "Draft copy");
       });
 
       it("is used up by a restore", () => {
-        LocalDatabase.noteCarriedPoint("100");
-        LocalDatabase.restore([], null, "50.7.1700000000000000", true);
+        LocalDatabase.noteCarriedPoint("100", "log-1");
+        LocalDatabase.restore([], null, place("50"), true, "log-1");
 
         assert.equal(restoreHeld(), "Draft copy");
       });
 
       it("is unknown until a restore once a page came without one", () => {
-        LocalDatabase.noteCarriedPoint(undefined);
-        LocalDatabase.noteCarriedPoint("100");
+        LocalDatabase.noteCarriedPoint(undefined, "log-1");
+        LocalDatabase.noteCarriedPoint("100", "log-1");
 
         assert.equal(restoreHeld(), "Draft copy");
       });
 
       it("is read again after a restore that used up an unknown one", () => {
-        LocalDatabase.noteCarriedPoint(null);
-        LocalDatabase.restore([], null, "50.7.1700000000000000", true);
-        LocalDatabase.noteCarriedPoint("100");
+        LocalDatabase.noteCarriedPoint(null, "log-1");
+        LocalDatabase.restore([], null, place("50"), true, "log-1");
+        LocalDatabase.noteCarriedPoint("100", "log-1");
 
         assert.equal(restoreHeld(), "Ship it");
       });
+
+      it("is unknown until a restore once pages came from different logs", () => {
+        LocalDatabase.noteCarriedPoint("100", "log-2");
+        LocalDatabase.noteCarriedPoint("100", "log-1");
+        LocalDatabase.noteCarriedPoint("100", "log-1");
+
+        assert.equal(restoreHeld(), "Draft copy");
+      });
+
+      for (const [name, clear] of [
+        ["a reset", () => LocalDatabase.reset()],
+        [
+          "a restore",
+          () => LocalDatabase.restore([], null, place("50"), true, "log-1"),
+        ],
+      ]) {
+        it(`can be of another log after ${name}`, () => {
+          LocalDatabase.noteCarriedPoint("100", "log-2");
+          clear();
+          LocalDatabase.noteCarriedPoint("100", "log-1");
+
+          assert.equal(restoreHeld(), "Ship it");
+        });
+      }
     });
   });
 
@@ -2296,6 +2440,13 @@ describe("LocalDatabase", () => {
       assert.strictEqual(LocalDatabase.baseRow(TASK, "t1"), handed);
     });
 
+    it("forgets the log with the point", () => {
+      LocalDatabase.enterLog("log-1");
+      LocalDatabase.forgetFinal();
+
+      assert.isNull(LocalDatabase.logId());
+    });
+
     it("is dropped by a reset, with the waiting numbers", () => {
       LocalDatabase.raiseFinal(10);
 
@@ -2472,12 +2623,15 @@ describe("LocalDatabase", () => {
     });
 
     it("takes no stored waiting number older than the one a held row waits for", () => {
+      LocalDatabase.enterLog("log-1");
+
       LocalDatabase.putRow(
         TASK,
-        LocalDatabase.carryNumbers(TASK, {
-          ...row("t1", 5, null),
-          $waiting: {server_updated_seq: 20},
-        }),
+        LocalDatabase.carryNumbers(
+          TASK,
+          {...row("t1", 5, null), $waiting: {server_updated_seq: 20}},
+          "log-1",
+        ),
       );
 
       restoreUnderPage(
@@ -2527,12 +2681,18 @@ describe("LocalDatabase", () => {
     });
 
     it("takes the stored own flag into a held row whose hidden created number waits", () => {
+      LocalDatabase.enterLog("log-1");
+
       LocalDatabase.putRow(
         TASK,
-        LocalDatabase.carryNumbers(TASK, {
-          ...row("t1", null, null),
-          $waiting: {server_created_seq: 12, server_updated_seq: 12},
-        }),
+        LocalDatabase.carryNumbers(
+          TASK,
+          {
+            ...row("t1", null, null),
+            $waiting: {server_created_seq: 12, server_updated_seq: 12},
+          },
+          "log-1",
+        ),
       );
 
       restoreUnderPage(
@@ -2869,6 +3029,316 @@ describe("LocalDatabase", () => {
       assert.isNull(LocalDatabase.waitingNumbers(TASK, "t1"));
     });
 
+    describe("enterLog()", () => {
+      const carry = (item) =>
+        Deltas.apply({put_entity: {[TASK]: [item]}}, {insertOnly: true});
+
+      it("keeps the point and the numbers for the log held", () => {
+        LocalDatabase.enterLog("log-1");
+        LocalDatabase.raiseFinal(10);
+
+        hold(row("t1", 5, 5));
+        hold(row("t1", 5, 12));
+
+        LocalDatabase.enterLog("log-1");
+
+        assert.equal(LocalDatabase.logId(), "log-1");
+        assert.equal(LocalDatabase.finalSeq(), 10);
+        assert.equal(LocalDatabase.baseRow(TASK, "t1").server_updated_seq, 5);
+
+        assert.deepStrictEqual(LocalDatabase.waitingNumbers(TASK, "t1"), {
+          numbers: {server_updated_seq: 12},
+          own: false,
+        });
+      });
+
+      it("forgets the point and the numbers of another log", () => {
+        LocalDatabase.enterLog("log-1");
+        LocalDatabase.raiseFinal(10);
+
+        hold(row("t1", 5, 5));
+        hold(row("t1", 5, 12));
+
+        LocalDatabase.enterLog("log-2");
+
+        assert.equal(LocalDatabase.logId(), "log-2");
+        assert.isNull(LocalDatabase.finalSeq());
+        assert.isNull(LocalDatabase.baseRow(TASK, "t1").server_updated_seq);
+        assert.isNull(LocalDatabase.waitingNumbers(TASK, "t1"));
+      });
+
+      for (const [name, raise] of [
+        ["a point", () => LocalDatabase.raiseFinal(10)],
+        ["a type's point", () => LocalDatabase.raiseTypeFinal([TASK], 10)],
+      ]) {
+        it(`forgets ${name} held from a log not known`, () => {
+          raise();
+          hold(row("t1", 5, 5));
+
+          LocalDatabase.enterLog("log-1");
+
+          assert.equal(LocalDatabase.logId(), "log-1");
+          assert.isNull(LocalDatabase.finalSeq());
+          assert.isNull(LocalDatabase.baseRow(TASK, "t1").server_updated_seq);
+
+          hold(row("t2", 5, 5));
+
+          assert.isNull(LocalDatabase.baseRow(TASK, "t2").server_updated_seq);
+        });
+      }
+
+      it("drops only the hidden numbers when no log and no point is held", () => {
+        carry({...row("t1", 5, null), $waiting: {server_updated_seq: 8}});
+        carry({...row("t2", null, null), $waiting: {server_updated_seq: 9}});
+
+        LocalDatabase.enterLog("log-1");
+
+        assert.equal(LocalDatabase.logId(), "log-1");
+
+        assert.deepStrictEqual(LocalDatabase.waitingNumbers(TASK, "t1"), {
+          numbers: {},
+          own: false,
+          shown: {server_created_seq: 5},
+        });
+
+        assert.isNull(LocalDatabase.waitingNumbers(TASK, "t2"));
+      });
+
+      it("ends the own flag with the hidden numbers", () => {
+        carry(row("t1", 12, null));
+        hold({...row("t1", 12, 14), $own: true});
+
+        assert.isTrue(LocalDatabase.waitingNumbers(TASK, "t1").own);
+
+        LocalDatabase.enterLog("log-1");
+
+        assert.deepStrictEqual(LocalDatabase.waitingNumbers(TASK, "t1"), {
+          numbers: {},
+          own: false,
+          shown: {server_created_seq: 12},
+        });
+      });
+
+      for (const logId of [null, undefined]) {
+        it(`keeps the log held, its point and its numbers for ${logId}`, () => {
+          LocalDatabase.enterLog("log-1");
+          LocalDatabase.raiseFinal(10);
+
+          hold(row("t1", 5, 5));
+          hold(row("t1", 5, 12));
+
+          LocalDatabase.enterLog(logId);
+
+          assert.equal(LocalDatabase.logId(), "log-1");
+          assert.equal(LocalDatabase.finalSeq(), 10);
+          assert.equal(LocalDatabase.baseRow(TASK, "t1").server_updated_seq, 5);
+
+          assert.deepStrictEqual(LocalDatabase.waitingNumbers(TASK, "t1"), {
+            numbers: {server_updated_seq: 12},
+            own: false,
+          });
+        });
+
+        it(`keeps the numbers of a log not known for ${logId}`, () => {
+          carry({...row("t1", 5, null), $waiting: {server_updated_seq: 8}});
+
+          LocalDatabase.enterLog(logId);
+
+          assert.isNull(LocalDatabase.logId());
+
+          assert.deepStrictEqual(LocalDatabase.waitingNumbers(TASK, "t1"), {
+            numbers: {server_updated_seq: 8},
+            own: false,
+            shown: {server_created_seq: 5},
+          });
+        });
+      }
+    });
+
+    describe("the log a store names", () => {
+      const stored = (id, waiting) => ({
+        facts: {},
+        id,
+        row: row(id, 5, 8),
+        type: TASK,
+        waiting: {numbers: waiting, own: false},
+      });
+
+      const restore = (logId) =>
+        LocalDatabase.restore(
+          [stored("t1", {server_updated_seq: 15})],
+          10,
+          "100.7.1700000000000000",
+          true,
+          logId,
+        );
+
+      // A page of the log held, whose row waits for a number.
+      const carry = () => {
+        LocalDatabase.enterLog("log-1");
+        LocalDatabase.raiseFinal(6);
+
+        Deltas.apply(
+          {put_entity: {[TASK]: [row("t2", 5, 14)]}},
+          {insertOnly: true},
+        );
+      };
+
+      it("keeps the point and the numbers held, restored from the same log", () => {
+        carry();
+        restore("log-1");
+
+        assert.equal(LocalDatabase.logId(), "log-1");
+        assert.equal(LocalDatabase.finalSeq(), 10);
+        assert.equal(LocalDatabase.baseRow(TASK, "t2").server_created_seq, 5);
+
+        assert.deepStrictEqual(LocalDatabase.waitingNumbers(TASK, "t2"), {
+          numbers: {},
+          own: false,
+          shown: {server_updated_seq: 14},
+        });
+
+        assert.equal(LocalDatabase.baseRow(TASK, "t1").server_updated_seq, 8);
+
+        assert.deepStrictEqual(LocalDatabase.waitingNumbers(TASK, "t1"), {
+          numbers: {server_updated_seq: 15},
+          own: false,
+        });
+      });
+
+      it("forgets the point and the numbers held, restored from another log", () => {
+        carry();
+        LocalDatabase.raiseFinal(1000);
+        restore("log-2");
+
+        assert.equal(LocalDatabase.logId(), "log-2");
+        assert.equal(LocalDatabase.finalSeq(), 10);
+        assert.isNull(LocalDatabase.baseRow(TASK, "t2").server_created_seq);
+        assert.isNull(LocalDatabase.waitingNumbers(TASK, "t2"));
+
+        assert.equal(LocalDatabase.baseRow(TASK, "t1").server_updated_seq, 8);
+
+        assert.deepStrictEqual(LocalDatabase.waitingNumbers(TASK, "t1"), {
+          numbers: {server_updated_seq: 15},
+          own: false,
+        });
+      });
+
+      it("keeps the log, the point and the numbers held for a store naming none", () => {
+        carry();
+        restore(null);
+
+        assert.equal(LocalDatabase.logId(), "log-1");
+        assert.equal(LocalDatabase.finalSeq(), 10);
+        assert.equal(LocalDatabase.baseRow(TASK, "t2").server_created_seq, 5);
+      });
+
+      // A store mid-download holds rows and no place or point.
+      it("keeps the hidden numbers of rows stored mid-download when their log is named again", () => {
+        LocalDatabase.restore(
+          [stored("t1", {server_updated_seq: 15})],
+          null,
+          null,
+          false,
+          "log-1",
+        );
+
+        const before = LocalDatabase.waitingNumbers(TASK, "t1");
+
+        assert.equal(before.numbers.server_updated_seq, 15);
+
+        LocalDatabase.enterLog("log-1");
+
+        assert.deepStrictEqual(
+          LocalDatabase.waitingNumbers(TASK, "t1"),
+          before,
+        );
+
+        LocalDatabase.raiseFinal(20);
+
+        assert.equal(LocalDatabase.baseRow(TASK, "t1").server_updated_seq, 15);
+      });
+
+      it("drops the hidden numbers of rows stored mid-download when another log is named", () => {
+        LocalDatabase.restore(
+          [stored("t1", {server_updated_seq: 15})],
+          null,
+          null,
+          false,
+          "log-1",
+        );
+
+        LocalDatabase.enterLog("log-2");
+        LocalDatabase.raiseFinal(20);
+
+        assert.isNull(LocalDatabase.baseRow(TASK, "t1").server_updated_seq);
+        assert.isNull(LocalDatabase.waitingNumbers(TASK, "t1"));
+      });
+    });
+
+    describe("the log a page names", () => {
+      const carried = (logId) => {
+        const filed = LocalDatabase.carryNumbers(
+          TASK,
+          {...row("t1", 5, 14), $waiting: {server_updated_seq: 16}},
+          logId,
+        );
+
+        return {filed, waiting: LocalDatabase.waitingNumbers(TASK, "t1")};
+      };
+
+      beforeEach(() => {
+        LocalDatabase.enterLog("log-1");
+        LocalDatabase.raiseFinal(10);
+      });
+
+      it("takes the numbers of a page of the log held", () => {
+        const {filed, waiting} = carried("log-1");
+
+        assert.equal(filed.server_created_seq, 5);
+        assert.isNull(filed.server_updated_seq);
+
+        assert.deepStrictEqual(waiting, {
+          numbers: {server_updated_seq: 16},
+          own: false,
+          shown: {server_updated_seq: 14},
+        });
+      });
+
+      it("takes no number of a page of another log", () => {
+        const {filed, waiting} = carried("log-2");
+
+        assert.deepStrictEqual(filed, row("t1", null, null));
+        assert.isNull(waiting);
+      });
+
+      it("leaves a held row and its numbers alone for a page of another log", () => {
+        hold(row("t1", 5, 12));
+
+        const {waiting} = carried("log-2");
+
+        assert.equal(LocalDatabase.baseRow(TASK, "t1").server_created_seq, 5);
+
+        assert.deepStrictEqual(waiting, {
+          numbers: {server_updated_seq: 12},
+          own: false,
+        });
+      });
+
+      it("takes only the shown numbers of a page naming no log", () => {
+        const {filed, waiting} = carried(null);
+
+        assert.equal(filed.server_created_seq, 5);
+        assert.isNull(filed.server_updated_seq);
+
+        assert.deepStrictEqual(waiting, {
+          numbers: {},
+          own: false,
+          shown: {server_updated_seq: 14},
+        });
+      });
+    });
+
     // The numbers a page's render hid because they weren't final under its limit, which its row
     // carries beside its data.
     describe("a page row's hidden numbers", () => {
@@ -2881,7 +3351,18 @@ describe("LocalDatabase", () => {
       // A reload's page is applied before the store is restored, so no point is held yet, and the
       // stored place can be past the hidden numbers, so catch-up never sends the row again.
       it("files them once a reload restores a point that reaches them", () => {
-        carry(hidden("t1", {server_created_seq: 5, server_updated_seq: 8}));
+        LocalDatabase.enterLog("log-1");
+
+        Deltas.apply(
+          {
+            put_entity: {
+              [TASK]: [
+                hidden("t1", {server_created_seq: 5, server_updated_seq: 8}),
+              ],
+            },
+          },
+          {insertOnly: true, logId: "log-1"},
+        );
 
         restoreUnderPage(
           [{facts: {}, id: "t1", row: row("t1", 5, 8), type: TASK}],
@@ -3147,6 +3628,13 @@ describe("LocalDatabase", () => {
 
       assert.isFalse(LocalDatabase.isAllSynced());
       assert.isFalse(LocalDatabase.isTypeSynced("MyApp.Project"));
+    });
+
+    it("drops the log the numbers came from", () => {
+      LocalDatabase.enterLog("log-1");
+      LocalDatabase.reset();
+
+      assert.isNull(LocalDatabase.logId());
     });
   });
 });

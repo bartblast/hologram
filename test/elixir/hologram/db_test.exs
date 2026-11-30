@@ -14,6 +14,7 @@ defmodule Hologram.DBTest do
   alias Hologram.DB.IndexPlan
   alias Hologram.DB.Introspection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.Schema
   alias Hologram.Entity
   alias Hologram.Entity.Model
@@ -399,11 +400,12 @@ defmodule Hologram.DBTest do
   end
 
   describe "reconciliation_context/0" do
-    test "carries the mapping, guard facts, and marker diagnostics" do
+    test "carries the mapping, the model, guard facts, and marker diagnostics" do
       context = reconciliation_context()
 
       assert context.mapping == mapping()
       assert context.plan == IndexPlan.plan(mapping())
+      assert context.model == Model.current()
       assert context.otp_app == "hologram"
       assert context.env == "test"
       assert context.hologram_version == Mix.Project.config()[:version]
@@ -422,6 +424,7 @@ defmodule Hologram.DBTest do
       log = capture_log(fn -> assert apply_session_settings(connection) == :ok end)
 
       assert log =~ "the database refused the session's keepalive settings"
+      assert log =~ "the database refused the session's conversion settings"
     end
   end
 
@@ -1070,6 +1073,16 @@ defmodule Hologram.DBTest do
       assert reload(Reflection.list_entities(), Reflection.list_roles()) == :ok
 
       assert Introspection.schema() == Schema.from_mapping(mapping(), IndexPlan.plan(mapping()))
+    end
+
+    test "records the data model" do
+      {:ok, _result} = Connection.query(~s(DELETE FROM "hologram_system"."model"))
+
+      {model_hash, model} = Model.identified()
+
+      assert reload(Reflection.list_entities(), Reflection.list_roles()) == :ok
+
+      assert {:ok, %{model: ^model}} = ModelHistory.fetch_model(model_hash)
     end
 
     test "derives the mapping from the given modules" do

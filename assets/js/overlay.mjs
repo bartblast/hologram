@@ -136,7 +136,14 @@ export default class Overlay {
   // didn't read, since the marker landed the ones it did (see Batches.landUnsent), and it waits for
   // its session. Asked of the base before the write, since #absorb can file the row itself. A
   // create over a row the base holds files nothing.
-  static promote(batch, kept, {dropped, fillPending = false} = {}) {
+  //
+  // `logId` is the log the answer named, which the numbers of a row it answers with come from, or
+  // null when it named none.
+  static promote(
+    batch,
+    kept,
+    {dropped, fillPending = false, logId = null} = {},
+  ) {
     batch.writes.forEach((write, index) => {
       // A write whose frame has already arrived is in the base as the server resolved it, so
       // there is nothing left to move - and folding it in again would apply a moved counter a
@@ -164,7 +171,7 @@ export default class Overlay {
         write.op === "create" &&
         LocalDatabase.baseRow(write.type, write.id) === null;
 
-      Overlay.#absorb(write, keptEntry);
+      Overlay.#absorb(write, keptEntry, logId);
 
       // A delete answered with a whole row leaves that row standing: the server dropped it, or a
       // resent revocation's grant was made again since. Its stamp can't be weighed against that
@@ -238,7 +245,7 @@ export default class Overlay {
   //
   // A row the base no longer holds is passed over: the client has been told to let it go, and
   // filing it again would put back a row the server says is not this client's to have.
-  static #absorb(write, kept) {
+  static #absorb(write, kept, logId) {
     if (!kept) {
       return;
     }
@@ -260,13 +267,14 @@ export default class Overlay {
     // would file this client's guess of it with no frame ever coming to correct it, since the
     // server wrote nothing. So the answer's row is filed as the row, whole - its sort keys are
     // computed by #promoteWrite, which re-files whatever the base holds under the id next. Its
-    // numbers are the server's, held back as a frame's are until they are final.
+    // numbers are the server's, held back as a frame's are until they are final, or left out when
+    // they come from another log than the one held.
     if (base === null && write.op === "create" && "id" in kept) {
       LocalDatabase.putRow(
         write.type,
         Model.readIntegers(
           write.type,
-          LocalDatabase.holdNumbers(write.type, kept),
+          LocalDatabase.holdAnsweredNumbers(write.type, kept, logId),
         ),
       );
 

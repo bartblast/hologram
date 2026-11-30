@@ -3795,6 +3795,29 @@ describe("Batches", () => {
       assert.isTrue(SyncStream.scheduleRender.called);
     });
 
+    describe("the log the answer names", () => {
+      const promotedLogId = (answer) => {
+        const promoting = sinon.stub(Overlay, "promote");
+
+        queued(3, "t1");
+
+        Batches.settle(
+          3,
+          Object.assign({dropped: {}, kept: {}, status: "confirmed"}, answer),
+        );
+
+        return promoting.firstCall.args[2].logId;
+      };
+
+      it("goes with the promotion", () => {
+        assert.equal(promotedLogId({log_id: "log-1"}), "log-1");
+      });
+
+      it("is undefined when the answer names none", () => {
+        assert.isUndefined(promotedLogId({}));
+      });
+    });
+
     describe("whether a fill is pending", () => {
       const fillPending = () => {
         const promoting = sinon.stub(Overlay, "promote");

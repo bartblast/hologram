@@ -67,7 +67,29 @@ const clearIdentityTracker = () => {
   IdentityTracker.tag = null;
 };
 
+// The path and query string the address bar shows.
+const ownUrl = () => `${window.location.pathname}${window.location.search}`;
+
+// What the snapshot of the given entry is kept under when its page is under the address bar's URL.
+const snapshotKeyOf = (historyId) =>
+  Hologram.pageSnapshotKey(historyId, ownUrl());
+
 describe("Hologram", () => {
+  // The page a test starts with stands under the address bar's URL.
+  beforeEach(() => {
+    Hologram.isPageAtLocation = true;
+    Hologram.isPopstateComing = false;
+    Hologram.isSessionSnapshotMoveStarted = true;
+    Hologram.pageUrl = ownUrl();
+  });
+
+  afterEach(() => {
+    Hologram.isPageAtLocation = false;
+    Hologram.isPopstateComing = false;
+    Hologram.isSessionSnapshotMoveStarted = false;
+    Hologram.pageUrl = null;
+  });
+
   describe("checkIdentity()", () => {
     let confirmStub, fetchIdentityTagStub, reloadStub;
 
@@ -4146,6 +4168,93 @@ describe("Hologram", () => {
         }
       });
 
+      // A snapshot of the page is kept under it.
+      it("records the URL the page is shown under", async () => {
+        const originalHistoryId = Hologram.historyId;
+        const originalPagePath = Hologram.pagePath;
+        const originalState = history.state;
+        const originalUrl = window.location.href;
+
+        Hologram.isPageAtLocation = false;
+
+        try {
+          await Hologram.loadNewPage(
+            "/target-path?tab=1#section",
+            payloadFor("url"),
+          );
+
+          assert.isTrue(Hologram.isPageAtLocation);
+          assert.equal(Hologram.pageUrl, "/target-path?tab=1");
+        } finally {
+          Hologram.historyId = originalHistoryId;
+          Hologram.pagePath = originalPagePath;
+          history.replaceState(originalState, null, originalUrl);
+        }
+      });
+
+      // A popstate listener of the app's that runs before Hologram's can stop the event.
+      it("ends the wait for a popstate that app code stopped", async () => {
+        const originalHistoryId = Hologram.historyId;
+        const originalPagePath = Hologram.pagePath;
+        const originalState = history.state;
+        const originalUrl = window.location.href;
+
+        let listener;
+
+        globalThis.navigation = {
+          addEventListener: (_eventName, callback) => {
+            listener = callback;
+          },
+        };
+
+        try {
+          Hologram.listenForEntryChange();
+          listener({navigationType: "traverse"});
+
+          await Hologram.loadNewPage("/target-path", payloadFor("stopped"));
+
+          // App code changes the URL of the page shown.
+          history.replaceState(history.state, null, "/target-path?filter=x");
+          listener({navigationType: "replace"});
+
+          assert.equal(Hologram.pageUrl, "/target-path?filter=x");
+        } finally {
+          delete globalThis.navigation;
+          Hologram.historyId = originalHistoryId;
+          Hologram.pagePath = originalPagePath;
+          history.replaceState(originalState, null, originalUrl);
+        }
+      });
+
+      it("records the URL of the entry the page goes into", async () => {
+        const originalHistoryId = Hologram.historyId;
+        const originalPagePath = Hologram.pagePath;
+
+        const originalState = history.state;
+        const originalUrl = window.location.href;
+        const originalLength = history.length;
+
+        Hologram.isPageAtLocation = false;
+
+        try {
+          await Hologram.loadNewPage(
+            "/entry-path?tab=1",
+            payloadFor("entry-url"),
+            0,
+            "history-entry-url",
+          );
+
+          assert.equal(history.length, originalLength);
+          assert.equal(history.state, "history-entry-url");
+          assert.isTrue(Hologram.isPageAtLocation);
+          assert.equal(Hologram.pageUrl, "/entry-path?tab=1");
+        } finally {
+          Hologram.historyId = originalHistoryId;
+          Hologram.pagePath = originalPagePath;
+          history.replaceState(originalState, null, originalUrl);
+        }
+      });
+
       it("puts the page on screen before its bundle has run", async () => {
         await Hologram.loadNewPage("/target", payloadFor("aaa", "new content"));
 
@@ -5274,6 +5383,7 @@ describe("Hologram", () => {
             pageParams: Type.map(),
             scrollPosition: scrollPosition,
             subscriptionReceipts: [],
+            url: ownUrl(),
           });
 
           let digestStub, instanceId;
@@ -5284,7 +5394,7 @@ describe("Hologram", () => {
             scrollPosition = [0, 0],
           ) => {
             sessionStorage.setItem(
-              `hologram_page_snapshot_${historyId}`,
+              snapshotKeyOf(historyId),
               Serializer.serialize(pageSnapshot(scrollPosition), "client"),
             );
 
@@ -5361,9 +5471,7 @@ describe("Hologram", () => {
             Hologram.handleBeforeunloadEvent();
 
             const savedSnapshot = Deserializer.deserialize(
-              sessionStorage.getItem(
-                `hologram_page_snapshot_${Hologram.historyId}`,
-              ),
+              sessionStorage.getItem(snapshotKeyOf(Hologram.historyId)),
             );
 
             assert.deepStrictEqual(savedSnapshot.scrollPosition, [0, 0]);
@@ -5420,6 +5528,7 @@ describe("Hologram", () => {
             ...payloadFor("pointed-1"),
             actorUserId: "u1",
             identityPeriod: IdentityTracker.period,
+            syncLogId: "log-1",
             syncPoint: "9007199254740993",
             syncRows: {},
           });
@@ -5439,6 +5548,7 @@ describe("Hologram", () => {
 
           sinon.assert.calledOnceWithMatch(dataLayer.ingestMountData, {
             pageDigest: "pointed-1",
+            syncLogId: "log-1",
             syncPoint: "9007199254740993",
           });
         });
@@ -5709,10 +5819,11 @@ describe("Hologram", () => {
           pageParams: Type.map(),
           scrollPosition: [0, 0],
           subscriptionReceipts: [],
+          url: ownUrl(),
         };
 
         sessionStorage.setItem(
-          "hologram_page_snapshot_history-superseded",
+          snapshotKeyOf("history-superseded"),
           Serializer.serialize(pageSnapshot, "client"),
         );
 
@@ -5773,9 +5884,10 @@ describe("Hologram", () => {
           pageParams: Type.map(),
           scrollPosition: [0, 0],
           subscriptionReceipts: [],
+          url: ownUrl(),
         };
 
-        const snapshotKey = "hologram_page_snapshot_history-waiting";
+        const snapshotKey = snapshotKeyOf("history-waiting");
         const storedSnapshot = Serializer.serialize(pageSnapshot, "client");
 
         sessionStorage.setItem(snapshotKey, storedSnapshot);
@@ -6249,7 +6361,7 @@ describe("Hologram", () => {
       globalThis.Hologram.config = {...originalConfig, liveReload: true};
 
       sessionStorage.setItem(
-        "hologram_page_snapshot_history-overtaken",
+        snapshotKeyOf("history-overtaken"),
         Serializer.serialize(
           {
             componentRegistryEntries: Type.map(),
@@ -6259,6 +6371,7 @@ describe("Hologram", () => {
             pageParams: Type.map(),
             scrollPosition: [0, 0],
             subscriptionReceipts: [],
+            url: ownUrl(),
           },
           "client",
         ),
@@ -6382,7 +6495,7 @@ describe("Hologram", () => {
         Hologram.dataLayer = {pageCounts: () => [], saved: saving, stopped};
 
         sessionStorage.setItem(
-          "hologram_page_snapshot_history-stopped-5",
+          snapshotKeyOf("history-stopped-5"),
           Serializer.serialize(
             {
               componentRegistryEntries: Type.map(),
@@ -6392,6 +6505,7 @@ describe("Hologram", () => {
               pageParams: Type.map(),
               scrollPosition: [0, 0],
               subscriptionReceipts: [],
+              url: ownUrl(),
             },
             "client",
           ),
@@ -6456,10 +6570,11 @@ describe("Hologram", () => {
         pageParams: Type.map(),
         scrollPosition: [0, 0],
         subscriptionReceipts: [],
+        url: ownUrl(),
       };
 
       sessionStorage.setItem(
-        "hologram_page_snapshot_history-1",
+        snapshotKeyOf("history-1"),
         Serializer.serialize(pageSnapshot, "client"),
       );
 
@@ -6506,10 +6621,11 @@ describe("Hologram", () => {
         pageParams: Type.map(),
         scrollPosition: [0, 0],
         subscriptionReceipts: [],
+        url: ownUrl(),
       };
 
       sessionStorage.setItem(
-        "hologram_page_snapshot_history-2",
+        snapshotKeyOf("history-2"),
         Serializer.serialize(pageSnapshot, "client"),
       );
 
@@ -6562,10 +6678,14 @@ describe("Hologram", () => {
       // that document's, and the tag it was stamped with.
       const seedSnapshot = (
         historyId,
-        {identityPeriod = IdentityTracker.period, identityTag} = {},
+        {
+          identityPeriod = IdentityTracker.period,
+          identityTag,
+          snapshotPageModule = pageModule,
+        } = {},
       ) =>
         sessionStorage.setItem(
-          `hologram_page_snapshot_${historyId}`,
+          snapshotKeyOf(historyId),
           Serializer.serialize(
             {
               carriedCounts,
@@ -6574,10 +6694,11 @@ describe("Hologram", () => {
               identityPeriod,
               ...(identityTag === undefined ? {} : {identityTag}),
               instanceId: "restored-instance",
-              pageModule,
+              pageModule: snapshotPageModule,
               pageParams: Type.map(),
               scrollPosition: [0, 0],
               subscriptionReceipts: [],
+              url: ownUrl(),
             },
             "client",
           ),
@@ -6588,11 +6709,13 @@ describe("Hologram", () => {
         fetchPageStub,
         fetchStub,
         instanceId,
+        isConnectedStub,
         originalBootFields,
         reloadStub;
 
       beforeEach(() => {
         Hologram.virtualDocument = null;
+        isConnectedStub = sinon.stub(Client, "isConnected").returns(true);
         reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
         instanceId = App.instanceId;
 
@@ -6609,6 +6732,7 @@ describe("Hologram", () => {
           actorUserId: "u02x9QDX4pOzriCIlt0xKjn",
           syncCountTypes: {},
           syncCounts: {},
+          syncLogId: "log-1",
           syncPoint: "9007199254740993",
           syncRows,
         });
@@ -6652,6 +6776,7 @@ describe("Hologram", () => {
         fetchStub.restore();
         fetchPageStub.restore();
         consoleErrorStub.restore();
+        isConnectedStub.restore();
         reloadStub.restore();
 
         document.head
@@ -6681,6 +6806,7 @@ describe("Hologram", () => {
           identityPeriod: IdentityTracker.documentPeriod,
           syncCountTypes: {},
           syncCounts: {},
+          syncLogId: "log-1",
           syncPoint: "9007199254740993",
           syncRows,
         });
@@ -6780,7 +6906,7 @@ describe("Hologram", () => {
         sinon.assert.notCalled(dataLayer.ingestMountData);
       });
 
-      // The socket opens after boot, and the popstate has cancelled the mount that was waiting.
+      // The popstate has cancelled the mount that was waiting.
       it("reloads when the page's digest can't be fetched", async () => {
         fetchStub.callsFake((_pageModule, _onSuccess, onFail) => {
           onFail();
@@ -6890,6 +7016,230 @@ describe("Hologram", () => {
 
         assert.instanceOf(raised, HologramRuntimeError);
         sinon.assert.notCalled(reloadStub);
+      });
+
+      describe("whose socket is not open yet", () => {
+        let settleSocket, whenConnectedStub;
+
+        // As in Client.fetchPageDigest, which fails at once while the socket isn't open.
+        beforeEach(() => {
+          isConnectedStub.returns(false);
+
+          whenConnectedStub = sinon.stub(Client, "whenConnected").returns(
+            new Promise((resolve) => {
+              settleSocket = (isOpen) => {
+                isConnectedStub.returns(isOpen);
+                resolve(isOpen);
+              };
+            }),
+          );
+
+          fetchStub.callsFake(async (_pageModule, onSuccess, onFail) => {
+            if (!Client.isConnected()) {
+              onFail?.();
+              throw new Error("Failed to send message");
+            }
+
+            return onSuccess ? onSuccess("restored-1") : "restored-1";
+          });
+        });
+
+        afterEach(() => {
+          whenConnectedStub.restore();
+        });
+
+        it("restores the entry once the socket opens", async () => {
+          seedSnapshot("history-socket-1");
+
+          const restoring = Hologram.handlePopstateEvent({
+            state: "history-socket-1",
+          });
+
+          await waitForEventLoop();
+
+          sinon.assert.calledOnceWithExactly(
+            whenConnectedStub,
+            Config.clientFetchTimeoutMs,
+          );
+
+          sinon.assert.notCalled(fetchStub);
+
+          settleSocket(true);
+          await restoring;
+
+          assert.equal(Hologram.historyId, "history-socket-1");
+          sinon.assert.calledOnce(dataLayer.ingestMountData);
+          sinon.assert.notCalled(reloadStub);
+        });
+
+        // An ask that fails counts as a snapshot that fits.
+        it("asks whether the snapshot is outdated only once the socket opens", async () => {
+          const originalLiveReload = globalThis.Hologram.config.liveReload;
+          const fitsStub = sinon
+            .stub(LiveReload, "snapshotFits")
+            .returns(false);
+
+          globalThis.Hologram.config.liveReload = true;
+
+          seedSnapshot("history-socket-2");
+
+          try {
+            const restoring = Hologram.handlePopstateEvent({
+              state: "history-socket-2",
+            });
+
+            await waitForEventLoop();
+            settleSocket(true);
+            await restoring;
+
+            sinon.assert.calledOnce(fitsStub);
+            sinon.assert.notCalled(dataLayer.ingestMountData);
+            sinon.assert.calledOnce(reloadStub);
+          } finally {
+            fitsStub.restore();
+            globalThis.Hologram.config.liveReload = originalLiveReload;
+          }
+        });
+
+        it("reloads the entry when the socket doesn't open in time", async () => {
+          seedSnapshot("history-socket-3");
+          history.replaceState("history-socket-3", null);
+
+          try {
+            const restoring = Hologram.handlePopstateEvent({
+              state: "history-socket-3",
+            });
+
+            await waitForEventLoop();
+            sinon.assert.notCalled(reloadStub);
+
+            settleSocket(false);
+            await restoring;
+
+            sinon.assert.calledOnce(reloadStub);
+            sinon.assert.notCalled(dataLayer.ingestMountData);
+            assert.isTrue(Hologram.wasReloadedForHistoryEntry());
+          } finally {
+            history.replaceState(null, null);
+          }
+        });
+
+        it("leaves the entry to a navigation that started meanwhile", async () => {
+          const originalLiveReload = globalThis.Hologram.config.liveReload;
+          globalThis.Hologram.config.liveReload = true;
+
+          seedSnapshot("history-socket-4");
+
+          try {
+            const restoring = Hologram.handlePopstateEvent({
+              state: "history-socket-4",
+            });
+
+            await waitForEventLoop();
+            sinon.assert.calledOnce(whenConnectedStub);
+
+            Hologram.navigationCount += 1;
+            settleSocket(false);
+            await restoring;
+
+            sinon.assert.notCalled(fetchStub);
+            sinon.assert.notCalled(reloadStub);
+            sinon.assert.notCalled(dataLayer.ingestMountData);
+          } finally {
+            globalThis.Hologram.config.liveReload = originalLiveReload;
+          }
+        });
+
+        it("doesn't wait for an entry with no snapshot", async () => {
+          await Hologram.handlePopstateEvent({state: "history-socket-5"});
+
+          sinon.assert.notCalled(whenConnectedStub);
+          sinon.assert.calledOnce(reloadStub);
+        });
+
+        it("doesn't wait for a snapshot of another identity", async () => {
+          seedSnapshot("history-socket-9", {
+            identityPeriod: "another-document-period",
+            identityTag: "another-tag",
+          });
+
+          const restoring = Hologram.handlePopstateEvent({
+            state: "history-socket-9",
+          });
+
+          await waitForEventLoop();
+
+          try {
+            sinon.assert.notCalled(whenConnectedStub);
+            sinon.assert.notCalled(dataLayer.ingestMountData);
+            sinon.assert.calledOnce(reloadStub);
+          } finally {
+            settleSocket(false);
+            await restoring;
+          }
+        });
+
+        it("doesn't wait when the tab holds the page's code", async () => {
+          const heldModule = Type.atom(
+            "Elixir.Hologram.Test.Fixtures.HeldBeforeFirstMount",
+          );
+
+          const assetPathEntries = AssetPathRegistry.entries;
+          const renderStub = sinon.stub(Hologram, "render");
+          const scrollToStub = sinon.stub(window, "scrollTo");
+          const sseStartStub = sinon.stub(Sse, "start");
+
+          window.requestAnimationFrame = (callback) => callback();
+          globalThis.Hologram.assetManifest = {};
+          Hologram.dataLayer = null;
+
+          seedSnapshot("history-socket-7", {snapshotPageModule: heldModule});
+          seedSnapshot("history-socket-8", {snapshotPageModule: heldModule});
+
+          try {
+            // The mount is what registers the module.
+            isConnectedStub.returns(true);
+            await Hologram.handlePopstateEvent({state: "history-socket-7"});
+
+            ScriptRegistry.statuses.set("restored-1", "loaded");
+            MountGate.settle();
+            sinon.assert.calledOnce(renderStub);
+
+            isConnectedStub.returns(false);
+            fetchStub.resetHistory();
+            await Hologram.handlePopstateEvent({state: "history-socket-8"});
+
+            assert.equal(Hologram.historyId, "history-socket-8");
+            sinon.assert.notCalled(whenConnectedStub);
+            sinon.assert.notCalled(fetchStub);
+            sinon.assert.notCalled(reloadStub);
+          } finally {
+            delete window.requestAnimationFrame;
+            delete globalThis.Hologram.assetManifest;
+            AssetPathRegistry.entries = assetPathEntries;
+            LiveReload.pageBundleDigests.delete(heldModule.value);
+            Hologram.isMounting = false;
+            Hologram.isPageShown = false;
+            renderStub.restore();
+            scrollToStub.restore();
+            sseStartStub.restore();
+          }
+        });
+
+        it("doesn't wait once the document has rendered", async () => {
+          Hologram.virtualDocument = {sel: "html", data: {}, children: []};
+          seedSnapshot("history-socket-6");
+
+          // The ask fails, and raises once the document has rendered.
+          await Hologram.handlePopstateEvent({
+            state: "history-socket-6",
+          }).catch(() => null);
+
+          Hologram.deadEpochs.clear();
+
+          sinon.assert.notCalled(whenConnectedStub);
+          sinon.assert.calledOnce(fetchStub);
+        });
       });
 
       describe("two popstates that overlap", () => {
@@ -7046,9 +7396,6 @@ describe("Hologram", () => {
     // Entries of one page can differ only in their query string, and the first render can depend
     // on it, so one rendered for another query string can't be kept.
     describe("entry of the same page before the first render", () => {
-      const ownUrl = () =>
-        `${window.location.pathname}${window.location.search}`;
-
       let originalHistoryId, originalPagePath, reloadStub, replaceStateStub;
 
       beforeEach(() => {
@@ -7087,8 +7434,7 @@ describe("Hologram", () => {
         sinon.assert.calledOnce(reloadStub);
       });
 
-      // The entry's snapshot may be the other query string's.
-      it("doesn't ask the next document to restore the shared id's snapshot", async () => {
+      it("asks the next document to restore the snapshot of an entry sharing the id", async () => {
         const originalState = history.state;
         replaceStateStub.restore();
         history.replaceState("history-same-page", null);
@@ -7096,7 +7442,7 @@ describe("Hologram", () => {
         try {
           await Hologram.handlePopstateEvent({state: "history-same-page"});
 
-          assert.isFalse(Hologram.wasReloadedForHistoryEntry());
+          assert.isTrue(Hologram.wasReloadedForHistoryEntry());
         } finally {
           history.replaceState(originalState, null);
           replaceStateStub = sinon.stub(history, "replaceState");
@@ -7182,10 +7528,11 @@ describe("Hologram", () => {
           pageParams: Type.map(),
           scrollPosition: scrollPosition,
           subscriptionReceipts: [],
+          url: ownUrl(),
         };
 
         sessionStorage.setItem(
-          `hologram_page_snapshot_${historyId}`,
+          snapshotKeyOf(historyId),
           Serializer.serialize(pageSnapshot, "client"),
         );
       };
@@ -7281,7 +7628,7 @@ describe("Hologram", () => {
         globalThis.Hologram.config.liveReload = true;
 
         sessionStorage.setItem(
-          "hologram_page_snapshot_history-chunks-4",
+          snapshotKeyOf("history-chunks-4"),
           Serializer.serialize(
             {
               chunkDigests: ["SNAPSHOT"],
@@ -7294,6 +7641,7 @@ describe("Hologram", () => {
               runtimeDigest: null,
               scrollPosition: [0, 0],
               subscriptionReceipts: [],
+              url: ownUrl(),
             },
             "client",
           ),
@@ -7470,8 +7818,7 @@ describe("Hologram", () => {
           assert.isNotNull(frame);
 
           // The seeded record goes, so the record read below is the one the unload writes.
-          const snapshotKey =
-            "hologram_page_snapshot_history-scrolled-from-snapshot";
+          const snapshotKey = snapshotKeyOf("history-scrolled-from-snapshot");
 
           sessionStorage.removeItem(snapshotKey);
 
@@ -7662,7 +8009,7 @@ describe("Hologram", () => {
       const reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
 
       sessionStorage.setItem(
-        "hologram_page_snapshot_history-corrupt-snapshot",
+        snapshotKeyOf("history-corrupt-snapshot"),
         "not a serialized snapshot",
       );
 
@@ -7688,6 +8035,519 @@ describe("Hologram", () => {
       }
     });
 
+    // An entry's id alone does not name its page: the same id can stand under several URLs.
+    describe("URL a snapshot is kept under", () => {
+      const leftPageModule = Type.atom(
+        "Elixir.Hologram.Test.Fixtures.PageLeftUnderUrl",
+      );
+
+      const restoredPageModule = Type.atom(
+        "Elixir.Hologram.Test.Fixtures.RestoredUnderUrl",
+      );
+
+      // Where the browser is, with no popstate fired.
+      const moveTo = (url, state = null) =>
+        history.replaceState(state, null, url);
+
+      const seedSnapshot = (key, url) =>
+        sessionStorage.setItem(
+          key,
+          Serializer.serialize(
+            {
+              chunkDigests: [],
+              componentRegistryEntries: Type.map(),
+              identityPeriod: IdentityTracker.period,
+              instanceId: "restored-instance",
+              pageModule: restoredPageModule,
+              pageParams: Type.map(),
+              scrollPosition: [0, 0],
+              subscriptionReceipts: [],
+              url,
+            },
+            "client",
+          ),
+        );
+
+      // The snapshot saved under the given entry and URL. jsdom has no OPFS, so saves go to session
+      // storage.
+      const savedSnapshot = (historyId, url) => {
+        const serialized = sessionStorage.getItem(
+          Hologram.pageSnapshotKey(historyId, url),
+        );
+
+        return serialized === null
+          ? null
+          : Deserializer.deserialize(serialized);
+      };
+
+      const savedCount = () =>
+        Object.keys(sessionStorage).filter((key) =>
+          key.startsWith("hologram_page_snapshot_"),
+        ).length;
+
+      let consoleErrorStub,
+        fetchPageDigestStub,
+        instanceId,
+        originalHistoryId,
+        originalPagePath,
+        originalState,
+        originalUrl,
+        pageModuleStub,
+        reloadStub;
+
+      beforeEach(() => {
+        instanceId = App.instanceId;
+        originalHistoryId = Hologram.historyId;
+        originalPagePath = Hologram.pagePath;
+        originalState = history.state;
+        originalUrl = window.location.href;
+
+        consoleErrorStub = sinon.stub(console, "error");
+        reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+
+        fetchPageDigestStub = sinon
+          .stub(Client, "fetchPageDigest")
+          .callsFake((_pageModule, onSuccess) => {
+            onSuccess("restored-under-url-1");
+            return Promise.resolve("restored-under-url-1");
+          });
+
+        // A page is on screen, so leaving it saves it.
+        pageModuleStub = sinon
+          .stub(Hologram, "pageModule")
+          .returns(leftPageModule);
+
+        sessionStorage.clear();
+
+        moveTo("/left?tab=1");
+        Hologram.pagePath = "/left";
+        Hologram.pageUrl = "/left?tab=1";
+      });
+
+      afterEach(() => {
+        pageModuleStub.restore();
+        fetchPageDigestStub.restore();
+        reloadStub.restore();
+        consoleErrorStub.restore();
+
+        document.head
+          .querySelectorAll("script[src^='/hologram/']")
+          .forEach((script) => script.remove());
+
+        ScriptRegistry.statuses.clear();
+        MountGate.require([]);
+        MountGate.cancel();
+        LiveReload.pageBundleDigests.delete(restoredPageModule.value);
+
+        sessionStorage.clear();
+        ComponentRegistry.clear();
+        history.replaceState(originalState, null, originalUrl);
+
+        App.instanceId = instanceId;
+        Hologram.domEpoch = 0;
+        Hologram.historyId = originalHistoryId;
+        Hologram.pagePath = originalPagePath;
+        Hologram.registryEpoch = 0;
+      });
+
+      it("is the address bar's, and is kept in the snapshot", () => {
+        Hologram.historyId = "history-url-1";
+
+        Hologram.handleBeforeunloadEvent();
+
+        assert.equal(
+          savedSnapshot("history-url-1", "/left?tab=1").url,
+          "/left?tab=1",
+        );
+      });
+
+      it("is the address bar's when app code changed it with no popstate", () => {
+        Hologram.historyId = "history-url-2";
+        moveTo("/left?filter=x");
+
+        Hologram.handleBeforeunloadEvent();
+
+        assert.equal(
+          savedSnapshot("history-url-2", "/left?filter=x").url,
+          "/left?filter=x",
+        );
+
+        assert.equal(Hologram.pageUrl, "/left?filter=x");
+      });
+
+      it("is the page's when the browser has gone back or forward to another page's entry", async () => {
+        Hologram.historyId = "history-url-3";
+        moveTo("/destination", "history-url-elsewhere-3");
+
+        await Hologram.handlePopstateEvent({state: "history-url-elsewhere-3"});
+
+        assert.equal(
+          savedSnapshot("history-url-3", "/left?tab=1").url,
+          "/left?tab=1",
+        );
+
+        assert.equal(savedCount(), 1);
+      });
+
+      it("has no popstate to come once the popstate has come", async () => {
+        Hologram.historyId = "history-url-16";
+        Hologram.isPopstateComing = true;
+        moveTo("/destination", "history-url-elsewhere-16");
+
+        await Hologram.handlePopstateEvent({state: "history-url-elsewhere-16"});
+
+        assert.isFalse(Hologram.isPageAtLocation);
+        assert.isFalse(Hologram.isPopstateComing);
+      });
+
+      // The document a popstate reloads is left on the entry's URL.
+      it("is the page's on a beforeunload after the browser went to another page's entry", async () => {
+        Hologram.historyId = "history-url-4";
+        moveTo("/destination", "history-url-elsewhere-4");
+
+        await Hologram.handlePopstateEvent({state: "history-url-elsewhere-4"});
+
+        sessionStorage.clear();
+        Hologram.handleBeforeunloadEvent();
+
+        assert.equal(
+          savedSnapshot("history-url-4", "/left?tab=1").url,
+          "/left?tab=1",
+        );
+
+        assert.equal(savedCount(), 1);
+      });
+
+      it("is the page's on a beforeunload of a tab the server stopped serving, after the browser went to another page's entry", async () => {
+        const originalDataLayer = Hologram.dataLayer;
+
+        Hologram.dataLayer = {
+          pageCounts: () => [],
+          saved: sinon.stub().resolves(null),
+          stopped: () => true,
+        };
+
+        Hologram.historyId = "history-url-5";
+        moveTo("/destination", "history-url-elsewhere-5");
+
+        try {
+          await Hologram.handlePopstateEvent({
+            state: "history-url-elsewhere-5",
+          });
+
+          Hologram.handleBeforeunloadEvent();
+        } finally {
+          Hologram.dataLayer = originalDataLayer;
+        }
+
+        assert.equal(
+          savedSnapshot("history-url-5", "/left?tab=1").url,
+          "/left?tab=1",
+        );
+
+        assert.equal(savedCount(), 1);
+      });
+
+      it("is the entry's once the browser went to an entry with no state the page stays on", async () => {
+        Hologram.historyId = "history-url-6";
+        moveTo("/left?tab=2");
+
+        await Hologram.handlePopstateEvent({state: null});
+
+        assert.isTrue(Hologram.isPageAtLocation);
+        assert.equal(Hologram.pageUrl, "/left?tab=2");
+
+        // The next Back, to another page's entry.
+        moveTo("/destination", "history-url-elsewhere-6");
+        await Hologram.handlePopstateEvent({state: "history-url-elsewhere-6"});
+
+        assert.equal(
+          savedSnapshot("history-url-6", "/left?tab=2").url,
+          "/left?tab=2",
+        );
+
+        assert.equal(savedCount(), 1);
+      });
+
+      it("is the entry's once the browser went to an entry with the page's id", async () => {
+        Hologram.historyId = "history-url-7";
+        moveTo("/left?tab=2", "history-url-7");
+
+        await Hologram.handlePopstateEvent({state: "history-url-7"});
+
+        assert.isTrue(Hologram.isPageAtLocation);
+        assert.equal(Hologram.pageUrl, "/left?tab=2");
+
+        // The next Back, to another page's entry.
+        moveTo("/destination", "history-url-elsewhere-7");
+        await Hologram.handlePopstateEvent({state: "history-url-elsewhere-7"});
+
+        assert.equal(
+          savedSnapshot("history-url-7", "/left?tab=2").url,
+          "/left?tab=2",
+        );
+
+        assert.equal(savedCount(), 1);
+      });
+
+      it("finds the entry's snapshot, and becomes the page's", async () => {
+        Hologram.historyId = "history-url-8";
+
+        seedSnapshot(
+          Hologram.pageSnapshotKey("history-url-restored-8", "/restored?tab=1"),
+          "/restored?tab=1",
+        );
+
+        moveTo("/restored?tab=1", "history-url-restored-8");
+        await Hologram.handlePopstateEvent({state: "history-url-restored-8"});
+        await waitForEventLoop();
+
+        sinon.assert.notCalled(reloadStub);
+        assert.equal(App.instanceId, "restored-instance");
+        assert.isTrue(Hologram.isPageAtLocation);
+        assert.equal(Hologram.pageUrl, "/restored?tab=1");
+      });
+
+      it("finds nothing for an entry whose id has a snapshot only under another query string", async () => {
+        Hologram.historyId = "history-url-9";
+
+        seedSnapshot(
+          Hologram.pageSnapshotKey("history-url-restored-9", "/restored?tab=2"),
+          "/restored?tab=2",
+        );
+
+        moveTo("/restored?tab=1", "history-url-restored-9");
+        await Hologram.handlePopstateEvent({state: "history-url-restored-9"});
+
+        sinon.assert.calledOnce(reloadStub);
+        assert.equal(App.instanceId, instanceId);
+      });
+
+      // Two URLs can have the same hash.
+      it("finds nothing under the entry's key when the snapshot is of another URL", async () => {
+        Hologram.historyId = "history-url-10";
+
+        seedSnapshot(
+          Hologram.pageSnapshotKey(
+            "history-url-restored-10",
+            "/restored?tab=1",
+          ),
+          "/restored?tab=2",
+        );
+
+        moveTo("/restored?tab=1", "history-url-restored-10");
+        await Hologram.handlePopstateEvent({state: "history-url-restored-10"});
+
+        sinon.assert.calledOnce(reloadStub);
+        assert.equal(App.instanceId, instanceId);
+      });
+
+      // A filter the page being left debounces, say. It changes the URL of the entry the browser is
+      // on.
+      it("reloads the entry when app code changes its URL before its snapshot is restored", async () => {
+        Hologram.historyId = "history-url-11";
+
+        seedSnapshot(
+          Hologram.pageSnapshotKey(
+            "history-url-restored-11",
+            "/restored?tab=1",
+          ),
+          "/restored?tab=1",
+        );
+
+        moveTo("/restored?tab=1", "history-url-restored-11");
+
+        const restoring = Hologram.handlePopstateEvent({
+          state: "history-url-restored-11",
+        });
+
+        moveTo("/restored?tab=2", "history-url-restored-11");
+        await restoring;
+        await waitForEventLoop();
+
+        sinon.assert.calledOnce(reloadStub);
+        assert.equal(App.instanceId, instanceId);
+        assert.equal(Hologram.pageUrl, "/left?tab=1");
+      });
+
+      it("reloads the entry when app code changes its URL before the server is asked for its page", async () => {
+        const fetchPageStub = sinon.stub(Client, "fetchPage");
+        const originalLiveReload = globalThis.Hologram.config.liveReload;
+
+        // Where live reload runs, the server is asked whether the snapshot is outdated.
+        const fitsStub = sinon.stub(LiveReload, "snapshotFits").returns(false);
+
+        fetchPageDigestStub.callsFake(async () => {
+          moveTo("/restored?tab=2", "history-url-restored-13");
+          return "restored-under-url-2";
+        });
+
+        globalThis.Hologram.config.liveReload = true;
+        Hologram.historyId = "history-url-13";
+        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
+
+        seedSnapshot(
+          Hologram.pageSnapshotKey(
+            "history-url-restored-13",
+            "/restored?tab=1",
+          ),
+          "/restored?tab=1",
+        );
+
+        moveTo("/restored?tab=1", "history-url-restored-13");
+
+        try {
+          await Hologram.handlePopstateEvent({
+            state: "history-url-restored-13",
+          });
+
+          await waitForEventLoop();
+
+          sinon.assert.calledOnce(fitsStub);
+          sinon.assert.calledOnce(reloadStub);
+          sinon.assert.notCalled(fetchPageStub);
+        } finally {
+          fitsStub.restore();
+          fetchPageStub.restore();
+          globalThis.Hologram.config.liveReload = originalLiveReload;
+          Hologram.virtualDocument = null;
+        }
+      });
+
+      // A popstate listener of the app's that runs before Hologram's, or an unload before popstate.
+      it("is the page's while the popstate of a Back or Forward is still to come", () => {
+        Hologram.historyId = "history-url-12";
+        Hologram.isPopstateComing = true;
+        moveTo("/destination", "history-url-elsewhere-12");
+
+        Hologram.handleBeforeunloadEvent();
+
+        assert.equal(
+          savedSnapshot("history-url-12", "/left?tab=1").url,
+          "/left?tab=1",
+        );
+
+        assert.equal(savedCount(), 1);
+      });
+
+      describe("a navigation that takes over from a popstate", () => {
+        const payload = {
+          chunks: [],
+          identityPeriod: null,
+          pageDigest: "taking-over",
+          pageModule: Serializer.serialize(
+            Type.alias("Hologram.Test.Fixtures.TakingOver"),
+            "client",
+          ),
+          type: "page",
+        };
+
+        let frames;
+
+        beforeEach(() => {
+          frames = [];
+          window.requestAnimationFrame = (callback) => frames.push(callback);
+        });
+
+        afterEach(() => {
+          delete window.requestAnimationFrame;
+        });
+
+        it("saves the page under its own URL", async () => {
+          Hologram.historyId = "history-url-13";
+          moveTo("/left?tab=2", "history-url-elsewhere-13");
+
+          const deciding = Hologram.handlePopstateEvent({
+            state: "history-url-elsewhere-13",
+          });
+
+          const setItemSpy = sinon.spy(
+            Object.getPrototypeOf(sessionStorage),
+            "setItem",
+          );
+
+          try {
+            await Hologram.loadNewPage("/clicked", payload);
+            await deciding;
+
+            // The popstate's save and the navigation's.
+            const key = Hologram.pageSnapshotKey(
+              "history-url-13",
+              "/left?tab=1",
+            );
+
+            assert.deepStrictEqual(
+              setItemSpy.args.map(([savedKey]) => savedKey),
+              [key, key],
+            );
+          } finally {
+            setItemSpy.restore();
+          }
+        });
+
+        // The entry is made on top of the one the browser went to, whose page never came.
+        it("reloads an entry made for a #fragment meanwhile", async () => {
+          Hologram.historyId = "history-url-14";
+          moveTo("/left?tab=2", "history-url-elsewhere-14");
+
+          const deciding = Hologram.handlePopstateEvent({
+            state: "history-url-elsewhere-14",
+          });
+
+          await Hologram.loadNewPage("/clicked", payload);
+          await deciding;
+
+          sinon.assert.notCalled(reloadStub);
+
+          moveTo("/left?tab=2#section");
+          await Hologram.handlePopstateEvent({state: null});
+
+          sinon.assert.calledOnce(reloadStub);
+          assert.isNull(history.state);
+          assert.equal(Hologram.pageUrl, "/left?tab=1");
+        });
+      });
+
+      // A filter the page being left debounces, say.
+      it("is the address bar's when app code changes it after the page is saved for a navigation", async () => {
+        Hologram.historyId = "history-url-15";
+
+        const frames = [];
+        window.requestAnimationFrame = (callback) => frames.push(callback);
+
+        // What the frame does after the save is not reached.
+        const scrollToStub = sinon
+          .stub(window, "scrollTo")
+          .throws(new Error("not to be shown"));
+
+        try {
+          await Hologram.loadNewPage("/clicked", {
+            chunks: [],
+            identityPeriod: null,
+            pageDigest: "clicked",
+            pageModule: Serializer.serialize(
+              Type.alias("Hologram.Test.Fixtures.Clicked"),
+              "client",
+            ),
+            type: "page",
+          });
+
+          moveTo("/left?filter=x");
+          assert.throws(() => frames[0](), "not to be shown");
+        } finally {
+          scrollToStub.restore();
+          delete window.requestAnimationFrame;
+        }
+
+        await waitForEventLoop();
+
+        assert.equal(
+          savedSnapshot("history-url-15", "/left?filter=x").url,
+          "/left?filter=x",
+        );
+      });
+    });
+
     // An entry left through a client-side navigation has its snapshot in OPFS. Left again later by
     // a full page load, it gets a newer one in session storage, and the one in OPFS stays.
     describe("snapshots in OPFS", () => {
@@ -7703,16 +8563,20 @@ describe("Hologram", () => {
         "Elixir.Hologram.Test.Fixtures.RestoredFromStorage",
       );
 
-      const snapshotOf = (snapshotInstanceId) =>
+      const snapshotOf = (
+        snapshotInstanceId,
+        snapshotPageModule = pageModule,
+      ) =>
         Serializer.serialize(
           {
             componentRegistryEntries: Type.map(),
             identityPeriod: IdentityTracker.period,
             instanceId: snapshotInstanceId,
-            pageModule: pageModule,
+            pageModule: snapshotPageModule,
             pageParams: Type.map(),
             scrollPosition: [0, 0],
             subscriptionReceipts: [],
+            url: ownUrl(),
           },
           "client",
         );
@@ -7871,12 +8735,12 @@ describe("Hologram", () => {
         Hologram.historyId = "history-opfs-left-1";
 
         opfs.files.set(
-          "hologram_page_snapshot_history-opfs-1",
+          snapshotKeyOf("history-opfs-1"),
           snapshotOf("opfs-instance"),
         );
 
         sessionStorage.setItem(
-          "hologram_page_snapshot_history-opfs-1",
+          snapshotKeyOf("history-opfs-1"),
           snapshotOf("session-storage-instance"),
         );
 
@@ -7890,7 +8754,7 @@ describe("Hologram", () => {
         Hologram.historyId = "history-opfs-left-2";
 
         opfs.files.set(
-          "hologram_page_snapshot_history-opfs-2",
+          snapshotKeyOf("history-opfs-2"),
           snapshotOf("opfs-instance"),
         );
 
@@ -7905,7 +8769,7 @@ describe("Hologram", () => {
         Hologram.historyId = "history-opfs-left-12";
 
         opfs.files.set(
-          "hologram_page_snapshot_history-opfs-12",
+          snapshotKeyOf("history-opfs-12"),
           snapshotOf("opfs-instance"),
         );
 
@@ -7927,12 +8791,12 @@ describe("Hologram", () => {
         Hologram.historyId = "history-opfs-left-3";
 
         opfs.files.set(
-          "hologram_page_snapshot_history-opfs-3",
+          snapshotKeyOf("history-opfs-3"),
           snapshotOf("opfs-instance"),
         );
 
         sessionStorage.setItem(
-          "hologram_page_snapshot_history-opfs-3",
+          snapshotKeyOf("history-opfs-3"),
           "not a serialized snapshot",
         );
 
@@ -7961,7 +8825,7 @@ describe("Hologram", () => {
         await popstate;
 
         assert.isNotNull(
-          sessionStorage.getItem("hologram_page_snapshot_history-opfs-left-4"),
+          sessionStorage.getItem(snapshotKeyOf("history-opfs-left-4")),
         );
       });
 
@@ -7984,7 +8848,7 @@ describe("Hologram", () => {
         await popstate;
 
         const sessionCopy = Deserializer.deserialize(
-          sessionStorage.getItem("hologram_page_snapshot_history-opfs-left-9"),
+          sessionStorage.getItem(snapshotKeyOf("history-opfs-left-9")),
         );
 
         assert.strictEqual(sessionCopy.instanceId, "unload-instance");
@@ -7994,7 +8858,7 @@ describe("Hologram", () => {
       it("removes the copy in session storage when a save on beforeunload couldn't write it", async () => {
         const opfs = installOpfs({holdCommits: true});
         Hologram.historyId = "history-opfs-left-10";
-        const snapshotKey = "hologram_page_snapshot_history-opfs-left-10";
+        const snapshotKey = snapshotKeyOf("history-opfs-left-10");
 
         sessionStorage.setItem(snapshotKey, snapshotOf("older-instance"));
 
@@ -8068,7 +8932,7 @@ describe("Hologram", () => {
         Hologram.historyId = "history-opfs-11";
         pageModuleStub.returns(null);
 
-        const snapshotKey = "hologram_page_snapshot_history-opfs-11";
+        const snapshotKey = snapshotKeyOf("history-opfs-11");
         const storedSnapshot = snapshotOf("stored-instance");
 
         sessionStorage.setItem(snapshotKey, storedSnapshot);
@@ -8100,7 +8964,7 @@ describe("Hologram", () => {
         await Promise.all([firstPopstate, secondPopstate]);
 
         assert.isNull(
-          sessionStorage.getItem("hologram_page_snapshot_history-opfs-left-5"),
+          sessionStorage.getItem(snapshotKeyOf("history-opfs-left-5")),
         );
       });
 
@@ -8108,9 +8972,13 @@ describe("Hologram", () => {
         const opfs = installOpfs({holdCommits: true});
         Hologram.historyId = "history-opfs-left-7";
 
+        App.instanceId = "first-save";
+
         const firstPopstate = Hologram.handlePopstateEvent({
           state: "history-opfs-7",
         });
+
+        App.instanceId = "second-save";
 
         const secondPopstate = Hologram.handlePopstateEvent({
           state: "history-opfs-8",
@@ -8119,7 +8987,334 @@ describe("Hologram", () => {
         await settleCommitsNewestFirst(opfs);
         await Promise.all([firstPopstate, secondPopstate]);
 
+        assert.lengthOf(opfs.commits, 2);
         assert.deepStrictEqual(opfs.commits, opfs.writables);
+
+        const storedSnapshot = opfs.files.get(
+          snapshotKeyOf("history-opfs-left-7"),
+        );
+
+        assert.equal(
+          Deserializer.deserialize(storedSnapshot).instanceId,
+          "second-save",
+        );
+      });
+
+      describe("moved there from session storage", () => {
+        const sessionCopyOf = (snapshotKey) => {
+          const serialized = sessionStorage.getItem(snapshotKey);
+
+          return serialized && Deserializer.deserialize(serialized).instanceId;
+        };
+
+        const fileOf = (opfs, snapshotKey) =>
+          Deserializer.deserialize(opfs.files.get(snapshotKey)).instanceId;
+
+        it("are removed from session storage, which keeps its other items", async () => {
+          const opfs = installOpfs();
+          const snapshotKey1 = snapshotKeyOf("history-move-1");
+          const snapshotKey2 = snapshotKeyOf("history-move-2");
+
+          sessionStorage.setItem(snapshotKey1, snapshotOf("instance-1"));
+          sessionStorage.setItem(snapshotKey2, snapshotOf("instance-2"));
+          sessionStorage.setItem("app_item", "kept");
+
+          await Hologram.moveSessionSnapshots();
+
+          assert.equal(fileOf(opfs, snapshotKey1), "instance-1");
+          assert.equal(fileOf(opfs, snapshotKey2), "instance-2");
+          assert.deepStrictEqual(Object.keys(sessionStorage), ["app_item"]);
+        });
+
+        it("are written one after the other", async () => {
+          const opfs = installOpfs({holdCommits: true});
+
+          sessionStorage.setItem(
+            snapshotKeyOf("history-move-3"),
+            snapshotOf("instance-3"),
+          );
+
+          sessionStorage.setItem(
+            snapshotKeyOf("history-move-4"),
+            snapshotOf("instance-4"),
+          );
+
+          const moving = Hologram.moveSessionSnapshots();
+          await waitForEventLoop();
+
+          assert.lengthOf(opfs.writables, 1);
+
+          assert.equal(
+            sessionCopyOf(snapshotKeyOf("history-move-3")),
+            "instance-3",
+          );
+
+          await settleCommitsNewestFirst(opfs);
+          await moving;
+
+          assert.lengthOf(opfs.writables, 2);
+        });
+
+        // A key written before snapshots were kept by URL too, which nothing looks up any more.
+        it("don't include the ones under a key with no URL, which are only removed", async () => {
+          const opfs = installOpfs();
+          const oldKey = "hologram_page_snapshot_history-move-5";
+
+          const otherKey1 = snapshotKeyOf("history-move-18");
+          const otherKey2 = snapshotKeyOf("history-move-19");
+
+          sessionStorage.setItem(otherKey1, snapshotOf("instance-18"));
+          sessionStorage.setItem(oldKey, snapshotOf("instance-5"));
+          sessionStorage.setItem(otherKey2, snapshotOf("instance-19"));
+
+          await Hologram.moveSessionSnapshots();
+
+          assert.isNull(sessionStorage.getItem(oldKey));
+          assert.sameMembers(Array.from(opfs.files.keys()), [
+            otherKey1,
+            otherKey2,
+          ]);
+        });
+
+        it("don't include one whose key can't name a file, which stays", async () => {
+          const opfs = installOpfs();
+          const snapshotKey = snapshotKeyOf("app/state");
+
+          const otherKey1 = snapshotKeyOf("history-move-20");
+          const otherKey2 = snapshotKeyOf("history-move-21");
+
+          sessionStorage.setItem(otherKey1, snapshotOf("instance-20"));
+          sessionStorage.setItem(snapshotKey, snapshotOf("app-instance"));
+          sessionStorage.setItem(otherKey2, snapshotOf("instance-21"));
+
+          await Hologram.moveSessionSnapshots();
+
+          assert.sameMembers(Array.from(opfs.files.keys()), [
+            otherKey1,
+            otherKey2,
+          ]);
+
+          assert.equal(sessionCopyOf(snapshotKey), "app-instance");
+        });
+
+        it("don't include one a save in flight replaces", async () => {
+          const opfs = installOpfs({holdCommits: true});
+          const snapshotKey = snapshotKeyOf("history-move-6");
+
+          Hologram.historyId = "history-move-6";
+          App.instanceId = "saved-instance";
+          sessionStorage.setItem(snapshotKey, snapshotOf("older-instance"));
+
+          const popstate = Hologram.handlePopstateEvent({
+            state: "history-move-7",
+          });
+
+          const moving = Hologram.moveSessionSnapshots();
+
+          await settleCommitsNewestFirst(opfs);
+          await Promise.all([popstate, moving]);
+
+          assert.equal(fileOf(opfs, snapshotKey), "saved-instance");
+          assert.lengthOf(opfs.writables, 1);
+          assert.isNull(sessionStorage.getItem(snapshotKey));
+        });
+
+        it("leave the copy a save on beforeunload writes meanwhile", async () => {
+          const opfs = installOpfs({holdCommits: true});
+          const snapshotKey = snapshotKeyOf("history-move-8");
+
+          Hologram.historyId = "history-move-8";
+          sessionStorage.setItem(snapshotKey, snapshotOf("older-instance"));
+
+          const moving = Hologram.moveSessionSnapshots();
+          await waitForEventLoop();
+
+          assert.lengthOf(opfs.heldCommits, 1);
+
+          App.instanceId = "unload-instance";
+          Hologram.handleBeforeunloadEvent();
+
+          await settleCommitsNewestFirst(opfs);
+          await moving;
+
+          assert.equal(sessionCopyOf(snapshotKey), "unload-instance");
+        });
+
+        // While this document was in the back/forward cache, say.
+        it("leave the copy another document writes meanwhile", async () => {
+          const opfs = installOpfs({holdCommits: true});
+          const snapshotKey = snapshotKeyOf("history-move-16");
+
+          sessionStorage.setItem(snapshotKey, snapshotOf("older-instance"));
+
+          const moving = Hologram.moveSessionSnapshots();
+          await waitForEventLoop();
+
+          sessionStorage.setItem(snapshotKey, snapshotOf("newer-instance"));
+
+          await settleCommitsNewestFirst(opfs);
+          await moving;
+
+          assert.equal(sessionCopyOf(snapshotKey), "newer-instance");
+        });
+
+        // The save that waits behind the move is older than the one on beforeunload, and writes its
+        // state over the moved one.
+        it("leave a copy a save on beforeunload wrote while the move waited", async () => {
+          const opfs = installOpfs({holdCommits: true});
+          const snapshotKey = snapshotKeyOf("history-move-9");
+
+          Hologram.historyId = "history-move-9";
+          sessionStorage.setItem(snapshotKey, snapshotOf("older-instance"));
+
+          const firstPopstate = Hologram.handlePopstateEvent({
+            state: "history-move-10",
+          });
+
+          const moving = Hologram.moveSessionSnapshots();
+
+          const secondPopstate = Hologram.handlePopstateEvent({
+            state: "history-move-11",
+          });
+
+          App.instanceId = "unload-instance";
+          Hologram.handleBeforeunloadEvent();
+
+          await settleCommitsNewestFirst(opfs);
+          await Promise.all([firstPopstate, moving, secondPopstate]);
+
+          assert.notEqual(fileOf(opfs, snapshotKey), "unload-instance");
+          assert.equal(sessionCopyOf(snapshotKey), "unload-instance");
+        });
+
+        it("stop at a write that fails, whose copy stays too", async () => {
+          const opfs = installOpfs({holdCommits: true});
+          const snapshotKey1 = snapshotKeyOf("history-move-12");
+          const snapshotKey2 = snapshotKeyOf("history-move-13");
+
+          sessionStorage.setItem(snapshotKey1, snapshotOf("instance-12"));
+          sessionStorage.setItem(snapshotKey2, snapshotOf("instance-13"));
+
+          const moving = Hologram.moveSessionSnapshots();
+          await waitForEventLoop();
+
+          await settleCommitsNewestFirst(opfs, [opfs.writables[0]]);
+          await moving;
+
+          assert.lengthOf(opfs.writables, 1);
+          sinon.assert.notCalled(consoleErrorStub);
+          assert.equal(sessionCopyOf(snapshotKey1), "instance-12");
+          assert.equal(sessionCopyOf(snapshotKey2), "instance-13");
+        });
+
+        it("are none when the browser denies storage", async () => {
+          const opfs = installOpfs();
+
+          const originalDescriptor = Object.getOwnPropertyDescriptor(
+            globalThis,
+            "sessionStorage",
+          );
+
+          Object.defineProperty(globalThis, "sessionStorage", {
+            configurable: true,
+            get: () => {
+              throw new DOMException("Access denied", "SecurityError");
+            },
+          });
+
+          try {
+            await Hologram.moveSessionSnapshots();
+          } finally {
+            Object.defineProperty(
+              globalThis,
+              "sessionStorage",
+              originalDescriptor,
+            );
+          }
+
+          assert.lengthOf(opfs.writables, 0);
+        });
+
+        // A rejected write would fail every later save under its key.
+        it("don't fail when a copy can't be read", async () => {
+          const opfs = installOpfs();
+
+          sessionStorage.setItem(
+            snapshotKeyOf("history-move-17"),
+            snapshotOf("instance-17"),
+          );
+
+          const getItemStub = sinon
+            .stub(Object.getPrototypeOf(sessionStorage), "getItem")
+            .throws(new DOMException("Access denied", "SecurityError"));
+
+          try {
+            await Hologram.moveSessionSnapshots();
+          } finally {
+            getItemStub.restore();
+          }
+
+          assert.lengthOf(opfs.writables, 0);
+        });
+
+        it("start once, with the document's first mount", async () => {
+          const opfs = installOpfs();
+
+          const mountedModule = Type.atom(
+            "Elixir.Hologram.Test.Fixtures.MountedBeforeMove",
+          );
+
+          const assetPathEntries = AssetPathRegistry.entries;
+          const moveSpy = sinon.spy(Hologram, "moveSessionSnapshots");
+          const renderStub = sinon.stub(Hologram, "render");
+          const scrollToStub = sinon.stub(window, "scrollTo");
+          const sseStartStub = sinon.stub(Sse, "start");
+
+          Hologram.isSessionSnapshotMoveStarted = false;
+          window.requestAnimationFrame = (callback) => callback();
+          globalThis.Hologram.assetManifest = {};
+          Hologram.dataLayer = null;
+
+          opfs.files.set(
+            snapshotKeyOf("history-move-14"),
+            snapshotOf("instance-14", mountedModule),
+          );
+
+          opfs.files.set(
+            snapshotKeyOf("history-move-15"),
+            snapshotOf("instance-15", mountedModule),
+          );
+
+          try {
+            await Hologram.handlePopstateEvent({state: "history-move-14"});
+            await waitForEventLoop();
+            sinon.assert.notCalled(moveSpy);
+
+            ScriptRegistry.statuses.set("restored-1", "loaded");
+            MountGate.settle();
+
+            sinon.assert.calledOnce(renderStub);
+            sinon.assert.calledOnce(moveSpy);
+
+            // The first mount registered the page's module, so this one mounts at once.
+            await Hologram.handlePopstateEvent({state: "history-move-15"});
+            await waitForEventLoop();
+
+            sinon.assert.calledTwice(renderStub);
+            sinon.assert.calledOnce(moveSpy);
+          } finally {
+            delete window.requestAnimationFrame;
+            delete globalThis.Hologram.assetManifest;
+            AssetPathRegistry.entries = assetPathEntries;
+            LiveReload.pageBundleDigests.delete(mountedModule.value);
+            Hologram.isMounting = false;
+            Hologram.isPageShown = false;
+            moveSpy.restore();
+            renderStub.restore();
+            scrollToStub.restore();
+            sseStartStub.restore();
+          }
+        });
       });
     });
 
@@ -8227,10 +9422,11 @@ describe("Hologram", () => {
           pageParams: Type.map(),
           scrollPosition: [0, 0],
           subscriptionReceipts: [],
+          url: ownUrl(),
         };
 
         sessionStorage.setItem(
-          `hologram_page_snapshot_${historyId}`,
+          snapshotKeyOf(historyId),
           Serializer.serialize(pageSnapshot, "client"),
         );
       };
@@ -8840,6 +10036,102 @@ describe("Hologram", () => {
     });
   });
 
+  describe("listenForEntryChange()", () => {
+    let listener;
+
+    beforeEach(() => {
+      globalThis.navigation = {
+        addEventListener: sinon.spy((_eventName, callback) => {
+          listener = callback;
+        }),
+      };
+
+      Hologram.pageUrl = "/url-before-the-change";
+    });
+
+    afterEach(() => {
+      delete globalThis.navigation;
+    });
+
+    it("listens for changes of the entry", () => {
+      Hologram.listenForEntryChange();
+
+      sinon.assert.calledOnceWithExactly(
+        globalThis.navigation.addEventListener,
+        "currententrychange",
+        listener,
+      );
+    });
+
+    it("takes the address bar's URL on a push", () => {
+      Hologram.listenForEntryChange();
+      listener({navigationType: "push"});
+
+      assert.equal(Hologram.pageUrl, ownUrl());
+    });
+
+    it("takes the address bar's URL on a replace", () => {
+      Hologram.listenForEntryChange();
+      listener({navigationType: "replace"});
+
+      assert.equal(Hologram.pageUrl, ownUrl());
+    });
+
+    // The page on screen is the one being left then.
+    it("keeps the page's URL when the browser goes back or forward", () => {
+      Hologram.listenForEntryChange();
+      listener({navigationType: "traverse"});
+
+      assert.equal(Hologram.pageUrl, "/url-before-the-change");
+    });
+
+    it("keeps the page's URL on a replace while the browser is on another page's entry", () => {
+      Hologram.isPageAtLocation = false;
+
+      Hologram.listenForEntryChange();
+      listener({navigationType: "replace"});
+
+      assert.equal(Hologram.pageUrl, "/url-before-the-change");
+    });
+
+    // A popstate listener of the app's that runs before Hologram's can change the entry's URL.
+    it("keeps the page's URL on a replace between a Back or Forward and its popstate", () => {
+      Hologram.listenForEntryChange();
+      listener({navigationType: "traverse"});
+      listener({navigationType: "replace"});
+
+      assert.equal(Hologram.pageUrl, "/url-before-the-change");
+    });
+
+    it("takes the address bar's URL again once the popstate has come", async () => {
+      const originalHistoryId = Hologram.historyId;
+      Hologram.historyId = "history-entry-change";
+
+      try {
+        Hologram.listenForEntryChange();
+        listener({navigationType: "traverse"});
+
+        // The page stays, as the entry has its id.
+        await Hologram.handlePopstateEvent({state: "history-entry-change"});
+
+        Hologram.pageUrl = "/url-before-the-change";
+        listener({navigationType: "replace"});
+
+        assert.equal(Hologram.pageUrl, ownUrl());
+      } finally {
+        Hologram.historyId = originalHistoryId;
+      }
+    });
+
+    it("does nothing in a browser without the Navigation API", () => {
+      delete globalThis.navigation;
+
+      Hologram.listenForEntryChange();
+
+      assert.equal(Hologram.pageUrl, "/url-before-the-change");
+    });
+  });
+
   // Back can arrive before the runtime has loaded, when only the document's inline script listens.
   describe("listenForPopstate()", () => {
     const shim = () => null;
@@ -8870,6 +10162,7 @@ describe("Hologram", () => {
       addStub.restore();
 
       delete globalThis.Hologram._documentState;
+      delete globalThis.Hologram._entryMismatch;
       delete globalThis.Hologram._missedPopstate;
       delete globalThis.Hologram._popstateShim;
       Hologram.documentUrl = null;
@@ -8955,7 +10248,6 @@ describe("Hologram", () => {
       });
 
       it("of another id, noting it for the next document", () => {
-        globalThis.Hologram._documentState = "entry-of-the-document";
         history.replaceState("entry-moved-to", null, "/search?tab=2");
 
         Hologram.listenForPopstate();
@@ -8964,18 +10256,19 @@ describe("Hologram", () => {
         assert.isTrue(Hologram.wasReloadedForHistoryEntry());
       });
 
-      // The snapshot under the shared id can be the document's own entry's, of another query string.
-      it("sharing the document's id, without noting it", () => {
+      // The snapshot is the entry's own, as it is kept under the entry's URL too. The inline script
+      // used to tell the document's own id this way, for a reload that noted nothing.
+      it("sharing the document's id, noting it for the next document", () => {
         globalThis.Hologram._documentState = "entry-of-the-page";
         history.replaceState("entry-of-the-page", null, "/search?tab=2");
 
         Hologram.listenForPopstate();
 
         sinon.assert.calledOnce(reloadStub);
-        assert.isFalse(Hologram.wasReloadedForHistoryEntry());
+        assert.isTrue(Hologram.wasReloadedForHistoryEntry());
       });
 
-      it("sharing the document's id, on a further Back", () => {
+      it("sharing the document's id, on a further Back, noting it too", () => {
         globalThis.Hologram._documentState = "entry-of-the-page";
         history.replaceState("entry-moved-to", null, "/search?tab=2");
 
@@ -8986,7 +10279,203 @@ describe("Hologram", () => {
         onPopstate()();
 
         sinon.assert.calledTwice(reloadStub);
+        assert.isTrue(Hologram.wasReloadedForHistoryEntry());
+      });
+
+      it("with no id, without noting it", () => {
+        history.replaceState(null, null, "/search?tab=2");
+
+        Hologram.listenForPopstate();
+
+        sinon.assert.calledOnce(reloadStub);
         assert.isFalse(Hologram.wasReloadedForHistoryEntry());
+      });
+    });
+
+    // The inline script found the tab on another entry than the one the document was loaded into.
+    describe("with an entry mismatch", () => {
+      const markerKey = "hologram_mismatch_reload";
+      const now = 1_700_000_000_000;
+
+      let clock,
+        originalNavigation,
+        originalState,
+        originalUrl,
+        performanceNowStub;
+
+      // Answers a function that turns it back on.
+      const turnStorageOff = () => {
+        const stubs = ["getItem", "removeItem", "setItem"].map((method) =>
+          sinon
+            .stub(Object.getPrototypeOf(sessionStorage), method)
+            .throws(new Error("storage is off")),
+        );
+
+        return () => stubs.forEach((stub) => stub.restore());
+      };
+
+      beforeEach(() => {
+        clock = sinon.useFakeTimers({now, toFake: ["Date"]});
+        performanceNowStub = sinon.stub(performance, "now").returns(0);
+        originalNavigation = globalThis.navigation;
+        originalState = history.state;
+        originalUrl = window.location.href;
+        sessionStorage.clear();
+        globalThis.Hologram._entryMismatch = true;
+        globalThis.Hologram._missedPopstate = true;
+        history.replaceState("entry-moved-to", null, "/search?tab=2");
+      });
+
+      afterEach(() => {
+        performanceNowStub.restore();
+        clock.restore();
+        history.replaceState(originalState, null, originalUrl);
+        sessionStorage.clear();
+
+        if (originalNavigation === undefined) {
+          delete globalThis.navigation;
+        } else {
+          globalThis.navigation = originalNavigation;
+        }
+      });
+
+      // Back leaves the entry it came from to go forward to.
+      describe("and an entry to go forward to", () => {
+        beforeEach(() => {
+          globalThis.navigation = {canGoForward: true};
+        });
+
+        it("reloads the history entry, noting no mismatch", () => {
+          assert.isFalse(Hologram.listenForPopstate());
+
+          sinon.assert.calledOnce(reloadStub);
+          assert.isTrue(Hologram.wasReloadedForHistoryEntry());
+          assert.isNull(sessionStorage.getItem(markerKey));
+        });
+
+        it("reloads it right after a reload for a mismatch too", () => {
+          sessionStorage.setItem(markerKey, String(now - 1));
+
+          assert.isFalse(Hologram.listenForPopstate());
+
+          sinon.assert.calledOnce(reloadStub);
+          assert.isTrue(Hologram.wasReloadedForHistoryEntry());
+          assert.isNull(sessionStorage.getItem(markerKey));
+        });
+
+        it("reloads without session storage", () => {
+          const restoreStorage = turnStorageOff();
+
+          try {
+            assert.isFalse(Hologram.listenForPopstate());
+          } finally {
+            restoreStorage();
+          }
+
+          sinon.assert.calledOnce(reloadStub);
+        });
+      });
+
+      describe("and no entry to go forward to", () => {
+        beforeEach(() => {
+          globalThis.navigation = {canGoForward: false};
+        });
+
+        it("reloads the history entry and notes the mismatch", () => {
+          assert.isFalse(Hologram.listenForPopstate());
+
+          sinon.assert.calledOnce(reloadStub);
+          assert.isTrue(Hologram.wasReloadedForHistoryEntry());
+          assert.equal(sessionStorage.getItem(markerKey), String(now));
+        });
+
+        // Whether or not the inline script heard a popstate after it found the mismatch, as a jump
+        // to a #fragment on each load fires one.
+        it("boots right after a reload for a mismatch, and removes both notes", () => {
+          // Leaves the note of a reload into the entry.
+          Hologram.reloadHistoryEntry();
+          reloadStub.resetHistory();
+
+          sessionStorage.setItem(markerKey, String(now - 9_999));
+
+          assert.isTrue(Hologram.listenForPopstate());
+
+          sinon.assert.notCalled(reloadStub);
+          assert.isNull(sessionStorage.getItem(markerKey));
+          assert.isFalse(Hologram.wasReloadedForHistoryEntry());
+        });
+
+        it("boots right after a reload for a mismatch when the document took long to load", () => {
+          performanceNowStub.returns(60_000);
+          sessionStorage.setItem(markerKey, String(now - 60_000));
+
+          assert.isTrue(Hologram.listenForPopstate());
+
+          sinon.assert.notCalled(reloadStub);
+          assert.isNull(sessionStorage.getItem(markerKey));
+        });
+
+        it("reloads when the note of the mismatch is too old", () => {
+          sessionStorage.setItem(markerKey, String(now - 10_000));
+
+          assert.isFalse(Hologram.listenForPopstate());
+
+          sinon.assert.calledOnce(reloadStub);
+          assert.equal(sessionStorage.getItem(markerKey), String(now));
+        });
+
+        // The popstate the inline script heard says why the tab is on another entry.
+        it("reloads right after a reload for a mismatch when the document had none before a popstate", () => {
+          globalThis.Hologram._entryMismatch = false;
+          sessionStorage.setItem(markerKey, String(now - 1));
+
+          assert.isFalse(Hologram.listenForPopstate());
+
+          sinon.assert.calledOnce(reloadStub);
+          assert.isNull(sessionStorage.getItem(markerKey));
+        });
+
+        it("boots without noting the mismatch when a popstate brought the tab back to the document's entry", () => {
+          globalThis.Hologram._missedPopstate = false;
+
+          assert.isTrue(Hologram.listenForPopstate());
+
+          sinon.assert.notCalled(reloadStub);
+          assert.isNull(sessionStorage.getItem(markerKey));
+        });
+
+        it("keeps the note of a reload into the entry when a popstate brought the tab back to it", () => {
+          Hologram.reloadHistoryEntry();
+          globalThis.Hologram._missedPopstate = false;
+          sessionStorage.setItem(markerKey, String(now - 1));
+
+          assert.isTrue(Hologram.listenForPopstate());
+
+          assert.isNull(sessionStorage.getItem(markerKey));
+          assert.isTrue(Hologram.wasReloadedForHistoryEntry());
+        });
+
+        it("removes the note of the mismatch in a document that missed nothing", () => {
+          globalThis.Hologram._entryMismatch = false;
+          globalThis.Hologram._missedPopstate = false;
+          sessionStorage.setItem(markerKey, String(now - 1));
+
+          assert.isTrue(Hologram.listenForPopstate());
+
+          assert.isNull(sessionStorage.getItem(markerKey));
+        });
+
+        it("boots without session storage", () => {
+          const restoreStorage = turnStorageOff();
+
+          try {
+            assert.isTrue(Hologram.listenForPopstate());
+          } finally {
+            restoreStorage();
+          }
+
+          sinon.assert.notCalled(reloadStub);
+        });
       });
     });
 
@@ -9036,12 +10525,12 @@ describe("Hologram", () => {
       assert.isFalse(Hologram.wasReloadedForHistoryEntry());
     });
 
-    // The server answered the reload with a redirect, which keeps the entry's id.
+    // App code can push entries of its own with the id of the page's.
     it("doesn't count under another URL", () => {
-      history.replaceState("entry-1", null, "/before-redirect");
+      history.replaceState("entry-1", null, "/page-1");
       Hologram.reloadHistoryEntry();
 
-      history.replaceState("entry-1", null, "/after-redirect");
+      history.replaceState("entry-1", null, "/page-2");
 
       assert.isFalse(Hologram.wasReloadedForHistoryEntry());
     });
@@ -9085,8 +10574,6 @@ describe("Hologram", () => {
   // of the snapshot it is about to restore are still loading.
   describe("mountDocument()", () => {
     const digest = "DOCUMENTCHUNK";
-    const pageSnapshot = {chunkDigests: [digest]};
-
     const announce = () => {
       globalThis.Hologram.pendingScripts = [
         {define: () => null, digest: digest},
@@ -9095,10 +10582,15 @@ describe("Hologram", () => {
       ScriptRegistry.defineLoaded({});
     };
 
-    let mountStub, originalPagePath, requestChunksStub, restoreStub;
+    let mountStub,
+      originalPagePath,
+      pageSnapshot,
+      requestChunksStub,
+      restoreStub;
 
     beforeEach(() => {
       IdentityTracker.init("1.tag");
+      pageSnapshot = {chunkDigests: [digest], url: ownUrl()};
       originalPagePath = Hologram.pagePath;
       mountStub = sinon.stub(MountGate, "mountWhenReady");
       requestChunksStub = sinon.stub(Hologram, "requestChunks");
@@ -9144,6 +10636,25 @@ describe("Hologram", () => {
       sinon.assert.calledOnce(mountStub);
     });
 
+    it("mounts from the rendered state when app code changes the URL while the chunks load", async () => {
+      const originalState = history.state;
+      const originalUrl = window.location.href;
+
+      try {
+        const mounting = Hologram.mountDocument(pageSnapshot, 0);
+
+        history.replaceState(originalState, "", "?filter=x");
+
+        announce();
+        await mounting;
+      } finally {
+        history.replaceState(originalState, "", originalUrl);
+      }
+
+      sinon.assert.notCalled(restoreStub);
+      sinon.assert.calledOnce(mountStub);
+    });
+
     // A page whose point is lost on the way still mounts, its rows giving way to the stored ones,
     // so only a test notices it gone.
     it("mounts the first page with the point its render read at", async () => {
@@ -9168,6 +10679,7 @@ describe("Hologram", () => {
         subReceiptDrops: serialized(Type.list()),
         syncCountTypes: {},
         syncCounts: {},
+        syncLogId: "log-1",
         syncPoint: "9007199254740993",
         syncRows: {},
       });
@@ -9198,6 +10710,7 @@ describe("Hologram", () => {
 
         sinon.assert.calledOnceWithMatch(ingestMountData, {
           pageModule,
+          syncLogId: "log-1",
           syncPoint: "9007199254740993",
         });
       } finally {
@@ -9237,7 +10750,7 @@ describe("Hologram", () => {
       globalThis.Hologram.config.liveReload = true;
 
       sessionStorage.setItem(
-        "hologram_page_snapshot_history-deciding",
+        snapshotKeyOf("history-deciding"),
         Serializer.serialize(
           {
             carriedCounts: [],
@@ -9249,6 +10762,7 @@ describe("Hologram", () => {
             pageParams: Type.map(),
             scrollPosition: [0, 0],
             subscriptionReceipts: [],
+            url: ownUrl(),
           },
           "client",
         ),
@@ -9257,6 +10771,7 @@ describe("Hologram", () => {
       let answerDigest;
 
       const fetchStub = sinon.stub(Client, "fetchPageDigest");
+      const isConnectedStub = sinon.stub(Client, "isConnected").returns(true);
 
       fetchStub.onFirstCall().returns(
         new Promise((_resolve, reject) => {
@@ -9286,6 +10801,7 @@ describe("Hologram", () => {
         await deciding;
       } finally {
         fetchStub.restore();
+        isConnectedStub.restore();
         globalThis.Hologram.config.liveReload = originalLiveReload;
         clearIdentityTracker();
       }
@@ -9346,6 +10862,40 @@ describe("Hologram", () => {
         replaceStateStub?.restore();
         history.replaceState(originalState, "", originalUrl);
       }
+    });
+  });
+
+  describe("pageSnapshotKey()", () => {
+    it("is the same for the same entry and URL", () => {
+      assert.equal(
+        Hologram.pageSnapshotKey("entry-1", "/page?tab=1"),
+        Hologram.pageSnapshotKey("entry-1", "/page?tab=1"),
+      );
+    });
+
+    it("differs between entries", () => {
+      assert.notEqual(
+        Hologram.pageSnapshotKey("entry-1", "/page?tab=1"),
+        Hologram.pageSnapshotKey("entry-2", "/page?tab=1"),
+      );
+    });
+
+    it("differs between URLs", () => {
+      assert.notEqual(
+        Hologram.pageSnapshotKey("entry-1", "/page?tab=1"),
+        Hologram.pageSnapshotKey("entry-1", "/page?tab=2"),
+      );
+    });
+
+    // Names an OPFS file.
+    it("is short and holds no character of the URL's own, whatever the URL", () => {
+      assert.match(
+        Hologram.pageSnapshotKey(
+          "entry-1",
+          `/page?query=${"a/".repeat(5_000)}`,
+        ),
+        /^hologram_page_snapshot_entry-1_[0-9a-z]{1,11}$/,
+      );
     });
   });
 
@@ -10430,6 +11980,7 @@ describe("Hologram", () => {
         actorUserId: "02x9QDX4pOzriCIlt0xKjn",
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
+        syncLogId: "log-1",
         syncPoint: "9007199254740993",
         syncRows: syncRows,
       });
@@ -10471,7 +12022,8 @@ describe("Hologram", () => {
     });
 
     // The mount after a restore reads no mount data, and a new document's database holds neither
-    // who the document was rendered for, the rows its render read nor the point it read them at.
+    // who the document was rendered for, the rows its render read, nor the point it read them at
+    // and the log that point is of.
     it("hands the data layer the document's own actor, rows and point", () => {
       Hologram.restoreDocumentSnapshot(pageSnapshot);
 
@@ -10481,6 +12033,7 @@ describe("Hologram", () => {
         identityPeriod: IdentityTracker.documentPeriod,
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
+        syncLogId: "log-1",
         syncPoint: "9007199254740993",
         syncRows: syncRows,
       });

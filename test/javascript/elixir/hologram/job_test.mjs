@@ -174,6 +174,16 @@ describe("Elixir_Hologram_Job", () => {
       assert.deepStrictEqual(fromOne, create(notify, Type.map([])));
     });
 
+    it("raises for the sentinel in an attribute that isn't server-only, and appends nothing", () => {
+      assertBoxedError(
+        () => create(notify, values([["reason", Model.serverOnly("reason")]])),
+        "Hologram.MisuseError",
+        ":reason of MyApp.Jobs.Notify holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out",
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
     it("answers a refusal from the declarations and appends nothing", () => {
       const result = create(notify, values([["reason", Type.nil()]]));
 

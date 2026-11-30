@@ -14,9 +14,11 @@ defmodule Hologram.Test.Fixtures.Job.Module3 do
   alias Hologram.DB.Mapper
   alias Hologram.Test.Fixtures.Entity.Module2, as: Entity2
   alias Hologram.Test.Fixtures.Job.Module1
+  alias Hologram.Test.Fixtures.Policy.Module9, as: PolicyModule9
 
   attribute :outcome, :enum,
     values: [
+      :create_allowed_row,
       :create_next,
       :create_row,
       :delete_self,
@@ -37,7 +39,14 @@ defmodule Hologram.Test.Fixtures.Job.Module3 do
 
   allow :read
 
+  # Creates a row any user may create, so a run as its user lands it under the rules.
   @impl Hologram.Job
+  def run(%{outcome: :create_allowed_row}) do
+    Hologram.DB.create!(PolicyModule9.new())
+
+    :ok
+  end
+
   def run(%{outcome: :create_next}) do
     Hologram.Job.create!(Module1, [], trust: true)
 

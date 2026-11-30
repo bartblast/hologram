@@ -21,6 +21,20 @@ defmodule Hologram.Entity.ServerOnly do
 
   Browser code can't write a server-only attribute. Set it in a command or a job.
 
+  A declared `default:` stays on the server too. A struct built in the browser holds
+  `%ServerOnly{}` in every server-only attribute it was given no value for, whether the attribute
+  declares a default or not, and the server fills in the default when it creates the row.
+
+  In a create, `%ServerOnly{}` in a server-only attribute means that nobody set it. The server
+  writes the declared default, or nil with none, and refuses a required attribute that has no
+  default. So a command can create an entity built in the browser, and a copy of an entity loaded
+  in the browser gets the default, not the original's value.
+
+  `Hologram.DB` raises `Hologram.MisuseError` for an update that names a server-only attribute with
+  `%ServerOnly{}`, and for a create or an update that writes it to any other declared attribute or
+  to a to-one reference field. One that an entity holds in a field the update doesn't change is
+  left alone.
+
   `NotIncluded` means the query didn't ask for a field, and adding it to the query's `include`
   fixes that. `ServerOnly` means the value lives on the server and is never sent to the browser,
   whatever the query.

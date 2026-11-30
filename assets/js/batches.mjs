@@ -1032,6 +1032,7 @@ export default class Batches {
         dropped: answer.dropped,
         fillPending:
           SyncStream.syncCursor === null && !LocalDatabase.isAllSynced(),
+        logId: answer.log_id,
       });
     } else {
       Batches.#reject(batch, answer);

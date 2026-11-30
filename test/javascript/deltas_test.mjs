@@ -930,12 +930,13 @@ describe("Deltas", () => {
       };
 
       beforeEach(() => {
-        LocalDatabase.noteCarriedPoint("100");
+        LocalDatabase.noteCarriedPoint("100", "log-1");
         LocalDatabase.restore(
           [storedProject],
           null,
-          "100.7.1700000000000000",
+          "100.7.1700000000000000.log-1.p0.t0",
           true,
+          "log-1",
         );
       });
 
@@ -1145,7 +1146,7 @@ describe("Deltas", () => {
 
       it("takes a pair only the stored set names when the list leaves its row out", () => {
         LocalDatabase.deleteFact(PROJECT, "tasks", "p1", "t3");
-        LocalDatabase.noteCarriedPoint("100");
+        LocalDatabase.noteCarriedPoint("100", "log-1");
 
         LocalDatabase.restore(
           [
@@ -1157,8 +1158,9 @@ describe("Deltas", () => {
             },
           ],
           null,
-          "100.7.1700000000000000",
+          "100.7.1700000000000000.log-1.p0.t0",
           true,
+          "log-1",
         );
 
         Deltas.apply(keepList(TASK, ["t1", "t2"]));

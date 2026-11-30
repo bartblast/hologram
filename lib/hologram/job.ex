@@ -240,10 +240,11 @@ defmodule Hologram.Job do
   server's own authority instead, which is what a webhook, a seed or a job enqueuing another job
   does. It is the only option.
 
-  Raises Hologram.MisuseError for a module that is not a job type, for an unknown option, and for a
-  value of an attribute the framework sets. Raises Hologram.AccessDeniedError in a session when
-  the job type declares no allow lines, since no rule can then grant the write, unless the call
-  claims trust: true.
+  Raises Hologram.MisuseError for a module that is not a job type, for an unknown option, for a
+  value of an attribute the framework sets, and for `%Hologram.Entity.ServerOnly{}` in a declared
+  attribute that isn't server-only or in a to-one reference field. Raises
+  Hologram.AccessDeniedError in a session when the job type declares no allow lines, since no rule
+  can then grant the write, unless the call claims trust: true.
   """
   @spec create(module, %{optional(atom) => any} | keyword, keyword) ::
           {:ok, Entity.t()} | {:error, %{atom => list(atom | {atom, any})}}
@@ -268,10 +269,12 @@ defmodule Hologram.Job do
         written_job
 
       {:error, violations} ->
+        filled = Entity.fill_server_only(job)
+
         raise WriteError,
           message:
             "cannot create #{inspect(job_type)}:\n" <>
-              DB.refusal_lines(job_type, violations, Map.from_struct(job)),
+              DB.refusal_lines(job_type, violations, Map.from_struct(filled)),
           reason: violations
     end
   end

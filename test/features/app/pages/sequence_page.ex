@@ -29,6 +29,8 @@ defmodule HologramFeatureTests.SequencePage do
     |> put_state(:view, view(0))
   end
 
+  # The script records every text the numbers show, the server's included, since the driver looks
+  # only now and then and a text can be gone by the time it does.
   def template do
     ~HOLO"""
     <p>
@@ -43,6 +45,32 @@ defmodule HologramFeatureTests.SequencePage do
     <p>
       Updated: <strong id="updated"><code>{@updated}</code></strong>
     </p>
+    <p>
+      Numbers: <strong id="numbers"><code>{numbers(@notices)}</code></strong>
+    </p>
+    <script>
+      {%raw}
+        (() => {
+          globalThis.__shownNumbers = [];
+
+          const record = () => {
+            const shown = document.querySelector("#numbers")?.textContent.trim();
+
+            if (shown !== undefined && shown !== globalThis.__shownNumbers.at(-1)) {
+              globalThis.__shownNumbers.push(shown);
+            }
+          };
+
+          record();
+
+          new MutationObserver(record).observe(document.documentElement, {
+            characterData: true,
+            childList: true,
+            subtree: true,
+          });
+        })();
+      {/raw}
+    </script>
     """
   end
 
@@ -127,6 +155,17 @@ defmodule HologramFeatureTests.SequencePage do
     |> take(1)
     |> one()
     |> DB.read()
+  end
+
+  # Whether the created number of each carried notice reads as final.
+  defp numbers([]), do: "none"
+
+  defp numbers(notices) do
+    Enum.map_join(notices, ", ", fn notice ->
+      status = if notice.server_created_seq == nil, do: "waiting", else: "final"
+
+      "#{notice.title} (#{status})"
+    end)
   end
 
   defp titles([]), do: "none"

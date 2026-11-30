@@ -17,6 +17,7 @@ defmodule Hologram.DB.WriterTest do
 
   alias Hologram.AccessDeniedError
   alias Hologram.Auth
+  alias Hologram.Auth.Context
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB
   alias Hologram.DB.Codec
@@ -24,6 +25,7 @@ defmodule Hologram.DB.WriterTest do
   alias Hologram.DB.EntityOperations
   alias Hologram.Entity
   alias Hologram.Entity.Metadata
+  alias Hologram.Entity.ServerOnly
   alias Hologram.Job
   alias Hologram.MisuseError
   alias Hologram.Test.Fixtures.Entity.Module10
@@ -31,7 +33,9 @@ defmodule Hologram.DB.WriterTest do
   alias Hologram.Test.Fixtures.Entity.Module15
   alias Hologram.Test.Fixtures.Entity.Module16
   alias Hologram.Test.Fixtures.Entity.Module20
+  alias Hologram.Test.Fixtures.Entity.Module3
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
+  alias Hologram.Test.Fixtures.Job.Module3, as: JobModule3
   alias Hologram.Test.Fixtures.Policy.Module1
   alias Hologram.Test.Fixtures.Policy.Module10, as: PolicyModule10
   alias Hologram.Test.Fixtures.Policy.Module11, as: PolicyModule11
@@ -46,12 +50,25 @@ defmodule Hologram.DB.WriterTest do
   alias Hologram.Test.Fixtures.Policy.Module60, as: ChangedLabel
   alias Hologram.Test.Fixtures.Policy.Module64
   alias Hologram.Test.Fixtures.Policy.Module9
+  alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersModule18
+
+  # Declared here rather than as a fixture, since the compiler refuses a create rule reading a
+  # server-only attribute. It has no table, so only a create its rule refuses can be asked for.
+  defmodule Reviewed do
+    use Hologram.Entity
+
+    attribute :reviewed, :boolean, default: false, server_only: true
+
+    allow :create, when: reviewed != false
+  end
 
   defp create_user(email) do
     %{email: email}
     |> Module14.new()
     |> DB.create!()
   end
+
+  defp server_only(name), do: %ServerOnly{__meta__: %{field: name}}
 
   defp with_past_updated_at(%entity_type{id: id}) do
     table = Map.fetch!(DB.mapping(), entity_type).table
@@ -114,12 +131,53 @@ defmodule Hologram.DB.WriterTest do
     Enum.map(rows, fn [actor_id] -> actor_id end)
   end
 
+  # Runs the function on the test's sandboxed connection in a Task a session's process started, which
+  # carries no session of its own.
+  defp in_session_task(fun) do
+    test_pid = self()
+
+    Context.with_actor(Entity.generate_id(), fn ->
+      fn ->
+        :ok = DBConnection.Ownership.ownership_allow(DB.pool_name(), test_pid, self(), [])
+        Connection.enter_sandbox()
+
+        fun.()
+      end
+      |> Task.async()
+      |> Task.await()
+    end)
+  end
+
+  defp in_session_without_one(user, fun) do
+    as_user(user, fn -> Context.without_session(fun) end)
+  end
+
   defp last_old_references do
     statement = ~s|SELECT "old" FROM "hologram_system"."oplog" ORDER BY "seq" DESC LIMIT 1|
 
     {:ok, %Postgrex.Result{rows: [[old]]}} = Connection.query(statement)
 
     old
+  end
+
+  # The log's entries for the given row, in order, as {op, authority, actor id}.
+  defp oplog_authorities(entity_id) do
+    statement =
+      ~s|SELECT "op", "authority", "actor_id" FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "entity_id" = $1 ORDER BY "seq"|
+
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(entity_id, :id)])
+
+    Enum.map(rows, fn [op, authority, actor_id] ->
+      {op, authority, Codec.decode(actor_id, :id)}
+    end)
+  end
+
+  defp last_oplog_authority(entity_id) do
+    entity_id
+    |> oplog_authorities()
+    |> List.last()
   end
 
   describe "a signed-out session" do
@@ -270,6 +328,85 @@ defmodule Hologram.DB.WriterTest do
   end
 
   describe "create/1" do
+    test "writes the default of a server-only attribute holding the placeholder" do
+      entity = %{ReadersModule18.new() | reviewed: server_only(:reviewed)}
+
+      assert {:ok, %ReadersModule18{reviewed: false}} = create(entity)
+      assert DB.read(ReadersModule18, entity.id).reviewed == false
+    end
+
+    test "writes nil for an optional server-only attribute with no default holding the placeholder" do
+      entity = Module15.new(secret_note: server_only(:secret_note), token: "tok_1")
+
+      assert {:ok, %Module15{secret_note: nil}} = create(entity)
+      assert DB.read(Module15, entity.id).secret_note == nil
+    end
+
+    test "refuses the placeholder in a required server-only attribute with no default as a missing value" do
+      entity = Module15.new(token: server_only(:token))
+
+      assert create(entity) == {:error, %{token: [:required]}}
+      assert DB.read(Module15, entity.id) == nil
+    end
+
+    test "keeps a set value of a server-only attribute" do
+      entity =
+        %{ReadersModule18.new(reviewed: true) | steward_id: server_only(:steward_id)}
+
+      assert {:ok, %ReadersModule18{reviewed: true, steward_id: nil}} = create(entity)
+      assert DB.read(ReadersModule18, entity.id).reviewed == true
+    end
+
+    test "fills a placeholder naming another attribute" do
+      entity = %{ReadersModule18.new() | reviewed: server_only(:steward_id)}
+
+      assert {:ok, %ReadersModule18{reviewed: false}} = create(entity)
+    end
+
+    test "evaluates :create against the filled value" do
+      entity = %{Reviewed.new() | reviewed: server_only(:reviewed)}
+
+      expected_msg =
+        ~s(not allowed to create Hologram.DB.WriterTest.Reviewed "#{entity.id}")
+
+      assert_error AccessDeniedError, expected_msg, fn ->
+        as_user(nil, fn -> create(entity) end)
+      end
+    end
+
+    test "raises for the placeholder in an attribute that isn't server-only" do
+      entity = Module15.new(label: server_only(:label), token: "tok_1")
+
+      expected_msg =
+        ":label of Hologram.Test.Fixtures.Entity.Module15 holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out"
+
+      assert_error MisuseError, expected_msg, fn -> create(entity) end
+
+      assert DB.read(Module15, entity.id) == nil
+    end
+
+    test "raises for the placeholder in an attribute of a job" do
+      job = JobModule3.new(outcome: server_only(:outcome))
+
+      expected_msg =
+        ":outcome of Hologram.Test.Fixtures.Job.Module3 holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out"
+
+      assert_error MisuseError, expected_msg, fn -> create(job) end
+
+      assert DB.read(JobModule3, job.id) == nil
+    end
+
+    test "raises for the placeholder in a reference field before validating" do
+      entity = Module3.new(b_id: server_only(:b_id))
+
+      expected_msg =
+        ":b_id of Hologram.Test.Fixtures.Entity.Module3 holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out"
+
+      assert_error MisuseError, expected_msg, fn -> create(entity) end
+
+      assert DB.read(Module3, entity.id) == nil
+    end
+
     test "evaluates :create for the acting user" do
       user = create_user("author@example.com")
       entity = Module2.new(public: true)
@@ -559,6 +696,120 @@ defmodule Hologram.DB.WriterTest do
       assert {:ok, %Module1{}} = as_user(user, fn -> create(entity) end)
       assert granted_roles(user.id, entity.id) == ["maintainer", "owner"]
     end
+
+    test "records the rules and the user" do
+      user = create_user("create-authority-user@example.com")
+      entity = Module9.new()
+
+      assert {:ok, _created} = as_user(user, fn -> create(entity) end)
+      assert last_oplog_authority(entity.id) == {"put_entity", "rules", user.id}
+    end
+
+    test "records the rules and no user as a visitor" do
+      entity = Module9.new()
+
+      assert {:ok, _created} = as_user(nil, fn -> create(entity) end)
+      assert last_oplog_authority(entity.id) == {"put_entity", "rules", nil}
+    end
+
+    test "records the rules and no user under a user id no user entity can have" do
+      entity = Module9.new()
+
+      assert {:ok, _created} = as_user(7, fn -> create(entity) end)
+      assert last_oplog_authority(entity.id) == {"put_entity", "rules", nil}
+    end
+
+    test "records trust and the user for a trust claim" do
+      user = create_user("create-authority-trusted-user@example.com")
+      entity = trust(Module2.new())
+
+      assert {:ok, _created} = as_user(user, fn -> create(entity) end)
+      assert last_oplog_authority(entity.id) == {"put_entity", "trust", user.id}
+    end
+
+    test "records trust and no user for a trust claim as a visitor" do
+      entity = trust(Module2.new())
+
+      assert {:ok, _created} = as_user(nil, fn -> create(entity) end)
+      assert last_oplog_authority(entity.id) == {"put_entity", "trust", nil}
+    end
+
+    test "records trust and no user for a trust claim under a user id no user entity can have" do
+      entity = trust(Module2.new())
+
+      assert {:ok, _created} = as_user(7, fn -> create(entity) end)
+      assert last_oplog_authority(entity.id) == {"put_entity", "trust", nil}
+    end
+
+    test "records the server outside a session" do
+      entity = Module9.new()
+
+      assert {:ok, _created} = create(entity)
+      assert last_oplog_authority(entity.id) == {"put_entity", "server", nil}
+    end
+
+    test "records the server for a trust claim outside a session" do
+      entity = trust(Module2.new())
+
+      assert {:ok, _created} = create(entity)
+      assert last_oplog_authority(entity.id) == {"put_entity", "server", nil}
+    end
+
+    test "records the server in without_session/1 inside a session" do
+      user = create_user("create-authority-without-session@example.com")
+      entity = Module9.new()
+
+      assert {:ok, _created} = in_session_without_one(user, fn -> create(entity) end)
+      assert last_oplog_authority(entity.id) == {"put_entity", "server", nil}
+    end
+
+    test "records the server for a trust claim in a process a session started that carries none" do
+      entity = trust(Module2.new())
+
+      assert {:ok, _created} = in_session_task(fn -> create(entity) end)
+      assert last_oplog_authority(entity.id) == {"put_entity", "server", nil}
+    end
+
+    test "records the server for a trust claim in without_session/1 inside a session" do
+      user = create_user("create-authority-trusted-without-session@example.com")
+      entity = trust(Module2.new())
+
+      assert {:ok, _created} = in_session_without_one(user, fn -> create(entity) end)
+      assert last_oplog_authority(entity.id) == {"put_entity", "server", nil}
+    end
+
+    test "records the rules for a client's write with no session" do
+      entity = Module9.new()
+      %Metadata{} = metadata = entity.__meta__
+      client_entity = %{entity | __meta__: %{metadata | claim: :client}}
+
+      assert {:ok, _created} = create(client_entity)
+      assert last_oplog_authority(entity.id) == {"put_entity", "rules", nil}
+    end
+
+    test "refuses a client's write the rules refuse, with no session" do
+      entity = Module2.new()
+      %Metadata{} = metadata = entity.__meta__
+      client_entity = %{entity | __meta__: %{metadata | claim: :client}}
+
+      expected_msg =
+        ~s(not allowed to create Hologram.Test.Fixtures.Policy.Module2 "#{entity.id}")
+
+      assert_error AccessDeniedError, expected_msg, fn -> create(client_entity) end
+      assert oplog_authorities(entity.id) == []
+    end
+
+    test "refuses no claim in a process a session started that carries none" do
+      entity = Module9.new()
+
+      in_session_task(fn ->
+        assert_raise MisuseError, ~r/^this process was started for a request's work/, fn ->
+          create(entity)
+        end
+      end)
+
+      assert oplog_authorities(entity.id) == []
+    end
   end
 
   describe "delete/1" do
@@ -653,6 +904,120 @@ defmodule Hologram.DB.WriterTest do
       assert delete(target) == {:error, %{referenced_by: Module16, relationship: :secrets}}
       assert count_edges(source, target) == 1
     end
+
+    test "records the rules and the user" do
+      user = create_user("delete-authority-user@example.com")
+      entity = DB.create!(Module26.new())
+
+      assert as_user(user, fn -> delete(entity) end) == :ok
+      assert last_oplog_authority(entity.id) == {"del_entity", "rules", user.id}
+    end
+
+    test "records the rules and no user as a visitor" do
+      entity = DB.create!(Module26.new())
+
+      assert as_user(nil, fn -> delete(entity) end) == :ok
+      assert last_oplog_authority(entity.id) == {"del_entity", "rules", nil}
+    end
+
+    test "records the rules and no user under a user id no user entity can have" do
+      entity = DB.create!(Module26.new())
+
+      assert as_user(7, fn -> delete(entity) end) == :ok
+      assert last_oplog_authority(entity.id) == {"del_entity", "rules", nil}
+    end
+
+    test "records trust and the user for a trust claim" do
+      user = create_user("delete-authority-trusted-user@example.com")
+      entity = DB.create!(Module26.new())
+      trusted_entity = trust(entity)
+
+      assert as_user(user, fn -> delete(trusted_entity) end) == :ok
+      assert last_oplog_authority(entity.id) == {"del_entity", "trust", user.id}
+    end
+
+    test "records trust and no user for a trust claim as a visitor" do
+      entity = DB.create!(Module26.new())
+      trusted_entity = trust(entity)
+
+      assert as_user(nil, fn -> delete(trusted_entity) end) == :ok
+      assert last_oplog_authority(entity.id) == {"del_entity", "trust", nil}
+    end
+
+    test "records trust and no user for a trust claim under a user id no user entity can have" do
+      entity = DB.create!(Module26.new())
+      trusted_entity = trust(entity)
+
+      assert as_user(7, fn -> delete(trusted_entity) end) == :ok
+      assert last_oplog_authority(entity.id) == {"del_entity", "trust", nil}
+    end
+
+    test "records the server outside a session" do
+      entity = DB.create!(Module26.new())
+
+      assert delete(entity) == :ok
+      assert last_oplog_authority(entity.id) == {"del_entity", "server", nil}
+    end
+
+    test "records the server for a trust claim outside a session" do
+      entity = DB.create!(Module26.new())
+      trusted_entity = trust(entity)
+
+      assert delete(trusted_entity) == :ok
+      assert last_oplog_authority(entity.id) == {"del_entity", "server", nil}
+    end
+
+    test "records the server in without_session/1 inside a session" do
+      user = create_user("delete-authority-without-session@example.com")
+      entity = DB.create!(Module26.new())
+
+      assert in_session_without_one(user, fn -> delete(entity) end) == :ok
+      assert last_oplog_authority(entity.id) == {"del_entity", "server", nil}
+    end
+
+    test "records the server for a trust claim in a process a session started that carries none" do
+      entity = DB.create!(Module26.new())
+      trusted_entity = trust(entity)
+
+      assert in_session_task(fn -> delete(trusted_entity) end) == :ok
+      assert last_oplog_authority(entity.id) == {"del_entity", "server", nil}
+    end
+
+    test "records one authority on the removed edges and the row" do
+      user = create_user("delete-edges-authority@example.com")
+      source = DB.create!(Module16.new())
+
+      target_1 =
+        %{token: "t"}
+        |> Module15.new()
+        |> DB.create!()
+
+      target_2 =
+        %{token: "t"}
+        |> Module15.new()
+        |> DB.create!()
+
+      :ok =
+        source
+        |> add_relationship(:secrets, target_1.id)
+        |> add_relationship(:secrets, target_2.id)
+        |> update()
+
+      trusted_source = trust(source)
+
+      assert as_user(user, fn -> delete(trusted_source) end) == :ok
+
+      entries =
+        source.id
+        |> oplog_authorities()
+        |> Enum.take(-3)
+
+      assert entries == [
+               {"del_relationship", "trust", user.id},
+               {"del_relationship", "trust", user.id},
+               {"del_entity", "trust", user.id}
+             ]
+    end
   end
 
   describe "delete/2" do
@@ -661,6 +1026,14 @@ defmodule Hologram.DB.WriterTest do
 
       assert delete(Module1, entity.id) == :ok
       assert DB.read(Module1, entity.id) == nil
+    end
+
+    test "refuses a module with no struct in a session" do
+      user = create_user("id_deleter-structless@example.com")
+
+      assert_raise UndefinedFunctionError, ~r/__struct__/, fn ->
+        as_user(user, fn -> delete(String, "00000000-0000-7000-8000-000000000000") end)
+      end
     end
 
     test "evaluates :delete for the acting user" do
@@ -693,9 +1066,116 @@ defmodule Hologram.DB.WriterTest do
 
       assert as_user(user, fn -> delete(Module1, Entity.generate_id()) end) == :ok
     end
+
+    test "records the rules and the user" do
+      user = create_user("id-delete-authority-user@example.com")
+      entity = DB.create!(Module26.new())
+
+      assert as_user(user, fn -> delete(Module26, entity.id) end) == :ok
+      assert last_oplog_authority(entity.id) == {"del_entity", "rules", user.id}
+    end
+
+    test "records the rules and no user as a visitor" do
+      entity = DB.create!(Module26.new())
+
+      assert as_user(nil, fn -> delete(Module26, entity.id) end) == :ok
+      assert last_oplog_authority(entity.id) == {"del_entity", "rules", nil}
+    end
+
+    test "records the rules and no user under a user id no user entity can have" do
+      entity = DB.create!(Module26.new())
+
+      assert as_user(7, fn -> delete(Module26, entity.id) end) == :ok
+      assert last_oplog_authority(entity.id) == {"del_entity", "rules", nil}
+    end
+
+    test "records the server outside a session" do
+      entity = DB.create!(Module26.new())
+
+      assert delete(Module26, entity.id) == :ok
+      assert last_oplog_authority(entity.id) == {"del_entity", "server", nil}
+    end
+
+    test "records the server in without_session/1 inside a session" do
+      user = create_user("id-delete-authority-without-session@example.com")
+      entity = DB.create!(Module26.new())
+
+      assert in_session_without_one(user, fn -> delete(Module26, entity.id) end) == :ok
+      assert last_oplog_authority(entity.id) == {"del_entity", "server", nil}
+    end
   end
 
   describe "update/1" do
+    test "raises for a put of the placeholder to a server-only attribute" do
+      entity =
+        [token: "tok_1"]
+        |> Module15.new()
+        |> DB.create!()
+
+      expected_msg =
+        ":token of Hologram.Test.Fixtures.Entity.Module15 holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out"
+
+      assert_error MisuseError, expected_msg, fn ->
+        entity
+        |> put_attribute(:token, server_only(:token))
+        |> update()
+      end
+
+      assert DB.read(Module15, entity.id).token == "tok_1"
+    end
+
+    test "raises for a put of the placeholder to another attribute, even with a trust claim" do
+      entity =
+        [label: "Report", token: "tok_1"]
+        |> Module15.new()
+        |> DB.create!()
+
+      expected_msg =
+        ":label of Hologram.Test.Fixtures.Entity.Module15 holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out"
+
+      assert_error MisuseError, expected_msg, fn ->
+        entity
+        |> put_attribute(:label, server_only(:label))
+        |> trust()
+        |> update()
+      end
+
+      assert DB.read(Module15, entity.id).label == "Report"
+    end
+
+    test "raises for a put of the placeholder to a reference field" do
+      target = DB.create!(PolicyModule10.new())
+
+      entity =
+        [parent_id: target.id]
+        |> PolicyModule11.new()
+        |> DB.create!()
+
+      expected_msg =
+        ":parent_id of Hologram.Test.Fixtures.Policy.Module11 holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out"
+
+      assert_error MisuseError, expected_msg, fn ->
+        entity
+        |> put_attribute(:parent_id, server_only(:parent_id))
+        |> update()
+      end
+    end
+
+    test "updates another field of an entity holding the placeholder" do
+      entity =
+        [secret_note: "internal", token: "tok_1"]
+        |> Module15.new()
+        |> DB.create!()
+
+      assert entity
+             |> Entity.strip_server_only()
+             |> put_attribute(:label, "Report")
+             |> update() == :ok
+
+      assert %Module15{label: "Report", secret_note: "internal", token: "tok_1"} =
+               DB.read(Module15, entity.id)
+    end
+
     test "refuses each attribute the framework sets on a job, even with a trust claim" do
       job = Job.create!(JobModule1)
 
@@ -1014,6 +1494,149 @@ defmodule Hologram.DB.WriterTest do
                entity
                |> put_attribute(:priority, wrap_term("x"))
                |> update()
+    end
+
+    test "records the rules and the user" do
+      user = create_user("update-authority-user@example.com")
+      entity = DB.create!(Module9.new())
+      changed = put_attribute(entity, :archived, true)
+
+      assert as_user(user, fn -> update(changed) end) == :ok
+      assert last_oplog_authority(entity.id) == {"patch_entity", "rules", user.id}
+    end
+
+    test "records the rules and no user as a visitor" do
+      entity = DB.create!(Module9.new())
+      changed = put_attribute(entity, :archived, true)
+
+      assert as_user(nil, fn -> update(changed) end) == :ok
+      assert last_oplog_authority(entity.id) == {"patch_entity", "rules", nil}
+    end
+
+    test "records the rules and no user under a user id no user entity can have" do
+      entity = DB.create!(Module9.new())
+      changed = put_attribute(entity, :archived, true)
+
+      assert as_user(7, fn -> update(changed) end) == :ok
+      assert last_oplog_authority(entity.id) == {"patch_entity", "rules", nil}
+    end
+
+    test "records trust and the user for a trust claim" do
+      user = create_user("update-authority-trusted-user@example.com")
+      entity = DB.create!(Module9.new())
+
+      changed =
+        entity
+        |> put_attribute(:archived, true)
+        |> trust()
+
+      assert as_user(user, fn -> update(changed) end) == :ok
+      assert last_oplog_authority(entity.id) == {"patch_entity", "trust", user.id}
+    end
+
+    test "records trust and no user for a trust claim as a visitor" do
+      entity = DB.create!(Module9.new())
+
+      changed =
+        entity
+        |> put_attribute(:archived, true)
+        |> trust()
+
+      assert as_user(nil, fn -> update(changed) end) == :ok
+      assert last_oplog_authority(entity.id) == {"patch_entity", "trust", nil}
+    end
+
+    test "records trust and no user for a trust claim under a user id no user entity can have" do
+      entity = DB.create!(Module9.new())
+
+      changed =
+        entity
+        |> put_attribute(:archived, true)
+        |> trust()
+
+      assert as_user(7, fn -> update(changed) end) == :ok
+      assert last_oplog_authority(entity.id) == {"patch_entity", "trust", nil}
+    end
+
+    test "records the server outside a session" do
+      entity = DB.create!(Module9.new())
+      changed = put_attribute(entity, :archived, true)
+
+      assert update(changed) == :ok
+      assert last_oplog_authority(entity.id) == {"patch_entity", "server", nil}
+    end
+
+    test "records the server for a trust claim outside a session" do
+      entity = DB.create!(Module9.new())
+
+      changed =
+        entity
+        |> put_attribute(:archived, true)
+        |> trust()
+
+      assert update(changed) == :ok
+      assert last_oplog_authority(entity.id) == {"patch_entity", "server", nil}
+    end
+
+    test "records the server in without_session/1 inside a session" do
+      user = create_user("update-authority-without-session@example.com")
+      entity = DB.create!(Module9.new())
+      changed = put_attribute(entity, :archived, true)
+
+      assert in_session_without_one(user, fn -> update(changed) end) == :ok
+      assert last_oplog_authority(entity.id) == {"patch_entity", "server", nil}
+    end
+
+    test "records the server for a trust claim in a process a session started that carries none" do
+      entity = DB.create!(Module9.new())
+
+      changed =
+        entity
+        |> put_attribute(:archived, true)
+        |> trust()
+
+      assert in_session_task(fn -> update(changed) end) == :ok
+      assert last_oplog_authority(entity.id) == {"patch_entity", "server", nil}
+    end
+
+    test "records one authority on the values and the edges" do
+      user = create_user("update-edges-authority@example.com")
+      source = DB.create!(Module16.new())
+
+      removed_target =
+        %{token: "t"}
+        |> Module15.new()
+        |> DB.create!()
+
+      added_target =
+        %{token: "t"}
+        |> Module15.new()
+        |> DB.create!()
+
+      :ok =
+        source
+        |> add_relationship(:secrets, removed_target.id)
+        |> update()
+
+      changed =
+        source
+        |> put_attribute(:name, "renamed")
+        |> add_relationship(:secrets, added_target.id)
+        |> delete_relationship(:secrets, removed_target.id)
+
+      assert as_user(user, fn -> update(changed) end) == :ok
+
+      [patch_entry | edge_entries] =
+        source.id
+        |> oplog_authorities()
+        |> Enum.take(-3)
+
+      assert patch_entry == {"patch_entity", "rules", user.id}
+
+      assert Enum.sort(edge_entries) == [
+               {"add_relationship", "rules", user.id},
+               {"del_relationship", "rules", user.id}
+             ]
     end
   end
 
@@ -1510,6 +2133,38 @@ defmodule Hologram.DB.WriterTest do
   end
 
   describe "update/3" do
+    test "raises for the placeholder in a server-only attribute" do
+      entity =
+        [token: "tok_1"]
+        |> Module15.new()
+        |> DB.create!()
+
+      expected_msg =
+        ":token of Hologram.Test.Fixtures.Entity.Module15 holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out"
+
+      assert_error MisuseError, expected_msg, fn ->
+        update(Module15, entity.id, token: server_only(:token))
+      end
+
+      assert DB.read(Module15, entity.id).token == "tok_1"
+    end
+
+    test "raises for the placeholder in another attribute of a map of changes" do
+      entity =
+        [label: "Report", token: "tok_1"]
+        |> Module15.new()
+        |> DB.create!()
+
+      expected_msg =
+        ":label of Hologram.Test.Fixtures.Entity.Module15 holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out"
+
+      assert_error MisuseError, expected_msg, fn ->
+        update(Module15, entity.id, %{label: server_only(:label)})
+      end
+
+      assert DB.read(Module15, entity.id).label == "Report"
+    end
+
     test "refuses each attribute the framework sets on a job, with no session" do
       job = Job.create!(JobModule1)
 
@@ -1631,6 +2286,45 @@ defmodule Hologram.DB.WriterTest do
       assert_error MisuseError, expected_msg, fn ->
         as_user(user, fn -> update(Module1, id, public: true) end)
       end
+    end
+
+    test "records the rules and the user" do
+      user = create_user("id-update-authority-user@example.com")
+      entity = DB.create!(Module9.new())
+
+      assert as_user(user, fn -> update(Module9, entity.id, archived: true) end) == :ok
+      assert last_oplog_authority(entity.id) == {"patch_entity", "rules", user.id}
+    end
+
+    test "records the rules and no user as a visitor" do
+      entity = DB.create!(Module9.new())
+
+      assert as_user(nil, fn -> update(Module9, entity.id, archived: true) end) == :ok
+      assert last_oplog_authority(entity.id) == {"patch_entity", "rules", nil}
+    end
+
+    test "records the rules and no user under a user id no user entity can have" do
+      entity = DB.create!(Module9.new())
+
+      assert as_user(7, fn -> update(Module9, entity.id, archived: true) end) == :ok
+      assert last_oplog_authority(entity.id) == {"patch_entity", "rules", nil}
+    end
+
+    test "records the server outside a session" do
+      entity = DB.create!(Module9.new())
+
+      assert update(Module9, entity.id, archived: true) == :ok
+      assert last_oplog_authority(entity.id) == {"patch_entity", "server", nil}
+    end
+
+    test "records the server in without_session/1 inside a session" do
+      user = create_user("id-update-authority-without-session@example.com")
+      entity = DB.create!(Module9.new())
+
+      assert in_session_without_one(user, fn -> update(Module9, entity.id, archived: true) end) ==
+               :ok
+
+      assert last_oplog_authority(entity.id) == {"patch_entity", "server", nil}
     end
   end
 end
