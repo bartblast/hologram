@@ -76,7 +76,8 @@ export default class SyncStream {
   // The place in the log this client has been brought up to, kept across reconnects rather than
   // with the stream that delivered it: the listeners are registered again on every new stream,
   // and a place held with them would be dropped exactly when the client needs it to say what it
-  // already has. What it is made of is the server's business - it is kept and handed back.
+  // already has. What it is made of is the server's business - it is kept and handed back, and only
+  // the seq at its front is read (see LocalDatabase.restore).
   static syncCursor = null;
 
   // What the client tells the server so it can be kept up to date: the wire format this bundle

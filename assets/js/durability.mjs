@@ -1054,7 +1054,8 @@ export default class Durability {
 
   // Takes up what the previous page load left, and answers the three things the runtime resumes
   // from: the place to greet the stream with, the number to count batches on from, and the batches
-  // this page may send.
+  // this page may send. Also whether the stored rows were taken up, since the writes those batches
+  // say have landed are in them.
   //
   // `leader` says whether this tab is the one that speaks to the store for the group of tabs
   // sharing it. A FOLLOWER ASKS ONE THING OF THE STORE: whose it is. One store serves every user of
@@ -1062,6 +1063,10 @@ export default class Durability {
   // has judged them: a query answered from them in that gap would show one person another's data.
   // The follower takes no rows and no place then, and what its own leader stores from here reaches
   // it as frames.
+  //
+  // `leadsFromStore` says whether it also greets the server from the stored place, which a tab
+  // handed the lead while starting doesn't (see Tabs.leadsFromStore). It settles only which copy of
+  // a row stays (see LocalDatabase.restore).
   //
   // Beyond that it refuses no rows, clears nothing, writes no identity and records no owner. The
   // leader makes those calls once for everyone, and tells the group to start over when it refuses
@@ -1072,10 +1077,10 @@ export default class Durability {
   // are about to complete - refused, nothing would bring that half back.
   //
   // SYNCHRONOUS, and called after the page has mounted rather than before. After, because the rows
-  // the page itself carried are the freshest thing this client has - the server rendered them for
-  // this request - so they go in first and a stored row fills only what the page said nothing
-  // about. Synchronous, because everything the mount leads to runs in one continuation, which is
-  // what puts this ahead of the first local write without anything having to race.
+  // the page itself carried go in first, and whether the tab leads from the stored place and where
+  // that place is settle which copy of a row both hold stays (see LocalDatabase.restore).
+  // Synchronous, because everything the mount leads to runs in one continuation, which is what puts
+  // this ahead of the first local write without anything having to race.
   //
   // Answers NOTHING when there is nothing to take up - a browser with no durable storage, and
   // every call after the first. The second matters: the runtime's page-script listener runs again
@@ -1108,7 +1113,7 @@ export default class Durability {
   // normally the same. They part in a store an earlier build failed on, which dropped the counter
   // and kept the queue. Counting from nothing would then hand a new batch a number a stored one
   // already holds, and its record would be overwritten by a batch that is not it.
-  static restore(leader) {
+  static restore(leader, leadsFromStore = false) {
     const loaded = Durability.#loaded;
 
     Durability.#loaded = null;
@@ -1131,7 +1136,12 @@ export default class Durability {
     const storedPair = loaded.replicas[Durability.#ownerKey(owner)] ?? null;
 
     if (takesRows) {
-      LocalDatabase.restore(loaded.records, loaded.finalSeq);
+      LocalDatabase.restore(
+        loaded.records,
+        loaded.finalSeq,
+        loaded.cursor,
+        leadsFromStore,
+      );
     }
 
     // A page load offers a fresh pair and a browser already holding one for this user ignores it -
@@ -1192,6 +1202,7 @@ export default class Durability {
       cursor: takesRows ? loaded.cursor : null,
       readForeign: !leader && ownerChanged,
       seq,
+      tookRows: takesRows,
     };
   }
 

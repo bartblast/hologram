@@ -100,8 +100,9 @@ defmodule Hologram.Sync.Frame do
   Builds the SSE event-stream chunk carrying a batch of deltas, with the place in the log they
   leave the client at.
 
-  The cursor is the client's to keep and hand back, never to read: what it is made of is the
-  reader's business, so its shape can change without the protocol changing.
+  The cursor is the client's to keep and hand back. It reads nothing in it but the seq at its front
+  (see `Hologram.Sync.Cursor`): the rest is the server's business, so its shape can change without
+  the protocol changing.
 
   The model hash is stamped once for the frame rather than once per delta, and it is the hash of
   the model the server runs. Every value in the frame was read from the rows as they stand, so a

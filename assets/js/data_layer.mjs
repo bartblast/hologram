@@ -703,6 +703,10 @@ export default class DataLayer {
       LocalDatabase.syncCountsPeriod = period;
       LocalDatabase.actorUserId = mountData.actorUserId;
       LocalDatabase.actorEntityId = mountData.actorEntityId ?? null;
+
+      // After the follow above, whose reset would clear it: the store read judges the page's rows
+      // by the point its render read at (see LocalDatabase.restore).
+      LocalDatabase.noteCarriedPoint(mountData.syncPoint ?? null);
       Deltas.apply(mountData.syncRows, {insertOnly: true});
 
       // A count has no rows behind it, so the rows cannot carry one - the numbers this render
@@ -781,8 +785,11 @@ export default class DataLayer {
       LocalDatabase.actorUserId = owner;
       LocalDatabase.actorEntityId = actorEntityId ?? null;
 
+      // The user row is read outside any render, so no page's point vouches for it, a page's that
+      // mounts before the store is read included (see LocalDatabase.restore).
       if (userRow) {
         Deltas.apply(userRow, {insertOnly: true});
+        LocalDatabase.noteCarriedPoint(null);
       }
 
       SyncStream.syncCursor = null;
@@ -1005,7 +1012,7 @@ export default class DataLayer {
       return;
     }
 
-    const resumed = Durability.restore(Tabs.leader);
+    const resumed = Durability.restore(Tabs.leader, Tabs.leadsFromStore());
 
     SyncStream.syncCursor = resumed.cursor;
     SyncStream.scheduleRender();
@@ -1200,7 +1207,9 @@ export default class DataLayer {
   // reads itself (see #moveGroup), which a later visit landing between that read and its use
   // must not take instead.
   static restore() {
-    const resumed = $.isStoreRestored ? null : Durability.restore(Tabs.leader);
+    const resumed = $.isStoreRestored
+      ? null
+      : Durability.restore(Tabs.leader, Tabs.leadsFromStore());
 
     $.isStoreRestored = true;
 
@@ -1227,6 +1236,12 @@ export default class DataLayer {
   static #resume(resumed) {
     Batches.resumeFrom(resumed.seq);
     Batches.adopt(resumed.batches);
+
+    // The rows just taken up can hold writes of a batch this tab holds unlanded, filed before the
+    // move to another user's group, which promoted again would count a move twice.
+    if (resumed.tookRows) {
+      Batches.takeLanded(resumed.batches);
+    }
 
     // Everything this tab starts with is in place, so what the group has said since may land on it
     // - and whatever arrived while it was starting up is applied now, in the order it arrived.

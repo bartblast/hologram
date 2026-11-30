@@ -2,16 +2,18 @@ defmodule Hologram.Sync.Cursor do
   @moduledoc false
 
   # Where a client got to in the oplog, in which log, under which rules and with which entity types
-  # synced, as a string it stores and hands back without reading. The place is an entry's seq, with
-  # its transaction and the time it was written, which tell it from another entry given the same seq
-  # after the server lost the first's commit. The log id tells this log from one a dropped database
-  # was claimed again with, whose serials start over. The rules ride along because a deploy can
-  # change them without moving a row: what a client holds at a place is what those rules let it
-  # see, not what the current ones do. The types ride along for the same reason - a deploy that
-  # starts syncing a type moves no row of it, and a client filled before holds none.
+  # synced, as a string it stores and hands back, reading only the seq at its front. The place is an
+  # entry's seq, with its transaction and the time it was written, which tell it from another entry
+  # given the same seq after the server lost the first's commit. The log id tells this log from one
+  # a dropped database was claimed again with, whose serials start over. The rules ride along
+  # because a deploy can change them without moving a row: what a client holds at a place is what
+  # those rules let it see, not what the current ones do. The types ride along for the same reason -
+  # a deploy that starts syncing a type moves no row of it, and a client filled before holds none.
   # Opaque by convention, not by secrecy: what a place is made of can change without the protocol
-  # changing because the client never interprets one, not because it could not. Nothing here hides
-  # the place or depends on its being hidden.
+  # changing because the client interprets nothing in one but its seq, not because it could not.
+  # Nothing here hides the place or depends on its being hidden. The client reads the seq at the
+  # front to tell whether the place it stored is past the point a page's render read at (see
+  # LocalDatabase.restore), so the seq stays the first field.
   #
   # Decoding treats it as what it is - a string a client sends - so it is parsed rather than
   # trusted. A forged one costs nothing: replaying from the wrong place reads rows that are
