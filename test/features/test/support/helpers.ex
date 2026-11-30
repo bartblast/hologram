@@ -957,6 +957,30 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Makes every later read of the whole `queue` object store of this tab's local store fail, until
+  the page goes away, then returns the `session`.
+
+  The store's connection is private to the page, so this wraps the browser's own `getAll`, which is
+  what reads the writes waiting to go out. Other tabs read the store as before.
+  """
+  @spec fail_queue_reads(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def fail_queue_reads(session) do
+    script = """
+    const getAll = IDBObjectStore.prototype.getAll;
+
+    IDBObjectStore.prototype.getAll = function (...args) {
+      if (this.name === "queue") {
+        throw new DOMException("The read failed", "UnknownError");
+      }
+
+      return getAll.apply(this, args);
+    };
+    """
+
+    Browser.execute_script(session, script)
+  end
+
+  @doc """
   Makes every later write to the `queue` object store of this tab's local store fail, until the
   page goes away, then returns the `session`.
 
