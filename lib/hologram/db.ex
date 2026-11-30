@@ -482,11 +482,14 @@ defmodule Hologram.DB do
   releases an advisory lock, which the read could not undo, and for one that takes a
   transaction-level advisory lock outside a transaction, where the lock would end with the read.
   Raises it as well for an option other than `timeout:`, an invalid timeout, a number of
-  params that differs from the statement's placeholders, and a param that does not fit its
-  placeholder's type. None of these runs the statement.
+  params that differs from the statement's placeholders, a param that does not fit its
+  placeholder's type, and for any statement while a template or a derived function is being
+  evaluated. None of these runs the statement.
   """
   @spec sql(String.t(), list, keyword) :: {:ok, sql_result} | {:error, SQLError.t()}
   def sql(statement, params \\ [], opts \\ []) do
+    assert_not_rendering!()
+
     SQLQuery.run(statement, params, opts)
   end
 
@@ -1047,6 +1050,18 @@ defmodule Hologram.DB do
   defp assert_no_server_only_references!(term) do
     if refusal = QueryCheck.server_only_refusal(term) do
       raise MisuseError, message: "DB.read can't answer the query: it #{refusal}"
+    end
+
+    :ok
+  end
+
+  # A result's rows are plain values the statement put together, with no type that says which of them
+  # are server-only, so the statement is refused rather than its result stripped.
+  defp assert_not_rendering! do
+    if Context.rendering?() do
+      raise MisuseError,
+        message:
+          "DB.sql can't run while a template or a derived function is being evaluated: its rows aren't entities, so nothing hides their server-only values. Run it in init/3 or a command and pass the template what it may show."
     end
 
     :ok

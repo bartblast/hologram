@@ -8,6 +8,7 @@ defmodule Hologram.DBTest do
   import Hologram.Test, only: [as_user: 2]
 
   alias Hologram.AccessDeniedError
+  alias Hologram.Auth.Context
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
@@ -40,6 +41,8 @@ defmodule Hologram.DBTest do
   alias Hologram.Test.TCPProxy
   alias Hologram.Test.TLSProxy
   alias Hologram.WriteError
+
+  @rendering_sql_msg "DB.sql can't run while a template or a derived function is being evaluated: its rows aren't entities, so nothing hides their server-only values. Run it in init/3 or a command and pass the template what it may show."
 
   @stale_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
 
@@ -1195,6 +1198,16 @@ defmodule Hologram.DBTest do
       assert {:error, %SQLError{code: :read_only_sql_transaction}} =
                sql(~s|DELETE FROM "hologram_data"."test_fixtures_entity_module1"|)
     end
+
+    test "raises while rendering" do
+      statement = ~s|SELECT 1 AS "one"|
+
+      assert_error MisuseError, @rendering_sql_msg, fn ->
+        Context.in_render(fn -> sql(statement) end)
+      end
+
+      assert sql(statement) == {:ok, %{columns: ["one"], rows: [[1]]}}
+    end
   end
 
   describe "sql!/3" do
@@ -1219,6 +1232,16 @@ defmodule Hologram.DBTest do
                    fn ->
                      sql!(~s|SELECT $1::uuid AS "id"|)
                    end
+    end
+
+    test "raises while rendering" do
+      statement = ~s|SELECT 1 AS "one"|
+
+      assert_error MisuseError, @rendering_sql_msg, fn ->
+        Context.in_render(fn -> sql!(statement) end)
+      end
+
+      assert sql!(statement) == %{columns: ["one"], rows: [[1]]}
     end
   end
 
