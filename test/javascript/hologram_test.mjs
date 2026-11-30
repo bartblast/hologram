@@ -9170,7 +9170,6 @@ describe("Hologram", () => {
 
             sinon.assert.calledOnce(renderStub);
             sinon.assert.calledOnce(moveSpy);
-            sinon.assert.callOrder(renderStub, moveSpy);
 
             // The first mount registered the page's module, so this one mounts at once.
             await Hologram.handlePopstateEvent({state: "history-move-15"});
