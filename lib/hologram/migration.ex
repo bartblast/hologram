@@ -153,11 +153,113 @@ defmodule Hologram.Migration do
   to-one to a type that already exists needs a `backfill:` or `optional: true`, since a
   relationship takes no `default:`.
 
+  A to-one also takes `create(...)`, which makes a row of the target from each row and points the
+  row at it. It moves attributes into an entity type of their own:
+
+      create_entity Offgrid.Address do
+        add_attribute :street, :string
+        add_attribute :city, :string, optional: true
+      end
+
+      change_entity Offgrid.Trip do
+        add_relationship :address, Offgrid.Address, backfill: create(street: street, city: city)
+
+        delete_attribute :street
+        delete_attribute :city
+      end
+
+  Each key is an attribute or a to-one of the target, named as it's declared (`owner:`, not
+  `owner_id:`). Each value is a constant or an expression read on the row being moved, in the words
+  above. Two rows holding the same values get a row each.
+
+    * `create` is the whole backfill, written bare. It can't be part of another value, sit in a
+      `fn`, or take a `Type |> filter(...)` query, which needs a `fn`
+    * it goes on a to-one `add_relationship`, or on a `change_relationship` turning a to-one
+      required, where it makes rows only for the rows pointing at none
+    * the target is another entity type, standing at the op. It can hold rows already
+    * every required to-one of the target is given, and so is every required attribute without
+      a `default:`. A declared default fills an attribute that isn't given, optional or not.
+      Anything else not given is nil, so `k: nil` is refused
+    * a given value that comes out nil stays nil. In a required member it refuses with the count
+      of rows
+    * a value breaking the target's declared rules is refused, and so are an id no row holds and
+      a unique key that would repeat, among the rows made or with the target's own
+
+  A required to-one makes a row for every row it fills. An optional one makes none where every given
+  value is nil, and the reference stays nil there. Declared defaults don't count as given.
+  Giving a value that's never nil makes a row every time, like the `id` in `trip: id` below.
+
+  The rows made are new ones, as if server code with no signed-in user ran `DB.create!` for each.
+  Each has its own id, serial and field revisions, and its times are when the migration ran. None of
+  it is copied from the row moved. They get no role grants, and no access rule is asked. The row
+  that points at each keeps its `updated_at`, while its `server_updated_at`, its serial and the
+  reference's revision are new. A tab open on the older code has to reload.
+
+  The log gets an entry for each row made and one for each row that points at it, holding what the
+  file leaves. An entity type or a link the file drops again gets none, and a link it widens to a
+  to-many is logged as its pairs. A row whose link is dropped or widened keeps its
+  `server_updated_at`, serial and revisions.
+
+  An entity type stops counting as empty at the first `create` into it, even in the file that
+  creates it and even when no row is there to move. A required attribute or to-one added to it
+  below that op needs a value, or the file is refused.
+
+  When the target stores the reference, so that Address has a `trip`, a temporary to-one makes the
+  rows and the same file deletes it:
+
+      create_entity Offgrid.Address do
+        add_attribute :street, :string, optional: true
+        add_attribute :city, :string, optional: true
+        add_relationship :trip, Offgrid.Trip
+      end
+
+      change_entity Offgrid.Trip do
+        add_relationship :tmp_address, Offgrid.Address,
+          optional: true,
+          backfill: create(street: street, city: city, trip: id)
+
+        delete_relationship :tmp_address
+        delete_attribute :street
+        delete_attribute :city
+      end
+
+  Moving the attributes back reads them through the to-one, above the deletes:
+
+      change_entity Offgrid.Trip do
+        add_attribute :street, :string, backfill: address.street
+        add_attribute :city, :string, optional: true, backfill: address.city
+
+        delete_relationship :address
+      end
+
+      delete_entity Offgrid.Address
+
+  A trip with no address gets nil there, which a required attribute refuses with the count of
+  rows. `coalesce(address.street, "none")` gives it a value.
+
+  When Address has the `trip`, they're read from the rows pointing at this one:
+
+      change_entity Offgrid.Trip do
+        add_attribute :street, :string,
+          backfill: fn id ->
+            Offgrid.Address |> filter(trip_id == ^id) |> most_common(street)
+          end
+      end
+
+      delete_entity Offgrid.Address
+
+  Here too a trip no address points at gets nil.
+
   Every backfill reads the rows as the ops above it left them, so deleting a field it reads
   goes below it. Types are strict: the expression's type must be the member's. A required
   member an expression leaves nil refuses with the count of rows, the filled values are
   checked against the member's declared rules, and a `default:` never fills what a backfill
-  left nil. A fill leaves `updated_at`, `server_updated_at` and the rows' revisions alone.
+  left nil. A fill leaves `updated_at`, `server_updated_at` and the rows' revisions alone, other
+  than what a `create` writes.
+
+  A string default that fills rows as an attribute turns required, or fills a row a `create` makes,
+  is refused when it's longer than a unique key holding it is sure to carry. This holds even where
+  PostgreSQL could compress it to fit, and in files with no `create` too.
 
   A backfill must carry a value. `backfill: nil` is refused, because nil is the absence a
   backfill exists to fill. Adding a required attribute to a table that already holds rows
