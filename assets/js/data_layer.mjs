@@ -1570,9 +1570,10 @@ export default class DataLayer {
 
   // The answer to the given lazy term under the given key when it is ready, or NOT_READY. It is
   // ready when it is carried - a page's render answered it in full - or ready, read in full for this
-  // tab, and then it is the rows it was answered with, in their order, when they are known: other
-  // held rows may match it too and shift its window. A count is ready only when it is carried
-  // (see #carriedCount). And a term asking for one held row by its id is ready at once.
+  // tab, and then it is the rows it was answered with, in their order: other held rows may match it
+  // too and shift its window. Only what this client's own writes change of it is worked out here,
+  // where the answer doesn't cover them (see LocalDatabase.queryOwnIds). A count is ready only when
+  // it is carried (see #carriedCount). And a term asking for one held row by its id is ready at once.
   static #readyResult(key, term) {
     if (term.cardinality === "count") {
       return NOT_READY;
@@ -1589,9 +1590,19 @@ export default class DataLayer {
     if (state === "carried" || state === "ready") {
       const rootIds = LocalDatabase.queryRootIds(key);
 
-      return rootIds === null
-        ? QueryKernel.run(term)
-        : QueryKernel.runIds(term, rootIds);
+      const batches = LocalDatabase.uncoveredBatches(
+        key,
+        QueryCheck.readTypes(term),
+      );
+
+      if (batches.length > 0) {
+        LocalDatabase.noteOwnRows(
+          key,
+          QueryKernel.ownChanges(term, rootIds, batches),
+        );
+      }
+
+      return QueryKernel.runIds(term, rootIds, LocalDatabase.queryOwnIds(key));
     }
 
     return NOT_READY;

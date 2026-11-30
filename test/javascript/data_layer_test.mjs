@@ -544,6 +544,169 @@ describe("DataLayer", () => {
         assert.deepStrictEqual(titles(result.value), ["Call Ann", "Buy milk"]);
       });
 
+      describe("with this client's own writes", () => {
+        const KEY = QuerySpelling.spell;
+        const STAMP = 1_756_100_000_123 * 1024;
+
+        const pushed = (write, seq = null) => {
+          const batch = new Batch("tasks");
+
+          batch.append({stamp: STAMP, type: TASK, ...write});
+          batch.seq = seq;
+          Overlay.push(batch);
+
+          return batch;
+        };
+
+        const create = (title, seq = null) =>
+          pushed(
+            {
+              data: {done: false, title, title$sort: title.toLowerCase()},
+              id: "t3",
+              op: "create",
+            },
+            seq,
+          );
+
+        const ready = (term, rootIds, appliedSeq = null) =>
+          LocalDatabase.readyQuery(KEY(term), rootIds, appliedSeq);
+
+        const shown = (term) => titles(answer(CID, term).value);
+
+        beforeEach(() => {
+          Object.assign(globalThis.Hologram.sync.model[TASK], {
+            constraints: {},
+            defaults: {},
+            enumValues: {},
+            frameworkAttributes: [],
+          });
+
+          Model.reset();
+          Overlay.reset();
+        });
+
+        afterEach(() => {
+          Overlay.reset();
+        });
+
+        it("answers a ready query with its ids, though other held rows match", () => {
+          ready(sortedByTitle(), ["t2"]);
+
+          assert.deepStrictEqual(shown(sortedByTitle()), ["Call Ann"]);
+        });
+
+        it("answers a skipping query with its ids, though the rows it skips aren't held", () => {
+          const term = {...sortedByTitle(), skip: 1};
+          ready(term, ["t1", "t2"]);
+
+          assert.deepStrictEqual(shown(term), ["Buy milk", "Call Ann"]);
+        });
+
+        it("leaves out a held row the server didn't answer with, though no held row makes a none fail", () => {
+          globalThis.Hologram.sync.model[TASK].relationships = {
+            parents: {toMany: true, type: TASK},
+          };
+
+          Model.reset();
+
+          const term = {
+            ...sortedByTitle(),
+            filter: [
+              {
+                filter: [["done", "==", true]],
+                quantifier: "none",
+                source: ["parents"],
+              },
+            ],
+          };
+
+          ready(term, ["t1"]);
+          pushed({data: {title: "Call Al"}, id: "t2", op: "update"});
+
+          assert.deepStrictEqual(shown(term), ["Buy milk"]);
+        });
+
+        it("adds a row its own write created", () => {
+          ready(sortedByTitle(), ["t1", "t2"]);
+          create("Buy tea");
+
+          assert.deepStrictEqual(shown(sortedByTitle()), [
+            "Buy milk",
+            "Buy tea",
+            "Call Ann",
+          ]);
+        });
+
+        it("adds a row its own write created to a carried answer", () => {
+          carry(sortedByTitle(), ["t1", "t2"]);
+          create("Buy tea");
+
+          assert.deepStrictEqual(shown(sortedByTitle()), [
+            "Buy milk",
+            "Buy tea",
+            "Call Ann",
+          ]);
+        });
+
+        it("drops a row its own write made match no more", () => {
+          ready(doneTasks(false), ["t1"]);
+          pushed({data: {done: true}, id: "t1", op: "update"});
+
+          assert.deepStrictEqual(shown(doneTasks(false)), []);
+        });
+
+        it("keeps the row of a batch confirmed before the query is read with it", () => {
+          ready(sortedByTitle(), ["t1", "t2"]);
+          const batch = create("Buy tea", 4);
+          answer(CID, sortedByTitle());
+
+          Overlay.promote(batch, {}, {});
+
+          assert.deepStrictEqual(shown(sortedByTitle()), [
+            "Buy milk",
+            "Buy tea",
+            "Call Ann",
+          ]);
+        });
+
+        it("leaves it to the ids once the query is read with the batch", () => {
+          ready(sortedByTitle(), ["t1", "t2"]);
+          create("Buy tea", 4);
+          answer(CID, sortedByTitle());
+
+          ready(sortedByTitle(), ["t2", "t1"], 4);
+
+          assert.deepStrictEqual(shown(sortedByTitle()), [
+            "Call Ann",
+            "Buy milk",
+          ]);
+        });
+
+        it("leaves a row to the ids read with the batch changing it, though another batch waits", () => {
+          ready(sortedByTitle(), ["t1", "t2"]);
+          create("Buy tea", 4);
+          pushed({data: {title: "Call Al"}, id: "t2", op: "update"}, 5);
+          answer(CID, sortedByTitle());
+
+          ready(sortedByTitle(), ["t1", "t2"], 4);
+
+          assert.notInclude(shown(sortedByTitle()), "Buy tea");
+        });
+
+        it("takes back what a refused batch changed", () => {
+          ready(sortedByTitle(), ["t1", "t2"]);
+          const batch = pushed({id: "t1", op: "delete"}, 4);
+          assert.deepStrictEqual(shown(sortedByTitle()), ["Call Ann"]);
+
+          Overlay.remove(batch);
+
+          assert.deepStrictEqual(shown(sortedByTitle()), [
+            "Buy milk",
+            "Call Ann",
+          ]);
+        });
+      });
+
       it("answers one held row asked for by its id at once", () => {
         LocalDatabase.putRow(TASK, {
           done: false,
