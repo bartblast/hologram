@@ -961,7 +961,8 @@ defmodule HologramFeatureTests.Helpers do
   the page goes away, then returns the `session`.
 
   The store's connection is private to the page, so this wraps the browser's own `getAll`, which is
-  what reads the writes waiting to go out. Other tabs read the store as before.
+  what reads the writes waiting to go out. Other tabs read the store as before. The read a frame
+  makes while it's being stored works as before too, since its failure would fail that write.
   """
   @spec fail_queue_reads(Wallaby.Session.t()) :: Wallaby.Session.t()
   def fail_queue_reads(session) do
@@ -969,7 +970,7 @@ defmodule HologramFeatureTests.Helpers do
     const getAll = IDBObjectStore.prototype.getAll;
 
     IDBObjectStore.prototype.getAll = function (...args) {
-      if (this.name === "queue") {
+      if (this.name === "queue" && this.transaction.mode === "readonly") {
         throw new DOMException("The read failed", "UnknownError");
       }
 
