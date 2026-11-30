@@ -20,9 +20,9 @@ defmodule Hologram.Auth.SpawnMark do
   # unmarked. Processes already running when that happens lose their mark, and what a request
   # already in flight starts afterwards, plain or through a supervisor, carries none. That's why
   # this process is supervised apart from the database unit, whose restarts would otherwise take it
-  # down. Marks are then lost only when this process is killed, or the Hologram app is stopped and
-  # started by hand while requests run, since a restart storm past Hologram.Supervisor's intensity
-  # stops the database too.
+  # down. Marks are then lost only when this process ends, like when it's killed or stopped, or the
+  # Hologram app is stopped and started by hand while requests run, since a restart storm past
+  # Hologram.Supervisor's intensity stops the database too.
 
   use GenServer
 
