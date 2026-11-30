@@ -378,6 +378,11 @@ export default class Hologram {
   // TODO: make private (tested implicitely in feature tests)
   // Deps: [:maps.get/2]
   static executeAction(action, epoch = $.registryEpoch) {
+    // Before the target is looked up: the new user's page may be the one that holds it.
+    if (Hologram.dataLayer?.isRenderedForPreviousUser) {
+      $.#renderForNewUser();
+    }
+
     const startTime = performance.now();
     globalThis.Hologram.isProfilingEnabled = true;
 
@@ -3325,7 +3330,19 @@ export default class Hologram {
       PerformanceTimer.diff(startTime),
     );
 
-    Hologram.render();
+    let renderError;
+
+    try {
+      Hologram.render();
+    } catch (error) {
+      if (!Hologram.dataLayer?.isRenderedForPreviousUser) {
+        throw error;
+      }
+
+      // The page can't render for the user the tab moved to, say after a logout, and this action may
+      // be the one that leaves it. So what it asks for next is done before the error is raised.
+      renderError = error;
+    }
 
     // After the render rather than before it: what the user sees does not wait on the network.
     Hologram.dataLayer?.flush();
@@ -3371,6 +3388,10 @@ export default class Hologram {
     if (!Type.isNil(nextPage)) {
       $.#navigateToPage(nextPage);
     }
+
+    if (renderError !== undefined) {
+      throw renderError;
+    }
   }
 
   // The receipts the page brought were issued for the identity it was rendered for, and a page
@@ -3412,6 +3433,20 @@ export default class Hologram {
       }
     } else {
       // No stored state found, keep current (likely empty) state
+    }
+  }
+
+  // Renders the page for the user the tab moved to, so that an action about to run reads the new
+  // user's props (see DataLayer.isRenderedForPreviousUser).
+  //
+  // A render that raises doesn't stop the action, which may be the one that leaves a page that can't
+  // render for the new user, say after a logout (see #processActionResult). The render the move
+  // scheduled raises the same error itself.
+  static #renderForNewUser() {
+    try {
+      Hologram.render();
+    } catch {
+      // Raised by the scheduled render.
     }
   }
 

@@ -67,6 +67,13 @@ export default class DataLayer {
   // once the mount is done (see #followMountedIdentity).
   static #reconnectsAfterMount = false;
 
+  // Made public to make tests easier
+  //
+  // Whether the page on screen was last rendered for another user than this tab holds, so its
+  // components' props are that user's: the render the follow asks for waits for an animation frame
+  // (see followIdentity). An action about to read them has the page rendered first.
+  static isRenderedForPreviousUser = false;
+
   // Whether the last handshake put its pair in use, which wakes the sender once the handshake is
   // taken (see takeReplica).
   static #tookHandshakePair = false;
@@ -793,6 +800,8 @@ export default class DataLayer {
     $.caughtUpTag = null;
 
     if (!isSameUser) {
+      $.isRenderedForPreviousUser = true;
+
       LocalDatabase.reset();
 
       LocalDatabase.actorUserId = owner;
@@ -1181,9 +1190,11 @@ export default class DataLayer {
     return SyncStream.stopReason !== null || SyncStream.servedAcrossModels();
   }
 
-  // Called by every render that finished: a tab the server stopped serving says so to the person
-  // (see ReloadNotice).
+  // Called by every render that finished: the page is now rendered for the user this tab holds, and
+  // a tab the server stopped serving says so to the person (see ReloadNotice).
   static rendered() {
+    $.isRenderedForPreviousUser = false;
+
     ReloadNotice.update(SyncStream.stopReason !== null);
   }
 

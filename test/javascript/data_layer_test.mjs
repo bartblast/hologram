@@ -55,6 +55,9 @@ const clearHandshakeWake = () => {
 
 describe("DataLayer", () => {
   afterEach(() => {
+    // Any test that follows another user sets it, and renders nothing that would clear it.
+    DataLayer.isRenderedForPreviousUser = false;
+
     sinon.restore();
   });
 
@@ -1755,6 +1758,12 @@ describe("DataLayer", () => {
         sinon.assert.calledOnce(rendering);
       });
 
+      it("has the next action render the page first", () => {
+        followToSecondUser();
+
+        assert.isTrue(DataLayer.isRenderedForPreviousUser);
+      });
+
       it("takes in the new user's own row", () => {
         const applying = sinon.stub(Deltas, "apply");
         const userRow = {put_entity: {"MyApp.User": [{id: "entity-2"}]}};
@@ -2438,6 +2447,12 @@ describe("DataLayer", () => {
         assert.equal(Replica.id, "replica-1");
         assert.equal(SyncStream.followedTag, "2.tag-2");
         sinon.assert.notCalled(rendering);
+      });
+
+      it("has the next action render nothing first", () => {
+        followToSameUser({identityTag: "2.tag-2"});
+
+        assert.isFalse(DataLayer.isRenderedForPreviousUser);
       });
 
       it("answers that it didn't move the tab", () => {
@@ -3555,6 +3570,15 @@ describe("DataLayer", () => {
 
       assert.isFalse(DataLayer.rowsChangedSinceRender());
     });
+
+    // A render that raises leaves the props the previous user's.
+    it("leaves the page as rendered for the previous user", () => {
+      DataLayer.isRenderedForPreviousUser = true;
+
+      DataLayer.markRendered();
+
+      assert.isTrue(DataLayer.isRenderedForPreviousUser);
+    });
   });
 
   describe("normalizeQuery()", () => {
@@ -3741,6 +3765,15 @@ describe("DataLayer", () => {
     afterEach(() => {
       SyncStream.servedModelHash = null;
       SyncStream.stopReason = null;
+    });
+
+    it("takes the page as rendered for the user the tab holds", () => {
+      sinon.stub(ReloadNotice, "update");
+      DataLayer.isRenderedForPreviousUser = true;
+
+      DataLayer.rendered();
+
+      assert.isFalse(DataLayer.isRenderedForPreviousUser);
     });
 
     // Served across models, it goes on working; only its next page loads afresh.
