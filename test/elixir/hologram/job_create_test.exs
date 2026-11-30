@@ -5,12 +5,18 @@ defmodule Hologram.JobCreateTest do
   import Hologram.Test, only: [as_user: 2]
 
   alias Hologram.AccessDeniedError
+  alias Hologram.Auth.Context
   alias Hologram.DB
+  alias Hologram.Entity
+  alias Hologram.Entity.ServerOnly
   alias Hologram.MisuseError
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Job.Module1
   alias Hologram.Test.Fixtures.Job.Module2
   alias Hologram.Test.Fixtures.Job.Module3
+  alias Hologram.WriteError
+
+  @placeholder %ServerOnly{__meta__: %{field: :token}}
 
   # Built at run time rather than written as a literal: the clauses of the option parser make a
   # literal the type checker refuses at the call site, which is the point of them - what these two
@@ -225,6 +231,26 @@ defmodule Hologram.JobCreateTest do
 
       assert DB.read(Module2) == []
     end
+
+    test "returns the server-only default it wrote outside a render" do
+      assert {:ok, %{token: "token-default"}} = create(Module2, label: "a", token: @placeholder)
+    end
+
+    test "returns the placeholder for a server-only default it wrote in a render" do
+      {:ok, job} = Context.in_render(fn -> create(Module2, label: "a", token: @placeholder) end)
+
+      assert Entity.server_only?(job.error)
+      assert Entity.server_only?(job.token)
+      assert job.status == :queued
+      assert DB.read(Module2, job.id).token == "token-default"
+    end
+
+    test "returns the violations in a render" do
+      create!(Module2, label: "a")
+
+      assert Context.in_render(fn -> create(Module2, label: "a", token: @placeholder) end) ==
+               {:error, %{label: [unique: [:label, :token]], token: [unique: [:label, :token]]}}
+    end
   end
 
   describe "create!/3" do
@@ -252,6 +278,40 @@ defmodule Hologram.JobCreateTest do
 
       assert_error AccessDeniedError, expected_msg, fn ->
         as_user(user, fn -> create!(Module3, outcome: :ok) end)
+      end
+    end
+
+    test "returns the placeholder for a server-only default it wrote in a render" do
+      job = Context.in_render(fn -> create!(Module2, label: "a", token: @placeholder) end)
+
+      assert Entity.server_only?(job.token)
+    end
+
+    test "raises a write error printing a server-only default outside a render" do
+      create!(Module2, label: "a")
+
+      expected_msg =
+        normalize_newlines("""
+        cannot create Hologram.Test.Fixtures.Job.Module2:
+          * key [:label, :token] is already taken (label "a", token "token-default")\
+        """)
+
+      assert_error WriteError, expected_msg, fn ->
+        create!(Module2, label: "a", token: @placeholder)
+      end
+    end
+
+    test "raises a write error printing the placeholder for a server-only default in a render" do
+      create!(Module2, label: "a")
+
+      expected_msg =
+        normalize_newlines("""
+        cannot create Hologram.Test.Fixtures.Job.Module2:
+          * key [:label, :token] is already taken (label "a", token %Hologram.Entity.ServerOnly{__meta__: %{field: :token}})\
+        """)
+
+      assert_error WriteError, expected_msg, fn ->
+        Context.in_render(fn -> create!(Module2, label: "a", token: @placeholder) end)
       end
     end
   end

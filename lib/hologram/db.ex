@@ -147,7 +147,9 @@ defmodule Hologram.DB do
     validate_not_job!(entity.__struct__)
     Validator.validate_writable!(entity.__struct__)
 
-    Writer.create(entity)
+    entity
+    |> Writer.create()
+    |> hide_in_render()
   end
 
   @doc """
@@ -165,12 +167,11 @@ defmodule Hologram.DB do
 
       {:error, violations} ->
         entity_type = entity.__struct__
-        filled = Entity.fill_server_only(entity)
 
         raise WriteError,
           message:
             "cannot create #{inspect(entity_type)}:\n" <>
-              refusal_lines(entity_type, violations, Map.from_struct(filled)),
+              refusal_lines(entity_type, violations, create_values(entity)),
           reason: violations
     end
   end
@@ -840,6 +841,32 @@ defmodule Hologram.DB do
         raise error
     end
   end
+
+  # The values a refused create's message prints. The write judged the filled ones, and in a render a
+  # filled default is the value the template's placeholder hides.
+  @doc false
+  @spec create_values(Entity.t()) :: %{atom => any}
+  def create_values(entity) do
+    printed = if Context.rendering?(), do: entity, else: Entity.fill_server_only(entity)
+
+    Map.from_struct(printed)
+  end
+
+  # The written entity holds the defaults the write filled in, so a render gets placeholders in their
+  # place, as the browser does.
+  @doc false
+  @spec hide_in_render({:ok, Entity.t()} | {:error, violations}) ::
+          {:ok, Entity.t()} | {:error, violations}
+        when violations: %{atom => list(atom | {atom, any})}
+  def hide_in_render({:ok, entity} = result) do
+    if Context.rendering?() do
+      {:ok, Entity.strip_server_only_deep(entity)}
+    else
+      result
+    end
+  end
+
+  def hide_in_render({:error, _violations} = result), do: result
 
   @doc """
   Runs the migration applier as a one-shot supervision child after the pool starts and
