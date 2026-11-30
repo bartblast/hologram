@@ -212,7 +212,7 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     Client.connect(client)
     assert Checks.await_converged(client, member.id, 5_000) == :ok
 
-    {:ok, {seq, _tx, _at}, _log_id, _policy_hash, _types_hash} =
+    {:ok, {seq, _tx, _at}, _log_id, _policy_hash, _types_hash, _rebuild_seq} =
       client
       |> Client.cursor()
       |> Cursor.decode()
@@ -509,6 +509,30 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     assert Enum.uniq(forgotten) == [{nil, nil}]
   end
 
+  # The limit and the numbers can be among what went wrong, so none is kept over what the fill sends.
+  test "a client told to rebuild forgets the final limit and every number, and keeps its rows", %{
+    users: [member | _users]
+  } do
+    client = start_client(member.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+    assert await(fn -> Client.final_seq(client) != nil end)
+
+    # A limit below the fixture's tags leaves them unnumbered until it reaches them.
+    assert await(fn -> {nil, nil} not in shown_tags(client) end)
+
+    store = Client.store(client)
+
+    send_frame(client, request_id(client), "sync_resync", %{reason: "rebuild"})
+
+    assert Client.final_seq(client) == nil
+    forgotten = shown_tags(client)
+
+    assert Enum.uniq(forgotten) == [{nil, nil}]
+    assert Map.keys(Client.store(client)[Tag]) == Map.keys(store[Tag])
+  end
+
   # A reload starts from what the store wrote down, so the page comes back from its place and keeps
   # its numbers and the final limit written with that place.
   test "a client reloading comes back from its place with its numbers", %{
@@ -722,7 +746,7 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     Client.connect(client)
     assert Checks.await_converged(client, user.id, 5_000) == :ok
 
-    {:ok, {seq, _tx, _at}, _log_id, _policy_hash, _types_hash} =
+    {:ok, {seq, _tx, _at}, _log_id, _policy_hash, _types_hash, _rebuild_seq} =
       client
       |> Client.cursor()
       |> Cursor.decode()
