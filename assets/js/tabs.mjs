@@ -3,6 +3,7 @@
 import Batches from "./batches.mjs";
 import Clock from "./clock.mjs";
 import Durability from "./durability.mjs";
+import LazyQueries from "./lazy_queries.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Logger from "./logger.mjs";
 import Replica from "./replica.mjs";
@@ -98,7 +99,17 @@ export default class Tabs {
   // Whether this tab has taken up what it holds and can be told what the server said.
   static #ready = false;
 
+  // This tab's presence in its group, held as a lock of its own from its first word about what it
+  // shows until it leaves or closes, which is how the tab that leads knows (see postShown): the
+  // promise of the lock, and what lets go of it.
+  static #presence = null;
+
   static #release = null;
+
+  static #releasePresence = null;
+
+  // What the group tells this tab from the others by, one per visit.
+  static #tab = null;
 
   // Which visit to a group a waiting lock request belongs to. A tab that leaves while waiting is
   // granted the lock eventually anyway, and taking the lead of whatever group it has joined SINCE
@@ -226,6 +237,7 @@ export default class Tabs {
     Tabs.#onLead = onLead ?? Tabs.#lead;
     Tabs.#readForeign = false;
     Tabs.#ready = false;
+    Tabs.#tab = crypto.randomUUID();
     Tabs.#token = token;
     Tabs.#unrecorded = false;
     Tabs.name = name;
@@ -288,9 +300,12 @@ export default class Tabs {
   // channel goes with it. Answers once the lock has really been released, which a follower's
   // leaving does not have to wait for - it holds none.
   static leave() {
-    const released = Tabs.leader ? (Tabs.#holding ?? Promise.resolve()) : null;
+    const inGroup = Tabs.name !== null;
+    const led = Tabs.leader;
+    const released = led ? (Tabs.#holding ?? Promise.resolve()) : null;
 
     Tabs.#release?.();
+    Tabs.#releasePresence?.();
     Tabs.#channel?.close();
 
     Tabs.#channel = null;
@@ -300,16 +315,23 @@ export default class Tabs {
     Tabs.#onLead = null;
     Tabs.#onMessage = null;
     Tabs.#posting = Promise.resolve();
+    Tabs.#presence = null;
     Tabs.#queued = 0;
     Tabs.#readForeign = false;
     Tabs.#ready = false;
     Tabs.#release = null;
+    Tabs.#releasePresence = null;
+    Tabs.#tab = null;
     Tabs.#token = null;
     Tabs.#unrecorded = false;
 
     Tabs.leader = true;
     Tabs.name = null;
     Tabs.takingLead = false;
+
+    if (inGroup) {
+      LazyQueries.leftGroup(led);
+    }
 
     return released ?? Promise.resolve();
   }
@@ -508,6 +530,18 @@ export default class Tabs {
   // it vouches for nothing waiting ahead of it, since the batch is already in the store.
   static postNow(message) {
     Tabs.#channel?.postMessage(message);
+  }
+
+  // Tells the tab that leads which lazy queries this tab shows, with the rows its pages carried (see
+  // LazyQueries.takeTab). Said only once this tab's presence is held, since the leader takes the
+  // lock being free as the tab being gone.
+  static postShown(queries, rows, anew) {
+    if (Tabs.name !== null) {
+      Tabs.post(
+        {anew, kind: "shown", queries, rows, tab: Tabs.#tab},
+        Tabs.#present(),
+      );
+    }
   }
 
   // This tab has everything it starts with - the rows its own page carried, and what a previous
@@ -1152,6 +1186,34 @@ export default class Tabs {
     return new Promise((resolve) => {
       Tabs.#release = resolve;
     });
+  }
+
+  // Holds this tab's presence in its group, answering once it is held (see #presence).
+  static #present() {
+    const token = Tabs.#token;
+
+    Tabs.#presence ??= new Promise((resolve) => {
+      navigator.locks
+        .request(Tabs.#presenceLock(Tabs.#tab), () => {
+          resolve();
+
+          // Not for a visit that has ended, as with the group's own lock (see join).
+          if (Tabs.#token !== token) {
+            return;
+          }
+
+          return new Promise((release) => {
+            Tabs.#releasePresence = release;
+          });
+        })
+        .catch(resolve);
+    });
+
+    return Tabs.#presence;
+  }
+
+  static #presenceLock(tab) {
+    return `${Tabs.name}.tab.${tab}`;
   }
 
   // Asks for the group's lock and does not give up. The browser grants waiting requests in the

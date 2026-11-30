@@ -265,13 +265,41 @@ export default class SyncStream {
       $.tell("sync_deltas", frame, stored);
     });
 
-    // Not told to the group: this tab's own session answers it, for what this tab shows.
+    // Told to the group when another of its tabs shows the query, behind the rows of the frames
+    // before it, which it was answered with. A refusal is told once no way of asking the query is
+    // left, with the ways refused, since it says nothing to a tab that asks it in another by then.
     eventSource.addEventListener("sync_query", (event) => {
       const frame = JSON.parse(event.data);
 
-      if (!$.dropsFrame("sync_query", frame)) {
-        $.receiveQuery(frame);
+      if ($.dropsFrame("sync_query", frame)) {
+        return;
       }
+
+      if (frame.scope === "held") {
+        $.#receiveHeld(frame.ids);
+
+        return;
+      }
+
+      if (frame.scope === "refused") {
+        frame.ways = [LazyQueries.askedAs(frame.key)];
+      }
+
+      $.receiveQuery(frame);
+
+      if (!LazyQueries.isShared(frame.key)) {
+        return;
+      }
+
+      if (frame.scope === "refused" && frame.reason !== "limit") {
+        frame.ways = LazyQueries.refusedWays(frame.key);
+
+        if (frame.ways === null) {
+          return;
+        }
+      }
+
+      Tabs.post({frame, kind: "query"});
     });
 
     eventSource.addEventListener("sync_reload", (event) => {
@@ -428,6 +456,15 @@ export default class SyncStream {
         $.noteServedModel(frame.model_hash);
 
         const written = Deltas.apply(frame.deltas);
+
+        // The whole row is here, and the group is handed the frame, so no tab has to be told of it.
+        for (const [type, rows] of Object.entries(
+          frame.deltas.put_entity ?? {},
+        )) {
+          for (const {id} of rows) {
+            LazyQueries.verified(type, id);
+          }
+        }
 
         // How far the numbers are final once this frame's rows are in, which only its batch's last
         // frame says: its numbers are split against the point the frames before it reached, so a
@@ -601,15 +638,26 @@ export default class SyncStream {
     return $.stopReason !== null || $.refusedReason !== null;
   }
 
-  // What the session answers of what this tab asked it (see LazyQueries). An answer to a query that
-  // left the screen since is let go.
-  static receiveQuery(frame) {
-    if (frame.scope === "held") {
-      $.#receiveHeld(frame.ids);
-
-      return;
+  // The rows the session found this client may read, as the tab leading the group tells of them: the
+  // ids, and the rows a tab that follows can hold only as a page carried them, or not at all.
+  static receiveGroupHeld(idsByType, records) {
+    for (const [type, ids] of Object.entries(idsByType)) {
+      LocalDatabase.deleteFactsNaming(type, new Set(ids), {
+        writeHolders: false,
+      });
     }
 
+    LazyQueries.takeHeldRecords(records);
+
+    // This tab stores nothing (see LocalDatabase.takeStoredFactRemovals).
+    LocalDatabase.takeStoredFactRemovals();
+
+    $.scheduleRender();
+  }
+
+  // What the session answers of the queries it was asked for (see LazyQueries), as this tab's own
+  // stream or its group tells it. An answer to a query that left the screen since is let go.
+  static receiveQuery(frame) {
     if (!LazyQueries.isOpen(frame.key)) {
       return;
     }
@@ -626,13 +674,17 @@ export default class SyncStream {
         break;
 
       // A query over the limit on open ones is asked for again once another was closed. Any other
-      // reason is about the code this tab runs, which only a reload replaces, so the person is asked
-      // to, as for a bundle behind the server.
+      // reason is about the code of the tab it was asked for, which only a reload replaces, so the
+      // person is asked to there, as for a bundle behind the server. Not while another tab's way of
+      // asking is left to try.
       case "refused":
-        LazyQueries.refused(frame.key, frame.reason);
+        if (!LazyQueries.refused(frame.key, frame.reason, frame.ways)) {
+          return;
+        }
+
         LocalDatabase.staleQuery(frame.key);
 
-        if (frame.reason !== "limit") {
+        if (frame.reason !== "limit" && LazyQueries.isShown(frame.key)) {
           Logger.debug(`Hologram: lazy query refused (${frame.reason})`);
 
           $.refusedReason ??= frame.reason;
@@ -776,6 +828,7 @@ export default class SyncStream {
     // What a frame before it left (see LocalDatabase.takeStoredFactRemovals).
     LocalDatabase.takeStoredFactRemovals();
 
+    const told = [];
     const written = [];
 
     for (const [type, ids] of Object.entries(idsByType)) {
@@ -784,9 +837,18 @@ export default class SyncStream {
       });
 
       for (const id of ids) {
+        const isHeld = LocalDatabase.baseRow(type, id) !== null;
+
+        if (
+          isHeld &&
+          (LocalDatabase.isCarried(type, id) || LazyQueries.isOwed(type, id))
+        ) {
+          told.push(`${type} ${id}`);
+        }
+
         LocalDatabase.unmarkCarried(type, id);
 
-        if (LocalDatabase.baseRow(type, id) !== null) {
+        if (isHeld) {
           written.push(`${type} ${id}`);
         }
       }
@@ -794,20 +856,32 @@ export default class SyncStream {
 
     const factRemovals = LocalDatabase.takeStoredFactRemovals();
 
-    if (written.length > 0 || factRemovals.length > 0) {
-      Durability.persistFrame(
-        LocalDatabase.records(written),
-        null,
-        factRemovals,
-        LocalDatabase.finalSeq(),
-      );
-    }
+    const stored =
+      written.length > 0 || factRemovals.length > 0
+        ? Durability.persistFrame(
+            LocalDatabase.records(written),
+            null,
+            factRemovals,
+            LocalDatabase.finalSeq(),
+          )
+        : null;
 
     if (Object.keys(idsByType).length > 0) {
+      // The other tabs hold the rows the stream vouched for before, and not the ones a page
+      // carried, or hold those as carried, and the session says nothing more of them.
+      Tabs.post(
+        {
+          ids: idsByType,
+          kind: "held",
+          records: LocalDatabase.records(told),
+        },
+        stored,
+      );
+
       $.scheduleRender();
     }
 
-    LazyQueries.held();
+    LazyQueries.held(idsByType);
   }
 
   // Whether this tab has to hold its writes: the server would refuse them. That is a stop over the

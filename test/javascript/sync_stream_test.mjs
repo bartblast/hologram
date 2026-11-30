@@ -8,6 +8,7 @@ import {
 } from "./support/helpers.mjs";
 
 import Batches from "../../assets/js/batches.mjs";
+import Client from "../../assets/js/client.mjs";
 import Deltas from "../../assets/js/deltas.mjs";
 import Durability from "../../assets/js/durability.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
@@ -1513,6 +1514,9 @@ describe("SyncStream", () => {
           ["my_key", {args: [], field: "tasks", module: "MyApp.Board"}],
         ]),
       );
+
+      sinon.stub(Client, "sendSyncOps").resolves(204);
+      LazyQueries.started("my_token");
     });
 
     afterEach(() => {
@@ -1555,7 +1559,10 @@ describe("SyncStream", () => {
 
       query({key: "my_key", reason: "limit", scope: "refused"});
 
-      sinon.assert.calledOnceWithExactly(refusing, "my_key", "limit");
+      sinon.assert.calledOnceWithExactly(refusing, "my_key", "limit", [
+        LazyQueries.askedAs("my_key"),
+      ]);
+
       assert.equal(LocalDatabase.queryState("my_key"), "stale");
       assert.isFalse(SyncStream.isStopped());
       assert.equal(animationFrames.length, 1);
@@ -1591,12 +1598,75 @@ describe("SyncStream", () => {
       assert.isNull(LocalDatabase.queryState("my_key"));
     });
 
-    it("isn't told to the group", () => {
+    it("isn't told to the group when no other tab shows the query", () => {
       const telling = sinon.stub(Tabs, "post");
 
       query({applied_seq: null, ids: [], key: "my_key", scope: "ready"});
 
       sinon.assert.notCalled(telling);
+    });
+
+    describe("to a query another tab shows", () => {
+      const THEIRS = {
+        args: [1],
+        field: "tasks",
+        module: "MyApp.Board",
+        size: 0,
+      };
+
+      let telling;
+
+      beforeEach(() => {
+        LazyQueries.takeTab("tab_2", [["their_key", THEIRS]], []);
+
+        telling = sinon.stub(Tabs, "post");
+      });
+
+      it("is taken, and told to the group", () => {
+        const frame = {
+          applied_seq: 4,
+          ids: ["t1"],
+          key: "their_key",
+          protocol_version: 3,
+          scope: "ready",
+        };
+
+        query(frame);
+
+        assert.equal(LocalDatabase.queryState("their_key"), "ready");
+        sinon.assert.calledOnceWithExactly(telling, {frame, kind: "query"});
+      });
+
+      it("asks no person at this tab to reload when it is refused, and tells the group the ways", async () => {
+        // The POST the other tab's query waited for.
+        await Promise.resolve();
+        await Promise.resolve();
+
+        query({key: "their_key", reason: "stale", scope: "refused"});
+
+        assert.equal(LocalDatabase.queryState("their_key"), "stale");
+        assert.isFalse(SyncStream.isStopped());
+
+        assert.deepStrictEqual(telling.firstCall.args[0].frame.ways, [
+          '["MyApp.Board","tasks",[1]]',
+        ]);
+      });
+
+      it("isn't told as refused while another way of asking it is left", async () => {
+        LazyQueries.takeTab(
+          "tab_3",
+          [["their_key", {...THEIRS, module: "MyApp.New"}]],
+          [],
+        );
+
+        await Promise.resolve();
+        await Promise.resolve();
+
+        query({key: "their_key", reason: "stale", scope: "refused"});
+
+        assert.isNull(LocalDatabase.queryState("their_key"));
+        sinon.assert.notCalled(telling);
+      });
     });
 
     describe("of held rows", () => {
@@ -1668,12 +1738,111 @@ describe("SyncStream", () => {
         assert.equal(animationFrames.length, 1);
       });
 
+      it("tells the group of them once they are written down, with the rows a page carried", () => {
+        const telling = sinon.stub(Tabs, "post");
+
+        LocalDatabase.putRow(TASK, {id: "t4"});
+
+        const ids = {[TASK]: ["t1", "t3", "t4"]};
+        query({ids, scope: "held"});
+
+        sinon.assert.calledOnce(telling);
+
+        const [message, after] = telling.firstCall.args;
+
+        assert.equal(message.kind, "held");
+        assert.deepStrictEqual(message.ids, ids);
+
+        assert.deepStrictEqual(
+          message.records.map(({id, row}) => [id, row]),
+          [["t1", {id: "t1"}]],
+        );
+
+        assert.strictEqual(after, persisting.firstCall.returnValue);
+      });
+
+      it("tells the group of a row another tab holds as a page carried it", () => {
+        const telling = sinon.stub(Tabs, "post");
+
+        LazyQueries.disconnected();
+        LocalDatabase.putRow(TASK, {id: "t4", title: "stored"});
+
+        const record = {
+          facts: {},
+          id: "t4",
+          refilled: false,
+          row: {id: "t4", title: "theirs"},
+          type: TASK,
+          waiting: null,
+        };
+
+        // No session vouches for either of the two yet.
+        LazyQueries.takeTab("tab_2", [], [record]);
+        LazyQueries.started("token_2");
+
+        const held = () =>
+          telling.args
+            .map(([message]) => message)
+            .filter(({kind}) => kind === "held");
+
+        assert.deepStrictEqual(held(), []);
+
+        query({ids: {[TASK]: ["t1", "t4"]}, scope: "held"});
+
+        assert.deepStrictEqual(
+          held().map(({records}) => records.map(({row}) => row)),
+          [[{id: "t1"}, {id: "t4", title: "stored"}]],
+        );
+      });
+
+      it("waits no more to tell of a row the stream then delivers", () => {
+        LazyQueries.disconnected();
+        LocalDatabase.putRow(TASK, {id: "t4"});
+
+        LazyQueries.takeTab(
+          "tab_2",
+          [],
+          [
+            {
+              facts: {},
+              id: "t4",
+              refilled: false,
+              row: {id: "t4"},
+              type: TASK,
+              waiting: null,
+            },
+          ],
+        );
+
+        assert.isTrue(LazyQueries.isOwed(TASK, "t4"));
+
+        SyncStream.receiveFrame("sync_deltas", {
+          cursor: null,
+          deltas: {put_entity: {[TASK]: [{id: "t4"}]}},
+        });
+
+        assert.isFalse(LazyQueries.isOwed(TASK, "t4"));
+      });
+
+      it("drops the pairs naming the ones the group tells of, and stores nothing", () => {
+        SyncStream.receiveGroupHeld({[TASK]: ["t1"]}, []);
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
+          new Set(["t2"]),
+        );
+
+        assert.deepStrictEqual(LocalDatabase.takeStoredFactRemovals(), []);
+        assert.equal(animationFrames.length, 1);
+        sinon.assert.notCalled(persisting);
+      });
+
       it("tells the next page of rows can go out", () => {
         const answering = sinon.stub(LazyQueries, "held");
 
         query({ids: {[TASK]: ["t1"]}, scope: "held"});
 
-        sinon.assert.calledOnce(answering);
+        sinon.assert.calledOnceWithExactly(answering, {[TASK]: ["t1"]});
       });
 
       it("stores nothing when none is held, and still lets the next page go out", () => {
@@ -1682,7 +1851,7 @@ describe("SyncStream", () => {
         query({ids: {}, scope: "held"});
 
         sinon.assert.notCalled(persisting);
-        sinon.assert.calledOnce(answering);
+        sinon.assert.calledOnceWithExactly(answering, {});
         assert.equal(animationFrames.length, 0);
       });
     });

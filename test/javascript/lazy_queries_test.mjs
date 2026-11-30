@@ -5,7 +5,9 @@ import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
 import Client from "../../assets/js/client.mjs";
 import LazyQueries from "../../assets/js/lazy_queries.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
+import Model from "../../assets/js/model.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
+import Tabs from "../../assets/js/tabs.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -384,7 +386,7 @@ describe("LazyQueries", () => {
       assert.equal(posted()[0][0][1][TASK].length, LazyQueries.PAGE_SIZE);
       assert.deepStrictEqual(posted()[0][1], subscribe("a"));
 
-      LazyQueries.held();
+      LazyQueries.held({});
       await settle();
 
       assert.equal(posting.callCount, 2);
@@ -404,7 +406,7 @@ describe("LazyQueries", () => {
       putTasks(LazyQueries.PAGE_SIZE + 1);
 
       LazyQueries.started("token_1");
-      LazyQueries.held();
+      LazyQueries.held({});
       await settle();
 
       assert.equal(posting.callCount, 2);
@@ -428,7 +430,7 @@ describe("LazyQueries", () => {
       await settle();
 
       LocalDatabase.deleteRow(TASK, `t${LazyQueries.PAGE_SIZE}`);
-      LazyQueries.held();
+      LazyQueries.held({});
       await settle();
 
       assert.equal(posting.callCount, 1);
@@ -441,7 +443,7 @@ describe("LazyQueries", () => {
 
       LazyQueries.started("token_1");
       await settle();
-      LazyQueries.held();
+      LazyQueries.held({});
 
       LocalDatabase.beginRefill();
       LazyQueries.presentAll();
@@ -611,11 +613,213 @@ describe("LazyQueries", () => {
       LazyQueries.show(shown("a", "b"));
       await settle();
 
-      LazyQueries.refused("b", "stale");
+      LazyQueries.refused("b", "stale", [LazyQueries.askedAs("b")]);
       LazyQueries.show(shown("b"));
       await settle();
 
       assert.deepStrictEqual(posted().slice(1), [[["release", "a"]]]);
+    });
+  });
+
+  // Tabs of different builds can ask one query in different ways.
+  describe("a query asked in several ways", () => {
+    const THEIRS = {args: [1], field: "cards", module: "MyApp.Old", size: 0};
+    const THEIR_SUBSCRIBE = ["subscribe", "a", "MyApp.Old", "cards", [1]];
+
+    beforeEach(async () => {
+      LazyQueries.started("token_1");
+      LazyQueries.show(shown("a"));
+      LazyQueries.takeTab("tab_2", [["a", THEIRS]], []);
+      await settle();
+    });
+
+    it("is asked in the next way once one was refused", async () => {
+      const isFinal = LazyQueries.refused("a", "stale", [
+        LazyQueries.askedAs("a"),
+      ]);
+      await settle();
+
+      assert.isFalse(isFinal);
+      assert.deepStrictEqual(posted(), [[subscribe("a")], [THEIR_SUBSCRIBE]]);
+    });
+
+    it("is refused once every way was", async () => {
+      LazyQueries.refused("a", "stale", [LazyQueries.askedAs("a")]);
+      await settle();
+
+      const isFinal = LazyQueries.refused("a", "stale", [
+        LazyQueries.askedAs("a"),
+      ]);
+      await settle();
+
+      assert.isTrue(isFinal);
+      sinon.assert.calledTwice(posting);
+    });
+
+    it("is asked in a way that came once every other was refused", async () => {
+      LazyQueries.refused("a", "stale", [LazyQueries.askedAs("a")]);
+      await settle();
+
+      LazyQueries.refused("a", "stale", [LazyQueries.askedAs("a")]);
+      await settle();
+
+      LazyQueries.takeTab(
+        "tab_3",
+        [["a", {...THEIRS, module: "MyApp.New"}]],
+        [],
+      );
+      await settle();
+
+      assert.deepStrictEqual(posted()[2], [
+        ["subscribe", "a", "MyApp.New", "cards", [1]],
+      ]);
+    });
+
+    it("is asked again in the way it was refused in once a tab shows it anew", async () => {
+      LazyQueries.refused("a", "stale", [LazyQueries.askedAs("a")]);
+      await settle();
+
+      LazyQueries.refused("a", "stale", [LazyQueries.askedAs("a")]);
+      await settle();
+
+      LazyQueries.takeTab("tab_3", [["a", THEIRS]], []);
+      await settle();
+
+      assert.deepStrictEqual(posted()[2], [THEIR_SUBSCRIBE]);
+    });
+
+    it("is refused again once the tab whose way was left to try went", async () => {
+      // The refusal comes while a POST is out, so the next way isn't asked yet.
+      let reply;
+      posting.returns(new Promise((resolve) => (reply = resolve)));
+
+      LazyQueries.show(shown("a", "b"));
+      LazyQueries.refused("a", "stale", [LazyQueries.askedAs("a")]);
+      LazyQueries.tabGone("tab_2");
+
+      posting.resolves(204);
+      reply(204);
+      await settle();
+
+      assert.deepStrictEqual(posted().slice(1), [
+        [subscribe("b")],
+        [subscribe("a")],
+      ]);
+
+      assert.isTrue(
+        LazyQueries.refused("a", "stale", [LazyQueries.askedAs("a")]),
+      );
+    });
+
+    it("isn't asked in a refused way again by a render before its next way was asked", async () => {
+      // The refusal comes while a POST is out, so the next way isn't asked yet.
+      let reply;
+      posting.returns(new Promise((resolve) => (reply = resolve)));
+
+      LazyQueries.show(shown("a", "b"));
+      LazyQueries.refused("a", "stale", [LazyQueries.askedAs("a")]);
+      LazyQueries.show(shown("a", "b"));
+
+      posting.resolves(204);
+      reply(204);
+      await settle();
+
+      assert.deepStrictEqual(posted().slice(1), [
+        [subscribe("b")],
+        [THEIR_SUBSCRIBE],
+      ]);
+    });
+
+    it("answers the ways refused once none is left", async () => {
+      const ways = [LazyQueries.askedAs("a"), '["MyApp.Old","cards",[1]]'];
+
+      LazyQueries.refused("a", "stale", [ways[0]]);
+      assert.isNull(LazyQueries.refusedWays("a"));
+
+      LazyQueries.refused("a", "stale", [ways[1]]);
+      assert.deepStrictEqual(LazyQueries.refusedWays("a"), ways);
+    });
+
+    it("is asked in the way of the tab that still shows it", async () => {
+      LazyQueries.disconnected();
+      LazyQueries.show(shown());
+      LazyQueries.started("token_2");
+      await settle();
+
+      assert.deepStrictEqual(posted()[1], [THEIR_SUBSCRIBE]);
+    });
+  });
+
+  describe("a row handed over that this tab holds too", () => {
+    const LAST = `t${LazyQueries.PAGE_SIZE}`;
+
+    const handOver = (id) =>
+      LazyQueries.takeTab(
+        "tab_2",
+        [],
+        [
+          {
+            facts: {},
+            id,
+            refilled: false,
+            row: {id, server_created_seq: 1},
+            type: TASK,
+            waiting: null,
+          },
+        ],
+      );
+
+    const told = (telling) =>
+      telling.args
+        .filter(([{kind}]) => kind === "held")
+        .flatMap(([{records}]) => records.map(({id}) => id));
+
+    beforeEach(async () => {
+      globalThis.Hologram.sync.model = {
+        [TASK]: {attributes: {id: "id"}, relationships: {}, serverOnly: []},
+      };
+
+      Model.reset();
+
+      putTasks(LazyQueries.PAGE_SIZE + 1);
+
+      LazyQueries.started("token_1");
+      await settle();
+    });
+
+    afterEach(() => Model.reset());
+
+    it("still waits for its page after a second answer about the one before", async () => {
+      LazyQueries.held({[TASK]: ["t0"]});
+      await settle();
+
+      handOver(LAST);
+      assert.isTrue(LazyQueries.isOwed(TASK, LAST));
+
+      LazyQueries.held({[TASK]: ["t0"]});
+      assert.isTrue(LazyQueries.isOwed(TASK, LAST));
+
+      LazyQueries.held({[TASK]: [LAST]});
+      assert.isFalse(LazyQueries.isOwed(TASK, LAST));
+    });
+
+    it("waits no more once its page was answered without it, as it's gone", () => {
+      handOver("t0");
+      LocalDatabase.deleteRow(TASK, "t0");
+
+      LazyQueries.held({});
+
+      assert.isFalse(LazyQueries.isOwed(TASK, "t0"));
+    });
+
+    it("is handed back at once when the session sent it, though its page wasn't answered", () => {
+      const telling = sinon.stub(Tabs, "post");
+
+      LazyQueries.verified(TASK, "t0");
+      handOver("t0");
+
+      assert.isFalse(LazyQueries.isOwed(TASK, "t0"));
+      assert.deepStrictEqual(told(telling), ["t0"]);
     });
   });
 
