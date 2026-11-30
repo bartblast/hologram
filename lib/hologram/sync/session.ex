@@ -1039,7 +1039,10 @@ defmodule Hologram.Sync.Session do
     read_pairs = &Live.pairs_touching(&1, synced_types)
 
     {news, pot} =
-      Pot.reread(state.pot, entity_type, rows, read_pairs, trust_held?: trust_held?)
+      Pot.reread(state.pot, entity_type, rows, read_pairs,
+        synced_types: synced_types,
+        trust_held?: trust_held?
+      )
 
     # The grant can move the verdicts of the rows the client holds too - a rule naming the role, or
     # one a global role satisfies - while their read access stands. The rows handed over carry

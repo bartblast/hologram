@@ -153,20 +153,13 @@ defmodule Hologram.Sync.Fill do
   # of a to-many whose other end is of one of the given synced types and isn't lazy - the ones
   # `term/2` includes.
   @spec set_names(module, MapSet.t(module)) :: list(atom)
-  def set_names(entity_type, synced) do
-    to_many =
-      for {name, [target], _opts} <- entity_type.__relationships__(),
-          filled?(target, synced),
-          do: name
+  def set_names(entity_type, synced), do: set_names_to(entity_type, &filled?(&1, synced))
 
-    to_many_inverses =
-      for {name, _type, _opts} <- entity_type.__inverse_relationships__(),
-          inverse = Entity.inverse_relationship(entity_type, name),
-          not inverse.reference?,
-          filled?(inverse.target, synced),
-          do: name
-
-    Enum.sort(to_many ++ to_many_inverses)
+  @doc false
+  # The sets of `set_names/2`, and those whose other end is lazy.
+  @spec synced_set_names(module, MapSet.t(module)) :: list(atom)
+  def synced_set_names(entity_type, synced) do
+    set_names_to(entity_type, &MapSet.member?(synced, &1))
   end
 
   @doc """
@@ -187,5 +180,21 @@ defmodule Hologram.Sync.Fill do
   # synced types, and not one only the queries reading it send rows of.
   defp filled?(entity_type, synced) do
     MapSet.member?(synced, entity_type) and not Reflection.lazy_entity?(entity_type)
+  end
+
+  defp set_names_to(entity_type, target?) do
+    to_many =
+      for {name, [target], _opts} <- entity_type.__relationships__(),
+          target?.(target),
+          do: name
+
+    to_many_inverses =
+      for {name, _type, _opts} <- entity_type.__inverse_relationships__(),
+          inverse = Entity.inverse_relationship(entity_type, name),
+          not inverse.reference?,
+          target?.(inverse.target),
+          do: name
+
+    Enum.sort(to_many ++ to_many_inverses)
   end
 end

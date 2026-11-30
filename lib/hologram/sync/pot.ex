@@ -18,7 +18,8 @@ defmodule Hologram.Sync.Pot do
   # | no       | no   | either  | nothing - not even that the row exists   |
   #
   # A row of a lazy type (`sync_mode: :lazy`) the client doesn't hold is told nothing either, even
-  # one its user may read: only the queries reading the type send its rows (see `judge_type/4`).
+  # one its user may read: only the queries reading the type send its rows (see `judge_type/4`,
+  # `admit/4`).
   #
   # Bar a row the client's own batch created that its user may not read. The client files it once
   # the batch is confirmed, whatever its session was told, so it is told to drop it, by id, which
@@ -40,6 +41,7 @@ defmodule Hologram.Sync.Pot do
   # client used to hold: that a pair naming it was removed, even one added after it was dropped.
 
   alias Hologram.Entity
+  alias Hologram.Entity.NotIncluded
   alias Hologram.Reflection
   alias Hologram.Sync.Fill
   alias Hologram.Sync.Held
@@ -56,14 +58,69 @@ defmodule Hologram.Sync.Pot do
   @type t :: %{dropped: Held.t(), held: Held.t()}
 
   @doc """
+  Returns what the rows a query read tell a client, given what the session knows of it, and what the
+  session knows once the client is told: the rows it doesn't hold are handed over, and the ones it
+  holds are passed over, since the batches keep what it holds of them current up to the last batch
+  told. The query's rows and the ones embedded under them can come as one list, a row among them more
+  than once.
+
+  A row handed over carries its sets as `decide/3` states them, judged by the given synced types, and
+  none of the rows the query read under it, which are rows of their own. The pairs filed under the
+  rows already held are told too. Both come from the pairs the given function reads (see
+  `reread/5`), which is called only when a row is handed over.
+  """
+  @spec admit(
+          t,
+          list(struct),
+          (%{module => list(String.t())} -> %{{module, atom, module} => binary}),
+          list(module)
+        ) :: {news, t}
+  def admit(pot, rows, read_pairs, synced_types) do
+    appeared =
+      rows
+      |> Enum.uniq_by(&{&1.__struct__, &1.id})
+      |> Enum.reject(&Held.member?(pot.held, &1.__struct__, &1.id))
+      |> Enum.sort_by(&{&1.__struct__, &1.id})
+
+    told = tell(pot, appeared, [])
+    put_keys = MapSet.new(appeared, &{&1.__struct__, &1.id})
+    moved = Enum.group_by(appeared, & &1.__struct__, & &1.id)
+    pairs = if appeared == [], do: %{}, else: read_pairs.(moved)
+    lookup = lookup(pairs, [], moved)
+
+    edges =
+      appeared
+      |> arrival_edges(lookup, told.held, put_keys)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    synced = MapSet.new(synced_types)
+
+    news = %{
+      appeared:
+        Enum.map(appeared, fn row ->
+          row
+          |> without_embedded()
+          |> with_sets(Fill.synced_set_names(row.__struct__, synced), lookup, told.held)
+        end),
+      edges: edges,
+      hidden: [],
+      patched: [],
+      unsynced: []
+    }
+
+    {news, told}
+  end
+
+  @doc """
   Returns what the given part of a batch tells a client, given what the session knows of it, and
   what the session knows once the client is told.
 
-  A row handed over whole carries the sets the fill sends it with (see
-  `Hologram.Sync.Fill.set_names/2`, judged by the part's synced types), each holding only the rows
-  the client holds once told, so no set names a row it was never given. The changes of a patched
-  row are the attributes the batch wrote that the row has - an attribute a newer peer wrote, which
-  this build's row lacks, is passed over.
+  A row handed over whole carries the sets the fill sends it with, and the ones of a lazy type's
+  rows (see `Hologram.Sync.Fill.synced_set_names/2`, judged by the part's synced types), each holding
+  only the rows the client holds once told, so no set names a row it was never given. The changes of
+  a patched row are the attributes the batch wrote that the row has - an attribute a newer peer
+  wrote, which this build's row lacks, is passed over.
 
   The rows go out in id order within each type, and the pairs as `Hologram.Sync.Frame.deltas/4`
   takes them. Any order the frame applies them in leaves the same facts behind: a pair told here is
@@ -140,7 +197,10 @@ defmodule Hologram.Sync.Pot do
       Enum.flat_map(judged, fn {_entity_type, _appeared, patched, _unsynced} -> patched end)
 
     news = %{
-      appeared: Enum.map(appeared, &with_sets(&1, lookup, told.held, synced)),
+      appeared:
+        Enum.map(appeared, fn row ->
+          with_sets(row, Fill.synced_set_names(row.__struct__, synced), lookup, told.held)
+        end),
       edges: edges,
       hidden: hidden(pot, part, Keyword.get(opts, :hidden_salt), created),
       patched: patched,
@@ -199,7 +259,8 @@ defmodule Hologram.Sync.Pot do
   The pairs filed under the rows it already holds are read with the given function, handed the
   ids of every row handed over or dropped, per entity type - the rows only this diff names (see
   `Hologram.Sync.Live.pairs_touching/2`). A handed-over row's sets keep only the rows the client
-  holds once told, as `decide/3`'s do.
+  holds once told, as `decide/3`'s do. Given `synced_types:`, it also states its sets of a lazy
+  type's rows, which the fill reads none of.
 
   What a row it holds now holds is not told: a type is read again because a grant moved who may
   read its rows or what the verdicts sent with them answer, not the rows - unless given
@@ -215,6 +276,14 @@ defmodule Hologram.Sync.Pot do
         ) :: {news, t}
   def reread(pot, entity_type, rows, read_pairs, opts \\ []) do
     trust_held? = Keyword.get(opts, :trust_held?, true)
+
+    synced =
+      opts
+      |> Keyword.get(:synced_types, [])
+      |> MapSet.new()
+
+    lazy_set_names =
+      Fill.synced_set_names(entity_type, synced) -- Fill.set_names(entity_type, synced)
 
     held_ids =
       pot.held
@@ -252,7 +321,12 @@ defmodule Hologram.Sync.Pot do
       |> Enum.sort()
 
     news = %{
-      appeared: Enum.map(appeared, &held_sets_only(&1, told.held)),
+      appeared:
+        Enum.map(appeared, fn row ->
+          row
+          |> held_sets_only(told.held)
+          |> with_sets(lazy_set_names, lookup, told.held)
+        end),
       edges: edges,
       hidden: [],
       patched: [],
@@ -563,15 +637,13 @@ defmodule Hologram.Sync.Pot do
       not MapSet.member?(put_keys, {holder_type, holder_id})
   end
 
-  # A row handed over whole states its sets: each holds the rows the pairs name that the client holds
-  # once told, as rows bearing only their ids - all a set is sent as (see
+  # A row handed over whole states the given sets of it: each holds the rows the pairs name that the
+  # client holds once told, as rows bearing only their ids - all a set is sent as (see
   # `Hologram.Sync.WireData.row/1`).
-  defp with_sets(row, lookup, held, synced) do
-    entity_type = row.__struct__
-
+  defp with_sets(row, set_names, lookup, held) do
     sets =
-      for name <- Fill.set_names(entity_type, synced) do
-        {other_type, other_ids} = set(entity_type, name, row.id, lookup)
+      for name <- set_names do
+        {other_type, other_ids} = set(row.__struct__, name, row.id, lookup)
 
         members =
           for other_id <- other_ids,
@@ -582,5 +654,11 @@ defmodule Hologram.Sync.Pot do
       end
 
     struct(row, sets)
+  end
+
+  defp without_embedded(row) do
+    names = Entity.includable_names(row.__struct__)
+
+    struct(row, Map.new(names, &{&1, %NotIncluded{}}))
   end
 end

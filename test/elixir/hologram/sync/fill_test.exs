@@ -62,6 +62,20 @@ defmodule Hologram.Sync.FillTest do
     |> Enum.sort()
   end
 
+  defmodule LazyLabel do
+    use Hologram.Entity, sync_mode: :lazy
+
+    relationship :notes, [Hologram.Sync.FillTest.EagerNote], inverse: labels
+    relationship :pins, [Hologram.Sync.FillTest.EagerNote]
+  end
+
+  defmodule EagerNote do
+    use Hologram.Entity
+
+    relationship :labels, [Hologram.Sync.FillTest.LazyLabel]
+    relationship :pinned_by, [Hologram.Sync.FillTest.LazyLabel], inverse: pins
+  end
+
   describe "read/4" do
     # A visitor is read through the read rules, never through the trusted tier, which would read
     # every row.
@@ -262,21 +276,19 @@ defmodule Hologram.Sync.FillTest do
     end
   end
 
+  describe "synced_set_names/2" do
+    test "names the sets of the synced types, lazy ones included" do
+      synced = MapSet.new([EagerNote, LazyLabel])
+
+      assert synced_set_names(EagerNote, synced) == [:labels, :pinned_by]
+    end
+
+    test "leaves out a set of a type that isn't synced" do
+      assert synced_set_names(EagerNote, MapSet.new([EagerNote])) == []
+    end
+  end
+
   describe "term/2" do
-    defmodule LazyLabel do
-      use Hologram.Entity, sync_mode: :lazy
-
-      relationship :notes, [Hologram.Sync.FillTest.EagerNote], inverse: labels
-      relationship :pins, [Hologram.Sync.FillTest.EagerNote]
-    end
-
-    defmodule EagerNote do
-      use Hologram.Entity
-
-      relationship :labels, [Hologram.Sync.FillTest.LazyLabel]
-      relationship :pinned_by, [Hologram.Sync.FillTest.LazyLabel], inverse: pins
-    end
-
     test "includes every to-many relationship whose target is synced" do
       assert term(Module28, [Module26, Module28, Module29]) ==
                Module28

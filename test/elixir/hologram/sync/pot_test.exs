@@ -93,6 +93,153 @@ defmodule Hologram.Sync.PotTest do
     Map.new(pairs_by_key, fn {key, pairs} -> {key, PackedIds.pack_pairs(pairs)} end)
   end
 
+  # A note has markers, which are of a lazy type and have their notes, and markers near them.
+  defmodule Marker do
+    use Hologram.Entity, sync_mode: :lazy
+
+    relationship :notes, [Hologram.Sync.PotTest.Note], inverse: markers
+    relationship :near, [__MODULE__]
+  end
+
+  defmodule Note do
+    use Hologram.Entity
+
+    relationship :markers, [Hologram.Sync.PotTest.Marker]
+  end
+
+  @markers {Note, :markers, Marker}
+  @near {Marker, :near, Marker}
+
+  # Reads the given pairs, as `Hologram.Sync.Live.pairs_touching/2` answers them.
+  defp read_pairs(pairs_by_key), do: fn _ids -> pack_pairs(pairs_by_key) end
+
+  describe "admit/4" do
+    test "hands over the rows the client doesn't hold, and holds them" do
+      rows = [%Catalog{id: @id_1, name: "held"}, %Catalog{id: @id_2, name: "new"}]
+
+      {news, told} = admit(pot(%{Catalog => [@id_1]}), rows, read_pairs(%{}), [Catalog])
+
+      assert [%Catalog{id: @id_2, name: "new"}] = news.appeared
+      assert %{edges: [], hidden: [], patched: [], unsynced: []} = news
+      assert Held.ids(told.held, Catalog) == [@id_1, @id_2]
+    end
+
+    test "hands over rows of several types, a row among them twice once" do
+      rows = [%Catalog{id: @id_1}, %Label{id: @id_2}, %Catalog{id: @id_1}]
+
+      {news, _told} = admit(Pot.new(), rows, read_pairs(%{}), [Catalog, Label])
+
+      assert Enum.sort_by(news.appeared, & &1.id) == [%Catalog{id: @id_1}, %Label{id: @id_2}]
+    end
+
+    test "no longer takes a row it hands over as dropped" do
+      pot =
+        %{Catalog => [@id_1]}
+        |> pot()
+        |> Pot.drop(Catalog, [@id_1])
+
+      {_news, told} = admit(pot, [%Catalog{id: @id_1}], read_pairs(%{}), [Catalog])
+
+      assert Held.ids(told.dropped, Catalog) == []
+    end
+
+    test "reads the pairs of the rows it hands over alone, and tells them under held rows" do
+      test_pid = self()
+
+      read_pairs = fn ids_by_type ->
+        send(test_pid, {:read_pairs, ids_by_type})
+
+        pack_pairs(%{@markers => [{@id_1, @id_2}]})
+      end
+
+      {news, _told} =
+        admit(
+          pot(%{Marker => [@id_3], Note => [@id_1]}),
+          [%Marker{id: @id_2}, %Marker{id: @id_3}],
+          read_pairs,
+          [Marker, Note]
+        )
+
+      assert_received {:read_pairs, %{Marker => [@id_2]}}
+
+      assert edge(:add_relationship, Note, @id_1, "markers", @id_2) in news.edges
+    end
+
+    test "reads no pairs when nothing is handed over" do
+      {news, _told} =
+        admit(
+          pot(%{Catalog => [@id_1]}),
+          [%Catalog{id: @id_1}],
+          fn _ids -> flunk("read pairs") end,
+          [Catalog]
+        )
+
+      assert news == %{appeared: [], edges: [], hidden: [], patched: [], unsynced: []}
+    end
+
+    test "hands over two lazy rows naming each other's with the pair in the set" do
+      rows = [%Marker{id: @id_1}, %Marker{id: @id_2}]
+
+      {news, _told} =
+        admit(Pot.new(), rows, read_pairs(%{@near => [{@id_1, @id_2}]}), [Marker, Note])
+
+      assert [
+               %Marker{id: @id_1, near: [%Marker{id: @id_2}], notes: []},
+               %Marker{id: @id_2, near: [], notes: []}
+             ] = news.appeared
+    end
+
+    test "states the sets of an eager row it hands over of lazy rows too" do
+      rows = [%Note{id: @id_1}, %Marker{id: @id_2}]
+
+      {news, _told} =
+        admit(Pot.new(), rows, read_pairs(%{@markers => [{@id_1, @id_2}]}), [Marker, Note])
+
+      assert %Note{markers: [%Marker{id: @id_2}]} = Enum.find(news.appeared, &(&1.id == @id_1))
+      assert %Marker{notes: [%Note{id: @id_1}]} = Enum.find(news.appeared, &(&1.id == @id_2))
+    end
+
+    test "states a set over the pairs rather than the rows the query read of it" do
+      row = %Note{id: @id_1, markers: [%Marker{id: @id_3}]}
+
+      {news, _told} =
+        admit(
+          pot(%{Marker => [@id_2, @id_3]}),
+          [row],
+          read_pairs(%{@markers => [{@id_1, @id_2}, {@id_1, @id_3}]}),
+          [Marker, Note]
+        )
+
+      assert [%Note{markers: [%Marker{id: @id_2}, %Marker{id: @id_3}]}] = news.appeared
+    end
+
+    test "leaves rows the client doesn't hold out of the sets" do
+      {news, _told} =
+        admit(
+          Pot.new(),
+          [%Note{id: @id_1}],
+          read_pairs(%{@markers => [{@id_1, @id_2}]}),
+          [Marker, Note]
+        )
+
+      assert [%Note{markers: []}] = news.appeared
+    end
+
+    test "states no set of a type that isn't synced" do
+      {news, _told} = admit(Pot.new(), [%Note{id: @id_1}], read_pairs(%{}), [Note])
+
+      assert [%Note{markers: %NotIncluded{}}] = news.appeared
+    end
+
+    test "leaves out the rows the query read under a row, of a type that isn't synced too" do
+      row = %Note{id: @id_1, markers: [%Marker{id: @id_2}]}
+
+      {news, _told} = admit(pot(%{Marker => [@id_2]}), [row], read_pairs(%{}), [Note])
+
+      assert [%Note{markers: %NotIncluded{}}] = news.appeared
+    end
+  end
+
   describe "decide/2" do
     test "hands over a row the user may read that the client doesn't hold, and holds it" do
       project = %Project{id: @id_1, name: "new", public: true}
@@ -629,6 +776,21 @@ defmodule Hologram.Sync.PotTest do
     end
   end
 
+  describe "decide/3 - sets of a lazy type" do
+    test "hands an eager row over with the held rows of its set" do
+      part =
+        part(
+          readable: [%Note{id: @id_1}],
+          pairs: %{@markers => [{@id_1, @id_2}, {@id_1, @id_3}]},
+          synced_types: [Marker, Note]
+        )
+
+      {news, _told} = decide(pot(%{Marker => [@id_2]}), part)
+
+      assert [%Note{markers: [%Marker{id: @id_2}]}] = news.appeared
+    end
+  end
+
   describe "decide/3 - rows the client's own batches created" do
     test "drops a created row the user may not read, among the dropped" do
       part = part(unreadable: %{Project => [@id_1]})
@@ -798,6 +960,19 @@ defmodule Hologram.Sync.PotTest do
         reread(pot(%{Label => [@id_2]}), Label, rows, fn _ids -> %{} end, trust_held?: false)
 
       assert Enum.map(news.appeared, & &1.id) == [@id_2]
+    end
+  end
+
+  describe "reread/5 - sets of a lazy type" do
+    test "hands a row over with the held rows of its set" do
+      pairs = %{@markers => [{@id_1, @id_2}, {@id_1, @id_3}]}
+
+      {news, _told} =
+        reread(pot(%{Marker => [@id_2]}), Note, [%Note{id: @id_1}], read_pairs(pairs),
+          synced_types: [Marker, Note]
+        )
+
+      assert [%Note{markers: [%Marker{id: @id_2}]}] = news.appeared
     end
   end
 

@@ -280,6 +280,27 @@ defmodule Hologram.Sync.Carry do
     scopes
   end
 
+  # The entities the given query result holds - the rows themselves and everything they embed, however
+  # deep, one reached more than once as often as it is reached. A count holds none.
+  @doc false
+  @spec entities(any) :: [struct]
+  def entities(%NotIncluded{}), do: []
+
+  def entities(nil), do: []
+
+  def entities(results) when is_list(results), do: Enum.flat_map(results, &entities/1)
+
+  def entities(%entity_type{} = entity) do
+    embedded =
+      entity_type
+      |> Entity.includable_names()
+      |> Enum.flat_map(&entities(Map.fetch!(entity, &1)))
+
+    [entity | embedded]
+  end
+
+  def entities(_count), do: []
+
   # Spells the given normalized query term as text, the way the client spells its own normalized
   # term of the same query (QuerySpelling.spell in query_spelling.mjs), so an answer the server
   # carries can be looked up by the query that gave it. The query holds every value it reads, so a
@@ -322,23 +343,6 @@ defmodule Hologram.Sync.Carry do
   defp count_key(module, name, term) do
     "#{inspect(module)}/#{name}/#{spell_query(term)}"
   end
-
-  defp entities(%NotIncluded{}), do: []
-
-  defp entities(nil), do: []
-
-  defp entities(results) when is_list(results), do: Enum.flat_map(results, &entities/1)
-
-  defp entities(%entity_type{} = entity) do
-    embedded =
-      entity_type
-      |> Entity.includable_names()
-      |> Enum.flat_map(&entities(Map.fetch!(entity, &1)))
-
-    [entity | embedded]
-  end
-
-  defp entities(_count), do: []
 
   defp gathered, do: Process.get(@key, %{})
 

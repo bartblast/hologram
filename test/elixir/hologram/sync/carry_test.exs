@@ -21,6 +21,7 @@ defmodule Hologram.Sync.CarryTest do
   alias Hologram.Test.Fixtures.Entity.Module28
   alias Hologram.Test.Fixtures.Entity.Module29
   alias Hologram.Test.Fixtures.Entity.Module3
+  alias Hologram.Test.Fixtures.Entity.Module30
   alias Hologram.Test.Fixtures.Entity.Module38
 
   @module_2_type "Hologram.Test.Fixtures.Entity.Module2"
@@ -549,6 +550,25 @@ defmodule Hologram.Sync.CarryTest do
       collect_lazy_key(total_term(), 3)
 
       assert take_lazy_keys() == %{spell_query(total_term()) => nil}
+    end
+  end
+
+  describe "entities/1" do
+    test "returns the rows and the ones embedded under them, however deep" do
+      deepest = %Module30{id: "r3"}
+      deep = %Module30{id: "r2", replies: [deepest]}
+      row = %Module30{id: "r1", parent: nil, replies: [deep]}
+
+      assert entities([row]) == [row, deep, deepest]
+    end
+
+    test "returns the one row of a query of one" do
+      assert entities(%Module30{id: "r1"}) == [%Module30{id: "r1"}]
+    end
+
+    test "returns none of no row or a count" do
+      assert entities(nil) == []
+      assert entities(3) == []
     end
   end
 
