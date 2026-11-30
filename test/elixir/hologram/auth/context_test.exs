@@ -191,6 +191,28 @@ defmodule Hologram.Auth.ContextTest do
     end
   end
 
+  describe "in_session?/0" do
+    test "is false by default" do
+      refute in_session?()
+    end
+
+    test "is true for a user's session" do
+      assert with_actor("user_id_1", fn -> in_session?() end)
+    end
+
+    test "is true for a signed-out visitor's session" do
+      assert with_actor(nil, fn -> in_session?() end)
+    end
+
+    test "is false inside without_session/1 in a session" do
+      refute with_actor("user_id_1", fn -> without_session(&in_session?/0) end)
+    end
+
+    test "is false, without raising, in a process a session started" do
+      refute with_actor("user_id_1", fn -> in_spawned(&in_session?/0) end)
+    end
+  end
+
   describe "session?/0" do
     test "is false by default" do
       refute session?()

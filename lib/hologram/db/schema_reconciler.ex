@@ -1010,6 +1010,9 @@ defmodule Hologram.DB.SchemaReconciler do
   # that changed no reference and for every other effect: a put has no before, a delete keeps the
   # whole row in data, and an edge names both ends.
   #
+  # The oplog's authority column says how the write got through access control (see
+  # `Hologram.DB.Authority`). It has no default, so a write that names none fails.
+  #
   # The oplog's one index besides its key is BRIN rather than btree, and pruning is what reads it.
   # The table is append-only, so inserted_at runs with the physical order of the pages, which
   # is the one case BRIN is built for: kilobytes of index instead of gigabytes, and no
@@ -1087,6 +1090,7 @@ defmodule Hologram.DB.SchemaReconciler do
         "revisions" jsonb,
         "old" jsonb,
         "actor_id" uuid,
+        "authority" text NOT NULL,
         "inserted_at" timestamptz NOT NULL DEFAULT now()
       )
       """,

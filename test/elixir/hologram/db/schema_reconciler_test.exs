@@ -597,6 +597,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert rows == [
                ["actor_id", "uuid", false],
+               ["authority", "text", true],
                ["data", "jsonb", false],
                ["entity_id", "uuid", true],
                ["inserted_at", "timestamp with time zone", true],
@@ -705,9 +706,9 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert create_system_tables() == :ok
 
       insert = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "model_hash")
-      VALUES ('put_entity', 'MyApp.Task', '00000000-0000-4000-8000-000000000001', 'abc123'),
-             ('del_entity', 'MyApp.Task', '00000000-0000-4000-8000-000000000002', 'abc123')
+      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "model_hash", "authority")
+      VALUES ('put_entity', 'MyApp.Task', '00000000-0000-4000-8000-000000000001', 'abc123', 'framework'),
+             ('del_entity', 'MyApp.Task', '00000000-0000-4000-8000-000000000002', 'abc123', 'framework')
       """
 
       {:ok, _result} = Connection.query(insert)

@@ -13,6 +13,7 @@ defmodule Hologram.DB.Oplog do
   # those are read afresh like any other.
 
   alias Hologram.Auth.Context
+  alias Hologram.DB.Authority
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
@@ -30,6 +31,7 @@ defmodule Hologram.DB.Oplog do
     "data",
     "model_hash",
     "actor_id",
+    "authority",
     "revisions",
     "old",
     "mutation_ref"
@@ -96,8 +98,12 @@ defmodule Hologram.DB.Oplog do
   for good, and what an attribute is allowed to show is a fact about the model NOW, which the wire
   applies when a row reaches it. Nothing reads a value from here to send it - the readers below
   take the KEYS, to know what moved, and the old references, to know which rows to look at again.
-  The acting user is read from the ambient context, so writes made by the framework itself, which
-  have no actor, record none, and neither do writes under a user id no user entity can have.
+  The acting user is read from the ambient context. A write without one records none: a visitor's,
+  one server code makes outside a session, the framework's own. A write under a user id no user
+  entity can have records none either.
+
+  How the write got through access control is read from the ambient context too, and every effect
+  of the append records it (see `Hologram.DB.Authority`).
 
   The batch of client writes being applied is read from the ambient context the same way, and an
   effect written outside one records none - a command's write, a seed's, the framework's own. It
@@ -110,11 +116,12 @@ defmodule Hologram.DB.Oplog do
   def append(effects) do
     {model_hash, model} = Model.identified()
     actor_id = Codec.encode(Context.actor_entity_id(), :id)
+    authority = Authority.get()
     mutation_ref = Ref.get()
 
     effects
     |> Enum.chunk_every(@max_rows_per_insert)
-    |> Enum.each(&insert(&1, model_hash, actor_id, mutation_ref))
+    |> Enum.each(&insert(&1, model_hash, actor_id, authority, mutation_ref))
 
     if not notify(model_hash) do
       hologram_version = to_string(Application.spec(:hologram, :vsn))
@@ -672,8 +679,8 @@ defmodule Hologram.DB.Oplog do
   end
 
   # sobelow_skip ["SQL.Query"]
-  defp insert(effects, model_hash, actor_id, mutation_ref) do
-    values = Enum.flat_map(effects, &row(&1, model_hash, actor_id, mutation_ref))
+  defp insert(effects, model_hash, actor_id, authority, mutation_ref) do
+    values = Enum.flat_map(effects, &row(&1, model_hash, actor_id, authority, mutation_ref))
 
     column_list = Enum.map_join(@columns, ", ", &Mapper.quote_identifier/1)
     row_list = row_placeholders(length(effects))
@@ -708,6 +715,7 @@ defmodule Hologram.DB.Oplog do
          %{op: op, entity_type: entity_type, entity_id: entity_id} = effect,
          model_hash,
          actor_id,
+         authority,
          mutation_ref
        ) do
     [
@@ -718,6 +726,7 @@ defmodule Hologram.DB.Oplog do
       data(effect),
       model_hash,
       actor_id,
+      Atom.to_string(authority),
       Map.get(effect, :revisions),
       old(effect),
       mutation_ref
