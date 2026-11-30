@@ -19,6 +19,7 @@ import ManuallyPortedElixirHologramQueryStage from "../../assets/js/elixir/holog
 import Model from "../../assets/js/model.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import QueryCheck from "../../assets/js/query_check.mjs";
+import QueryKernel from "../../assets/js/query_kernel.mjs";
 import QuerySpelling from "../../assets/js/query_spelling.mjs";
 import ReloadNotice from "../../assets/js/reload_notice.mjs";
 import Replica from "../../assets/js/replica.mjs";
@@ -654,6 +655,123 @@ describe("DataLayer", () => {
           pushed({data: {done: true}, id: "t1", op: "update"});
 
           assert.deepStrictEqual(shown(doneTasks(false)), []);
+        });
+
+        describe("of a query the page no longer shows", () => {
+          const render = (term) => {
+            DataLayer.markRendered();
+            const result = answer(CID, term);
+            DataLayer.rendered();
+
+            return result;
+          };
+
+          beforeEach(() => {
+            LazyQueries.reset();
+          });
+
+          afterEach(() => {
+            LazyQueries.reset();
+          });
+
+          it("keeps the row of a batch confirmed meanwhile", () => {
+            ready(sortedByTitle(), ["t1", "t2"]);
+            render(sortedByTitle());
+            render(doneTasks(true));
+
+            const batch = create("Buy tea", 4);
+            render(doneTasks(true));
+            Overlay.promote(batch, {}, {});
+
+            const result = render(sortedByTitle());
+
+            assert.isTrue(result.ready);
+
+            assert.deepStrictEqual(titles(result.value), [
+              "Buy milk",
+              "Buy tea",
+              "Call Ann",
+            ]);
+          });
+
+          describe("notes the writes", () => {
+            let noting, batch;
+
+            beforeEach(() => {
+              ready(sortedByTitle(), ["t1", "t2"]);
+              render(sortedByTitle());
+
+              batch = create("Buy tea", 4);
+              render(doneTasks(true));
+
+              noting = sinon.spy(QueryKernel, "ownChanges");
+            });
+
+            afterEach(() => {
+              noting.restore();
+            });
+
+            it("once while nothing changes", () => {
+              render(doneTasks(true));
+
+              sinon.assert.notCalled(noting);
+            });
+
+            for (const [what, change] of [
+              ["a batch is made", () => create("Buy jam", 5)],
+              [
+                "a write is added to a batch",
+                () =>
+                  batch.append({
+                    data: {done: true},
+                    id: "t1",
+                    op: "update",
+                    stamp: STAMP,
+                    type: TASK,
+                  }),
+              ],
+              [
+                "a write takes the place of another",
+                () => {
+                  const write = batch.writes.pop();
+                  batch.append({...write, data: {...write.data, done: true}});
+                },
+              ],
+              ["a write lands", () => batch.land(new Set([`${TASK} t3`]))],
+              ["a batch is numbered anew", () => batch.seal(6)],
+              [
+                "a row is filed",
+                () =>
+                  LocalDatabase.putRow(TASK, LocalDatabase.baseRow(TASK, "t1")),
+              ],
+              ["a row goes", () => LocalDatabase.deleteRow(TASK, "t2")],
+              [
+                "a pair goes",
+                () => LocalDatabase.deleteFact(TASK, "tags", "t1", "x"),
+              ],
+              [
+                "the query is answered again",
+                () => ready(sortedByTitle(), ["t1", "t2"]),
+              ],
+            ]) {
+              it(`again when ${what}`, () => {
+                change();
+                render(doneTasks(true));
+
+                sinon.assert.calledOnce(noting);
+              });
+            }
+          });
+
+          it("leaves one the session hasn't answered as it is", () => {
+            render(sortedByTitle());
+            render(doneTasks(true));
+
+            create("Buy tea", 4);
+            render(doneTasks(true));
+
+            assert.isNull(LocalDatabase.queryState(KEY(sortedByTitle())));
+          });
         });
 
         it("keeps the row of a batch confirmed before the query is read with it", () => {

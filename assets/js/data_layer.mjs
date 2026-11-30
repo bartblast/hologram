@@ -16,6 +16,7 @@ import ManuallyPortedElixirHologramEntity, {
 import ManuallyPortedElixirHologramJob from "./elixir/hologram/job.mjs";
 import ManuallyPortedElixirHologramQueryStage from "./elixir/hologram/query/stage.mjs";
 import Model from "./model.mjs";
+import Overlay from "./overlay.mjs";
 import QueryCheck from "./query_check.mjs";
 import QueryKernel from "./query_kernel.mjs";
 import QuerySpelling from "./query_spelling.mjs";
@@ -1271,6 +1272,17 @@ export default class DataLayer {
 
     LazyQueries.show($.#shownQueries);
 
+    // No field reads them any more, so this client's own writes are noted from here.
+    for (const [key, term] of LazyQueries.recentTerms()) {
+      if (
+        term.cardinality !== "count" &&
+        LocalDatabase.isQueryAnswered(key) &&
+        $.#ownBasisMoved(key, term)
+      ) {
+        $.#noteOwnChanges(key, term);
+      }
+    }
+
     ReloadNotice.update(SyncStream.isStopped());
   }
 
@@ -1579,6 +1591,27 @@ export default class DataLayer {
       !QueryCheck.includeTypes(term).some((type) =>
         LocalDatabase.isLazyType(type),
       )
+    );
+  }
+
+  // Whether what this client's own pending writes change of the answer to the given lazy term under
+  // the given key can be other than when this was last asked: the answer, the held rows or the writes
+  // changed. Working that out reads every held row of the type once per batch.
+  static #ownBasisMoved(key, term) {
+    const before = LocalDatabase.ownBasis(key);
+
+    const basis = [
+      LocalDatabase.changes(),
+      Model.generation(),
+      ...Overlay.foldedOf(QueryCheck.readTypes(term)),
+    ];
+
+    LocalDatabase.noteOwnBasis(key, basis);
+
+    return (
+      before === null ||
+      before.length !== basis.length ||
+      basis.some((value, index) => value !== before[index])
     );
   }
 

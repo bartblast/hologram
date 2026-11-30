@@ -641,6 +641,20 @@ describe("LazyQueries", () => {
     });
   });
 
+  describe("recentTerms()", () => {
+    it("gives the terms of the queries the page no longer shows", () => {
+      const queries = shown("a", "b");
+
+      LocalDatabase.readyQuery("a", [], null);
+      LazyQueries.show(queries);
+      LazyQueries.show(shown("b"));
+
+      assert.deepStrictEqual(LazyQueries.recentTerms(), [
+        ["a", queries.get("a").term],
+      ]);
+    });
+  });
+
   describe("started()", () => {
     it("presents every lazy row held and opens every query on screen", async () => {
       LocalDatabase.putRow(PROJECT, {id: "p1", server_created_seq: 1});

@@ -175,6 +175,11 @@ export default class LazyQueries {
     $.presentAll();
   }
 
+  // The terms of the queries this tab keeps open that its page no longer shows, as [key, term].
+  static recentTerms() {
+    return [...$.#recent].map(([key, {term}]) => [key, term]);
+  }
+
   // Whether a session serves this tab, its own or the one of the group it follows.
   static isServed() {
     return Tabs.leader ? $.#token !== null : $.#groupServed;
