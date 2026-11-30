@@ -2202,9 +2202,11 @@ export default class Hologram {
 
       // The server can be asked only over the socket, which a document that hasn't rendered may not
       // have opened yet, and a failure to ask then reloads the document. If the socket doesn't open
-      // in time, that is what happens.
+      // in time, that is what happens. A snapshot taken for another identity isn't restored, so
+      // nothing is asked for it.
       if (
         pageSnapshot !== null &&
+        $.#isSnapshotOfCurrentIdentity(pageSnapshot) &&
         Hologram.virtualDocument === null &&
         $.#isServerAskedForRestore(pageSnapshot) &&
         !Client.isConnected()

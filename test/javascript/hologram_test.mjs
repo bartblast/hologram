@@ -7040,6 +7040,28 @@ describe("Hologram", () => {
           sinon.assert.calledOnce(reloadStub);
         });
 
+        it("doesn't wait for a snapshot of another identity", async () => {
+          seedSnapshot("history-socket-9", {
+            identityPeriod: "another-document-period",
+            identityTag: "another-tag",
+          });
+
+          const restoring = Hologram.handlePopstateEvent({
+            state: "history-socket-9",
+          });
+
+          await waitForEventLoop();
+
+          try {
+            sinon.assert.notCalled(whenConnectedStub);
+            sinon.assert.notCalled(dataLayer.ingestMountData);
+            sinon.assert.calledOnce(reloadStub);
+          } finally {
+            settleSocket(false);
+            await restoring;
+          }
+        });
+
         it("doesn't wait when the tab holds the page's code", async () => {
           const heldModule = Type.atom(
             "Elixir.Hologram.Test.Fixtures.HeldBeforeFirstMount",
