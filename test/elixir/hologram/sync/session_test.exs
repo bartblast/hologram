@@ -3032,6 +3032,14 @@ defmodule Hologram.Sync.SessionTest do
       allow :read, when: shop.a == true
     end
 
+    defmodule Stock do
+      use Hologram.Entity, sync_mode: :lazy
+
+      relationship :shop, Module2, optional: true
+
+      allow :read
+    end
+
     defmodule Catalog do
       use Hologram.Component
       use Hologram.DB
@@ -3039,12 +3047,15 @@ defmodule Hologram.Sync.SessionTest do
       prop :nickname, :string
 
       derived :all, [LazyModule], fn -> LazyModule end
+      derived :by_name, [LazyModule], fn -> sort(LazyModule, name) end
       derived :count, :integer, fn -> count(LazyModule) end
       derived :held, [LazyModule], fn -> raise(Hologram.StaleModelError, message: "held") end
       derived :latest, LazyModule, fn -> one(sort(LazyModule, name: :desc)) end
       derived :listings, [Listing], fn -> Listing end
       derived :named, [LazyModule], fn nickname -> filter(LazyModule, name == ^nickname) end
       derived :page, [LazyModule], fn -> take(sort(LazyModule, name: :desc), 2) end
+      derived :policies, [LazyPolicy], fn -> LazyPolicy end
+      derived :stocked, [Stock], fn -> filter(Stock, shop.a == true) end
 
       @impl Component
       def template do
@@ -3080,6 +3091,8 @@ defmodule Hologram.Sync.SessionTest do
       |> Stage.normalize()
       |> Carry.spell_query()
     end
+
+    defp by_name, do: Stage.sort(LazyModule, :name)
 
     defp latest do
       LazyModule
@@ -4790,6 +4803,432 @@ defmodule Hologram.Sync.SessionTest do
 
       assert id == arrived.id
       assert data[:"$verdicts"] == project_verdicts(false)
+    end
+  end
+
+  describe "handle :live with lazy queries open" do
+    alias Hologram.Sync.SessionTest.Listing
+    alias Hologram.Sync.SessionTest.Stock
+
+    setup do
+      :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
+        permission_checking?: true,
+        synced_types: [LazyModule, Module2]
+      })
+
+      page_types(%{})
+
+      :ok
+    end
+
+    # A session with the given query open, and nothing it told so far left to read.
+    defp start_subscribed!(query, field, args \\ [], opts \\ []) do
+      session = start_lazy_session!(opts)
+
+      ask(session, [subscribe(query, field, args)])
+      assert_receive {:sync_requests_run, ^session, _size}, 1_000
+      flush_messages()
+
+      session
+    end
+
+    # Reads as a session does, and tells the test of each read.
+    defp watched_read do
+      test_pid = self()
+
+      fn read_term, actor_user_id, replica_id ->
+        send(test_pid, {:read_query, read_term})
+
+        Subscription.read_now(read_term, actor_user_id, replica_id)
+      end
+    end
+
+    # Answers each read with the next of the given results, and the last one from then on.
+    defp scripted_read(results) do
+      {:ok, script} = Agent.start_link(fn -> results end)
+
+      fn _read_term, _actor_user_id, _replica_id ->
+        Agent.get_and_update(script, fn
+          [last] -> {last, [last]}
+          [next | rest] -> {next, rest}
+        end)
+      end
+    end
+
+    defp route_created(row, mutation_ref \\ nil) do
+      route([live_effect(:put_entity, LazyModule, row.id, %{"name" => row.name}, mutation_ref)])
+    end
+
+    defp rename(row, name) do
+      DB.update!(LazyModule, row.id, name: name)
+      route([live_effect(:patch_entity, LazyModule, row.id, %{"name" => name})])
+    end
+
+    test "hands over a row that came to answer a query, then says it is ready again" do
+      session = start_subscribed!(named("shoes"), "named", ["shoes"])
+
+      row = catalog("shoes")
+      route_created(row)
+
+      key = key(named("shoes"))
+      id = row.id
+
+      assert_receive {:sync_query, {:ready, ^key, [^id], nil}}, 1_000
+      assert_received {:sync_deltas, nil, [%{id: ^id, op: :put_entity}], nil, nil}
+      assert Held.ids(:sys.get_state(session).pot.held, LazyModule) == [id]
+    end
+
+    test "tells the batch's place before what the rerun tells" do
+      session = start_subscribed!(LazyModule, "all")
+
+      route_created(catalog("shoes"))
+      await_live(session)
+
+      {:messages, messages} = Process.info(self(), :messages)
+
+      assert [
+               {:sync_deltas, cursor, [], nil, _final_seq},
+               {:sync_deltas, nil, [_put], nil, nil},
+               {:sync_query, {:ready, _key, _ids, nil}}
+             ] = messages
+
+      assert is_binary(cursor)
+    end
+
+    test "tells nothing of a row that doesn't answer the query" do
+      session = start_subscribed!(named("shoes"), "named", ["shoes"])
+
+      route_created(catalog("hats"))
+      await_live(session)
+
+      refute_received {:sync_query, _scope}
+      refute_received {:sync_deltas, _cursor, [_delta | _deltas], _applied_seq, _final_seq}
+      assert Held.ids(:sys.get_state(session).pot.held, LazyModule) == []
+    end
+
+    test "takes a row that stopped answering a query out of its ids, the row still held" do
+      row = catalog("shoes")
+      session = start_subscribed!(named("shoes"), "named", ["shoes"])
+
+      rename(row, "hats")
+
+      assert_receive {:sync_query, {:ready, _key, [], nil}}, 1_000
+      assert Held.ids(:sys.get_state(session).pot.held, LazyModule) == [row.id]
+    end
+
+    test "takes a deleted row out of a query's ids" do
+      row = catalog("shoes")
+      kept = catalog("shoes")
+      start_subscribed!(named("shoes"), "named", ["shoes"])
+
+      DB.delete!(LazyModule, row.id)
+      route([live_effect(:del_entity, LazyModule, row.id, %{"name" => "shoes"})])
+
+      kept_id = kept.id
+      assert_receive {:sync_query, {:ready, _key, [^kept_id], nil}}, 1_000
+    end
+
+    test "reads a query of one type and no window only for the batch's rows" do
+      row = catalog("shoes")
+      opts = [read_query: watched_read()]
+      session = start_subscribed!(named("shoes"), "named", ["shoes"], opts)
+
+      rename(row, "hats")
+      await_live(session)
+
+      query = named("shoes")
+
+      restricted =
+        query
+        |> Stage.normalize()
+        |> Subscription.restrict([row.id])
+
+      assert_received {:read_query, ^restricted}
+      refute_received {:read_query, _read_term}
+    end
+
+    test "reads a query in full to place a row that came to answer it" do
+      opts = [read_query: watched_read()]
+      session = start_subscribed!(named("shoes"), "named", ["shoes"], opts)
+
+      route_created(catalog("shoes"))
+      await_live(session)
+
+      query = named("shoes")
+      full = Stage.normalize(query)
+      assert_received {:read_query, _restricted}
+      assert_received {:read_query, ^full}
+    end
+
+    test "reads a query in full when the batch holds too many rows to ask about" do
+      opts = [read_query: watched_read()]
+      session = start_subscribed!(LazyModule, "all", [], opts)
+      ids = for _index <- 1..501, do: LazyModule.new().id
+
+      send(session, {:live, hand_built_part(checked: %{LazyModule => PackedIds.pack(ids)})})
+      await_live(session)
+
+      full = Stage.normalize(LazyModule)
+      assert_received {:read_query, ^full}
+      refute_received {:read_query, _read_term}
+    end
+
+    test "reads a query in full after a grant on its whole type" do
+      opts = [read_query: watched_read()]
+      session = start_subscribed!(LazyModule, "all", [], opts)
+
+      row = catalog("opened")
+      send(session, {:live, hand_built_part(whole_types: [LazyModule])})
+
+      id = row.id
+      assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
+
+      full = Stage.normalize(LazyModule)
+      assert_received {:read_query, ^full}
+      refute_received {:read_query, _read_term}
+    end
+
+    test "places a row again when the batch wrote what its query is sorted by" do
+      first = catalog("a")
+      second = catalog("b")
+      start_subscribed!(by_name(), "by_name")
+
+      rename(first, "c")
+
+      ids = [second.id, first.id]
+      assert_receive {:sync_query, {:ready, _key, ^ids, nil}}, 1_000
+    end
+
+    test "hands over the row that moved into a query's window" do
+      first = catalog("a")
+      second = catalog("b")
+      third = catalog("c")
+      session = start_subscribed!(sorted_page(), "page")
+
+      assert Held.ids(:sys.get_state(session).pot.held, LazyModule) ==
+               Enum.sort([second.id, third.id])
+
+      rename(first, "d")
+
+      ids = [first.id, third.id]
+      assert_receive {:sync_query, {:ready, _key, ^ids, nil}}, 1_000
+      first_id = first.id
+      assert_received {:sync_deltas, nil, [%{id: ^first_id, op: :put_entity}], nil, nil}
+    end
+
+    test "says a query of one row is ready with the row that took its place" do
+      catalog("a")
+      start_subscribed!(latest(), "latest")
+
+      row = catalog("b")
+      route_created(row)
+
+      id = row.id
+      assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
+    end
+
+    test "reads a query again for a batch touching a row its read rules are judged over" do
+      listing = Listing.new()
+      read_query = scripted_read([{:ok, [], nil}, {:ok, [listing], nil}])
+      opts = [read_query: read_query, synced_types: [Listing, Module2]]
+      session = start_subscribed!(Listing, "listings", [], opts)
+      shop = create("shop")
+
+      send(session, {:live, hand_built_part(checked: %{Module2 => PackedIds.pack([shop.id])})})
+
+      id = listing.id
+      assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
+      assert_received {:sync_deltas, nil, [%{id: ^id, op: :put_entity}], nil, nil}
+    end
+
+    test "reads a query again for a batch touching a row its filter goes through" do
+      stock = Stock.new()
+      read_query = scripted_read([{:ok, [], nil}, {:ok, [stock], nil}])
+      opts = [read_query: read_query, synced_types: [Stock, Module2]]
+      session = start_subscribed!(Stage.filter(Stock, [{[:shop, :a], true}]), "stocked", [], opts)
+      shop = create("shop")
+
+      send(session, {:live, hand_built_part(checked: %{Module2 => PackedIds.pack([shop.id])})})
+
+      id = stock.id
+      assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
+    end
+
+    test "reads no query again for a batch touching none of its types" do
+      session = start_subscribed!(LazyModule, "all", [], read_query: watched_read())
+
+      task = create("task")
+      route([live_effect(:put_entity, Module2, task.id, %{"c" => "task"})])
+      await_live(session)
+
+      refute_received {:read_query, _read_term}
+    end
+
+    test "reads a released query no more" do
+      session = start_subscribed!(LazyModule, "all", [], read_query: watched_read())
+
+      ask(session, [{:release, key(LazyModule)}])
+      route_created(catalog("shoes"))
+      await_live(session)
+
+      refute_received {:read_query, _read_term}
+    end
+
+    test "tells a count when it changed" do
+      start_subscribed!(Stage.count(LazyModule), "count")
+
+      route_created(catalog("one"))
+
+      key = key(Stage.count(LazyModule))
+      assert_receive {:sync_query, {:count, ^key, 1, nil}}, 1_000
+    end
+
+    test "tells no count that didn't change, even for the client's own batch" do
+      row = catalog("one")
+      session = start_subscribed!(Stage.count(LazyModule), "count", [], replica_id: @replica_id)
+
+      DB.update!(LazyModule, row.id, name: "two")
+      ref = ref(@replica_id, 5)
+      route([live_effect(:patch_entity, LazyModule, row.id, %{"name" => "two"}, ref)])
+      await_live(session)
+
+      refute_received {:sync_query, _scope}
+    end
+
+    test "says a query is ready again with the same ids for the client's own batch" do
+      row = catalog("shoes")
+      start_subscribed!(LazyModule, "all", [], replica_id: @replica_id)
+
+      DB.update!(LazyModule, row.id, name: "hats")
+      ref = ref(@replica_id, 5)
+      route([live_effect(:patch_entity, LazyModule, row.id, %{"name" => "hats"}, ref)])
+
+      id = row.id
+      assert_receive {:sync_query, {:ready, _key, [^id], 5}}, 1_000
+    end
+
+    test "doesn't say a query is ready again with the same ids for another client's batch" do
+      row = catalog("shoes")
+      session = start_subscribed!(LazyModule, "all", [], replica_id: @replica_id)
+
+      DB.update!(LazyModule, row.id, name: "hats")
+      ref = ref(@other_replica, 5)
+      route([live_effect(:patch_entity, LazyModule, row.id, %{"name" => "hats"}, ref)])
+      await_live(session)
+
+      refute_received {:sync_query, _scope}
+    end
+
+    test "claims no less than the query's last answer did" do
+      row = catalog("shoes")
+
+      read_query = fn read_term, _actor_user_id, _replica_id ->
+        {:ok, rows, _seq} = Subscription.read_now(read_term, nil, nil)
+
+        {:ok, rows, 9}
+      end
+
+      start_subscribed!(named("shoes"), "named", ["shoes"],
+        read_query: read_query,
+        replica_id: @replica_id
+      )
+
+      rename(row, "hats")
+
+      assert_receive {:sync_query, {:ready, _key, [], 9}}, 1_000
+    end
+
+    # The rows the restricted read leaves out can lack what it found.
+    test "claims the session's own number when only the batch's rows were read" do
+      row = catalog("shoes")
+      read_query = scripted_read([{:ok, [row], nil}, {:ok, [], 9}])
+
+      session =
+        start_subscribed!(named("shoes"), "named", ["shoes"],
+          read_query: read_query,
+          replica_id: @replica_id
+        )
+
+      rename(row, "hats")
+
+      assert_receive {:sync_query, {:ready, _key, [], nil}}, 1_000
+      assert :sys.get_state(session).applied_seq == nil
+    end
+
+    test "refuses a query whose read is refused, and closes it" do
+      read_query = scripted_read([{:ok, [], nil}, {:refused, :raised}])
+      session = start_subscribed!(LazyModule, "all", [], read_query: read_query)
+
+      route_created(catalog("shoes"))
+
+      assert_receive {:sync_query, {:refused, _key, :raised}}, 1_000
+      assert :sys.get_state(session).queries == %{}
+    end
+
+    test "drops a held row the user may no longer read before the query's ids leave it" do
+      user =
+        %{email: "viewer@example.com"}
+        |> Module14.new()
+        |> DB.create!()
+
+      row =
+        %{public: true}
+        |> LazyPolicy.new()
+        |> DB.create!()
+
+      session =
+        start_subscribed!(LazyPolicy, "policies", [],
+          actor_user_id: user.id,
+          synced_types: [LazyPolicy]
+        )
+
+      DB.update!(LazyPolicy, row.id, public: false)
+
+      part =
+        hand_built_part(
+          checked: %{LazyPolicy => PackedIds.pack([row.id])},
+          synced_types: [LazyPolicy]
+        )
+
+      send(session, {:live, part})
+      await_live(session)
+
+      id = row.id
+
+      assert {:messages,
+              [
+                {:sync_deltas, _cursor, [%{id: ^id, op: :unsync_entity}], nil, _final_seq},
+                {:sync_query, {:ready, _key, [], nil}}
+              ]} = Process.info(self(), :messages)
+    end
+
+    test "reads no query again for a catch-up's chunks, only answers it after" do
+      row = catalog("shoes")
+      test_pid = self()
+
+      session =
+        start_session!(
+          gap: [logged(:put_entity, LazyModule, row.id, %{"name" => "shoes"}, 5)],
+          read_ids: fn _entity_type, _actor_user_id ->
+            send(test_pid, :reading_ids)
+
+            receive do
+              :release_read -> ""
+            end
+          end,
+          read_query: watched_read(),
+          synced_types: [LazyModule, Module2]
+        )
+
+      assert_receive {:sync_session, token}, 1_000
+      send(session, {:sync_request, token, encode([subscribe(LazyModule, "all")])})
+      assert_receive :reading_ids, 1_000
+      send(session, :release_read)
+
+      id = row.id
+      assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
+      assert_received {:read_query, _read_term}
+      refute_received {:read_query, _read_term}
     end
   end
 

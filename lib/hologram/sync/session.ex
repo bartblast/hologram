@@ -21,11 +21,12 @@ defmodule Hologram.Sync.Session do
   # The rows of a lazy type (`sync_mode: :lazy`) reach the client only through the queries reading
   # it, which the client subscribes to once it knows the session by its token, told in the session's
   # first frame (see `run_op/2`). The session reads each, hands over the rows the client lacks and
-  # says the query is ready. Two kinds of rows of a lazy type are sent without a query: the user's own
-  # row (see `admit_user_row/1`) and the rows the client's own batches created (see
+  # says the query is ready, and reads it again for every batch touching a type it reads (see
+  # `rerun_queries/2`). Two kinds of rows of a lazy type are sent without a query: the user's own row
+  # (see `admit_user_row/1`) and the rows the client's own batches created (see
   # `Hologram.Sync.Pot.decide/3`).
   #
-  # The fill, the catch-up and the subscriptions read through sync's own pool (see
+  # The fill, the catch-up and what a client asks go through sync's own pool (see
   # `Hologram.Sync.Pool`), so a wave of them leaves the app's own requests alone.
 
   use GenServer, restart: :temporary
@@ -66,6 +67,10 @@ defmodule Hologram.Sync.Session do
   @first_edge_wait_ms 10
 
   @last_edge_wait_ms 1_000
+
+  # How many rows of a batch a query is asked about by their ids before it is read again in full,
+  # which then costs about as much.
+  @max_asked_ids 500
 
   # How many lazy queries a session keeps open. A page shows a handful, and each is state the session
   # holds for as long as its client stays.
@@ -892,9 +897,11 @@ defmodule Hologram.Sync.Session do
          {:ok, result, read_seq} <-
            state.read_query.(read_term, state.actor_user_id, state.replica_id) do
       query = %{
+        applied_seq: nil,
         count: nil,
+        own_columns?: Subscription.own_columns?(read_term),
         read_term: read_term,
-        root_ids: Carry.root_ids(result),
+        root_ids: nil,
         term: term,
         types: Window.entity_types(read_term)
       }
@@ -933,20 +940,38 @@ defmodule Hologram.Sync.Session do
   # The rows of the query the client lacks, then that it holds all of it, with the ids answering it.
   # The read can hold batches of this client's the session hasn't told, so both claim the number the
   # read found, and the session keeps its own (see `reread_type/6`).
-  defp tell_query(state, key, %{term: %{cardinality: :count}} = query, count, read_seq) do
-    claim = higher_seq(state.applied_seq, read_seq)
-    queries = Map.put(state.queries, key, %{query | count: count})
-
-    tell_client(%{state | queries: queries}, {:sync_query, {:count, key, count, claim}})
-  end
-
   defp tell_query(state, key, query, result, read_seq) do
-    claim = higher_seq(state.applied_seq, read_seq)
+    claim = query_claim(state, query, read_seq)
 
-    %{state | queries: Map.put(state.queries, key, query)}
-    |> admit_rows(Carry.entities(result), claim)
-    |> tell_client({:sync_query, {:ready, key, query.root_ids, claim}})
+    if query.term.cardinality == :count do
+      tell_count(state, key, query, result, claim)
+    else
+      state
+      |> admit_rows(Carry.entities(result), claim)
+      |> tell_ready(key, query, Carry.root_ids(result), claim)
+    end
   end
+
+  # Never below what the query's last answer claimed: the client goes by the latest one.
+  defp query_claim(state, query, read_seq) do
+    state.applied_seq
+    |> higher_seq(read_seq)
+    |> higher_seq(query.applied_seq)
+  end
+
+  defp tell_count(state, key, query, count, claim) do
+    state
+    |> put_query(key, %{query | applied_seq: claim, count: count})
+    |> tell_client({:sync_query, {:count, key, count, claim}})
+  end
+
+  defp tell_ready(state, key, query, root_ids, claim) do
+    state
+    |> put_query(key, %{query | applied_seq: claim, root_ids: root_ids})
+    |> tell_client({:sync_query, {:ready, key, root_ids, claim}})
+  end
+
+  defp put_query(state, key, query), do: %{state | queries: Map.put(state.queries, key, query)}
 
   # Hands over the given rows the client doesn't hold. Only rows of the types the client is sent rows
   # of, as a batch's are (see `narrow/2`).
@@ -1008,6 +1033,122 @@ defmodule Hologram.Sync.Session do
 
   defp lazy_user_type(synced_types) do
     Enum.find(synced_types, &(Reflection.user_entity?(&1) and Reflection.lazy_entity?(&1)))
+  end
+
+  # Every open query reading a type the batch touches is read again once the batch is told: a row it
+  # answers now is handed over, which nothing else sends, and the client is told when the ids
+  # answering it, or its count, changed. Also when the batch holds the client's own writes, even with
+  # the same ids: the client places the writes the ids don't include, and learns that they do from
+  # the number. The frames come after the one carrying the batch's place, and carry none: a client
+  # cut off between them asks for its queries again when it comes back.
+  #
+  # Read through the app's pool, as what keeps a connected client current is (see
+  # `Hologram.Sync.Pool`). A read the database fails ends the session, as one for a whole type does,
+  # and the client comes back through a catch-up. No query is open during a catch-up (see
+  # `run_client_ops/1`), so its chunks have none to read again.
+  defp rerun_queries(%{queries: queries} = state, _part) when map_size(queries) == 0, do: state
+
+  defp rerun_queries(state, part) do
+    touched = MapSet.new(Map.keys(part.checked) ++ part.whole_types)
+    own? = is_map_key(part.own_seqs, state.replica_id)
+
+    state.queries
+    |> Enum.filter(fn {_key, query} -> Enum.any?(query.types, &MapSet.member?(touched, &1)) end)
+    |> Enum.sort_by(fn {key, _query} -> key end)
+    |> Enum.reduce_while(state, fn {key, query}, acc ->
+      if acc.cut, do: {:halt, acc}, else: {:cont, rerun_query(acc, key, query, part, own?)}
+    end)
+  end
+
+  defp rerun_query(state, key, query, part, own?) do
+    with ids when ids != :unknown <- asked_ids(query, part),
+         {:ok, root_ids} <- ask_about(state, query, ids, part) do
+      # What the read found of the client's batches says nothing of the rows it didn't ask about.
+      retell_ready(state, key, query, root_ids, query_claim(state, query, nil), own?)
+    else
+      :unknown -> rerun_in_full(state, key, query, own?)
+      {:refused, reason} -> refuse_query(state, key, reason)
+    end
+  end
+
+  defp rerun_in_full(state, key, query, own?) do
+    case state.read_query.(query.read_term, state.actor_user_id, state.replica_id) do
+      {:ok, count, _read_seq} when query.term.cardinality == :count and count == query.count ->
+        state
+
+      {:ok, count, read_seq} when query.term.cardinality == :count ->
+        tell_count(state, key, query, count, query_claim(state, query, read_seq))
+
+      {:ok, result, read_seq} ->
+        claim = query_claim(state, query, read_seq)
+
+        state
+        |> admit_rows(Carry.entities(result), claim)
+        |> retell_ready(key, query, Carry.root_ids(result), claim, own?)
+
+      {:refused, reason} ->
+        refuse_query(state, key, reason)
+    end
+  end
+
+  defp retell_ready(state, _key, %{root_ids: root_ids}, root_ids, _claim, false = _own?),
+    do: state
+
+  defp retell_ready(state, key, query, root_ids, claim, _own?),
+    do: tell_ready(state, key, query, root_ids, claim)
+
+  # The rows of the batch the query can be asked about on their own: for a query judging each row by
+  # its own columns, only they can have started or stopped answering it. A grant on the whole type can
+  # have moved any row.
+  defp asked_ids(%{own_columns?: false}, _part), do: :unknown
+
+  defp asked_ids(%{read_term: %{entity: entity_type}}, part) do
+    packed_ids = Map.get(part.checked, entity_type, "")
+
+    if entity_type in part.whole_types or byte_size(packed_ids) > @max_asked_ids * 16,
+      do: :unknown,
+      else: PackedIds.unpack(packed_ids)
+  end
+
+  # The ids answering the query once the given rows of the batch are asked about: the ones that no
+  # longer answer it leave. Unknown when one answers that didn't, or whose place among the rest may
+  # have moved - the whole query is read to place it.
+  defp ask_about(state, query, ids, part) do
+    read_term = Subscription.restrict(query.read_term, ids)
+
+    case state.read_query.(read_term, state.actor_user_id, state.replica_id) do
+      {:ok, rows, _read_seq} ->
+        known_ids = MapSet.new(query.root_ids)
+        in_place? = &in_place?(&1, state, query, known_ids, part)
+
+        if Enum.all?(rows, in_place?) do
+          answering_ids = MapSet.new(rows, & &1.id)
+
+          gone =
+            ids
+            |> MapSet.new()
+            |> MapSet.difference(answering_ids)
+
+          {:ok, Enum.reject(query.root_ids, &MapSet.member?(gone, &1))}
+        else
+          :unknown
+        end
+
+      {:refused, _reason} = refused ->
+        refused
+    end
+  end
+
+  # A row the part's own read of it doesn't hold changed after, so what moved it isn't known.
+  defp in_place?(%entity_type{id: id}, state, query, known_ids, part) do
+    readable = Map.get(part.readable, entity_type, %{})
+    written = Map.get(part.written, id, MapSet.new())
+
+    MapSet.member?(known_ids, id) and is_map_key(readable, id) and
+      Held.member?(state.pot.held, entity_type, id) and
+      not Enum.any?(query.read_term.sort, fn {name, _direction} ->
+        MapSet.member?(written, Atom.to_string(name))
+      end)
   end
 
   # The stream lets only so much wait for the session to run (see `forward_sync_request/4` in
@@ -1266,6 +1407,7 @@ defmodule Hologram.Sync.Session do
     state
     |> tell_part(part)
     |> admit_user_row_in(part)
+    |> rerun_queries(part)
   end
 
   defp token do
