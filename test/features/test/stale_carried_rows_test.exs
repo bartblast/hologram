@@ -167,6 +167,39 @@ defmodule HologramFeatureTests.StaleCarriedRowsTest do
     |> assert_text(css("#binders"), "main(a)[red]")
   end
 
+  # A leading tab greets the server from the stored place, and is sent only what moved after it. So
+  # the decal's change, which moves the place past the binder's, leaves the second tab nothing but the
+  # store to get the binder's change from, and the point its page's render read at says to take it.
+  #
+  # The first tab goes to a page in no group rather than closing, so it can tell that no tab leads
+  # anymore. The second one hasn't asked for the lead by then, so it gets it as it joins.
+  feature "shows a value the store holds past the page's render in a tab that leads", %{
+    binder: binder,
+    decal: decal,
+    session: session
+  } do
+    first = open_first_tab(session)
+    second = open_second_tab(first)
+
+    DB.update!(Binder, binder.id, note: "b")
+
+    await_first_tab_showing(first, "main(b)[]")
+
+    DB.update!(Decal, decal.id, name: "blue")
+
+    await_place_past_binder(first, binder)
+
+    refute tab_behind_started?(first)
+
+    first
+    |> visit("/external")
+    |> await_leader_locks(:held, 0)
+    |> focus_tab(second)
+    |> await_page_mount(AnsweredPairsPage)
+    |> assert_text(css("#binders"), "main(b)[]")
+    |> await_script("return globalThis.Hologram.durability.leader();")
+  end
+
   # What the page's copy does once kept: the next frame writing the row stores it whole, so the
   # change it lacks is lost from the store as well. The second tab mounts, and restores the store
   # right after, before the first one closes, so it joined as a follower.
