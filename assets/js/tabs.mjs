@@ -736,9 +736,9 @@ export default class Tabs {
   }
 
   // What this tab knows that a tab joining cannot read out of the store: the identity in use, the
-  // place the stream has reached, what the server has declared complete, the rules the stream
-  // syncs under, for a tab whose bundle answers by others, and why the server stopped serving the
-  // group, if it did.
+  // place the stream has reached, how far the numbers are final and the log they come from, what
+  // the server has declared complete, the rules the stream syncs under, for a tab whose bundle
+  // answers by others, and why the server stopped serving the group, if it did.
   //
   // What is complete travels twice: as `completeness`, the types and the whole pot, and as
   // `synced`, the list of scopes a tab of an earlier build iterates. Builds of one model and one
@@ -767,6 +767,7 @@ export default class Tabs {
         cursor: SyncStream.syncCursor,
         finalSeq: LocalDatabase.finalSeq(),
         kind: "state",
+        logId: LocalDatabase.logId(),
         replica: Replica.current(),
         rules: SyncStream.rulesForGroup(),
         servedModelHash: SyncStream.servedModelHash,
@@ -958,14 +959,21 @@ export default class Tabs {
 
     // How far the numbers are final comes with the place, since it is a claim about the same rows -
     // taken by a tab at that place already too, as a marker naming no place can have moved the
-    // point there since this tab last heard one. Moving it files numbers into the rows the page
-    // shows, so the page renders.
+    // point there since this tab last heard one. The log it belongs to is entered first: a tab that
+    // held no place has just taken the state's, so the places match whatever log its numbers come
+    // from. Moving the point files numbers into the rows the page shows, and entering another log
+    // takes theirs away, so the page renders.
     if (message.cursor !== null && message.cursor === SyncStream.syncCursor) {
       const finalSeq = LocalDatabase.finalSeq();
+      const logId = LocalDatabase.logId();
 
+      LocalDatabase.enterLog(message.logId);
       LocalDatabase.raiseFinal(message.finalSeq);
 
-      if (LocalDatabase.finalSeq() !== finalSeq) {
+      if (
+        LocalDatabase.finalSeq() !== finalSeq ||
+        LocalDatabase.logId() !== logId
+      ) {
         SyncStream.scheduleRender();
       }
     }
@@ -1108,6 +1116,10 @@ export default class Tabs {
         Tabs.#takeRules(message);
       } else {
         if (base.records !== null) {
+          // Ahead of anything else, since it forgets the numbers the page showed when they come
+          // from another log than the store's.
+          LocalDatabase.enterLog(base.logId);
+
           // The numbers the page showed outlive the rows they sit beside, which go now.
           const shown = LocalDatabase.shownNumbers();
 

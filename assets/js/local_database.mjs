@@ -461,7 +461,8 @@ export default class LocalDatabase {
   // flags with them: they came from a log not known, so a point of this one can't say whether they
   // are final. The numbers held as shown stay, whatever brought them. Keeping a page's is safe,
   // since a page naming no log shows numbers only in a test sandbox, where every number is final.
-  // The same goes for a user row. That doesn't vouch for the ones of a stored record.
+  // The same goes for a user row. A stored record's come once the log stored with them is entered
+  // (see restore and Tabs.#takeStore), and that doesn't vouch for the ones of a store naming no log.
   //
   // Null or undefined names no log, so it enters nothing.
   static enterLog(logId) {
@@ -983,8 +984,11 @@ export default class LocalDatabase {
   }
 
   // Fills the database with what a previous page load left in durable storage, given with the final
-  // point and the place written down with it, and whether this tab leads from that place (see
-  // Tabs.leadsFromStore).
+  // point and the place written down with it, whether this tab leads from that place (see
+  // Tabs.leadsFromStore), and the log the stored numbers come from.
+  //
+  // That log is entered before any stored row or point is taken, so the stored numbers are read by
+  // their own log's point, and those of rows a page of another log brought go (see enterLog).
   //
   // A row only the store holds is filed as stored. A row held already is one a page carried, and
   // which of the two copies stays depends on what the tab is told after this. A copy is safe to
@@ -1036,10 +1040,12 @@ export default class LocalDatabase {
     finalSeq = null,
     cursor = null,
     leadsFromStore = false,
+    logId = null,
   ) {
     const ahead = !leadsFromStore || LocalDatabase.#isStoreAhead(cursor);
 
     LocalDatabase.#carriedPoint = null;
+    LocalDatabase.enterLog(logId);
     LocalDatabase.raiseFinal(finalSeq);
 
     for (const record of records) {
@@ -1143,11 +1149,12 @@ export default class LocalDatabase {
   }
 
   // Takes up the final point the store holds, in place of the one held: the rows held from now on
-  // are the store's, and its point is the one written down with them. A row only a page carried
-  // stays, and a number of its filed under a higher point than the store's moves back beside it as
-  // shown, so a number in a row is still final here. It is one the row held itself, so it is no
-  // newer than the row's values, and it goes again when a stored row without it replaces the row
-  // (see putStored).
+  // are the store's, and its point is the one written down with them. Its log is entered before
+  // this, when the store names one (see Tabs.#takeStore). A row only a page carried stays, and a
+  // number of its filed under a higher point than the store's moves back beside it as shown, so a
+  // number in a row is still final by that point. It is one the row held itself, so it is no newer
+  // than the row's values, and it goes again when a stored row without it replaces the row (see
+  // putStored).
   static takeStoredFinal(finalSeq) {
     LocalDatabase.#finalSeq = finalSeq ?? null;
     LocalDatabase.#dropTypeFinals();

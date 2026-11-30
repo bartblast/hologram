@@ -2650,6 +2650,185 @@ describe("SyncStream", () => {
       assert.isNull(created(TASK, "t1"));
     });
 
+    describe("naming its log", () => {
+      const waiting = (type, id) => LocalDatabase.waitingNumbers(type, id);
+
+      // A row of the log held, with a number filed and one that waits.
+      const holdFromFirstLog = () => {
+        LocalDatabase.enterLog("log-1");
+        LocalDatabase.raiseFinal(1000);
+
+        LocalDatabase.putRow(
+          TASK,
+          LocalDatabase.holdNumbers(TASK, {
+            ...row("t1", 900),
+            server_updated_seq: 1005,
+          }),
+        );
+      };
+
+      for (const reason of ["policy_hash", "gap_too_large"]) {
+        it(`shows no number and drops the held ones when a refill comes from another log (${reason})`, () => {
+          holdFromFirstLog();
+
+          SyncStream.receiveFrame("sync_resync", {reason});
+
+          assert.equal(created(TASK, "t1"), 900);
+
+          SyncStream.receiveFrame("sync_deltas", {
+            ...chunk(TASK, [row("t2", 5)]),
+            log_id: "log-2",
+          });
+
+          assert.equal(LocalDatabase.logId(), "log-2");
+          assert.isNull(LocalDatabase.finalSeq());
+          assert.isNull(created(TASK, "t1"));
+          assert.isNull(waiting(TASK, "t1"));
+          assert.isNull(created(TASK, "t2"));
+
+          SyncStream.receiveFrame("synced", {
+            ...typeMarker(TASK, 10),
+            log_id: "log-2",
+          });
+
+          assert.equal(created(TASK, "t2"), 5);
+        });
+      }
+
+      it("keeps the point and the numbers when a refill comes from the same log", () => {
+        holdFromFirstLog();
+
+        SyncStream.receiveFrame("sync_resync", {reason: "gap_too_large"});
+
+        SyncStream.receiveFrame("sync_deltas", {
+          ...chunk(TASK, [row("t2", 5)]),
+          log_id: "log-1",
+        });
+
+        assert.equal(LocalDatabase.finalSeq(), 1000);
+        assert.equal(created(TASK, "t1"), 900);
+        assert.equal(waiting(TASK, "t1").numbers.server_updated_seq, 1005);
+        assert.equal(created(TASK, "t2"), 5);
+      });
+
+      it("keeps restored numbers when the stream goes on in the stored log", () => {
+        LocalDatabase.restore(
+          [
+            {
+              facts: {},
+              id: "t1",
+              row: row("t1", 8),
+              type: TASK,
+              waiting: {numbers: {server_updated_seq: 15}, own: false},
+            },
+          ],
+          10,
+          "Nzc4LjA",
+          true,
+          "log-1",
+        );
+
+        SyncStream.receiveFrame("sync_deltas", {
+          ...chunk(TASK, [row("t2", 12)]),
+          log_id: "log-1",
+        });
+
+        assert.equal(LocalDatabase.finalSeq(), 10);
+        assert.equal(created(TASK, "t1"), 8);
+        assert.equal(waiting(TASK, "t1").numbers.server_updated_seq, 15);
+      });
+
+      for (const [event, frame] of [
+        ["sync_deltas", chunk(TASK, [row("t2", 5)])],
+        ["synced", allMarker(null)],
+      ]) {
+        it(`keeps the log, the point and the numbers for a frame naming no log (${event})`, () => {
+          holdFromFirstLog();
+
+          SyncStream.receiveFrame(event, frame);
+
+          assert.equal(LocalDatabase.logId(), "log-1");
+          assert.equal(LocalDatabase.finalSeq(), 1000);
+          assert.equal(created(TASK, "t1"), 900);
+          assert.equal(waiting(TASK, "t1").numbers.server_updated_seq, 1005);
+        });
+      }
+
+      for (const reason of ["retention", "cursor"]) {
+        it(`enters the log a refill names after the held one was forgotten (${reason})`, () => {
+          holdFromFirstLog();
+
+          SyncStream.receiveFrame("sync_resync", {reason});
+
+          SyncStream.receiveFrame("sync_deltas", {
+            ...chunk(TASK, [row("t2", 5)]),
+            log_id: "log-2",
+          });
+
+          assert.isNull(created(TASK, "t1"));
+
+          SyncStream.receiveFrame("synced", {
+            ...typeMarker(TASK, 10),
+            log_id: "log-2",
+          });
+
+          assert.equal(LocalDatabase.logId(), "log-2");
+          assert.equal(created(TASK, "t2"), 5);
+        });
+      }
+
+      for (const [event, frame] of [
+        ["sync_deltas", chunk(TASK, [row("t2", 5)])],
+        ["synced", allMarker(10)],
+      ]) {
+        it(`enters the log before the frame is stored (${event})`, () => {
+          LocalDatabase.enterLog("log-1");
+
+          const held = [];
+
+          sinon
+            .stub(Durability, "persistFrame")
+            .callsFake(() => held.push(LocalDatabase.logId()));
+
+          eventSource.listeners[event]({
+            data: JSON.stringify({
+              ...frame,
+              log_id: "log-2",
+              protocol_version: 1,
+            }),
+          });
+
+          assert.deepStrictEqual(held, ["log-2"]);
+        });
+      }
+
+      it("forgets the point and the numbers of another log in a tab that follows", () => {
+        holdFromFirstLog();
+
+        Tabs.receive({
+          event: "sync_deltas",
+          frame: {...chunk(TASK, [row("t2", 5)]), log_id: "log-2"},
+          kind: "frame",
+        });
+
+        assert.equal(LocalDatabase.logId(), "log-2");
+        assert.isNull(LocalDatabase.finalSeq());
+        assert.isNull(created(TASK, "t1"));
+        assert.isNull(created(TASK, "t2"));
+      });
+
+      it("takes the point of a marker naming another log in place of the one held", () => {
+        holdFromFirstLog();
+
+        SyncStream.receiveFrame("synced", {...allMarker(60), log_id: "log-2"});
+
+        assert.equal(LocalDatabase.logId(), "log-2");
+        assert.equal(LocalDatabase.finalSeq(), 60);
+        assert.isNull(created(TASK, "t1"));
+        assert.isNull(waiting(TASK, "t1"));
+      });
+    });
+
     // A follower is handed the leader's frames, and has to hold back what the leader does.
     it("holds the same numbers back in a tab that follows", () => {
       const relay = (event, frame) =>

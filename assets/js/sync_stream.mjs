@@ -393,6 +393,11 @@ export default class SyncStream {
   static receiveFrame(event, frame) {
     switch (event) {
       case "sync_deltas": {
+        // Before the rows are filed, so none of them is judged by a point of another log. Whatever
+        // another log said is forgotten here, for whichever reason the server started over. A frame
+        // naming no log enters none.
+        LocalDatabase.enterLog(frame.log_id);
+
         $.noteServedModel(frame.model_hash);
 
         const written = Deltas.apply(frame.deltas);
@@ -475,7 +480,9 @@ export default class SyncStream {
 
           // A refill keeps how far the numbers are final, since the rows below the point stay held
           // until its markers say which go - unless the log they came from is gone, or the place
-          // naming it can't be read: a log claimed again numbers its saves from the start.
+          // naming it can't be read: a log claimed again numbers its saves from the start. A refill
+          // of any other reason that turns out to come from another log says so with its first
+          // frame (see LocalDatabase.enterLog).
           if (frame.reason === "retention" || frame.reason === "cursor") {
             LocalDatabase.forgetFinal();
           }
@@ -519,6 +526,9 @@ export default class SyncStream {
       // carried a place sends no such key at all, and a rolling deploy can put a new bundle in
       // front of an old node.
       case "synced": {
+        // Before the point the marker names is taken, as for a deltas frame.
+        LocalDatabase.enterLog(frame.log_id);
+
         $.noteServedModel(frame.model_hash);
 
         // What a frame relayed to this tab left, which only the tab storing that frame takes. Kept,

@@ -683,6 +683,11 @@ export default class Durability {
   // point a reload takes up has to hold for every row stored beside it. A point written with an
   // earlier place is lower, which holds back more numbers than it needs to and nothing else.
   //
+  // The log the rows' numbers come from goes down with every frame, one naming no place included: a
+  // tab reading the store mid-fill takes up the numbers its rows wait for, and has to know their
+  // log (see LocalDatabase.restore). It is the one the database holds, which a frame naming a log
+  // entered before its rows were filed. A frame naming none was filed under the log held then.
+  //
   // `landing`, `{appliedSeq, rowKeys}`, is what the frame says about this browser's own batches:
   // every one at or below the number was applied, so its writes naming these rows are in the
   // rows going down beside them (see Batches.land for why the number is enough). The marks go
@@ -715,6 +720,8 @@ export default class Durability {
         }
       : null;
 
+    const logId = LocalDatabase.logId();
+
     const stores = marks === null ? [ENTITIES, META] : [ENTITIES, META, QUEUE];
 
     return Durability.#write(stores, (transaction) => {
@@ -742,8 +749,10 @@ export default class Durability {
         // what lets a client cut off mid-fill come back asking for what it can still honour.
         if (cursor !== null) {
           meta.put(cursor, "cursor");
-          Durability.#putFinal(meta, finalSeq);
+          Durability.#putOrDelete(meta, "finalSeq", finalSeq);
         }
+
+        Durability.#putOrDelete(meta, "logId", logId);
       });
 
       Durability.#putClock(meta);
@@ -887,7 +896,8 @@ export default class Durability {
   // restore refuses them. Answers the stored place, with every stored record, or with
   // `records: null` when the place is the given one or there is none - and the user the store
   // belongs to, since one store serves every user of the browser, each in a group of their own.
-  // The records come with how far the numbers they hold are final, which is written with the place.
+  // The records come with how far the numbers they hold are final, which is written with the place,
+  // and with the log those numbers come from.
   //
   // With the rows comes what the queue records as landed, batch by batch: a stored frame can
   // have landed a batch this tab holds unlanded, and promoted again over rows that already hold
@@ -919,10 +929,12 @@ export default class Durability {
         // time the place's callback runs.
         const owned = meta.get("actorUserId");
         const final = meta.get("finalSeq");
+        const log = meta.get("logId");
         const stored = meta.get("cursor");
 
         owned.onerror = () => reject(owned.error);
         final.onerror = () => reject(final.error);
+        log.onerror = () => reject(log.error);
         stored.onerror = () => reject(stored.error);
 
         stored.onsuccess = () => {
@@ -949,6 +961,7 @@ export default class Durability {
                     landed: landed ?? [],
                     seq,
                   })),
+                  logId: log.result ?? null,
                   owner,
                   records: records ?? [],
                 }),
@@ -972,7 +985,8 @@ export default class Durability {
   // frame ahead is harmless on its own - the rows are newer than the place this tab greets from,
   // and the server sends them again. The store can be behind too, for a tab that read it ahead and
   // leads after another tab's repair. Either way the rows memory holds are written whole, with the
-  // place they stand at, in one transaction, and the server sends what follows that place again.
+  // place they stand at and the log their numbers come from, in one transaction, and the server
+  // sends what follows that place again.
   //
   // Only where they differ. A place is a string, so equal places mean the store already holds
   // exactly what the memory does, and nothing is written - which is the usual case.
@@ -999,6 +1013,8 @@ export default class Durability {
   // Over this user's store it takes up the current claim, since it leaves the store matching this
   // tab, or starts over from it.
   static async repair(records, cursor, finalSeq = null) {
+    const logId = LocalDatabase.logId();
+
     let placeless = false;
 
     await Durability.#write([ENTITIES, META], (transaction) => {
@@ -1030,7 +1046,8 @@ export default class Durability {
             }
 
             meta.put(cursor, "cursor");
-            Durability.#putFinal(meta, finalSeq);
+            Durability.#putOrDelete(meta, "finalSeq", finalSeq);
+            Durability.#putOrDelete(meta, "logId", logId);
             Durability.#putClock(meta);
           };
         },
@@ -1141,6 +1158,7 @@ export default class Durability {
         loaded.finalSeq,
         loaded.cursor,
         leadsFromStore,
+        loaded.logId,
       );
     }
 
@@ -1420,6 +1438,7 @@ export default class Durability {
       clock,
       cursor,
       finalSeq,
+      logId,
       queued,
       records,
       storedPairKeys,
@@ -1431,6 +1450,7 @@ export default class Durability {
       Durability.#request(meta.get("clock")),
       Durability.#request(meta.get("cursor")),
       Durability.#request(meta.get("finalSeq")),
+      Durability.#request(meta.get("logId")),
       Durability.#request(queue.getAll()),
       Durability.#request(entities.getAll()),
       Durability.#request(meta.getAllKeys(pairKeys)),
@@ -1444,6 +1464,7 @@ export default class Durability {
       clock: clock ?? 0,
       cursor: cursor ?? null,
       finalSeq: finalSeq ?? null,
+      logId: logId ?? null,
       queue: queued ?? [],
       records: records ?? [],
       replicas: Object.fromEntries(
@@ -1635,8 +1656,9 @@ export default class Durability {
     };
   }
 
-  // What is stored ON BEHALF OF THE SERVER, gone: the rows and the place they are dated at. Shared
-  // by the resync path, which means it deliberately, and by the failure path, which has no choice.
+  // What is stored ON BEHALF OF THE SERVER, gone: the rows, the place they are dated at, and what
+  // says how to read their numbers. Shared by the resync path, which means it deliberately, and by
+  // the failure path, which has no choice.
   //
   // The queue is deliberately not touched by either. A batch waiting to go out is this browser's
   // own work rather than a copy of the server's, so neither the server replacing what it says nor
@@ -1645,15 +1667,16 @@ export default class Durability {
     transaction.objectStore(ENTITIES).clear();
     transaction.objectStore(META).delete("cursor");
     transaction.objectStore(META).delete("finalSeq");
+    transaction.objectStore(META).delete("logId");
   }
 
-  // A place told with no final point - a server of a build from before it, or a point forgotten
-  // since - takes away the one stored with an earlier place.
-  static #putFinal(meta, finalSeq) {
-    if (finalSeq === null) {
-      meta.delete("finalSeq");
+  // A final point or a log id that isn't known - a server of a build from before it, or one
+  // forgotten since - takes away the one stored before: it says nothing about the rows stored now.
+  static #putOrDelete(meta, key, value) {
+    if (value === null) {
+      meta.delete(key);
     } else {
-      meta.put(finalSeq, "finalSeq");
+      meta.put(value, key);
     }
   }
 
