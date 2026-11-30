@@ -404,6 +404,14 @@ export default class Hologram {
       );
     }
 
+    // Still set when the render above raised, perhaps before it reached the target.
+    const isLeftForPreviousUser =
+      Hologram.dataLayer?.isRenderedForPreviousUser ?? false;
+
+    if (isLeftForPreviousUser && !ComponentRegistry.isDerivedCurrent(target)) {
+      Renderer.refreshSessionUser(target);
+    }
+
     // The last render computed the target's derived fields from the rows it saw, and a frame may
     // have changed them while its own render waits for an animation frame. And a target that left
     // the page is one no render reaches any more, while its state or the rows it reads can change.
@@ -411,7 +419,15 @@ export default class Hologram {
       Hologram.dataLayer?.rowsChangedSinceRender() ||
       !ComponentRegistry.isDerivedCurrent(target)
     ) {
-      Renderer.refreshDerived(target);
+      try {
+        Renderer.refreshDerived(target);
+      } catch (error) {
+        // A field that can't be computed for the new user is one reason the page can't render, which
+        // doesn't stop the action (see #renderForNewUser).
+        if (!isLeftForPreviousUser) {
+          throw error;
+        }
+      }
     }
 
     const componentModule = ComponentRegistry.getComponentModule(target);
@@ -3440,9 +3456,10 @@ export default class Hologram {
   // user's props (see DataLayer.isRenderedForPreviousUser).
   //
   // A render that raises doesn't stop the action, which may be the one that leaves a page that can't
-  // render for the new user, say after a logout (see #processActionResult). The render the move
-  // scheduled raises the same error, unless it stands down for a navigation, and only once the tab
-  // is shown when it's hidden.
+  // render for the new user, say after a logout (see #processActionResult). A target it wasn't done
+  // with has the session user it takes from the context read again (see
+  // Renderer.refreshSessionUser). The render the move scheduled raises the same error, unless it
+  // stands down for a navigation, and only once the tab is shown when it's hidden.
   static #renderForNewUser() {
     try {
       Hologram.render();

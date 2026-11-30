@@ -315,6 +315,41 @@ export default class Renderer {
     ComponentRegistry.putComponentDerived(cid, derived);
   }
 
+  // Reads the session user again for the props of the target that take it from the context, when the
+  // render for a new user raised before it was done with the target. A prop the parent's template
+  // set is left as it was, since only the parent's render can set it. A page takes nothing from the
+  // context.
+  // Deps: [:maps.get/2]
+  static refreshSessionUser(cid) {
+    const moduleProxy = Interpreter.moduleProxy(
+      ComponentRegistry.getComponentModule(cid),
+    );
+
+    if (
+      !globalThis.Hologram.sync?.userEntity ||
+      !("__props__/0" in moduleProxy)
+    ) {
+      return;
+    }
+
+    const context = Type.map([
+      [
+        Type.tuple([Type.alias("Hologram"), Type.atom("user")]),
+        Hologram.dataLayer.sessionUser(),
+      ],
+    ]);
+
+    const props = Erlang_Maps["get/2"](
+      Type.atom("props"),
+      ComponentRegistry.getComponentStruct(cid),
+    );
+
+    ComponentRegistry.putComponentProps(
+      cid,
+      Renderer.#injectPropsFromContext(props, moduleProxy, context),
+    );
+  }
+
   // Based on render_tree/3
   //
   // WARNING: on navigation the server ships this client the same render as an evaluated tree
