@@ -318,16 +318,20 @@ defmodule Hologram.DBTest do
       assert Enum.map(children, & &1.id) == [DBConnection.ConnectionPool]
     end
 
-    test "adds the schema reconciliation boot step in dev" do
+    test "adds the schema reconciliation and local database rebuild boot steps in dev" do
       System.put_env("HOLOGRAM_ENV", "dev")
       on_exit(fn -> System.delete_env("HOLOGRAM_ENV") end)
 
       {:ok, {_flags, children}} = init([])
 
-      assert Enum.map(children, & &1.id) == [DBConnection.ConnectionPool, :schema_reconciliation]
+      assert Enum.map(children, & &1.id) == [
+               DBConnection.ConnectionPool,
+               :schema_reconciliation,
+               :local_database_rebuild
+             ]
     end
 
-    test "adds the migration apply boot step outside dev and test" do
+    test "adds the migration apply and local database rebuild boot steps outside dev and test" do
       System.put_env("HOLOGRAM_ENV", "prod")
       on_exit(fn -> System.delete_env("HOLOGRAM_ENV") end)
 
@@ -346,7 +350,11 @@ defmodule Hologram.DBTest do
 
       {:ok, {_flags, children}} = init([])
 
-      assert Enum.map(children, & &1.id) == [DBConnection.ConnectionPool, :migrations]
+      assert Enum.map(children, & &1.id) == [
+               DBConnection.ConnectionPool,
+               :migrations,
+               :local_database_rebuild
+             ]
     end
   end
 

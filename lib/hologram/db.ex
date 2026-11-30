@@ -27,6 +27,7 @@ defmodule Hologram.DB do
   alias Hologram.Query.Stage
   alias Hologram.Reflection
   alias Hologram.SQLError
+  alias Hologram.Sync.Rebuild
   alias Hologram.Test.DatabaseBootstrap.Connection, as: ProbeConnection
   alias Hologram.WriteError
 
@@ -1050,19 +1051,29 @@ defmodule Hologram.DB do
     # TODO(#1696): {Postgrex, postgrex_opts} again, see Hologram.DB.Protocol.
     pool_child = {Protocol, postgrex_opts}
 
+    rebuild_child = %{id: :local_database_rebuild, start: {Rebuild, :at_boot, []}}
+
     # The environment selects the schema mechanism: dev converges from the model, test
     # manages its schema from the test helpers, and every other env applies the
     # migration history.
     children =
       case Hologram.env() do
         :dev ->
-          [pool_child, %{id: :schema_reconciliation, start: {__MODULE__, :reconcile_at_boot, []}}]
+          [
+            pool_child,
+            %{id: :schema_reconciliation, start: {__MODULE__, :reconcile_at_boot, []}},
+            rebuild_child
+          ]
 
         :test ->
           [pool_child]
 
         _env ->
-          [pool_child, %{id: :migrations, start: {__MODULE__, :migrate_at_boot, []}}]
+          [
+            pool_child,
+            %{id: :migrations, start: {__MODULE__, :migrate_at_boot, []}},
+            rebuild_child
+          ]
       end
 
     Supervisor.init(children, strategy: :one_for_one)
