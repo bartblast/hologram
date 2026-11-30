@@ -144,6 +144,28 @@ defmodule Hologram.AuthTest do
     }
   end
 
+  # The log's entries for the given user's grants, in order, as {op, authority, actor id}.
+  defp oplog_authorities(user_id) do
+    statement = """
+    SELECT "op", "authority", "actor_id"
+    FROM "hologram_system"."oplog"
+    WHERE "type" = 'Hologram.Auth.RoleGrant' AND "data"->>'user_id' = $1
+    ORDER BY "seq"
+    """
+
+    {:ok, %{rows: rows}} = Connection.query(statement, [user_id])
+
+    Enum.map(rows, fn [op, authority, actor_id] ->
+      {op, authority, Codec.decode(actor_id, :id)}
+    end)
+  end
+
+  defp last_oplog_authority(user_id) do
+    user_id
+    |> oplog_authorities()
+    |> List.last()
+  end
+
   defp revocation_effects do
     select_sql = """
     SELECT "type", "entity_id"
@@ -2787,6 +2809,13 @@ defmodule Hologram.AuthTest do
 
       assert grant_rows(user.id) == []
     end
+
+    test "records the server outside a session" do
+      user = create_user("grant-authority-1-user@example.com")
+
+      grant_role(user, Role.Module1)
+      assert last_oplog_authority(user.id) == {"put_entity", "server", nil}
+    end
   end
 
   describe "grant_role/4" do
@@ -2939,6 +2968,67 @@ defmodule Hologram.AuthTest do
       end
 
       assert grant_rows(user.id) == []
+    end
+
+    test "records trust and the user for a trust claim" do
+      actor = create_user("grant-authority-2-actor@example.com")
+      user = create_user("grant-authority-2-user@example.com")
+      resource = create_resource()
+
+      Context.with_actor(actor.id, fn -> grant_role(user, :owner, resource, trust: true) end)
+
+      assert last_oplog_authority(user.id) == {"put_entity", "trust", actor.id}
+    end
+
+    test "records trust and no user for a trust claim as a visitor" do
+      user = create_user("grant-authority-3-user@example.com")
+      resource = create_resource()
+
+      Context.with_actor(nil, fn -> grant_role(user, :owner, resource, trust: true) end)
+
+      assert last_oplog_authority(user.id) == {"put_entity", "trust", nil}
+    end
+
+    test "records trust and no user for a trust claim under a user id no user entity can have" do
+      user = create_user("grant-authority-4-user@example.com")
+      resource = create_resource()
+
+      Context.with_actor(7, fn -> grant_role(user, :owner, resource, trust: true) end)
+
+      assert last_oplog_authority(user.id) == {"put_entity", "trust", nil}
+    end
+
+    test "records the server for a trust claim outside a session" do
+      user = create_user("grant-authority-5-user@example.com")
+      resource = create_resource()
+
+      grant_role(user, :owner, resource, trust: true)
+      assert last_oplog_authority(user.id) == {"put_entity", "server", nil}
+    end
+
+    test "records trust and the user for a trust claim on a whole type" do
+      actor = create_user("grant-authority-6-actor@example.com")
+      user = create_user("grant-authority-6-user@example.com")
+
+      Context.with_actor(actor.id, fn -> grant_role(user, :owner, Module1, trust: true) end)
+
+      assert last_oplog_authority(user.id) == {"put_entity", "trust", actor.id}
+    end
+
+    test "records trust and the user for a trust claim on a global role" do
+      actor = create_user("grant-authority-7-actor@example.com")
+      user = create_user("grant-authority-7-user@example.com")
+
+      Context.with_actor(actor.id, fn -> grant_role(user, Role.Module1, :global, trust: true) end)
+
+      assert last_oplog_authority(user.id) == {"put_entity", "trust", actor.id}
+    end
+
+    test "records the server for a trust claim on a global role outside a session" do
+      user = create_user("grant-authority-8-user@example.com")
+
+      grant_role(user, Role.Module1, :global, trust: true)
+      assert last_oplog_authority(user.id) == {"put_entity", "server", nil}
     end
   end
 
@@ -3246,6 +3336,52 @@ defmodule Hologram.AuthTest do
         grant_role(user, :owner, %Module1{id: "nope"})
       end
     end
+
+    test "records the rules and the user" do
+      actor = create_user("grant-authority-9-actor@example.com")
+      user = create_user("grant-authority-9-user@example.com")
+      resource = create_resource()
+
+      grant_role(actor, :owner, resource)
+
+      Context.with_actor(actor.id, fn -> grant_role(user, :editor, resource) end)
+
+      assert last_oplog_authority(user.id) == {"put_entity", "rules", actor.id}
+    end
+
+    test "records the server outside a session" do
+      user = create_user("grant-authority-10-user@example.com")
+      resource = create_resource()
+
+      grant_role(user, :owner, resource)
+      assert last_oplog_authority(user.id) == {"put_entity", "server", nil}
+    end
+
+    test "records the server in without_session/1 inside a session" do
+      actor = create_user("grant-authority-11-actor@example.com")
+      user = create_user("grant-authority-11-user@example.com")
+      resource = create_resource()
+
+      Context.with_actor(actor.id, fn ->
+        Context.without_session(fn -> grant_role(user, :owner, resource) end)
+      end)
+
+      assert last_oplog_authority(user.id) == {"put_entity", "server", nil}
+    end
+
+    test "records the server on a whole type outside a session" do
+      user = create_user("grant-authority-12-user@example.com")
+
+      grant_role(user, :owner, Module1)
+      assert last_oplog_authority(user.id) == {"put_entity", "server", nil}
+    end
+
+    test "records the server on a global role outside a session" do
+      user = create_user("grant-authority-13-user@example.com")
+
+      grant_role(user, Role.Module1, :global)
+      assert last_oplog_authority(user.id) == {"put_entity", "server", nil}
+    end
   end
 
   describe "apply_grant_write/3" do
@@ -3489,6 +3625,73 @@ defmodule Hologram.AuthTest do
       assert_error Hologram.AccessDeniedError, expected_msg, fn ->
         apply_grant_write(grant, creator.id, created)
       end
+    end
+
+    test "records the rules and the acting user" do
+      granter = create_user("apply-grant-authority-1-granter@example.com")
+      user = create_user("apply-grant-authority-1-user@example.com")
+      resource = create_resource()
+
+      grant_role(granter, :owner, resource)
+
+      grant =
+        grant_struct(
+          entity_type: Module1,
+          granted_by_id: granter.id,
+          entity_id: resource.id,
+          role: :editor,
+          user_id: user.id
+        )
+
+      Context.with_actor(granter.id, fn ->
+        apply_grant_write(grant, granter.id, MapSet.new())
+      end)
+
+      assert oplog_authorities(user.id) == [{"put_entity", "rules", granter.id}]
+    end
+
+    test "records the creator's grant and the acting user" do
+      creator = create_user("apply-grant-authority-2-creator@example.com")
+      resource = create_resource()
+
+      grant =
+        grant_struct(
+          entity_type: Module1,
+          granted_by_id: creator.id,
+          entity_id: resource.id,
+          role: :maintainer,
+          user_id: creator.id
+        )
+
+      created = MapSet.new([{Module1, resource.id}])
+
+      Context.with_actor(creator.id, fn -> apply_grant_write(grant, creator.id, created) end)
+
+      assert oplog_authorities(creator.id) == [{"put_entity", "creator_grant", creator.id}]
+    end
+
+    # The rules judge any other grant on a row the batch created.
+    test "records the rules for a grant to another user on a row the batch created" do
+      creator = create_user("apply-grant-authority-3-creator@example.com")
+      user = create_user("apply-grant-authority-3-user@example.com")
+      resource = create_resource()
+
+      grant_role(creator, :owner, resource)
+
+      grant =
+        grant_struct(
+          entity_type: Module1,
+          granted_by_id: creator.id,
+          entity_id: resource.id,
+          role: :editor,
+          user_id: user.id
+        )
+
+      created = MapSet.new([{Module1, resource.id}])
+
+      Context.with_actor(creator.id, fn -> apply_grant_write(grant, creator.id, created) end)
+
+      assert oplog_authorities(user.id) == [{"put_entity", "rules", creator.id}]
     end
   end
 
@@ -3822,6 +4025,15 @@ defmodule Hologram.AuthTest do
 
       assert [_grant] = grant_rows(user.id)
     end
+
+    test "records the server outside a session" do
+      user = create_user("revoke-authority-14-user@example.com")
+
+      grant_role(user, Role.Module1)
+
+      revoke_role(user, Role.Module1)
+      assert last_oplog_authority(user.id) == {"del_entity", "server", nil}
+    end
   end
 
   describe "revoke_role/4" do
@@ -3944,6 +4156,81 @@ defmodule Hologram.AuthTest do
       end
 
       assert [_grant] = grant_rows(user.id)
+    end
+
+    test "records trust and the user for a trust claim" do
+      actor = create_user("revoke-authority-15-actor@example.com")
+      user = create_user("revoke-authority-15-user@example.com")
+      resource = create_resource()
+
+      grant_role(user, :owner, resource)
+
+      Context.with_actor(actor.id, fn -> revoke_role(user, :owner, resource, trust: true) end)
+
+      assert last_oplog_authority(user.id) == {"del_entity", "trust", actor.id}
+    end
+
+    test "records trust and no user for a trust claim as a visitor" do
+      user = create_user("revoke-authority-16-user@example.com")
+      resource = create_resource()
+
+      grant_role(user, :owner, resource)
+
+      Context.with_actor(nil, fn -> revoke_role(user, :owner, resource, trust: true) end)
+
+      assert last_oplog_authority(user.id) == {"del_entity", "trust", nil}
+    end
+
+    test "records trust and no user for a trust claim under a user id no user entity can have" do
+      user = create_user("revoke-authority-17-user@example.com")
+      resource = create_resource()
+
+      grant_role(user, :owner, resource)
+
+      Context.with_actor(7, fn -> revoke_role(user, :owner, resource, trust: true) end)
+
+      assert last_oplog_authority(user.id) == {"del_entity", "trust", nil}
+    end
+
+    test "records the server for a trust claim outside a session" do
+      user = create_user("revoke-authority-18-user@example.com")
+      resource = create_resource()
+
+      grant_role(user, :owner, resource)
+
+      revoke_role(user, :owner, resource, trust: true)
+      assert last_oplog_authority(user.id) == {"del_entity", "server", nil}
+    end
+
+    test "records trust and the user for a trust claim on a whole type" do
+      actor = create_user("revoke-authority-19-actor@example.com")
+      user = create_user("revoke-authority-19-user@example.com")
+
+      grant_role(user, :owner, Module1)
+
+      Context.with_actor(actor.id, fn -> revoke_role(user, :owner, Module1, trust: true) end)
+
+      assert last_oplog_authority(user.id) == {"del_entity", "trust", actor.id}
+    end
+
+    test "records trust and the user for a trust claim on a global role" do
+      actor = create_user("revoke-authority-20-actor@example.com")
+      user = create_user("revoke-authority-20-user@example.com")
+
+      grant_role(user, Role.Module1)
+
+      Context.with_actor(actor.id, fn -> revoke_role(user, Role.Module1, :global, trust: true) end)
+
+      assert last_oplog_authority(user.id) == {"del_entity", "trust", actor.id}
+    end
+
+    test "records the server for a trust claim on a global role outside a session" do
+      user = create_user("revoke-authority-21-user@example.com")
+
+      grant_role(user, Role.Module1)
+
+      revoke_role(user, Role.Module1, :global, trust: true)
+      assert last_oplog_authority(user.id) == {"del_entity", "server", nil}
     end
   end
 
@@ -4190,6 +4477,72 @@ defmodule Hologram.AuthTest do
         Context.with_actor(granter.id, fn -> revoke_role(user, :owner, Module1) end)
       end
     end
+
+    test "records the rules and the user" do
+      actor = create_user("revoke-authority-22-actor@example.com")
+      user = create_user("revoke-authority-22-user@example.com")
+      resource = create_resource()
+
+      grant_role(actor, :owner, resource)
+      grant_role(user, :editor, resource)
+
+      Context.with_actor(actor.id, fn -> revoke_role(user, :editor, resource) end)
+
+      assert last_oplog_authority(user.id) == {"del_entity", "rules", actor.id}
+    end
+
+    test "records the rules and the user for a user's own role" do
+      user = create_user("revoke-authority-23-user@example.com")
+      resource = create_resource()
+
+      grant_role(user, :editor, resource)
+
+      Context.with_actor(user.id, fn -> revoke_role(user, :editor, resource) end)
+
+      assert last_oplog_authority(user.id) == {"del_entity", "rules", user.id}
+    end
+
+    test "records the server outside a session" do
+      user = create_user("revoke-authority-24-user@example.com")
+      resource = create_resource()
+
+      grant_role(user, :owner, resource)
+
+      revoke_role(user, :owner, resource)
+      assert last_oplog_authority(user.id) == {"del_entity", "server", nil}
+    end
+
+    test "records the server in without_session/1 inside a session" do
+      actor = create_user("revoke-authority-25-actor@example.com")
+      user = create_user("revoke-authority-25-user@example.com")
+      resource = create_resource()
+
+      grant_role(user, :owner, resource)
+
+      Context.with_actor(actor.id, fn ->
+        Context.without_session(fn -> revoke_role(user, :owner, resource) end)
+      end)
+
+      assert last_oplog_authority(user.id) == {"del_entity", "server", nil}
+    end
+
+    test "records the server on a whole type outside a session" do
+      user = create_user("revoke-authority-26-user@example.com")
+
+      grant_role(user, :owner, Module1)
+
+      revoke_role(user, :owner, Module1)
+      assert last_oplog_authority(user.id) == {"del_entity", "server", nil}
+    end
+
+    test "records the server on a global role outside a session" do
+      user = create_user("revoke-authority-27-user@example.com")
+
+      grant_role(user, Role.Module1)
+
+      revoke_role(user, Role.Module1, :global)
+      assert last_oplog_authority(user.id) == {"del_entity", "server", nil}
+    end
   end
 
   describe "apply_revocation_write/2" do
@@ -4272,6 +4625,34 @@ defmodule Hologram.AuthTest do
       assert_error Hologram.AccessDeniedError, expected_msg, fn ->
         apply_revocation_write(grant, nil)
       end
+    end
+
+    test "records the rules and the acting user" do
+      owner = create_user("apply-revocation-authority-1-owner@example.com")
+      editor = create_user("apply-revocation-authority-1-editor@example.com")
+      resource = create_resource()
+
+      grant_role(owner, :owner, resource)
+      grant_role(editor, :editor, resource)
+
+      grant = held_grant(editor.id)
+
+      Context.with_actor(owner.id, fn -> apply_revocation_write(grant, owner.id) end)
+
+      assert last_oplog_authority(editor.id) == {"del_entity", "rules", owner.id}
+    end
+
+    test "records the rules and the acting user for a user's own row" do
+      editor = create_user("apply-revocation-authority-2-editor@example.com")
+      resource = create_resource()
+
+      grant_role(editor, :editor, resource)
+
+      grant = held_grant(editor.id)
+
+      Context.with_actor(editor.id, fn -> apply_revocation_write(grant, editor.id) end)
+
+      assert last_oplog_authority(editor.id) == {"del_entity", "rules", editor.id}
     end
   end
 
