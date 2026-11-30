@@ -7084,8 +7084,7 @@ describe("Hologram", () => {
         sinon.assert.calledOnce(reloadStub);
       });
 
-      // The entry's snapshot may be the other query string's.
-      it("doesn't ask the next document to restore the shared id's snapshot", async () => {
+      it("asks the next document to restore the snapshot of an entry sharing the id", async () => {
         const originalState = history.state;
         replaceStateStub.restore();
         history.replaceState("history-same-page", null);
@@ -7093,7 +7092,7 @@ describe("Hologram", () => {
         try {
           await Hologram.handlePopstateEvent({state: "history-same-page"});
 
-          assert.isFalse(Hologram.wasReloadedForHistoryEntry());
+          assert.isTrue(Hologram.wasReloadedForHistoryEntry());
         } finally {
           history.replaceState(originalState, null);
           replaceStateStub = sinon.stub(history, "replaceState");
@@ -9520,7 +9519,6 @@ describe("Hologram", () => {
       });
 
       it("of another id, noting it for the next document", () => {
-        globalThis.Hologram._documentState = "entry-of-the-document";
         history.replaceState("entry-moved-to", null, "/search?tab=2");
 
         Hologram.listenForPopstate();
@@ -9529,18 +9527,19 @@ describe("Hologram", () => {
         assert.isTrue(Hologram.wasReloadedForHistoryEntry());
       });
 
-      // The snapshot under the shared id can be the document's own entry's, of another query string.
-      it("sharing the document's id, without noting it", () => {
+      // The snapshot is the entry's own, as it is kept under the entry's URL too. The inline script
+      // used to tell the document's own id this way, for a reload that noted nothing.
+      it("sharing the document's id, noting it for the next document", () => {
         globalThis.Hologram._documentState = "entry-of-the-page";
         history.replaceState("entry-of-the-page", null, "/search?tab=2");
 
         Hologram.listenForPopstate();
 
         sinon.assert.calledOnce(reloadStub);
-        assert.isFalse(Hologram.wasReloadedForHistoryEntry());
+        assert.isTrue(Hologram.wasReloadedForHistoryEntry());
       });
 
-      it("sharing the document's id, on a further Back", () => {
+      it("sharing the document's id, on a further Back, noting it too", () => {
         globalThis.Hologram._documentState = "entry-of-the-page";
         history.replaceState("entry-moved-to", null, "/search?tab=2");
 
@@ -9551,6 +9550,15 @@ describe("Hologram", () => {
         onPopstate()();
 
         sinon.assert.calledTwice(reloadStub);
+        assert.isTrue(Hologram.wasReloadedForHistoryEntry());
+      });
+
+      it("with no id, without noting it", () => {
+        history.replaceState(null, null, "/search?tab=2");
+
+        Hologram.listenForPopstate();
+
+        sinon.assert.calledOnce(reloadStub);
         assert.isFalse(Hologram.wasReloadedForHistoryEntry());
       });
     });

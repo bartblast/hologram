@@ -1356,31 +1356,17 @@ export default class Hologram {
     }
 
     if (globalThis.Hologram._missedPopstate) {
-      // Entries of one page can share an id and differ in their query string, and the snapshot
-      // under that id can be the other entry's. So an entry with this document's id gets a plain
-      // reload, as in handlePopstateEvent.
-      const reload = () => {
-        if (
-          typeof history.state === "string" &&
-          history.state === globalThis.Hologram._documentState
-        ) {
-          Hologram.reloadBrowserLocation();
-        } else {
-          $.reloadHistoryEntry();
-        }
-      };
-
       // This document never boots, so a further Back only has to reload into its own entry. So
       // does a return from the back/forward cache, when another navigation cancelled the reload.
-      window.addEventListener("popstate", reload);
+      window.addEventListener("popstate", () => $.reloadHistoryEntry());
 
       window.addEventListener("pageshow", (event) => {
         if (event.persisted) {
-          reload();
+          $.reloadHistoryEntry();
         }
       });
 
-      reload();
+      $.reloadHistoryEntry();
 
       return false;
     }
@@ -2078,15 +2064,15 @@ export default class Hologram {
       const staysOnPage = takesPageId || event.state === $.historyId;
 
       // Those entries can differ in their query string, which the page's first render can depend
-      // on. Before that render nothing has handled the change, so the server renders the entry.
-      // A plain reload: entries of one page can share an id, so a snapshot may be the other's.
+      // on. Before that render nothing has handled the change, so the entry is reloaded, and its
+      // snapshot restored when it has one.
       if (
         staysOnPage &&
         Hologram.virtualDocument === null &&
         $.documentUrl !== null &&
         entryUrl !== $.documentUrl
       ) {
-        Hologram.reloadBrowserLocation();
+        $.reloadHistoryEntry();
         return;
       }
 
