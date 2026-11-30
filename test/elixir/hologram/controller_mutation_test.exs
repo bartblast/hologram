@@ -20,6 +20,7 @@ defmodule Hologram.ControllerMutationTest do
   alias Hologram.Runtime.Session
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module19
+  alias Hologram.Test.Fixtures.Entity.Module20
   alias Hologram.Test.Fixtures.Mutation.Module1, as: MutationModule1
   alias Hologram.Test.Fixtures.Mutation.Module2, as: MutationModule2
 
@@ -61,6 +62,12 @@ defmodule Hologram.ControllerMutationTest do
     }
   end
 
+  defp create_counter(count) do
+    %{count: count}
+    |> Module20.new()
+    |> DB.create!()
+  end
+
   defp create_user(email) do
     %{email: email}
     |> Module14.new()
@@ -78,6 +85,7 @@ defmodule Hologram.ControllerMutationTest do
       )
 
     raw = %{
+      "batch_id" => Entity.generate_id(),
       "instance_id" => @instance_id,
       "model_hash" => Keyword.get(opts, :model_hash, Model.hash()),
       "replica_id" => replica_id,
@@ -88,6 +96,16 @@ defmodule Hologram.ControllerMutationTest do
     # A nil token means the batch carries none at all, which is what a client that was never given
     # an identity would send - not a batch carrying the key with nothing in it.
     if replica_token, do: Map.put(raw, "replica_token", replica_token), else: raw
+  end
+
+  defp move_write(counter) do
+    %{
+      "op" => "update",
+      "type" => inspect(Module20),
+      "id" => counter.id,
+      "deltas" => %{"count" => 1},
+      "stamp" => System.os_time(:millisecond) * 1024
+    }
   end
 
   # Scoped to the batch by its own mutation_ref rather than reading the whole table: the oplog is
@@ -139,6 +157,17 @@ defmodule Hologram.ControllerMutationTest do
   defp put_csrf_header(conn, token), do: Plug.Conn.put_req_header(conn, "x-csrf-token", token)
 
   defp session_of(user_id), do: Map.put(@anonymous_session, :hologram_user_id, user_id)
+
+  # The batch as a browser sends it again after a 403: the same batch under the pair it was handed.
+  defp under_new_pair(raw, session_id, user_id) do
+    replica_id = Entity.generate_id()
+
+    %{
+      raw
+      | "replica_id" => replica_id,
+        "replica_token" => ReplicaIdentity.issue(replica_id, session_id, user_id)
+    }
+  end
 
   describe "handle_mutation_request/1" do
     test "applies a batch and answers confirmed" do
@@ -343,6 +372,55 @@ defmodule Hologram.ControllerMutationTest do
              }
 
       assert EntityOperations.get(MutationModule1, id).priority == 5
+    end
+
+    test "answers a signed-in user's batch from its record once the signing key has changed" do
+      user = create_user("key-changed@example.com")
+      row = create_counter(10)
+      session = session_of(user.id)
+      replica_id = Entity.generate_id()
+      raw = envelope([move_write(row)], replica_id: replica_id)
+
+      first = post_batch(raw, session)
+
+      # What a stored token reads as after the key changes: genuine once, signed with another key.
+      stale_token =
+        "z"
+        |> String.duplicate(64)
+        |> Phoenix.Token.sign("hologram replica identity", {replica_id, {:user, user.id}})
+
+      refused = post_batch(%{raw | "replica_token" => stale_token}, session)
+      resent = post_batch(under_new_pair(raw, @hologram_session_id, user.id), session)
+
+      assert first.status == 200
+      assert refused.status == 403
+      assert resent.status == 200
+
+      first_answer = Jason.decode!(first.resp_body)
+
+      assert Jason.decode!(resent.resp_body) == Map.put(first_answer, "other_replica", true)
+
+      assert EntityOperations.get(Module20, row.id).count == 11
+    end
+
+    test "answers a visitor's batch from its record once their session is gone" do
+      row = create_counter(10)
+      raw = envelope([move_write(row)])
+      new_session = %{@anonymous_session | hologram_session_id: "new-session-id"}
+
+      first = post_batch(raw)
+      refused = post_batch(raw, new_session)
+      resent = post_batch(under_new_pair(raw, "new-session-id", nil), new_session)
+
+      assert first.status == 200
+      assert refused.status == 403
+      assert resent.status == 200
+
+      first_answer = Jason.decode!(first.resp_body)
+
+      assert Jason.decode!(resent.resp_body) == Map.put(first_answer, "other_replica", true)
+
+      assert EntityOperations.get(Module20, row.id).count == 11
     end
 
     test "answers a batch built against another model with no write" do

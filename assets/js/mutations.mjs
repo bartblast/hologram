@@ -21,6 +21,7 @@ export default class Mutations {
   static buildPayload(batch) {
     return {
       actor_user_id: batch.actorUserId,
+      batch_id: batch.id,
       instance_id: App.instanceId,
       model_hash: globalThis.Hologram.sync.modelHash,
       replica_id: Replica.id,
@@ -33,13 +34,18 @@ export default class Mutations {
   // Answers what the server said about a batch, in one of three shapes:
   //
   //   {status: "confirmed", dropped, kept} - applied; dropped names the values that LOST and
-  //                                          kept the ones standing in their place
+  //                                          kept the ones standing in their place, with the log
+  //                                          their numbers come from as log_id, when it is known
   //   {status: "rejected", write, reason}  - refused; reason is a serialized term
   //   {status: "failed", httpStatus}       - no verdict at all, so the batch is still pending
   //
   // A confirmation is handed back exactly as it arrived. Both of its maps are keyed by the
   // write's position as a string, and their values are wire spellings - the same shape a frame
   // carries - so nothing here has to know what a column holds in order to pass it on.
+  //
+  // A confirmed answer also carries `other_replica: true` when the server answered it from a record
+  // of another replica, which is a batch resent after a switch of identity. Its rows are the
+  // stream's to bring then (see Batches.settle).
   //
   // The third is not a rejection and must never be treated as one: a 403 says the identity was
   // refused before the writes were read, and a network failure says nothing was read at all. What

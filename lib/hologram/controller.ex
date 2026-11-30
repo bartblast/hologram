@@ -880,8 +880,8 @@ defmodule Hologram.Controller do
   # A batch applies as the session's user, and a tab that hasn't heard of a login yet can still send
   # what the previous user wrote. A visitor's replica token keeps verifying after they sign in, so
   # the token can't catch this. This and a stream that hasn't recorded the login answer 409 rather
-  # than 403, since a 403 makes the client replace its pair, and a batch resent under a new pair
-  # has no record on the server to be answered from.
+  # than 403, since a 403 makes the client replace its replica id and token, and neither of these
+  # two is about them.
   defp batch_of_session_user?(conn) do
     session_owner =
       conn
@@ -1177,8 +1177,9 @@ defmodule Hologram.Controller do
   end
 
   # The fields describing a page that the first page's boot data and a navigation's payload share.
-  # The acting user and the rows the render read are plain JSON, which the data layer reads as it
-  # is, so they are nested as they are rather than serialized as terms.
+  # The acting user, the rows the render read, the point it read them at and the id of the log the
+  # point is from are plain JSON, which the data layer reads as it is, so they are nested as they
+  # are rather than serialized as terms.
   #
   # The acting user goes twice. As exact text (see Auth.owner_key/1), it names whose rows and queued
   # writes the browser holds, and two users of the same browser must stay apart there whatever their
@@ -1207,6 +1208,8 @@ defmodule Hologram.Controller do
       syncCountTypes: mount_data.sync_count_types,
       syncCounts: mount_data.sync_counts,
       syncLazyKeys: mount_data.sync_lazy_keys,
+      syncLogId: mount_data.sync_log_id,
+      syncPoint: mount_data.sync_point,
       syncRows: mount_data.sync_rows
     }
   end

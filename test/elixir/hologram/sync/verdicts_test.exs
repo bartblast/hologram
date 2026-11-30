@@ -13,8 +13,8 @@ defmodule Hologram.Sync.VerdictsTest do
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module5, as: PolicyModule5
-  alias Hologram.Test.Fixtures.Policy.Module64, as: LazyPolicy
   alias Hologram.Test.Fixtures.Policy.Module65, as: LazyChild
+  alias Hologram.Test.Fixtures.Policy.Module66, as: LazyPolicy
   alias Hologram.Test.Fixtures.Policy.Readers.Module24, as: ReadersTask
 
   use_module_stub :query_cache

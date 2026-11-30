@@ -14,6 +14,7 @@ import Bitstring from "../../../../assets/js/bitstring.mjs";
 import Clock from "../../../../assets/js/clock.mjs";
 import Deltas from "../../../../assets/js/deltas.mjs";
 import Elixir_Hologram_DB from "../../../../assets/js/elixir/hologram/db.mjs";
+import Elixir_Hologram_Entity from "../../../../assets/js/elixir/hologram/entity.mjs";
 import Elixir_Hologram_Query_Stage from "../../../../assets/js/elixir/hologram/query/stage.mjs";
 import {deriveGrantId} from "../../../../assets/js/elixir/hologram/auth.mjs";
 import LocalDatabase from "../../../../assets/js/local_database.mjs";
@@ -458,6 +459,58 @@ describe("Elixir_Hologram_DB", () => {
         () => create(withServerOnlyValue()),
         "Hologram.MisuseError",
         ":api_token of MyApp.Doc is server-only - a browser cannot write it, set it in a command or a job",
+      );
+    });
+
+    it("creates a struct built here of a type with a server-only default", () => {
+      globalThis.Hologram.sync.model[DOC].defaults = {
+        api_token: Type.bitstring("token-default"),
+      };
+
+      Model.reset();
+
+      const entity = Elixir_Hologram_Entity["new/2"](
+        Type.alias(DOC),
+        Type.map([[Type.atom("title"), Type.bitstring("x")]]),
+      );
+
+      const result = create(entity);
+
+      assert.deepStrictEqual(result.data[0], Type.atom("ok"));
+      assert.deepStrictEqual(Batches.current().writes[0].data, {title: "x"});
+    });
+
+    it("raises for the sentinel in an attribute that isn't server-only, and appends nothing", () => {
+      const entity = Elixir_Hologram_Entity["new/2"](
+        Type.alias(DOC),
+        Type.map([[Type.atom("title"), Model.serverOnly("title")]]),
+      );
+
+      assertBoxedError(
+        () => create(entity),
+        "Hologram.MisuseError",
+        ":title of MyApp.Doc holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out",
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
+    it("raises for the sentinel in a reference field", () => {
+      globalThis.Hologram.sync.model[DOC].relationships = {
+        folder: {toMany: false, type: "MyApp.Folder"},
+      };
+
+      Model.reset();
+
+      const entity = Elixir_Hologram_Entity["new/2"](
+        Type.alias(DOC),
+        Type.map([[Type.atom("folder_id"), Model.serverOnly("folder_id")]]),
+      );
+
+      assertBoxedError(
+        () => create(entity),
+        "Hologram.MisuseError",
+        ":folder_id of MyApp.Doc holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out",
       );
     });
 
@@ -1187,6 +1240,51 @@ describe("Elixir_Hologram_DB", () => {
         () => update(increment(vault, Type.atom("balance"), Type.integer(1))),
         "Hologram.MisuseError",
         ":balance of MyApp.Vault is server-only - a browser cannot write it, set it in a command or a job",
+      );
+    });
+
+    it("raises for a put of the sentinel, and appends nothing", () => {
+      const entity = putAttribute(
+        held(),
+        pairs([["title", Model.serverOnly("title")]]),
+      );
+
+      assertBoxedError(
+        () => update(entity),
+        "Hologram.MisuseError",
+        ":title of MyApp.Task holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out",
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
+    it("updates another field of a row showing a sentinel", () => {
+      LocalDatabase.putRow(DOC, {id: ID_2, title: "x"});
+
+      const doc = Model.box(DOC, LocalDatabase.getRow(DOC, ID_2));
+
+      assert.deepStrictEqual(
+        update(putAttribute(doc, pairs([["title", Type.bitstring("y")]]))),
+        Type.atom("ok"),
+      );
+    });
+
+    it("raises for a put of the sentinel to a reference field", () => {
+      globalThis.Hologram.sync.model[TASK].relationships = {
+        folder: {toMany: false, type: "MyApp.Folder"},
+      };
+
+      Model.reset();
+
+      const entity = putAttribute(
+        held(),
+        pairs([["folder_id", Model.serverOnly("folder_id")]]),
+      );
+
+      assertBoxedError(
+        () => update(entity),
+        "Hologram.MisuseError",
+        ":folder_id of MyApp.Task holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out",
       );
     });
 
@@ -1959,6 +2057,21 @@ describe("Elixir_Hologram_DB", () => {
 
     const changes = (values) =>
       Type.map(values.map(([name, value]) => [Type.atom(name), value]));
+
+    it("raises for the sentinel, and appends nothing", () => {
+      assertBoxedError(
+        () =>
+          updateById(
+            task,
+            Type.bitstring(ID_1),
+            changes([["title", Model.serverOnly("title")]]),
+          ),
+        "Hologram.MisuseError",
+        ":title of MyApp.Task holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out",
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
 
     it("writes the changes it was given", () => {
       assert.deepStrictEqual(

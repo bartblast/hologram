@@ -13,7 +13,10 @@ defmodule Hologram.Sync.Carry do
   # ingest as everything else. What arrives this way is applied INSERT-ONLY there: what a page
   # carries can be older than what the client already holds - a page rendered at one moment can
   # land after the stream delivered a later change to the same row - and overwriting would put
-  # back a value nothing would correct.
+  # back a value nothing would correct. That holds for a row filed after the client read its store.
+  # One filed before is settled by the store read, which keeps the stored copy unless the tab
+  # leads from the stored place and that place isn't past the point the render read at (see
+  # `LocalDatabase.restore` in local_database.mjs).
   #
   # Gathered in the process dictionary rather than threaded through the render: what a render
   # resolved is ambient to it, the way the acting user is, and the alternative is a new argument

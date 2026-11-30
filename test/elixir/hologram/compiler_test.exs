@@ -17,6 +17,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Derived
   alias Hologram.Entity.Model
+  alias Hologram.Entity.ServerOnly
   alias Hologram.Policy
   alias Hologram.Query
   alias Hologram.Query.Placeholder
@@ -49,6 +50,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Protocol, as: ImplProtocol
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Struct1, as: ImplStruct1
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Struct2, as: ImplStruct2
+  alias Hologram.Test.Fixtures.Compiler.Module50, as: StructLiterals
   alias Hologram.Test.Fixtures.Compiler.QueryChains.Module1, as: QueryChainsModule1
   alias Hologram.Test.Fixtures.Component.Module37, as: OtherContextComponent
   alias Hologram.Test.Fixtures.Entity.Derived.Module2, as: DerivedModule2
@@ -120,6 +122,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Policy.Module63, as: ExactOnlyMember
   alias Hologram.Test.Fixtures.Policy.Module7, as: AttributeComparisonPolicyEntity
   alias Hologram.Test.Fixtures.Policy.Module8, as: TwoHopDelegationPolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersReport
   alias Hologram.Test.Fixtures.Policy.Readers.Module22, as: ReadersTeam
   alias Hologram.Test.Fixtures.Policy.Readers.Module23, as: ReadersProject
   alias Hologram.Test.Fixtures.Policy.Readers.Module24, as: ReadersTask
@@ -437,6 +440,15 @@ defmodule Hologram.CompilerTest do
 
       {entry_name, entry_file_path}
     end)
+  end
+
+  # The clause of the given module's one function of the given name, of one clause.
+  defp function_clause_ir(module_def, name) do
+    [clause] =
+      for %IR.FunctionDefinition{name: ^name, clause: clause} <- module_def.body.expressions,
+          do: clause
+
+    clause
   end
 
   defp list_sorted_files(dir) do
@@ -3081,6 +3093,19 @@ defmodule Hologram.CompilerTest do
       allow :read
     end
 
+    defmodule BakedChangedBoard do
+      use Hologram.Entity
+
+      attribute :title, :string
+
+      relationship :cards, [Hologram.CompilerTest.BakedCard]
+
+      derived :top_cards, [Hologram.CompilerTest.BakedCard], fn cards -> take(cards, 2) end
+
+      allow :read
+      allow :update, when: any(card <- top_cards, card.rank == 1) and new(title) == "x"
+    end
+
     defmodule BakedProject do
       use Hologram.Entity
 
@@ -3164,6 +3189,31 @@ defmodule Hologram.CompilerTest do
       relationship :report, BakedReport, optional: true
 
       allow :read, when: report.reviewed == true
+    end
+
+    defmodule BakedServerOnlyDefault do
+      use Hologram.Entity
+
+      attribute :label, :string, default: "label-default"
+      attribute :note, :string, optional: true, server_only: true
+      attribute :token, :string, default: "token-default", server_only: true
+
+      allow :read
+    end
+
+    defmodule BakedServerOnlyConstraints do
+      use Hologram.Entity
+
+      attribute :code, :string, server_only: true, unique: true
+      attribute :label, :string, max_length: 10
+      attribute :pin, :string, format: ~r/^[0-9]+$/, min_length: 4, server_only: true
+      attribute :rank, :integer, max: 9, min: 1, optional: true, server_only: true
+      attribute :slug, :string
+      attribute :suffix, :string, server_only: true
+
+      unique [slug, suffix]
+
+      allow :read
     end
 
     defmodule BakedSharedProject do
@@ -3513,6 +3563,21 @@ defmodule Hologram.CompilerTest do
              )
     end
 
+    # A key's bound on the string beside a server-only one stays the bound the server judges it by.
+    test "leaves out the constraints of a server-only attribute" do
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BakedServerOnlyConstraints])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"constraints":{"label":{"max_length":10},"slug":{"max_bytes":1335}}/
+             )
+    end
+
     # A default is the literal the declaration wrote, so it travels as the term that literal
     # becomes in transpiled code rather than as the way the wire spells the same value - a struct
     # built on the client holds what was declared, and `default: 5` and `default: 5.0` are two
@@ -3523,6 +3588,18 @@ defmodule Hologram.CompilerTest do
       js = build_sync_constants_js(sync_constants)
 
       assert String.contains?(js, ~s/"defaults":{"c":Type.atom("x")}/)
+    end
+
+    test "leaves out the default of a server-only attribute" do
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BakedServerOnlyDefault])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(js, ~s/"defaults":{"label":Type.bitstring("label-default")}/)
+      refute String.contains?(js, "token-default")
     end
 
     # A construction naming two of them reports the FIRST, so the order is the refusal's rather
@@ -3873,6 +3950,25 @@ defmodule Hologram.CompilerTest do
       read_js = verdict_entry_js(BakedBoard, :read, [BakedBoard, BakedCard])
 
       assert String.contains?(js, ~s/"verdicts":{"read":#{read_js}}/)
+    end
+
+    # A rule reading the row after the change bakes its clauses as written under "new", where an any
+    # over a derived set is the marker too.
+    test "bakes an any over a derived set in a rule reading the row after the change as a marker" do
+      put_derived_definitions([BakedChangedBoard])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BakedCard, BakedChangedBoard, RoleGrant])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"update":[{"new":{"predicates":[{"server":true},[{"name":"title","outer":1},"==","x"]]},/ <>
+                 ~s/"predicates":[{"server":true}],"to":null,"via":null}]/
+             )
     end
 
     # No client holds a server-only value, so a predicate reading one is a marker the client answers
@@ -4544,6 +4640,26 @@ defmodule Hologram.CompilerTest do
       refute PLT.get!(ir_plt, protocol) == IR.for_module(protocol, own_beam_path)
     end
 
+    test "hides the server-only defaults of an entity type" do
+      ir_plt = build_ir_plt(modules: [ReadersReport])
+
+      module_def = IR.for_module(ReadersReport)
+
+      assert PLT.get!(ir_plt, ReadersReport) == hide_server_only_defaults(module_def)
+      refute PLT.get!(ir_plt, ReadersReport) == module_def
+    end
+
+    test "hides the server-only defaults in the struct literals of any module" do
+      ir_plt = build_ir_plt(modules: [StructLiterals])
+
+      for name <- [:attribute_struct, :defaults_struct, :nested_attribute_struct] do
+        clause = function_clause_ir(PLT.get!(ir_plt, StructLiterals), name)
+
+        refute inspect(clause, limit: :infinity) =~ ":reviewed"
+        refute inspect(clause, limit: :infinity) =~ ":steward_id"
+      end
+    end
+
     test "fills the given PLT" do
       plt = PLT.start()
 
@@ -4609,7 +4725,14 @@ defmodule Hologram.CompilerTest do
     @entity41_table "test_fixtures_entity_module41"
 
     defp index_need(table, eq, range \\ nil, order \\ []) do
-      %{table: table, eq: MapSet.new(eq), range: range, order: order}
+      %{
+        table: table,
+        eq: MapSet.new(eq),
+        range: range,
+        range_sorted: false,
+        order: order,
+        nulls_first: MapSet.new()
+      }
     end
 
     defp index_needs(query_shapes) do
@@ -4664,7 +4787,16 @@ defmodule Hologram.CompilerTest do
 
   describe "build_index_needs_plt/2" do
     test "holds the needs and dumps beside the other build artifacts" do
-      needs = [%{table: "my_table", eq: MapSet.new(["a"]), range: nil, order: []}]
+      needs = [
+        %{
+          table: "my_table",
+          eq: MapSet.new(["a"]),
+          range: nil,
+          range_sorted: false,
+          order: [],
+          nulls_first: MapSet.new()
+        }
+      ]
 
       {plt, dump_path} = build_index_needs_plt(needs, build_dir: "/my_build_dir")
 
@@ -8377,6 +8509,964 @@ defmodule Hologram.CompilerTest do
              "/my_static_dir/runtime-AAAAAAAA.js.gz"
   end
 
+  describe "hide_server_only_defaults/1" do
+    # The fields of the struct literal in the given struct function, as IR by field name. __struct__/1
+    # reduces the given pairs over the literal.
+    defp struct_fields_ir(module_def, arity) do
+      fun_def =
+        Enum.find(
+          module_def.body.expressions,
+          &match?(%IR.FunctionDefinition{name: :__struct__, arity: ^arity}, &1)
+        )
+
+      %IR.MapType{data: data} = find_struct_literal(fun_def.clause.body, module_def.module)
+
+      Map.new(data, fn {%IR.AtomType{value: name}, value} -> {name, value} end)
+    end
+
+    defp find_struct_literal(%IR.MapType{data: data} = map_type, module) do
+      if {%IR.AtomType{value: :__struct__}, module} in data, do: map_type
+    end
+
+    defp find_struct_literal(%IR.Block{expressions: expressions}, module) do
+      Enum.find_value(expressions, &find_struct_literal(&1, module))
+    end
+
+    defp find_struct_literal(%IR.RemoteFunctionCall{args: args}, module) do
+      Enum.find_value(args, &find_struct_literal(&1, module))
+    end
+
+    defp find_struct_literal(_ir, _module), do: nil
+
+    test "puts the placeholder in each server-only attribute of an entity type's struct" do
+      module_def = IR.for_module(ReadersReport)
+      result = hide_server_only_defaults(module_def)
+
+      for arity <- [0, 1] do
+        fields = struct_fields_ir(module_def, arity)
+        assert fields.reviewed == %IR.AtomType{value: false}
+
+        expected =
+          Enum.reduce([:reviewed, :steward_id], fields, fn name, acc ->
+            %{acc | name => IR.for_term!(%ServerOnly{__meta__: %{field: name}})}
+          end)
+
+        assert struct_fields_ir(result, arity) == expected
+      end
+    end
+
+    test "keeps the default of an attribute that isn't server-only" do
+      module_def = IR.for_module(Entity2)
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    test "keeps the other functions of an entity type" do
+      other_functions = fn module_def ->
+        Enum.reject(
+          module_def.body.expressions,
+          &match?(%IR.FunctionDefinition{name: :__struct__}, &1)
+        )
+      end
+
+      module_def = IR.for_module(ReadersReport)
+      result = hide_server_only_defaults(module_def)
+
+      assert other_functions.(result) == other_functions.(module_def)
+    end
+
+    test "keeps the IR of a struct module that isn't an entity type" do
+      module_def = IR.for_module(ServerOnly)
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    test "keeps the IR of the grant type, without reading the data model" do
+      module_def = IR.for_module(RoleGrant)
+
+      on_exit(&Model.release/0)
+
+      # A read of the data model under a hold refuses.
+      Model.hold()
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    # Compiles an entity type that derives Inspect with the given options, see compile_with_inspect/2.
+    defp derive_inspect(module, derive_opts) do
+      code = """
+      defmodule #{inspect(module)} do
+        @derive {Inspect, #{inspect(derive_opts)}}
+        use Hologram.Entity
+
+        attribute :expires_on, :date, default: ~D[2031-02-03], server_only: true
+        attribute :label, :string, default: "label-default"
+        attribute :note, :string, optional: true, server_only: true
+        attribute :token, :string, default: "token-default", server_only: true
+      end
+      """
+
+      compile_with_inspect(module, code)
+    end
+
+    # Returns the given module the code defines, its Inspect implementation and the implementation's
+    # beam. The compiler warns that an implementation of the already consolidated Inspect has no effect.
+    defp compile_with_inspect(module, code) do
+      beams = compile_modules(code)
+      impl = Module.safe_concat(Inspect, module)
+
+      {module, impl, beams[impl]}
+    end
+
+    # Returns the beams of the modules the given code defines, by module. Code compiled inside the test
+    # run carries no debug info unless asked for.
+    defp compile_modules(code) do
+      debug_info? = Code.get_compiler_option(:debug_info)
+      Code.put_compiler_option(:debug_info, true)
+
+      {beams, _diagnostics} =
+        try do
+          Code.with_diagnostics(fn -> Code.compile_string(code) end)
+        after
+          Code.put_compiler_option(:debug_info, debug_info?)
+        end
+
+      on_exit(fn ->
+        for {beam_module, _beam} <- beams do
+          :code.purge(beam_module)
+          :code.delete(beam_module)
+        end
+      end)
+
+      Map.new(beams)
+    end
+
+    # The defaults the given derived Inspect implementation compares the fields with, as IR by field
+    # name. They are the literal map the one case of that kind matches on.
+    defp inspect_defaults_ir(module_def) do
+      [%IR.MapType{data: data}] = literal_map_conditions(module_def.body.expressions)
+
+      Map.new(data, fn {%IR.AtomType{value: name}, value} -> {name, value} end)
+    end
+
+    defp literal_map_conditions(%IR.Case{condition: %IR.MapType{} = condition, clauses: clauses}) do
+      [condition | literal_map_conditions(clauses)]
+    end
+
+    defp literal_map_conditions(list) when is_list(list) do
+      Enum.flat_map(list, &literal_map_conditions/1)
+    end
+
+    defp literal_map_conditions(map) when is_map(map) do
+      map
+      |> Map.values()
+      |> literal_map_conditions()
+    end
+
+    defp literal_map_conditions(tuple) when is_tuple(tuple) do
+      tuple
+      |> Tuple.to_list()
+      |> literal_map_conditions()
+    end
+
+    defp literal_map_conditions(_ir), do: []
+
+    # The given module's IR with the defaults taken out of its derived Inspect implementation.
+    defp without_inspect_defaults(%IR.Case{condition: %IR.MapType{}} = ir_case) do
+      %{ir_case | condition: nil}
+    end
+
+    defp without_inspect_defaults(list) when is_list(list) do
+      Enum.map(list, &without_inspect_defaults/1)
+    end
+
+    defp without_inspect_defaults(map) when is_map(map) do
+      :maps.map(fn _key, value -> without_inspect_defaults(value) end, map)
+    end
+
+    defp without_inspect_defaults(tuple) when is_tuple(tuple) do
+      tuple
+      |> Tuple.to_list()
+      |> without_inspect_defaults()
+      |> List.to_tuple()
+    end
+
+    defp without_inspect_defaults(ir), do: ir
+
+    test "puts the placeholder in the listed optional fields of a derived Inspect" do
+      optional = [:expires_on, :label, :note, :token]
+      {_module, impl, beam} = derive_inspect(__MODULE__.InspectOptionalList, optional: optional)
+
+      module_def = IR.for_module(impl, beam)
+      result = hide_server_only_defaults(module_def)
+
+      assert inspect_defaults_ir(module_def).token == IR.for_term!("token-default")
+
+      assert inspect_defaults_ir(result) == %{
+               expires_on: IR.for_term!(%ServerOnly{__meta__: %{field: :expires_on}}),
+               label: IR.for_term!("label-default"),
+               note: IR.for_term!(%ServerOnly{__meta__: %{field: :note}}),
+               token: IR.for_term!(%ServerOnly{__meta__: %{field: :token}})
+             }
+
+      # Besides the defaults nothing changes, the patterns of the case included.
+      assert without_inspect_defaults(result) == without_inspect_defaults(module_def)
+
+      refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ "token-default"
+    end
+
+    test "puts the placeholder in a derived Inspect with all fields optional" do
+      {_module, impl, beam} = derive_inspect(__MODULE__.InspectOptionalAll, optional: :all)
+
+      module_def = IR.for_module(impl, beam)
+      result = hide_server_only_defaults(module_def)
+
+      expected =
+        Enum.reduce([:expires_on, :note, :token], inspect_defaults_ir(module_def), fn name, acc ->
+          %{acc | name => IR.for_term!(%ServerOnly{__meta__: %{field: name}})}
+        end)
+
+      assert expected.label == IR.for_term!("label-default")
+      assert inspect_defaults_ir(result) == expected
+
+      refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ "token-default"
+    end
+
+    test "puts the placeholder in a derived Inspect whatever the type of the default" do
+      module = __MODULE__.InspectTypes
+
+      code = """
+      defmodule #{inspect(module)} do
+        @derive {Inspect, optional: [:a, :b, :c, :d, :e, :f, :g]}
+        use Hologram.Entity
+
+        attribute :a, :boolean, default: true, server_only: true
+        attribute :b, :date, default: ~D[2031-02-03], server_only: true
+        attribute :c, :datetime, default: ~U[2031-02-03 04:05:06.000000Z], server_only: true
+        attribute :d, :enum, default: :x, server_only: true, values: [:x, :y]
+        attribute :e, :float, default: -1.5, server_only: true
+        attribute :f, :integer, default: -7, server_only: true
+        attribute :g, :time, default: ~T[04:05:06.000000], server_only: true
+      end
+      """
+
+      {_module, impl, beam} = compile_with_inspect(module, code)
+
+      result =
+        impl
+        |> IR.for_module(beam)
+        |> hide_server_only_defaults()
+
+      expected =
+        Map.new([:a, :b, :c, :d, :e, :f, :g], fn name ->
+          {name, IR.for_term!(%ServerOnly{__meta__: %{field: name}})}
+        end)
+
+      assert inspect_defaults_ir(result) == expected
+    end
+
+    test "keeps a derived Inspect without optional fields" do
+      {_module_1, impl_1, beam_1} = derive_inspect(__MODULE__.InspectOnly, only: [:label, :token])
+      {_module_2, impl_2, beam_2} = derive_inspect(__MODULE__.InspectExcept, except: [:token])
+
+      for {impl, beam} <- [{impl_1, beam_1}, {impl_2, beam_2}] do
+        module_def = IR.for_module(impl, beam)
+
+        assert hide_server_only_defaults(module_def) == module_def
+      end
+    end
+
+    test "keeps the derived Inspect of a struct that isn't an entity type" do
+      module = __MODULE__.InspectPlainStruct
+
+      code = """
+      defmodule #{inspect(module)} do
+        @derive {Inspect, optional: [:token]}
+        defstruct token: "token-default"
+      end
+      """
+
+      {_module, impl, beam} = compile_with_inspect(module, code)
+      module_def = IR.for_module(impl, beam)
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    test "keeps a hand-written Inspect implementation of an entity type" do
+      module = __MODULE__.InspectHandWritten
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :token, :string, default: "token-default", server_only: true
+
+        defimpl Inspect do
+          def inspect(entity, opts) do
+            labels = %{token: "token-default"}
+            field = opts.custom_options[:field]
+
+            # The shape of a derived lookup, with a value that isn't the default.
+            case %{token: "other"} do
+              %{^field => label} -> label
+              %{} -> ""
+            end
+
+            case %{token: "token-default"} do
+              %{token: "token-default"} -> labels.token
+              %{token: label} -> label <> entity.id
+            end
+          end
+        end
+      end
+      """
+
+      {_module, impl, beam} = compile_with_inspect(module, code)
+      module_def = IR.for_module(impl, beam)
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    test "leaves the derived Inspect the server runs with the defaults" do
+      {module, impl, _beam} = derive_inspect(__MODULE__.InspectServer, optional: [:token])
+
+      inspect_entity = fn entity ->
+        {doc, _opts} = impl.inspect(entity, %Inspect.Opts{})
+
+        doc
+        |> Inspect.Algebra.format(:infinity)
+        |> IO.iodata_to_binary()
+      end
+
+      entity = struct!(module)
+
+      refute inspect_entity.(entity) =~ "token:"
+      assert inspect_entity.(%{entity | token: "other"}) =~ ~s/token: "other"/
+    end
+
+    # The one expression in the body of the given module's function.
+    defp body_ir(module_def, name) do
+      %IR.FunctionClause{body: %IR.Block{expressions: [expression]}} =
+        function_clause_ir(module_def, name)
+
+      expression
+    end
+
+    # The fields of the given struct literal's IR, in their order.
+    defp literal_fields_ir(%IR.RemoteFunctionCall{
+           function: :__struct__,
+           args: [%IR.ListType{data: pairs}]
+         }) do
+      Enum.map(pairs, fn %IR.TupleType{data: [%IR.AtomType{value: name}, value]} ->
+        {name, value}
+      end)
+    end
+
+    defp literal_fields_ir(%IR.MapType{data: data}) do
+      Enum.map(data, fn {%IR.AtomType{value: name}, value} -> {name, value} end)
+    end
+
+    # The IR of the struct fixture's functions, before and after hiding.
+    defp struct_literals_ir(name) do
+      module_def = IR.for_module(StructLiterals)
+
+      result =
+        module_def
+        |> hide_server_only_defaults()
+        |> body_ir(name)
+
+      {body_ir(module_def, name), result}
+    end
+
+    test "drops the server-only defaults from a struct literal" do
+      for name <- [:defaults_struct, :set_field_struct] do
+        {before, result} = struct_literals_ir(name)
+        fields = literal_fields_ir(before)
+
+        assert {:reviewed, IR.for_term!(false)} in fields
+        assert {:steward_id, IR.for_term!(nil)} in fields
+
+        assert literal_fields_ir(result) == Keyword.drop(fields, [:reviewed, :steward_id])
+      end
+    end
+
+    test "keeps a server-only attribute that a struct literal sets to another value" do
+      {before, result} = struct_literals_ir(:set_server_only_struct)
+      fields = literal_fields_ir(before)
+
+      assert fields[:reviewed] == IR.for_term!(true)
+      assert literal_fields_ir(result) == Keyword.delete(fields, :steward_id)
+    end
+
+    test "builds a struct that a module attribute holds without the server-only defaults" do
+      {before, result} = struct_literals_ir(:attribute_struct)
+      fields = literal_fields_ir(before)
+
+      assert %IR.MapType{} = before
+      assert fields[:__struct__] == IR.for_term!(ReadersReport)
+      assert fields[:reviewed] == IR.for_term!(false)
+      assert fields[:steward_id] == IR.for_term!(nil)
+
+      assert %IR.RemoteFunctionCall{} = result
+
+      assert literal_fields_ir(result) ==
+               Keyword.drop(fields, [:__struct__, :reviewed, :steward_id])
+    end
+
+    test "drops the server-only defaults from a struct nested in a module attribute" do
+      {before, attribute_struct} = struct_literals_ir(:attribute_struct)
+      refute attribute_struct == before
+
+      expected = %IR.ListType{
+        data: [
+          %IR.TupleType{
+            data: [
+              IR.for_term!(:item),
+              %IR.TupleType{data: [IR.for_term!(1), attribute_struct]}
+            ]
+          }
+        ]
+      }
+
+      assert {_before, ^expected} = struct_literals_ir(:nested_attribute_struct)
+    end
+
+    test "walks nested code, but not its struct updates and patterns of some fields" do
+      {%IR.MatchOperator{} = match_before, match_result, case_before, case_result} =
+        nested_structs_ir()
+
+      # The fun's param stays, the struct its body builds loses the defaults.
+      assert %IR.AnonymousFunctionType{clauses: [fun_before]} = match_before.right
+      assert %IR.AnonymousFunctionType{clauses: [fun_result]} = match_result.right
+      assert fun_result.params == fun_before.params
+
+      assert %IR.Block{expressions: [fun_struct]} = fun_result.body
+      assert sorted_field_names(fun_struct) == visible_fields()
+
+      # The default a pattern spells stays.
+      assert [pattern_before, _id_clause_before] = case_before.clauses
+      assert [pattern_result, id_clause] = case_result.clauses
+      assert pattern_result.match == pattern_before.match
+      assert inspect(pattern_result.match, limit: :infinity) =~ "value: false"
+
+      assert %IR.Block{
+               expressions: [
+                 %IR.TupleType{data: [_report, %IR.AnonymousFunctionCall{args: [arg]}]}
+               ]
+             } = pattern_result.body
+
+      assert sorted_field_names(arg) == visible_fields()
+
+      # So does the one an update sets.
+      assert %IR.Block{
+               expressions: [%IR.MapUpdateOperator{data: update_data, map: updated_struct}]
+             } = id_clause.body
+
+      assert update_data == [{IR.for_term!(:reviewed), IR.for_term!(false)}]
+      assert sorted_field_names(updated_struct) == visible_fields()
+    end
+
+    defp nested_structs_ir do
+      module_def = IR.for_module(StructLiterals)
+
+      [[match_before, case_before], [match_result, case_result]] =
+        for ir <- [module_def, hide_server_only_defaults(module_def)] do
+          function_clause_ir(ir, :nested_structs).body.expressions
+        end
+
+      {match_before, match_result, case_before, case_result}
+    end
+
+    defp sorted_field_names(literal) do
+      literal
+      |> literal_fields_ir()
+      |> Keyword.keys()
+      |> Enum.sort()
+    end
+
+    # The fields a struct literal keeps. It lists the ones the code sets last.
+    defp visible_fields do
+      hidden_names = [:__struct__, :reviewed, :steward_id]
+
+      %ReadersReport{}
+      |> Map.keys()
+      |> Enum.reject(&(&1 in hidden_names))
+      |> Enum.sort()
+    end
+
+    test "drops a server-only default whatever its type" do
+      module = __MODULE__.StructLiteralTypes
+      caller = __MODULE__.StructLiteralTypesCaller
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :a, :boolean, default: true, server_only: true
+        attribute :b, :date, default: ~D[2031-02-03], server_only: true
+        attribute :c, :datetime, default: ~U[2031-02-03 04:05:06.000000Z], server_only: true
+        attribute :d, :enum, default: :x, server_only: true, values: [:x, :y]
+        attribute :e, :float, default: -1.5, server_only: true
+        attribute :f, :integer, default: -7, server_only: true
+        attribute :g, :time, default: ~T[04:05:06.000000], server_only: true
+        attribute :h, :string, default: "kept"
+      end
+
+      defmodule #{inspect(caller)} do
+        @blank %#{inspect(module)}{}
+
+        def attribute_struct, do: @blank
+
+        def defaults_struct, do: %#{inspect(module)}{}
+      end
+      """
+
+      beam = compile_modules(code)[caller]
+
+      result =
+        caller
+        |> IR.for_module(beam)
+        |> hide_server_only_defaults()
+
+      for name <- [:attribute_struct, :defaults_struct] do
+        fields =
+          result
+          |> body_ir(name)
+          |> literal_fields_ir()
+
+        assert fields[:h] == IR.for_term!("kept")
+        assert Keyword.take(fields, [:a, :b, :c, :d, :e, :f, :g]) == []
+      end
+    end
+
+    test "keeps a negative zero where the default is zero" do
+      module = __MODULE__.StructLiteralZero
+      caller = __MODULE__.StructLiteralZeroCaller
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :a, :float, default: 0.0, server_only: true
+      end
+
+      defmodule #{inspect(caller)} do
+        def entity, do: %#{inspect(module)}{a: -0.0}
+      end
+      """
+
+      fields =
+        caller
+        |> IR.for_module(compile_modules(code)[caller])
+        |> hide_server_only_defaults()
+        |> body_ir(:entity)
+        |> literal_fields_ir()
+
+      assert fields[:a] === %IR.FloatType{value: -0.0}
+    end
+
+    test "keeps the patterns that spell some of the fields" do
+      module = __MODULE__.StructLiteralWalk
+      type = inspect(ReadersReport)
+
+      code = """
+      defmodule #{inspect(module)} do
+        def bitstring_generator do
+          for <<x <- inspect(%#{type}{})>>, do: x
+        end
+
+        def case_clause(x) do
+          case x do
+            %#{type}{reviewed: false} when x != %#{type}{} -> %#{type}{}
+          end
+        end
+
+        def catch_clause(fun) do
+          fun.()
+        catch
+          :exit, %#{type}{reviewed: false} = x when x != %#{type}{} -> %#{type}{}
+        end
+
+        def with_clause(x) do
+          with %#{type}{reviewed: false} when x != %#{type}{} <- %#{type}{}, do: x
+        end
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+      result = hide_server_only_defaults(module_def)
+
+      assert literal_pattern_flags(module_def, :bitstring_generator) == [:default]
+      assert literal_pattern_flags(result, :bitstring_generator) == [:hidden]
+
+      assert literal_pattern_flags(module_def, :case_clause) == [:default, :default, :pattern]
+      assert literal_pattern_flags(result, :case_clause) == [:hidden, :hidden, :pattern]
+
+      assert literal_pattern_flags(module_def, :catch_clause) == [:default, :default, :pattern]
+      assert literal_pattern_flags(result, :catch_clause) == [:hidden, :hidden, :pattern]
+
+      assert literal_pattern_flags(module_def, :with_clause) == [:default, :default, :pattern]
+      assert literal_pattern_flags(result, :with_clause) == [:hidden, :hidden, :pattern]
+    end
+
+    # Of each ReadersReport literal in the given function, sorted: whether it holds the default of the
+    # server-only attribute, or is a pattern that spells it.
+    defp literal_pattern_flags(module_def, name) do
+      module_def
+      |> function_clause_ir(name)
+      |> literal_flags()
+      |> Enum.sort()
+    end
+
+    defp literal_flags(%IR.RemoteFunctionCall{function: :__struct__} = call) do
+      fields = literal_fields_ir(call)
+
+      if Keyword.has_key?(fields, :reviewed), do: [:default], else: [:hidden]
+    end
+
+    defp literal_flags(%IR.MapType{data: data}) do
+      pair = {IR.for_term!(:reviewed), IR.for_term!(false)}
+
+      if pair in data, do: [:pattern], else: literal_flags(data)
+    end
+
+    defp literal_flags(list) when is_list(list), do: Enum.flat_map(list, &literal_flags/1)
+
+    defp literal_flags(map) when is_map(map) do
+      map
+      |> Map.values()
+      |> literal_flags()
+    end
+
+    defp literal_flags(tuple) when is_tuple(tuple) do
+      tuple
+      |> Tuple.to_list()
+      |> literal_flags()
+    end
+
+    defp literal_flags(_ir), do: []
+
+    test "drops the server-only defaults from a guard and from its source" do
+      module = __MODULE__.StructLiteralGuard
+      type = __MODULE__.StructLiteralGuardType
+
+      code = """
+      defmodule #{inspect(type)} do
+        use Hologram.Entity
+
+        attribute :token, :string, default: "token-default", server_only: true
+      end
+
+      defmodule #{inspect(module)} do
+        @blank %#{inspect(type)}{}
+
+        def attribute_guard(x) when x == @blank, do: x
+
+        def literal_guard(x) when x == %#{inspect(type)}{}, do: x
+
+        def other_guard(x) when is_map(x), do: x
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+      result = hide_server_only_defaults(module_def)
+
+      for name <- [:attribute_guard, :literal_guard] do
+        before = function_clause_ir(module_def, name)
+        clause = function_clause_ir(result, name)
+
+        assert inspect(before.guards, limit: :infinity) =~ "token-default"
+
+        assert inspect(before.blame, limit: :infinity, printable_limit: :infinity) =~
+                 "token-default"
+
+        refute inspect(clause.guards, limit: :infinity) =~ "token-default"
+        assert clause.blame == nil
+      end
+
+      assert function_clause_ir(result, :other_guard) ==
+               function_clause_ir(module_def, :other_guard)
+    end
+
+    test "puts the placeholder in a map literal that isn't the whole struct" do
+      module = __MODULE__.StructLiteralPartial
+
+      code = """
+      defmodule #{inspect(module)} do
+        @dropped Map.delete(%#{inspect(ReadersReport)}{}, :__meta__)
+        @extra Map.put(%#{inspect(ReadersReport)}{}, :extra, 1)
+        @set Map.put(%#{inspect(ReadersReport)}{reviewed: true}, :extra, 1)
+
+        def dropped, do: @dropped
+
+        def extra, do: @extra
+
+        def partial, do: %{__struct__: #{inspect(ReadersReport)}, reviewed: false}
+
+        def set, do: @set
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+      result = hide_server_only_defaults(module_def)
+
+      for name <- [:dropped, :extra, :partial] do
+        fields =
+          module_def
+          |> body_ir(name)
+          |> literal_fields_ir()
+
+        assert %IR.MapType{} = literal = body_ir(result, name)
+        assert literal_fields_ir(literal) == put_sentinels(fields)
+      end
+
+      fields =
+        result
+        |> body_ir(:set)
+        |> literal_fields_ir()
+
+      assert fields[:reviewed] == IR.for_term!(true)
+      assert fields[:steward_id] == sentinel_ir(:steward_id)
+    end
+
+    test "keeps a server-only attribute that a struct literal has to give" do
+      module = __MODULE__.StructLiteralEnforced
+      caller = __MODULE__.StructLiteralEnforcedCaller
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        @enforce_keys [:a, :b]
+
+        attribute :a, :string, default: "token-default", server_only: true
+        attribute :b, :string
+        attribute :c, :string, default: "token-default", server_only: true
+      end
+
+      defmodule #{inspect(caller)} do
+        @blank %#{inspect(module)}{a: "token-default", b: "x"}
+
+        def attribute_struct, do: @blank
+
+        def literal, do: %#{inspect(module)}{a: "token-default", b: "x"}
+
+        def set, do: %#{inspect(module)}{a: "y", b: "x"}
+      end
+      """
+
+      result =
+        caller
+        |> IR.for_module(compile_modules(code)[caller])
+        |> hide_server_only_defaults()
+
+      for {name, value} <- [
+            attribute_struct: sentinel_ir(:a),
+            literal: sentinel_ir(:a),
+            set: IR.for_term!("y")
+          ] do
+        assert %IR.RemoteFunctionCall{} = literal = body_ir(result, name)
+
+        fields = literal_fields_ir(literal)
+
+        assert fields[:a] == value
+        assert fields[:b] == IR.for_term!("x")
+        refute Keyword.has_key?(fields, :c)
+      end
+    end
+
+    test "puts the placeholder in the patterns of a whole struct" do
+      module = __MODULE__.StructPatterns
+
+      code = """
+      defmodule #{inspect(module)} do
+        @blank %#{inspect(ReadersReport)}{}
+
+        def case_clause(x) do
+          case x do
+            @blank -> 1
+          end
+        end
+
+        def catch_clause(fun) do
+          fun.()
+        catch
+          :exit, @blank -> 1
+        end
+
+        def comprehension(xs), do: for(@blank <- xs, do: 1)
+
+        def fun, do: fn @blank -> 1 end
+
+        def match(x), do: {1, @blank} = x
+
+        def param(@blank), do: 1
+
+        def param_match(%{id: _id} = @blank), do: 1
+
+        def with_clause(x) do
+          with @blank <- x, do: 1
+        end
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+      result = hide_server_only_defaults(module_def)
+
+      for name <- [
+            :case_clause,
+            :catch_clause,
+            :comprehension,
+            :fun,
+            :match,
+            :param,
+            :param_match,
+            :with_clause
+          ] do
+        before =
+          module_def
+          |> function_clause_ir(name)
+          |> struct_maps_ir()
+
+        maps =
+          result
+          |> function_clause_ir(name)
+          |> struct_maps_ir()
+
+        assert [%IR.MapType{} = map_before] = before
+        assert [%IR.MapType{} = map] = maps
+
+        fields = literal_fields_ir(map_before)
+
+        assert fields[:reviewed] == IR.for_term!(false)
+        assert literal_fields_ir(map) == put_sentinels(fields)
+      end
+    end
+
+    test "drops the source of a clause whose pattern held a server-only default" do
+      module = __MODULE__.StructPatternBlame
+
+      code = """
+      defmodule #{inspect(module)} do
+        @blank %#{inspect(ReadersReport)}{}
+
+        def partial_param(%#{inspect(ReadersReport)}{reviewed: false}), do: 1
+
+        def whole_param(@blank), do: 1
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+      result = hide_server_only_defaults(module_def)
+
+      assert function_clause_ir(module_def, :whole_param).blame
+      assert function_clause_ir(result, :whole_param).blame == nil
+
+      assert function_clause_ir(result, :partial_param) ==
+               function_clause_ir(module_def, :partial_param)
+    end
+
+    defp put_sentinels(fields) do
+      Enum.map(fields, fn
+        {name, _value} when name in [:reviewed, :steward_id] -> {name, sentinel_ir(name)}
+        field -> field
+      end)
+    end
+
+    defp sentinel_ir(name), do: IR.for_term!(%ServerOnly{__meta__: %{field: name}})
+
+    # The map literals and patterns of ReadersReport structs in the given IR.
+    defp struct_maps_ir(%IR.MapType{data: data} = map_type) do
+      if {IR.for_term!(:__struct__), IR.for_term!(ReadersReport)} in data,
+        do: [map_type],
+        else: struct_maps_ir(data)
+    end
+
+    defp struct_maps_ir(list) when is_list(list), do: Enum.flat_map(list, &struct_maps_ir/1)
+
+    defp struct_maps_ir(map) when is_map(map) do
+      map
+      |> Map.values()
+      |> struct_maps_ir()
+    end
+
+    defp struct_maps_ir(tuple) when is_tuple(tuple) do
+      tuple
+      |> Tuple.to_list()
+      |> struct_maps_ir()
+    end
+
+    defp struct_maps_ir(_ir), do: []
+
+    test "keeps the struct literals of other types" do
+      module = __MODULE__.OtherStructLiterals
+
+      code = """
+      defmodule #{inspect(module)} do
+        @entity %#{inspect(Entity2)}{}
+        @version %Version{major: 1, minor: 0, patch: 0}
+
+        def attribute_structs, do: [@entity, @version]
+
+        def entity, do: %#{inspect(Entity2)}{c: "x"}
+
+        def version, do: %Version{major: 1, minor: 0, patch: 0}
+      end
+      """
+
+      beam = compile_modules(code)[module]
+      module_def = IR.for_module(module, beam)
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    test "keeps the hidden values of an entity type in the given PLT" do
+      plt = PLT.start()
+
+      module_def = IR.for_module(StructLiterals)
+
+      assert hide_server_only_defaults(module_def, plt) == hide_server_only_defaults(module_def)
+
+      assert PLT.get!(plt, ReadersReport) == %{
+               reviewed:
+                 {IR.for_term!(false), IR.for_term!(%ServerOnly{__meta__: %{field: :reviewed}})},
+               steward_id:
+                 {IR.for_term!(nil), IR.for_term!(%ServerOnly{__meta__: %{field: :steward_id}})}
+             }
+    end
+
+    test "reads the hidden values of an entity type from the given PLT" do
+      plt = PLT.start(items: [{ReadersReport, %{}}])
+
+      module_def = IR.for_module(StructLiterals)
+
+      assert hide_server_only_defaults(module_def, plt) == module_def
+    end
+
+    test "encodes to JavaScript with no server-only default" do
+      fun_defs =
+        ReadersReport
+        |> IR.for_module()
+        |> hide_server_only_defaults()
+        |> Map.fetch!(:body)
+        |> Map.fetch!(:expressions)
+        |> Enum.filter(&match?(%IR.FunctionDefinition{name: :__struct__}, &1))
+
+      assert length(fun_defs) == 2
+
+      for fun_def <- fun_defs do
+        js = Encoder.encode_ir(fun_def.clause, %Context{module: ReadersReport})
+
+        refute String.contains?(js, ~s/Type.atom("false")/)
+        assert String.contains?(js, ~s/Type.atom("Elixir.Hologram.Entity.ServerOnly")/)
+      end
+    end
+
+    test "leaves the struct the server builds with its default" do
+      assert %ReadersReport{reviewed: false, steward_id: nil} = %ReadersReport{}
+    end
+  end
+
   describe "install_js_deps/1" do
     setup do
       setup_js_deps_test("install_js_deps_1")
@@ -10396,6 +11486,13 @@ defmodule Hologram.CompilerTest do
       assert entry["defaults"] == %{"public" => serialized(false)}
     end
 
+    test "leaves out the default of a server-only attribute" do
+      entity_type = Hologram.CompilerTest.BakedServerOnlyDefault
+      entry = decoded_rules([entity_type])[inspect(entity_type)]
+
+      assert entry["defaults"] == %{"label" => serialized("label-default")}
+    end
+
     test "serializes the terms among the constraints" do
       entry = decoded_rules([Entity47])["Hologram.Test.Fixtures.Entity.Module47"]
 
@@ -10428,6 +11525,16 @@ defmodule Hologram.CompilerTest do
                "kind" => %{"optional" => true},
                "slug" => %{"max_bytes" => 2673, "optional" => true, "unique" => true},
                "title" => %{"optional" => true}
+             }
+    end
+
+    test "leaves out the constraints of a server-only attribute" do
+      entity_type = Hologram.CompilerTest.BakedServerOnlyConstraints
+      entry = decoded_rules([entity_type])[inspect(entity_type)]
+
+      assert entry["constraints"] == %{
+               "label" => %{"max_length" => 10},
+               "slug" => %{"max_bytes" => 1335}
              }
     end
 

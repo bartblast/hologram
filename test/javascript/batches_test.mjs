@@ -5,6 +5,9 @@
 import fakeIndexedDB from "../../assets/node_modules/fake-indexeddb/build/esm/fakeIndexedDB.js";
 import FDBKeyRange from "../../assets/node_modules/fake-indexeddb/build/esm/FDBKeyRange.js";
 
+// Its prototype is where a test makes a read fail: the store's own connection is private.
+import FDBObjectStore from "../../assets/node_modules/fake-indexeddb/build/esm/FDBObjectStore.js";
+
 import {
   assert,
   defineRuntimeGlobals,
@@ -108,6 +111,14 @@ describe("Batches", () => {
       assert.deepStrictEqual(Batches.pending[0].record().landed, [0, 1]);
     });
 
+    it("takes a record stored without marks as having none", () => {
+      Batches.adopt([held(7, [1])]);
+
+      Batches.takeLanded([{seq: 7}]);
+
+      assert.deepStrictEqual(Batches.pending[0].record().landed, [1]);
+    });
+
     it("passes over a batch this tab does not hold", () => {
       Batches.adopt([held(7)]);
 
@@ -208,6 +219,102 @@ describe("Batches", () => {
       } finally {
         await Tabs.leave();
       }
+    });
+
+    // A read created before a frame's transaction sees the record unmarked, and the frame finds no
+    // held batch to mark: the batch the read takes up is landed against the frames handled while
+    // it was in flight.
+    describe("frames landed while the queue is read", () => {
+      const ROW = `${TODO} t1`;
+
+      const record = (seq) => ({
+        actorUserId: null,
+        landed: [],
+        seq,
+        writes: [creating("t1", "stored")],
+      });
+
+      let landedAtSend;
+
+      beforeEach(() => {
+        landedAtSend = [];
+
+        // A stored batch only goes out under the stored identity.
+        sinon.stub(Durability, "holdsIdentity").returns(true);
+
+        sendStub.callsFake(async (batch) => {
+          landedAtSend.push(batch.isLanded(0));
+
+          return confirmed();
+        });
+      });
+
+      const reading = () => {
+        let resolve;
+
+        const stub = sinon.stub(Durability, "queuedBatches");
+        stub.onFirstCall().returns(new Promise((done) => (resolve = done)));
+        stub.resolves([]);
+
+        return (records) => resolve(records);
+      };
+
+      it("lands the batch the read takes up", async () => {
+        const resolve = reading();
+        const flushing = Batches.flush();
+
+        await waitForEventLoop();
+
+        Batches.land(7, new Set([ROW]));
+        resolve([record(7)]);
+
+        await flushing;
+
+        assert.deepStrictEqual(landedAtSend, [true]);
+      });
+
+      it("leaves a batch above the frame's number alone", async () => {
+        const resolve = reading();
+        const flushing = Batches.flush();
+
+        await waitForEventLoop();
+
+        Batches.land(6, new Set([ROW]));
+        resolve([record(7)]);
+
+        await flushing;
+
+        assert.deepStrictEqual(landedAtSend, [false]);
+      });
+
+      // Its marks are in the store by the time the read is created.
+      it("leaves the batch alone when the frame was landed before the read", async () => {
+        Batches.land(7, new Set([ROW]));
+
+        sinon.stub(Durability, "queuedBatches").resolves([record(7)]);
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(landedAtSend, [false]);
+      });
+
+      it("forgets the frames once the read is over", async () => {
+        const resolve = reading();
+        const flushing = Batches.flush();
+
+        await waitForEventLoop();
+
+        Batches.land(7, new Set([ROW]));
+        resolve([]);
+
+        await flushing;
+
+        Durability.queuedBatches.resolves([record(7)]);
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(landedAtSend, [false]);
+      });
     });
 
     // The first tab's restore writes a fresh pair without waiting, and sends right after: a reload
@@ -1132,6 +1239,548 @@ describe("Batches", () => {
         await Batches.flush();
 
         assert.deepStrictEqual(sent, [1, 2]);
+      });
+
+      // The store itself fails, as `queuedBatches` is what has to tell that from an empty queue.
+      describe("when the queue can't be read", () => {
+        const GROUP = "hologram.1.batches-unreadable.anonymous";
+        const STORED = {id: "r-stored", token: "statement-stored"};
+
+        let letGo, reading;
+
+        beforeEach(async () => {
+          letGo = null;
+
+          sinon.stub(Logger, "debug");
+
+          Replica.adopt(STORED);
+          Durability.noteStoredReplica(STORED);
+
+          await Tabs.join(GROUP, {onLead: () => {}, onMessage: () => {}});
+
+          Tabs.ready();
+        });
+
+        afterEach(async () => {
+          await Tabs.leave();
+
+          letGo?.();
+        });
+
+        // Another tab that waits to lead the group, and leads it until the test ends.
+        const anotherTabWaits = async () => {
+          const held = new Promise((resolve) => {
+            letGo = resolve;
+          });
+
+          navigator.locks.request(`${GROUP}.leader`, () => held);
+
+          await waitForEventLoop();
+        };
+
+        // Fails the first `times` reads of the queue, calling `meanwhile` inside each one.
+        const failReads = (times, meanwhile = () => {}) => {
+          const getAll = FDBObjectStore.prototype.getAll;
+
+          let failed = 0;
+
+          reading = sinon
+            .stub(FDBObjectStore.prototype, "getAll")
+            .callsFake(function (...args) {
+              if (this.name === "queue" && failed < times) {
+                failed += 1;
+                meanwhile();
+
+                throw new Error("read");
+              }
+
+              return getAll.apply(this, args);
+            });
+        };
+
+        // Through a connection of the test's own, as the tab may have let go of its store.
+        const storedKeys = async (store) => {
+          const answered = (request) =>
+            new Promise((resolve, reject) => {
+              request.onsuccess = () => resolve(request.result);
+              request.onerror = () => reject(request.error);
+            });
+
+          const db = await answered(
+            fakeIndexedDB.open(Durability.databaseName()),
+          );
+
+          try {
+            return await answered(
+              db.transaction([store]).objectStore(store).getAllKeys(),
+            );
+          } finally {
+            db.close();
+          }
+        };
+
+        const announcedAboveUnannounced = async () => {
+          await filedElsewhere("t1");
+
+          const announced = await filedElsewhere("t2");
+
+          Batches.adopt([announced.record()]);
+        };
+
+        it("sends a lower batch nobody announced first when the next read works", async () => {
+          await announcedAboveUnannounced();
+
+          failReads(1);
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(sent, [1, 2]);
+          assert.equal(Tabs.name, GROUP);
+        });
+
+        it("sends nothing stored when two reads fail and another tab waits to lead", async () => {
+          await announcedAboveUnannounced();
+          await anotherTabWaits();
+
+          failReads(Infinity);
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(sent, []);
+          assert.equal(Durability.mode, "memory");
+          assert.isNull(Tabs.name);
+          assert.deepStrictEqual(Batches.pending, []);
+          assert.deepStrictEqual(await storedKeys("queue"), [1, 2]);
+        });
+
+        // What the connection's heartbeat does in a tab that holds nothing.
+        it("hands the lead over when two reads fail with nothing pending", async () => {
+          await anotherTabWaits();
+
+          failReads(Infinity);
+
+          await Batches.flush();
+
+          assert.isNull(Tabs.name);
+          assert.equal(Durability.mode, "memory");
+        });
+
+        it("stays in its group when the store went while the read ran", async () => {
+          await announcedAboveUnannounced();
+          await anotherTabWaits();
+
+          const asking = sinon.spy(navigator.locks, "query");
+
+          let reads = 0;
+
+          failReads(Infinity, () => {
+            reads += 1;
+
+            if (reads === 2) {
+              Durability.detach();
+            }
+          });
+
+          await Batches.flush();
+
+          assert.equal(Tabs.name, GROUP);
+          assert.isFalse(asking.called);
+        });
+
+        it("stays in its group when it stopped sending while the read ran", async () => {
+          await announcedAboveUnannounced();
+          await anotherTabWaits();
+
+          const sending = sinon.stub(Tabs, "sends").returns(true);
+
+          failReads(Infinity, () => sending.returns(false));
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(sent, []);
+          assert.equal(Tabs.name, GROUP);
+          assert.equal(Durability.mode, "indexeddb");
+          sinon.assert.calledOnce(reading);
+        });
+
+        it("stays in its group when it stopped sending while it asked who waits", async () => {
+          await announcedAboveUnannounced();
+          await anotherTabWaits();
+
+          const query = navigator.locks.query.bind(navigator.locks);
+          const sending = sinon.stub(Tabs, "sends").returns(true);
+
+          sinon.stub(navigator.locks, "query").callsFake(() => {
+            sending.returns(false);
+
+            return query();
+          });
+
+          failReads(Infinity);
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(sent, []);
+          assert.equal(Tabs.name, GROUP);
+          assert.equal(Durability.mode, "indexeddb");
+        });
+
+        it("starts over without the store when it went while it asked who waits", async () => {
+          await announcedAboveUnannounced();
+
+          const query = navigator.locks.query.bind(navigator.locks);
+          const readings = sinon.spy(Durability, "queuedBatches");
+
+          sinon.stub(navigator.locks, "query").callsFake(() => {
+            Durability.detach();
+
+            return query();
+          });
+
+          failReads(Infinity);
+
+          await Batches.flush();
+
+          sinon.assert.calledThrice(readings);
+          assert.equal(Tabs.name, GROUP);
+        });
+
+        // The answer is about the group it left, and the flush that came with the next one found
+        // the sender busy.
+        it("goes on with the queue when it moved to another group while it asked who waits", async () => {
+          const NEXT = "hologram.1.batches-unreadable-next.anonymous";
+
+          await announcedAboveUnannounced();
+          await anotherTabWaits();
+
+          const query = navigator.locks.query.bind(navigator.locks);
+
+          sinon.stub(navigator.locks, "query").callsFake(async () => {
+            const answer = await query();
+
+            await Tabs.move(NEXT);
+
+            Tabs.ready();
+            Batches.flush();
+
+            // With nothing left to wait for, only the visit says the answer is an old one.
+            await waitForEventLoop();
+
+            assert.equal(Durability.inFlight, 0);
+            assert.isFalse(Tabs.hasQueued());
+
+            return answer;
+          });
+
+          failReads(2);
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(sent, [1, 2]);
+          assert.equal(Tabs.name, NEXT);
+          assert.equal(Durability.mode, "indexeddb");
+        });
+
+        it("keeps its group and its batches while it holds its writes", async () => {
+          await announcedAboveUnannounced();
+          await anotherTabWaits();
+
+          SyncStream.stopReason = "model_hash";
+
+          failReads(Infinity);
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(sent, []);
+          assert.equal(Tabs.name, GROUP);
+          assert.equal(Durability.mode, "indexeddb");
+          assert.deepStrictEqual(
+            Batches.pending.map((batch) => batch.seq),
+            [2],
+          );
+
+          SyncStream.stopReason = null;
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(sent, []);
+          assert.isNull(Tabs.name);
+          assert.deepStrictEqual(await storedKeys("queue"), [1, 2]);
+        });
+
+        // Going on to the send would let it out on a failed read, as the hold ends on the way.
+        it("sends nothing when its hold ends right after it stopped for it", async () => {
+          await announcedAboveUnannounced();
+
+          const holding = sinon.stub(SyncStream, "holdsWrites").returns(false);
+
+          holding.onFirstCall().returns(true);
+
+          failReads(Infinity);
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(sent, []);
+          assert.equal(Tabs.name, GROUP);
+        });
+
+        it("hands over only once a message waiting behind a store write has gone out", async () => {
+          await announcedAboveUnannounced();
+          await anotherTabWaits();
+
+          const posting = sinon.spy(BroadcastChannel.prototype, "postMessage");
+
+          let finishWrite;
+
+          const write = new Promise((resolve) => {
+            finishWrite = resolve;
+          });
+
+          Tabs.post({kind: "answered", seq: 1}, write);
+
+          failReads(Infinity);
+
+          const flushed = Batches.flush();
+
+          await waitForEventLoop();
+          await waitForEventLoop();
+
+          assert.equal(Tabs.name, GROUP);
+
+          finishWrite();
+
+          await flushed;
+
+          sinon.assert.calledWithExactly(posting, {kind: "answered", seq: 1});
+          assert.isNull(Tabs.name);
+        });
+
+        it("sends in the group it moved to while a message of the last one still waits", async () => {
+          const NEXT = "hologram.1.batches-unreadable-moved.anonymous";
+
+          await announcedAboveUnannounced();
+          await anotherTabWaits();
+
+          Tabs.post({kind: "answered", seq: 1}, new Promise(() => {}));
+
+          failReads(Infinity);
+
+          const flushed = Batches.flush();
+
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(sent, []);
+          assert.equal(Tabs.name, GROUP);
+
+          await Tabs.move(NEXT);
+
+          FDBObjectStore.prototype.getAll.restore();
+
+          Tabs.ready();
+          Batches.flush();
+
+          await Promise.race([
+            flushed,
+            new Promise((resolve) => setTimeout(resolve, 500)),
+          ]);
+
+          assert.deepStrictEqual(sent, [1, 2]);
+          assert.equal(Tabs.name, NEXT);
+        });
+
+        it("sends what it holds while a message waits, with no other tab waiting to lead", async () => {
+          await announcedAboveUnannounced();
+
+          Tabs.post({kind: "answered", seq: 1}, new Promise(() => {}));
+
+          failReads(Infinity);
+
+          await Promise.race([
+            Batches.flush(),
+            new Promise((resolve) => setTimeout(resolve, 500)),
+          ]);
+
+          assert.deepStrictEqual(sent, [2]);
+          assert.equal(Tabs.name, GROUP);
+        });
+
+        it("doesn't drop a message that joined the line while it asked who waits", async () => {
+          await announcedAboveUnannounced();
+          await anotherTabWaits();
+
+          const posting = sinon.spy(BroadcastChannel.prototype, "postMessage");
+          const query = navigator.locks.query.bind(navigator.locks);
+
+          let finishWrite;
+
+          const write = new Promise((resolve) => {
+            finishWrite = resolve;
+          });
+
+          sinon
+            .stub(navigator.locks, "query")
+            .callsFake(query)
+            .onFirstCall()
+            .callsFake(() => {
+              Tabs.post({kind: "answered", seq: 1}, write);
+              setTimeout(finishWrite);
+
+              return query();
+            });
+
+          failReads(Infinity);
+
+          await Batches.flush();
+
+          sinon.assert.calledWithExactly(posting, {kind: "answered", seq: 1});
+          assert.isNull(Tabs.name);
+        });
+
+        // The store ends the write, so the tab must leave the event loop room to hear of it.
+        it("hands over only once a store write that started while it asked who waits is done", async () => {
+          await announcedAboveUnannounced();
+          await anotherTabWaits();
+
+          const letGoWith = [];
+          const stepDown = Tabs.stepDown.bind(Tabs);
+          const query = navigator.locks.query.bind(navigator.locks);
+
+          sinon.stub(Tabs, "stepDown").callsFake(() => {
+            letGoWith.push(Durability.inFlight);
+
+            return stepDown();
+          });
+
+          let inFlight, written;
+
+          const asking = sinon
+            .stub(navigator.locks, "query")
+            .callsFake(query)
+            .onFirstCall()
+            .callsFake(() => {
+              written = Durability.persistReplica(STORED);
+              inFlight = Durability.inFlight;
+
+              return query();
+            });
+
+          failReads(Infinity);
+
+          await Batches.flush();
+
+          assert.equal(inFlight, 1);
+          assert.isTrue(await written);
+          assert.isAtLeast(asking.callCount, 2);
+          assert.deepStrictEqual(letGoWith, [0]);
+          assert.isNull(Tabs.name);
+          assert.deepStrictEqual(sent, []);
+        });
+
+        it("loses the store as usual when a store write that started while it asked who waits fails", async () => {
+          await announcedAboveUnannounced();
+          await anotherTabWaits();
+
+          const row = (id) => ({
+            id,
+            landed: [],
+            row: {id, title: "Draft copy"},
+            type: "MyApp.Task",
+          });
+
+          await Durability.persistFrame([row("t8")], "place-1");
+
+          assert.lengthOf(await storedKeys("entities"), 1);
+          assert.include(await storedKeys("meta"), "cursor");
+
+          const posting = sinon.spy(BroadcastChannel.prototype, "postMessage");
+          const query = navigator.locks.query.bind(navigator.locks);
+
+          sinon
+            .stub(navigator.locks, "query")
+            .callsFake(query)
+            .onFirstCall()
+            .callsFake(() => {
+              const put = FDBObjectStore.prototype.put;
+
+              // Fails once the store answers, and not as the write starts.
+              const putting = sinon
+                .stub(FDBObjectStore.prototype, "put")
+                .callsFake(function (...args) {
+                  const request = put.apply(this, args);
+
+                  request.onsuccess = () => this.transaction.abort();
+
+                  return request;
+                });
+
+              Durability.persistReplica(STORED);
+              putting.restore();
+
+              assert.equal(Durability.inFlight, 1);
+
+              return query();
+            });
+
+          failReads(Infinity);
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(await storedKeys("entities"), []);
+          assert.notInclude(await storedKeys("meta"), "cursor");
+          sinon.assert.calledWithExactly(posting, {kind: "storage_failed"});
+          assert.equal(Durability.mode, "memory");
+          assert.isNull(Tabs.name);
+        });
+
+        it("sends what it holds and keeps the store when no other tab waits to lead", async () => {
+          await announcedAboveUnannounced();
+
+          failReads(Infinity);
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(sent, [2]);
+          assert.equal(Durability.mode, "indexeddb");
+          assert.equal(Tabs.name, GROUP);
+        });
+
+        // It hands nothing over, so there's nothing to wait for.
+        it("sends what it holds past a message still waiting when no other tab waits to lead", async () => {
+          await announcedAboveUnannounced();
+
+          const query = navigator.locks.query.bind(navigator.locks);
+
+          sinon
+            .stub(navigator.locks, "query")
+            .callsFake(query)
+            .onFirstCall()
+            .callsFake(() => {
+              Tabs.post({kind: "frame"}, new Promise(() => {}));
+
+              return query();
+            });
+
+          failReads(2);
+
+          await Batches.flush();
+
+          assert.equal(sent[0], 2);
+        });
+
+        it("reads twice again before the next send when no other tab waits to lead", async () => {
+          await announcedAboveUnannounced();
+
+          const head = await filedElsewhere("t3");
+
+          Batches.adopt([head.record()]);
+
+          // Two ahead of the first send, and one ahead of the next.
+          failReads(3);
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(sent, [2, 1, 3]);
+        });
       });
     });
 
@@ -2550,35 +3199,22 @@ describe("Batches", () => {
       return Batches.close();
     };
 
-    // What a reload would otherwise cost: a batch whose frame arrived and whose ANSWER was lost is
-    // taken up again by the next page load and sent again, answered from the server's record, and
-    // promoted - and a moved counter promoted onto a base that already holds the move counts it
-    // twice, for good, since the server has nothing further to say about a row nobody has touched.
-    it("writes the marks down when a frame lands a write", () => {
+    // The leader's frame transaction writes the marks beside the frame's rows (see
+    // Durability.persistFrame), and a follower hears the frame only once that has landed - so a
+    // write here would only add one that can go down without the rows.
+    it("marks in memory and writes nothing to the store", () => {
       const writing = sinon.stub(Durability, "persistLanded");
       const batch = sealed(write("t1"));
 
       Batches.land(1, new Set([`${TODO} t1`]));
 
-      assert.isTrue(writing.calledOnceWithExactly(batch));
-    });
-
-    it("writes nothing down when the frame marks nothing new", () => {
-      const writing = sinon.stub(Durability, "persistLanded");
-
-      sealed(write("t1"));
-
-      Batches.land(1, new Set([`${TODO} t1`]));
-      Batches.land(1, new Set([`${TODO} t1`]));
-
-      assert.isTrue(writing.calledOnce);
+      assert.isTrue(batch.isLanded(0));
+      assert.isFalse(writing.called);
     });
 
     // Nothing the server says can be about a batch it has never been sent - and a number it does
     // not have yet is below every number, which is what makes this worth spelling out.
     it("passes over a batch that has no number yet", () => {
-      const writing = sinon.stub(Durability, "persistLanded");
-
       Durability.mode = "indexeddb";
 
       sinon.stub(Durability, "fileBatch").returns(new Promise(() => {}));
@@ -2589,18 +3225,6 @@ describe("Batches", () => {
 
       assert.isNull(batch.seq);
       assert.isFalse(batch.isLanded(0));
-      assert.isFalse(writing.called);
-    });
-
-    it("writes nothing down for a batch above the number", () => {
-      const writing = sinon.stub(Durability, "persistLanded");
-
-      sealed(write("t1"));
-      sealed(write("t2"));
-
-      Batches.land(1, new Set([`${TODO} t1`, `${TODO} t2`]));
-
-      assert.isTrue(writing.calledOnce);
     });
 
     // Up to the number and no further, in one call: a batch the server has applied stops being
@@ -3043,6 +3667,29 @@ describe("Batches", () => {
       assert.isTrue(SyncStream.scheduleRender.called);
     });
 
+    describe("the log the answer names", () => {
+      const promotedLogId = (answer) => {
+        const promoting = sinon.stub(Overlay, "promote");
+
+        queued(3, "t1");
+
+        Batches.settle(
+          3,
+          Object.assign({dropped: {}, kept: {}, status: "confirmed"}, answer),
+        );
+
+        return promoting.firstCall.args[2].logId;
+      };
+
+      it("goes with the promotion", () => {
+        assert.equal(promotedLogId({log_id: "log-1"}), "log-1");
+      });
+
+      it("is undefined when the answer names none", () => {
+        assert.isUndefined(promotedLogId({}));
+      });
+    });
+
     describe("whether a fill is pending", () => {
       const fillPending = () => {
         const promoting = sinon.stub(Overlay, "promote");
@@ -3076,6 +3723,144 @@ describe("Batches", () => {
         LocalDatabase.markAllSynced();
 
         assert.isFalse(fillPending());
+      });
+    });
+
+    // The server's record of the batch is another replica's, so nothing marks its writes landed, and
+    // whether the base holds them can't be told.
+    describe("an answer recorded for another replica", () => {
+      const confirmed = {
+        dropped: {},
+        kept: {},
+        other_replica: true,
+        status: "confirmed",
+      };
+
+      const adopted = (seq, ...writes) => {
+        Batches.adopt([{actorUserId: null, landed: [], seq, writes}]);
+
+        return Batches.pending.find((batch) => batch.seq === seq);
+      };
+
+      const move = {
+        based_on: {},
+        data: {},
+        deltas: {votes: 1},
+        id: "t1",
+        op: "update",
+        stamp: STAMP,
+        type: TODO,
+      };
+
+      const update = (id, title, stamp) => ({
+        based_on: {},
+        data: {title},
+        id,
+        op: "update",
+        stamp,
+        type: TODO,
+      });
+
+      const putRow = (row) =>
+        LocalDatabase.putRow(TODO, {$revisions: {}, ...row});
+
+      it("doesn't count a move the base already holds again", () => {
+        putRow({id: "t1", title: "stored", votes: 1});
+        adopted(3, move);
+
+        Batches.settle(3, confirmed);
+
+        assert.equal(LocalDatabase.baseRow(TODO, "t1").votes, 1);
+        assert.equal(LocalDatabase.getRow(TODO, "t1").votes, 1);
+      });
+
+      it("doesn't file a create", () => {
+        queued(3, "t1");
+
+        Batches.settle(3, confirmed);
+
+        assert.isNull(LocalDatabase.baseRow(TODO, "t1"));
+        assert.isNull(LocalDatabase.getRow(TODO, "t1"));
+      });
+
+      it("doesn't apply a delete", () => {
+        putRow({id: "t1", title: "stored"});
+        adopted(3, {id: "t1", op: "delete", stamp: STAMP, type: TODO});
+
+        Batches.settle(3, confirmed);
+
+        assert.equal(LocalDatabase.baseRow(TODO, "t1").title, "stored");
+      });
+
+      it("doesn't file the values it kept", () => {
+        putRow({id: "t1", title: "stored"});
+        adopted(3, update("t1", "written", STAMP));
+
+        Batches.settle(3, {
+          ...confirmed,
+          kept: {0: {title: "kept", $revisions: {title: STAMP + 1}}},
+        });
+
+        assert.equal(LocalDatabase.baseRow(TODO, "t1").title, "stored");
+      });
+
+      it("takes the batch off the overlay and the queue", () => {
+        const later = adopted(4, update("t2", "later", STAMP));
+
+        queued(3, "t1");
+
+        Batches.settle(3, confirmed);
+
+        assert.deepStrictEqual(Batches.pending, [later]);
+        assert.isFalse(Overlay.names(TODO, "t1"));
+        assert.isTrue(SyncStream.scheduleRender.called);
+      });
+
+      it("still takes a refusal as a refusal", () => {
+        queued(3, "t1");
+
+        Batches.settle(3, {
+          other_replica: true,
+          reason: Serializer.serialize(Type.atom("nope")),
+          status: "rejected",
+          write: 0,
+        });
+
+        assert.deepStrictEqual(Batches.pending, []);
+        assert.isNull(LocalDatabase.getRow(TODO, "t1"));
+        assert.deepStrictEqual(Batches.rejected[0].reason, Type.atom("nope"));
+      });
+
+      it("files no part of the row a later batch updates", () => {
+        queued(3, "t1");
+        adopted(4, update("t1", "renamed", STAMP + 1));
+
+        Batches.settle(3, confirmed);
+        Batches.settle(4, {dropped: {}, kept: {}, status: "confirmed"});
+
+        assert.deepStrictEqual(Batches.pending, []);
+        assert.isNull(LocalDatabase.baseRow(TODO, "t1"));
+        assert.isNull(LocalDatabase.getRow(TODO, "t1"));
+      });
+
+      it("does the same in a tab told of the answer by another one", () => {
+        putRow({id: "t1", title: "stored", votes: 1});
+        adopted(3, move);
+
+        Tabs.receive({answer: confirmed, kind: "answered", seq: 3});
+
+        assert.deepStrictEqual(Batches.pending, []);
+        assert.equal(LocalDatabase.baseRow(TODO, "t1").votes, 1);
+        assert.equal(LocalDatabase.getRow(TODO, "t1").votes, 1);
+      });
+
+      it("promotes a move whose answer doesn't say so", () => {
+        putRow({id: "t1", title: "stored", votes: 1});
+        adopted(3, move);
+
+        Batches.settle(3, {dropped: {}, kept: {}, status: "confirmed"});
+
+        assert.equal(LocalDatabase.baseRow(TODO, "t1").votes, 2);
       });
     });
 

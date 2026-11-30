@@ -4,6 +4,7 @@ defmodule Hologram.PolicyTest do
   import Hologram.Policy,
     only: [
       build: 1,
+      cursor_hash: 1,
       dead_entity_types: 1,
       deciding_quantifier?: 3,
       delegation: 2,
@@ -1905,6 +1906,38 @@ defmodule Hologram.PolicyTest do
     end
   end
 
+  describe "cursor_hash/1" do
+    @cursor_hashed_rules """
+    attribute :public, :boolean
+
+    allow :read, when: public == true
+    """
+
+    test "differs from the policy hash of the same types" do
+      assert hash_of_project(@cursor_hashed_rules, &cursor_hash/1) !=
+               hash_of_project(@cursor_hashed_rules)
+    end
+
+    test "gives the same types the same hash" do
+      assert hash_of_project(@cursor_hashed_rules, &cursor_hash/1) ==
+               hash_of_project(@cursor_hashed_rules, &cursor_hash/1)
+    end
+
+    test "spells the hash as lowercase hex of the policy hash's width" do
+      cursor_hash = hash_of_project(@cursor_hashed_rules, &cursor_hash/1)
+
+      assert cursor_hash =~ ~r/\A[0-9a-f]+\z/
+      assert byte_size(cursor_hash) == byte_size(hash_of_project(@cursor_hashed_rules))
+    end
+
+    test "gives a type a new hash when its rules change" do
+      other_rules = String.replace(@cursor_hashed_rules, "public == true", "public == false")
+
+      assert hash_of_project(@cursor_hashed_rules, &cursor_hash/1) !=
+               hash_of_project(other_rules, &cursor_hash/1)
+    end
+  end
+
   describe "what a rule reading the row after the change reads" do
     defmodule NewReadChannel do
       use Hologram.Entity
@@ -3275,6 +3308,166 @@ defmodule Hologram.PolicyTest do
     end
   end
 
+  # A browser never sees a server-only value or a quantifier over a derived set, so the digests it
+  # holds - the verdict keys and the policy hash - must not let it check a guess of one. Only the
+  # cursor hash, which no browser can compute, moves with one.
+  describe "verdict_key/2 and hash/1 over parts a browser never sees" do
+    defmodule MaskedNote do
+      use Hologram.Entity
+
+      attribute :secret, :string, server_only: true
+      attribute :title, :string
+
+      relationship :project, Hologram.PolicyTest.MaskedProject, optional: true
+      relationship :tags, [Hologram.PolicyTest.MaskedTag], inverse: note
+
+      allow :read
+    end
+
+    defmodule MaskedTag do
+      use Hologram.Entity
+
+      attribute :label, :string, server_only: true
+      attribute :name, :string
+
+      relationship :note, Hologram.PolicyTest.MaskedNote, optional: true
+
+      allow :read
+    end
+
+    test "moves neither when only a hidden value at the top of a rule changes" do
+      assert_hidden_change(~s/allow :read, when: code == "a"/, ~s/"a"/, ~s/"b"/)
+    end
+
+    test "moves neither when only a hidden value in an or alternative changes" do
+      assert_hidden_change(~s/allow :read, when: code == "a" or title == "x"/, ~s/"a"/, ~s/"b"/)
+    end
+
+    test "moves neither when only a hidden value in a quantifier's condition changes" do
+      assert_hidden_change(
+        ~s/allow :read, when: any(note <- notes, note.secret == "a")/,
+        ~s/"a"/,
+        ~s/"b"/
+      )
+    end
+
+    test "moves neither when only a hidden value in a nested quantifier changes" do
+      assert_hidden_change(
+        ~s/allow :read, when: any(note <- notes, any(tag <- note.tags, tag.label == "a"))/,
+        ~s/"a"/,
+        ~s/"b"/
+      )
+    end
+
+    test "moves neither when only a hidden value along a path changes" do
+      assert_hidden_change(~s/allow :read, when: lead.secret == "a"/, ~s/"a"/, ~s/"b"/)
+    end
+
+    test "moves neither when only a hidden value of the row above a quantifier changes" do
+      assert_hidden_change(
+        ~s/allow :read, when: any(note <- notes, code == "a")/,
+        ~s/"a"/,
+        ~s/"b"/
+      )
+    end
+
+    test "moves neither when only how a stored attribute compares with a hidden one changes" do
+      assert_hidden_change(
+        ~s/allow :read, when: any(note <- notes, note.title == code)/,
+        "==",
+        "!="
+      )
+    end
+
+    test "moves neither when only a value compared inside a quantifier over a derived set changes" do
+      assert_hidden_change(
+        ~s/allow :read, when: any(note <- top_notes, note.title == "a")/,
+        ~s/"a"/,
+        ~s/"b"/
+      )
+    end
+
+    test "moves neither when only a hidden value in an all's condition changes" do
+      assert_hidden_change(
+        ~s/allow :read, when: all(note <- notes, note.secret == "a")/,
+        ~s/"a"/,
+        ~s/"b"/
+      )
+    end
+
+    test "moves neither when only a value hidden in a field's update line changes" do
+      assert_hidden_change(
+        ~s/allow :update, only: [alpha], when: any(note <- top_notes, note.title == "a")/,
+        ~s/"a"/,
+        ~s/"b"/,
+        {:update, :alpha}
+      )
+    end
+
+    # A rule reading the row after the change keeps its clauses as written too, which the bundle
+    # renders under "new".
+    test "moves neither when only a hidden value in a rule reading the row after the change changes" do
+      assert_hidden_change(
+        ~s/allow :update, when: any(note <- top_notes, note.title == "a") and new(title) == "x"/,
+        ~s/"a"/,
+        ~s/"b"/,
+        :update
+      )
+    end
+
+    # Sorted by their whole clauses, the two rules would swap places when the first one's hidden
+    # value passes the second one's.
+    test "moves neither when only a hidden value that would reorder the rules changes" do
+      rules = """
+      allow :read, when: code == "a" and title == "y"
+      allow :read, when: code == "m" and title == "x"
+      """
+
+      assert_hidden_change(rules, ~s/"a"/, ~s/"z"/)
+    end
+
+    test "moves both when a stored attribute beside a hidden one in a quantifier changes" do
+      rules = ~s/allow :read, when: any(note <- notes, note.secret == "a" and note.title == "x")/
+
+      assert_visible_change(rules, ~s/"x"/, ~s/"y"/)
+    end
+
+    test "moves both when a visible operator changes" do
+      assert_visible_change(
+        ~s/allow :read, when: code == "a" or title == "x"/,
+        "title ==",
+        "title !="
+      )
+    end
+
+    # The two rules look alike to a browser, but read other types, which a client's writes to
+    # either make the verdict stale over.
+    test "moves the policy hash when a hidden predicate's path changes what it reads" do
+      {key, hash, _cursor_hash} = masked_digests(~s/allow :read, when: code == "a"/)
+
+      {other_key, other_hash, _other_cursor_hash} =
+        masked_digests(~s/allow :read, when: lead.secret == "a"/)
+
+      assert other_key == key
+      assert other_hash != hash
+    end
+
+    # Every field key shares the update prefix, and the two lines look alike to a browser.
+    test "gives fields of an update covered by other lines alike to a browser other keys" do
+      rules = """
+      allow :update, only: [alpha, gamma], when: any(note <- top_notes, note.title == "1")
+      allow :update, only: [beta], when: any(note <- top_notes, note.title == "2")
+      """
+
+      {alpha_key, _hash, _cursor_hash} = masked_digests(rules, {:update, :alpha})
+      {beta_key, _hash, _cursor_hash} = masked_digests(rules, {:update, :beta})
+      {gamma_key, _hash, _cursor_hash} = masked_digests(rules, {:update, :gamma})
+
+      assert alpha_key != beta_key
+      assert alpha_key == gamma_key
+    end
+  end
+
   describe "verdict_operations/1" do
     defmodule VerdictProject do
       use Hologram.Entity
@@ -3689,7 +3882,7 @@ defmodule Hologram.PolicyTest do
 
   # A deploy changes what a type declares while its name stays, so the type is defined again under
   # one name for each version of it.
-  defp hash_of_project(body) do
+  defp hash_of_project(body, hash_fun \\ &hash/1) do
     ignore_module_conflict? = Code.get_compiler_option(:ignore_module_conflict)
     Code.put_compiler_option(:ignore_module_conflict, true)
 
@@ -3707,7 +3900,73 @@ defmodule Hologram.PolicyTest do
 
     put_derived_definitions([Hologram.PolicyTest.HashedProject])
 
-    hash([Hologram.PolicyTest.HashedProject])
+    hash_fun.([Hologram.PolicyTest.HashedProject])
+  end
+
+  # The given rules with the given part changed move neither the verdict key of the given operation
+  # nor the policy hash, only the cursor hash.
+  defp assert_hidden_change(rules, part, other_part, operation \\ :read) do
+    other_rules = String.replace(rules, part, other_part, global: false)
+
+    assert other_rules != rules
+
+    {key, hash, cursor_hash} = masked_digests(rules, operation)
+    {other_key, other_hash, other_cursor_hash} = masked_digests(other_rules, operation)
+
+    assert other_key == key
+    assert other_hash == hash
+    assert other_cursor_hash != cursor_hash
+  end
+
+  # The given rules with the given part changed move the verdict key of the given operation and the
+  # policy hash.
+  defp assert_visible_change(rules, part, other_part, operation \\ :read) do
+    other_rules = String.replace(rules, part, other_part, global: false)
+
+    assert other_rules != rules
+
+    {key, hash, _cursor_hash} = masked_digests(rules, operation)
+    {other_key, other_hash, _other_cursor_hash} = masked_digests(other_rules, operation)
+
+    assert other_key != key
+    assert other_hash != hash
+  end
+
+  # The verdict key of the given operation, the policy hash and the cursor hash of a project with a
+  # server-only attribute, a set of notes, a derived set of them and a note it leads to, defined with
+  # the given rules.
+  defp masked_digests(rules, operation \\ :read) do
+    ignore_module_conflict? = Code.get_compiler_option(:ignore_module_conflict)
+    Code.put_compiler_option(:ignore_module_conflict, true)
+
+    try do
+      Code.compile_string("""
+      defmodule Hologram.PolicyTest.MaskedProject do
+        use Hologram.Entity
+
+        attribute :alpha, :string
+        attribute :beta, :string
+        attribute :code, :string, server_only: true
+        attribute :gamma, :string
+        attribute :title, :string
+
+        relationship :lead, Hologram.PolicyTest.MaskedNote, optional: true
+        relationship :notes, [Hologram.PolicyTest.MaskedNote], inverse: project
+
+        derived :top_notes, [Hologram.PolicyTest.MaskedNote], fn notes -> take(notes, 2) end
+
+      #{rules}
+      end
+      """)
+    after
+      Code.put_compiler_option(:ignore_module_conflict, ignore_module_conflict?)
+    end
+
+    put_derived_definitions([Hologram.PolicyTest.MaskedProject])
+
+    types = [Hologram.PolicyTest.MaskedProject]
+
+    {verdict_key(Hologram.PolicyTest.MaskedProject, operation), hash(types), cursor_hash(types)}
   end
 
   # Defines KeyedParcel's vault with the given rules and no read rule.

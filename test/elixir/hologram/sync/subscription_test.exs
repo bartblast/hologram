@@ -8,6 +8,7 @@ defmodule Hologram.Sync.SubscriptionTest do
 
   alias Hologram.DB
   alias Hologram.DB.Connection
+  alias Hologram.Entity
   alias Hologram.Mutation.Record
   alias Hologram.Query.Stage
   alias Hologram.Query.Window
@@ -16,7 +17,7 @@ defmodule Hologram.Sync.SubscriptionTest do
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module59, as: LazyModule
   alias Hologram.Test.Fixtures.Policy.Module17, as: Project
-  alias Hologram.Test.Fixtures.Policy.Module64, as: LazyPolicy
+  alias Hologram.Test.Fixtures.Policy.Module66, as: LazyPolicy
 
   use_module_stub :query_cache
 
@@ -88,7 +89,7 @@ defmodule Hologram.Sync.SubscriptionTest do
 
   defp confirmed(replica_id, seq) do
     Connection.transaction(fn ->
-      Record.claim!(replica_id, seq, nil, "h")
+      Record.claim!(replica_id, seq, Entity.generate_id(), nil, "h")
       Record.complete!(replica_id, seq, %{"dropped" => %{}, "status" => "confirmed"})
     end)
   end

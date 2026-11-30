@@ -374,7 +374,8 @@ defmodule Hologram.Sync.Lens do
 
   @doc """
   Returns the given row with the rows of its to-many sets the tab can't be told about left out
-  (see `servable?/2`), so no set it is sent names a row it is kept from.
+  (see `servable?/2`), so no set it is sent names a row it is kept from. A set new since, which the
+  tab is never sent, is left empty, so it names no row either.
   """
   @spec servable_members(t, struct) :: struct
   def servable_members(lens, %entity_type{} = row) do
@@ -384,12 +385,24 @@ defmodule Hologram.Sync.Lens do
     Enum.reduce(to_many ++ inverses, row, fn name, acc ->
       case Map.get(acc, name) do
         members when is_list(members) ->
-          Map.put(acc, name, Enum.filter(members, &servable?(lens, &1)))
+          Map.put(acc, name, servable_set(lens, entity_type, name, members))
 
         _not_a_set ->
           acc
       end
     end)
+  end
+
+  # A to-many new since, or an inverse of one, is a set `resolve/2` drops from what the tab is
+  # sent.
+  defp servable_set(lens, entity_type, name, members) do
+    new? =
+      case Entity.inverse_relationship(entity_type, name) do
+        nil -> old_relationship(lens, entity_type, name) == @new
+        inverse -> old_relationship(lens, inverse.target, inverse.forward) == @new
+      end
+
+    if new?, do: [], else: Enum.filter(members, &servable?(lens, &1))
   end
 
   @doc """
@@ -977,9 +990,9 @@ defmodule Hologram.Sync.Lens do
     statement =
       ~s(SELECT "version", "model_hash", "applied_at" FROM "#{Mapper.system_schema()}"."migration")
 
-    # A read the database fails raises, as every other read starting a stream does: the stream
-    # ends and the browser greets again, where an answer of `:error` would tell it never to expect
-    # sync from this page.
+    # A read the database fails raises: the stream ends and the browser greets again, where an
+    # answer of `:error` would tell it never to expect sync from this page. A read the pool turns
+    # away ends it quietly (see `Hologram.Realtime.SSE.check_handshake/1`).
     case Connection.query(statement) do
       {:ok, %Postgrex.Result{rows: rows}} ->
         recorded = Map.new(rows, fn [version, model_hash, _at] -> {version, model_hash} end)

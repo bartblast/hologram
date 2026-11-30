@@ -517,14 +517,14 @@ defmodule Hologram.Query.InterpreterTest do
       assert names(agreed(query)) == ["dana", "eve"]
     end
 
-    # Ascending puts them last and descending puts them first, which is where the database puts
-    # them - a page reading its own rows shows them where the server would have.
+    # Ascending or descending, they go at the end, which is where the database puts them - a page
+    # reading its own rows shows them where the server would have.
     test "places missing values last when ascending" do
       assert names(agreed(sort(Module10, priority))) == ["ada", "bob", "cleo"]
     end
 
-    test "places missing values first when descending" do
-      assert names(agreed(sort(Module10, priority: :desc))) == ["cleo", "bob", "ada"]
+    test "places missing values last when descending" do
+      assert names(agreed(sort(Module10, priority: :desc))) == ["bob", "ada", "cleo"]
     end
 
     # Two rows missing the key tie on it, so the next key decides between them.
@@ -581,7 +581,7 @@ defmodule Hologram.Query.InterpreterTest do
     test "orders by the declared position descending" do
       query = sort(Module17, priority: :desc)
 
-      assert module_17_labels(agreed(query)) == ["d", "b", "a", "c"]
+      assert module_17_labels(agreed(query)) == ["b", "a", "c", "d"]
     end
 
     test "settles a tie on an enum by the next key" do
@@ -1718,7 +1718,7 @@ defmodule Hologram.Query.InterpreterTest do
       assert nicknames(filter(Module34, named_after_channel == false)) == ["ann", "bob"]
     end
 
-    test "places a missing derived value last ascending and first descending" do
+    test "places a missing derived value at the end ascending and descending" do
       ascending =
         Module34
         |> sort(channel_load: :asc)
@@ -1732,7 +1732,7 @@ defmodule Hologram.Query.InterpreterTest do
         |> Enum.map(& &1.nickname)
 
       assert List.last(ascending) == "bob"
-      assert List.first(descending) == "bob"
+      assert List.last(descending) == "bob"
     end
 
     test "reads a count through a missing to-one of a path as missing, not 0" do

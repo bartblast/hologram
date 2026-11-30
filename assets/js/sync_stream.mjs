@@ -81,7 +81,8 @@ export default class SyncStream {
   // The place in the log this client has been brought up to, kept across reconnects rather than
   // with the stream that delivered it: the listeners are registered again on every new stream,
   // and a place held with them would be dropped exactly when the client needs it to say what it
-  // already has. What it is made of is the server's business - it is kept and handed back.
+  // already has. What it is made of is the server's business - it is kept and handed back, and only
+  // the seq at its front is read (see LocalDatabase.restore).
   static syncCursor = null;
 
   // What the client tells the server so it can be kept up to date: the wire format this bundle
@@ -226,6 +227,7 @@ export default class SyncStream {
         actorEntityId: frame.actor_entity_id,
         actorUserId: frame.actor_user_id,
         identityTag: frame.identity_tag,
+        logId: frame.log_id,
         userRow: frame.user_row,
       });
 
@@ -253,6 +255,9 @@ export default class SyncStream {
       // visit carries them again - and neither are the rows a confirmed batch promoted, since
       // the server sends its own frame for that change.
       //
+      // The marks the frame puts on this browser's own batches go down with them, onto the
+      // queue's records (see Durability.persistFrame).
+      //
       // Not awaited. What is on screen is already correct, and what this buys is only whether it
       // is still there after a reload. The other tabs are told once it has landed (see tell).
       const stored = Durability.persistFrame(
@@ -260,6 +265,7 @@ export default class SyncStream {
         frame.cursor,
         LocalDatabase.takeStoredFactRemovals(),
         LocalDatabase.finalSeq(),
+        {appliedSeq: frame.applied_seq, rowKeys: written},
       );
 
       $.tell("sync_deltas", frame, stored);
@@ -457,6 +463,11 @@ export default class SyncStream {
   static receiveFrame(event, frame) {
     switch (event) {
       case "sync_deltas": {
+        // Before the rows are filed, so none of them is judged by a point of another log. Whatever
+        // another log said is forgotten here, for whichever reason the server started over. A frame
+        // naming no log enters none.
+        LocalDatabase.enterLog(frame.log_id);
+
         $.noteServedModel(frame.model_hash);
 
         const written = Deltas.apply(frame.deltas);
@@ -548,9 +559,17 @@ export default class SyncStream {
 
           // A refill keeps how far the numbers are final, since the rows below the point stay held
           // until its markers say which go - unless the log they came from is gone, or the place
-          // naming it can't be read: a log claimed again numbers its saves from the start.
+          // naming it can't be read: a log claimed again numbers its saves from the start. A refill
+          // of any other reason that turns out to come from another log says so with its first
+          // frame (see LocalDatabase.enterLog).
           if (frame.reason === "retention" || frame.reason === "cursor") {
             LocalDatabase.forgetFinal();
+          }
+
+          // Rules changed only where the browser can't see keep their verdict keys, so a held
+          // row's verdicts would go on granting what the server may now refuse.
+          if (frame.reason === "policy_hash") {
+            LocalDatabase.forgetVerdicts();
           }
 
           // The session can have been shown these rows under the numbers they had.
@@ -589,6 +608,9 @@ export default class SyncStream {
       // carried a place sends no such key at all, and a rolling deploy can put a new bundle in
       // front of an old node.
       case "synced": {
+        // Before the point the marker names is taken, as for a deltas frame.
+        LocalDatabase.enterLog(frame.log_id);
+
         $.noteServedModel(frame.model_hash);
 
         // What a frame relayed to this tab left, which only the tab storing that frame takes. Kept,
@@ -825,8 +847,17 @@ export default class SyncStream {
   // the store only after it has joined the group (see DataLayer.boot), so a frame posted before it
   // was listening is in the store it reads, and one posted after reaches it as this message. A
   // frame the store lost, because this tab closed before the write landed, was posted to nobody.
+  //
+  // A frame written down names its write (see Durability.writeId). It's this frame's, because the
+  // frame is told in the turn it's written in.
   static tell(event, frame, after = null) {
-    Tabs.post({event, frame, kind: "frame"}, after);
+    const message = {event, frame, kind: "frame"};
+
+    if (after !== null) {
+      message.writeId = Durability.writeId;
+    }
+
+    Tabs.post(message, after);
   }
 
   // The rows the session found this client may read, out of a page it was shown, as type -> ids, and

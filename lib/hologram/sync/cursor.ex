@@ -2,16 +2,18 @@ defmodule Hologram.Sync.Cursor do
   @moduledoc false
 
   # Where a client got to in the oplog, in which log, under which rules and with which entity types
-  # synced, as a string it stores and hands back without reading. The place is an entry's seq, with
-  # its transaction and the time it was written, which tell it from another entry given the same seq
-  # after the server lost the first's commit. The log id tells this log from one a dropped database
-  # was claimed again with, whose serials start over. The rules ride along because a deploy can
-  # change them without moving a row: what a client holds at a place is what those rules let it
-  # see, not what the current ones do. The types ride along for the same reason - a deploy that
-  # starts syncing a type moves no row of it, and a client filled before holds none.
+  # synced, as a string it stores and hands back, reading only the seq at its front. The place is an
+  # entry's seq, with its transaction and the time it was written, which tell it from another entry
+  # given the same seq after the server lost the first's commit. The log id tells this log from one
+  # a dropped database was claimed again with, whose serials start over. The rules ride along
+  # because a deploy can change them without moving a row: what a client holds at a place is what
+  # those rules let it see, not what the current ones do. The types ride along for the same reason -
+  # a deploy that starts syncing a type moves no row of it, and a client filled before holds none.
   # Opaque by convention, not by secrecy: what a place is made of can change without the protocol
-  # changing because the client never interprets one, not because it could not. Nothing here hides
-  # the place or depends on its being hidden.
+  # changing because the client interprets nothing in one but its seq, not because it could not.
+  # Nothing here hides the place or depends on its being hidden. The client reads the seq at the
+  # front to tell whether the place it stored is past the point a page's render read at (see
+  # LocalDatabase.restore), so the seq stays the first field.
   #
   # Decoding treats it as what it is - a string a client sends - so it is parsed rather than
   # trusted. A forged one costs nothing: replaying from the wrong place reads rows that are
@@ -37,10 +39,10 @@ defmodule Hologram.Sync.Cursor do
   @doc """
   Returns the cursor naming the given place (see `Hologram.DB.Oplog.place/1`) in the log with the
   given id (see `Hologram.DB.Oplog.log_id/0`), under the rules with the given policy hash
-  (see `Hologram.Policy.hash/1`) - the rules the rows a client holds there were judged by - and
-  with the given types hash (see `types_hash/3`), naming the entity types sync sends and the model
-  the rows were read under. A place is only worth resuming from under the rules that decided what
-  it holds, with the types it was filled with, under the model it was filled under.
+  (see `Hologram.Policy.cursor_hash/0`) - the rules the rows a client holds there were judged by -
+  and with the given types hash (see `types_hash/4`), naming the entity types sync sends and the
+  model the rows were read under. A place is only worth resuming from under the rules that decided
+  what it holds, with the types it was filled with, under the model it was filled under.
   """
   @spec encode(Oplog.place(), String.t(), String.t(), String.t()) :: String.t()
   def encode({seq, tx, inserted_at}, log_id, policy_hash, types_hash) when is_binary(log_id) do
@@ -77,8 +79,8 @@ defmodule Hologram.Sync.Cursor do
   `Hologram.DB.QueryCache.synced_types/0`) - those of them sync sends only the rows queries read
   (see `Hologram.DB.QueryCache.lazy_types/0`), whether the browser checks permissions (see
   `Hologram.DB.QueryCache.permission_checking?/0`), and the hash of the data model the rows were
-  read under (see `Hologram.Entity.Model.hash/0`), as the same short digest the policy hash is.
-  The types' order moves nothing.
+  read under (see `Hologram.Entity.Model.hash/0`), as the same short digest
+  `Hologram.Policy.hash/1` is. The types' order moves nothing.
 
   The lazy types are in it because a client filled while a type synced whole holds rows of it no
   query of its asks for, and one filled while it synced lazily holds none of the rows the fill

@@ -1,5 +1,7 @@
 "use strict";
 
+import Utils from "./utils.mjs";
+
 // One action's writes, from the moment the action opens it until the server answers.
 //
 // The batch is the unit everything downstream is counted in: one envelope, one server
@@ -26,6 +28,13 @@ export default class Batch {
   // hold exists only in this tab, so nothing else will ever send it. Not part of `record()`: what
   // is kept of a batch is filed by being kept.
   filed = null;
+
+  // Which batch this is, whatever identity sends it. The number only says so under one replica
+  // id, and a batch kept across a switch of identity goes out again under another one.
+  //
+  // Random and known to nobody but this browser and the server: for a visitor's batch it is the
+  // only proof that a resend is theirs.
+  id = Utils.randomId();
 
   // The writes the server has already settled, by their position in `writes`. A frame naming this
   // batch's number is what usually puts one here: the server applied it, resolved it against
@@ -55,8 +64,7 @@ export default class Batch {
 
   // The write that put this batch's number down, which the sender waits on before shipping it. A
   // number is spent only once it is STORED: handed out and not written, the next page load hands
-  // out the same one, and the server - which answers a number it has already seen from its record
-  // rather than applying it again - answers that batch with the verdict this one got.
+  // out the same one, and the server - which takes one batch per number - refuses that batch.
   //
   // Already settled where there is nowhere to store, so the wait costs a browser without durable
   // storage nothing at all.
@@ -107,6 +115,7 @@ export default class Batch {
 
     batch.actorUserId = record.actorUserId;
     batch.filed = true;
+    batch.id = record.id;
     batch.landed = new Set(record.landed);
     batch.writes = record.writes;
 
@@ -148,16 +157,19 @@ export default class Batch {
   // THE SHAPE IS FROZEN. A bundle reads what an older bundle wrote - a deploy that changes the
   // model leaves the old model's database standing with its unsent batches in it, and draining
   // that is a later step's - so a field is added only with a reader that tolerates its absence,
-  // and none is ever renamed or given a second meaning.
+  // and none is ever renamed or given a second meaning. The rule starts with the first release:
+  // nothing was written by a bundle from before it.
   //
-  // Four things, each here because rebuilding without it would be wrong: the writes, which are
-  // what gets sent; the number, which identifies the batch and is the order it ships in; who made
-  // it, which decides who may send it; and which of its writes the server has settled, without
-  // which a moved counter is added a second time on the next load, and a row its user may not read
-  // is filed.
+  // Five things, each here because rebuilding without it would be wrong: the writes, which are
+  // what gets sent; the number, which identifies the batch under one replica id and is the order it
+  // ships in; the id, which is what the server knows the batch by when it is sent again under
+  // another one; who made it, which decides who may send it; and which of its writes the server has
+  // settled, without which a moved counter is added a second time on the next load, and a row its
+  // user may not read is filed.
   record() {
     return {
       actorUserId: this.actorUserId,
+      id: this.id,
       landed: Array.from(this.landed).sort((left, right) => left - right),
       seq: this.seq,
       writes: this.writes,

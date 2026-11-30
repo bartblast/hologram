@@ -21,17 +21,22 @@ defmodule Hologram.Sync.Outbox do
   # The outbox also watches the client. A session is linked to the stream that started it, but over
   # HTTP/2 Bandit ends a stream's process with a normal exit, which takes nothing linked to it down:
   # the session would live on, waiting for answers from a stream that is gone.
+  #
+  # Every frame names the log its numbers belong to. A session lives within one log, so the outbox
+  # holds the log's id, set by the session once it has read it and before it sends anything, rather
+  # than each message carrying it.
 
   alias Hologram.Sync.Frame
 
   @max_unwritten 4
   @stall_ms 60_000
 
-  defstruct [:client, :client_ref, :max_unwritten, :raw, :stall_ms, unwritten: 0]
+  defstruct [:client, :client_ref, :log_id, :max_unwritten, :raw, :stall_ms, unwritten: 0]
 
   @type t :: %__MODULE__{
           client: pid,
           client_ref: reference,
+          log_id: String.t() | nil,
           max_unwritten: pos_integer,
           raw: boolean,
           stall_ms: non_neg_integer,
@@ -94,7 +99,7 @@ defmodule Hologram.Sync.Outbox do
   def put(outbox, message) do
     with {:ok, answered} <- take_answers(outbox),
          {:ok, roomy} <- await_room(answered) do
-      send(roomy.client, {:sync_frame, self(), encode(message)})
+      send(roomy.client, {:sync_frame, self(), encode(message, roomy.log_id)})
 
       {:ok, %{roomy | unwritten: roomy.unwritten + 1}}
     end
@@ -126,20 +131,20 @@ defmodule Hologram.Sync.Outbox do
   # The id is stamped here, when the frame is encoded, while the stream stamps its own events when
   # it writes them, so the ids on a stream do not rise in the order they are written. Nothing reads
   # them: no client asks for an event's id or hands one back.
-  defp encode({:sync_deltas, cursor, deltas, applied_seq, final_seq}) do
-    Frame.encode_deltas_envelope(event_id(), cursor, deltas, applied_seq, final_seq)
+  defp encode({:sync_deltas, cursor, deltas, applied_seq, final_seq}, log_id) do
+    Frame.encode_deltas_envelope(event_id(), cursor, deltas, applied_seq, final_seq, log_id)
   end
 
-  defp encode({:sync_query, scope}) do
+  defp encode({:sync_query, scope}, _log_id) do
     Frame.encode_query_envelope(event_id(), scope)
   end
 
-  defp encode({:sync_session, token}) do
+  defp encode({:sync_session, token}, _log_id) do
     Frame.encode_session_envelope(event_id(), token)
   end
 
-  defp encode({:sync_synced, scope, cursor, final_seq}) do
-    Frame.encode_synced_envelope(event_id(), scope, cursor, final_seq)
+  defp encode({:sync_synced, scope, cursor, final_seq}, log_id) do
+    Frame.encode_synced_envelope(event_id(), scope, cursor, final_seq, log_id)
   end
 
   defp event_id, do: System.unique_integer([:positive, :monotonic])

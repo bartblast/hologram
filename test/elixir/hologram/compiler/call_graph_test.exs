@@ -57,6 +57,8 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
   alias Hologram.Test.Fixtures.Component.Module36, as: ComponentModule36
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module12, as: InspectedEntity
+  alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersReport
 
   alias String.Chars.Hologram.Test.Fixtures.Compiler.CallGraph.Module12, as: StringCharsModule12
 
@@ -104,6 +106,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       :erlang.trace_pattern({CallGraph, :get_graph, 1}, false, [:local])
       send(walker, :stop)
     end
+  end
+
+  # The given MFAs that belong to the database driver.
+  defp driver_mfas(mfas) do
+    Enum.filter(mfas, fn {module, _function, _arity} ->
+      String.starts_with?(inspect(module), ["DBConnection", "Postgrex"])
+    end)
   end
 
   defp list_declared_erlang_deps do
@@ -424,6 +433,22 @@ defmodule Hologram.Compiler.CallGraphTest do
            implemented_protocol: ReachTest.Proto3
          }, [{:__impl__, 1, []}, {:fun, 1, []}]}
     }
+  end
+
+  # reach_modules/0 with the given implementation of the protocol, for the given type, calling the SQL
+  # surface, which calls the driver.
+  defp reach_modules_with_sql_impl(impl, type) do
+    Map.merge(reach_modules(), %{
+      Hologram.DB =>
+        {%{},
+         [
+           {:sql, 1, [{Hologram.DB, :sql, 3}]},
+           {:sql, 3, [{Postgrex, :query, 4}]}
+         ]},
+      Postgrex => {%{}, [{:query, 4, [{DBConnection, :execute, 4}]}]},
+      DBConnection => {%{}, [{:execute, 4, []}]},
+      impl => reach_impl(type, [{Hologram.DB, :sql, 1}])
+    })
   end
 
   defp reach_state(%{pid: pid}), do: Agent.get(pid, & &1.reach)
@@ -1751,6 +1776,26 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_vertex?(call_graph, {ReachTest.TypeB, :__struct__, 1})
     end
 
+    # The walk reaches the server-only function, so the module that defines it is built. The type is
+    # one no code names, so the walk of build_reach/3 doesn't enter its implementation.
+    test "builds nothing only a server-only function calls" do
+      modules = reach_modules_with_sql_impl(ReachTest.Proto.TypeB, ReachTest.TypeB)
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      result =
+        build_chunk_reach(
+          call_graph,
+          [ReachTest.Page],
+          [ReachTest.Layout, ReachTest.Named],
+          &reach_build(call_graph, modules, &1)
+        )
+
+      refute DBConnection in result.built_modules
+      refute Postgrex in result.built_modules
+
+      assert Hologram.DB in result.built_modules
+    end
+
     # No code names TypeC, and the protocol Proto2 is called by an implementation alone, so no page
     # can dispatch it: its implementations are built as part of what the calling implementation
     # reaches, and give the type no entry of their own. The type's struct functions are its entries.
@@ -2145,7 +2190,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {2, %{graph: ^graph, modules: modules, reach: reach}} = deserialized_state
+      assert {3, %{graph: ^graph, modules: modules, reach: reach}} = deserialized_state
       assert modules == MapSet.new()
       assert reach == reach_state(call_graph)
     end
@@ -2158,7 +2203,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build(IR.for_module(Module9))
       |> dump(dump_path)
 
-      {2, %{modules: modules}} =
+      {3, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -2178,7 +2223,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {2, _state} =
+      assert {3, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()
@@ -2697,6 +2742,25 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {ReachTest.TypeA, :__struct__, 0} in result[ReachTest.TypeA]
     end
 
+    test "leaves out a server-only function and what it calls", %{full_call_graph: call_graph} do
+      sql_call_graph =
+        call_graph
+        |> CallGraph.clone()
+        |> add_edge({StringCharsModule12, :to_string, 1}, {Hologram.DB, :sql, 1})
+
+      entries_by_type = %{Module12 => [{StringCharsModule12, :to_string, 1}]}
+      client_protocols = MapSet.new([String.Chars])
+
+      mfas =
+        list_chunk_mfas_by_type(sql_call_graph, entries_by_type, client_protocols, [])[Module12]
+
+      assert {StringCharsModule12, :to_string, 1} in mfas
+
+      refute {Hologram.DB, :sql, 1} in mfas
+      refute {Hologram.DB, :sql, 3} in mfas
+      assert driver_mfas(mfas) == []
+    end
+
     test "lists the struct functions of a type with no implementation of a client protocol", %{
       client_protocols: client_protocols
     } do
@@ -3108,6 +3172,18 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert {ReachTest.TypeB, :__struct__, 0} in result
       assert {ReachTest.Proto.TypeB, :fun, 1} in result
+    end
+
+    test "lists a server-only function an implementation calls, and nothing it calls" do
+      modules = reach_modules_with_sql_impl(ReachTest.Proto.TypeA, ReachTest.TypeA)
+      result = reach_impl_mfas(modules)
+
+      assert {ReachTest.Proto.TypeA, :fun, 1} in result
+      assert {Hologram.DB, :sql, 1} in result
+
+      refute {Hologram.DB, :sql, 3} in result
+      refute {Postgrex, :query, 4} in result
+      refute {DBConnection, :execute, 4} in result
     end
 
     test "takes in what the server callbacks of a component an implementation reaches name" do
@@ -4097,6 +4173,114 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  describe "list_struct_dependents/4" do
+    test "returns the modules with an edge to an entity type or to its struct functions", %{
+      empty_call_graph: call_graph
+    } do
+      build(call_graph, IR.for_module(Module9))
+      build(call_graph, IR.for_module(Module10))
+      build(call_graph, IR.for_module(Module11))
+
+      add_edges(call_graph, [
+        {{Module9, :my_fun_1, 0}, ReadersReport},
+        {{Module10, :fun_1, 0}, {ReadersReport, :__struct__, 1}},
+        {{Module11, :fun_1, 0}, {ReadersReport, :fun_1, 1}}
+      ])
+
+      assert list_struct_dependents(call_graph, PLT.start(), [ReadersReport], [ReadersReport]) ==
+               %{
+                 callers: Enum.sort([Module9, Module10]),
+                 inspect_impls: []
+               }
+    end
+
+    test "leaves out a module whose IR names an entity type and holds no struct of it", %{
+      empty_call_graph: call_graph
+    } do
+      type_ir = %IR.AtomType{value: ReadersReport}
+      struct_key_ir = %IR.AtomType{value: :__struct__}
+
+      map_ir = %IR.MapType{data: [{struct_key_ir, type_ir}]}
+
+      other_struct_ir = %IR.MapType{
+        data: [
+          {struct_key_ir, %IR.AtomType{value: Struct1}},
+          {%IR.AtomType{value: :a}, type_ir}
+        ]
+      }
+
+      clause_ir = %IR.FunctionClause{
+        params: [map_ir],
+        guards: [],
+        body: %IR.Block{expressions: []}
+      }
+
+      ir_plt =
+        PLT.start()
+        |> PLT.put(Module9, [type_ir, other_struct_ir])
+        |> PLT.put(Module10, [type_ir, %IR.ListType{data: [map_ir]}])
+        |> PLT.put(Module11, clause_ir)
+
+      for module <- [Module9, Module10, Module11] do
+        build(call_graph, IR.for_module(module))
+        add_edge(call_graph, {module, :fun_1, 0}, ReadersReport)
+      end
+
+      assert list_struct_dependents(call_graph, ir_plt, [ReadersReport], [ReadersReport]).callers ==
+               Enum.sort([Module10, Module11])
+    end
+
+    test "returns the Inspect implementation of an entity type", %{empty_call_graph: call_graph} do
+      impl = Module.safe_concat(Inspect, InspectedEntity)
+      build(call_graph, IR.for_module(impl))
+
+      assert list_struct_dependents(call_graph, PLT.start(), [InspectedEntity], [InspectedEntity]) ==
+               %{
+                 callers: [],
+                 inspect_impls: [impl]
+               }
+    end
+
+    test "leaves out the changed modules", %{empty_call_graph: call_graph} do
+      build(call_graph, IR.for_module(Module9))
+      add_edge(call_graph, {Module9, :my_fun_1, 0}, ReadersReport)
+
+      assert list_struct_dependents(call_graph, PLT.start(), [ReadersReport], [
+               ReadersReport,
+               Module9
+             ]).callers == []
+    end
+
+    test "leaves out the modules the graph does not hold", %{empty_call_graph: call_graph} do
+      add_edge(call_graph, {Module11, :fun_1, 0}, ReadersReport)
+
+      assert list_struct_dependents(call_graph, PLT.start(), [ReadersReport], [ReadersReport]).callers ==
+               []
+    end
+
+    test "leaves out the removed modules", %{empty_call_graph: call_graph} do
+      removed_ir = %{IR.for_module(Module10) | module: %IR.AtomType{value: :removed_module}}
+
+      build(call_graph, removed_ir)
+      add_edge(call_graph, {:removed_module, :fun_1, 0}, ReadersReport)
+
+      assert list_struct_dependents(call_graph, PLT.start(), [ReadersReport], [ReadersReport]).callers ==
+               []
+    end
+
+    test "returns no module for no entity type", %{
+      empty_call_graph: call_graph
+    } do
+      build(call_graph, IR.for_module(Module9))
+      add_edge(call_graph, {Module9, :my_fun_1, 0}, {Struct1, :__struct__, 1})
+
+      assert list_struct_dependents(call_graph, PLT.start(), [], [Struct1]) == %{
+               callers: [],
+               inspect_impls: []
+             }
+    end
+  end
+
   describe "load/2" do
     setup do
       dump_dir = Path.join([@tmp_dir, "tests", "compiler", "call_graph", "load_2"])
@@ -4691,6 +4875,86 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert modules(call_graph) == MapSet.new([Module9])
     end
 
+    test "keeps the edges between edited modules that call each other", %{
+      empty_call_graph: call_graph
+    } do
+      modules = [
+        Module1,
+        Module2,
+        Module3,
+        Module4,
+        Module5,
+        Module6,
+        Module7,
+        Module8,
+        Module9,
+        Module10,
+        Module11,
+        Module12
+      ]
+
+      ir_plt = PLT.start()
+
+      # Each module calls a function of every other module.
+      Enum.each(modules, fn module ->
+        calls =
+          for other <- modules, other != module do
+            %IR.RemoteFunctionCall{
+              module: %IR.AtomType{value: other},
+              function: :my_fun,
+              args: []
+            }
+          end
+
+        PLT.put(ir_plt, module, %IR.ModuleDefinition{
+          module: %IR.AtomType{value: module},
+          body: %IR.Block{
+            expressions: [
+              %IR.FunctionDefinition{
+                name: :my_fun,
+                arity: 0,
+                visibility: :public,
+                clause: %IR.FunctionClause{
+                  params: [],
+                  guards: [],
+                  body: %IR.Block{expressions: calls}
+                }
+              }
+            ]
+          }
+        })
+      end)
+
+      Enum.each(modules, &build(call_graph, PLT.get!(ir_plt, &1)))
+      graph_before = get_graph(call_graph)
+
+      diff = %{added_modules: [], removed_modules: [], edited_modules: modules}
+
+      # Removing and building each module in one task loses the edges only when the tasks interleave,
+      # so a single patch can pass by chance. Over this many patches, some will interleave.
+      for _index <- 1..100 do
+        patch(call_graph, ir_plt, diff)
+
+        assert get_graph(call_graph) == graph_before
+      end
+    end
+
+    test "drops an edge between edited modules that the edit takes out", %{
+      empty_call_graph: call_graph
+    } do
+      ir_plt =
+        PLT.start()
+        |> PLT.put(Module9, IR.for_module(Module9))
+        |> PLT.put(Module10, IR.for_module(Module10))
+
+      add_edge(call_graph, {Module9, :my_fun_1, 0}, {Module10, :no_longer_called, 0})
+
+      diff = %{added_modules: [], removed_modules: [], edited_modules: [Module9, Module10]}
+      patch(call_graph, ir_plt, diff)
+
+      refute has_vertex?(call_graph, {Module10, :no_longer_called, 0})
+    end
+
     test "patching again with the same diff gives the same graph", %{empty_call_graph: call_graph} do
       ir_plt =
         PLT.start()
@@ -4962,7 +5226,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           [{Module5, :my_fun, 0}],
           MapSet.new(),
           module_info_plt_fixture(),
-          opaque_modules: MapSet.new([Struct1])
+          opaque_vertices: MapSet.new([Struct1])
         )
 
       # The vertex is reached, so the type is, and its implementation is entered.
@@ -5388,6 +5652,23 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert {StringCharsModule12, :__impl__, 1} in result.mfas
       assert {StringCharsModule12, :to_string, 1} in result.mfas
+    end
+
+    test "mfas hold no server-only function and nothing it calls", %{
+      full_call_graph: call_graph
+    } do
+      result =
+        call_graph
+        |> CallGraph.clone()
+        |> add_edge({Enum, :to_list, 1}, Module12)
+        |> add_edge({StringCharsModule12, :to_string, 1}, {Hologram.DB, :sql, 1})
+        |> runtime_analysis()
+
+      assert {StringCharsModule12, :to_string, 1} in result.mfas
+
+      refute {Hologram.DB, :sql, 1} in result.mfas
+      refute {Hologram.DB, :sql, 3} in result.mfas
+      assert driver_mfas(result.mfas) == []
     end
 
     # A broadcast-referenced component's client code is runtime code, so a struct it names is one

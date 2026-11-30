@@ -214,7 +214,8 @@ defmodule Hologram.Sync.Pot do
   Returns what a session knows of a client once it is told to drop the given rows of the given
   entity type: they are no longer held, and are among the dropped (see the comment above) until they
   are handed over again. Also for rows the client may hold pairs naming without holding the rows -
-  a set it was sent can name a row it was never given - so a removal of such a pair is told.
+  a set it was sent can name a row it was never given - which the fill tells it to drop by id too,
+  so a removal of such a pair is told.
   """
   @spec drop(t, module, list(String.t())) :: t
   def drop(pot, entity_type, ids) do

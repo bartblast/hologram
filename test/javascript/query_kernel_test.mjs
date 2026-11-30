@@ -342,8 +342,8 @@ describe("QueryKernel", () => {
         ]);
       });
 
-      // Ascending puts them last and descending puts them first, which is where the database
-      // puts them - a page reading its own rows shows them where the server would have.
+      // Ascending or descending, they go at the end, which is where the database puts them - a page
+      // reading its own rows shows them where the server would have.
       it("places missing values last when ascending", () => {
         LocalDatabase.reset();
         LocalDatabase.putRow(TASK, {id: "t1", position: 1, title: "ada"});
@@ -359,7 +359,7 @@ describe("QueryKernel", () => {
         assert.deepEqual(titles(QueryKernel.run(ordered)), ["ada", "bob"]);
       });
 
-      it("places missing values first when descending", () => {
+      it("places missing values last when descending", () => {
         LocalDatabase.reset();
         LocalDatabase.putRow(TASK, {id: "t1", position: 1, title: "ada"});
         LocalDatabase.putRow(TASK, {id: "t2", position: null, title: "bob"});
@@ -371,7 +371,7 @@ describe("QueryKernel", () => {
           ],
         });
 
-        assert.deepEqual(titles(QueryKernel.run(ordered)), ["bob", "ada"]);
+        assert.deepEqual(titles(QueryKernel.run(ordered)), ["ada", "bob"]);
       });
 
       // The rows tie on the first key, so the second decides between them.
@@ -545,10 +545,10 @@ describe("QueryKernel", () => {
         });
 
         assert.deepEqual(titles(QueryKernel.run(ordered)), [
-          "d",
           "b",
           "a",
           "c",
+          "d",
         ]);
       });
 
@@ -1846,7 +1846,7 @@ describe("QueryKernel", () => {
       ]);
     });
 
-    it("places a missing derived value last ascending and first descending", () => {
+    it("places a missing derived value at the end ascending and descending", () => {
       const sorted = (direction) =>
         QueryKernel.run(
           term(MEMBER, {
@@ -1858,7 +1858,7 @@ describe("QueryKernel", () => {
         ).map((node) => node.row.nickname);
 
       assert.equal(sorted("asc").at(-1), "bob");
-      assert.equal(sorted("desc")[0], "bob");
+      assert.equal(sorted("desc").at(-1), "bob");
     });
 
     it("reads a count through a missing to-one of a path as missing, not 0", () => {
@@ -4564,6 +4564,126 @@ describe("QueryKernel", () => {
 
       assert.isTrue(QueryKernel.matches(shown, filter, TASK));
       assert.isFalse(QueryKernel.matches(shown, filter));
+    });
+  });
+  // A server timestamp reads null only on a row the server hasn't confirmed, which goes at the
+  // newest end, ordered among such rows by its id ahead of any later key, the way a number the
+  // server hasn't given is - so a descending list shows the newest write first.
+  describe("run() - ordering by the server's timestamps", () => {
+    const TASK = "MyApp.Task";
+
+    const term = (overrides = {}) =>
+      Object.assign(
+        {
+          cardinality: "set",
+          entity: TASK,
+          filter: [],
+          include: {},
+          skip: null,
+          sort: [["id", "asc"]],
+          take: null,
+        },
+        overrides,
+      );
+
+    const titles = (sort) =>
+      QueryKernel.run(term({sort})).map((node) => node.row.title);
+
+    const put = (id, at) =>
+      LocalDatabase.putRow(TASK, {
+        id,
+        server_created_at: at,
+        server_updated_at: at,
+        stamp: at,
+        title: id,
+      });
+
+    beforeEach(() => {
+      globalThis.Hologram.sync = {
+        model: {
+          [TASK]: {
+            attributes: {
+              id: "id",
+              server_created_at: "datetime",
+              server_updated_at: "datetime",
+              stamp: "datetime",
+              title: "string",
+            },
+            enumValues: {},
+            relationships: {},
+            serverOnly: [],
+          },
+        },
+      };
+
+      LocalDatabase.reset();
+      Model.reset();
+
+      // a year past 9999 orders after one before it only as an instant, not as characters
+      put("a", "9999-01-01T00:00:00.000000Z");
+      put("b", "10000-01-01T00:00:00.000000Z");
+      put("c", null);
+      put("d", null);
+    });
+
+    for (const name of ["server_created_at", "server_updated_at"]) {
+      it(`puts an unconfirmed ${name} last when ascending`, () => {
+        assert.deepEqual(
+          titles([
+            [name, "asc"],
+            ["id", "asc"],
+          ]),
+          ["a", "b", "c", "d"],
+        );
+      });
+
+      it(`puts an unconfirmed ${name} first when descending`, () => {
+        assert.deepEqual(
+          titles([
+            [name, "desc"],
+            ["id", "asc"],
+          ]),
+          ["d", "c", "b", "a"],
+        );
+      });
+    }
+
+    it("puts a missing value of another datetime at the end ascending and descending", () => {
+      const sorted = (direction) =>
+        titles([
+          ["stamp", direction],
+          ["id", "asc"],
+        ]);
+
+      assert.deepEqual(sorted("asc"), ["a", "b", "c", "d"]);
+      assert.deepEqual(sorted("desc"), ["b", "a", "c", "d"]);
+    });
+
+    it("puts a missing value of a derived field named after a server timestamp last", () => {
+      globalThis.Hologram.sync.model[TASK].attributes = {
+        id: "id",
+        stamp: "datetime",
+        title: "string",
+      };
+
+      globalThis.Hologram.sync.model[TASK].derived = {
+        server_created_at: {
+          definition: {name: ["stamp"]},
+          kind: "scalar",
+          type: "datetime",
+          values: null,
+        },
+      };
+
+      Model.reset();
+
+      assert.deepEqual(
+        titles([
+          ["server_created_at", "desc"],
+          ["id", "asc"],
+        ]),
+        ["b", "a", "c", "d"],
+      );
     });
   });
 });

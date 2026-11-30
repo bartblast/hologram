@@ -3,6 +3,8 @@ defmodule Hologram.Query.OrderingTest do
 
   import Hologram.Query.Ordering
 
+  alias Hologram.Test.Fixtures.Entity.Module10
+
   describe "compare/3" do
     test "compares an integer and a float as two floats" do
       assert compare(9_007_199_254_740_993, 9_007_199_254_740_992.0) == :eq
@@ -16,6 +18,30 @@ defmodule Hologram.Query.OrderingTest do
     test "compares an integer no column can hold with a float without raising" do
       assert compare(10 ** 400, 1.0) == :gt
       assert compare(1.0, 10 ** 400) == :lt
+    end
+  end
+
+  describe "sort/4" do
+    setup do
+      %{
+        rows: [
+          %{priority: nil, name: "cleo"},
+          %{priority: 1, name: "ada"},
+          %{priority: 5, name: "bob"}
+        ]
+      }
+    end
+
+    test "places a missing value last when ascending", %{rows: rows} do
+      sorted = sort(rows, [priority: :asc], Module10, &Map.fetch!/2)
+
+      assert Enum.map(sorted, & &1.name) == ["ada", "bob", "cleo"]
+    end
+
+    test "places a missing value last when descending", %{rows: rows} do
+      sorted = sort(rows, [priority: :desc], Module10, &Map.fetch!/2)
+
+      assert Enum.map(sorted, & &1.name) == ["bob", "ada", "cleo"]
     end
   end
 

@@ -10,6 +10,7 @@ defmodule Hologram.MigratorTest do
   alias Hologram.DB.DDL
   alias Hologram.DB.Introspection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.SchemaReconciler
   alias Hologram.DB.SortKey
   alias Hologram.Entity.Model
@@ -69,6 +70,16 @@ defmodule Hologram.MigratorTest do
 
   defp migration(version, ops) do
     %{version: version, path: "app/migrations/#{version}.ex", ops: ops}
+  end
+
+  defp recorded_models do
+    {:ok, %{rows: rows}} = Connection.query(~s|SELECT "hash" FROM "hologram_system"."model"|)
+
+    Map.new(rows, fn [hash] ->
+      {:ok, fetched} = ModelHistory.fetch_model(hash)
+
+      {hash, fetched}
+    end)
   end
 
   defp table_columns(table) do
@@ -200,6 +211,73 @@ defmodule Hologram.MigratorTest do
       {:ok, %{rows: rows}} = Connection.query(statement)
 
       assert rows == [[Model.hash(mid_model)], [Model.hash(post_model)]]
+    end
+
+    test "records the model each file produces" do
+      create =
+        migration("20260813091522", [
+          %{op: :create_entity, entity: MyApp.Task, line: 3},
+          %{
+            op: :add_attribute,
+            entity: MyApp.Task,
+            name: :title,
+            type: :string,
+            opts: [],
+            line: 4
+          }
+        ])
+
+      add =
+        migration("20260813142237", [
+          %{
+            op: :add_attribute,
+            entity: MyApp.Task,
+            name: :priority,
+            type: :integer,
+            opts: [optional: true],
+            line: 3
+          }
+        ])
+
+      mid_model = Model.fold(Model.empty(), create.ops)
+      post_model = Model.fold(mid_model, add.ops)
+
+      apply_pending([create, add], Model.empty(), @context)
+
+      assert recorded_models() == %{
+               Model.hash(mid_model) => %{hologram_version: "0.5.0", model: mid_model},
+               Model.hash(post_model) => %{hologram_version: "0.5.0", model: post_model}
+             }
+    end
+
+    test "records the ops and the source of each file, with the Hologram version" do
+      create =
+        "20260813091522"
+        |> migration([%{op: :create_entity, entity: MyApp.Task, line: 3}])
+        |> Map.put(:source, "the file's text")
+
+      delete =
+        migration("20260813142237", [%{op: :delete_entity, entity: MyApp.Task, line: 3}])
+
+      apply_pending([create, delete], Model.empty(), @context)
+
+      create_ops = create.ops
+      delete_ops = delete.ops
+
+      assert [
+               %{
+                 hologram_version: "0.5.0",
+                 ops: ^create_ops,
+                 source: "the file's text",
+                 version: "20260813091522"
+               },
+               %{
+                 hologram_version: "0.5.0",
+                 ops: ^delete_ops,
+                 source: nil,
+                 version: "20260813142237"
+               }
+             ] = ModelHistory.fetch_migrations()
     end
 
     test "fills the rows that predate a required column with its backfill" do
@@ -645,6 +723,10 @@ defmodule Hologram.MigratorTest do
 
       assert applied_versions() == MapSet.new(["20260813091522"])
       assert "title" in table_columns("my_app_task")
+
+      assert recorded_models() == %{
+               Model.hash(model) => %{hologram_version: "0.5.0", model: model}
+             }
     end
   end
 
@@ -803,8 +885,9 @@ defmodule Hologram.MigratorTest do
     test "returns the recorded versions" do
       ensure_managed!(@context)
 
-      record_applied("20260813091522", @context.timestamp, "abc123")
-      record_applied("20260813142237", @context.timestamp, "def456")
+      for version <- ["20260813091522", "20260813142237"] do
+        record_applied(migration(version, []), @context.timestamp, "0.5.0", Model.empty())
+      end
 
       assert applied_versions() == MapSet.new(["20260813091522", "20260813142237"])
     end
@@ -833,16 +916,17 @@ defmodule Hologram.MigratorTest do
       ]
 
       model = %{
-        entities: %{
-          MyApp.Task => %{
-            attributes: [{:title, :string, []}],
-            relationships: [],
-            roles: [],
-            uniques: []
-          }
-        },
-        roles: %{},
-        user_entity: nil
+        Model.empty()
+        | entities: %{
+            MyApp.Task => %{
+              attributes: [{:title, :string, []}],
+              relationships: [],
+              roles: [],
+              uniques: []
+            }
+          },
+          roles: %{},
+          user_entity: nil
       }
 
       assert check_covered!(migrations, model) == :ok
@@ -863,11 +947,12 @@ defmodule Hologram.MigratorTest do
       ]
 
       model = %{
-        entities: %{
-          MyApp.Task => %{attributes: [{:title, :string, []}], relationships: [], roles: []}
-        },
-        roles: %{},
-        user_entity: nil
+        Model.empty()
+        | entities: %{
+            MyApp.Task => %{attributes: [{:title, :string, []}], relationships: [], roles: []}
+          },
+          roles: %{},
+          user_entity: nil
       }
 
       expected_msg =
@@ -886,12 +971,13 @@ defmodule Hologram.MigratorTest do
       ]
 
       model = %{
-        entities: %{
-          MyApp.Comment => %{attributes: [], relationships: [], roles: [], uniques: []},
-          MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
-        },
-        roles: %{MyApp.Roles.Admin => %{extends: []}},
-        user_entity: nil
+        Model.empty()
+        | entities: %{
+            MyApp.Comment => %{attributes: [], relationships: [], roles: [], uniques: []},
+            MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
+          roles: %{MyApp.Roles.Admin => %{extends: []}},
+          user_entity: nil
       }
 
       expected_msg =
@@ -910,9 +996,10 @@ defmodule Hologram.MigratorTest do
       # Adding user: true to an entity and not generating the migration leaves every
       # entity and role covered, so the designation is the whole of what is missing.
       model = %{
-        entities: %{MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}},
-        roles: %{},
-        user_entity: MyApp.Task
+        Model.empty()
+        | entities: %{MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}},
+          roles: %{},
+          user_entity: MyApp.Task
       }
 
       expected_msg =
@@ -929,12 +1016,13 @@ defmodule Hologram.MigratorTest do
       ]
 
       model = %{
-        entities: %{
-          MyApp.Comment => %{attributes: [], relationships: [], roles: [], uniques: []},
-          MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
-        },
-        roles: %{},
-        user_entity: MyApp.Task
+        Model.empty()
+        | entities: %{
+            MyApp.Comment => %{attributes: [], relationships: [], roles: [], uniques: []},
+            MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
+          roles: %{},
+          user_entity: MyApp.Task
       }
 
       expected_msg =
@@ -1223,13 +1311,14 @@ defmodule Hologram.MigratorTest do
   end
 
   describe "run/3" do
-    test "refuses an uncovered model before touching the database" do
+    test "refuses an uncovered model before changing the database" do
       migrations = []
 
       model = %{
-        entities: %{MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}},
-        roles: %{},
-        user_entity: nil
+        Model.empty()
+        | entities: %{MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}},
+          roles: %{},
+          user_entity: nil
       }
 
       assert_raise RuntimeError, fn -> run(migrations, model, @context) end
@@ -1247,18 +1336,43 @@ defmodule Hologram.MigratorTest do
     end
   end
 
-  describe "record_applied/3" do
-    test "records the version with its time and model hash" do
+  describe "record_applied/4" do
+    test "records the migration as it ran, and the model it produces" do
       ensure_managed!(@context)
 
-      assert record_applied("20260813091522", @context.timestamp, "abc123") == :ok
+      migration =
+        "20260813091522"
+        |> migration([%{op: :create_entity, entity: MyApp.Task, line: 4}])
+        |> Map.put(:source, "the file's text")
 
-      statement =
-        ~s(SELECT "version", "applied_at", "model_hash" FROM "hologram_system"."migration")
+      post_model = Model.fold(Model.empty(), migration.ops)
+      model_hash = Model.hash(post_model)
 
-      {:ok, %{rows: rows}} = Connection.query(statement)
+      assert record_applied(migration, @context.timestamp, "0.6.0", post_model) == :ok
 
-      assert rows == [["20260813091522", @context.timestamp, "abc123"]]
+      assert ModelHistory.fetch_migrations() == [
+               %{
+                 applied_at: @context.timestamp,
+                 hologram_version: "0.6.0",
+                 model_hash: model_hash,
+                 ops: migration.ops,
+                 source: "the file's text",
+                 version: "20260813091522"
+               }
+             ]
+
+      assert recorded_models() == %{
+               model_hash => %{hologram_version: "0.6.0", model: post_model}
+             }
+    end
+
+    test "records no source for a migration carrying none" do
+      ensure_managed!(@context)
+
+      migration = migration("20260813091522", [])
+
+      assert record_applied(migration, @context.timestamp, "0.5.0", Model.empty()) == :ok
+      assert [%{source: nil}] = ModelHistory.fetch_migrations()
     end
   end
 end

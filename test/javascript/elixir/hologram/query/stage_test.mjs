@@ -1053,6 +1053,14 @@ describe("Elixir_Hologram_Query_Stage", () => {
         ":message_count is a derived field of MyApp.Room - it's computed from its definition, so it's read-only",
       );
     });
+
+    it("raises when the counter is one the client is never shown", () => {
+      assertBoxedError(
+        () => decrement(entity(VAULT), Type.atom("balance"), Type.integer(1)),
+        "Hologram.MisuseError",
+        ":balance of MyApp.Vault is server-only - a browser cannot write it, set it in a command or a job",
+      );
+    });
   });
 
   describe("put_attribute/2", () => {

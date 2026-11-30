@@ -3,14 +3,19 @@ defmodule Hologram.Realtime.SSE.IdentityUserRowTest do
 
   import Hologram.Realtime.SSE
   import Hologram.Test.Stubs
+  import Mox, only: [stub: 3]
 
   alias Hologram.DB
   alias Hologram.Entity.Model
   alias Hologram.Realtime.SubscriptionRegistry
+  alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Frame
   alias Hologram.Test.Fixtures.Entity.Module14
 
   use_module_stub :query_cache
+
+  @log_id "0123456789abcdef0123456789abcdef"
+  @other_log_id "fedcba9876543210fedcba9876543210"
 
   setup do
     wait_for_process_cleanup(Hologram.PubSub)
@@ -28,6 +33,13 @@ defmodule Hologram.Realtime.SSE.IdentityUserRowTest do
     })
 
     :ok
+  end
+
+  # Runs the function in a process of its own, which no sandbox keeps from the published pair.
+  defp await_in_task(fun) do
+    fun
+    |> Task.async()
+    |> Task.await()
   end
 
   defp identity_payload(conn) do
@@ -87,8 +99,67 @@ defmodule Hologram.Realtime.SSE.IdentityUserRowTest do
     assert row["id"] == user.id
   end
 
+  test "names the log the row's numbers belong to" do
+    user =
+      %{email: "sse_identity_4@example.com", password_hash: "hash_4rTz"}
+      |> Module14.new()
+      |> DB.create!()
+
+    send(self(), {:identity_changed, "session-1", user.id, "1.tag"})
+
+    {:cont, updated_conn, _session_id, _user_id, nil} =
+      FinalSeq.with_pinned(4_216, @log_id, fn ->
+        process_message(prepared_conn(), "session-1", nil)
+      end)
+
+    assert identity_payload(updated_conn)["log_id"] == @log_id
+  end
+
+  # The dispatcher can find the log replaced while the row is read.
+  test "reads the row and the log id under one published pair" do
+    published_before = FinalSeq.published()
+    log_id_before = await_in_task(&FinalSeq.log_id/0)
+
+    on_exit(fn -> FinalSeq.publish(published_before, log_id_before) end)
+
+    user =
+      %{email: "sse_identity_5@example.com", password_hash: "hash_5sUa"}
+      |> Module14.new()
+      |> DB.create!()
+
+    FinalSeq.publish(FinalSeq.all_final(), @log_id)
+
+    # The read asks for it before its query binds the limit.
+    stub(QueryCacheMock, :persistent_term_key, fn ->
+      FinalSeq.publish(0, @other_log_id)
+
+      QueryCacheStub.persistent_term_key()
+    end)
+
+    test_pid = self()
+
+    read = fn ->
+      :ok = DBConnection.Ownership.ownership_allow(DB.pool_name(), test_pid, self(), [])
+      send(self(), {:identity_changed, "session-1", user.id, "1.tag"})
+
+      process_message(prepared_conn(), "session-1", nil)
+    end
+
+    {:cont, updated_conn, _session_id, _user_id, nil} = await_in_task(read)
+
+    assert FinalSeq.published() == 0
+
+    assert %{
+             "log_id" => @log_id,
+             "user_row" => %{"put_entity" => %{"Hologram.Test.Fixtures.Entity.Module14" => [row]}}
+           } =
+             identity_payload(updated_conn)
+
+    assert row["server_created_seq"] == DB.read(Module14, user.id).server_created_seq
+  end
+
   # Its bundle names the user entity by its old name, which only its sync translates to.
-  test "names no row to a tab of another model" do
+  test "names no row or log to a tab of another model" do
     user =
       %{email: "sse_identity_3@example.com", password_hash: "hash_9nQx"}
       |> Module14.new()
@@ -97,23 +168,29 @@ defmodule Hologram.Realtime.SSE.IdentityUserRowTest do
     send(self(), {:identity_changed, "session-1", user.id, "1.tag"})
 
     {:cont, updated_conn, _session_id, _user_id, nil} =
-      "/?model_hash=a3f9c2&page=MyApp.BoardPage&protocol_version=#{Frame.protocol_version()}"
-      |> prepared_conn()
-      |> process_message("session-1", nil)
+      FinalSeq.with_pinned(4_216, @log_id, fn ->
+        "/?model_hash=a3f9c2&page=MyApp.BoardPage&protocol_version=#{Frame.protocol_version()}"
+        |> prepared_conn()
+        |> process_message("session-1", nil)
+      end)
 
     payload = identity_payload(updated_conn)
 
+    assert Map.fetch!(payload, "log_id") == nil
     refute Map.has_key?(payload, "user_row")
   end
 
-  test "names no row when the session's user has none" do
+  test "names no row or log when the session's user has none" do
     send(self(), {:identity_changed, "session-1", Hologram.Entity.generate_id(), "1.tag"})
 
     {:cont, updated_conn, _session_id, _user_id, nil} =
-      process_message(prepared_conn(), "session-1", nil)
+      FinalSeq.with_pinned(4_216, @log_id, fn ->
+        process_message(prepared_conn(), "session-1", nil)
+      end)
 
     payload = identity_payload(updated_conn)
 
+    assert Map.fetch!(payload, "log_id") == nil
     refute Map.has_key?(payload, "user_row")
   end
 end

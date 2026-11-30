@@ -53,6 +53,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.LayoutFixture
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module11
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module12
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module13
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module2
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module3
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module5
@@ -367,7 +369,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
     table: "test_fixtures_entity_module2",
     eq: MapSet.new(["a"]),
     range: nil,
-    order: ["b"]
+    range_sorted: false,
+    order: ["b"],
+    nulls_first: MapSet.new()
   }
 
   # Pages whose inits put an Ecto schema into state; only the second calls a reflection function on
@@ -1398,14 +1402,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
       table: "test_fixtures_entity_module2",
       eq: MapSet.new(["b"]),
       range: nil,
-      order: []
+      range_sorted: false,
+      order: [],
+      nulls_first: MapSet.new()
     }
 
     rule_need = %{
       table: "test_fixtures_entity_module41",
       eq: MapSet.new(["public"]),
       range: nil,
-      order: []
+      range_sorted: false,
+      order: [],
+      nulls_first: MapSet.new()
     }
 
     assert filter_need in needs
@@ -3628,6 +3636,252 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       assert built_modules != []
       assert built_modules == Enum.uniq(built_modules)
+    end
+
+    # The IR with the default spelled, as it was before the edit made the attribute server-only.
+    test "an edit of an entity type rebuilds a module that builds its struct", %{opts: opts} do
+      run(opts)
+
+      %{call_graph: call_graph, encode_plt: encode_plt, ir_plt: ir_plt} = cache_state()
+
+      ir_before = IR.for_module(Module13)
+
+      PLT.put(ir_plt, Module13, ir_before)
+      PLT.put(encode_plt, {Module13, :action, 3}, "stale")
+      PLT.put(encode_plt, {Module13, :marker, 0}, "stale")
+
+      CallGraph.add_edge(call_graph, {Module13, :marker, 0}, {Module13, :marker, 1})
+
+      fake_edit(Module12)
+      run(opts)
+
+      ir_after = PLT.get!(ir_plt, Module13)
+
+      assert ir_after == Compiler.hide_server_only_defaults(ir_before)
+      refute ir_after == ir_before
+
+      assert CallGraph.has_edge?(
+               call_graph,
+               {Module13, :action, 3},
+               {Module12, :__struct__, 1}
+             )
+
+      refute CallGraph.has_vertex?(call_graph, {Module13, :marker, 1})
+
+      refute PLT.get(encode_plt, {Module13, :action, 3}) == {:ok, "stale"}
+      assert PLT.get(encode_plt, {Module13, :marker, 0}) == :error
+    end
+
+    test "an edit of an entity type rebuilds its derived Inspect implementation", %{opts: opts} do
+      run(opts)
+
+      %{encode_plt: encode_plt, ir_plt: ir_plt} = cache_state()
+
+      impl = Module.safe_concat(Inspect, Module12)
+      ir_before = IR.for_module(impl)
+
+      PLT.put(ir_plt, impl, ir_before)
+      PLT.put(encode_plt, {impl, :marker, 0}, "stale")
+
+      fake_edit(Module12)
+      run(opts)
+
+      ir_after = PLT.get!(ir_plt, impl)
+
+      assert ir_after == Compiler.hide_server_only_defaults(ir_before)
+      refute ir_after == ir_before
+
+      assert PLT.get(encode_plt, {impl, :marker, 0}) == :error
+    end
+
+    test "an edit of an entity type rebuilds a page reaching its Inspect implementation", %{
+      opts: opts
+    } do
+      run(opts)
+
+      %{call_graph: call_graph, pages_plt: pages_plt} = cache_state()
+
+      impl = Module.safe_concat(Inspect, Module12)
+      CallGraph.add_edge(call_graph, {Module1, :action, 3}, {impl, :inspect, 2})
+
+      # Kept with the page until the page is rebuilt.
+      {:ok, page_state} = PLT.get(pages_plt, Module1)
+      marked_modules = MapSet.put(page_state.modules, :marker)
+      PLT.put(pages_plt, Module1, %{page_state | modules: marked_modules})
+
+      fake_edit(Module12)
+      run(opts)
+
+      {:ok, rebuilt_page_state} = PLT.get(cache_state().pages_plt, Module1)
+      refute MapSet.member?(rebuilt_page_state.modules, :marker)
+    end
+
+    # In the kept state the type does not exist yet, and a module already holds a map of its struct.
+    test "an added entity type rebuilds a module that holds its struct", %{opts: opts} do
+      run(opts)
+
+      take_out_of_graph(Module12)
+
+      %{
+        call_graph: call_graph,
+        dumped_at: dumped_at,
+        editable_modules: editable_modules,
+        ir_plt: ir_plt,
+        module_infos: module_infos
+      } = cache_state()
+
+      ir = IR.for_module(Module13)
+
+      map_ir = %IR.MapType{
+        data: [{%IR.AtomType{value: :__struct__}, %IR.AtomType{value: Module12}}]
+      }
+
+      body_before = %{ir.body | expressions: [map_ir | ir.body.expressions]}
+      PLT.put(ir_plt, Module13, %{ir | body: body_before})
+      CallGraph.add_edge(call_graph, {Module13, :action, 3}, Module12)
+
+      report_compiled(Module12)
+      put_kept_module_infos(Map.delete(module_infos, Module12), dumped_at, editable_modules)
+      run(opts)
+
+      ir_after = PLT.get!(ir_plt, Module13)
+
+      assert ir_after == Compiler.hide_server_only_defaults(ir)
+      refute ir_after == ir
+
+      assert CallGraph.has_edge?(
+               call_graph,
+               {Module13, :action, 3},
+               {Module12, :__struct__, 1}
+             )
+
+      assert Module12 in CallGraph.modules(call_graph)
+    end
+
+    test "an added entity type rebuilds a page that holds its struct", %{opts: opts} do
+      run(opts)
+
+      take_out_of_graph(Module12)
+
+      %{
+        call_graph: call_graph,
+        dumped_at: dumped_at,
+        editable_modules: editable_modules,
+        module_infos: module_infos,
+        pages_plt: pages_plt
+      } = cache_state()
+
+      CallGraph.add_edge(call_graph, {Module13, :action, 3}, Module12)
+
+      # Kept with the page until the page is rebuilt.
+      {:ok, page_state} = PLT.get(pages_plt, Module13)
+      marked_modules = MapSet.put(page_state.modules, :marker)
+      PLT.put(pages_plt, Module13, %{page_state | modules: marked_modules})
+
+      report_compiled(Module12)
+      put_kept_module_infos(Map.delete(module_infos, Module12), dumped_at, editable_modules)
+      run(opts)
+
+      {:ok, rebuilt_page_state} = PLT.get(cache_state().pages_plt, Module13)
+      refute MapSet.member?(rebuilt_page_state.modules, :marker)
+    end
+
+    # In the kept state there is an entity type with no beam now.
+    test "a removed entity type rebuilds a module that holds its struct", %{opts: opts} do
+      run(opts)
+
+      %{
+        call_graph: call_graph,
+        dumped_at: dumped_at,
+        editable_modules: editable_modules,
+        ir_plt: ir_plt,
+        module_infos: module_infos
+      } = cache_state()
+
+      removed_type = __MODULE__.RemovedEntity
+      ir = IR.for_module(Module13)
+
+      map_ir = %IR.MapType{
+        data: [{%IR.AtomType{value: :__struct__}, %IR.AtomType{value: removed_type}}]
+      }
+
+      body_before = %{ir.body | expressions: [map_ir | ir.body.expressions]}
+      PLT.put(ir_plt, Module13, %{ir | body: body_before})
+      CallGraph.add_edge(call_graph, {Module13, :action, 3}, removed_type)
+
+      put_kept_module_infos(
+        Map.put(module_infos, removed_type, module_infos[Module12]),
+        dumped_at,
+        MapSet.put(editable_modules, removed_type)
+      )
+
+      run(opts)
+
+      refute map_ir in PLT.get!(ir_plt, Module13).body.expressions
+    end
+
+    # In the kept state the module is an entity type.
+    test "an edit of a module that stops being an entity type rebuilds a module that builds its struct",
+         %{opts: opts} do
+      run(opts)
+
+      %{
+        dumped_at: dumped_at,
+        editable_modules: editable_modules,
+        encode_plt: encode_plt,
+        ir_plt: ir_plt,
+        module_infos: module_infos
+      } = cache_state()
+
+      ir = IR.for_module(Module13)
+
+      map_ir = %IR.MapType{
+        data: [{%IR.AtomType{value: :__struct__}, %IR.AtomType{value: Module2}}]
+      }
+
+      body_before = %{ir.body | expressions: [map_ir | ir.body.expressions]}
+      PLT.put(ir_plt, Module13, %{ir | body: body_before})
+      PLT.put(encode_plt, {Module13, :marker, 0}, "stale")
+
+      report_compiled(Module2)
+      info_before = %{module_infos[Module2] | digest: "edited", entity?: true}
+
+      put_kept_module_infos(
+        %{module_infos | Module2 => info_before},
+        dumped_at,
+        editable_modules
+      )
+
+      run(opts)
+
+      refute map_ir in PLT.get!(ir_plt, Module13).body.expressions
+      assert PLT.get(encode_plt, {Module13, :marker, 0}) == :error
+    end
+
+    test "an edit of an entity type no module builds keeps the other modules", %{opts: opts} do
+      run(opts)
+
+      %{call_graph: call_graph, encode_plt: encode_plt, ir_plt: ir_plt} = cache_state()
+
+      # With none of these, the edit is brought in line as the edit of any module.
+      assert CallGraph.list_struct_dependents(call_graph, ir_plt, [Entity10], [Entity10]) == %{
+               callers: [],
+               inspect_impls: []
+             }
+
+      ir = IR.for_module(Module13)
+      impl = Module.safe_concat(Inspect, Module12)
+
+      PLT.put(ir_plt, Module13, ir)
+      PLT.put(encode_plt, {Module13, :marker, 0}, "kept")
+      PLT.put(encode_plt, {impl, :marker, 0}, "kept")
+
+      fake_edit(Entity10)
+      run(opts)
+
+      assert PLT.get(ir_plt, Module13) == {:ok, ir}
+      assert PLT.get(encode_plt, {Module13, :marker, 0}) == {:ok, "kept"}
+      assert PLT.get(encode_plt, {impl, :marker, 0}) == {:ok, "kept"}
     end
 
     test "an edit that starts reaching a module builds it", %{opts: opts} do

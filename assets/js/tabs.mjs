@@ -121,12 +121,14 @@ export default class Tabs {
   // What the group tells this tab from the others by, one per visit.
   static #tab = null;
 
-  // Which visit to a group a waiting lock request belongs to. A tab that leaves while waiting is
-  // granted the lock eventually anyway, and taking the lead of whatever group it has joined SINCE
-  // on the strength of a request it made for one it has left is exactly wrong. Checked when the
-  // request fires rather than called off with a signal, because the check also covers the grant
-  // that arrives in the same turn as the leaving.
+  // Which visit to a group a waiting lock request belongs to. A tab that leaves while waiting calls
+  // the request off (see leave), but can have been granted the lock in the same turn, and taking
+  // the lead of whatever group it has joined SINCE on the strength of a request it made for one it
+  // has left is exactly wrong. So it's checked when the request fires too.
   static #token = null;
+
+  // What calls off the request this tab waits for the group's lock with (see #wait).
+  static #waiting = null;
 
   // Whether the group became this tab's to lead and the identity it sends under is not written
   // down yet (see #lead), so it sends nothing.
@@ -136,9 +138,9 @@ export default class Tabs {
   // nowhere to file a batch and nothing to share, so it goes back to being a replica of its own -
   // which is exactly what a tab is in a browser that never had storage at all.
   //
-  // A tab that was LEADING keeps the identity and the queue. Those batches were numbered under that
-  // identity, and a tab that leads after it sends the same ones under the same numbers, which the
-  // server answers from its record.
+  // A tab that was LEADING keeps the identity and the queue, unless it steps down. Those batches
+  // were numbered under that identity, and a tab that leads after it sends the same ones under the
+  // same numbers, which the server answers from its record.
   //
   // A tab that followed asks the server for an identity of its own, lets go of the batches the store
   // holds, keeps the ones it doesn't (see Batches.disown), and opens a stream of its own - which it
@@ -159,14 +161,17 @@ export default class Tabs {
   // dropped as it leaves, and a tab reading the store again was doing so because its place was in
   // doubt. So it greets from nowhere, and is filled again.
   //
+  // `asFollower` is for a tab that led and leaves the identity and the queue to the next one (see
+  // stepDown).
+  //
   // Answers once the lock is really gone, the way leaving does - which is what lets anything
   // waiting on this tab's place in the group wait for it rather than for a moment.
-  static dissolve() {
+  static dissolve({asFollower = false} = {}) {
     if (Tabs.name === null) {
       return Promise.resolve();
     }
 
-    const followed = !Tabs.leader;
+    const followed = !Tabs.leader || asFollower;
     const untaken = Tabs.#leadWhenReady || Tabs.takingLead;
 
     if (!Tabs.#ready) {
@@ -212,6 +217,43 @@ export default class Tabs {
     }
 
     return Tabs.dissolve();
+  }
+
+  // Whether another tab waits to lead this tab's group, so there's one to hand it to. The browser
+  // is asked rather than the tabs: a waiting request for the group's lock is a tab that takes the
+  // lead the moment it's let go. A tab that left calls its request off (see leave).
+  //
+  // A browser that can't say counts as nobody waiting.
+  static async someoneWaitsToLead() {
+    if (Tabs.name === null) {
+      return false;
+    }
+
+    const name = `${Tabs.name}.leader`;
+
+    try {
+      const {pending} = await navigator.locks.query();
+
+      return pending.some((request) => request.name === name);
+    } catch {
+      return false;
+    }
+  }
+
+  // This tab leads and can no longer read the store it shares, so it hands its group to another tab
+  // (see Durability.readLost).
+  //
+  // The next leader sends under the group's identity and takes the stored batches from the queue,
+  // so this tab leaves both to it and goes the way a tab that followed does (see dissolve). Kept,
+  // two tabs would send under one identity. The rows those batches wrote go off the screen.
+  //
+  // Nothing is posted: the store is still true for the other tabs, which go on using it.
+  static stepDown() {
+    const released = Tabs.dissolve({asFollower: true});
+
+    SyncStream.scheduleRender();
+
+    return released;
   }
 
   // Joins the group, answering whether this tab leads it.
@@ -306,15 +348,22 @@ export default class Tabs {
     return Tabs.leader;
   }
 
+  // Whether a message waits behind a store write (see post).
+  static hasQueued() {
+    return Tabs.#queued > 0;
+  }
+
   // Gives up the group: the lock goes, so the tab that has waited longest takes the lead, and the
   // channel goes with it. Answers once the lock has really been released, which a follower's
-  // leaving does not have to wait for - it holds none.
+  // leaving does not have to wait for - it holds none. Its waiting request is called off, so the
+  // tab that leads doesn't take it for a tab it can hand the lead to (see someoneWaitsToLead).
   static leave() {
     const inGroup = Tabs.name !== null;
     const led = Tabs.leader;
     const released = led ? (Tabs.#holding ?? Promise.resolve()) : null;
 
     Tabs.#release?.();
+    Tabs.#waiting?.abort();
     Tabs.#releasePresence?.();
     Tabs.#channel?.close();
 
@@ -334,6 +383,7 @@ export default class Tabs {
     Tabs.#tab = null;
     Tabs.#token = null;
     Tabs.#unrecorded = false;
+    Tabs.#waiting = null;
 
     Tabs.leader = true;
     Tabs.name = null;
@@ -392,10 +442,26 @@ export default class Tabs {
     switch (message.kind) {
       // What the server said about a batch, on its way to every tab that is holding one. A tab
       // that holds it promotes or rolls it back; a tab that does not only keeps its number.
-      case "answered":
+      //
+      // A tab that holds it filed also deletes its record, as the sender does. The sender may close
+      // before its own delete lands, and the record would then go out again on the next load. The
+      // delete is the same one in every tab, so whichever lands first is the one that counts. Only
+      // a batch held filed, since that is what makes the record under its number this batch: a
+      // filing still in flight has its number but may not get the record, and a number this tab
+      // doesn't hold can be another tab's batch the store has not sent yet.
+      case "answered": {
+        const filed = Batches.pending.some(
+          (held) => held.seq === message.seq && held.filed === true,
+        );
+
         Batches.settle(message.seq, message.answer);
 
+        if (filed) {
+          Durability.forgetBatch(message.seq);
+        }
+
         return;
+      }
 
       // What the tab holding the stream was told, applied here to this tab's own memory, whichever
       // page this tab is on: what a frame says is about the rows this browser holds. Nothing is
@@ -418,6 +484,12 @@ export default class Tabs {
         }
 
         SyncStream.receiveFrame(message.event, message.frame);
+
+        // A frame nothing was stored for names no write, and neither does one from a tab of an
+        // earlier build.
+        if (message.writeId !== undefined) {
+          Durability.noteWrite(message.writeId);
+        }
 
         // A place would name rows this tab never took up, and leading from it would ask the server
         // only for what changed since.
@@ -729,6 +801,15 @@ export default class Tabs {
     );
   }
 
+  // Whether this tab leads and its stream greets the server from the place it read in the store, or
+  // from an earlier one or nowhere, which brings more again. A lead the group handed it while it
+  // was starting is taken only once it is ready, after what it held is replayed, which can move its
+  // place past the store's (see ready()). A tab that led from its join read the store after any tab
+  // before it was done writing, so a frame it replays moves its place no further than the store's.
+  static leadsFromStore() {
+    return Tabs.leader && !Tabs.#leadWhenReady;
+  }
+
   // Acted on as it arrives, or held until this tab has taken up what it starts with - the rows its
   // own page carried, which go in at the mount, and the rows and batches the browser had stored,
   // which go in just after it. Held the same way while a tab that follows reads the store again
@@ -804,9 +885,11 @@ export default class Tabs {
   }
 
   // What this tab knows that a tab joining cannot read out of the store: the identity in use, the
-  // place the stream has reached, what the server has declared complete, the rules the stream
-  // syncs under, for a tab whose bundle answers by others, why the server stopped serving the
-  // group, if it did, and which tab leads, for the others to tell what they show (see LazyQueries).
+  // place the stream has reached, the last write of the stored rows this tab's rows take in (see
+  // Durability.writeId), how far the numbers are final and the log they come from, what the server
+  // has declared complete, the rules the stream syncs under, for a tab whose bundle answers by
+  // others, why the server stopped serving the group, if it did, and which tab leads, for the
+  // others to tell what they show (see LazyQueries).
   //
   // What is complete travels twice: as `completeness`, the types and the whole pot, and as
   // `synced`, the list of scopes a tab of an earlier build iterates. Builds of one model and one
@@ -836,11 +919,13 @@ export default class Tabs {
         finalSeq: LocalDatabase.finalSeq(),
         kind: "state",
         lazy: {served: LazyQueries.isServed(), tab: Tabs.#tab},
+        logId: LocalDatabase.logId(),
         replica: Replica.current(),
         rules: SyncStream.rulesForGroup(),
         servedModelHash: SyncStream.servedModelHash,
         stopReason: SyncStream.stopReason,
         synced: completeness.all ? ["all"] : [],
+        writeId: Durability.writeId,
       },
       Durability.replicaWritten(),
     );
@@ -866,9 +951,10 @@ export default class Tabs {
       if (SyncStream.syncCursor === null) {
         Tabs.#startOver();
       } else {
-        // The store can name another place than this tab holds: the tab that was leading can have
-        // written a frame down and closed before telling the group of it. Carrying on would leave
-        // the store naming a place this tab does not hold the rows for (see Durability.repair).
+        // The store can name another place than this tab holds, or another write at the same place:
+        // the tab that was leading can have written a frame down and closed before telling the group
+        // of it. Carrying on would leave the store naming a place this tab does not hold the rows
+        // for (see Durability.repair).
         //
         // Or it can name none, which this tab cannot tell from the tab that was leading having
         // cleared it to start over and closed before saying so. Whatever emptied it, the rows this
@@ -925,8 +1011,7 @@ export default class Tabs {
       // followed wrote none down, and one handed the lead while starting can have taken the group's
       // over the one its restore wrote (see ready()). AWAITED, as the 403 path in Batches.flush
       // awaits it: nothing is sent under an identity that is not recorded, or a reload after a lost
-      // answer would send the stored batch again under a new pair, and the server would apply it
-      // twice.
+      // answer would send the stored batch again under a new pair, which no frame names it under.
       //
       // Not for a visit that has ended: a tab that moved to another user's group since holds that
       // user's pair, or none, and the slot this would write is the group's.
@@ -979,12 +1064,14 @@ export default class Tabs {
   // this tab holds none, since a place it has is one its own reading has already brought it to. A
   // stop is taken whenever the group names one.
   //
-  // Except where a tab that follows holds another place than the one the group names. Its own
-  // reading did not bring it there: the leader can have brought the store somewhere this tab never
-  // followed it to - a repair over the frames a leader closing wrote down without telling anyone -
-  // and its rows and place are no longer the store's, which the next tab to lead would trust them
-  // to be (see #lead). So it takes up the store again (see #takeStore). A state naming no place
-  // leaves it as it is: the leader is starting over, and the start-over that follows says so.
+  // Except where a tab that follows holds another place than the one the group names, or another
+  // write at the same place (see Durability.writeId). Its own reading did not bring it there: the
+  // leader can have brought the store somewhere this tab never followed it to - a repair over the
+  // frames a leader closing wrote down without telling anyone - and its rows and place are no longer
+  // the store's, which the next tab to lead would trust them to be (see #lead). So it takes up the
+  // store again (see #takeStore). A state naming no place leaves it as it is: the leader is starting
+  // over, and the start-over that follows says so. A state from a tab of an earlier build names no
+  // write, and is judged by its place alone.
   //
   // A tab that found another user's store at its restore goes back to the store too, whatever
   // place the state names. A leader refusing that store says so with a start-over before any state,
@@ -1018,7 +1105,10 @@ export default class Tabs {
     if (
       !Tabs.leader &&
       (Tabs.#readForeign ||
-        (message.cursor !== null && message.cursor !== SyncStream.syncCursor))
+        (message.cursor !== null &&
+          (message.cursor !== SyncStream.syncCursor ||
+            (message.writeId !== undefined &&
+              message.writeId !== Durability.writeId))))
     ) {
       Tabs.#readForeign = false;
       Tabs.#takeStore(message);
@@ -1032,14 +1122,27 @@ export default class Tabs {
 
     // How far the numbers are final comes with the place, since it is a claim about the same rows -
     // taken by a tab at that place already too, as a marker naming no place can have moved the
-    // point there since this tab last heard one. Moving it files numbers into the rows the page
-    // shows, so the page renders.
+    // point there since this tab last heard one. The log it belongs to is entered first: a tab that
+    // held no place has just taken the state's, so the places match whatever log its numbers come
+    // from. Moving the point files numbers into the rows the page shows, and entering another log
+    // takes theirs away, so the page renders.
+    //
+    // A state naming no log enters none, so its point isn't known to be in the log held here. It's
+    // taken only where no log is held either.
     if (message.cursor !== null && message.cursor === SyncStream.syncCursor) {
       const finalSeq = LocalDatabase.finalSeq();
+      const logId = LocalDatabase.logId();
 
-      LocalDatabase.raiseFinal(message.finalSeq);
+      LocalDatabase.enterLog(message.logId);
 
-      if (LocalDatabase.finalSeq() !== finalSeq) {
+      if ((message.logId ?? null) === LocalDatabase.logId()) {
+        LocalDatabase.raiseFinal(message.finalSeq);
+      }
+
+      if (
+        LocalDatabase.finalSeq() !== finalSeq ||
+        LocalDatabase.logId() !== logId
+      ) {
         SyncStream.scheduleRender();
       }
     }
@@ -1082,11 +1185,11 @@ export default class Tabs {
     }
   }
 
-  // The store read again, for a tab that follows and holds another place than its group's state
-  // names (see #takeState) - and the tab starting up again while it reads: what the group says
-  // meanwhile is about the rows and the place the read brings, so it is held, and applied after
-  // in the order it arrived (see ready()). A lead the group hands this tab meanwhile is taken then
-  // too, from the place the read left - or from nowhere, when the read fails.
+  // The store read again, for a tab that follows and holds another place or another write than its
+  // group's state names (see #takeState) - and the tab starting up again while it reads: what the
+  // group says meanwhile is about the rows and the place the read brings, so it is held, and applied
+  // after in the order it arrived (see ready()). A lead the group hands this tab meanwhile is taken
+  // then too, from the place the read left - or from nowhere, when the read fails.
   //
   // The read starts as the state arrives, so after every write the state was posted behind: a
   // leader repairs the store before it says what it holds, and posts frames only once they are
@@ -1095,15 +1198,17 @@ export default class Tabs {
   //
   // What the store says decides:
   //
-  // - Its place is this tab's own: its rows are the store's, and only the group's claims are new.
+  // - Its place and its write are this tab's own: its rows are the store's, and only the group's
+  //   claims are new.
   // - It holds no place: the leader cleared it to start over, and the start-over that follows
   //   takes the rows and the place away. Only the rules and a stop are taken - completeness claimed
   //   over rows that are going would sweep the ones the fill is about to confirm.
   // - It belongs to somebody else: another user's tab filled it since. The tab leaves the group,
   //   as for a store it cannot read (see below).
-  // - It holds another place: every row the stream vouched for goes, and every row the store holds
-  //   comes in as the store holds it, and the place with them. A row only the page carried stays,
-  //   carried, for a completeness claim to judge. Then the claims, which are about those rows.
+  // - It holds another place, or another write at the same place: every row the stream vouched for
+  //   goes, and every row the store holds comes in as the store holds it, and the place and the
+  //   write with them. A row only the page carried stays, carried, for a completeness claim to
+  //   judge. Then the claims, which are about those rows.
   // - It cannot be read: the tab leaves the group, or starts over if the group handed it the lead
   //   meanwhile (see below).
   //
@@ -1122,7 +1227,11 @@ export default class Tabs {
     Tabs.#ready = false;
 
     const token = Tabs.#token;
-    const base = await Durability.readBase(SyncStream.syncCursor);
+
+    const base = await Durability.readBase(
+      SyncStream.syncCursor,
+      Durability.writeId,
+    );
 
     // Left the group while it read: whatever it holds now is its own.
     if (Tabs.#token !== token) {
@@ -1182,6 +1291,10 @@ export default class Tabs {
         Tabs.#takeRules(message);
       } else {
         if (base.records !== null) {
+          // Ahead of anything else, since it forgets the numbers the page showed when they come
+          // from another log than the store's.
+          LocalDatabase.enterLog(base.logId);
+
           // The numbers the page showed outlive the rows they sit beside, which go now.
           const shown = LocalDatabase.shownNumbers();
 
@@ -1231,6 +1344,7 @@ export default class Tabs {
           // batch this tab holds unlanded, which promoted again would count a move twice.
           Batches.takeLanded(base.landed ?? []);
 
+          Durability.writeId = base.writeId;
           SyncStream.syncCursor = base.cursor;
           SyncStream.scheduleRender();
         }
@@ -1316,7 +1430,11 @@ export default class Tabs {
   // place it read, so the fill those tabs wait for would never come and the store would claim rows
   // it no longer holds.
   static #wait(name, token) {
-    Tabs.#holding = navigator.locks.request(`${name}.leader`, () => {
+    const waiting = new AbortController();
+
+    Tabs.#waiting = waiting;
+
+    const lead = () => {
       if (Tabs.#token !== token) {
         return;
       }
@@ -1342,6 +1460,15 @@ export default class Tabs {
       }
 
       return held;
-    });
+    };
+
+    Tabs.#holding = navigator.locks
+      .request(`${name}.leader`, {signal: waiting.signal}, lead)
+      .catch((error) => {
+        // Called off as the tab left, which is no failure.
+        if (error?.name !== "AbortError") {
+          throw error;
+        }
+      });
   }
 }

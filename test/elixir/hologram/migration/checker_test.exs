@@ -8,6 +8,7 @@ defmodule Hologram.Migration.CheckerTest do
 
   import Hologram.Migration.Checker
 
+  alias Hologram.Entity.Model
   alias Hologram.Migration.Loader
 
   defp history(files) do
@@ -25,7 +26,7 @@ defmodule Hologram.Migration.CheckerTest do
         {entity_type, entry}
       end)
 
-    %{entities: entries, roles: %{}, user_entity: nil}
+    %{Model.empty() | entities: entries}
   end
 
   describe "check!/2" do

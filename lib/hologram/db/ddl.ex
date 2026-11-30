@@ -451,9 +451,10 @@ defmodule Hologram.DB.DDL do
 
   :add_foreign_key renders a named ADD CONSTRAINT referencing the target table's id
   column with the delete action - :drop_foreign_key and :rename_constraint render
-  their ALTER TABLE forms. :create_index renders a named index over its columns -
-  :drop_index renders the schema-qualified drop (indexes are schema-level objects). Both
-  render their CONCURRENTLY form for an op carrying `concurrently: true`. :drop_index and
+  their ALTER TABLE forms. :create_index renders a named index over its columns, with
+  NULLS FIRST after each one the op's optional :nulls_first lists - :drop_index renders
+  the schema-qualified drop (indexes are schema-level objects). Both render their
+  CONCURRENTLY form for an op carrying `concurrently: true`. :drop_index and
   :rename_index render their IF EXISTS form for an op carrying `if_exists: true`, which
   skips an index that is not there instead of failing on it.
 
@@ -546,7 +547,14 @@ defmodule Hologram.DB.DDL do
   # applier's tail, run after their file commits, and the migrator's index repair runs its
   # own on the migration lock's session, rather than this being a property of the statement.
   def statements(%{op: :create_index} = op) do
-    columns = Enum.map_join(op.columns, ", ", &Mapper.quote_identifier/1)
+    nulls_first = op[:nulls_first] || []
+
+    columns =
+      Enum.map_join(op.columns, ", ", fn column ->
+        nulls_first_sql = if column in nulls_first, do: " NULLS FIRST", else: ""
+        Mapper.quote_identifier(column) <> nulls_first_sql
+      end)
+
     unique_sql = if op.unique, do: "UNIQUE ", else: ""
     nulls_sql = if op.nulls_distinct, do: "", else: " NULLS NOT DISTINCT"
     concurrently_sql = if op[:concurrently], do: "CONCURRENTLY ", else: ""
