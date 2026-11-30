@@ -1083,7 +1083,10 @@ export default class Renderer {
 
   // Based on build_layout_props_dom/2
   // Deps: [:maps.from_list/1, :maps.merge/2]
-  static #buildLayoutPropsDom(pageModuleProxy, pageValues) {
+  //
+  // The page's values are passed by name with no template in between, so a layout prop holding a
+  // field that isn't ready, by the page's unready map, is told so here.
+  static #buildLayoutPropsDom(pageModuleProxy, pageValues, unreadyMap) {
     const propsFromPage = Erlang_Maps["from_list/1"](
       pageModuleProxy["__layout_props__/0"](),
     );
@@ -1099,12 +1102,16 @@ export default class Renderer {
     );
 
     return Type.list(
-      Object.values(propsWithPageValues.data).map(([name, value]) =>
-        Type.tuple([
+      Object.values(propsWithPageValues.data).map(([name, value]) => {
+        const propDom = Type.tuple([
           Type.bitstring(name.value),
           Type.keywordList([[Type.atom("expression"), Type.tuple([value])]]),
-        ]),
-      ),
+        ]);
+
+        return unreadyMap !== null && Type.encodeMapKey(name) in unreadyMap.data
+          ? Renderer.#markPropUnready(propDom)
+          : propDom;
+      }),
     );
   }
 
@@ -4248,7 +4255,7 @@ export default class Renderer {
   }
 
   // Based on render_page_inside_layout/3
-  // Deps: [:maps.get/2, :maps.get/3, :maps.merge/2]
+  // Deps: [:maps.get/2, :maps.merge/2]
   static #renderPageInsideLayout(
     pageModuleProxy,
     pageParams,
@@ -4269,12 +4276,14 @@ export default class Renderer {
       pageComponentStruct,
     );
 
+    const unreadyMap = Renderer.#getUnreadyMap(pageComponentStruct);
+
     const vars = Renderer.#withUnready(
       Erlang_Maps["merge/2"](
         Erlang_Maps["merge/2"](pageParams, pageState),
         pageDerived,
       ),
-      Erlang_Maps["get/3"](Type.atom(UNREADY_KEY), pageComponentStruct, null),
+      unreadyMap,
     );
 
     const pageDom = Renderer.#evaluateTemplate(pageModuleProxy, vars);
@@ -4285,6 +4294,7 @@ export default class Renderer {
     const layoutPropsDom = Renderer.#buildLayoutPropsDom(
       pageModuleProxy,
       Erlang_Maps["merge/2"](pageState, pageDerived),
+      unreadyMap,
     );
 
     const pageNodes = Type.tuple([Type.atom("page"), pageDom]);

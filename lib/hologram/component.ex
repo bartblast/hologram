@@ -317,8 +317,9 @@ defmodule Hologram.Component do
 
       <ProductList products={@products} />
 
-  In ProductList, `ready?(:products)` is the parent's `ready?(:products)`. A value that an action or
-  `init` copied into state or context is always ready.
+  In ProductList, `ready?(:products)` is the parent's `ready?(:products)`. A layout gets the page's
+  derived fields as props the same way. A value that an action or `init` copied into state or
+  context is always ready.
 
   The build warns about a field that is always ready, as far as its declared type tells.
 

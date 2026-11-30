@@ -2266,6 +2266,43 @@ describe("Renderer derived fields", () => {
         assert.isTrue(Renderer.resizeBindings[0].once);
         assert.deepStrictEqual(unreadyIn("MyApp.PropEventChild"), ["items"]);
       });
+
+      it("makes a layout's prop holding a field of the page not ready", () => {
+        defineParent("MyApp.PropPage", () => []);
+
+        defineFunction("MyApp.PropPage", "__layout_module__", 0, () =>
+          Type.alias("MyApp.PropLayout"),
+        );
+        defineFunction("MyApp.PropPage", "__layout_props__", 0, () =>
+          Type.keywordList([[Type.atom("title"), Type.bitstring("abc")]]),
+        );
+        defineFunction("MyApp.PropPage", "__params__", 0, () => Type.list());
+
+        defineComponent("MyApp.PropLayout", {
+          props: [
+            declaration("label"),
+            declaration("ripe"),
+            declaration("title"),
+          ],
+        });
+
+        ComponentRegistry.putEntry(
+          Type.bitstring("page"),
+          Type.map([
+            [Type.atom("module"), Type.alias("MyApp.PropPage")],
+            [Type.atom("struct"), Type.componentStruct()],
+          ]),
+        );
+
+        Renderer.renderPage(Type.alias("MyApp.PropPage"), Type.map());
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropLayout"), ["ripe"]);
+
+        carryRipe(["r1"]);
+        Renderer.renderPage(Type.alias("MyApp.PropPage"), Type.map());
+
+        assert.deepStrictEqual(unreadyIn("MyApp.PropLayout"), []);
+      });
     });
   });
 
