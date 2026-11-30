@@ -22,6 +22,7 @@ defmodule Hologram.Mutation.Translation do
   alias Hologram.Entity.Validator
   alias Hologram.Job
   alias Hologram.Migration.History
+  alias Hologram.Mutation.Translation.BatchRows
   alias Hologram.Mutation.Translation.Cast
   alias Hologram.Mutation.Translation.Fill
   alias Hologram.Reflection
@@ -83,6 +84,9 @@ defmodule Hologram.Mutation.Translation do
   a fill read is not left out when it goes, unless every field filled from it goes too. A filled
   field no write may set any more is still read by the later fills, and leaves the write after the
   walk, with no report of its own.
+
+  A fill reads a row the batch makes or changes, the write's own included, as the whole batch leaves
+  it, and one the batch deletes as gone. Any other row is read as it is at rest.
 
   A to-one of the write is read through by the reference the write carries, in the type the to-one
   pointed at then, whatever became of the relationship since. A write whose fill can't read its
@@ -372,12 +376,12 @@ defmodule Hologram.Mutation.Translation do
     {from_type, from_opts} = attribute_member(pre_model, op.entity, op.name)
     {to_type, _to_opts} = attribute_member(post_model, op.entity, op.name)
 
-    walked =
+    cast =
       if from_type == to_type,
         do: walked,
         else: cast_writes(walked, op, {from_type, from_opts}, to_type)
 
-    fill_writes(walked, step)
+    fill_writes(cast, step, walked)
   end
 
   defp step({%{op: kind}, _pre_model, _post_model, _chunk_model} = step, walked)
@@ -700,16 +704,20 @@ defmodule Hologram.Mutation.Translation do
     end)
   end
 
-  defp fill_writes(walked, {op, pre_model, _post_model, _chunk_model} = step) do
+  defp fill_writes(walked, step), do: fill_writes(walked, step, walked)
+
+  # What the fill reads of the batch is spelled as it was before the op.
+  defp fill_writes(walked, {op, pre_model, _post_model, _chunk_model} = step, before) do
     case Fill.of(step) do
       nil ->
         walked
 
       fill ->
         context = %{
+          batch: batch_rows(before, fill),
           current: walked.current,
-          edges: %{},
           entity: op.entity,
+          index: nil,
           later: walked.later,
           model: pre_model,
           unreadable: MapSet.new()
@@ -723,12 +731,19 @@ defmodule Hologram.Mutation.Translation do
     end
   end
 
+  # Only a computed fill reads the batch.
+  defp batch_rows(_walked, %{backfill: {:constant, _value}}), do: BatchRows.new([], & &1)
+
+  defp batch_rows(walked, _fill) do
+    BatchRows.new(walked.writes, &unreadable(walked, &1))
+  end
+
   defp fill_write({entry, index} = write, walked, fill, context) do
-    context = %{context | unreadable: unreadable(walked, write)}
+    context = %{context | index: index, unreadable: unreadable(walked, write)}
 
     case fill_data(entry, fill, context) do
       %{} = data ->
-        case Fill.value(fill, entry, %{context | edges: edges(walked, entry)}) do
+        case Fill.value(fill, entry, context) do
           {:ok, value, read} ->
             put_fill({entry, index}, walked, {fill, data, value, read}, context)
 
@@ -780,22 +795,24 @@ defmodule Hologram.Mutation.Translation do
   end
 
   # The fields of the write no fill can read: those a fill couldn't give it, and those it carries a
-  # value of no cast took.
+  # value of, or an amount moving one, no cast took.
   defp unreadable(walked, {entry, index}) do
     unfilled = Map.get(walked.unfilled, index, MapSet.new())
 
-    case entry do
-      %{"data" => %{} = data} ->
-        data
-        |> Map.keys()
-        |> Enum.filter(&uncast?(walked, index, &1))
-        |> MapSet.new()
-        |> MapSet.union(unfilled)
-
-      _no_values ->
-        unfilled
+    if is_map(entry) do
+      ["data", "deltas"]
+      |> Enum.flat_map(&part_fields(entry[&1]))
+      |> Enum.filter(&uncast?(walked, index, &1))
+      |> MapSet.new()
+      |> MapSet.union(unfilled)
+    else
+      unfilled
     end
   end
+
+  defp part_fields(%{} = part), do: Map.keys(part)
+
+  defp part_fields(_absent), do: []
 
   # Only an attribute can be server-only or the framework's.
   defp withheld_fill?(%{kind: :relationship}, _context), do: false
@@ -848,26 +865,6 @@ defmodule Hologram.Mutation.Translation do
   end
 
   defp drop_revision(entry, _field), do: entry
-
-  # The targets the batch's edges leave the given write's row linked to at this point of the walk,
-  # by relationship, in the order it links them.
-  defp edges(walked, entry) do
-    label = type_label(entry)
-    id = entry["id"]
-
-    for {%{"op" => op, "type" => ^label, "id" => ^id} = edge, _index} <- walked.writes,
-        op in @edge_ops,
-        reduce: %{} do
-      acc ->
-        target_ids = Map.get(acc, edge["relationship"], []) -- [edge["target_id"]]
-
-        target_ids =
-          if op == "add_relationship", do: [edge["target_id"] | target_ids], else: target_ids
-
-        Map.put(acc, edge["relationship"], target_ids)
-    end
-    |> Map.new(fn {relationship, target_ids} -> {relationship, Enum.reverse(target_ids)} end)
-  end
 
   # The fields a write holds that a fill gave it, under their current names.
   defp put_filled(walked, index, field) do

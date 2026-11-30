@@ -1005,6 +1005,380 @@ defmodule Hologram.Mutation.OldModelTest do
     assert EntityOperations.get(Note, write["id"]).title == "news"
   end
 
+  # The batch's point has a topic without the `summary` the file after it fills from the name of the
+  # topic's channel, a channel's `spare` it deletes, and a channel's `total` it makes required,
+  # filled with the number of topics pointing at the channel.
+  defp stand_topic_fill(source \\ :name) do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: Channel},
+         %{op: :add_attribute, entity: Channel, name: :name, type: :string, opts: []},
+         %{op: :add_attribute, entity: Channel, name: :spare, type: :string, opts: []},
+         %{
+           op: :add_attribute,
+           entity: Channel,
+           name: :total,
+           type: :integer,
+           opts: [optional: true]
+         },
+         %{op: :create_entity, entity: Topic},
+         %{
+           op: :add_relationship,
+           entity: Topic,
+           name: :channel,
+           type: Channel,
+           opts: [optional: true]
+         }
+       ],
+       [
+         %{
+           op: :add_attribute,
+           entity: Topic,
+           line: 1,
+           name: :summary,
+           type: :string,
+           opts: [backfill: %Value{term: {:name, [:channel, source]}}]
+         },
+         %{
+           op: :change_attribute,
+           entity: Channel,
+           line: 1,
+           name: :total,
+           changes: [
+             optional: false,
+             backfill: %Value{term: {:count, {:referencing, Topic, :channel}}}
+           ]
+         },
+         %{op: :delete_attribute, entity: Channel, name: :spare}
+       ]}
+    )
+  end
+
+  defp create_topic(values) do
+    values
+    |> Map.put(:summary, "stored")
+    |> Topic.new()
+    |> DB.create!()
+  end
+
+  defp typed_write(op, entity_type, id, data, opts \\ []) do
+    %{
+      "op" => op,
+      "type" => inspect(entity_type),
+      "id" => id,
+      "data" => data,
+      "based_on" => Keyword.get(opts, :based_on, %{}),
+      "stamp" => Keyword.get_lazy(opts, :stamp, fn -> System.os_time(:millisecond) * 1024 end)
+    }
+  end
+
+  defp channel_update(channel, data) do
+    typed_write("update", Channel, channel.id, data, stamp: stamp_above(channel))
+  end
+
+  test "refuses an old create whose fill reads a field gone since of a row at rest, not of the batch" do
+    stand_topic_fill(:spare)
+
+    stored = create_channel("general")
+    channel_id = Entity.generate_id()
+
+    create_topic = fn id ->
+      typed_write("create", Topic, Entity.generate_id(), %{"channel_id" => id})
+    end
+
+    assert translated([create_topic.(stored.id)]) == {:rejected, 0, :unfillable}
+
+    assert {:ok, [created, _channel], _left_out} =
+             translated([
+               create_topic.(channel_id),
+               typed_write("create", Channel, channel_id, %{"spare" => "kept"})
+             ])
+
+    assert created["data"]["summary"] == "kept"
+
+    assert {:ok, [changed], _left_out} =
+             translated([
+               create_topic.(stored.id),
+               typed_write("update", Channel, stored.id, %{"spare" => "set"},
+                 stamp: stamp_above(stored)
+               )
+             ])
+
+    assert changed["data"]["summary"] == "set"
+  end
+
+  test "fills an old create from a row at rest the batch changes, where the change wins its merge" do
+    stand_topic_fill()
+
+    channel = create_channel("general")
+    revision = channel.__meta__.revisions.name
+
+    topic = typed_write("create", Topic, Entity.generate_id(), %{"channel_id" => channel.id})
+
+    rename = fn name, opts ->
+      typed_write("update", Channel, channel.id, %{"name" => name}, opts)
+    end
+
+    summary = fn writes ->
+      {:ok, [created | _updates], _left_out} = translated([topic | writes])
+
+      created["data"]["summary"]
+    end
+
+    newer = [stamp: revision + 1]
+    older = [stamp: revision - 1]
+
+    assert summary.([rename.("new", newer)]) == "new"
+    assert summary.([rename.("new", older)]) == "general"
+    assert summary.([rename.("new", [{:based_on, %{"name" => revision}} | older])]) == "new"
+
+    # The first update leaves the revision its stamp, which the second's isn't above.
+    assert summary.([rename.("new", newer), rename.("last", newer)]) == "new"
+    assert summary.([rename.("new", newer), rename.("last", stamp: revision + 2)]) == "last"
+  end
+
+  test "fills an old create from a field gone since once the batch sets it after moving it" do
+    stand_topic_fill(:spare)
+
+    channel = create_channel("general")
+
+    writes = [
+      typed_write("create", Topic, Entity.generate_id(), %{"channel_id" => channel.id}),
+      channel
+      |> channel_update(%{})
+      |> Map.put("deltas", %{"spare" => 1})
+    ]
+
+    assert translated(writes) == {:rejected, 0, :unfillable}
+
+    set = %{channel_update(channel, %{"spare" => "set"}) | "stamp" => stamp_above(channel) + 1024}
+
+    assert {:ok, [created], _left_out} = translated(Enum.concat(writes, [set]))
+    assert created["data"]["summary"] == "set"
+  end
+
+  test "fills an old create from the row a batch moves a row at rest to point at" do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: Channel},
+         %{op: :add_attribute, entity: Channel, name: :name, type: :string, opts: []},
+         %{op: :create_entity, entity: Topic},
+         %{
+           op: :add_relationship,
+           entity: Topic,
+           name: :channel,
+           type: Channel,
+           opts: [optional: true]
+         },
+         %{
+           op: :add_relationship,
+           entity: @old_note,
+           name: :topic,
+           type: Topic,
+           opts: [optional: true]
+         }
+       ],
+       [
+         %{
+           op: :add_attribute,
+           entity: Note,
+           line: 1,
+           name: :title,
+           type: :string,
+           opts: [optional: true, backfill: %Value{term: {:name, [:topic, :channel, :name]}}]
+         },
+         %{op: :delete_relationship, entity: Note, name: :topic}
+       ]}
+    )
+
+    [general, other] = [create_channel("general"), create_channel("other")]
+    topic = create_topic(%{channel_id: general.id})
+    note = old_note_create(%{"topic_id" => topic.id})
+
+    title = fn writes ->
+      assert {:ok, [filled | _writes], _left_out} = translated([note | writes])
+
+      filled["data"]["title"]
+    end
+
+    move =
+      typed_write("update", Topic, topic.id, %{"channel_id" => other.id},
+        stamp: stamp_above(topic)
+      )
+
+    assert title.([]) == "general"
+    assert title.([channel_update(general, %{"name" => "renamed"})]) == "renamed"
+    assert title.([move]) == "other"
+    assert title.([channel_update(other, %{"name" => "renamed"}), move]) == "renamed"
+  end
+
+  test "leaves an old create whose fill reads a change with a malformed stamp for the parse" do
+    stand_topic_fill()
+
+    channel = create_channel("general")
+
+    writes = [
+      typed_write("create", Topic, Entity.generate_id(), %{"channel_id" => channel.id}),
+      typed_write("update", Channel, channel.id, %{"name" => "new"}, stamp: "now")
+    ]
+
+    assert {:ok, [created, _update], _left_out} = translated(writes)
+    refute Map.has_key?(created["data"], "summary")
+  end
+
+  test "fills an old create the batch deletes from a row at rest it changes, then deletes" do
+    stand_topic_fill()
+
+    channel = create_channel("general")
+    topic_id = Entity.generate_id()
+
+    delete = fn type, id ->
+      %{"op" => "delete", "type" => inspect(type), "id" => id, "stamp" => stamp_above(channel)}
+    end
+
+    writes = [
+      typed_write("create", Topic, topic_id, %{"channel_id" => channel.id}),
+      channel_update(channel, %{"name" => "renamed"}),
+      delete.(Channel, channel.id),
+      delete.(Topic, topic_id)
+    ]
+
+    assert {:ok, [created | _writes], _left_out} = translated(writes)
+    assert created["data"]["summary"] == "renamed"
+  end
+
+  test "fills an old create from no row at rest the batch deletes" do
+    stand_topic_fill()
+
+    channel = create_channel("general")
+
+    writes = [
+      typed_write("create", Topic, Entity.generate_id(), %{"channel_id" => channel.id}),
+      %{
+        "op" => "delete",
+        "type" => inspect(Channel),
+        "id" => channel.id,
+        "stamp" => stamp_above(channel)
+      }
+    ]
+
+    assert translated(writes) == {:rejected, 0, :unfillable}
+  end
+
+  test "counts the rows pointing at a row at rest once an old batch moved them" do
+    stand_topic_fill()
+
+    [channel, other] = [create_channel("general"), create_channel("other")]
+    topic = create_topic(%{channel_id: channel.id})
+    moved = create_topic(%{channel_id: other.id})
+
+    count = fn writes ->
+      update =
+        typed_write("update", Channel, channel.id, %{"total" => nil}, stamp: stamp_above(channel))
+
+      {:ok, [filled | _writes], _left_out} = translated([update | writes])
+
+      filled["data"]["total"]
+    end
+
+    point = fn row, id ->
+      typed_write("update", Topic, row.id, %{"channel_id" => id}, stamp: stamp_above(row))
+    end
+
+    created = typed_write("create", Topic, Entity.generate_id(), %{"channel_id" => channel.id})
+
+    assert count.([]) == 1
+    assert count.([created]) == 2
+    assert count.([point.(topic, nil)]) == 0
+    assert count.([point.(moved, channel.id)]) == 2
+    assert count.([point.(topic, other.id), point.(moved, channel.id), created]) == 2
+
+    lost = %{point.(topic, nil) | "stamp" => 1}
+    assert count.([lost]) == 1
+  end
+
+  test "counts the links of a row at rest as an old batch leaves them" do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[%{op: :add_attribute, entity: Task, name: :size, type: :integer, opts: [optional: true]}],
+       [
+         %{
+           op: :change_attribute,
+           entity: Task,
+           line: 1,
+           name: :size,
+           changes: [
+             optional: false,
+             backfill: %Value{term: {:count, {:relationship, [:labels]}}}
+           ]
+         }
+       ]}
+    )
+
+    [first, second, third] =
+      for _index <- 1..3 do
+        %{}
+        |> Label.new()
+        |> DB.create!()
+      end
+
+    task = create_task()
+    EntityOperations.add_relationship(Task, task.id, :labels, first.id)
+    EntityOperations.add_relationship(Task, task.id, :labels, second.id)
+
+    edge = fn op, label ->
+      %{
+        "op" => op,
+        "type" => inspect(Task),
+        "id" => task.id,
+        "relationship" => "tags",
+        "target_id" => label.id
+      }
+    end
+
+    count = fn writes ->
+      {:ok, [filled | _writes], _left_out} =
+        translated([update_write(task, %{"size" => nil}) | writes])
+
+      filled["data"]["size"]
+    end
+
+    added = edge.("add_relationship", third)
+    removed = edge.("delete_relationship", first)
+
+    assert count.([]) == 2
+    assert count.([added]) == 3
+    assert count.([added, removed]) == 2
+    assert count.([edge.("add_relationship", first)]) == 2
+    assert count.([added, delete_write(Label, second)]) == 2
+  end
+
+  test "lands an old create filled from a row its batch creates" do
+    stand_title_fill({:name, [:channel, :summary]},
+      before: [
+        %{op: :change_relationship, entity: Note, name: :channel, changes: [type: Topic]}
+      ],
+      after: []
+    )
+
+    topic_id = Entity.generate_id()
+    topic = typed_write("create", Topic, topic_id, %{"summary" => "news"})
+    note = old_note_create(%{"channel_id" => topic_id})
+
+    assert {:ok, %{"status" => "confirmed"}} =
+             run(envelope([Map.delete(topic, "based_on"), note]), server())
+
+    assert EntityOperations.get(Note, note["id"]).title == "news"
+  end
+
   # The batch's point has a note's `owner` pointing at a channel, and the file after it fills the
   # note's `title` by the given term before giving `owner` the given type.
   defp stand_owner_change(term, type) do

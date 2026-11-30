@@ -757,9 +757,9 @@ defmodule Hologram.Mutation.TranslationTest do
 
     writes = [
       create(%{"stage" => "a", "memo" => nil}),
-      update(%{"stage" => "b", "memo" => nil}, based_on: %{"memo" => 2}),
-      update(%{"stage" => "c"}),
-      create(%{"stage" => "d", "memo" => "kept"}, id: "2")
+      update(%{"stage" => "b", "memo" => nil}, id: "2", based_on: %{"memo" => 2}),
+      update(%{"stage" => "c"}, id: "3"),
+      create(%{"stage" => "d", "memo" => "kept"}, id: "4")
     ]
 
     assert {:ok, %{"writes" => [created, updated, untouched, kept]}, _info} =
@@ -838,17 +838,376 @@ defmodule Hologram.Mutation.TranslationTest do
     assert info.left_out == %{"0" => %{"stage" => "draft"}}
   end
 
-  test "refuses an old create whose fill reads a field of another row gone since" do
-    model = Model.fold_op(@old_model, %{add(:title, :string, []) | entity: Label})
+  @label_type "Hologram.Test.Fixtures.Policy.Module60"
+
+  # The old model with a label `title` and `size`, which the steps can take away.
+  defp titled_model(ops \\ []) do
+    Enum.reduce(
+      [
+        %{add(:title, :string, []) | entity: Label},
+        %{add(:size, :integer, []) | entity: Label}
+        | ops
+      ],
+      @old_model,
+      &Model.fold_op(&2, &1)
+    )
+  end
+
+  defp create_label(data, id), do: create(data, type: @label_type, id: id)
+
+  defp update_label(data, id, opts \\ []),
+    do: update(data, Keyword.merge(opts, type: @label_type, id: id))
+
+  defp delete_entry(type, id), do: %{"op" => "delete", "type" => type, "id" => id, "stamp" => 6}
+
+  # The values the first of the given writes has once the given term filled `copy`, with the label's
+  # `title` and `size` deleted after it.
+  defp copied(term, type, writes, opts \\ []) do
+    before = Keyword.get(opts, :before, [])
 
     ops = [
-      add(:board_title, :string, backfill: computed({:name, [:board, :title]})),
+      add(:copy, type, optional: true, backfill: computed(term)),
+      %{delete(:title) | entity: Label},
+      %{delete(:size) | entity: Label}
+    ]
+
+    model = titled_model(Keyword.get(opts, :model, []))
+
+    assert {:ok, %{"writes" => [filled | _rest]}, _info} =
+             translate(batch(writes), steps(Enum.concat(before, ops), model))
+
+    filled["data"]
+  end
+
+  test "fills an old create from a row the batch creates, as the whole batch leaves it" do
+    term = {:name, [:board, :title]}
+    task = create(%{"board_id" => "9"})
+    board = create_label(%{"title" => "new"}, "9")
+
+    assert copied(term, :string, [task, board])["copy"] == "new"
+
+    updates = [update_label(%{"title" => "later"}, "9"), update_label(%{"size" => 2}, "9")]
+
+    assert copied(term, :string, [task, board | updates])["copy"] == "later"
+  end
+
+  test "fills an old create from the amounts a batch moves a row it creates by" do
+    term = {:coalesce, [name: [:board, :size], value: 0]}
+
+    size = fn writes ->
+      copied(term, :integer, [create(%{"board_id" => "9"}) | writes])["copy"]
+    end
+
+    move = fn amount -> update_label(%{}, "9", deltas: %{"size" => amount}) end
+
+    assert size.([create_label(%{"size" => 2}, "9"), move.(3), move.(-1)]) == 4
+
+    assert size.([create_label(%{"size" => 2}, "9"), move.("9007199254740993")]) ==
+             "9007199254740995"
+
+    assert size.([create_label(%{}, "9"), move.(3)]) == 0
+    assert size.([create_label(%{}, "9"), move.(3), update_label(%{"size" => 7}, "9")]) == 7
+  end
+
+  test "fills no old create from an amount no cast took, until the batch sets the field" do
+    ops = [
+      %{op: :change_attribute, entity: Label, name: :size, changes: [type: :string]},
+      add(:copy, :string, backfill: computed({:name, [:board, :size]})),
+      %{delete(:size) | entity: Label}
+    ]
+
+    writes = [
+      create(%{"board_id" => "9"}),
+      create_label(%{"size" => 2}, "9"),
+      update_label(%{}, "9", deltas: %{"size" => 1})
+    ]
+
+    assert translate(batch(writes), steps(ops, titled_model())) == {:rejected, 0, :unfillable}
+
+    set = update_label(%{"size" => 7}, "9")
+
+    assert {:ok, %{"writes" => [filled | _rest]}, _info} =
+             translate(batch(Enum.concat(writes, [set])), steps(ops, titled_model()))
+
+    assert filled["data"]["copy"] == "7"
+  end
+
+  test "fills an old create from a later write of a row the batch creates before it" do
+    ops = [add(:copy, :string, backfill: computed({:name, [:board, :title]}))]
+
+    writes = [
+      create_label(%{"title" => "new"}, "9"),
+      create(%{"board_id" => "9"}),
+      update_label(%{"title" => "later"}, "9")
+    ]
+
+    assert {:ok, %{"writes" => [_board, task, _update]}, _info} =
+             translate(batch(writes), steps(ops, titled_model()))
+
+    assert task["data"]["copy"] == "later"
+  end
+
+  test "fills an old create with nil from what the batch gives no value of a row it creates" do
+    assert copied({:coalesce, [name: [:board, :title], value: "none"]}, :string, [
+             create(%{"board_id" => "9"}),
+             create_label(%{"size" => 1}, "9")
+           ])["copy"] == "none"
+  end
+
+  test "fills an old create from its own later values in the batch" do
+    assert copied({:concat, [name: [:stage], name: [:signed_by]]}, :string, [
+             create(%{"stage" => "a", "signed_by" => "ann"}),
+             update(%{"stage" => "b"})
+           ])["copy"] == "bann"
+  end
+
+  test "fills an old create through references of rows the batch creates, as it leaves them" do
+    parent = %{op: :add_relationship, entity: Label, name: :parent, type: Label, opts: []}
+
+    assert copied(
+             {:name, [:board, :parent, :title]},
+             :string,
+             [
+               create(%{"board_id" => "8"}),
+               create_label(%{"parent_id" => "7"}, "8"),
+               create_label(%{"title" => "first"}, "7"),
+               create_label(%{"title" => "second"}, "9"),
+               update_label(%{"parent_id" => "9"}, "8")
+             ],
+             model: [parent]
+           )["copy"] == "second"
+  end
+
+  test "fills an old create from a row the batch creates under names and types it had at the fill" do
+    before = [
+      %{op: :rename_attribute, entity: Label, from: :title, to: :heading},
+      %{op: :change_attribute, entity: Label, name: :size, changes: [type: :string]}
+    ]
+
+    ops = [
+      add(:copy, :string,
+        optional: true,
+        backfill: computed({:concat, [name: [:board, :heading], name: [:board, :size]]})
+      ),
+      %{op: :change_attribute, entity: Label, name: :size, changes: [type: :integer]},
+      %{op: :rename_attribute, entity: Label, from: :heading, to: :caption}
+    ]
+
+    writes = [create(%{"board_id" => "9"}), create_label(%{"title" => "new", "size" => 3}, "9")]
+
+    assert {:ok, %{"writes" => [task, board]}, _info} =
+             translate(batch(writes), steps(Enum.concat(before, ops), titled_model()))
+
+    assert task["data"]["copy"] == "new3"
+    assert board["data"] == %{"caption" => "new", "size" => 3}
+  end
+
+  test "fills an old create from a row the batch creates of a type renamed before the fill" do
+    new_label = Hologram.Test.Fixtures.Policy.RenamedLabel
+
+    ops = [
+      %{op: :rename_entity, from: Label, to: new_label},
+      add(:copy, :string, optional: true, backfill: computed({:name, [:board, :title]}))
+    ]
+
+    writes = [create(%{"board_id" => "9"}), create_label(%{"title" => "new"}, "9")]
+
+    assert {:ok, %{"writes" => [task, _board]}, _info} =
+             translate(batch(writes), steps(ops, titled_model()))
+
+    assert task["data"]["copy"] == "new"
+  end
+
+  test "fills an old create as a row of the batch was before the op, which retypes it" do
+    tighten = %{
+      op: :change_attribute,
+      entity: Task,
+      line: 1,
+      name: :memo,
+      changes: [
+        type: :integer,
+        optional: false,
+        backfill: computed({:count, {:referencing, Task, :parent}})
+      ]
+    }
+
+    parent = %{op: :add_relationship, entity: Task, name: :parent, type: Task, opts: []}
+    model = titled_model([add(:memo, :string, optional: true), parent])
+
+    writes = [
+      create(%{"memo" => nil}),
+      create(%{"memo" => "4", "parent_id" => "1"}, id: "2")
+    ]
+
+    assert {:ok, %{"writes" => [filled, cast]}, _info} =
+             translate(batch(writes), steps([tighten], model))
+
+    assert filled["data"]["memo"] == 1
+    assert cast["data"]["memo"] == 4
+  end
+
+  test "fills no old create from a row the batch deletes" do
+    ops = [add(:copy, :string, backfill: computed({:name, [:board, :title]}))]
+
+    writes = [
+      create_label(%{"title" => "new"}, "9"),
+      create(%{"board_id" => "9"}),
+      delete_entry(@label_type, "9")
+    ]
+
+    assert translate(batch(writes), steps(ops, titled_model())) == {:rejected, 1, :unfillable}
+  end
+
+  test "fills an old create from a row the batch deletes and creates again" do
+    assert copied({:coalesce, [name: [:board, :title], value: "none"]}, :string, [
+             create(%{"board_id" => "9"}),
+             create_label(%{"title" => "first"}, "9"),
+             delete_entry(@label_type, "9"),
+             create_label(%{"size" => 1}, "9")
+           ])["copy"] == "none"
+  end
+
+  test "fills an old create the batch deletes from what it and the rows deleted with it were" do
+    assert copied({:name, [:board, :title]}, :string, [
+             create(%{"board_id" => "9"}),
+             create_label(%{"title" => "new"}, "9"),
+             delete_entry(@label, "1"),
+             delete_entry(@label_type, "9")
+           ])["copy"] == "new"
+  end
+
+  test "fills no old create from a value of another row of the batch no cast took" do
+    model = titled_model()
+
+    ops = [
+      %{op: :change_attribute, entity: Label, name: :title, changes: [type: :integer]},
+      add(:copy, :integer, optional: true, backfill: computed({:name, [:board, :title]})),
       %{delete(:title) | entity: Label}
     ]
 
-    writes = [update(%{"stage" => "a"}), create(%{"board_id" => "9"})]
+    writes = [create(%{"board_id" => "9"}), create_label(%{"title" => "many"}, "9")]
 
-    assert translate(batch(writes), steps(ops, model)) == {:rejected, 1, :unfillable}
+    assert {:ok, %{"writes" => [task, _board]}, _info} =
+             translate(batch(writes), steps(ops, model))
+
+    assert task["data"] == %{"board_id" => "9"}
+  end
+
+  test "leaves an old create whose fill reads a malformed value of another row for the parse" do
+    ops = [
+      add(:copy, :integer, backfill: computed({:name, [:board, :size]})),
+      %{delete(:size) | entity: Label}
+    ]
+
+    for data <- [%{"size" => "x"}, nil, []] do
+      writes = [create(%{"board_id" => "9"}), create_label(data, "9"), %{"op" => "create"}, nil]
+
+      assert {:ok, %{"writes" => _writes}, _info} =
+               translate(batch(writes), steps(ops, titled_model()))
+    end
+  end
+
+  test "leaves an old create whose fill reads a malformed amount of the batch for the parse" do
+    ops = [
+      add(:copy, :integer, backfill: computed({:name, [:board, :size]})),
+      %{delete(:size) | entity: Label}
+    ]
+
+    for amount <- [nil, "x", 1.5, true, []] do
+      writes = [
+        create(%{"board_id" => "9"}),
+        create_label(%{"size" => 2}, "9"),
+        update_label(%{"title" => "kept"}, "9", deltas: %{"size" => amount})
+      ]
+
+      assert {:ok, %{"writes" => [task | _writes]}, _info} =
+               translate(batch(writes), steps(ops, titled_model()))
+
+      assert task["data"] == %{"board_id" => "9"}
+    end
+  end
+
+  test "merges an old update of a row the batch creates from the values it was created with" do
+    ops = [
+      add(:credit, :string,
+        optional: true,
+        backfill: computed({:concat, [name: [:stage], value: " by ", name: [:signed_by]]})
+      ),
+      delete(:stage),
+      delete(:signed_by)
+    ]
+
+    writes = [
+      create(%{"stage" => "draft", "signed_by" => "ann"}),
+      update(%{"stage" => "final"})
+    ]
+
+    assert {:ok, %{"writes" => [created, updated]}, info} = translate(batch(writes), steps(ops))
+
+    assert created["data"] == %{"credit" => "final by ann"}
+    assert updated["data"] == %{"credit" => "final by ann"}
+    assert info.left_out == %{}
+  end
+
+  test "counts the rows of the batch pointing at the row an old create makes" do
+    parent = %{op: :add_relationship, entity: Task, name: :parent, type: Task, opts: []}
+    term = {:count, {:referencing, Task, :parent}}
+
+    child = fn id, parent_id -> create(%{"parent_id" => parent_id}, id: id) end
+
+    writes = [
+      create(%{}),
+      child.("2", "1"),
+      child.("3", "1"),
+      child.("4", "9"),
+      child.("5", "1"),
+      child.("6", "1"),
+      child.("7", "9"),
+      update(%{"parent_id" => "9"}, id: "5"),
+      delete_entry(@label, "6"),
+      update(%{"parent_id" => "1"}, id: "7")
+    ]
+
+    assert copied(term, :integer, writes, model: [parent])["copy"] == 3
+  end
+
+  test "ranks what the rows of the batch pointing at the row an old create makes hold" do
+    parent = %{op: :add_relationship, entity: Task, name: :parent, type: Task, opts: []}
+    term = {:most_common, {:referencing, Task, :parent}, :stage}
+
+    writes = [
+      create(%{}),
+      create(%{"parent_id" => "1", "stage" => "a"}, id: "2"),
+      create(%{"parent_id" => "1", "stage" => "b"}, id: "3"),
+      create(%{"parent_id" => "1", "stage" => "b"}, id: "4")
+    ]
+
+    assert copied(term, :string, writes, model: [parent])["copy"] == "b"
+  end
+
+  test "ranks what the rows of the batch an old create is linked to hold, without the deleted ones" do
+    term = {:most_common, {:relationship, [:tags]}, :title}
+
+    writes = [
+      create(%{}),
+      link("tags", "7"),
+      link("tags", "8"),
+      link("tags", "9"),
+      create_label(%{"title" => "a"}, "7"),
+      create_label(%{"title" => "b"}, "8"),
+      create_label(%{"title" => "a"}, "9"),
+      update_label(%{"title" => "c"}, "9")
+    ]
+
+    assert copied(term, :string, writes)["copy"] == "a"
+
+    deletes = [delete_entry(@label_type, "7")]
+
+    assert copied(term, :string, Enum.concat(writes, deletes))["copy"] == "b"
+
+    assert copied({:count, {:relationship, [:tags]}}, :integer, Enum.concat(writes, deletes))[
+             "copy"
+           ] == 2
   end
 
   test "fills a nil an old create sets an attribute made required since to with its declared default" do

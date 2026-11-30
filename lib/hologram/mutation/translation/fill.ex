@@ -4,16 +4,22 @@ defmodule Hologram.Mutation.Translation.Fill do
   # What a write built against an older model is given for a member added since, or made required
   # since, the way the rows at rest were given it: the member's backfill, or the default declared
   # for it, as `Hologram.Migration.Value.fills/2` reads them for a single row. A computed backfill
-  # runs on the write's own values as they stand at the op's step of the walk, spelled by the names
-  # the model there gives them. What it reads of other rows, and what an update doesn't carry of its
-  # own row, is read from the rows at rest, under the names they have now, and cast back to the types
-  # the model there gives them, an enum value to the label it had there. A to-one the write carries is
-  # followed by the reference it carries, into the type the to-one points at in that model, whatever
+  # runs on the row as the whole batch leaves it, spelled by the names the model there gives its
+  # members. So does what it reads of any other row the batch writes: one it makes is what its writes
+  # say of it, one it deletes is gone, and one it changes is the row at rest under the values its
+  # writes set, where those win their merge. Every other row is read as it is at rest, and so are the
+  # system fields of a row the batch changes.
+  #
+  # What is read at rest is read under the names it has now, and cast back to the types the model at
+  # the op gives it, an enum value to the label it had there. A to-one a write of the batch sets is
+  # followed by the reference it sets, into the type the to-one points at in that model, whatever
   # became of the relationship since.
 
   alias Hologram.DB
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
+  alias Hologram.DB.EntityOperations
+  alias Hologram.DB.Merge
   alias Hologram.Entity
   alias Hologram.Entity.Validator
   alias Hologram.Migration.History
@@ -21,7 +27,10 @@ defmodule Hologram.Mutation.Translation.Fill do
   alias Hologram.Migration.Value.Evaluator
   alias Hologram.Migration.Value.Loader
   alias Hologram.Migration.Value.Resolver
+  alias Hologram.Mutation.Translation.BatchRows
   alias Hologram.Mutation.Translation.Cast
+
+  @edge_ops ["add_relationship", "delete_relationship"]
 
   # The ops that change what an enum attribute's values are called.
   @label_ops [:add_enum_value, :delete_enum_value, :rename_enum_value]
@@ -39,14 +48,15 @@ defmodule Hologram.Mutation.Translation.Fill do
           type: atom
         }
 
-  # Where the walk stands when a write is filled: the write's type and the model right before the
-  # op, the steps after it, the running model, and for a create, the targets the batch links it to,
-  # by relationship. The unreadable fields are those of the write whose values can't be known: one a
-  # fill couldn't give it, and one holding a value no cast took.
+  # Where the walk stands when a write is filled: the rows the batch writes as they're spelled right
+  # before the op, the write's type, the index it arrived at and the model right before the op, the
+  # steps after it and the running model. The unreadable fields are those of the write whose values
+  # can't be known: one a fill couldn't give it, and one holding a value no cast took.
   @type context :: %{
+          batch: BatchRows.t(),
           current: %{atom => any},
-          edges: %{String.t() => list(any)},
           entity: module,
+          index: non_neg_integer,
           later: list(History.step()),
           model: %{atom => any},
           unreadable: MapSet.t(field)
@@ -54,6 +64,16 @@ defmodule Hologram.Mutation.Translation.Fill do
 
   # A field as the wire spells it, or the links of a to-many.
   @type field :: String.t() | {:links, String.t()}
+
+  # A row a fill reads: what the batch does to it, and the row at rest under that, with the revisions
+  # it holds when the batch writes it. The row at rest is `:unread` as long as only the batch is read,
+  # and of a row the batch makes.
+  @typep source :: %{
+           id: String.t(),
+           life: BatchRows.life(),
+           revisions: %{atom => pos_integer},
+           stored: Evaluator.row() | :missing | :unread
+         }
 
   @doc """
   Returns what the op of the given step fills, or nil when it fills nothing: its backfill, or for a
@@ -107,11 +127,12 @@ defmodule Hologram.Mutation.Translation.Fill do
   Returns the value the given fill gives the given create or update, as the wire carries it, with
   the fields of the write the fill read, spelled by the names the model at the op gives them.
 
-  Returns `:skip` when the write's values or ids don't decode, for the parse to refuse, when an
-  update's row isn't at rest, and when the fill can't read its source: a field or a row gone since, a
-  field of the write whose value can't be known, or a value at rest no cast takes back to the type the
-  field had, as an enum value that had no label at the op. A fill that raises is skipped too. Returns
-  `:unfillable` instead for a create of a member required right after the op and in the running model.
+  Returns `:skip` when the write's values, or the values or ids it reads of the batch, don't decode,
+  for the parse to refuse, when an update's row is neither at rest nor made by the batch, and when the
+  fill can't read its source: a field or a row gone since, a field of a write of the batch whose value
+  can't be known, or a value at rest no cast takes back to the type the field had, as an enum value
+  that had no label at the op. A fill that raises is skipped too. Returns `:unfillable` instead for a
+  create of a member required right after the op and in the running model.
   """
   @spec value(t, map, context) :: {:ok, any, list(String.t())} | :skip | :unfillable
   def value(%{backfill: {:constant, value}} = fill, _entry, _context) do
@@ -124,9 +145,7 @@ defmodule Hologram.Mutation.Translation.Fill do
     # A write of a type gone since is refused or dropped further on in the walk.
     with {:ok, _current_type} <- skip_gone(forward_type(context, context.entity)),
          {:ok, carried} <- carried_values(entry, own, context),
-         :ok <- check_readable(term, context),
-         {:ok, members} <- rest_reads(term, entry, carried, context),
-         {:ok, row} <- read_row(members, term, entry, carried, context),
+         {:ok, row} <- read_row(term, entry, context),
          {:ok, value} <- evaluate(term, row, fill.type) do
       read =
         term
@@ -159,13 +178,41 @@ defmodule Hologram.Mutation.Translation.Fill do
     end
   end
 
-  # What the fill reads from the rows at rest comes from one snapshot.
-  defp read_row([], term, entry, carried, context), do: row(term, entry, carried, context)
+  # Read from the batch alone, and when anything at rest has to be read too, all over, from one
+  # snapshot.
+  defp read_row(term, entry, context) do
+    label = Codec.encode_enum_value(context.entity)
+    life = BatchRows.of_write(context.batch, label, entry["id"], context.index)
+    row = {entry["id"], life}
+    paths = read_paths(term)
 
-  defp read_row(_members, term, entry, carried, context) do
-    {:ok, row} = Connection.snapshot(fn -> row(term, entry, carried, context) end)
+    # A row the batch deletes is filled with what it and the rows deleted with it were.
+    context = Map.merge(context, %{at_rest?: false, keep_gone?: life.gone})
 
-    row
+    case read_own(row, paths, context) do
+      :at_rest ->
+        {:ok, read} =
+          Connection.snapshot(fn -> read_own(row, paths, %{context | at_rest?: true}) end)
+
+        read
+
+      read ->
+        read
+    end
+  end
+
+  defp read_own({id, life}, paths, %{at_rest?: false} = context) do
+    id
+    |> source(life)
+    |> read_source(context.entity, paths, context)
+  end
+
+  defp read_own({id, life}, paths, context) do
+    with {:ok, sources} <- load_sources([{id, life}], context.entity, context) do
+      sources
+      |> Map.get(id, %{source(id, life) | stored: :missing})
+      |> read_source(context.entity, paths, context)
+    end
   end
 
   defp from_backfill(fill, post_model) do
@@ -258,37 +305,11 @@ defmodule Hologram.Mutation.Translation.Fill do
     if Enum.all?(ids, &Validator.attribute_value_valid?(&1, :id)), do: :ok, else: :skip
   end
 
-  # The fields of the write the term reads are ones whose values are known.
-  defp check_readable(term, context) do
-    sources =
-      term
-      |> read_paths()
-      |> Enum.flat_map(&own_source(&1, context))
-
-    if Enum.any?(sources, &(&1 in context.unreadable)), do: :unreadable, else: :ok
-  end
-
-  # The field of the write's own row the given path starts at.
-  defp own_source([{_type, _ref} | _rest], _context), do: []
-
-  defp own_source([name | rest], context) do
-    cond do
-      rest == [] and field?(context.model, context.entity, name) -> [Atom.to_string(name)]
-      to_many?(context.model, context.entity, name) -> [{:links, Atom.to_string(name)}]
-      true -> ["#{name}_id"]
-    end
-  end
-
   # The write's own values the model at the op knows, decoded as it types them, without those that
   # can't be known.
   defp carried_values(entry, own, context) do
-    data =
-      case Map.get(entry, "data") do
-        %{} = data -> data
-        _absent -> %{}
-      end
-
-    data
+    entry
+    |> part("data")
     |> Map.reject(fn {field, _value} -> field in context.unreadable end)
     |> Enum.reduce_while({:ok, %{}}, fn {field, value}, {:ok, acc} ->
       case decode_carried(own, field, value) do
@@ -311,74 +332,6 @@ defmodule Hologram.Mutation.Translation.Fill do
       {:ok, member} -> {:ok, member}
       :error -> :unknown
     end
-  end
-
-  # The members the fill reads from the rows at rest, each with the entity type that holds it and
-  # whether it is a field or a relationship, all of which have to stand there now. A create reads its
-  # own fields from itself and its own to-many from the batch's links, and nothing at rest points at
-  # a row not made yet. An update reads from its row at rest only what it doesn't carry. A row a
-  # write refers to is read by the id it carries, so only the members read of that row have to stand.
-  defp rest_reads(term, entry, carried, context) do
-    create? = entry["op"] == "create"
-
-    members =
-      term
-      |> read_paths()
-      |> Enum.flat_map(&rest_members(&1, create?, carried, context))
-      |> Enum.uniq()
-
-    if Enum.all?(members, fn {type, kind, name} -> stands?(context, type, kind, name) end),
-      do: {:ok, members},
-      else: :unreadable
-  end
-
-  defp rest_members([{_type, _ref} | _rest], true, _carried, _context), do: []
-
-  defp rest_members([{type, ref} | rest], false, _carried, context) do
-    [{type, :relationship, ref} | members(rest, type, context.model)]
-  end
-
-  defp rest_members([name], create?, carried, context) do
-    if create? or Map.has_key?(carried, name),
-      do: [],
-      else: members([name], context.entity, context.model)
-  end
-
-  defp rest_members([hop | rest], create?, carried, context) do
-    related = members(rest, target(context.model, context.entity, hop), context.model)
-
-    cond do
-      not create? and not carries?(carried, hop, context) ->
-        [{context.entity, :relationship, hop} | related]
-
-      to_many?(context.model, context.entity, hop) ->
-        related
-
-      Map.get(carried, reference_key(hop)) == nil ->
-        []
-
-      true ->
-        related
-    end
-  end
-
-  # Whether the given values set the reference of the given relationship, one of the write's own.
-  defp carries?(carried, hop, context) do
-    not to_many?(context.model, context.entity, hop) and
-      Map.has_key?(carried, reference_key(hop))
-  end
-
-  defp members([], _entity_type, _model), do: []
-
-  # A set of rows is named by its relationship, which no field shares the name of.
-  defp members([name], entity_type, model) do
-    kind = if field?(model, entity_type, name), do: :field, else: :relationship
-
-    [{entity_type, kind, name}]
-  end
-
-  defp members([hop | rest], entity_type, model) do
-    [{entity_type, :relationship, hop} | members(rest, target(model, entity_type, hop), model)]
   end
 
   # The paths of names the term reads from the row it fills: a set of rows pointing at it under
@@ -427,215 +380,375 @@ defmodule Hologram.Mutation.Translation.Fill do
     |> Enum.uniq()
   end
 
-  defp row(term, %{"op" => "create"} = entry, carried, context) do
-    {referencing, own_reads} =
-      term
-      |> Evaluator.reads()
-      |> Map.split_with(&match?({{_type, _ref}, _subtree}, &1))
+  # What the given paths read of the row, as the model at the op names and types it.
+  @spec read_source(source, module, list(list(atom | {module, atom})), map) ::
+          {:ok, Evaluator.row()} | :at_rest | :skip | :unreadable
+  defp read_source(source, entity_type, paths, context) do
+    paths
+    |> Enum.group_by(&hd/1, &tl/1)
+    |> reduce_ok(%{id: source.id}, fn {head, rests}, acc ->
+      subpaths = Enum.reject(rests, &(&1 == []))
 
-    {edge_reads, to_one_reads} =
-      Map.split_with(own_reads, fn {hop, _subtree} ->
-        to_many?(context.model, context.entity, hop)
-      end)
-
-    # Nothing at rest points at a row not made yet.
-    row =
-      Enum.reduce(referencing, Map.put(carried, :id, entry["id"]), fn {set, _subtree}, acc ->
-        Map.put(acc, set, [])
-      end)
-
-    with {:ok, row} <- put_targets(row, to_one_reads, term, carried, context) do
-      put_edges(row, edge_reads, term, context)
-    end
-  end
-
-  defp row(term, entry, carried, context) do
-    {to_one_reads, stored_reads} =
-      term
-      |> Evaluator.reads()
-      |> Map.split_with(fn {hop, _subtree} ->
-        is_atom(hop) and carries?(carried, hop, context)
-      end)
-
-    stored =
-      case stored_paths(term, carried, context) do
-        [] -> {:ok, %{id: entry["id"]}}
-        paths -> stored_row(entry, stored_reads, paths, context)
-      end
-
-    with {:ok, row} <- stored do
-      row
-      |> Map.merge(carried)
-      |> put_targets(to_one_reads, term, carried, context)
-    end
-  end
-
-  # The paths the term reads that the write doesn't carry the first name of.
-  defp stored_paths(term, carried, context) do
-    term
-    |> read_paths()
-    |> Enum.reject(fn
-      [{_type, _ref} | _rest] -> false
-      [name] -> Map.has_key?(carried, name)
-      [hop | _rest] -> carries?(carried, hop, context)
-    end)
-  end
-
-  # The update's row as it stands at rest, with the related rows it doesn't carry the reference to.
-  defp stored_row(entry, reads, paths, context) do
-    {:ok, current_type} = forward_type(context, context.entity)
-
-    with :ok <- check_ids([entry["id"]]),
-         [stored] <-
-           reads
-           |> forward_reads(context.entity, context)
-           |> Loader.load(current_type, [entry["id"]], DB.mapping()) do
-      back_row(stored, context.entity, {reads, paths}, context)
-    else
-      _malformed_or_gone -> :skip
-    end
-  end
-
-  # The rows at rest the write's own to-ones refer to, by the references it carries. A row not at
-  # rest can't be read.
-  defp put_targets(row, reads, term, carried, context) do
-    paths = read_paths(term)
-
-    reduce_ok(reads, row, fn {hop, subtree}, acc ->
-      case Map.get(carried, reference_key(hop)) do
-        nil -> {:ok, Map.put(acc, hop, nil)}
-        id -> put_target(acc, hop, id, {subtree, paths_under(paths, hop)}, context)
+      with {:ok, value} <- read_head(source, entity_type, head, subpaths, context) do
+        {:ok, Map.put(acc, head, value)}
       end
     end)
   end
 
-  defp put_target(row, hop, id, tree, context) do
-    target = target(context.model, context.entity, hop)
+  defp read_head(source, entity_type, {_type, _ref} = set, subpaths, context),
+    do: read_referencing(source, entity_type, set, subpaths, context)
 
-    with {:ok, read} <- read_targets([id], target, tree, context),
-         {:ok, related} <- Map.fetch(read, id) do
-      {:ok, Map.put(row, hop, related)}
+  defp read_head(source, entity_type, name, subpaths, context) do
+    cond do
+      subpaths == [] and field?(context.model, entity_type, name) ->
+        field_value(source, entity_type, name, context)
+
+      to_many?(context.model, entity_type, name) ->
+        read_links(source, entity_type, name, subpaths, context)
+
+      true ->
+        read_to_one(source, entity_type, name, subpaths, context)
+    end
+  end
+
+  # A row referred to that is neither at rest nor in the batch can't be read.
+  defp read_to_one(source, entity_type, name, subpaths, context) do
+    target = target(context.model, entity_type, name)
+
+    with {:ok, id} when id != nil <-
+           field_value(source, entity_type, reference_key(name), context),
+         {:ok, sources} <- sources([id], target, context),
+         {:ok, related} <- Map.fetch(sources, id) do
+      read_source(related, target, subpaths, context)
     else
+      {:ok, nil} -> {:ok, nil}
       :error -> :unreadable
       failed -> failed
     end
   end
 
-  defp paths_under(paths, hop) do
-    for [^hop | [_name | _rest] = rest] <- paths, do: rest
+  # The rows a to-many holds: those at rest under the batch's edges. A target is read only when the
+  # term reads more of it than that it is there, and one that is nowhere holds only its id.
+  defp read_links(source, entity_type, name, subpaths, context) do
+    target = target(context.model, entity_type, name)
+
+    with {:ok, linked} <- linked_ids(source, entity_type, name, context),
+         ids = Enum.reject(linked, &gone?(&1, target, context)),
+         {:ok, sources} <- link_sources(ids, target, subpaths, context) do
+      map_ok(ids, &read_link(Map.fetch(sources, &1), &1, {target, subpaths}, context))
+    end
   end
 
-  # A create's own to-many holds the targets the batch links it to. A target is read from the rows
-  # at rest only when the term reads more of it than that it is there, and one not at rest yet holds
-  # only its id.
-  defp put_edges(row, edge_reads, term, context) do
-    paths = read_paths(term)
+  defp read_link({:ok, source}, _id, {target, subpaths}, context),
+    do: read_source(source, target, subpaths, context)
 
-    reduce_ok(edge_reads, row, fn {hop, subtree}, acc ->
-      ids =
-        context.edges
-        |> Map.get(Atom.to_string(hop), [])
-        |> Enum.uniq()
+  defp read_link(:error, id, _read, _context), do: {:ok, %{id: id}}
 
-      hop_paths = paths_under(paths, hop)
-      target = target(context.model, context.entity, hop)
+  defp link_sources(_ids, _target, [], _context), do: {:ok, %{}}
 
-      read =
-        if ids != [] and hop_paths != [],
-          do: read_targets(ids, target, {subtree, hop_paths}, context),
-          else: {:ok, %{}}
+  defp link_sources(ids, target, _subpaths, context), do: sources(ids, target, context)
 
-      with {:ok, read} <- read do
-        {:ok, Map.put(acc, hop, Enum.map(ids, &Map.get(read, &1, %{id: &1})))}
+  defp linked_ids(source, entity_type, name, context) do
+    field = Atom.to_string(name)
+    changes = source.life.changes
+
+    if Enum.any?(changes, fn {_entry, _index, unreadable} -> {:links, field} in unreadable end) do
+      :unreadable
+    else
+      with {:ok, stored_ids} <- stored_ids(source, entity_type, {entity_type, name}, context) do
+        {:ok, put_edges(stored_ids, changes, field)}
+      end
+    end
+  end
+
+  # The ids the batch's edges of the relationship leave, the last linked first.
+  defp put_edges(stored_ids, changes, field) do
+    for {%{"op" => op, "relationship" => ^field} = edge, _index, _unreadable}
+        when op in @edge_ops <- changes,
+        reduce: stored_ids do
+      acc ->
+        unlinked = List.delete(acc, edge["target_id"])
+
+        if op == "add_relationship", do: [edge["target_id"] | unlinked], else: unlinked
+    end
+  end
+
+  # The rows pointing at the row by the given to-one: those at rest, and those the batch points at
+  # it, of both the ones the batch leaves pointing at it.
+  defp read_referencing(source, entity_type, {type, ref} = set, subpaths, context) do
+    key = reference_key(ref)
+
+    with {:ok, stored_ids} <- stored_ids(source, entity_type, set, context),
+         ids = Enum.uniq(stored_ids ++ batch_ids(type, key, context)),
+         {:ok, sources} <- sources(ids, type, context),
+         {:ok, pointing} <- pointing(sources, source.id, {type, key}, context) do
+      map_ok(pointing, &read_source(&1, type, subpaths, context))
+    end
+  end
+
+  # The rows of the given type whose given reference the batch sets.
+  defp batch_ids(type, key, context) do
+    field = Atom.to_string(key)
+
+    for {id, life} <- BatchRows.of_type(context.batch, Codec.encode_enum_value(type)),
+        Enum.any?(life.changes, fn {entry, _index, unreadable} ->
+          field in unreadable or Map.has_key?(part(entry, "data"), field)
+        end),
+        do: id
+  end
+
+  defp pointing(sources, id, {type, key}, context) do
+    sources
+    |> Map.values()
+    |> reduce_ok([], fn source, acc ->
+      with {:ok, reference} <- field_value(source, type, key, context) do
+        {:ok, if(reference == id, do: [source | acc], else: acc)}
       end
     end)
   end
 
-  # The rows of the given type at the op with the given ids, by id. The tree is the related rows to
-  # read of each, with the paths of the fields to read.
-  defp read_targets(ids, target, {subtree, _paths} = tree, context) do
-    {:ok, current_type} = forward_type(context, target)
+  # The ids of the rows at rest the row has by the given relationship, its own to-many or a to-one
+  # pointing at it. Nothing at rest is linked to a row the batch makes.
+  defp stored_ids(%{life: %{base: :created}}, _entity_type, _relationship, _context),
+    do: {:ok, []}
 
-    with :ok <- check_ids(ids) do
-      subtree
-      |> forward_reads(target, context)
-      |> Loader.load(current_type, ids, DB.mapping())
-      |> back_related(target, tree, context)
-      |> by_id()
+  defp stored_ids(%{stored: :unread}, _entity_type, _relationship, _context), do: :at_rest
+
+  defp stored_ids(%{stored: :missing}, _entity_type, _relationship, _context), do: :skip
+
+  defp stored_ids(source, entity_type, {owner, name}, context) do
+    if stands?(context, owner, :relationship, name) do
+      {:ok, {_current_owner, current_name} = current} =
+        forward(context, owner, :relationship, name)
+
+      read = if to_many?(context.model, owner, name), do: current_name, else: current
+      {:ok, current_type} = forward_type(context, entity_type)
+
+      [row] = Loader.load(%{read => %{}}, current_type, [source.id], DB.mapping())
+
+      {:ok, Enum.map(row[read], & &1.id)}
+    else
+      :unreadable
     end
   end
 
-  defp by_id({:ok, rows}), do: {:ok, Map.new(rows, &{&1.id, &1})}
+  # What the batch leaves of the rows of the given type at the op with the given ids, by id, without
+  # those it deletes and those that are nowhere.
+  defp sources(ids, entity_type, context) do
+    label = Codec.encode_enum_value(entity_type)
 
-  defp by_id(:unreadable), do: :unreadable
-
-  defp forward_reads(reads, entity_type, context) do
-    Map.new(reads, fn {read, subtree} ->
-      {current, related_type} = forward_read(read, entity_type, context)
-
-      {current, forward_reads(subtree, related_type, context)}
-    end)
+    ids
+    |> Enum.reject(&gone?(&1, entity_type, context))
+    |> Enum.map(&{&1, BatchRows.last(context.batch, label, &1)})
+    |> load_sources(entity_type, context)
   end
 
-  # What the given read is in the running model, with the type at the op of the rows it reads.
-  defp forward_read({type, ref}, _entity_type, context) do
-    {:ok, {_type, _ref} = current} = forward(context, type, :relationship, ref)
+  defp gone?(id, entity_type, context) do
+    label = Codec.encode_enum_value(entity_type)
 
-    {current, type}
+    not context.keep_gone? and BatchRows.last(context.batch, label, id).gone
   end
 
-  defp forward_read(hop, entity_type, context) do
-    {:ok, {_type, current_hop}} = forward(context, entity_type, :relationship, hop)
+  defp load_sources(rows, entity_type, context) do
+    {created, rest} = Enum.split_with(rows, fn {_id, life} -> life.base == :created end)
 
-    {current_hop, target(context.model, entity_type, hop)}
-  end
-
-  # A row at rest with the members the fill reads, as the model at the op names and types them, and
-  # the related rows it reads.
-  defp back_row(nil, _entity_type, _tree, _context), do: {:ok, nil}
-
-  defp back_row(row, entity_type, {reads, paths}, context) do
-    with {:ok, own} <- back_fields(row, entity_type, paths, context) do
-      reduce_ok(reads, own, fn {read, subtree}, acc ->
-        put_related(acc, read, {subtree, paths_under(paths, read)}, row, entity_type, context)
-      end)
+    with {:ok, loaded} <- load_rest(Map.new(rest), entity_type, context) do
+      {:ok, Enum.into(created, loaded, fn {id, life} -> {id, source(id, life)} end)}
     end
   end
 
-  defp put_related(back, read, tree, row, entity_type, context) do
-    {current, related_type} = forward_read(read, entity_type, context)
+  defp load_rest(lives, _entity_type, _context) when lives == %{}, do: {:ok, %{}}
 
-    with {:ok, related} <- back_related(Map.get(row, current), related_type, tree, context) do
-      {:ok, Map.put(back, read, related)}
+  defp load_rest(_lives, _entity_type, %{at_rest?: false}), do: :at_rest
+
+  defp load_rest(lives, entity_type, context) do
+    ids = Map.keys(lives)
+
+    with {:ok, current_type} <- readable_type(entity_type, context),
+         :ok <- check_ids(ids) do
+      {:ok,
+       %{}
+       |> Loader.load(current_type, ids, DB.mapping())
+       |> Map.new(&{&1.id, stored_source(&1, Map.fetch!(lives, &1.id), current_type)})}
     end
   end
 
-  defp back_related(rows, entity_type, tree, context) when is_list(rows) do
-    back =
-      reduce_ok(rows, [], fn row, acc ->
-        with {:ok, back} <- back_row(row, entity_type, tree, context), do: {:ok, [back | acc]}
-      end)
-
-    with {:ok, reversed} <- back, do: {:ok, Enum.reverse(reversed)}
+  defp readable_type(entity_type, context) do
+    with :error <- forward_type(context, entity_type), do: :unreadable
   end
 
-  defp back_related(row, entity_type, tree, context),
-    do: back_row(row, entity_type, tree, context)
+  # Only a write of the row's fields merges with the revisions it holds. The snapshot the row was
+  # read from still has it.
+  defp stored_source(row, life, current_type) do
+    revisions =
+      if Enum.any?(life.changes, &changes_fields?/1),
+        do: EntityOperations.get(current_type, row.id).__meta__.revisions,
+        else: %{}
 
-  defp back_fields(row, entity_type, paths, context) do
-    types =
-      context.model
-      |> own_fields(entity_type)
-      |> Map.values()
-      |> Map.new()
+    %{source(row.id, life) | revisions: revisions, stored: row}
+  end
 
-    names = for [name] <- paths, is_map_key(types, name), uniq: true, do: name
+  defp changes_fields?({entry, _index, _unreadable}),
+    do: part(entry, "data") != %{} or part(entry, "deltas") != %{}
 
-    reduce_ok(names, Map.take(row, @system_fields), fn name, acc ->
-      with {:ok, value} <- back_value(row, entity_type, name, types[name], context) do
-        {:ok, Map.put(acc, name, value)}
+  defp source(id, life), do: %{id: id, life: life, revisions: %{}, stored: :unread}
+
+  # The value the batch leaves the field with: what it was before the batch, then what each write
+  # sets it to where that wins its merge, and the amounts they move it by. No write sets a system
+  # field.
+  defp field_value(source, _entity_type, :id, _context), do: {:ok, source.id}
+
+  defp field_value(source, entity_type, name, context) do
+    types = own_types(context.model, entity_type)
+    field = %{entity: entity_type, key: Atom.to_string(name), name: name, type: types[name]}
+
+    changes = if field.type == nil, do: [], else: source.life.changes
+
+    with {:ok, {value, _revision}} <-
+           reduce_ok(changes, {:base, nil}, &apply_change(&1, &2, source, field, context)) do
+      settled_value(value, source, field, context)
+    end
+  end
+
+  defp own_types(model, entity_type) do
+    model
+    |> own_fields(entity_type)
+    |> Map.values()
+    |> Map.new()
+  end
+
+  defp settled_value(:base, source, field, context), do: base_value(source, field, context)
+
+  defp settled_value(:unreadable, _source, _field, _context), do: :unreadable
+
+  defp settled_value({:set, value}, _source, _field, _context), do: {:ok, value}
+
+  defp base_value(%{life: %{base: :created}}, _field, _context), do: {:ok, nil}
+
+  defp base_value(%{stored: :unread}, _field, _context), do: :at_rest
+
+  defp base_value(%{stored: :missing}, _field, _context), do: :skip
+
+  defp base_value(source, field, context) do
+    if stands?(context, field.entity, :field, field.name),
+      do: back_value(source.stored, field.entity, field.name, field.type, context),
+      else: :unreadable
+  end
+
+  # What the field holds after one more write of the batch, with the revision it has then, nil as
+  # long as it's the one at rest.
+  defp apply_change({entry, index, unreadable}, {value, revision} = acc, source, field, context) do
+    case {field.key in unreadable, part(entry, "data"), part(entry, "deltas")} do
+      {true, _data, _deltas} ->
+        {:ok, {:unreadable, revision}}
+
+      {false, data, _deltas} when is_map_key(data, field.key) ->
+        apply_value({entry, index}, acc, source, field, context)
+
+      {false, _data, deltas} when is_map_key(deltas, field.key) ->
+        with {:ok, amount} <- decode_amount(deltas[field.key]),
+             {:ok, moved} <- move(value, amount, source, field, context) do
+          {:ok, {moved, next_revision(entry, revision, source, field, context)}}
+        end
+
+      _not_written ->
+        {:ok, acc}
+    end
+  end
+
+  # The values of the write being filled count whether they win or not.
+  defp apply_value({entry, index}, {_value, revision} = acc, source, field, context) do
+    with {:ok, decoded} <- decode_set(entry["data"][field.key], field.type) do
+      case wins?(entry, revision, source, field, context) do
+        {:ok, true} ->
+          {:ok, {{:set, decoded}, next_revision(entry, revision, source, field, context)}}
+
+        _lost_or_unknown when index == context.index ->
+          {:ok, {{:set, decoded}, revision}}
+
+        {:ok, false} ->
+          {:ok, acc}
+
+        failed ->
+          failed
       end
-    end)
+    end
+  end
+
+  defp decode_set(value, type) do
+    with :error <- Codec.decode_wire(value, type), do: :skip
+  end
+
+  # An amount that isn't a whole number, a nil the codec takes included, is left for the parse to
+  # refuse.
+  defp decode_amount(amount) do
+    case Codec.decode_wire(amount, :integer) do
+      {:ok, decoded} when is_integer(decoded) -> {:ok, decoded}
+      _malformed -> :skip
+    end
+  end
+
+  # What an amount leaves of the value it moves. A value that can't be known stays one, until a later
+  # write sets the field, and a nil stays nil, as it does in the column.
+  defp move(value, amount, source, field, context) do
+    case settled_value(value, source, field, context) do
+      {:ok, nil} -> {:ok, {:set, nil}}
+      {:ok, number} when is_integer(number) -> {:ok, {:set, number + amount}}
+      {:ok, _no_counter} -> :skip
+      :unreadable -> {:ok, :unreadable}
+      failed -> failed
+    end
+  end
+
+  # Nothing else wrote a row the batch makes, and a client stamps each write above the ones before.
+  defp wins?(_entry, _revision, %{life: %{base: :created}}, _field, _context), do: {:ok, true}
+
+  defp wins?(%{"stamp" => stamp} = entry, revision, source, field, context)
+       when is_integer(stamp) do
+    with {:ok, held} <- held_revision(revision, source, field, context) do
+      seen =
+        entry
+        |> part("based_on")
+        |> Map.get(field.key, 0)
+
+      {_winners, losers} =
+        Merge.resolve(%{field.name => nil}, %{field.name => seen}, stamp, %{field.name => held})
+
+      {:ok, losers == []}
+    end
+  end
+
+  defp wins?(_malformed, _revision, _source, _field, _context), do: :skip
+
+  # The revision a write that lands leaves the field with, as the update it makes does.
+  defp next_revision(entry, revision, source, field, context) do
+    with stamp when is_integer(stamp) <- entry["stamp"],
+         {:ok, held} <- held_revision(revision, source, field, context) do
+      max(stamp, held + 1)
+    else
+      _unknown -> revision
+    end
+  end
+
+  # A field gone since holds no revision.
+  defp held_revision(nil, %{stored: :unread}, _field, _context), do: :at_rest
+
+  defp held_revision(nil, %{stored: :missing}, _field, _context), do: :skip
+
+  defp held_revision(nil, source, field, context) do
+    case forward(context, field.entity, :field, field.name) do
+      {:ok, {_current_type, current}} -> {:ok, Map.get(source.revisions, current, 0)}
+      :error -> {:ok, 0}
+    end
+  end
+
+  defp held_revision(revision, _source, _field, _context), do: {:ok, revision}
+
+  defp part(entry, key) do
+    case Map.get(entry, key) do
+      %{} = part -> part
+      _absent -> %{}
+    end
   end
 
   # A value of an attribute retyped since is cast back to the type it had at the op, and one of an
@@ -819,6 +932,15 @@ defmodule Hologram.Mutation.Translation.Fill do
         failed -> {:halt, failed}
       end
     end)
+  end
+
+  defp map_ok(elements, fun) do
+    mapped =
+      reduce_ok(elements, [], fn element, acc ->
+        with {:ok, result} <- fun.(element), do: {:ok, [result | acc]}
+      end)
+
+    with {:ok, reversed} <- mapped, do: {:ok, Enum.reverse(reversed)}
   end
 
   # The type and name the given field or relationship of the given type in the context's model has in
