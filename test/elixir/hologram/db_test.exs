@@ -424,6 +424,7 @@ defmodule Hologram.DBTest do
       log = capture_log(fn -> assert apply_session_settings(connection) == :ok end)
 
       assert log =~ "the database refused the session's keepalive settings"
+      assert log =~ "the database refused the session's conversion settings"
     end
   end
 
