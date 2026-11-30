@@ -5,7 +5,7 @@ defmodule Hologram.Sync.Frame do
   # events as their own chunk kinds rather than on a connection of their own, so a tab keeps one
   # stream and sync inherits its handshake, heartbeats and reconnect.
   #
-  # These five kinds carry JSON where every other chunk on that stream carries JavaScript source.
+  # These kinds carry JSON where every other chunk on that stream carries JavaScript source.
   # The others hand over arbitrary terms and need an encoder that can spell any of them - a delta
   # holds values a database stores, and paying ten times the bytes to say so, on the payload a
   # whole-app fill is mostly made of, buys nothing.
@@ -19,7 +19,12 @@ defmodule Hologram.Sync.Frame do
   alias Hologram.Sync.PackedIds
   alias Hologram.Sync.WireData
 
-  @protocol_version 2
+  @protocol_version 3
+
+  @type query_scope ::
+          {:count, String.t(), non_neg_integer, non_neg_integer | nil}
+          | {:ready, String.t(), non_neg_integer | nil}
+          | {:refused, String.t(), :limit | :raised | :stale}
 
   @doc """
   Turns what a session worked out for one client into the deltas a frame carries.
@@ -214,6 +219,44 @@ defmodule Hologram.Sync.Frame do
       })
 
     "event: synced\nid: #{id}\ndata: #{Jason.encode!(payload)}\n\n"
+  end
+
+  @doc """
+  Builds the SSE event-stream chunk naming the session serving the client, by the token the
+  client's requests to it carry. It is the session's first frame, so a client hearing a new token
+  knows a new session serves it, one that knows nothing of what it asked the session before.
+  """
+  @spec encode_session_envelope(integer, String.t()) :: String.t()
+  def encode_session_envelope(id, token) do
+    payload = %{protocol_version: @protocol_version, token: token}
+
+    "event: sync_session\nid: #{id}\ndata: #{Jason.encode!(payload)}\n\n"
+  end
+
+  @doc """
+  Builds the SSE event-stream chunk telling a client where one of the lazy queries it subscribed to
+  stands, named by its key (see `Hologram.Sync.Carry.spell_query/1`).
+
+  `{:ready, key, applied_seq}` says the client holds every row answering the query when it was read,
+  with the client's own batches up to the number in that answer - nil when none of them is or the
+  client has no replica. The rows it lacked are in the deltas frames just before. The number doesn't
+  cover a row it already held: a batch up to it may not have reached that row yet.
+
+  `{:count, key, n, applied_seq}` is the answer to a counting query, read with the batches up to the
+  number in it.
+
+  `{:refused, key, reason}` says the query isn't subscribed to: `:stale` for one this build doesn't
+  run as the client asked it, `:raised` for one that raised, and `:limit` for one past the number of
+  queries a session keeps open.
+  """
+  @spec encode_query_envelope(integer, query_scope) :: String.t()
+  def encode_query_envelope(id, scope) do
+    payload =
+      scope
+      |> query_payload()
+      |> Map.put(:protocol_version, @protocol_version)
+
+    "event: sync_query\nid: #{id}\ndata: #{Jason.encode!(payload)}\n\n"
   end
 
   @doc """
@@ -489,6 +532,18 @@ defmodule Hologram.Sync.Frame do
   defp payload(:unsync_entity, delta), do: delta.id
 
   defp payload(_op_carrying_id_beside_data, delta), do: Map.put(delta.data, :id, delta.id)
+
+  defp query_payload({:count, key, n, applied_seq}) do
+    %{applied_seq: applied_seq, key: key, n: n, scope: :count}
+  end
+
+  defp query_payload({:ready, key, applied_seq}) do
+    %{applied_seq: applied_seq, key: key, scope: :ready}
+  end
+
+  defp query_payload({:refused, key, reason}) do
+    %{key: key, reason: reason, scope: :refused}
+  end
 
   defp relationship(edge) do
     data = %{relationship: edge.relationship, target_id: edge.target_id}
