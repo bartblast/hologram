@@ -2197,14 +2197,19 @@ describe("Tabs", () => {
         sinon.assert.calledOnce(rendering);
       });
 
-      for (const logId of ["log-1", null, undefined]) {
-        it(`keeps the point and the numbers for ${logId}`, () => {
+      // A state naming no log enters none, so its point may be of a log other than the one held.
+      for (const [logId, finalSeq] of [
+        ["log-1", 12],
+        [null, 10],
+        [undefined, 10],
+      ]) {
+        it(`keeps the numbers for ${logId}, the point at ${finalSeq}`, () => {
           sinon.stub(SyncStream, "scheduleRender");
 
           receive(logId, 12);
 
           assert.equal(LocalDatabase.logId(), "log-1");
-          assert.equal(LocalDatabase.finalSeq(), 12);
+          assert.equal(LocalDatabase.finalSeq(), finalSeq);
 
           assert.equal(LocalDatabase.baseRow(TASK, "t1").server_created_seq, 5);
 

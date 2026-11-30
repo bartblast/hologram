@@ -85,6 +85,14 @@ defmodule Hologram.Sync.SupervisorTest do
       assert opts[:notifications] == notifications()
     end
 
+    # A session that finds the log replaced wakes it by name.
+    test "names the dispatcher for the node's sessions" do
+      spec = child_spec_of(Dispatcher)
+
+      assert {Dispatcher, :start_link, [opts]} = spec.start
+      assert opts[:name] == Dispatcher
+    end
+
     test "publishes the final limit with its log id for the node's queries" do
       spec = child_spec_of(Dispatcher)
 

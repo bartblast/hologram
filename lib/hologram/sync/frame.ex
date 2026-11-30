@@ -358,6 +358,15 @@ defmodule Hologram.Sync.Frame do
   end
 
   @doc """
+  Returns whether the rows of the given entity type carry the server's verdicts, so that building a
+  put of one reads them (see `row_verdicts/2`).
+  """
+  @spec reads_verdicts?(module) :: boolean
+  def reads_verdicts?(entity_type) do
+    Policy.verdict_operations(entity_type) != [] and QueryCache.permission_checking?()
+  end
+
+  @doc """
   Returns the server's verdicts on the operations of the given row's type for the given user, as a
   put carries them (see `Hologram.Auth.verdicts/2`) - none when the build has no client checking
   permissions, which never reads one, or the server sends no verdict on the row's type (see
@@ -365,7 +374,7 @@ defmodule Hologram.Sync.Frame do
   """
   @spec row_verdicts(Hologram.Server.identity_id() | nil, struct) :: %{String.t() => boolean}
   def row_verdicts(actor_user_id, %entity_type{} = row) do
-    if Policy.verdict_operations(entity_type) != [] and QueryCache.permission_checking?() do
+    if reads_verdicts?(entity_type) do
       Auth.verdicts(actor_user_id, row)
     else
       %{}

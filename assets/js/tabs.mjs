@@ -963,12 +963,18 @@ export default class Tabs {
     // held no place has just taken the state's, so the places match whatever log its numbers come
     // from. Moving the point files numbers into the rows the page shows, and entering another log
     // takes theirs away, so the page renders.
+    //
+    // A state naming no log enters none, so its point isn't known to be in the log held here. It's
+    // taken only where no log is held either.
     if (message.cursor !== null && message.cursor === SyncStream.syncCursor) {
       const finalSeq = LocalDatabase.finalSeq();
       const logId = LocalDatabase.logId();
 
       LocalDatabase.enterLog(message.logId);
-      LocalDatabase.raiseFinal(message.finalSeq);
+
+      if ((message.logId ?? null) === LocalDatabase.logId()) {
+        LocalDatabase.raiseFinal(message.finalSeq);
+      }
 
       if (
         LocalDatabase.finalSeq() !== finalSeq ||

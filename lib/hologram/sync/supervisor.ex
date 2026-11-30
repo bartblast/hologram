@@ -97,9 +97,12 @@ defmodule Hologram.Sync.Supervisor do
   # restarted when the dispatcher dies, so it comes back beside the same sessions - which go on
   # advancing from the batches it sends, and would be carried past the range of the log it was
   # reading if it resumed anywhere but where it left off.
+  #
+  # Named, so a session that finds the log replaced can wake it (see `Hologram.Sync.Session`).
   defp dispatcher_child do
     {Dispatcher,
      handler: &Live.route/4,
+     name: Dispatcher,
      notifications: @notifications,
      on_loss: &cut_sessions_on_loss/0,
      publish: &FinalSeq.publish/2,

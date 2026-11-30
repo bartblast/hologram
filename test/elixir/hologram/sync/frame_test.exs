@@ -878,6 +878,28 @@ defmodule Hologram.Sync.FrameTest do
     end
   end
 
+  describe "reads_verdicts?/1" do
+    test "returns true for a type the server sends verdicts on when a client checks permissions" do
+      check_permissions()
+
+      assert reads_verdicts?(VerdictTask)
+    end
+
+    test "returns false when no client checks permissions" do
+      stub_with(QueryCacheMock, QueryCacheStub)
+      :persistent_term.put(QueryCacheStub.persistent_term_key(), %{permission_checking?: false})
+
+      on_exit(fn -> :persistent_term.erase(QueryCacheStub.persistent_term_key()) end)
+
+      refute reads_verdicts?(VerdictTask)
+    end
+
+    # As for a row's verdicts, whether a client checks permissions is never asked.
+    test "returns false for a type the server sends no verdict on" do
+      refute reads_verdicts?(Module2)
+    end
+  end
+
   describe "row_verdicts/2" do
     test "answers the row's verdict operations for the user when a client checks permissions" do
       check_permissions()
