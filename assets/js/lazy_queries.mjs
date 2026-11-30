@@ -65,9 +65,6 @@ export default class LazyQueries {
   // finished yet.
   static #isPageLeft = false;
 
-  // The keys closed while no session served the tab, and kept their answers.
-  static #kept = new Set();
-
   // The tab leading the group this tab follows, as it last said (see Tabs.postState), or null.
   static #leader = null;
 
@@ -131,7 +128,6 @@ export default class LazyQueries {
     $.#carriedDue = false;
     $.#groupServed = false;
     $.#isPageLeft = false;
-    $.#kept = new Set();
     $.#leader = null;
     $.#others = new Map();
     $.#owed = new Set();
@@ -166,7 +162,7 @@ export default class LazyQueries {
   // What the other tabs of the group keep open, this tab still knows.
   static started(token) {
     $.disconnected();
-    $.#startAfresh();
+    $.#forget();
 
     $.#token = token;
 
@@ -205,7 +201,7 @@ export default class LazyQueries {
     $.#groupServed = served;
 
     if (served) {
-      $.#startAfresh();
+      $.#forget();
     }
   }
 
@@ -469,8 +465,6 @@ export default class LazyQueries {
   // Takes the lazy queries the render that just finished showed, as key -> {args, cids, field,
   // module, term}, with the args boxed. One that left the screen stays open among the page's recent
   // ones (see #recentOf). The answer of one closed goes, since nothing keeps it current from here on.
-  // Except for what a page's render answered in a tab no session serves, which is all that tab has
-  // (see #keepsLeft).
   static show(shown) {
     const before = new Map([...$.#recent, ...$.#shown]);
     const shownBefore = $.#shown;
@@ -499,7 +493,7 @@ export default class LazyQueries {
 
     for (const key of $.#unshown) {
       if (!$.isOpen(key)) {
-        $.#leave(key);
+        LocalDatabase.dropQuery(key);
       }
     }
 
@@ -553,7 +547,7 @@ export default class LazyQueries {
       }
 
       if (!$.#unshown.has(key)) {
-        $.#leave(key);
+        LocalDatabase.dropQuery(key);
       }
     }
   }
@@ -632,25 +626,6 @@ export default class LazyQueries {
   // Whether this tab itself keeps the given lazy query open.
   static #isOwn(key) {
     return $.#shown.has(key) || $.#recent.has(key);
-  }
-
-  // Whether the answer to the given query, which was closed, is kept: no session serves the tab
-  // and the answer is a page's. A count's is that when none came over a stream, even when the query
-  // isn't marked carried, as one a restored page brought isn't.
-  static #keepsLeft(key) {
-    return (
-      !$.isServed() &&
-      LocalDatabase.liveCount(key) === null &&
-      [null, "carried"].includes(LocalDatabase.queryState(key))
-    );
-  }
-
-  static #leave(key) {
-    if ($.#keepsLeft(key)) {
-      $.#kept.add(key);
-    } else {
-      LocalDatabase.dropQuery(key);
-    }
   }
 
   // The keys any tab this one asks for keeps open, the ones on this tab's screen first.
@@ -805,21 +780,6 @@ export default class LazyQueries {
 
       return {args: null, field, module, size: 0, term, window: null};
     }
-  }
-
-  // Forgets what the session before was asked, as one starts that knows of none of it. The answers
-  // kept while none served the tab go, since they can be old by now, unless they are open or of a
-  // page whose render hasn't finished yet.
-  static #startAfresh() {
-    $.#forget();
-
-    for (const key of $.#kept) {
-      if (!$.isOpen(key) && !$.#unshown.has(key)) {
-        LocalDatabase.dropQuery(key);
-      }
-    }
-
-    $.#kept = new Set();
   }
 
   // Undoes what the request recorded, whose POST may have reached the session or not. An open key

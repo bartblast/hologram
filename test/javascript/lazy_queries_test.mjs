@@ -169,24 +169,23 @@ describe("LazyQueries", () => {
       sinon.assert.notCalled(posting);
     });
 
-    it("keeps a carried answer of a left page while no session serves the tab", () => {
+    // Back shows the page the answers its snapshot saved, and none that was let go of as ready.
+    it("forgets a carried answer of a left page while no session serves the tab", () => {
       LocalDatabase.carryQueries({a: ["t1"]});
 
       LazyQueries.show(shown("a"));
       showNextPage();
 
-      assert.equal(LocalDatabase.queryState("a"), "carried");
+      assert.isNull(LocalDatabase.queryState("a"));
     });
 
-    it("keeps a restored count of a left page while no session serves the tab", () => {
+    it("forgets a carried count of a left page while no session serves the tab", () => {
       LocalDatabase.syncCounts = {"MyApp.Board/total/a": 3};
 
       LazyQueries.show(shown("a"));
       showNextPage();
 
-      assert.deepStrictEqual(LocalDatabase.syncCounts, {
-        "MyApp.Board/total/a": 3,
-      });
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {});
     });
 
     it("forgets a live count of a left page while no session serves the tab", () => {
@@ -210,14 +209,12 @@ describe("LazyQueries", () => {
       assert.equal(LocalDatabase.queryState("b"), "carried");
     });
 
-    it("keeps an answer a page carried that its render doesn't show until a session starts", () => {
+    it("forgets an answer a page carried that its render doesn't show while no session serves the tab", () => {
       LocalDatabase.carryQueries({a: ["t1"]});
       LazyQueries.pageCarried(["a"]);
 
       LazyQueries.show(shown());
-      assert.equal(LocalDatabase.queryState("a"), "carried");
 
-      LazyQueries.started("token_1");
       assert.isNull(LocalDatabase.queryState("a"));
     });
 
@@ -679,33 +676,10 @@ describe("LazyQueries", () => {
       ]);
     });
 
-    it("forgets the answers kept while no session served the tab", () => {
+    it("leaves an answer a page carried, before its render", () => {
       LocalDatabase.carryQueries({a: ["t1"]});
-
-      LazyQueries.show(shown("a"));
-      showNextPage();
-      LazyQueries.started("token_1");
-
-      assert.isNull(LocalDatabase.queryState("a"));
-    });
-
-    it("leaves an answer kept meanwhile that is on screen again", () => {
-      LocalDatabase.carryQueries({a: ["t1"]});
-
-      LazyQueries.show(shown("a"));
-      showNextPage();
-      LazyQueries.show(shown("a"));
-      LazyQueries.started("token_1");
-
-      assert.equal(LocalDatabase.queryState("a"), "carried");
-    });
-
-    it("leaves an answer a page carried again, before its render", () => {
-      LocalDatabase.carryQueries({a: ["t1"]});
-
-      LazyQueries.show(shown("a"));
-      showNextPage();
       LazyQueries.pageCarried(["a"]);
+
       LazyQueries.started("token_1");
 
       assert.equal(LocalDatabase.queryState("a"), "carried");
