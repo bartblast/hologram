@@ -9,6 +9,7 @@ import Deserializer from "./deserializer.mjs";
 import Hologram from "./hologram.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import HttpTransport from "./http_transport.mjs";
+import IdentityBroadcast from "./identity_broadcast.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import Interpreter from "./interpreter.mjs";
 import Serializer from "./serializer.mjs";
@@ -113,7 +114,8 @@ export default class Client {
   // checked, not just one that moved the tracker: one turned away because the stream serves the
   // previous user names the tag the tracker already holds. Not for a page: a page for another user
   // follows it at mount and then opens a stream that presents the new page's receipts, and a
-  // prefetched one isn't on screen.
+  // prefetched one isn't on screen. A tag another tab posted leads here too (see
+  // IdentityBroadcast).
   //
   // Takes what observeIdentity answered.
   static catchUpIdentity({settling}) {
@@ -261,7 +263,14 @@ export default class Client {
   // latest word on it. Answers with the period and, when the server was asked, the promise of its
   // answer.
   static observeIdentity(response) {
+    const heldTag = IdentityTracker.tag;
     const period = IdentityTracker.observeResponse(response);
+
+    if (period !== IdentityTracker.SUPERSEDED) {
+      const tag = response.headers.get(IdentityTracker.HEADER);
+
+      IdentityBroadcast.confirm(tag, {moved: tag !== heldTag});
+    }
 
     // Not awaited: what the reply carries doesn't wait for the server's answer.
     const settling =

@@ -7,6 +7,7 @@ defmodule Hologram.Sync.FillTest do
   alias Hologram.Auth
   alias Hologram.DB
   alias Hologram.DB.Connection
+  alias Hologram.Entity
   alias Hologram.Mutation.Record
   alias Hologram.Query.Stage
   alias Hologram.Sync.FinalSeq
@@ -24,7 +25,7 @@ defmodule Hologram.Sync.FillTest do
 
   defp confirmed(replica_id, seq) do
     Connection.transaction(fn ->
-      Record.claim!(replica_id, seq, nil, "h")
+      Record.claim!(replica_id, seq, Entity.generate_id(), nil, "h")
       Record.complete!(replica_id, seq, %{"dropped" => %{}, "status" => "confirmed"})
     end)
   end

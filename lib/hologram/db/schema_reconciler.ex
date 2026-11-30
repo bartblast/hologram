@@ -954,8 +954,10 @@ defmodule Hologram.DB.SchemaReconciler do
   # the oplog table records the effect each write had, written in the writing transaction and read
   # by the dispatcher -
   # the mutation table records each batch of client writes the server ANSWERED, by the
-  # client that sent it and that client's sequence number, which is what answers a batch
-  # arriving twice - and keeps a refused batch as it arrived, since its rows reached no log.
+  # client that sent it and that client's sequence number, and by the batch's own id. Either key
+  # stops a second record, and the id is what answers a batch arriving twice, under whichever
+  # client identity. The table also keeps a refused batch as it arrived, since its rows reached no
+  # log.
   #
   # The envelope column is filled for a refused batch only. A batch that LANDED has its rows
   # in the oplog under mutation_ref, keyed by the same pair, so keeping them here would keep
@@ -1086,6 +1088,7 @@ defmodule Hologram.DB.SchemaReconciler do
       CREATE TABLE "#{system_schema}"."mutation" (
         "replica_id" text NOT NULL,
         "seq" bigint NOT NULL,
+        "batch_id" uuid NOT NULL UNIQUE,
         "actor_id" uuid,
         "model_hash" text NOT NULL,
         "result" jsonb,

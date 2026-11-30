@@ -657,6 +657,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert rows == [
                ["actor_id", "uuid", false],
                ["answered_at", "timestamp with time zone", true],
+               ["batch_id", "uuid", true],
                ["envelope", "jsonb", false],
                ["model_hash", "text", true],
                ["replica_id", "text", true],
@@ -665,7 +666,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
              ]
     end
 
-    test "keys the mutation table by the replica and its sequence number" do
+    test "keys the mutation table by the replica and its sequence number, and by the batch id" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -683,9 +684,10 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       {:ok, %{rows: rows}} = Connection.query(statement)
 
-      # The key IS the dedup: the second arrival of a batch cannot insert its own row, so it
+      # The keys ARE the dedup: the second arrival of a batch cannot insert its own row, so it
       # blocks on the first and then answers from what the first recorded.
       assert rows == [
+               ["mutation_batch_id_key", "btree", "batch_id"],
                ["mutation_pkey", "btree", "replica_id"],
                ["mutation_pkey", "btree", "seq"]
              ]

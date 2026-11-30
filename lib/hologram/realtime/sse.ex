@@ -34,6 +34,9 @@ defmodule Hologram.Realtime.SSE do
   # Read only when the host app enables the test seams - see heartbeat_interval_ms/1.
   @heartbeat_interval_cookie "hologram_sse_heartbeat_interval_ms"
 
+  # Read only when the host app enables the test seams - see maybe_delay_subscribe/1.
+  @subscribe_delay_cookie "hologram_sse_subscribe_delay_ms"
+
   @heartbeat_interval_ms 15_000
   @max_heap_size_words 1_000_000
   @receipts_refresh_interval_ms 12 * 60 * 60 * 1000
@@ -773,6 +776,15 @@ defmodule Hologram.Realtime.SSE do
   end
 
   @doc """
+  Returns the name of the cookie carrying the test-only subscribe delay.
+
+  Honored only when the host app sets `:__sse_test_seams_enabled__`, so it has
+  no effect in production. See `maybe_delay_subscribe/1`.
+  """
+  @spec subscribe_delay_cookie() :: String.t()
+  def subscribe_delay_cookie, do: @subscribe_delay_cookie
+
+  @doc """
   Opens an SSE stream on the given conn and enters a message-pump loop that
   runs until the connection is closed.
 
@@ -823,6 +835,7 @@ defmodule Hologram.Realtime.SSE do
         {conn, sync_session} =
           conn
           |> maybe_subscribe_to_live_reload()
+          |> maybe_delay_subscribe()
           |> subscribe_to_announce_topics()
           |> maybe_delay_attach()
           |> attach_validated_subscriptions(validated_bindings)
@@ -1086,6 +1099,26 @@ defmodule Hologram.Realtime.SSE do
       conn = Plug.Conn.fetch_cookies(initial_conn)
 
       with value when is_binary(value) <- conn.cookies[@attach_delay_cookie],
+           {delay_ms, ""} when delay_ms > 0 <- Integer.parse(value) do
+        Process.sleep(delay_ms)
+      end
+
+      conn
+    else
+      initial_conn
+    end
+  end
+
+  # Test-only seam. Holds the stream before it subscribes to the announce topics, so a
+  # test can reproduce a stream whose request carried the previous cookie and that
+  # subscribes only after the server announced a change of user: such a stream runs as
+  # the previous user and never hears of the change. Scoped and gated the same way as
+  # maybe_delay_attach/1.
+  defp maybe_delay_subscribe(initial_conn) do
+    if Application.get_env(:hologram, :__sse_test_seams_enabled__, false) do
+      conn = Plug.Conn.fetch_cookies(initial_conn)
+
+      with value when is_binary(value) <- conn.cookies[@subscribe_delay_cookie],
            {delay_ms, ""} when delay_ms > 0 <- Integer.parse(value) do
         Process.sleep(delay_ms)
       end

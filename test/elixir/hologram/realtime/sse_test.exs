@@ -114,9 +114,11 @@ defmodule Hologram.Realtime.SSETest do
     token
   end
 
-  defp live_reload_subscriber?(pid) do
+  defp live_reload_subscriber?(pid), do: subscriber?("hologram_live_reload", pid)
+
+  defp subscriber?(topic, pid) do
     Hologram.PubSub
-    |> Registry.lookup("hologram_live_reload")
+    |> Registry.lookup(topic)
     |> Enum.any?(fn {subscriber_pid, _value} -> subscriber_pid == pid end)
   end
 
@@ -2368,6 +2370,58 @@ defmodule Hologram.Realtime.SSETest do
       wait_until(fn ->
         SubscriptionRegistry.bindings_of(instance_id) == %{{:room_a, "page"} => "test-user-id"}
       end)
+    end
+
+    test "holds the announce subscriptions back for the subscribe delay" do
+      Application.put_env(:hologram, :__sse_test_seams_enabled__, true)
+      on_exit(fn -> Application.delete_env(:hologram, :__sse_test_seams_enabled__) end)
+
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      handshake_id = "test-handshake-#{:erlang.unique_integer([:positive])}"
+      expires_at = System.system_time(:millisecond) + Handshake.stash_ttl_ms()
+
+      Handshake.insert(handshake_id, [], {instance_id, session_id, nil}, expires_at)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/?instance_id=#{instance_id}&handshake_id=#{handshake_id}")
+        |> Plug.Test.init_test_session(%{hologram_session_id: session_id})
+        # Long enough for the assertion below to land inside the delay.
+        |> Plug.Test.put_req_cookie(subscribe_delay_cookie(), "1000")
+
+      pid = spawn(fn -> stream(conn, server_wait_ms: 200) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      # The live reload subscription is made just before the delay, so it marks the
+      # stream as past the handshake and inside the window.
+      wait_until(fn -> live_reload_subscriber?(pid) end)
+
+      topic = Realtime.session_announce_topic(session_id)
+      refute subscriber?(topic, pid)
+
+      wait_until(fn -> subscriber?(topic, pid) end, 3_000)
+    end
+
+    test "ignores the subscribe delay when the test seams are off" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      handshake_id = "test-handshake-#{:erlang.unique_integer([:positive])}"
+      expires_at = System.system_time(:millisecond) + Handshake.stash_ttl_ms()
+
+      Handshake.insert(handshake_id, [], {instance_id, session_id, nil}, expires_at)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/?instance_id=#{instance_id}&handshake_id=#{handshake_id}")
+        |> Plug.Test.init_test_session(%{hologram_session_id: session_id})
+        |> Plug.Test.put_req_cookie(subscribe_delay_cookie(), "60000")
+
+      pid = spawn(fn -> stream(conn, server_wait_ms: 200) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      topic = Realtime.session_announce_topic(session_id)
+      wait_until(fn -> subscriber?(topic, pid) end)
     end
 
     test "redeems a handshake whose gossip arrives within the wait budget" do

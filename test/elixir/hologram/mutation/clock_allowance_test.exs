@@ -5,14 +5,51 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
 
   import Hologram.Mutation
 
+  alias Hologram.DB
+  alias Hologram.DB.EntityOperations
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Mutation.Record
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
+  alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Mutation.Module2
+
+  # A batch that landed, and the answer it got, with the allowance now refusing its stamps - as a
+  # server whose clock is behind would.
+  defp answered_batch(user_id) do
+    put_app_env(:mutation, clock_allowance_ms: 300_000)
+
+    batch = envelope(a_second_ahead())
+
+    {:ok, %{"status" => "confirmed"} = answer} = run(batch, %Server{user_id: user_id})
+
+    # Half a minute behind, so a slow test run doesn't catch up with the stamp.
+    put_app_env(:mutation, clock_allowance_ms: -30_000)
+
+    %{answer: answer, batch: batch}
+  end
+
+  defp a_second_ahead, do: (System.os_time(:millisecond) + 1_000) * 1024
+
+  defp clock_rejection do
+    {:ok,
+     %{
+       "reason" => Serializer.serialize!(:clock),
+       "status" => "rejected",
+       "write" => 0
+     }}
+  end
+
+  defp create_user(email) do
+    %{email: email}
+    |> Module14.new()
+    |> DB.create!()
+  end
 
   defp envelope(stamp) do
     %{
+      "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "replica_id" => Entity.generate_id(),
       "model_hash" => Model.hash(),
@@ -33,15 +70,59 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
     test "reads the clock allowance from the application environment" do
       put_app_env(:mutation, clock_allowance_ms: 0)
 
-      a_second_ahead = (System.os_time(:millisecond) + 1_000) * 1024
+      assert run(envelope(a_second_ahead()), %Server{}) == clock_rejection()
+    end
 
-      assert run(envelope(a_second_ahead), %Server{}) ==
+    test "answers a batch from its record when its stamps are now past the allowance" do
+      user = create_user("clock-repeat@example.com")
+
+      for user_id <- [nil, user.id] do
+        %{answer: answer, batch: batch} = answered_batch(user_id)
+
+        assert run(batch, %Server{user_id: user_id}) == {:ok, answer}
+      end
+    end
+
+    test "answers a batch resent under another replica from its record when its stamps are now past the allowance" do
+      user = create_user("clock-moved@example.com")
+
+      for user_id <- [nil, user.id] do
+        %{answer: answer, batch: batch} = answered_batch(user_id)
+        resent = %{batch | "replica_id" => Entity.generate_id(), "seq" => 7}
+
+        assert run(resent, %Server{user_id: user_id}) ==
+                 {:ok, Map.put(answer, "other_replica", true)}
+      end
+    end
+
+    test "refuses another user's batch as forged when its stamps are now past the allowance" do
+      sender = create_user("clock-sender@example.com")
+      other = create_user("clock-other@example.com")
+      %{batch: batch} = answered_batch(sender.id)
+
+      assert run(batch, %Server{user_id: other.id}) ==
                {:ok,
                 %{
-                  "reason" => Serializer.serialize!(:clock),
+                  "reason" => Serializer.serialize!(:forged_client),
                   "status" => "rejected",
-                  "write" => 0
+                  "write" => nil
                 }}
+    end
+
+    test "refuses a batch never recorded for its clock and leaves no record" do
+      user = create_user("clock-new@example.com")
+
+      put_app_env(:mutation, clock_allowance_ms: 0)
+
+      for user_id <- [nil, user.id] do
+        batch = envelope(a_second_ahead())
+        [write] = batch["writes"]
+
+        assert run(batch, %Server{user_id: user_id}) == clock_rejection()
+
+        assert Record.find(batch["replica_id"], batch["seq"], batch["batch_id"]) == nil
+        assert EntityOperations.get(Module2, write["id"]) == nil
+      end
     end
   end
 end
