@@ -24,6 +24,7 @@ defmodule Hologram.Sync.SearchTest do
   alias Hologram.Test.Fixtures.Policy.Module38, as: PolicyModule38
   alias Hologram.Test.Fixtures.Policy.Module39, as: PolicyModule39
   alias Hologram.Test.Fixtures.Policy.Module5, as: PolicyModule5
+  alias Hologram.Test.Fixtures.Policy.Module65, as: LazyModule
   alias Hologram.Test.Fixtures.Role.Module1, as: RoleModule1
   alias Hologram.Test.Fixtures.Role.Module2, as: RoleModule2
 
@@ -38,6 +39,17 @@ defmodule Hologram.Sync.SearchTest do
       {:relationship_attributes, [:parent, :parent], PolicyModule1, [:public]}
     ]
   }
+
+  # LazyModule's read rule reads parent.parent.public too, and its type is lazy.
+  @lazy_edges %{
+    {LazyModule, :read} => [
+      {:relationship_attributes, [:parent], PolicyModule5, [:parent_id]},
+      {:relationship_attributes, [:parent, :parent], PolicyModule1, [:public]}
+    ]
+  }
+
+  # The most ids a step of a walk for a lazy type reads (see `Hologram.Sync.Search`).
+  @max_lazy_step_ids 5_000
 
   # Module17's read rule reads any(member <- members, member.user_id == user_id()): the set of
   # Module18 rows whose project reference names it.
@@ -136,7 +148,88 @@ defmodule Hologram.Sync.SearchTest do
     }
   end
 
+  defp publish(row), do: effect(:patch_entity, PolicyModule1, row.id, %{"public" => true})
+
   describe "candidates/2" do
+    test "lists the rows of a lazy type up to a limit" do
+      %{middle: middle, top: top} = seed_chain()
+      row = create!(LazyModule, parent_id: middle.id)
+      insert_copies(row, @max_lazy_step_ids - 1)
+
+      assert %{rows: %{LazyModule => ids}, whole_types: whole_types} =
+               candidates([publish(top)], @lazy_edges)
+
+      assert MapSet.size(ids) == @max_lazy_step_ids
+      assert whole_types == %{}
+    end
+
+    test "names a lazy type whole for every user when the rows listed would be over the limit" do
+      %{middle: middle, top: top} = seed_chain()
+      row = create!(LazyModule, parent_id: middle.id)
+      insert_copies(row, @max_lazy_step_ids)
+
+      assert candidates([publish(top)], @lazy_edges) == %{
+               rows: %{},
+               whole_types: %{LazyModule => :all}
+             }
+    end
+
+    test "names a lazy type whole when a step on the way to its rows is over the limit" do
+      %{middle: middle, top: top} = seed_chain()
+      insert_copies(middle, @max_lazy_step_ids)
+
+      assert candidates([publish(top)], @lazy_edges) == %{
+               rows: %{},
+               whole_types: %{LazyModule => :all}
+             }
+    end
+
+    test "lists no rows of a lazy type named whole, whichever walk reached them" do
+      %{middle: middle, other_middle: other_middle, top: top} = seed_chain()
+      row = create!(LazyModule, parent_id: middle.id)
+      create!(LazyModule, parent_id: other_middle.id)
+      insert_copies(row, @max_lazy_step_ids)
+
+      effects = [
+        publish(top),
+        effect(:patch_entity, PolicyModule5, other_middle.id, %{"parent_id" => top.id})
+      ]
+
+      assert candidates(effects, @lazy_edges) == %{
+               rows: %{},
+               whole_types: %{LazyModule => :all}
+             }
+    end
+
+    test "names a lazy type whole for every user also when a grant names it for one" do
+      %{middle: middle, top: top} = seed_chain()
+      row = create!(LazyModule, parent_id: middle.id)
+      insert_copies(row, @max_lazy_step_ids)
+
+      user = create!(Module14, email: "a@b.c")
+      effects = grant_effects(fn -> Auth.grant_role(user, :viewer, PolicyModule1) end)
+
+      edges =
+        Map.update!(@lazy_edges, {LazyModule, :read}, fn chain_edges ->
+          [{:type_grants, PolicyModule1, [:viewer]} | chain_edges]
+        end)
+
+      assert candidates(effects, edges).whole_types == %{LazyModule => MapSet.new([user.id])}
+
+      assert candidates([publish(top) | effects], edges).whole_types == %{LazyModule => :all}
+    end
+
+    test "lists every row of an eager type" do
+      %{bottoms: [bottom | _rest] = bottoms, top: top} = seed_chain()
+      insert_copies(bottom, @max_lazy_step_ids)
+
+      assert %{rows: %{PolicyModule12 => ids}, whole_types: whole_types} =
+               candidates([publish(top)], @chain_edges)
+
+      assert MapSet.size(ids) == length(bottoms) + @max_lazy_step_ids
+      assert whole_types == %{}
+    end
+
     test "lists the rows a chain of to-one references leads back to from a patched attribute" do
       %{bottoms: bottoms, top: top} = seed_chain()
 

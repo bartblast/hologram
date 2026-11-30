@@ -29,6 +29,8 @@ defmodule Hologram.Sync.LiveTest do
   alias Hologram.Test.Fixtures.Policy.Module19, as: PolicyModule19
   alias Hologram.Test.Fixtures.Policy.Module20, as: PolicyModule20
   alias Hologram.Test.Fixtures.Policy.Module21, as: PolicyModule21
+  alias Hologram.Test.Fixtures.Policy.Module5, as: PolicyModule5
+  alias Hologram.Test.Fixtures.Policy.Module65, as: LazyPolicy
   alias Hologram.Test.Fixtures.Policy.Readers.Module15, as: ReadersModule15
   alias Hologram.Test.Fixtures.Policy.Readers.Module16, as: ReadersModule16
 
@@ -652,6 +654,29 @@ defmodule Hologram.Sync.LiveTest do
       assert parts[context.alice].whole_types == [PolicyModule1]
       assert parts[context.bob].whole_types == []
       assert parts[nil].whole_types == []
+    end
+
+    test "names for every user a lazy type the batch moved too many rows of to list", context do
+      top = create!(PolicyModule1, public: true)
+      middle = create!(PolicyModule5, parent_id: top.id)
+
+      row = create!(LazyPolicy, parent_id: middle.id)
+      insert_copies(row, 5_000)
+
+      edges = Edges.derive([LazyPolicy])
+      effects = [effect(:patch_entity, PolicyModule1, top.id, %{"public" => true})]
+
+      parts = parts(effects, context.sessions, edges, [LazyPolicy], @place)
+
+      assert parts[context.alice].whole_types == [LazyPolicy]
+      assert parts[context.bob].whole_types == [LazyPolicy]
+      assert parts[nil].whole_types == [LazyPolicy]
+
+      assert parts[nil].checked == %{}
+      assert parts[nil].moved == %{}
+
+      part = part(effects, nil, edges, [LazyPolicy], @place, 100)
+      assert part.whole_types == [LazyPolicy]
     end
 
     test "leaves out the types sync doesn't send from what a grant moved", context do

@@ -246,6 +246,33 @@ describe("LazyQueries", () => {
       assert.deepStrictEqual(posted(), [[subscribe("b")]]);
     });
 
+    it("leaves out a query longer than one may be, and tells so once", async () => {
+      const logging = sinon.stub(console, "error");
+      const longKey = "a".repeat(LazyQueries.MAX_QUERY_LENGTH);
+
+      LazyQueries.started("token_1");
+      LazyQueries.show(shown(longKey, "b"));
+      await settle();
+
+      showNextPage("b");
+      await settle();
+
+      showNextPage(longKey, "b");
+      await settle();
+
+      sinon.assert.calledOnceWithExactly(
+        logging,
+        "Hologram: the server can't answer the derived field tasks in MyApp.Board, because its arguments are too big to send",
+      );
+
+      assert.deepStrictEqual(posted()[0], [subscribe("b")]);
+      assert.isFalse(
+        posted()
+          .flat()
+          .some(([_op, key]) => key === longKey),
+      );
+    });
+
     it("sends subscribes too long for one POST in several", async () => {
       LazyQueries.started("token_1");
 
@@ -847,7 +874,7 @@ describe("LazyQueries", () => {
   });
 
   describe("a POST that failed", () => {
-    for (const status of [null, 408, 429, 503]) {
+    for (const status of [null, 404, 408, 429, 503]) {
       it(`is made again after a while (${status})`, async () => {
         putTasks(1);
         posting.onFirstCall().resolves(status);
@@ -1024,6 +1051,62 @@ describe("LazyQueries", () => {
       // The next page doesn't wait for an answer that never comes.
       assert.equal(posting.callCount, 2);
       assert.equal(posted()[1][0][1][TASK][0][0], `t${LazyQueries.PAGE_SIZE}`);
+    });
+  });
+
+  describe("a POST too big for the server", () => {
+    it("isn't made again, and tells so of its query", async () => {
+      const logging = sinon.stub(console, "error");
+      posting.resolves(413);
+
+      LazyQueries.started("token_1");
+      LazyQueries.show(shown("a"));
+      await clock.tickAsync(LazyQueries.RETRY_DELAY_MS);
+
+      sinon.assert.calledOnce(posting);
+
+      sinon.assert.calledOnceWithExactly(
+        logging,
+        "Hologram: the server can't answer the derived field tasks in MyApp.Board, because its arguments are too big to send",
+      );
+    });
+
+    it("tells so of every query it asked for", async () => {
+      const logging = sinon.stub(console, "error");
+      posting.resolves(413);
+
+      LazyQueries.started("token_1");
+      LazyQueries.show(shown("a", "b"));
+      await settle();
+
+      sinon.assert.calledOnce(posting);
+      sinon.assert.calledTwice(logging);
+    });
+
+    it("tells so once per key, whichever sessions refuse it", async () => {
+      const logging = sinon.stub(console, "error");
+      posting.resolves(413);
+
+      LazyQueries.started("token_1");
+      LazyQueries.show(shown("a"));
+      await settle();
+
+      LazyQueries.started("token_2");
+      LazyQueries.show(shown("a", "b"));
+      await settle();
+
+      sinon.assert.calledTwice(logging);
+    });
+
+    it("tells nothing of the query of one refused for something else", async () => {
+      const logging = sinon.stub(console, "error");
+      posting.resolves(400);
+
+      LazyQueries.started("token_1");
+      LazyQueries.show(shown("a"));
+      await settle();
+
+      sinon.assert.notCalled(logging);
     });
   });
 

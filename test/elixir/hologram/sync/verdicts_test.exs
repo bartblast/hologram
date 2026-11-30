@@ -1,13 +1,20 @@
 defmodule Hologram.Sync.VerdictsTest do
-  use Hologram.Test.BasicCase, async: false
+  use Hologram.Test.DatabaseCase, async: false
 
   import Hologram.Sync.Verdicts
   import Hologram.Test.Stubs
   import Mox
 
+  alias Hologram.DB
   alias Hologram.Entity
   alias Hologram.Policy
+  alias Hologram.Sync.Frame
+  alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module2
+  alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
+  alias Hologram.Test.Fixtures.Policy.Module5, as: PolicyModule5
+  alias Hologram.Test.Fixtures.Policy.Module64, as: LazyPolicy
+  alias Hologram.Test.Fixtures.Policy.Module65, as: LazyChild
   alias Hologram.Test.Fixtures.Policy.Readers.Module24, as: ReadersTask
 
   use_module_stub :query_cache
@@ -53,6 +60,80 @@ defmodule Hologram.Sync.VerdictsTest do
   end
 
   defp task, do: %{VerdictTask.new() | id: Entity.generate_id()}
+
+  describe "recheck_stale/4" do
+    defp child(attrs) do
+      top =
+        attrs
+        |> PolicyModule1.new()
+        |> DB.create!()
+
+      middle =
+        [parent_id: top.id]
+        |> PolicyModule5.new()
+        |> DB.create!()
+
+      [parent_id: middle.id]
+      |> LazyChild.new()
+      |> DB.create!()
+    end
+
+    test "returns the rows whose verdicts differ from what was told, in the order given" do
+      author =
+        %{email: "author@example.com"}
+        |> Module14.new()
+        |> DB.create!()
+
+      first = child(author_id: author.id, priority: 1, public: true)
+      told = child(priority: 1, public: true)
+      last = child(priority: 2, public: true)
+
+      for user_id <- [nil, "not_an_entity_id", 42, Entity.generate_id(), author.id] do
+        told_verdicts = %{told.id => Frame.row_verdicts(user_id, told)}
+
+        assert [{^last, last_verdicts}, {^first, first_verdicts}] =
+                 recheck_stale(LazyChild, [last, told, first], told_verdicts, user_id)
+
+        assert last_verdicts == Frame.row_verdicts(user_id, last)
+        assert first_verdicts == Frame.row_verdicts(user_id, first)
+        assert first_verdicts[Policy.verdict_key(LazyChild, :update)] == (user_id == author.id)
+      end
+    end
+
+    test "returns the rows of every statement" do
+      put_app_env(:sync, rows_per_frame: 1)
+
+      rows = [child(public: true), child(public: true)]
+
+      assert [{_first, _first_verdicts}, {_last, _last_verdicts}] =
+               recheck_stale(LazyChild, rows, %{}, nil)
+    end
+
+    test "leaves out a row the user may not read" do
+      assert recheck_stale(LazyChild, [child(public: false)], %{}, nil) == []
+    end
+
+    test "returns nothing for no rows" do
+      assert recheck_stale(LazyChild, [], %{}, nil) == []
+    end
+
+    test "returns nothing for a type the server sends no verdict on" do
+      row =
+        [public: true]
+        |> LazyPolicy.new()
+        |> DB.create!()
+
+      assert recheck_stale(LazyPolicy, [row], %{row.id => %{"k" => true}}, nil) == []
+    end
+
+    test "returns nothing in a build where no client checks permissions" do
+      :persistent_term.put(QueryCacheStub.persistent_term_key(), %{permission_checking?: false})
+
+      row = child(public: true)
+
+      assert recheck_stale(LazyChild, [row], %{row.id => %{"k" => true}}, nil) == []
+    end
+  end
 
   describe "remember/2" do
     test "records the verdicts a put carries, and forgets them for a put carrying none" do

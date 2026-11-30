@@ -20,7 +20,7 @@ defmodule Hologram.Sync.Session do
   #
   # The rows of a lazy type (`sync_mode: :lazy`) reach the client only through the queries reading
   # it, which the client subscribes to once it knows the session by its token, told in the session's
-  # first frame (see `run_op/2`). The session reads each, hands over the rows the client lacks and
+  # first frame (see `run_op/3`). The session reads each, hands over the rows the client lacks and
   # says the query is ready, and reads it again for every batch touching a type it reads (see
   # `rerun_queries/2`). Two kinds of rows of a lazy type are sent without a query: the user's own row
   # (see `admit_user_row/1`) and the rows the client's own batches created (see
@@ -430,7 +430,7 @@ defmodule Hologram.Sync.Session do
     {:noreply, asked, :hibernate}
   end
 
-  # What the client asks of the session (see `run_op/2`). One made to another session, by the token
+  # What the client asks of the session (see `run_op/3`). One made to another session, by the token
   # it carries, is dropped: the client asks again of the session whose token it hears.
   def handle_info({:sync_request, token, request}, state)
       when token != state.token or state.cut != nil do
@@ -442,7 +442,7 @@ defmodule Hologram.Sync.Session do
   # A request the client gave up on can come after the one made in its place, which asks for what the
   # client wants by then: run late, it would open a query closed since, or close one opened since. So
   # one that another taken replaced is dropped. Any other is run however late it comes: the client
-  # got it answered, and doesn't make it again.
+  # got it answered, and doesn't make it again. It closes nothing a later one opened (see `run_op/3`).
   def handle_info({:sync_request, _token, request}, state) do
     if Request.number(request) in state.replaced_requests do
       tell_requests_run(state, [request])
@@ -687,10 +687,10 @@ defmodule Hologram.Sync.Session do
   # a row an earlier chunk settled - handed over or dropped - is passed over by the later ones, and a
   # row written many times while the client was away goes out once.
   #
-  # A type a grant moved whole for the user is read again once, in the chunk that first names it:
-  # read after the gap, it holds every later grant change too. When the gap takes a grant of the
-  # user's away, the rows it hid can't be listed without reading the whole type, so the client is
-  # told which rows of the type it may keep instead, by hash (see `reread_type/5`).
+  # A type moved whole for the user, as a grant can move it, is read again once, in the chunk that
+  # first names it: read after the gap, it holds every later grant change too. When the gap takes a
+  # grant of the user's away, the rows it hid can't be listed without reading the whole type, so the
+  # client is told which rows of the type it may keep instead, by hash (see `reread_type/6`).
   defp tell_gap(state, gap, edge) do
     {edge_seq, _tx, _at} = edge
 
@@ -907,7 +907,7 @@ defmodule Hologram.Sync.Session do
     Hologram.StaleModelError -> cut(state, {:shutdown, :model_held})
   end
 
-  # One of the things a client asks:
+  # One of the things a client asks, in the request with the given number:
   #
   #   * `{:hold, rows_by_label}` - to be told of the given rows of lazy types, and have the ones its
   #     user may read held: per entity type label as the client spells it, each row's id with the
@@ -920,15 +920,33 @@ defmodule Hologram.Sync.Session do
   #
   #   * `{:release, key}` - to have the query with the given key closed. The rows it brought stay
   #     held.
-  defp run_op(_op, %{cut: cut} = state) when cut != nil, do: state
+  #
+  # A client numbers its requests upwards, and two can come in the other order, each through a node
+  # of its own. So an open query keeps the number of the request that last opened it, and what a
+  # lower numbered one asks of it is passed over: a release was made before the query was opened
+  # again, and a subscribe was answered by the later one.
+  defp run_op(_op, _number, %{cut: cut} = state) when cut != nil, do: state
 
-  defp run_op({:hold, rows_by_label}, state), do: present_rows(state, rows_by_label)
+  defp run_op({:hold, rows_by_label}, _number, state), do: present_rows(state, rows_by_label)
 
-  defp run_op({:release, key}, state) do
-    %{state | queries: Map.delete(state.queries, key)}
+  defp run_op({:release, key}, number, state) do
+    if opened_later?(state, key, number),
+      do: state,
+      else: %{state | queries: Map.delete(state.queries, key)}
   end
 
-  defp run_op({:subscribe, key, module, field, encoded_args}, state) do
+  defp run_op({:subscribe, key, _module, _field, _encoded_args} = op, number, state) do
+    if opened_later?(state, key, number), do: state, else: open_query(state, op, number)
+  end
+
+  defp opened_later?(%{queries: queries}, key, number) do
+    case queries do
+      %{^key => %{number: opened_number}} -> opened_number > number
+      _not_open -> false
+    end
+  end
+
+  defp open_query(state, {:subscribe, key, module, field, encoded_args}, number) do
     with :ok <- check_subscribable(state, key),
          args = Request.decode_args(encoded_args),
          {:ok, term} <-
@@ -942,6 +960,7 @@ defmodule Hologram.Sync.Session do
       query = %{
         applied_seq: nil,
         count: nil,
+        number: number,
         own_columns?: Subscription.own_columns?(read_term),
         read_term: read_term,
         root_ids: nil,
@@ -964,11 +983,27 @@ defmodule Hologram.Sync.Session do
 
   defp run_requests(requests, state, runs?) do
     Enum.reduce(requests, state, fn request, acc ->
+      number = Request.number(request)
+
       request
       |> Request.decode()
       |> Enum.filter(runs?)
-      |> Enum.reduce(acc, &run_op/2)
+      |> drop_repeated_subscribes()
+      |> Enum.reduce(acc, &run_op(&1, number, &2))
     end)
+  end
+
+  # A query a request asks for several times is read and answered once, for the last of them, so a
+  # release between two of them leaves it open.
+  defp drop_repeated_subscribes(ops) do
+    ops
+    |> Enum.reverse()
+    |> Enum.uniq_by(fn
+      {:subscribe, key, _module, _field, _encoded_args} -> {:subscribe, key}
+      # Unlike any other, so it stays.
+      _op -> make_ref()
+    end)
+    |> Enum.reverse()
   end
 
   # What the client is told of the rows it presents (see `Hologram.Sync.Pot.verify/5`). It is told
@@ -1290,8 +1325,8 @@ defmodule Hologram.Sync.Session do
     do: tell_ready(state, key, query, root_ids, claim)
 
   # The rows of the batch the query can be asked about on their own: for a query judging each row by
-  # its own columns, only they can have started or stopped answering it. A grant on the whole type can
-  # have moved any row.
+  # its own columns, only they can have started or stopped answering it. A batch that moved the whole
+  # type, as a grant on it does, can have moved any row.
   defp asked_ids(%{own_columns?: false}, _part), do: :unknown
 
   defp asked_ids(%{read_term: %{entity: entity_type}}, part) do
@@ -1638,8 +1673,9 @@ defmodule Hologram.Sync.Session do
   end
 
   # A type read again whole for this user, because a grant moved what it may read of every row of
-  # it, and what that tells the client - in frames of its own, after the batch's, since a frame's
-  # deltas are applied grouped by kind rather than in the order they were worked out.
+  # it, or a change moved too many rows of a lazy type to list (see `Hologram.Sync.Search`), and what
+  # that tells the client - in frames of its own, after the batch's, since a frame's deltas are
+  # applied grouped by kind rather than in the order they were worked out.
   #
   # Given a salt, the client is also told every row of the type it may keep, by hash, and drops the
   # rest: for a returning client whose user lost a grant, where a row the grant hid can be held
@@ -1648,7 +1684,7 @@ defmodule Hologram.Sync.Session do
   # client's own batch creates after the read, its answer filing it before this frame lands, goes
   # with the rest until that batch is told, once the catch-up is over.
   #
-  # A lazy type (`sync_mode: :lazy`) is read only for the rows of it the client holds: the grant
+  # A lazy type (`sync_mode: :lazy`) is read only for the rows of it the client holds: the reread
   # hands over none it doesn't, since only the queries reading the type send its rows, and drops
   # the held ones its user may no longer read by id. Nor is a keep list told: the client drops
   # every row a list leaves out, and it holds only some of the rows its user may read.
@@ -1668,15 +1704,17 @@ defmodule Hologram.Sync.Session do
         trust_held?: trust_held?
       )
 
-    # The grant can move the verdicts of the rows the client holds too - a rule naming the role, or
-    # one a global role satisfies - while their read access stands. The rows handed over carry
+    # The verdicts of the rows the client holds can move too - of a rule naming a grant's role, or one
+    # a global role satisfies - while their read access stands. The rows handed over carry
     # theirs, so those of the rest are worked out here, and only the ones that moved are told.
     appeared_ids = MapSet.new(news.appeared, & &1.id)
 
+    kept = Enum.reject(rows, &MapSet.member?(appeared_ids, &1.id))
+
     stale =
-      rows
-      |> Enum.reject(&MapSet.member?(appeared_ids, &1.id))
-      |> Verdicts.stale(state.told_verdicts, state.actor_user_id)
+      if lazy?,
+        do: Verdicts.recheck_stale(entity_type, kept, state.told_verdicts, state.actor_user_id),
+        else: Verdicts.stale(kept, state.told_verdicts, state.actor_user_id)
 
     # Read after the batch, so its rows can hold batches of this client's the session hasn't told:
     # their frames claim the number the read found, and the session keeps its own (see
@@ -1833,7 +1871,7 @@ defmodule Hologram.Sync.Session do
 
   # What one batch tells this client: where it leaves it, how far its own batches are in, what the
   # batch changed of what it holds and may read, which rows its own batches created it may not
-  # hold (see `Hologram.Sync.Pot.decide/3`), the verdicts it moved, and then the types a grant moved
+  # hold (see `Hologram.Sync.Pot.decide/3`), the verdicts it moved, and then the types moved
   # whole.
   #
   # The rows were read after the batch, so they can hold a later batch of this client's own that the

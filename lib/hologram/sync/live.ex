@@ -133,8 +133,9 @@ defmodule Hologram.Sync.Live do
     a lazy type (`sync_mode: :lazy`) it names every attribute: a client coming back presents the
     number it holds of the row (see `Hologram.Sync.Pot.verify/5`), and is taken to hold the values
     that go with it
-  - `whole_types` - the entity types a grant change in the batch may have moved every row of for
-    the user, which no row by row list can name
+  - `whole_types` - the entity types the batch may have moved every row of for the user, which no
+    row by row list can name: a grant change does it for its holder, and one that reaches too many
+    rows of a lazy type does it for every user (see `Hologram.Sync.Search.candidates/2`)
 
   Only the given synced types are asked about: a row of another type is never sent, and the
   backwards search follows only the edges of synced types. An effect of an entity type this node
@@ -633,13 +634,11 @@ defmodule Hologram.Sync.Live do
   end
 
   # A grant's holder is stored as the canonical id every write is validated to, the spelling the
-  # sessions are listed by. An anonymous user holds no grant. The types are synced ones already,
-  # since only the edges of those were followed.
-  defp whole_types_for(_whole_types, nil), do: []
-
+  # sessions are listed by. An anonymous user holds no grant, and so is no member. The types are
+  # synced ones already, since only the edges of those were followed.
   defp whole_types_for(whole_types, user_id) do
     for {entity_type, user_ids} <- whole_types,
-        MapSet.member?(user_ids, user_id),
+        user_ids == :all or MapSet.member?(user_ids, user_id),
         do: entity_type
   end
 

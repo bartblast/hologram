@@ -104,8 +104,9 @@ defmodule Hologram.Sync.Subscription do
       arity, or the field's function answers with something other than a lazy query with that key,
       over the given synced types.
 
-  Runs the field's function as the given user, the way a render of that user's does. The module and
-  the field are named by strings, which come from a client, so no atom is made of them.
+  Runs the field's function as the given user, the way a render of that user's does, once its
+  declared type is one a query can answer: a set of an entity type, one row of it, or a count. The
+  module and the field are named by strings, which come from a client, so no atom is made of them.
 
   Raises Hologram.StaleModelError while the data model is held, when the field's function reads it.
   """
@@ -114,6 +115,7 @@ defmodule Hologram.Sync.Subscription do
   def rebuild(key, module_name, field_name, args, opts) do
     with {:ok, module} <- find_module(module_name),
          {:ok, entry} <- find_entry(module, field_name),
+         :ok <- check_declared_type(entry),
          :ok <- check_arity(entry, args),
          {:ok, term} <- build_term(entry, module, args, Keyword.fetch!(opts, :actor_user_id)),
          :ok <- check_key(term, key),
@@ -152,6 +154,12 @@ defmodule Hologram.Sync.Subscription do
       else: {:refused, :stale}
   end
 
+  # Before the field's function runs: the arguments come from a client, and a field no query can
+  # answer, one computing a value, must not run on those.
+  defp check_declared_type(entry) do
+    if query_type?(entry.type), do: :ok, else: {:refused, :stale}
+  end
+
   defp check_key(term, key) do
     if Carry.spell_query(term) == key, do: :ok, else: {:refused, :stale}
   end
@@ -184,6 +192,13 @@ defmodule Hologram.Sync.Subscription do
   defp find_module(_module_name), do: {:refused, :stale}
 
   defp names(definitions), do: Enum.map(definitions, fn {name, _type, _opts} -> name end)
+
+  # The types a query answers with: a set of rows, a count, or one row.
+  defp query_type?(:integer), do: true
+
+  defp query_type?([type]), do: Reflection.entity?(type)
+
+  defp query_type?(type), do: Reflection.entity?(type)
 
   defp reference_names(entity_type) do
     for {name, type, _opts} <- entity_type.__relationships__(), not is_list(type) do

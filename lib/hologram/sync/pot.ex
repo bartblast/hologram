@@ -262,10 +262,10 @@ defmodule Hologram.Sync.Pot do
   holds once told, as `decide/3`'s do. Given `synced_types:`, it also states its sets of a lazy
   type's rows, which the fill reads none of.
 
-  What a row it holds now holds is not told: a type is read again because a grant moved who may
-  read its rows or what the verdicts sent with them answer, not the rows - unless given
-  `trust_held?: false`, as `decide/3` is, when every row read is handed over. The verdicts the grant
-  moved on the rows it holds are its caller's to tell (see `Hologram.Sync.Verdicts.stale/3`).
+  What a row it holds now holds is not told: a type is read again because who may read its rows
+  moved, or what the verdicts sent with them answer, not the rows - unless given
+  `trust_held?: false`, as `decide/3` is, when every row read is handed over. The verdicts that
+  moved on the rows it holds are its caller's to tell (see `Hologram.Sync.Verdicts`).
   """
   @spec reread(
           t,

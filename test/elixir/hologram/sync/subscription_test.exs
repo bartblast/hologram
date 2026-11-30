@@ -35,7 +35,15 @@ defmodule Hologram.Sync.SubscriptionTest do
 
     derived :actor, [LazyModule], fn -> filter(LazyModule, name == ^own_name()) end
     derived :all, [LazyModule], fn -> LazyModule end
+    derived :computed, :string, fn nickname -> send(self(), {:ran, nickname}) && nickname end
+
+    derived :computed_list, [:string], fn nickname ->
+      send(self(), {:ran, nickname}) && [nickname]
+    end
+
     derived :count, :integer, fn -> count(LazyModule) end
+    derived :counts, [:integer], fn nickname -> send(self(), {:ran, nickname}) && [1] end
+    derived :latest, LazyModule, fn -> one(sort(LazyModule, name)) end
     derived :eager, [Module2], fn -> Module2 end
     derived :exits, [LazyModule], fn -> exit(:boom) end
     derived :held, [LazyModule], fn -> raise(Hologram.StaleModelError, message: "held") end
@@ -232,6 +240,15 @@ defmodule Hologram.Sync.SubscriptionTest do
       assert rebuild(key(query), @module, "count", [], @opts) == {:ok, Stage.normalize(query)}
     end
 
+    test "builds a query of one row" do
+      query =
+        LazyModule
+        |> Stage.sort(:name)
+        |> Stage.one()
+
+      assert rebuild(key(query), @module, "latest", [], @opts) == {:ok, Stage.normalize(query)}
+    end
+
     test "runs the field's function as the given user" do
       opts = Keyword.put(@opts, :actor_user_id, "user_1")
 
@@ -285,6 +302,14 @@ defmodule Hologram.Sync.SubscriptionTest do
 
     test "refuses as stale a field that isn't a query" do
       assert rebuild(all_key(), @module, "plain", ["a"], @opts) == {:refused, :stale}
+    end
+
+    test "runs no field declared as a type no query answers with" do
+      for field <- ["computed", "computed_list", "counts"] do
+        assert rebuild(all_key(), @module, field, ["a"], @opts) == {:refused, :stale}
+      end
+
+      refute_received {:ran, _nickname}
     end
 
     test "refuses as stale a query reading no lazy type" do

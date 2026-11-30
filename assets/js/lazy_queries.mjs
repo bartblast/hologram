@@ -10,8 +10,12 @@ import Tabs from "./tabs.mjs";
 import Type from "./type.mjs";
 
 // The answers of a server, or of a proxy before it, that couldn't take a request just then: a
-// request timeout and too many requests.
-const BUSY_STATUSES = new Set([408, 429]);
+// request timeout, too many requests, and no such route, which a node running the app's older code
+// can answer while a rolling deploy replaces it.
+const BUSY_STATUSES = new Set([404, 408, 429]);
+
+// The answer to a request too big to take.
+const TOO_BIG_STATUS = 413;
 
 // What this tab asks of its sync session: the lazy queries it keeps open, kept subscribed, and the
 // rows of lazy types it holds, presented for the session to verify.
@@ -40,6 +44,11 @@ export default class LazyQueries {
   // refuses a body of more than 1,000,000 bytes, counted in its own format, which can take a few
   // times the characters of a spelling and has the page of rows beside it. A longer one goes alone.
   static MAX_LENGTH = 200_000;
+
+  // The longest query a tab asks for, as it is spelled. A server takes no body near it, whatever is
+  // in it: 1,000,000 bytes is the limit in its own format, and a spelling takes at most 6 characters
+  // a byte of that. One over the limit but not this long is sent, and refused by the server.
+  static MAX_QUERY_LENGTH = 8_000_000;
 
   // The most failed POSTs the next one names. The ones that failed first are left out: they were made
   // minutes before. The server takes no more (see Hologram.Sync.Request).
@@ -118,6 +127,9 @@ export default class LazyQueries {
   // window it reads (see #windowOf), and the cids of the components that showed it last.
   static #shown = new Map();
 
+  // The keys of the queries told to be too big to send.
+  static #toldTooBig = new Set();
+
   // The token of the session serving this tab, or null while none is known to.
   static #token = null;
 
@@ -146,6 +158,7 @@ export default class LazyQueries {
     $.#pages = [];
     $.#recent = new Map();
     $.#shown = new Map();
+    $.#toldTooBig = new Set();
     $.#unshown = new Set();
     $.#unverified = new Set();
     $.#forget();
@@ -764,6 +777,12 @@ export default class LazyQueries {
       // Asked again it would be refused again, and nothing will answer the page it presented. The
       // session heard nothing of it, so the next one names the failed ones again.
       $.#awaited = request.page === null ? $.#awaited : null;
+
+      if (status === TOO_BIG_STATUS) {
+        for (const [key, query] of request.subscribed) {
+          $.#tellTooBig(key, query);
+        }
+      }
     } else {
       $.#failed = [];
 
@@ -790,12 +809,20 @@ export default class LazyQueries {
   static #spelled(key, {args, field, module, term}) {
     try {
       const spelledArgs = Serializer.serialize(Type.list(args), "server");
+      const size =
+        spelledArgs.length + key.length + module.length + field.length;
+
+      if (size > $.MAX_QUERY_LENGTH) {
+        $.#tellTooBig(key, {field, module});
+
+        return {args: null, field, module, size: 0, term, window: null};
+      }
 
       return {
         args: JSON.parse(spelledArgs),
         field,
         module,
-        size: spelledArgs.length + key.length + module.length + field.length,
+        size,
         term,
         window: $.#windowOf(term),
       };
@@ -818,7 +845,7 @@ export default class LazyQueries {
       $.#pages.unshift(page);
     }
 
-    for (const key of [...released, ...subscribed]) {
+    for (const key of [...released, ...subscribed.keys()]) {
       $.#sent.delete(key);
       $.#unsure.add(key);
     }
@@ -865,7 +892,7 @@ export default class LazyQueries {
     const ops = page === null ? [] : [["hold", $.#holdRows(page)]];
 
     const released = [];
-    const subscribed = [];
+    const subscribed = new Map();
     let length = 0;
 
     for (const key of closing) {
@@ -895,7 +922,7 @@ export default class LazyQueries {
       });
 
       $.#unsure.delete(key);
-      subscribed.push(key);
+      subscribed.set(key, query);
       ops.push(["subscribe", key, module, field, args]);
     }
 
@@ -989,6 +1016,18 @@ export default class LazyQueries {
       })),
       anew,
     );
+  }
+
+  // Tells in the console, once per key, that the given query is too big to send, which otherwise only
+  // shows as one that never gets ready.
+  static #tellTooBig(key, {field, module}) {
+    if (!$.#toldTooBig.has(key)) {
+      $.#toldTooBig.add(key);
+
+      console.error(
+        `Hologram: the server can't answer the derived field ${field} in ${module}, because its arguments are too big to send`,
+      );
+    }
   }
 
   // The window the given term reads a set of rows by, as {query, take}: the spelling of the query
