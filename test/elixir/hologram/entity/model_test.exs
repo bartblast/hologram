@@ -9,6 +9,7 @@ defmodule Hologram.Entity.ModelTest do
   import Hologram.Entity.Model
 
   alias Hologram.Auth.RoleGrant
+  alias Hologram.Entity
   alias Hologram.Policy
   alias Hologram.Reflection
   alias Hologram.Test.Fixtures.Entity.Module1
@@ -37,7 +38,7 @@ defmodule Hologram.Entity.ModelTest do
         entry_overrides
       )
 
-    %{entities: %{MyApp.Task => entry}, roles: %{}, user_entity: nil}
+    %{empty() | entities: %{MyApp.Task => entry}, roles: %{}, user_entity: nil}
   end
 
   describe "compiling/1" do
@@ -122,7 +123,13 @@ defmodule Hologram.Entity.ModelTest do
 
   describe "empty/0" do
     test "returns a model with no entity types, no global roles, and no designated user entity type" do
-      assert empty() == %{entities: %{}, roles: %{}, user_entity: nil}
+      assert empty() == %{
+               entities: %{},
+               role_grant: RoleGrant.fixed_shape(),
+               roles: %{},
+               system_attributes: Entity.system_attributes(),
+               user_entity: nil
+             }
     end
   end
 
@@ -215,6 +222,37 @@ defmodule Hologram.Entity.ModelTest do
   end
 
   describe "fold/2" do
+    test "keeps the role grant store's fixed shape the term carries" do
+      role_grant = %{RoleGrant.fixed_shape() | identity: [:user, :role]}
+
+      ops = [
+        %{op: :create_entity, entity: MyApp.User, line: 3},
+        %{op: :designate_user_entity, entity: MyApp.User, line: 4},
+        %{op: :add_role, entity: MyApp.User, name: :editor, opts: [], line: 5},
+        %{op: :rename_entity, from: MyApp.User, to: MyApp.Account, line: 6},
+        %{op: :delete_role_grants, line: 7},
+        %{op: :delete_entity, entity: MyApp.Account, line: 8}
+      ]
+
+      assert fold(%{empty() | role_grant: role_grant}, ops).role_grant == role_grant
+    end
+
+    test "keeps the system attributes the term carries" do
+      system_attributes = [{:deleted_at, :datetime, []} | Entity.system_attributes()]
+
+      ops = [
+        %{op: :create_entity, entity: MyApp.User, line: 3},
+        %{op: :designate_user_entity, entity: MyApp.User, line: 4},
+        %{op: :add_attribute, entity: MyApp.User, name: :email, type: :string, opts: [], line: 5},
+        %{op: :rename_entity, from: MyApp.User, to: MyApp.Account, line: 6},
+        %{op: :delete_role_grants, line: 7},
+        %{op: :delete_entity, entity: MyApp.Account, line: 8}
+      ]
+
+      assert fold(%{empty() | system_attributes: system_attributes}, ops).system_attributes ==
+               system_attributes
+    end
+
     test "adds attributes, relationships, and roles to their entity type" do
       ops = [
         %{op: :create_entity, entity: MyApp.Task, line: 3},
@@ -294,12 +332,13 @@ defmodule Hologram.Entity.ModelTest do
       ]
 
       assert fold(empty(), ops) == %{
-               entities: %{},
-               roles: %{
-                 MyApp.Roles.Manager => %{extends: []},
-                 MyApp.Roles.Owner => %{extends: [MyApp.Roles.Manager]}
-               },
-               user_entity: nil
+               empty()
+               | entities: %{},
+                 roles: %{
+                   MyApp.Roles.Manager => %{extends: []},
+                   MyApp.Roles.Owner => %{extends: [MyApp.Roles.Manager]}
+                 },
+                 user_entity: nil
              }
     end
 
@@ -690,12 +729,13 @@ defmodule Hologram.Entity.ModelTest do
       ]
 
       assert fold(empty(), ops) == %{
-               entities: %{
-                 MyApp.Draft => %{attributes: [], relationships: [], roles: [], uniques: []},
-                 MyApp.Sketch => %{attributes: [], relationships: [], roles: [], uniques: []}
-               },
-               roles: %{},
-               user_entity: nil
+               empty()
+               | entities: %{
+                   MyApp.Draft => %{attributes: [], relationships: [], roles: [], uniques: []},
+                   MyApp.Sketch => %{attributes: [], relationships: [], roles: [], uniques: []}
+                 },
+                 roles: %{},
+                 user_entity: nil
              }
     end
 
@@ -744,11 +784,12 @@ defmodule Hologram.Entity.ModelTest do
       ops = [%{op: :create_entity, entity: MyApp.Task, line: 3}]
 
       assert fold(empty(), ops) == %{
-               entities: %{
-                 MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
-               },
-               roles: %{},
-               user_entity: nil
+               empty()
+               | entities: %{
+                   MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []}
+                 },
+                 roles: %{},
+                 user_entity: nil
              }
     end
 
@@ -764,11 +805,12 @@ defmodule Hologram.Entity.ModelTest do
       ops = [%{op: :rename_entity, from: MyApp.Draft, to: MyApp.Sketch, line: 4}]
 
       assert fold(model, ops) == %{
-               entities: %{
-                 MyApp.Sketch => %{attributes: [], relationships: [], roles: [], uniques: []}
-               },
-               roles: %{},
-               user_entity: nil
+               empty()
+               | entities: %{
+                   MyApp.Sketch => %{attributes: [], relationships: [], roles: [], uniques: []}
+                 },
+                 roles: %{},
+                 user_entity: nil
              }
     end
 
@@ -929,41 +971,43 @@ defmodule Hologram.Entity.ModelTest do
 
     test "points the relationships targeting a renamed entity type at its new name" do
       model = %{
-        entities: %{
-          MyApp.Draft => %{attributes: [], relationships: [], roles: [], uniques: []},
-          MyApp.Task => %{
-            attributes: [],
-            relationships: [
-              {:draft, MyApp.Draft, []},
-              {:drafts, [MyApp.Draft], []},
-              {:other, MyApp.Other, []}
-            ],
-            roles: [],
-            uniques: []
-          }
-        },
-        roles: %{},
-        user_entity: nil
+        empty()
+        | entities: %{
+            MyApp.Draft => %{attributes: [], relationships: [], roles: [], uniques: []},
+            MyApp.Task => %{
+              attributes: [],
+              relationships: [
+                {:draft, MyApp.Draft, []},
+                {:drafts, [MyApp.Draft], []},
+                {:other, MyApp.Other, []}
+              ],
+              roles: [],
+              uniques: []
+            }
+          },
+          roles: %{},
+          user_entity: nil
       }
 
       ops = [%{op: :rename_entity, from: MyApp.Draft, to: MyApp.Sketch, line: 3}]
 
       assert fold(model, ops) == %{
-               entities: %{
-                 MyApp.Sketch => %{attributes: [], relationships: [], roles: [], uniques: []},
-                 MyApp.Task => %{
-                   attributes: [],
-                   relationships: [
-                     {:draft, MyApp.Sketch, []},
-                     {:drafts, [MyApp.Sketch], []},
-                     {:other, MyApp.Other, []}
-                   ],
-                   roles: [],
-                   uniques: []
-                 }
-               },
-               roles: %{},
-               user_entity: nil
+               empty()
+               | entities: %{
+                   MyApp.Sketch => %{attributes: [], relationships: [], roles: [], uniques: []},
+                   MyApp.Task => %{
+                     attributes: [],
+                     relationships: [
+                       {:draft, MyApp.Sketch, []},
+                       {:drafts, [MyApp.Sketch], []},
+                       {:other, MyApp.Other, []}
+                     ],
+                     roles: [],
+                     uniques: []
+                   }
+                 },
+                 roles: %{},
+                 user_entity: nil
              }
     end
 
@@ -2215,6 +2259,22 @@ defmodule Hologram.Entity.ModelTest do
   end
 
   describe "from_modules/2" do
+    test "carries the role grant store's fixed shape" do
+      assert from_modules([Module1]).role_grant == RoleGrant.fixed_shape()
+    end
+
+    test "carries the role grant store's fixed shape when no entity type is given" do
+      assert from_modules([]).role_grant == RoleGrant.fixed_shape()
+    end
+
+    test "carries the system attributes" do
+      assert from_modules([Module1]).system_attributes == Entity.system_attributes()
+    end
+
+    test "carries the system attributes when no entity type is given" do
+      assert from_modules([]).system_attributes == Entity.system_attributes()
+    end
+
     test "records the designated user entity type" do
       assert from_modules([Module1, Module14]).user_entity == Module14
     end
@@ -2225,11 +2285,12 @@ defmodule Hologram.Entity.ModelTest do
 
     test "derives an entry for an entity type without declarations" do
       assert from_modules([Module1]) == %{
-               entities: %{
-                 Module1 => %{attributes: [], relationships: [], roles: [], uniques: []}
-               },
-               roles: %{},
-               user_entity: nil
+               empty()
+               | entities: %{
+                   Module1 => %{attributes: [], relationships: [], roles: [], uniques: []}
+                 },
+                 roles: %{},
+                 user_entity: nil
              }
     end
 
@@ -2251,39 +2312,41 @@ defmodule Hologram.Entity.ModelTest do
 
     test "derives attributes sorted by name" do
       assert from_modules([Module2]) == %{
-               entities: %{
-                 Module2 => %{
-                   attributes: [
-                     {:a, :boolean, [default: false]},
-                     {:b, :integer, [optional: true]},
-                     {:c, :string, []}
-                   ],
-                   relationships: [],
-                   roles: [],
-                   uniques: []
-                 }
-               },
-               roles: %{},
-               user_entity: nil
+               empty()
+               | entities: %{
+                   Module2 => %{
+                     attributes: [
+                       {:a, :boolean, [default: false]},
+                       {:b, :integer, [optional: true]},
+                       {:c, :string, []}
+                     ],
+                     relationships: [],
+                     roles: [],
+                     uniques: []
+                   }
+                 },
+                 roles: %{},
+                 user_entity: nil
              }
     end
 
     test "derives relationships and roles with opts sorted by key" do
       assert from_modules([Module13]) == %{
-               entities: %{
-                 Module13 => %{
-                   attributes: [
-                     {:priority, :integer, [optional: true]},
-                     {:public, :boolean, [default: false]},
-                     {:title, :string, []}
-                   ],
-                   relationships: [{:parent, Module1, [optional: true]}],
-                   roles: [{:editor, []}, {:owner, [extends: [:editor], granted_to: :creator]}],
-                   uniques: []
-                 }
-               },
-               roles: %{},
-               user_entity: nil
+               empty()
+               | entities: %{
+                   Module13 => %{
+                     attributes: [
+                       {:priority, :integer, [optional: true]},
+                       {:public, :boolean, [default: false]},
+                       {:title, :string, []}
+                     ],
+                     relationships: [{:parent, Module1, [optional: true]}],
+                     roles: [{:editor, []}, {:owner, [extends: [:editor], granted_to: :creator]}],
+                     uniques: []
+                   }
+                 },
+                 roles: %{},
+                 user_entity: nil
              }
     end
 
@@ -2331,12 +2394,13 @@ defmodule Hologram.Entity.ModelTest do
 
     test "derives global role entries from the given role modules" do
       assert from_modules([], [RoleModule1, RoleModule2]) == %{
-               entities: %{},
-               roles: %{
-                 RoleModule1 => %{extends: RoleModule1.__extends__()},
-                 RoleModule2 => %{extends: RoleModule2.__extends__()}
-               },
-               user_entity: nil
+               empty()
+               | entities: %{},
+                 roles: %{
+                   RoleModule1 => %{extends: RoleModule1.__extends__()},
+                   RoleModule2 => %{extends: RoleModule2.__extends__()}
+                 },
+                 user_entity: nil
              }
     end
 
@@ -2354,16 +2418,21 @@ defmodule Hologram.Entity.ModelTest do
       end
 
       assert from_modules([InlineExtendsListFixture]) == %{
-               entities: %{
-                 InlineExtendsListFixture => %{
-                   attributes: [],
-                   relationships: [],
-                   roles: [{:editor, []}, {:owner, [extends: [:editor, :viewer]]}, {:viewer, []}],
-                   uniques: []
-                 }
-               },
-               roles: %{},
-               user_entity: nil
+               empty()
+               | entities: %{
+                   InlineExtendsListFixture => %{
+                     attributes: [],
+                     relationships: [],
+                     roles: [
+                       {:editor, []},
+                       {:owner, [extends: [:editor, :viewer]]},
+                       {:viewer, []}
+                     ],
+                     uniques: []
+                   }
+                 },
+                 roles: %{},
+                 user_entity: nil
              }
     end
 
@@ -2415,20 +2484,21 @@ defmodule Hologram.Entity.ModelTest do
       end
 
       assert from_modules([InlineNeutralOptsFixture]) == %{
-               entities: %{
-                 InlineNeutralOptsFixture => %{
-                   attributes: [
-                     {:a, :integer, []},
-                     {:b, :boolean, [default: false]},
-                     {:c, :string, []}
-                   ],
-                   relationships: [],
-                   roles: [],
-                   uniques: []
-                 }
-               },
-               roles: %{},
-               user_entity: nil
+               empty()
+               | entities: %{
+                   InlineNeutralOptsFixture => %{
+                     attributes: [
+                       {:a, :integer, []},
+                       {:b, :boolean, [default: false]},
+                       {:c, :string, []}
+                     ],
+                     relationships: [],
+                     roles: [],
+                     uniques: []
+                   }
+                 },
+                 roles: %{},
+                 user_entity: nil
              }
     end
 
@@ -2440,16 +2510,17 @@ defmodule Hologram.Entity.ModelTest do
       end
 
       assert from_modules([InlineRegexOptsFixture]) == %{
-               entities: %{
-                 InlineRegexOptsFixture => %{
-                   attributes: [{:email, :string, [format: {:regex, "@", [:caseless]}]}],
-                   relationships: [],
-                   roles: [],
-                   uniques: []
-                 }
-               },
-               roles: %{},
-               user_entity: nil
+               empty()
+               | entities: %{
+                   InlineRegexOptsFixture => %{
+                     attributes: [{:email, :string, [format: {:regex, "@", [:caseless]}]}],
+                     relationships: [],
+                     roles: [],
+                     uniques: []
+                   }
+                 },
+                 roles: %{},
+                 user_entity: nil
              }
     end
 
@@ -2720,7 +2791,27 @@ defmodule Hologram.Entity.ModelTest do
         |> task_model()
         |> hash()
 
-      assert model_hash == "df00ed75d925722e7a17f2d5bd17262f"
+      assert model_hash == "8cbee4910b4ae457982c9aaf7a5641e6"
+    end
+
+    test "tells apart two terms differing only in the role grant store's fixed shape" do
+      model = task_model(%{attributes: [{:title, :string, []}]})
+
+      role_grant =
+        Map.update!(
+          model.role_grant,
+          :attributes,
+          &[{:expires_at, :datetime, [optional: true]} | &1]
+        )
+
+      assert hash(model) != hash(%{model | role_grant: role_grant})
+    end
+
+    test "tells apart two terms differing only in the system attributes" do
+      model = task_model(%{attributes: [{:title, :string, []}]})
+      system_attributes = [{:deleted_at, :datetime, []} | model.system_attributes]
+
+      assert hash(model) != hash(%{model | system_attributes: system_attributes})
     end
 
     test "tells apart two terms differing only in their keys" do

@@ -210,6 +210,102 @@ describe("Batches", () => {
       }
     });
 
+    // A read created before a frame's transaction sees the record unmarked, and the frame finds no
+    // held batch to mark: the batch the read takes up is landed against the frames handled while
+    // it was in flight.
+    describe("frames landed while the queue is read", () => {
+      const ROW = `${TODO} t1`;
+
+      const record = (seq) => ({
+        actorUserId: null,
+        landed: [],
+        seq,
+        writes: [creating("t1", "stored")],
+      });
+
+      let landedAtSend;
+
+      beforeEach(() => {
+        landedAtSend = [];
+
+        // A stored batch only goes out under the stored identity.
+        sinon.stub(Durability, "holdsIdentity").returns(true);
+
+        sendStub.callsFake(async (batch) => {
+          landedAtSend.push(batch.isLanded(0));
+
+          return confirmed();
+        });
+      });
+
+      const reading = () => {
+        let resolve;
+
+        const stub = sinon.stub(Durability, "queuedBatches");
+        stub.onFirstCall().returns(new Promise((done) => (resolve = done)));
+        stub.resolves([]);
+
+        return (records) => resolve(records);
+      };
+
+      it("lands the batch the read takes up", async () => {
+        const resolve = reading();
+        const flushing = Batches.flush();
+
+        await waitForEventLoop();
+
+        Batches.land(7, new Set([ROW]));
+        resolve([record(7)]);
+
+        await flushing;
+
+        assert.deepStrictEqual(landedAtSend, [true]);
+      });
+
+      it("leaves a batch above the frame's number alone", async () => {
+        const resolve = reading();
+        const flushing = Batches.flush();
+
+        await waitForEventLoop();
+
+        Batches.land(6, new Set([ROW]));
+        resolve([record(7)]);
+
+        await flushing;
+
+        assert.deepStrictEqual(landedAtSend, [false]);
+      });
+
+      // Its marks are in the store by the time the read is created.
+      it("leaves the batch alone when the frame was landed before the read", async () => {
+        Batches.land(7, new Set([ROW]));
+
+        sinon.stub(Durability, "queuedBatches").resolves([record(7)]);
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(landedAtSend, [false]);
+      });
+
+      it("forgets the frames once the read is over", async () => {
+        const resolve = reading();
+        const flushing = Batches.flush();
+
+        await waitForEventLoop();
+
+        Batches.land(7, new Set([ROW]));
+        resolve([]);
+
+        await flushing;
+
+        Durability.queuedBatches.resolves([record(7)]);
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(landedAtSend, [false]);
+      });
+    });
+
     // The first tab's restore writes a fresh pair without waiting, and sends right after: a reload
     // between the two would send the batch again under yet another pair.
     it("sends nothing until the identity written before it is stored", async () => {
@@ -2550,35 +2646,22 @@ describe("Batches", () => {
       return Batches.close();
     };
 
-    // What a reload would otherwise cost: a batch whose frame arrived and whose ANSWER was lost is
-    // taken up again by the next page load and sent again, answered from the server's record, and
-    // promoted - and a moved counter promoted onto a base that already holds the move counts it
-    // twice, for good, since the server has nothing further to say about a row nobody has touched.
-    it("writes the marks down when a frame lands a write", () => {
+    // The leader's frame transaction writes the marks beside the frame's rows (see
+    // Durability.persistFrame), and a follower hears the frame only once that has landed - so a
+    // write here would only add one that can go down without the rows.
+    it("marks in memory and writes nothing to the store", () => {
       const writing = sinon.stub(Durability, "persistLanded");
       const batch = sealed(write("t1"));
 
       Batches.land(1, new Set([`${TODO} t1`]));
 
-      assert.isTrue(writing.calledOnceWithExactly(batch));
-    });
-
-    it("writes nothing down when the frame marks nothing new", () => {
-      const writing = sinon.stub(Durability, "persistLanded");
-
-      sealed(write("t1"));
-
-      Batches.land(1, new Set([`${TODO} t1`]));
-      Batches.land(1, new Set([`${TODO} t1`]));
-
-      assert.isTrue(writing.calledOnce);
+      assert.isTrue(batch.isLanded(0));
+      assert.isFalse(writing.called);
     });
 
     // Nothing the server says can be about a batch it has never been sent - and a number it does
     // not have yet is below every number, which is what makes this worth spelling out.
     it("passes over a batch that has no number yet", () => {
-      const writing = sinon.stub(Durability, "persistLanded");
-
       Durability.mode = "indexeddb";
 
       sinon.stub(Durability, "fileBatch").returns(new Promise(() => {}));
@@ -2589,18 +2672,6 @@ describe("Batches", () => {
 
       assert.isNull(batch.seq);
       assert.isFalse(batch.isLanded(0));
-      assert.isFalse(writing.called);
-    });
-
-    it("writes nothing down for a batch above the number", () => {
-      const writing = sinon.stub(Durability, "persistLanded");
-
-      sealed(write("t1"));
-      sealed(write("t2"));
-
-      Batches.land(1, new Set([`${TODO} t1`, `${TODO} t2`]));
-
-      assert.isTrue(writing.calledOnce);
     });
 
     // Up to the number and no further, in one call: a batch the server has applied stops being

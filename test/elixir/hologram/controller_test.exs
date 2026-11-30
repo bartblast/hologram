@@ -3593,7 +3593,13 @@ defmodule Hologram.ControllerTest do
       :sys.replace_state(pid, fn state ->
         %{
           state
-          | pass: %{hold: nil, ref: pass_ref, registries_reloaded?: true},
+          | pass: %{
+              cursor_hash_checked?: false,
+              cursor_hash_moved?: false,
+              hold: nil,
+              ref: pass_ref,
+              registries_reloaded?: true
+            },
             pending: MapSet.new([Module14])
         }
       end)

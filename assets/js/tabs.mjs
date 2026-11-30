@@ -360,10 +360,26 @@ export default class Tabs {
     switch (message.kind) {
       // What the server said about a batch, on its way to every tab that is holding one. A tab
       // that holds it promotes or rolls it back; a tab that does not only keeps its number.
-      case "answered":
+      //
+      // A tab that holds it filed also deletes its record, as the sender does. The sender may close
+      // before its own delete lands, and the record would then go out again on the next load. The
+      // delete is the same one in every tab, so whichever lands first is the one that counts. Only
+      // a batch held filed, since that is what makes the record under its number this batch: a
+      // filing still in flight has its number but may not get the record, and a number this tab
+      // doesn't hold can be another tab's batch the store has not sent yet.
+      case "answered": {
+        const filed = Batches.pending.some(
+          (held) => held.seq === message.seq && held.filed === true,
+        );
+
         Batches.settle(message.seq, message.answer);
 
+        if (filed) {
+          Durability.forgetBatch(message.seq);
+        }
+
         return;
+      }
 
       // What the tab holding the stream was told, applied here to this tab's own memory, whichever
       // page this tab is on: what a frame says is about the rows this browser holds. Nothing is

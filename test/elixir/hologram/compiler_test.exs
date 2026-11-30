@@ -3040,6 +3040,19 @@ defmodule Hologram.CompilerTest do
       allow :read
     end
 
+    defmodule BakedChangedBoard do
+      use Hologram.Entity
+
+      attribute :title, :string
+
+      relationship :cards, [Hologram.CompilerTest.BakedCard]
+
+      derived :top_cards, [Hologram.CompilerTest.BakedCard], fn cards -> take(cards, 2) end
+
+      allow :read
+      allow :update, when: any(card <- top_cards, card.rank == 1) and new(title) == "x"
+    end
+
     defmodule BakedProject do
       use Hologram.Entity
 
@@ -3834,6 +3847,25 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(js, ~s/"verdicts":{"read":#{read_js}}/)
     end
 
+    # A rule reading the row after the change bakes its clauses as written under "new", where an any
+    # over a derived set is the marker too.
+    test "bakes an any over a derived set in a rule reading the row after the change as a marker" do
+      put_derived_definitions([BakedChangedBoard])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([BakedCard, BakedChangedBoard, RoleGrant])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"update":[{"new":{"predicates":[{"server":true},[{"name":"title","outer":1},"==","x"]]},/ <>
+                 ~s/"predicates":[{"server":true}],"to":null,"via":null}]/
+             )
+    end
+
     # No client holds a server-only value, so a predicate reading one is a marker the client answers
     # as unknown, its compared value left off the bundle. A stored attribute beside it in an
     # alternative stays a triple. The read verdict reads no type for the row's own attribute, which
@@ -4568,7 +4600,14 @@ defmodule Hologram.CompilerTest do
     @entity41_table "test_fixtures_entity_module41"
 
     defp index_need(table, eq, range \\ nil, order \\ []) do
-      %{table: table, eq: MapSet.new(eq), range: range, order: order}
+      %{
+        table: table,
+        eq: MapSet.new(eq),
+        range: range,
+        range_sorted: false,
+        order: order,
+        nulls_first: MapSet.new()
+      }
     end
 
     defp index_needs(query_shapes) do
@@ -4623,7 +4662,16 @@ defmodule Hologram.CompilerTest do
 
   describe "build_index_needs_plt/2" do
     test "holds the needs and dumps beside the other build artifacts" do
-      needs = [%{table: "my_table", eq: MapSet.new(["a"]), range: nil, order: []}]
+      needs = [
+        %{
+          table: "my_table",
+          eq: MapSet.new(["a"]),
+          range: nil,
+          range_sorted: false,
+          order: [],
+          nulls_first: MapSet.new()
+        }
+      ]
 
       {plt, dump_path} = build_index_needs_plt(needs, build_dir: "/my_build_dir")
 

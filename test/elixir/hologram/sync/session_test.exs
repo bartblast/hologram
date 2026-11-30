@@ -44,6 +44,8 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module17, as: PolicyProject
   alias Hologram.Test.Fixtures.Policy.Module19, as: PolicyLabel
+  alias Hologram.Test.Fixtures.Policy.Module20, as: PolicyTask
+  alias Hologram.Test.Fixtures.Policy.Module21, as: PolicyTag
   alias Hologram.Test.Fixtures.Policy.Module3, as: PolicyParent
   alias Hologram.Test.Fixtures.Policy.Module5, as: PolicyModule5
 
@@ -159,6 +161,7 @@ defmodule Hologram.Sync.SessionTest do
       allow_into_sandbox(self(), test_pid)
     end
 
+    read_applied_seq = Keyword.get(opts, :read_applied_seq, &Record.highest_confirmed_seq/1)
     read_fill = Keyword.get(opts, :read_fill, &read_fill_in_sandbox/4)
     read_ids = Keyword.get_lazy(opts, :read_ids, &read_ids_in_sandbox/0)
 
@@ -171,6 +174,11 @@ defmodule Hologram.Sync.SessionTest do
       |> Keyword.put_new(:read_final, fn -> 0 end)
       |> Keyword.put_new(:policy_hash, @policy_hash)
       |> Keyword.put_new(:types_hash, @types_hash)
+      |> Keyword.put(:read_applied_seq, fn replica_id ->
+        enter_sandbox.()
+
+        read_applied_seq.(replica_id)
+      end)
       |> Keyword.put(:read_fill, fn entity_type, actor_user_id, replica_id, synced_types ->
         enter_sandbox.()
 
@@ -552,6 +560,22 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_deltas, _cursor, [%{id: _id}], 9, _final_seq}, 1_000
     end
 
+    # The stream couldn't read the number, so the session reads it before the catch-up.
+    test "reads the number the session wasn't given before the catch-up" do
+      moved = create("moved while away")
+
+      Connection.transaction(fn ->
+        Record.claim!(@replica_id, 5, nil, "h")
+        Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
+      end)
+
+      gap = [logged(:patch_entity, Module2, moved.id, %{"c" => "moved"}, 301)]
+
+      start_session!(applied_seq: :unread, gap: gap, replica_id: @replica_id)
+
+      assert_receive {:sync_deltas, _cursor, [%{id: _id}], 5, _final_seq}, 1_000
+    end
+
     # The batch's transaction was open when the gap was read, below the gap's own, and committed
     # before the chunk's rows were read, which hold it.
     test "names this replica's batch the rows hold that committed below the gap's last effect" do
@@ -625,28 +649,37 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_synced, :all, _cursor, _final_seq}
     end
 
-    test "cuts the client off when the log says it has to be sent everything again" do
-      test_pid = self()
-
-      # Held until the test is watching, since a session already gone reports no reason.
-      session =
-        start_session!(
-          read_gap: fn ->
-            send(test_pid, {:reading_gap, self()})
-
-            receive do
-              :answer_gap -> {:full_resync, :gap_too_large}
-            end
-          end
-        )
-
+    # The stream starts a session filling the client in this one's place, so this one tells
+    # nothing more, and stops once the stream asks it to: ending on its own, it would take down a
+    # stream that doesn't trap exits.
+    test "asks the stream to fill the client again when the log says it has to be" do
+      session = start_session!(read_gap: fn -> {:full_resync, :gap_too_large} end)
       ref = Process.monitor(session)
 
-      assert_receive {:reading_gap, ^session}
-      send(session, :answer_gap)
+      assert_receive {:sync_refill, ^session, :gap_too_large}, 1_000
+      refute_receive {:DOWN, ^ref, :process, ^session, _reason}, 100
 
-      assert_receive {:DOWN, ^ref, :process, ^session, {:full_resync, :gap_too_large}}
-      refute_received {:sync_synced, :all, _cursor, _final_seq}
+      send(session, {:live, hand_built_part(whole_types: [PolicyModule1])})
+      send(session, :sync_stop)
+
+      assert_receive {:DOWN, ^ref, :process, ^session, :normal}
+      refute_received {:sync_deltas, _cursor, _deltas, _claim, _final_seq}
+      refute_received {:sync_synced, _scope, _cursor, _final_seq}
+    end
+
+    test "logs no error when the log says the client has to be sent everything again" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          session = start_session!(read_gap: fn -> {:full_resync, :gap_too_large} end)
+          ref = Process.monitor(session)
+
+          assert_receive {:sync_refill, ^session, :gap_too_large}, 1_000
+          send(session, :sync_stop)
+
+          assert_receive {:DOWN, ^ref, :process, ^session, _reason}
+        end)
+
+      refute log =~ "terminating"
     end
 
     # The batch reaches the session before the catch-up is over, dated at the gap's edge, so it is
@@ -1778,11 +1811,22 @@ defmodule Hologram.Sync.SessionTest do
     test "cuts a client that takes nothing for as long as the session waits" do
       {session, ref} = start_paced_session!(max_unwritten: 1, stall_ms: 0)
 
-      assert_receive {:DOWN, ^ref, :process, ^session, :client_stalled}
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :client_stalled}}
 
       assert_received {:read, Module2}
       assert_received {:read, PolicyModule1}
       refute_received {:read, PolicyModule5}
+    end
+
+    test "logs no error when it cuts a client that takes nothing" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          {session, ref} = start_paced_session!(max_unwritten: 1, stall_ms: 0)
+
+          assert_receive {:DOWN, ^ref, :process, ^session, _reason}
+        end)
+
+      refute log =~ "terminating"
     end
 
     test "stops with nothing to report when the stream asks while it waits" do
@@ -2010,6 +2054,23 @@ defmodule Hologram.Sync.SessionTest do
       start_session!(applied_seq: 3, replica_id: @replica_id)
 
       assert_receive {:sync_deltas, nil, _deltas, 5, _final_seq}
+    end
+
+    # The stream couldn't read the number, so the session reads it before the fill.
+    test "reads the number the session wasn't given" do
+      create("first")
+
+      Connection.transaction(fn ->
+        Record.claim!(@replica_id, 5, nil, "h")
+        Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
+      end)
+
+      page_types(%{@page => [Module2]})
+
+      start_session!(applied_seq: :unread, replica_id: @replica_id)
+
+      assert_receive {:sync_deltas, nil, _deltas, 5, _final_seq}
+      assert_receive {:sync_synced, {:types, [Module2], 5}, nil, _final_seq}
     end
 
     # Every batch the session's own number counts committed before the read, so its writes are in
@@ -3191,6 +3252,38 @@ defmodule Hologram.Sync.SessionTest do
       assert players == [guest.id]
     end
 
+    # The member is gone by the time its type is read, and only a set the tab was never sent named
+    # it, so the tab is told nothing of it.
+    test "drops by id no row only a set new since named" do
+      guest = create_member(:guest)
+
+      team =
+        %{name: "team"}
+        |> Module40.new()
+        |> DB.create!()
+
+      :ok = EntityOperations.add_relationship(Module40, team.id, :players, guest.id)
+
+      lens =
+        tab_lens([
+          %{op: :add_relationship, entity: Module40, name: :players, type: [Module39], opts: []}
+        ])
+
+      read_fill = fn entity_type, actor_user_id, replica_id, synced_types ->
+        {rows, read_seq} =
+          read_fill_in_sandbox(entity_type, actor_user_id, replica_id, synced_types)
+
+        {Enum.reject(rows, &(&1.id == guest.id)), read_seq}
+      end
+
+      start_session!(lens: lens, read_fill: read_fill, synced_types: [Module40, Module39])
+
+      deltas = await_fill()
+
+      assert [%{data: team_data, op: :put_entity}] = deltas
+      refute Map.has_key?(team_data, :players)
+    end
+
     test "fills no grant of a role the tab's model lacks" do
       user =
         %{email: "old-tab@example.com"}
@@ -3585,6 +3678,239 @@ defmodule Hologram.Sync.SessionTest do
     end
   end
 
+  describe "handle :live - rows a fill's sets named and never sent" do
+    setup do
+      :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
+        permission_checking?: false,
+        synced_types: [PolicyTask, PolicyTag]
+      })
+
+      page_types(%{})
+
+      :ok
+    end
+
+    # A tag is readable while any of its tasks is open, and every task is readable.
+    defp task(subject) do
+      %{subject: subject}
+      |> PolicyTask.new()
+      |> DB.create!()
+    end
+
+    defp tag(tasks) do
+      tag =
+        %{name: "tag"}
+        |> PolicyTag.new()
+        |> DB.create!()
+
+      for task <- tasks do
+        :ok = EntityOperations.add_relationship(PolicyTask, task.id, :tags, tag.id)
+      end
+
+      tag
+    end
+
+    # A fill that stops before reading the given type until the test, having written what lands
+    # between the two reads in its own process, says to go on: run inside the session, the write
+    # would find a transaction already started.
+    defp read_fill_pausing_before(paused_type) do
+      test_pid = self()
+
+      fn entity_type, actor_user_id, replica_id, synced_types ->
+        if entity_type == paused_type do
+          send(test_pid, {:between, self()})
+
+          receive do
+            :go -> :ok
+          end
+        end
+
+        read_fill_in_sandbox(entity_type, actor_user_id, replica_id, synced_types)
+      end
+    end
+
+    defp between_reads(write) do
+      assert_receive {:between, reader}, 1_000
+
+      result = write.()
+      send(reader, :go)
+
+      result
+    end
+
+    # The frames up to the one saying the client holds everything, in the order they arrive.
+    defp fill_frames(acc \\ []) do
+      receive do
+        {:sync_synced, :all, _cursor, _final_seq} ->
+          Enum.reverse(acc)
+
+        {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq} = frame ->
+          fill_frames([frame | acc])
+
+        {:sync_synced, _scope, _cursor, _final_seq} ->
+          fill_frames(acc)
+      after
+        1_000 -> flunk("the client was never told it holds everything")
+      end
+    end
+
+    # The deltas of every frame that arrives until none has for a while.
+    defp routed_deltas(acc \\ []) do
+      receive do
+        {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq} -> routed_deltas(acc ++ deltas)
+      after
+        200 -> acc
+      end
+    end
+
+    defp names?(deltas, id), do: inspect(deltas, limit: :infinity) =~ id
+
+    defp subject_patch(task, subject) do
+      live_effect(:patch_entity, PolicyTask, task.id, %{"subject" => subject})
+    end
+
+    test "drops by id a row a set read first named and its type's read left out" do
+      closed = task("closed")
+      open = task("open")
+      tag = tag([closed, open])
+
+      start_session!(
+        applied_seq: 7,
+        read_fill: read_fill_pausing_before(PolicyTag),
+        replica_id: @replica_id
+      )
+
+      between_reads(fn -> DB.update!(PolicyTask, open.id, subject: "closed") end)
+
+      frames = fill_frames()
+
+      assert List.last(frames) ==
+               {:sync_deltas, nil, [Frame.unsync_entity(tag.id, PolicyTag)], nil, nil}
+
+      {row_frames, [_drop_frame]} = Enum.split(frames, -1)
+      assert Enum.all?(row_frames, &match?({:sync_deltas, nil, _deltas, 7, nil}, &1))
+
+      route([subject_patch(open, "closed")], 1)
+
+      refute names?(routed_deltas(), tag.id)
+    end
+
+    test "drops by id a row read first that a set read after it names" do
+      task = task("closed")
+      tag = tag([task])
+
+      start_session!(
+        read_fill: read_fill_pausing_before(PolicyTask),
+        synced_types: [PolicyTag, PolicyTask]
+      )
+
+      between_reads(fn -> DB.update!(PolicyTask, task.id, subject: "open") end)
+
+      assert List.last(fill_frames()) ==
+               {:sync_deltas, nil, [Frame.unsync_entity(tag.id, PolicyTag)], nil, nil}
+
+      DB.update!(PolicyTask, task.id, subject: "closed")
+
+      route([subject_patch(task, "open")], 1)
+      route([subject_patch(task, "closed")], 1)
+
+      refute names?(routed_deltas(), tag.id)
+    end
+
+    test "hands over whole a dropped row the write between the reads made readable" do
+      first = task("closed")
+      second = task("closed")
+      tag = tag([first, second])
+
+      start_session!(
+        read_fill: read_fill_pausing_before(PolicyTask),
+        synced_types: [PolicyTag, PolicyTask]
+      )
+
+      between_reads(fn -> DB.update!(PolicyTask, second.id, subject: "open") end)
+
+      assert List.last(fill_frames()) ==
+               {:sync_deltas, nil, [Frame.unsync_entity(tag.id, PolicyTag)], nil, nil}
+
+      route([subject_patch(second, "open")], 1)
+
+      deltas = routed_deltas()
+
+      assert [%{data: tag_data}] =
+               Enum.filter(deltas, &(&1.op == :put_entity and &1.id == tag.id))
+
+      assert Enum.sort(tag_data.tasks) == Enum.sort([first.id, second.id])
+
+      # The pairs naming the tag are told again: the task the batch moved goes out whole, and the
+      # other one's pair on its own.
+      assert [%{data: %{tags: [tag_id]}}] =
+               Enum.filter(deltas, &(&1.op == :put_entity and &1.id == second.id))
+
+      assert tag_id == tag.id
+
+      assert %{
+               data: %{relationship: "tags", target_id: tag.id},
+               id: first.id,
+               op: :add_relationship,
+               type: Codec.encode_enum_value(PolicyTask)
+             } in deltas
+    end
+
+    test "hands over whole a row the client's own batch created between the reads" do
+      task = task("open")
+
+      start_session!(
+        read_fill: read_fill_pausing_before(PolicyTask),
+        replica_id: @replica_id,
+        synced_types: [PolicyTag, PolicyTask]
+      )
+
+      tag = between_reads(fn -> tag([task]) end)
+
+      assert List.last(fill_frames()) ==
+               {:sync_deltas, nil, [Frame.unsync_entity(tag.id, PolicyTag)], nil, nil}
+
+      data = %{"relationship" => "tags", "target_id" => tag.id}
+
+      route(
+        [
+          live_effect(:put_entity, PolicyTag, tag.id, %{"name" => "tag"}, ref(@replica_id, 4)),
+          live_effect(:add_relationship, PolicyTask, task.id, data, ref(@replica_id, 4))
+        ],
+        1
+      )
+
+      deltas = routed_deltas()
+
+      assert [%{data: tag_data}] =
+               Enum.filter(deltas, &(&1.op == :put_entity and &1.id == tag.id))
+
+      assert tag_data.tasks == [task.id]
+      assert tag_data[:"$own"] == true
+
+      assert [%{data: task_data}] =
+               Enum.filter(deltas, &(&1.op == :put_entity and &1.id == task.id))
+
+      assert task_data.tags == [tag.id]
+    end
+
+    test "drops nothing when every row a set names was sent" do
+      closed = task("closed")
+      open = task("open")
+      tag([closed, open])
+
+      start_session!([])
+
+      deltas =
+        Enum.flat_map(fill_frames(), fn {:sync_deltas, _cursor, deltas, _seq, _final} ->
+          deltas
+        end)
+
+      assert Enum.all?(deltas, &(&1.op == :put_entity))
+      assert length(deltas) == 3
+    end
+  end
+
   describe "handle :live - overtaken" do
     setup do
       :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
@@ -3931,6 +4257,42 @@ defmodule Hologram.Sync.SessionTest do
 
       assert id == arrived.id
       assert data[:"$verdicts"] == project_verdicts(false)
+    end
+  end
+
+  describe "handle {:cut, ...}" do
+    test "stops with the reason as a shutdown, logging no error" do
+      page_types(%{})
+      read_fill = fn _entity_type, _actor_user_id, _replica_id, _synced_types -> {[], nil} end
+
+      {reason, log} =
+        ExUnit.CaptureLog.with_log(fn ->
+          session = start_session!(read_fill: read_fill)
+          ref = Process.monitor(session)
+          assert_receive {:sync_synced, :all, _cursor, _final_seq}
+
+          send(session, {:cut, :why})
+
+          assert_receive {:DOWN, ^ref, :process, ^session, reason}
+          reason
+        end)
+
+      refute log =~ "terminating"
+      assert reason == {:shutdown, :why}
+    end
+
+    # A cut is the only stop made a shutdown: a session that crashes still writes its report.
+    test "leaves a crash logged as one" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          session = start_session!(read_gap: fn -> raise "gap unreadable" end)
+          ref = Process.monitor(session)
+
+          assert_receive {:DOWN, ^ref, :process, ^session, _reason}
+        end)
+
+      assert log =~ "terminating"
+      assert log =~ "gap unreadable"
     end
   end
 

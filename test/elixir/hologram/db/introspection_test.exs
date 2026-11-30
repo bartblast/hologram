@@ -184,6 +184,7 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_policy_module62",
                "test_fixtures_policy_module62_members_$join",
                "test_fixtures_policy_module63",
+               "test_fixtures_policy_module64",
                "test_fixtures_policy_module7",
                "test_fixtures_policy_module8",
                "test_fixtures_policy_module9",
@@ -426,6 +427,59 @@ defmodule Hologram.DB.IntrospectionTest do
         index_definition(~s{INDEX "shaped_$idx" ON "hologram_data"."shaped" ("b" DESC)})
 
       assert definition.non_plain == [:sort_order]
+    end
+
+    test "reads a non-unique index with an ascending nulls-first column as plain" do
+      definition =
+        index_definition(
+          ~s{INDEX "shaped_$idx" ON "hologram_data"."shaped" ("a", "b" NULLS FIRST)}
+        )
+
+      assert definition == %{
+               columns: ["a", "b"],
+               nulls_distinct: true,
+               nulls_first: ["b"],
+               unique: false
+             }
+    end
+
+    test "lists the nulls-first columns in index column order" do
+      definition =
+        index_definition(
+          ~s{INDEX "shaped_$idx" ON "hologram_data"."shaped" ("b" NULLS FIRST, "a" NULLS FIRST)}
+        )
+
+      assert definition.nulls_first == ["b", "a"]
+    end
+
+    test "aligns nulls-first marks with the key columns past an expression" do
+      definition =
+        index_definition(
+          ~s{INDEX "shaped_$idx" ON "hologram_data"."shaped" (lower("a") NULLS FIRST, "b")}
+        )
+
+      assert definition.non_plain == [:expression]
+      refute Map.has_key?(definition, :nulls_first)
+    end
+
+    test "marks a descending nulls-first column as a non-default sort order" do
+      definition =
+        index_definition(
+          ~s{INDEX "shaped_$idx" ON "hologram_data"."shaped" ("b" DESC NULLS FIRST)}
+        )
+
+      assert definition.non_plain == [:sort_order]
+      refute Map.has_key?(definition, :nulls_first)
+    end
+
+    test "marks a unique index with a nulls-first column as a non-default sort order" do
+      definition =
+        index_definition(
+          ~s{UNIQUE INDEX "shaped_$idx" ON "hologram_data"."shaped" ("b" NULLS FIRST)}
+        )
+
+      assert definition.non_plain == [:sort_order]
+      refute Map.has_key?(definition, :nulls_first)
     end
 
     test "marks an index with a non-default operator class" do
@@ -702,6 +756,7 @@ defmodule Hologram.DB.IntrospectionTest do
                  "Hologram.Test.Fixtures.Policy.Module61",
                  "Hologram.Test.Fixtures.Policy.Module62",
                  "Hologram.Test.Fixtures.Policy.Module63",
+                 "Hologram.Test.Fixtures.Policy.Module64",
                  "Hologram.Test.Fixtures.Policy.Module7",
                  "Hologram.Test.Fixtures.Policy.Module8",
                  "Hologram.Test.Fixtures.Policy.Module9",

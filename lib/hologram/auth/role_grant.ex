@@ -69,6 +69,7 @@ defmodule Hologram.Auth.RoleGrant do
   # injected into this one.
 
   alias Hologram.DB.Codec
+  alias Hologram.DB.Mapper
   alias Hologram.Entity
   alias Hologram.Entity.Metadata
   alias Hologram.Entity.Model
@@ -120,13 +121,7 @@ defmodule Hologram.Auth.RoleGrant do
   The enum value sets are computed from the compiled data model: entity_type values are the entity type modules, and role values are the union of the entity types' declared role names and the global role modules.
   """
   @spec __attributes__() :: list({atom, atom, keyword})
-  def __attributes__ do
-    [
-      {:entity_id, :id, [optional: true]},
-      {:entity_type, :enum, [values: resolved(:entity_type_values), optional: true]},
-      {:role, :enum, [values: resolved(:role_values)]}
-    ]
-  end
+  def __attributes__, do: resolved_shape().attributes
 
   @doc """
   Returns the list of derived field definitions for the role grant entity type.
@@ -184,11 +179,7 @@ defmodule Hologram.Auth.RoleGrant do
   Both targets are the app's designated user entity type, computed from the compiled data model.
   """
   @spec __relationships__() :: list({atom, module, keyword})
-  def __relationships__ do
-    user_entity = resolved(:user_entity)
-
-    [{:granted_by, user_entity, [optional: true]}, {:user, user_entity, []}]
-  end
+  def __relationships__, do: resolved_shape().relationships
 
   @doc """
   Returns the role declarations of the role grant entity type as written, with the module each was declared in.
@@ -208,17 +199,7 @@ defmodule Hologram.Auth.RoleGrant do
   Returns the list of system attribute definitions present on every entity type, sorted by attribute name.
   """
   @spec __system_attributes__() :: list({atom, atom, keyword})
-  def __system_attributes__ do
-    [
-      {:created_at, :datetime, []},
-      {:id, :id, []},
-      {:server_created_at, :datetime, []},
-      {:server_created_seq, :integer, []},
-      {:server_updated_at, :datetime, []},
-      {:server_updated_seq, :integer, []},
-      {:updated_at, :datetime, []}
-    ]
-  end
+  def __system_attributes__, do: Entity.system_attributes()
 
   @doc """
   Returns the keys declared with unique for the role grant entity type.
@@ -273,6 +254,71 @@ defmodule Hologram.Auth.RoleGrant do
   end
 
   @doc false
+  @spec fill_shape(
+          %{
+            attributes: list({atom, atom, keyword}),
+            identity: list(atom),
+            relationships: list({atom, atom, keyword})
+          },
+          list(module),
+          list(atom | module),
+          module | nil
+        ) :: %{
+          attributes: list({atom, atom, keyword}),
+          identity_columns: list(String.t()),
+          relationships: list({atom, module | nil, keyword})
+        }
+  # The one rule that turns a fixed shape into the store's definition, given the facts the rest of
+  # the model supplies: the entity type values, the role values and the user entity type. The
+  # reflection functions call it on fixed_shape/0 and the mapper on the shape a model term carries,
+  # so the two cannot disagree on what a placeholder stands for. A placeholder this build doesn't
+  # know raises rather than deriving a store the shape doesn't describe.
+  def fill_shape(shape, entity_type_values, role_values, user_entity) do
+    values = %{entity_types: entity_type_values, roles: role_values}
+
+    attributes =
+      Enum.map(shape.attributes, fn {name, type, opts} ->
+        {name, type, fill_values(opts, values)}
+      end)
+
+    relationships =
+      Enum.map(shape.relationships, fn {name, target, opts} ->
+        {name, fill_target(target, user_entity), opts}
+      end)
+
+    %{
+      attributes: attributes,
+      identity_columns: identity_columns(shape),
+      relationships: relationships
+    }
+  end
+
+  @doc false
+  @spec fixed_shape() :: %{
+          attributes: list({atom, atom, keyword}),
+          identity: list(atom),
+          relationships: list({atom, atom, keyword})
+        }
+  # The part of the store's shape Hologram's code fixes, carried in the model term so that the
+  # model hash covers it and a stored term derives the store as it stood under its hash. The parts
+  # the rest of the term supplies are placeholders naming their source - :entity_types (the
+  # model's entity type modules), :roles (entity role names and global role modules) and
+  # :user_entity (the designated user entity type) - none of which can be a module name. Members
+  # are sorted by name and opts by key, like the rest of the term. :identity is the store's key,
+  # by field name in index order - what identity_columns/0 spells as columns.
+  def fixed_shape do
+    %{
+      attributes: [
+        {:entity_id, :id, [optional: true]},
+        {:entity_type, :enum, [optional: true, values: :entity_types]},
+        {:role, :enum, [values: :roles]}
+      ],
+      identity: [:user, :entity_type, :entity_id, :role],
+      relationships: [{:granted_by, :user_entity, [optional: true]}, {:user, :user_entity, []}]
+    }
+  end
+
+  @doc false
   @spec entity_type(atom) :: module | nil
   # A stored label IS the entity type module, so the only question left is membership: the value
   # set is this build's entity types, and a value outside it names no type here. Answers nil for
@@ -292,7 +338,7 @@ defmodule Hologram.Auth.RoleGrant do
   # swallowed by the primary key; one narrower lets one fact carry two ids, and the read-back
   # after the conflict finds nothing. A column outside this list is free to add - granted_by_id
   # already is one - and a column inside it renames every row in the store.
-  def identity_columns, do: ["user_id", "entity_type", "entity_id", "role"]
+  def identity_columns, do: identity_columns(fixed_shape())
 
   @doc """
   Raises - a role grant is written through grant_role/revoke_role and constructed nowhere.
@@ -340,6 +386,37 @@ defmodule Hologram.Auth.RoleGrant do
     }
   end
 
+  defp fill_target(:user_entity, user_entity), do: user_entity
+
+  defp fill_target(placeholder, _user_entity) do
+    raise ArgumentError, "unknown relationship target placeholder #{inspect(placeholder)}"
+  end
+
+  defp fill_values(opts, values) do
+    case Keyword.fetch(opts, :values) do
+      {:ok, placeholder} ->
+        case Map.fetch(values, placeholder) do
+          {:ok, filled} -> Keyword.replace!(opts, :values, filled)
+          :error -> raise ArgumentError, "unknown enum values placeholder #{inspect(placeholder)}"
+        end
+
+      :error ->
+        opts
+    end
+  end
+
+  # A shape's identity needs nothing the model supplies, so the running code's list is a constant
+  # of fixed_shape/0 and reads no model state.
+  defp identity_columns(shape) do
+    relationship_names = Enum.map(shape.relationships, fn {name, _target, _opts} -> name end)
+
+    Enum.map(shape.identity, fn field ->
+      if field in relationship_names,
+        do: Mapper.reference_column_name(field),
+        else: Atom.to_string(field)
+    end)
+  end
+
   # An id the derivation hashes, in the lowercase 8-4-4-4-12 form. The caller has checked it is an
   # entity id - its number is taken as it is spelled.
   defp uuid_spelling(nil), do: nil
@@ -366,5 +443,14 @@ defmodule Hologram.Auth.RoleGrant do
       resolution ->
         Map.fetch!(resolution, key)
     end
+  end
+
+  defp resolved_shape do
+    fill_shape(
+      fixed_shape(),
+      resolved(:entity_type_values),
+      resolved(:role_values),
+      resolved(:user_entity)
+    )
   end
 end

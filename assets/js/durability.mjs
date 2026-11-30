@@ -1,5 +1,6 @@
 "use strict";
 
+import Batch from "./batch.mjs";
 import Clock from "./clock.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Logger from "./logger.mjs";
@@ -681,10 +682,48 @@ export default class Durability {
   // place can come mid-fill, when the rows of a type still to come are not yet stored, and the
   // point a reload takes up has to hold for every row stored beside it. A point written with an
   // earlier place is lower, which holds back more numbers than it needs to and nothing else.
-  static persistFrame(records, cursor, factRemovals = [], finalSeq = null) {
-    return Durability.#write([ENTITIES, META], (transaction) => {
+  //
+  // `landing`, `{appliedSeq, rowKeys}`, is what the frame says about this browser's own batches:
+  // every one at or below the number was applied, so its writes naming these rows are in the
+  // rows going down beside them (see Batches.land for why the number is enough). The marks go
+  // down in this same transaction, onto the queue records as they stand in the store, and not
+  // only onto the batches this tab holds: a frame can arrive after the tab was answered and let
+  // go of the batch, or for a batch the tab never held, and a record whose delete is then lost
+  // would have the next page load fold it over rows that already hold it - for a moved counter,
+  // counting it twice. Stored apart, the marks could also go down without the rows, or the rows
+  // without the marks.
+  //
+  // Only the records of this tab's user, the ones it would take up (see Batches.adopt), and only
+  // where a mark moved, with the marks a record already holds kept. The counter is not touched,
+  // for the reason persistLanded gives.
+  //
+  // The marks go down even when the rows are refused (see #whileOwned), since the queue stays
+  // writable per user: they say what the server's rows hold, and a later fill brings those rows.
+  // Whenever the rows do go down, the marks go down with them.
+  static persistFrame(
+    records,
+    cursor,
+    factRemovals = [],
+    finalSeq = null,
+    landing = null,
+  ) {
+    const marks = Number.isInteger(landing?.appliedSeq)
+      ? {
+          appliedSeq: landing.appliedSeq,
+          owner: LocalDatabase.actorUserId ?? null,
+          rowKeys: new Set(landing.rowKeys),
+        }
+      : null;
+
+    const stores = marks === null ? [ENTITIES, META] : [ENTITIES, META, QUEUE];
+
+    return Durability.#write(stores, (transaction) => {
       const entities = transaction.objectStore(ENTITIES);
       const meta = transaction.objectStore(META);
+
+      if (marks !== null) {
+        Durability.#landQueued(transaction.objectStore(QUEUE), marks);
+      }
 
       Durability.#whileOwned(transaction, () => {
         for (const record of records) {
@@ -728,8 +767,11 @@ export default class Durability {
   // Fire and forget: the marks are already in memory, and what storing them buys is only whether
   // they are still true after a reload.
   //
-  // Only over a record the queue still holds. A tab other than the sender can hear the frame that
-  // lands a batch after the sender was answered and let go of it - a follower whose frame arrives
+  // Only for what a fill's marker landed (see Batches.landUnsent). What a frame lands goes down in
+  // the frame's own transaction instead, beside its rows (see persistFrame).
+  //
+  // Only over a record the queue still holds. A tab other than the sender can hear the marker that
+  // lands a batch after the sender was answered and let go of it - a follower whose marker arrives
   // behind the delete, or a starting tab replaying what it heard while starting - and writing it
   // back would put an answered batch in the queue for the next page load to send again. Read and
   // written in ONE transaction, the put chained onto the read's callback, so a delete cannot land
@@ -740,8 +782,8 @@ export default class Durability {
   // by the next page load or by a later read of the store (see Tabs.#takeStore).
   //
   // The marks are taken as they stand now, not when the record answers: a frame that lands another
-  // write meanwhile has its own write coming, behind its rows, and its mark written here would go
-  // down ahead of those rows.
+  // write meanwhile writes its own mark, with its rows, and its mark written here could go down
+  // ahead of those rows.
   static persistLanded(batch) {
     const record = batch.record();
 
@@ -766,6 +808,27 @@ export default class Durability {
         });
       };
     });
+  }
+
+  // The queue records a frame's landing marks, in the frame's own transaction (see persistFrame).
+  // The puts chained onto the read's callback, so they land in the same transaction.
+  static #landQueued(queue, {appliedSeq, owner, rowKeys}) {
+    const stored = queue.getAll(IDBKeyRange.upperBound(appliedSeq));
+
+    stored.onsuccess = () => {
+      for (const record of stored.result) {
+        if (record.actorUserId !== owner) {
+          continue;
+        }
+
+        // A record can predate the marks (see Batch#record): fromRecord reads none as none landed.
+        const batch = Batch.fromRecord(record);
+
+        if (batch.land(rowKeys)) {
+          queue.put({...record, landed: batch.record().landed});
+        }
+      }
+    };
   }
 
   // The identity this browser presents, kept so that the next page load can ignore the fresh pair

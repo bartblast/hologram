@@ -5,40 +5,42 @@ defmodule Hologram.Migration.Value.SQLTest do
 
   alias Hologram.DB.Codec
   alias Hologram.DB.Mapper
+  alias Hologram.Entity.Model
 
   @uuid "018f0000-0000-7000-8000-000000000000"
 
   @model %{
-    entities: %{
-      MyApp.Trip => %{
-        attributes: [
-          {:kind, :enum, [values: [:draft, :live, :old]]},
-          {:state, :enum, [values: [:draft, :live]]},
-          {:title, :string, []}
-        ],
-        relationships: [
-          {:owner, MyApp.User, []},
-          {:parent, MyApp.Trip, [optional: true]},
-          {:tags, [MyApp.Tag], []}
-        ],
-        roles: [],
-        uniques: []
+    Model.empty()
+    | entities: %{
+        MyApp.Trip => %{
+          attributes: [
+            {:kind, :enum, [values: [:draft, :live, :old]]},
+            {:state, :enum, [values: [:draft, :live]]},
+            {:title, :string, []}
+          ],
+          relationships: [
+            {:owner, MyApp.User, []},
+            {:parent, MyApp.Trip, [optional: true]},
+            {:tags, [MyApp.Tag], []}
+          ],
+          roles: [],
+          uniques: []
+        },
+        MyApp.Tag => %{
+          attributes: [{:label, :string, []}, {:rank, :integer, []}],
+          relationships: [],
+          roles: [],
+          uniques: []
+        },
+        MyApp.User => %{
+          attributes: [{:name, :string, []}],
+          relationships: [],
+          roles: [],
+          uniques: []
+        }
       },
-      MyApp.Tag => %{
-        attributes: [{:label, :string, []}, {:rank, :integer, []}],
-        relationships: [],
-        roles: [],
-        uniques: []
-      },
-      MyApp.User => %{
-        attributes: [{:name, :string, []}],
-        relationships: [],
-        roles: [],
-        uniques: []
-      }
-    },
-    roles: %{},
-    user_entity: nil
+      roles: %{},
+      user_entity: nil
   }
 
   @state {:enum, MyApp.Trip, :state, [:draft, :live]}

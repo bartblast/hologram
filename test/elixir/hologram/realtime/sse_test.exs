@@ -185,6 +185,22 @@ defmodule Hologram.Realtime.SSETest do
     end)
   end
 
+  # A sync session that tells the test it was asked to stop, then waits for `:go` before it does,
+  # so the test can look at the stream's links while it is still alive.
+  defp held_sync_session_stub do
+    test_pid = self()
+
+    spawn_link(fn ->
+      receive do
+        :sync_stop -> send(test_pid, {:sync_stop_received, self()})
+      end
+
+      receive do
+        :go -> :ok
+      end
+    end)
+  end
+
   defp stream_with_identities(stash_identity, claimed_identity) do
     handshake_id = "test-handshake-#{:erlang.unique_integer([:positive])}"
 
@@ -497,34 +513,34 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
-  describe "sync_session_opts/5" do
-    @policy_hash "0123456789abcdef0123456789abcdef"
+  describe "sync_session_opts/4" do
+    @cursor_hash "0123456789abcdef0123456789abcdef"
     @types_hash "00112233445566778899aabbccddeeff"
 
     defp sync_start(cursor) do
-      %{cursor: cursor, rules: nil, types_hash: @types_hash}
+      %{cursor: cursor, cursor_hash: @cursor_hash, rules: nil, types_hash: @types_hash}
     end
 
     defp connection do
       %{applied_seq: 3, replica_id: nil}
     end
 
-    # What the places the session hands over are stamped with, beside the rules.
-    test "hands the session the types hash the start read decided" do
-      opts = sync_session_opts(nil, MyApp.Page, @policy_hash, sync_start(nil), connection())
+    # What the places the session hands over are stamped with: the rules by the cursor hash.
+    test "hands the session the cursor and types hashes the start read decided" do
+      opts = sync_session_opts(nil, MyApp.Page, sync_start(nil), connection())
 
       assert opts[:types_hash] == @types_hash
-      assert opts[:policy_hash] == @policy_hash
+      assert opts[:policy_hash] == @cursor_hash
     end
 
     test "hands no gap reader to a client arriving with nothing" do
-      opts = sync_session_opts(nil, MyApp.Page, @policy_hash, sync_start(nil), connection())
+      opts = sync_session_opts(nil, MyApp.Page, sync_start(nil), connection())
 
       assert opts[:read_gap] == nil
     end
 
     test "hands the session what was read beside the connection's identity" do
-      opts = sync_session_opts(nil, MyApp.Page, @policy_hash, sync_start(nil), connection())
+      opts = sync_session_opts(nil, MyApp.Page, sync_start(nil), connection())
 
       assert opts[:applied_seq] == 3
       assert opts[:replica_id] == nil
@@ -536,14 +552,14 @@ defmodule Hologram.Realtime.SSETest do
         |> sync_start()
         |> Map.merge(%{lens: :a_lens, synced_types: [MyApp.Card]})
 
-      opts = sync_session_opts(nil, MyApp.Page, @policy_hash, start, connection())
+      opts = sync_session_opts(nil, MyApp.Page, start, connection())
 
       assert opts[:lens] == :a_lens
       assert opts[:synced_types] == [MyApp.Card]
     end
 
     test "hands a client of this model no lens and the build's types" do
-      opts = sync_session_opts(nil, MyApp.Page, @policy_hash, sync_start(nil), connection())
+      opts = sync_session_opts(nil, MyApp.Page, sync_start(nil), connection())
 
       assert opts[:lens] == nil
       assert opts[:synced_types] == nil
@@ -1199,7 +1215,7 @@ defmodule Hologram.Realtime.SSETest do
     test "halts when the sync session ended" do
       conn = prepared_test_conn()
       session = spawn(fn -> :ok end)
-      send(self(), {:EXIT, session, :client_stalled})
+      send(self(), {:EXIT, session, {:shutdown, :client_stalled}})
 
       assert {:halt, ^conn} = process_message(conn, nil, nil, sync_session: session)
     end
@@ -1211,6 +1227,43 @@ defmodule Hologram.Realtime.SSETest do
       send(self(), {:EXIT, replaced_session, :normal})
 
       assert {:cont, ^conn} = process_message(conn, nil, nil, sync_session: session)
+    end
+  end
+
+  describe "process_message/4 on {:sync_refill, ...}" do
+    # Started as a stream connecting now would be: this greeting names another model, so starting
+    # it tells the client to reload, which is how the test sees it started without a database.
+    test "tells the client to resync and starts a session in place of the one that asked" do
+      conn = prepared_greeting_conn()
+      old_session = held_sync_session_stub()
+      ref = Process.monitor(old_session)
+
+      send(self(), {:sync_refill, old_session, :gap_too_large})
+
+      assert {:cont, _conn, "session-1", 7, nil} =
+               process_message(conn, "session-1", 7, sync_session: old_session)
+
+      assert_received {:sync_resync, :gap_too_large}
+      assert_received {:sync_reload, :model_hash}
+      assert_receive {:sync_stop_received, ^old_session}
+      {:links, links} = Process.info(self(), :links)
+      refute old_session in links
+
+      send(old_session, :go)
+      assert_receive {:DOWN, ^ref, :process, ^old_session, :normal}
+    end
+
+    test "passes over one from a session the stream replaced" do
+      conn = prepared_greeting_conn()
+      replaced_session = spawn(fn -> :ok end)
+      session = sync_session_stub()
+
+      send(self(), {:sync_refill, replaced_session, :gap_too_large})
+
+      assert {:cont, ^conn} = process_message(conn, "session-1", 7, sync_session: session)
+
+      refute_received {:sync_resync, _reason}
+      refute_received {:sync_reload, _reason}
     end
   end
 
@@ -1574,13 +1627,19 @@ defmodule Hologram.Realtime.SSETest do
 
     test "stops the session that was serving the identity it replaced" do
       conn = Plug.Conn.fetch_query_params(prepared_test_conn())
-      old_session = sync_session_stub()
+      old_session = held_sync_session_stub()
       ref = Process.monitor(old_session)
 
       send(self(), {:identity_changed, "session-1", 8, "1.tag"})
 
       process_message(conn, "session-1", 7, sync_session: old_session)
 
+      # Unlinked while it is still alive: whatever it ends with is not this stream's business.
+      assert_receive {:sync_stop_received, ^old_session}
+      {:links, links} = Process.info(self(), :links)
+      refute old_session in links
+
+      send(old_session, :go)
       assert_receive {:DOWN, ^ref, :process, ^old_session, :normal}
     end
 

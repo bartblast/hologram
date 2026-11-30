@@ -29,6 +29,7 @@ defmodule Hologram.Sync.Session do
   alias Hologram.DB.QueryCache
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Mutation.Record
   alias Hologram.Policy.Edges
   alias Hologram.Sync.Catchup
   alias Hologram.Sync.Cursor
@@ -78,12 +79,12 @@ defmodule Hologram.Sync.Session do
   round never tells, reads it here, and claims it as final once what it reads after holds it. It
   defaults to reading the node's published limit.
 
-  `:policy_hash` is the hash of the rules this session judges rows by (see
-  `Hologram.Policy.hash/0`), taken once where the session is started and stamped on every place a
-  frame hands over: a place is a claim about what the client holds, and what it holds is what these
-  rules let it see. Taken once rather than read per frame, because the rules can change under a
-  running session - a live reload does that - and a place stamped with the new rules would vouch
-  for rows the old ones decided.
+  `:policy_hash` names the rules this session judges rows by, as a cursor names them (see
+  `Hologram.Policy.cursor_hash/0`), taken once where the session is started and stamped on every
+  place a frame hands over: a place is a claim about what the client holds, and what it holds is
+  what these rules let it see. Taken once rather than read per frame, because the rules can change
+  under a running session - a live reload does that - and a place stamped with the new rules would
+  vouch for rows the old ones decided.
 
   `:types_hash` is the hash of the entity types sync sends, whether the browser checks permissions
   and the model the rows are read under (see `Hologram.Sync.Cursor.types_hash/3`), taken where the
@@ -101,7 +102,11 @@ defmodule Hologram.Sync.Session do
   read as they stand, and the batches behind those values were applied before anything here was
   watching. Read where the replica is identified and handed over, rather than looked up here, since
   the process identifying the replica already reads the database for it. A first arrival's fill
-  reads the number again with its rows, and never names one below this.
+  reads the number again with its rows, and never names one below this. `:unread` when that
+  process couldn't read it, and the session reads it itself through `:read_applied_seq`, which
+  defaults to `Hologram.Mutation.Record.highest_confirmed_seq/1`, once it has joined the node's
+  sessions and before it tells anything: every batch confirmed before that read is in the rows read
+  after it, and one confirmed after reaches the session as a batch, whose own number raises it.
 
   A frame carries the place the client may resume from only once it holds a whole pot: mid-fill
   there is nothing coherent to resume from, and a place handed over early is a claim the client
@@ -117,17 +122,20 @@ defmodule Hologram.Sync.Session do
 
   `:read_gap` reads what a returning client missed - absent for one arriving with nothing, in which
   case every row it may see is sent. It answers what `Hologram.Sync.Catchup.gap/4` answers: the
-  effects since the client's place, or why it has to be sent everything again, which ends the session with `{:full_resync, reason}` so the
-  client comes back through the doors. Given one, the client keeps what it already holds and is told
-  what the gap changed of it. Handed over as a reader rather than as the effects, because the gap is
-  read only once the session has joined the node's sessions - a change committed before then is in
-  the gap, and one committed after reaches the session as a batch - and the read runs in this
-  process. Whether a gap can be had at all is decided before the session starts, since it is a
-  question about the log rather than about this client - the session's own read finding it can't
-  is the log having moved since, a gap that outgrew a replay or a deploy landing in between. A
-  batch read from a place below the edge read before the gap is passed over whenever it reaches
-  the session, as a first arrival's is: the gap holds it, and its rows can be older than the
-  catch-up's. Any other batch reaching the session during the catch-up is told after it.
+  effects since the client's place, or why it has to be sent everything again. Given the effects,
+  the client keeps what it already holds and is told what the gap changed of it. Given a reason,
+  the client is sent `{:sync_refill, session, reason}`, the session tells nothing more, and it
+  stops once the client sends `:sync_stop`, having started a session filling it in this one's
+  place. Handed over as a reader rather than as the effects, because the gap is read only once the
+  session has joined the node's sessions - a change committed before then is in the gap, and one
+  committed after reaches the session as a batch - and the read runs in this process. Whether a
+  gap can be had at all is decided before the session starts, since it is a question about the log
+  rather than about this client. The session's own read is the one that decides when the log moved
+  since, with a gap that outgrew a replay or a deploy landing in between, or when the pool turned
+  the stream's check away and nothing decided it before. A batch read from a place below the edge
+  read before the gap is passed over whenever it reaches the session, as a first arrival's is: the
+  gap holds it, and its rows can be older than the catch-up's. Any other batch reaching the session
+  during the catch-up is told after it.
 
   `:read_fill` reads what a client arriving with nothing is sent of one entity type, answering what
   `Hologram.Sync.Fill.read/4` answers, which it defaults to. Handed over as a reader for the same
@@ -207,6 +215,7 @@ defmodule Hologram.Sync.Session do
       read_fill: Keyword.get(opts, :read_fill, &Fill.read/4),
       read_gap: read_gap,
       read_ids: Keyword.get(opts, :read_ids, &Fill.read_ids/2),
+      read_applied_seq: Keyword.get(opts, :read_applied_seq, &Record.highest_confirmed_seq/1),
       read_part: Keyword.get(opts, :read_part, &Live.part/6),
       replica_id: Keyword.get(opts, :replica_id),
       resuming: resuming,
@@ -258,7 +267,7 @@ defmodule Hologram.Sync.Session do
         joined_final = state.read_final.()
         state = %{state | log_id: log_id, page_types: page_types(state.page)}
 
-        {:noreply, Pool.run(fn -> fill(state, edge, joined_final) end)}
+        {:noreply, Pool.run(fn -> fill(read_applied_seq(state), edge, joined_final) end)}
     end
   rescue
     # The frames and markers name the model the server runs, which a hold refuses to read. The
@@ -272,9 +281,9 @@ defmodule Hologram.Sync.Session do
     {:noreply, %{state | gate_ref: Gate.ask()}}
   end
 
-  # What the process reports of itself - to `:sys.get_status/1`, and in the report a crash or a
-  # cut writes - leaves out the values of the batch it was reading, which are every client's. A log
-  # is no place for them.
+  # What the process reports of itself - to `:sys.get_status/1`, and in the report a crash writes -
+  # leaves out the values of the batch it was reading, which are every client's. A log is no place
+  # for them.
   @impl GenServer
   def format_status(status), do: redact_message(status)
 
@@ -284,9 +293,13 @@ defmodule Hologram.Sync.Session do
 
   defp redact_message(status), do: status
 
+  # A cut is on purpose, so the session stops with a shutdown reason, which logs nothing: only a
+  # crash writes a report. The stream still ends - taken down by the link under Cowboy and Bandit
+  # over HTTP/2, and halted on the exit message under Bandit over HTTP/1 (see
+  # `Hologram.Realtime.SSE`) - and the client comes back through the doors.
   @impl GenServer
   def handle_info({:cut, reason}, state) do
-    {:stop, reason, state}
+    {:stop, shutdown_reason(reason), state}
   end
 
   def handle_info(:subscribe, state) do
@@ -399,8 +412,11 @@ defmodule Hologram.Sync.Session do
   #
   # Each type's rows are held as they go out. A set a row goes out with names every row of its
   # type the user may read when the row is read, and a row of a type read later can be gone or
-  # hidden by then and never reach the client - so the rows the sets name that the client never got
-  # are kept among the ones it was told to drop, and a later removal of a pair naming one is told.
+  # hidden by then and never reach the client - so once every type is read, the client is told to
+  # drop by id each row the sets named that it never got, taking the pairs naming it out. That tells
+  # it nothing it doesn't know: the set it was sent already named the row, and it is told once,
+  # whatever is written after. The rows stay among the dropped, so a later removal of a pair naming
+  # one is told, and a row readable again is handed over whole by the batch that made it so.
   defp fill(state, {edge_seq, _tx, _at} = edge, joined_final) do
     state = %{state | final_seq: max(edge_seq, joined_final), held_below: edge_seq, place: edge}
     synced_types = state.synced_types
@@ -422,11 +438,23 @@ defmodule Hologram.Sync.Session do
         end
       end)
 
-    pot =
-      Enum.reduce(named, filled.pot, fn {entity_type, packed_ids}, acc ->
-        {_held, not_held} = Held.split(acc.held, entity_type, packed_ids)
+    unsent =
+      named
+      |> Enum.sort_by(fn {entity_type, _packed_ids} -> entity_type end)
+      |> Enum.map(fn {entity_type, packed_ids} ->
+        {_held, not_held} = Held.split(filled.pot.held, entity_type, packed_ids)
 
-        Pot.drop(acc, entity_type, PackedIds.unpack(not_held))
+        ids =
+          not_held
+          |> PackedIds.unpack()
+          |> Enum.sort()
+
+        {entity_type, ids}
+      end)
+
+    pot =
+      Enum.reduce(unsent, filled.pot, fn {entity_type, ids}, acc ->
+        Pot.drop(acc, entity_type, ids)
       end)
 
     # The rows read are garbage now, and a session can sit idle for as long as its client stays,
@@ -435,7 +463,20 @@ defmodule Hologram.Sync.Session do
 
     # Read once every type is: what a save with a serial at or below it wrote may be in the rows of
     # some types and not in those read before it committed (see `trusts_held?/2`).
-    announce_all(%{filled | pot: pot, trust_edge: Oplog.last_serial()})
+    %{filled | pot: pot, trust_edge: Oplog.last_serial()}
+    |> drop_unsent(unsent)
+    |> announce_all()
+  end
+
+  # Told with no number: one would land the client's pending writes on the dropped rows, taking a
+  # pending create of such an id off its screen.
+  defp drop_unsent(state, unsent) do
+    unsent
+    |> Enum.flat_map(fn {entity_type, ids} ->
+      Enum.map(ids, &Frame.unsync_entity(&1, entity_type))
+    end)
+    |> Enum.chunk_every(Catchup.rows_per_frame())
+    |> Enum.reduce(state, &tell_client(&2, {:sync_deltas, nil, &1, nil, nil}))
   end
 
   # TODO: a client cut off mid-fill comes back with no place and is filled from nothing, though it
@@ -520,6 +561,7 @@ defmodule Hologram.Sync.Session do
   # rest are told after the catch-up (see `trusts_held?/2`).
   defp catch_up(state) do
     :ok = Sessions.register(state.actor_user_id)
+    state = read_applied_seq(state)
 
     case state.read_edge.() do
       nil -> cut(state, {:shutdown, :edge_gone})
@@ -541,8 +583,19 @@ defmodule Hologram.Sync.Session do
         |> caught_up(edge, joined_final)
 
       {:full_resync, reason} ->
-        cut(held, {:full_resync, reason})
+        refill(held, reason)
     end
+  end
+
+  # A client the gap can't catch up is sent everything again, by a session the stream starts in
+  # this one's place, as on a change of identity - so it is told without coming back through the
+  # doors. This one tells nothing more from here, and stops once the stream asks it to (see
+  # `handle_info(:sync_stop, state)`): ending on its own, it would take down a stream that doesn't
+  # trap exits, through the link between them.
+  defp refill(state, reason) do
+    send(state.outbox.client, {:sync_refill, self(), reason})
+
+    %{state | cut: {:refill, reason}}
   end
 
   defp read_held(state) do
@@ -754,6 +807,10 @@ defmodule Hologram.Sync.Session do
     %{state | cut: reason}
   end
 
+  defp shutdown_reason(:normal), do: :normal
+  defp shutdown_reason({:shutdown, _reason} = reason), do: reason
+  defp shutdown_reason(reason), do: {:shutdown, reason}
+
   # Every frame and marker goes out through the outbox, which encodes it for the client's stream and
   # waits while the client is behind (see `Hologram.Sync.Outbox`).
   #
@@ -809,6 +866,15 @@ defmodule Hologram.Sync.Session do
   defp holds_a_whole_pot?(state) do
     state.resuming or MapSet.member?(state.announced, :all)
   end
+
+  # The number the stream couldn't read (see `:applied_seq` in the moduledoc), read once the
+  # session has joined the node's sessions, so a batch confirmed after the read reaches it as a
+  # batch. Read before anything compares against it, since `:unread` would outrank every number.
+  defp read_applied_seq(%{applied_seq: :unread} = state) do
+    %{state | applied_seq: state.replica_id && state.read_applied_seq.(state.replica_id)}
+  end
+
+  defp read_applied_seq(state), do: state
 
   # Nil is "no number", never zero: a replica that has had nothing applied and one this stream
   # cannot name are both spoken of by saying nothing.
@@ -944,7 +1010,8 @@ defmodule Hologram.Sync.Session do
   defp read_ids(state, entity_type), do: state.read_ids.(entity_type, state.actor_user_id)
 
   # The rows of the given type the client is sent whole: every one its user may read, bar the ones
-  # the lens keeps from it, with their sets left without them.
+  # the lens keeps from it, with their sets left without them - and a set new since left empty, so
+  # the fill's sets name only rows the client was told of.
   defp read_rows(%{lens: nil} = state, entity_type, synced_types) do
     state.read_fill.(entity_type, state.actor_user_id, state.replica_id, synced_types)
   end
