@@ -425,13 +425,13 @@ describe("LocalDatabase", () => {
       it("is the row's updated number", () => {
         put({id: "t1", server_created_seq: 3, server_updated_seq: 5});
 
-        assert.equal(seq(), "5");
+        assert.strictEqual(seq(), "5");
       });
 
       it("is the created number of a row never updated", () => {
         put({id: "t1", server_created_seq: 3, server_updated_seq: null});
 
-        assert.equal(seq(), "3");
+        assert.strictEqual(seq(), "3");
       });
 
       it("is the number waiting beside the row, when it has one", () => {
@@ -440,7 +440,7 @@ describe("LocalDatabase", () => {
         put({id: "t1", server_created_seq: 3, server_updated_seq: 4});
         put({id: "t1", server_created_seq: 3, server_updated_seq: 9});
 
-        assert.equal(seq(), "9");
+        assert.strictEqual(seq(), "9");
       });
 
       it("is the number a page showed, when it is above the final point", () => {
@@ -449,7 +449,7 @@ describe("LocalDatabase", () => {
         const row = {id: "t1", server_created_seq: 3, server_updated_seq: 9};
         LocalDatabase.putRow(TASK, LocalDatabase.carryNumbers(TASK, row));
 
-        assert.equal(seq(), "9");
+        assert.strictEqual(seq(), "9");
       });
 
       it("keeps the digits of a number past 2^53", () => {
@@ -458,7 +458,7 @@ describe("LocalDatabase", () => {
           server_updated_seq: "9007199254740993",
         });
 
-        assert.equal(seq(), "9007199254740993");
+        assert.strictEqual(seq(), "9007199254740993");
       });
 
       it("is null for a row with no number, or none held", () => {
@@ -475,7 +475,7 @@ describe("LocalDatabase", () => {
         assert.isNull(seq());
 
         LocalDatabase.unmarkCarried(TASK, "t1");
-        assert.equal(seq(), "5");
+        assert.strictEqual(seq(), "5");
       });
 
       it("is null for a row another tab kept from before a refill", () => {
