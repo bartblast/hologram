@@ -258,7 +258,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
     end
 
     test "reports a removed op" do
-      assert report(@ops_body, edit(@ops_body, "create_entity MyApp.Tag\n", "")) ==
+      assert report(@ops_body, edit(@ops_body, "create_entity MyApp.Tag", "")) ==
                [{:edited, @version, @path}]
     end
 
@@ -329,11 +329,15 @@ defmodule Hologram.Migration.HistoryCheckTest do
         \"\"\"\
         """)
 
+      # The body has the line endings of this file, which a Windows checkout may hold as CRLF.
       migration = migration(body)
-      crlf_migration = %{migration | source: String.replace(migration.source, "\n", "\r\n")}
+      lf_source = String.replace(migration.source, "\r\n", "\n")
 
-      assert changed([record(migration)], [crlf_migration], @hologram_version) == []
-      assert changed([record(crlf_migration)], [migration], @hologram_version) == []
+      lf_migration = %{migration | source: lf_source}
+      crlf_migration = %{migration | source: String.replace(lf_source, "\n", "\r\n")}
+
+      assert changed([record(lf_migration)], [crlf_migration], @hologram_version) == []
+      assert changed([record(crlf_migration)], [lf_migration], @hologram_version) == []
     end
 
     test "reports a line break edited to an escaped one of another kind" do
