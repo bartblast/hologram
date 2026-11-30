@@ -5,7 +5,7 @@ defmodule Hologram.Test.ScratchDatabaseCase do
   # see each other's work, and statements that refuse to run inside a transaction. The
   # sandboxed DatabaseCase wraps each test in one never-committed transaction, which puts
   # all three structurally out of its reach. Every test here gets a database of its own,
-  # created from template0 before it runs and dropped after it, so "virgin" and "absent"
+  # created UTF8 from template0 before it runs and dropped after it, so "virgin" and "absent"
   # are literally true and nothing a test leaves behind - a session lock held by a dead
   # actor, a half-built index, a straggler session - reaches the next test.
   #
@@ -59,7 +59,11 @@ defmodule Hologram.Test.ScratchDatabaseCase do
     quoted_database = Mapper.quote_identifier(database)
 
     with_maintenance_connection(fn connection ->
-      Postgrex.query!(connection, "CREATE DATABASE #{quoted_database} TEMPLATE template0", [])
+      Postgrex.query!(
+        connection,
+        "CREATE DATABASE #{quoted_database} TEMPLATE template0 ENCODING 'UTF8'",
+        []
+      )
     end)
 
     on_exit(fn ->
