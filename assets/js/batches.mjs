@@ -623,9 +623,9 @@ export default class Batches {
           // The stream is restarted so the server serves the NEW replica - the one this stream was
           // opened for is the refused one, and its frames would name no watermark, which is what
           // stops this client applying its own writes twice. The batch keeps its number: nothing
-          // has been recorded against the new identity, so any number is free under it. If an
-          // earlier send landed, the server finds its record by the batch's id, and its answer says
-          // the record is another replica's (see settle).
+          // has been recorded against a pair minted for this render. If an earlier send landed, the
+          // server finds its record by the batch's id, and its answer says the record is another
+          // replica's (see settle).
           //
           // Once per backoff: a batch refused again under the pair it switched to waits for the
           // retry timer, which lets it switch again (see #scheduleRetry). Every handshake hands the

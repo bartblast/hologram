@@ -114,8 +114,11 @@ defmodule Hologram.Mutation do
   defp apply_batch(envelope, raw, server_struct) do
     record_actor_id = Auth.canonical_id(server_struct.user_id)
 
-    case recorded_answer(envelope, record_actor_id) do
-      nil -> apply_new_batch(envelope, raw, server_struct, record_actor_id)
+    with nil <- recorded_answer(envelope, record_actor_id),
+         :ok <- check_clocks(envelope.writes) do
+      apply_new_batch(envelope, raw, server_struct, record_actor_id)
+    else
+      {:rejected, index, reason} -> {:ok, rejection(index, reason)}
       answer -> answer
     end
   end
@@ -391,8 +394,10 @@ defmodule Hologram.Mutation do
     end
   end
 
-  # Checked before anything runs, against the writes as a whole - a stamp the server cannot vouch
-  # for refuses the batch and names the write that carried it.
+  # Checked before anything is claimed or written, against the writes as a whole - a stamp the server
+  # cannot vouch for refuses the batch and names the write that carried it. The batch's record is
+  # asked first: a resend can meet a server whose clock is behind that of the one that applied it,
+  # and refusing it there would tell the browser that a change already saved was lost.
   defp check_clocks(writes) do
     writes
     |> Enum.with_index()
@@ -638,15 +643,12 @@ defmodule Hologram.Mutation do
   end
 
   defp parse_and_apply(raw, server_struct) do
-    with {:ok, envelope} <- parse(raw),
-         :ok <- check_clocks(envelope.writes) do
-      apply_batch(envelope, raw, server_struct)
-    else
+    case parse(raw) do
+      {:ok, envelope} ->
+        apply_batch(envelope, raw, server_struct)
+
       {:invalid, message} ->
         {:invalid, message}
-
-      {:rejected, index, reason} ->
-        {:ok, rejection(index, reason)}
 
       {:refused, envelope, index, violations} ->
         refuse_unread(envelope, raw, server_struct, index, violations)
