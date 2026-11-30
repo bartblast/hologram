@@ -23,6 +23,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Policy.Edges
   alias Hologram.Query.Stage
   alias Hologram.Realtime.SSE
+  alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Carry
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Fill
@@ -34,6 +35,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Sync.PackedIds
   alias Hologram.Sync.PageTypes
   alias Hologram.Sync.Pool
+  alias Hologram.Sync.Request
   alias Hologram.Sync.Session
   alias Hologram.Sync.Sessions
   alias Hologram.Sync.Subscription
@@ -3038,7 +3040,35 @@ defmodule Hologram.Sync.SessionTest do
     end
 
     defp ask(session, ops) do
-      send(session, {:sync_request, :sys.get_state(session).token, ops})
+      send(session, {:sync_request, :sys.get_state(session).token, encode(ops)})
+    end
+
+    # The request a browser asking for the given ops has its session handed.
+    defp encode(ops) do
+      {:ok, request} =
+        ops
+        |> Enum.map(&spell/1)
+        |> Request.encode()
+
+      request
+    end
+
+    # What a request for the given ops counts for while it waits.
+    defp size(ops) do
+      ops
+      |> encode()
+      |> Request.size()
+    end
+
+    defp spell({:release, key}), do: ["release", key]
+
+    defp spell({:subscribe, key, module, field, args}) do
+      spelled_args =
+        args
+        |> Serializer.serialize!()
+        |> Jason.decode!()
+
+      ["subscribe", key, module, field, spelled_args]
     end
 
     # Reads nothing, and tells the test of each read.
@@ -3076,7 +3106,7 @@ defmodule Hologram.Sync.SessionTest do
 
       {:messages, messages} = Process.info(self(), :messages)
 
-      assert Enum.map(messages, &elem(&1, 0)) == [:sync_deltas, :sync_query]
+      assert Enum.map(messages, &elem(&1, 0)) == [:sync_deltas, :sync_query, :sync_requests_run]
     end
 
     test "hands over only the rows the client doesn't hold" do
@@ -3278,7 +3308,7 @@ defmodule Hologram.Sync.SessionTest do
     test "drops what is asked of another session" do
       session = start_lazy_session!(read_query: spied_read())
 
-      send(session, {:sync_request, "other_token", [subscribe(LazyModule, "all")]})
+      send(session, {:sync_request, "other_token", encode([subscribe(LazyModule, "all")])})
 
       assert :sys.get_state(session).queries == %{}
       refute_received {:read_query, _read_term}
@@ -3300,7 +3330,7 @@ defmodule Hologram.Sync.SessionTest do
         )
 
       assert_receive {:sync_session, token}
-      send(session, {:sync_request, token, [subscribe(LazyModule, "all")]})
+      send(session, {:sync_request, token, encode([subscribe(LazyModule, "all")])})
       refute_receive {:read_query, _read_term}, 50
 
       send(session, :release_read)
@@ -3348,13 +3378,68 @@ defmodule Hologram.Sync.SessionTest do
         )
 
       assert_receive {:sync_session, token}
-      send(session, {:sync_request, token, [subscribe(LazyModule, "all")]})
+      send(session, {:sync_request, token, encode([subscribe(LazyModule, "all")])})
       refute_receive {:read_query, _read_term}, 50
 
       send(session, :release_read)
 
       assert_receive {:sync_synced, :all, _cursor, _final_seq}
       assert_receive {:sync_query, {:ready, _key, _ids, nil}}
+    end
+
+    test "tells the stream the size of the requests it ran" do
+      session = start_lazy_session!(read_query: spied_read())
+      ops = [subscribe(LazyModule, "all")]
+
+      ask(session, ops)
+
+      size = size(ops)
+      assert_receive {:sync_requests_run, ^session, ^size}
+    end
+
+    test "tells the stream the size of requests that waited once it ran them" do
+      {:ok, edge} = Agent.start_link(fn -> nil end)
+
+      session =
+        start_session!(
+          read_edge: fn -> Agent.get(edge, & &1) end,
+          read_query: spied_read(),
+          synced_types: [LazyModule, Module2]
+        )
+
+      ops_1 = [subscribe(named("a"), "named", ["a"])]
+      ops_2 = [{:release, key(named("a"))}]
+
+      ask(session, ops_1)
+      ask(session, ops_2)
+
+      :sys.get_state(session)
+      refute_received {:sync_requests_run, _session, _size}
+
+      Agent.update(edge, fn _edge -> {at_seq(0), @log_id} end)
+
+      size = size(ops_1) + size(ops_2)
+      assert_receive {:sync_requests_run, ^session, ^size}
+    end
+
+    test "tells the stream the size of a request made to another session" do
+      session = start_lazy_session!()
+      ops = [subscribe(LazyModule, "all")]
+
+      send(session, {:sync_request, "other_token", encode(ops)})
+
+      size = size(ops)
+      assert_receive {:sync_requests_run, ^session, ^size}
+    end
+
+    test "refuses arguments that can't be read" do
+      session = start_lazy_session!(read_query: spied_read())
+
+      key = key(named("a"))
+      {:ok, request} = Request.encode([["subscribe", key, inspect(Catalog), "named", "my_args"]])
+      send(session, {:sync_request, :sys.get_state(session).token, request})
+
+      assert_receive {:sync_query, {:refused, ^key, :stale}}
     end
 
     test "refuses a query the field doesn't build" do

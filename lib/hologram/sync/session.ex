@@ -53,6 +53,7 @@ defmodule Hologram.Sync.Session do
   alias Hologram.Sync.Pool
   alias Hologram.Sync.Pot
   alias Hologram.Sync.ReadEdge
+  alias Hologram.Sync.Request
   alias Hologram.Sync.Sessions
   alias Hologram.Sync.Subscription
   alias Hologram.Sync.Verdicts
@@ -199,7 +200,7 @@ defmodule Hologram.Sync.Session do
       actor_user_id: Keyword.get(opts, :actor_user_id),
       announced: MapSet.new(),
       applied_seq: Keyword.get(opts, :applied_seq),
-      # What the client asked before the fill or the catch-up ended, one list per request, the latest
+      # What the client asked before the fill or the catch-up ended, as encoded requests, the latest
       # first (see `run_client_ops/1`).
       client_ops: [],
       cut: nil,
@@ -327,7 +328,7 @@ defmodule Hologram.Sync.Session do
     %{status | message: {:live, :redacted}}
   end
 
-  defp redact_message(%{message: {:sync_request, _token, _ops}} = status) do
+  defp redact_message(%{message: {:sync_request, _token, _request}} = status) do
     %{status | message: {:sync_request, :redacted}}
   end
 
@@ -410,13 +411,15 @@ defmodule Hologram.Sync.Session do
 
   # What the client asks of the session (see `run_op/2`). One made to another session, by the token
   # it carries, is dropped: the client asks again of the session whose token it hears.
-  def handle_info({:sync_request, token, _ops}, state)
+  def handle_info({:sync_request, token, request}, state)
       when token != state.token or state.cut != nil do
+    tell_requests_run(state, [request])
+
     {:noreply, state}
   end
 
-  def handle_info({:sync_request, _token, ops}, state) do
-    %{state | client_ops: [ops | state.client_ops]}
+  def handle_info({:sync_request, _token, request}, state) do
+    %{state | client_ops: [request | state.client_ops]}
     |> run_client_ops()
     |> noreply_sleeping_when_idle()
   end
@@ -833,12 +836,12 @@ defmodule Hologram.Sync.Session do
 
   defp run_client_ops(state) do
     if MapSet.member?(state.announced, :all) do
-      ops =
-        state.client_ops
-        |> Enum.reverse()
-        |> Enum.concat()
+      requests = Enum.reverse(state.client_ops)
 
-      Pool.run(fn -> Enum.reduce(ops, %{state | client_ops: []}, &run_op/2) end)
+      ran = Pool.run(fn -> Enum.reduce(requests, %{state | client_ops: []}, &run_request/2) end)
+      tell_requests_run(state, state.client_ops)
+
+      ran
     else
       state
     end
@@ -848,10 +851,10 @@ defmodule Hologram.Sync.Session do
 
   # One of the things a client asks:
   #
-  #   * `{:subscribe, key, module, field, args}` - to be answered the lazy query with the given key,
-  #     which the given derived field of the given component or page module runs given the values of
-  #     its arguments (see `Hologram.Sync.Subscription.rebuild/5`). The module and the field are
-  #     strings. One already open is read and answered again.
+  #   * `{:subscribe, key, module, field, encoded_args}` - to be answered the lazy query with the
+  #     given key, which the given derived field of the given component or page module runs given
+  #     the values of its arguments (see `Hologram.Sync.Subscription.rebuild/5`). The module and the
+  #     field are strings. One already open is read and answered again.
   #
   #   * `{:release, key}` - to have the query with the given key closed. The rows it brought stay
   #     held.
@@ -861,8 +864,9 @@ defmodule Hologram.Sync.Session do
     %{state | queries: Map.delete(state.queries, key)}
   end
 
-  defp run_op({:subscribe, key, module, field, args}, state) do
+  defp run_op({:subscribe, key, module, field, encoded_args}, state) do
     with :ok <- check_subscribable(state, key),
+         args = Request.decode_args(encoded_args),
          {:ok, term} <-
            Subscription.rebuild(key, module, field, args,
              actor_user_id: state.actor_user_id,
@@ -883,6 +887,13 @@ defmodule Hologram.Sync.Session do
     else
       {:refused, reason} -> refuse_query(state, key, reason)
     end
+  end
+
+  # Decoded only now, since a request takes more memory decoded (see `Hologram.Sync.Request`).
+  defp run_request(request, state) do
+    request
+    |> Request.decode()
+    |> Enum.reduce(state, &run_op/2)
   end
 
   # A client built against an older model spells its queries in that model's names, so no key of its
@@ -929,6 +940,18 @@ defmodule Hologram.Sync.Session do
     |> send_news(news, %{}, claim, %{})
     |> send_unsent(nil, nil)
     |> tell_client({:sync_query, {:ready, key, query.root_ids, claim}})
+  end
+
+  # The stream lets only so much wait for the session to run (see `forward_sync_request/4` in
+  # `Hologram.Realtime.SSE`). A request dropped for its token is told too, since the stream counted
+  # it.
+  defp tell_requests_run(state, requests) do
+    size =
+      requests
+      |> Enum.map(&Request.size/1)
+      |> Enum.sum()
+
+    send(state.outbox.client, {:sync_requests_run, self(), size})
   end
 
   # The session ends once what is already queued ahead of the message has been read, so every
