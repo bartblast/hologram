@@ -31,6 +31,15 @@ export default class Mutations {
     };
   }
 
+  // The envelope's JSON as bytes, since a browser adds a content type to a string and none to
+  // bytes. The host's Plug.Parsers leaves a body without one unread, whatever it is configured with,
+  // so the server's mutation endpoint reads it, with a limit of its own.
+  static encodePayload(batch) {
+    return new TextEncoder().encode(
+      Utils.stringifyWellFormed($.buildPayload(batch)),
+    );
+  }
+
   // Answers what the server said about a batch, in one of three shapes:
   //
   //   {status: "confirmed", dropped, kept} - applied; dropped names the values that LOST and
@@ -63,10 +72,9 @@ export default class Mutations {
     const opts = {
       method: "POST",
       headers: {
-        "Content-Type": "application/json",
         "X-Csrf-Token": globalThis.Hologram.csrfToken,
       },
-      body: Utils.stringifyWellFormed($.buildPayload(batch)),
+      body: $.encodePayload(batch),
       signal: controller.signal,
     };
 

@@ -12,6 +12,7 @@ defmodule Hologram.ControllerMutationTest do
   alias Hologram.DB.EntityOperations
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Mutation.Body
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
   alias Hologram.Runtime.CSRFProtection
@@ -23,6 +24,18 @@ defmodule Hologram.ControllerMutationTest do
   alias Hologram.Test.Fixtures.Entity.Module20
   alias Hologram.Test.Fixtures.Mutation.Module1, as: MutationModule1
   alias Hologram.Test.Fixtures.Mutation.Module2, as: MutationModule2
+
+  defmodule StalledAdapter do
+    @spec read_req_body(any, keyword) :: {:more, binary, any}
+    def read_req_body(state, _opts) do
+      send(self(), :body_read)
+
+      {:more, "{", state}
+    end
+
+    @spec send_resp(any, Plug.Conn.status(), Plug.Conn.headers(), iodata) :: {:ok, iodata, any}
+    def send_resp(state, _status, _headers, body), do: {:ok, body, state}
+  end
 
   @unmasked_csrf_token CSRFProtection.generate_unmasked_token()
   @masked_csrf_token CSRFProtection.get_masked_token(@unmasked_csrf_token)
@@ -125,12 +138,16 @@ defmodule Hologram.ControllerMutationTest do
 
   # Names the session's user unless the batch says otherwise, as a tab serving that user does.
   defp post_batch(raw, session \\ @anonymous_session, opts \\ []) do
-    raw = Map.put_new(raw, "actor_user_id", Auth.owner_key(session[:hologram_user_id]))
+    raw
+    |> Map.put_new("actor_user_id", Auth.owner_key(session[:hologram_user_id]))
+    |> Jason.encode!()
+    |> post_body(session, opts)
+  end
 
+  defp post_body(body, session \\ @anonymous_session, opts \\ []) do
     :post
-    |> Plug.Test.conn("/hologram/mutation", "")
+    |> Plug.Test.conn("/hologram/mutation", body)
     |> Plug.Test.init_test_session(session)
-    |> Map.put(:body_params, raw)
     |> put_csrf_header(Keyword.get(opts, :csrf_token, @masked_csrf_token))
     |> handle_mutation_request()
   end
@@ -444,6 +461,76 @@ defmodule Hologram.ControllerMutationTest do
       assert conn.state == :sent
       assert conn.status == 400
       assert conn.resp_body == "writes must be a list"
+    end
+
+    test "answers a body that is no JSON object as a bad request" do
+      conn = post_body("[1]")
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 400
+      assert conn.resp_body == "body must be a JSON object"
+    end
+
+    test "answers a body over the limit as too large, naming the identity" do
+      conn = post_body(String.duplicate("a", Body.max_batch_size() + 100_000))
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 413
+      assert conn.resp_body == "Content Too Large"
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [
+               identity_tag_of(@anonymous_session)
+             ]
+    end
+
+    test "answers a body that stopped arriving as a timeout" do
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram/mutation", "")
+        |> Plug.Test.init_test_session(@anonymous_session)
+        |> put_csrf_header(@masked_csrf_token)
+        |> Map.put(:adapter, {StalledAdapter, nil})
+        |> handle_mutation_request()
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 408
+      assert conn.resp_body == "Request Timeout"
+    end
+
+    # The upload can take minutes, and the session may change meanwhile.
+    test "reads the body before it fetches the session" do
+      test_pid = self()
+
+      fetch_session = fn conn ->
+        send(test_pid, :session_fetched)
+
+        conn
+      end
+
+      :post
+      |> Plug.Test.conn("/hologram/mutation", "")
+      |> Plug.Test.init_test_session(@anonymous_session)
+      |> put_csrf_header(@masked_csrf_token)
+      |> Plug.Conn.put_private(:plug_session_fetch, fetch_session)
+      |> Map.put(:adapter, {StalledAdapter, nil})
+      |> handle_mutation_request()
+
+      assert {:messages, [:body_read, :session_fetched | _rest]} = Process.info(self(), :messages)
+    end
+
+    test "refuses a body over the limit with no CSRF token as forbidden" do
+      conn =
+        "a"
+        |> String.duplicate(Body.max_batch_size() + 100_000)
+        |> post_body(@anonymous_session, csrf_token: nil)
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 403
+      assert conn.resp_body == "Forbidden"
     end
 
     test "refuses a batch with no CSRF token" do

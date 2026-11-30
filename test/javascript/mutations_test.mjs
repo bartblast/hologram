@@ -30,6 +30,9 @@ describe("Mutations", () => {
       ],
     };
 
+    const sentBody = () =>
+      new TextDecoder().decode(fetchStub.firstCall.args[1].body);
+
     const responding = (body, status = 200, identityTag = null) =>
       (fetchStub = sinon.stub(globalThis, "fetch").resolves({
         headers: new Headers(
@@ -71,9 +74,21 @@ describe("Mutations", () => {
       assert.equal(fetchStub.firstCall.args[1].method, "POST");
 
       assert.deepStrictEqual(fetchStub.firstCall.args[1].headers, {
-        "Content-Type": "application/json",
         "X-Csrf-Token": "test-csrf-token-123",
       });
+    });
+
+    // A string body would go out as text/plain, which the host's Plug.Parsers could refuse.
+    it("sends the body as bytes", async () => {
+      responding({dropped: {}, status: "confirmed"});
+
+      await Mutations.send({...batch, writes: [{data: {title: "zażółć"}}]});
+
+      assert.instanceOf(fetchStub.firstCall.args[1].body, Uint8Array);
+
+      assert.deepStrictEqual(JSON.parse(sentBody()).writes, [
+        {data: {title: "zażółć"}},
+      ]);
     });
 
     // The identity is whatever pair the browser is presenting - the page's on a first visit, the
@@ -83,7 +98,7 @@ describe("Mutations", () => {
 
       await Mutations.send(batch);
 
-      assert.deepStrictEqual(JSON.parse(fetchStub.firstCall.args[1].body), {
+      assert.deepStrictEqual(JSON.parse(sentBody()), {
         actor_user_id: "i42",
         batch_id: "4fXPgrMlrHtYA9xPEmAuCe",
         instance_id: "test-instance-id",
@@ -101,7 +116,7 @@ describe("Mutations", () => {
 
       await Mutations.send({...batch, actorUserId: null});
 
-      const body = JSON.parse(fetchStub.firstCall.args[1].body);
+      const body = JSON.parse(sentBody());
 
       assert.property(body, "actor_user_id");
       assert.isNull(body.actor_user_id);
@@ -117,10 +132,9 @@ describe("Mutations", () => {
         ],
       });
 
-      assert.deepStrictEqual(
-        JSON.parse(fetchStub.firstCall.args[1].body).writes,
-        [{data: {n: "9007199254740993"}, deltas: {m: "-9007199254740993"}}],
-      );
+      assert.deepStrictEqual(JSON.parse(sentBody()).writes, [
+        {data: {n: "9007199254740993"}, deltas: {m: "-9007199254740993"}},
+      ]);
     });
 
     // A batch queued before the browser mended these holds the surrogate as it was typed, and the
@@ -133,7 +147,7 @@ describe("Mutations", () => {
         writes: [{data: {title: "a\uD800b"}}],
       });
 
-      const {body} = fetchStub.firstCall.args[1];
+      const body = sentBody();
 
       assert.notInclude(body.toLowerCase(), "\\ud800");
 
