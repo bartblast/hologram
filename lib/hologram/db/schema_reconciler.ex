@@ -111,8 +111,9 @@ defmodule Hologram.DB.SchemaReconciler do
   system_schema_version/1, which reads the context's optional :system_upgrades). A database with
   only one of the two schemas raises as having no marker once a marker left in it passes the app,
   env and managed-by checks. It never upgrades the system tables of a database it finds managed -
-  that is upgrade_system_tables!/1, which reconcile/1 runs next in the same transaction. In the dev env, the messages of the states
-  mix holo.db.reset clears name it: the Hologram schemas without a marker and the newer layout.
+  that is upgrade_system_tables!/1, which reconcile/1 runs next in the same transaction. In the
+  dev env, the messages of the states mix holo.db.reset clears name it: the Hologram schemas
+  without a marker and the newer layout.
   """
   @spec ensure_managed!(%{atom => any}) :: :claimed | :managed
   def ensure_managed!(context) do
