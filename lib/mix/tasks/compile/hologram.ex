@@ -368,14 +368,46 @@ defmodule Mix.Tasks.Compile.Hologram do
       # The graph answers module questions from the module info PLT of the compile at hand.
       call_graph = %{cache.call_graph | module_info_plt: new_module_info_plt}
 
+      changed_modules =
+        module_digests_diff.added_modules ++
+          module_digests_diff.removed_modules ++ module_digests_diff.edited_modules
+
+      changed_entity_types =
+        list_changed_entity_types(
+          changed_modules,
+          new_module_info_plt,
+          old_module_info_plt,
+          previous_infos
+        )
+
+      # The modules whose own beams are unchanged but whose IR a change of an entity type can change
+      # (see CallGraph.list_struct_dependents/4). Read before the patch, like the pages below, and
+      # while the IR of the last compile is kept.
+      struct_dependents =
+        CallGraph.list_struct_dependents(
+          call_graph,
+          cache.ir_plt,
+          changed_entity_types,
+          changed_modules
+        )
+
+      # What the IR, the graph and the encodings are brought in line with. Everything read from the
+      # beams alone goes by the diff of the beams.
+      ir_diff = put_struct_dependents(module_digests_diff, struct_dependents)
+
       # Before the patch, while the removed and edited modules still have their vertices and their
       # callers: every way a page's bundle depends on a module is a path to that module, so the
       # pages whose bundles can change are the ones these modules reach back to. Added modules need
-      # no walk of their own, since a new module is only reachable through an edited one.
+      # no walk of their own, since a new module is only reachable through an edited one, except the
+      # entity types: a module that names one before it exists is rebuilt without an edit. The modules
+      # that depend on a changed entity type's struct need none, since each has an edge to the type,
+      # its derived Inspect implementation included.
       reaching_modules =
         CallGraph.list_modules_reaching(
           call_graph,
-          module_digests_diff.removed_modules ++ module_digests_diff.edited_modules
+          module_digests_diff.removed_modules ++
+            module_digests_diff.edited_modules ++
+            changed_entity_types
         )
 
       # The walk below starts from the pages and reads each page's layout.
@@ -384,22 +416,23 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       component_modules = list_component_modules(new_module_info_plt, opts)
 
-      # The IR of every removed and edited module is dropped, whether or not the graph holds the
-      # module: the IR PLT keeps the templatables' IR between compiles, and an edited component no
-      # page reaches is read again by the prop usage validation. The IR this compile reads is built
-      # as it is asked for: the modules the patch rebuilds first, then the ones the walk reaches,
-      # then the templatables and what the entry files read.
+      # The IR of every removed and edited module is dropped, the modules that depend on a changed
+      # entity type's struct among them, whether or not the graph holds the module: the IR PLT keeps
+      # the templatables' IR between compiles, and an edited component no page reaches is read again
+      # by the prop usage validation. The IR this compile reads is built as it is asked for: the
+      # modules the patch rebuilds first, then the ones the walk reaches, then the templatables and
+      # what the entry files read.
       ir_plt =
         Compiler.delete_module_ir(
           cache.ir_plt,
-          module_digests_diff.removed_modules ++ module_digests_diff.edited_modules
+          ir_diff.removed_modules ++ ir_diff.edited_modules
         )
 
       # The graph holds the modules the pages, the runtime and the broadcast callers reach, no more
       # (see Hologram.Compiler.build_reach!/3), so only the modules of the diff it holds or must
       # come to hold are patched. On a build into an empty build dir those are the pages and the
       # broadcast callers, from which the walk grows the graph.
-      graph_diff = CallGraph.narrow_diff(call_graph, module_digests_diff)
+      graph_diff = CallGraph.narrow_diff(call_graph, ir_diff)
 
       Compiler.build_missing_ir!(ir_plt, graph_diff.edited_modules ++ graph_diff.added_modules)
 
@@ -700,7 +733,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       # Hologram.Compiler.Cache): each reachable function's JavaScript is produced once and read back
       # by every entry file that needs it, in this compile and the next ones. What a function's
       # JavaScript depends on besides its module's IR is compared with what the kept encodings were
-      # made with; while it holds, only the edited modules' functions are encoded again.
+      # made with; while it holds, only the functions of the edited modules and of the ones that
+      # depend on a changed entity type's struct are encoded again.
       encoding_inputs = %{
         async_mfas: async_mfas,
         client_stacktraces?: Hologram.client_stacktraces?()
@@ -708,7 +742,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       encode_plt =
         cache.encode_plt
-        |> patch_encode_plt(cache.encoding_inputs, encoding_inputs, module_digests_diff)
+        |> patch_encode_plt(cache.encoding_inputs, encoding_inputs, ir_diff)
         |> Compiler.delete_module_encodings(
           dropped_modules ++ module_digests_diff.removed_modules
         )
@@ -1880,18 +1914,31 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   defp held_impls_changed?(_kept_data_layer, _kept_pages, _kept_walks, _new_impls), do: true
 
+  # The changed modules that are an entity type now or were one before this compile.
+  defp list_changed_entity_types(
+         changed_modules,
+         module_info_plt,
+         old_module_info_plt,
+         previous_infos
+       ) do
+    Enum.filter(changed_modules, fn module ->
+      entity_info?(PLT.get(module_info_plt, module)) or
+        entity_info?(previous_info(module, old_module_info_plt, previous_infos))
+    end)
+  end
+
+  defp entity_info?({:ok, %{entity?: entity?}}), do: entity?
+
+  defp entity_info?(_module_info), do: false
+
   # The protocol implementations this compile brought: the added modules that are one, and the
   # edited ones that implement another protocol than before or none did, since a walk dispatching
   # their protocol can't have entered them. `defimpl A.B, for: C` and `defimpl A, for: B.C` are one
-  # module. What an edited module was is in the entries a warm compile replaced, or in the dump a
-  # cold one diffed against.
+  # module.
   defp list_new_impls(module_digests_diff, module_info_plt, old_module_info_plt, previous_infos) do
     edited_to_new_protocol =
       Enum.filter(module_digests_diff.edited_modules, fn module ->
-        previous_info =
-          with :error <- Map.fetch(previous_infos, module) do
-            PLT.get(old_module_info_plt, module)
-          end
+        previous_info = previous_info(module, old_module_info_plt, previous_infos)
 
         info_protocol(previous_info) != info_protocol(PLT.get(module_info_plt, module))
       end)
@@ -1909,6 +1956,14 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp info_protocol({:ok, %{implemented_protocol: protocol}}), do: protocol
 
   defp info_protocol(_module_info), do: nil
+
+  # What a changed module was before this compile: the entry a warm compile replaced, or the one in
+  # the dump a cold compile diffed against.
+  defp previous_info(module, old_module_info_plt, previous_infos) do
+    with :error <- Map.fetch(previous_infos, module) do
+      PLT.get(old_module_info_plt, module)
+    end
+  end
 
   # The kept walks of the implementations of the types each kept page holds through rows (see
   # Hologram.Compiler.fold_held_impls/5), without the walks of a page one of whose walks reached or
@@ -2033,6 +2088,16 @@ defmodule Mix.Tasks.Compile.Hologram do
     Policy.reset_model_facts_cache()
     Edges.reset_index_cache()
     Rules.reset_cache()
+  end
+
+  # The given diff with the modules that depend on a changed entity type's struct among the edited
+  # ones.
+  defp put_struct_dependents(module_digests_diff, struct_dependents) do
+    edited_modules =
+      module_digests_diff.edited_modules ++
+        struct_dependents.callers ++ struct_dependents.inspect_impls
+
+    %{module_digests_diff | edited_modules: edited_modules}
   end
 
   # The components of the build. Overridable so this project's own test suite can choose them.
@@ -2189,9 +2254,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   # inputs, or none kept (a cold compile), empty the PLT: a change in the async MFAs can change the
   # JavaScript of functions in modules the edit did not touch, the callers of a function that starts
   # or stops awaiting, so everything is encoded again for that one compile.
-  defp patch_encode_plt(encode_plt, kept_inputs, inputs, module_digests_diff) do
+  defp patch_encode_plt(encode_plt, kept_inputs, inputs, ir_diff) do
     if kept_inputs == inputs do
-      Compiler.delete_module_encodings(encode_plt, module_digests_diff.edited_modules)
+      Compiler.delete_module_encodings(encode_plt, ir_diff.edited_modules)
     else
       PLT.reset(encode_plt)
     end

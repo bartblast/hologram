@@ -1787,9 +1787,9 @@ defmodule Hologram.Compiler do
 
   @doc """
   Deletes the IR of the given modules from the IR PLT and returns the PLT. The compile task calls it
-  with the removed and edited modules of a compile: a removed module's IR is not read again, and an
-  edited module's is built again from its new beam, with `build_missing_ir!/2`, by whatever reads it
-  in this compile or a later one.
+  with the removed and edited modules of a compile, and the modules that depend on a changed entity
+  type's struct: a removed module's IR is not read again, and another module's is built again from its
+  beam, with `build_missing_ir!/2`, by whatever reads it in this compile or a later one.
   """
   @spec delete_module_ir(PLT.t(), [module]) :: PLT.t()
   def delete_module_ir(ir_plt, modules) do
