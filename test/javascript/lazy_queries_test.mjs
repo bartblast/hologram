@@ -543,6 +543,69 @@ describe("LazyQueries", () => {
 
       assert.isFalse(LazyQueries.isOpen("a"));
     });
+
+    describe("with a longer window of it on screen", () => {
+      const showWindow = (key, window) =>
+        LazyQueries.show(new Map([[key, query(TASK, window)]]));
+
+      beforeEach(() => {
+        showWindow("take_20", {take: 20});
+        answer("take_20");
+      });
+
+      for (const take of [40, 40n, null]) {
+        it(`is closed as soon as that one is ready (take ${take})`, async () => {
+          showWindow("longer", {take});
+          assert.isTrue(LazyQueries.isOpen("take_20"));
+          await settle();
+
+          answer("longer");
+          await settle();
+
+          assert.isFalse(LazyQueries.isOpen("take_20"));
+          assert.isNull(LocalDatabase.queryState("take_20"));
+          assert.deepStrictEqual(posted().at(-1), [["release", "take_20"]]);
+        });
+      }
+
+      it("stays open once the page was left, until the next page's render", () => {
+        showWindow("longer", {take: 40});
+        LazyQueries.pageLeft();
+
+        answer("longer");
+
+        assert.isTrue(LazyQueries.isOpen("take_20"));
+        assert.equal(LocalDatabase.queryState("take_20"), "ready");
+
+        showNextPage("take_20");
+
+        assert.equal(LocalDatabase.queryState("take_20"), "ready");
+      });
+
+      it("is closed at once when that one is ready already", () => {
+        showWindow("take_40", {take: 40});
+        showWindow("take_20", {take: 20});
+        answer("take_40");
+
+        showWindow("take_40", {take: 40});
+
+        assert.isFalse(LazyQueries.isOpen("take_20"));
+      });
+
+      it("stays open when that one is of another query, or not longer", () => {
+        for (const [key, window] of [
+          ["shorter", {take: 10}],
+          ["skipping", {skip: 5, take: 40}],
+          ["sorted", {sort: [["title", "asc"]], take: 40}],
+          ["one", {cardinality: "one"}],
+        ]) {
+          showWindow(key, window);
+          answer(key);
+
+          assert.isTrue(LazyQueries.isOpen("take_20"), key);
+        }
+      });
+    });
   });
 
   describe("closeRecent()", () => {

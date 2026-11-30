@@ -4,6 +4,7 @@ import Client from "./client.mjs";
 import Clock from "./clock.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import LocalDatabase from "./local_database.mjs";
+import QuerySpelling from "./query_spelling.mjs";
 import Serializer from "./serializer.mjs";
 import Tabs from "./tabs.mjs";
 import Type from "./type.mjs";
@@ -104,8 +105,8 @@ export default class LazyQueries {
   static #sending = false;
 
   // The queries on this tab's screen, by key, each with what a subscribe names it by: {args, field,
-  // module, size}, with null args for arguments that can't be sent. With it the query's
-  // term, and the cids of the components that showed it last.
+  // module, size}, with null args for arguments that can't be sent. With it the query's term, the
+  // window it reads (see #windowOf), and the cids of the components that showed it last.
   static #shown = new Map();
 
   // The token of the session serving this tab, or null while none is known to.
@@ -389,11 +390,20 @@ export default class LazyQueries {
     );
   }
 
-  // The session answered the given query.
+  // The session answered the given query. One on screen covers the shorter windows of it kept open.
   static answered(key) {
     $.#answered.add(key);
     $.#limited.delete(key);
     $.#refused.delete(key);
+
+    // Once the page was left, the next page's render closes them, since that page can show some.
+    if ($.isShown(key) && !$.#isPageLeft) {
+      $.#closeRecent(
+        [...$.#recent.keys()].filter((recentKey) =>
+          $.#covers($.#shown.get(key), $.#recent.get(recentKey)),
+        ),
+      );
+    }
   }
 
   // The way the session was asked to open the given query (see #askedAs), or null.
@@ -567,6 +577,17 @@ export default class LazyQueries {
     $.#send();
   }
 
+  // Whether the first of the given queries reads the second one's rows among its own, being the same
+  // query with a longer window.
+  static #covers(longer, shorter) {
+    return (
+      longer.window !== null &&
+      shorter.window !== null &&
+      longer.window.query === shorter.window.query &&
+      longer.window.take > shorter.window.take
+    );
+  }
+
   // Files a row as another tab of the group holds it.
   static #fileRecord({facts, id, row, type, waiting}) {
     // Its revisions are seen, as a frame's are (see Deltas): the next stamp this tab hands out has to
@@ -671,16 +692,22 @@ export default class LazyQueries {
   }
 
   // The ones of the given queries, which the page showed, that stay open now that others are on
-  // screen. Only one with an answer, since another has nothing to show at once. At most
-  // RECENT_LIMIT: over it, the ones whose component left the page go first, so the queries of a
-  // list's rows don't push out the list's own, and then the ones shown the longest ago.
+  // screen. Only one with an answer, since another has nothing to show at once, and not one a query
+  // on screen answers more of. At most RECENT_LIMIT: over it, the ones whose component left the page
+  // go first, so the queries of a list's rows don't push out the list's own, and then the ones shown
+  // the longest ago.
   static #recentOf(queries) {
+    const answered = [...$.#shown].filter(([key]) =>
+      LocalDatabase.isQueryAnswered(key),
+    );
+
     const recent = [...queries].filter(
       ([key, query]) =>
         !$.#shown.has(key) &&
         query.args !== null &&
         (LocalDatabase.isQueryAnswered(key) ||
-          LocalDatabase.liveCount(key) !== null),
+          LocalDatabase.liveCount(key) !== null) &&
+        !answered.some(([_key, longer]) => $.#covers(longer, query)),
     );
 
     const closing = [
@@ -763,6 +790,7 @@ export default class LazyQueries {
         module,
         size: spelledArgs.length + key.length + module.length + field.length,
         term,
+        window: $.#windowOf(term),
       };
     } catch (error) {
       console.error(
@@ -770,7 +798,7 @@ export default class LazyQueries {
         error,
       );
 
-      return {args: null, field, module, size: 0, term};
+      return {args: null, field, module, size: 0, term, window: null};
     }
   }
 
@@ -968,6 +996,18 @@ export default class LazyQueries {
       })),
       anew,
     );
+  }
+
+  // The window the given term reads a set of rows by, as {query, take}: the spelling of the query
+  // with no end to its window, which tells one query's windows from another's, and how many rows the
+  // window takes. Null for a term that reads no set.
+  static #windowOf(term) {
+    return term.cardinality === "set"
+      ? {
+          query: QuerySpelling.spell({...term, take: null}),
+          take: term.take === null ? Infinity : Number(term.take),
+        }
+      : null;
   }
 }
 
