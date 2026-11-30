@@ -31,6 +31,9 @@ const CARRIED_COUNT_KEYS_LENGTH_LIMIT = 4_000_000;
 // storage on unload is lost whole.
 const SAVED_COUNT_KEYS_LENGTH_LIMIT = 256_000;
 
+// How much text the last ready answers one page snapshot saves may add up to, for the same reason.
+const SAVED_ANSWERS_LENGTH_LIMIT = 256_000;
+
 // What a put spells a row the client's own batch created with, beside its data (see
 // Hologram.Sync.Frame.put_entity/3).
 const OWN = "$own";
@@ -152,8 +155,13 @@ export default class LocalDatabase {
   // DataLayer.answerDerivedQuery): the key of the query it answered and that query's term, with
   // the ids of the rows it answered with (rootIds), or the number for a count. A field whose
   // current query isn't ready shows it, read over the held rows of those ids, so a row deleted
-  // since leaves it. Wiped by a reset with the rows and by a page mount, kept by a refill.
+  // since leaves it. Wiped by a reset with the rows and by a page mount, kept by a refill. A page
+  // restored from its snapshot starts with the ones the snapshot saved.
   static #answers = new Map();
+
+  // The ones of a page being restored from its snapshot, until it mounts and they take the place of
+  // the left page's. Null with none being restored. Wiped as #answers is.
+  static #restoredAnswers = null;
 
   // The numbers the server counted for the lazy count queries this tab subscribes to, by key. Each
   // is kept current over the stream, so it comes before one a page's render carried (syncCounts).
@@ -418,6 +426,25 @@ export default class LocalDatabase {
     return LocalDatabase.#queries.get(key)?.state ?? null;
   }
 
+  // The last ready answers of the page on screen, or of the one being restored, as [slot, answer],
+  // the form a page snapshot stores them in (see #answers). One that doesn't fit is left out.
+  static answerEntries() {
+    const answers = LocalDatabase.#restoredAnswers ?? LocalDatabase.#answers;
+    let length = 0;
+
+    return [...answers].filter(([slot, answer]) => {
+      const answerLength = LocalDatabase.#answerLength(slot, answer);
+
+      if (length + answerLength > SAVED_ANSWERS_LENGTH_LIMIT) {
+        return false;
+      }
+
+      length += answerLength;
+
+      return true;
+    });
+  }
+
   // The given carried counts that are still held and that the client can't count yet, as
   // [key, number, types or null], the form a page snapshot stores them in.
   static countEntries(keys) {
@@ -475,9 +502,22 @@ export default class LocalDatabase {
     }
   }
 
-  // Drops every last ready answer kept (see #answers).
+  // Drops every last ready answer kept, and the ones of a page being restored (see #answers).
   static dropAnswers() {
-    LocalDatabase.#answers.clear();
+    LocalDatabase.#answers = new Map();
+    LocalDatabase.#restoredAnswers = null;
+  }
+
+  // A page is being restored, with the last ready answers its snapshot saved, in the form
+  // answerEntries gives them. They are kept aside until the page mounts (see mountAnswers).
+  static restoreAnswers(entries) {
+    LocalDatabase.#restoredAnswers = new Map(entries);
+  }
+
+  // The page being restored mounts: its last ready answers take the place of the left page's.
+  static mountAnswers() {
+    LocalDatabase.#answers = LocalDatabase.#restoredAnswers ?? new Map();
+    LocalDatabase.#restoredAnswers = null;
   }
 
   // A number counted for one user must never answer for another.
@@ -1409,6 +1449,7 @@ export default class LocalDatabase {
     LocalDatabase.#queries = new Map();
     LocalDatabase.#refilled = new Set();
     LocalDatabase.#removals += 1;
+    LocalDatabase.#restoredAnswers = null;
     LocalDatabase.#storedFactRemovals = [];
     LocalDatabase.#storedOnlyFacts = {};
     LocalDatabase.#syncedAll = false;
@@ -1416,6 +1457,15 @@ export default class LocalDatabase {
     LocalDatabase.#tables = {};
     LocalDatabase.#typeFinalSeqs = {};
     LocalDatabase.#waiting = {};
+  }
+
+  // About how much text the given last ready answer takes in a page snapshot: its slot, its key, its
+  // term, which spells about as long as the key, and its ids.
+  static #answerLength(slot, {key, rootIds = []}) {
+    return rootIds.reduce(
+      (length, id) => length + String(id).length,
+      slot.length + key.length * 2,
+    );
   }
 
   static #copyEntry(entry) {

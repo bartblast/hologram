@@ -555,6 +555,115 @@ describe("LocalDatabase", () => {
 
       assert.isNull(LocalDatabase.keptAnswer("my_slot"));
     });
+
+    it("drops the answers of a page being restored", () => {
+      LocalDatabase.restoreAnswers([["my_slot", {count: 1, key: "a"}]]);
+
+      LocalDatabase.dropAnswers();
+
+      assert.deepStrictEqual(LocalDatabase.answerEntries(), []);
+
+      LocalDatabase.mountAnswers();
+
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+    });
+  });
+
+  describe("answerEntries()", () => {
+    it("gives each slot with its answer", () => {
+      const rows = {key: "b", rootIds: ["t1"], term: {entity: "MyApp.Task"}};
+
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+      LocalDatabase.keepAnswer("other_slot", rows);
+
+      assert.deepStrictEqual(LocalDatabase.answerEntries(), [
+        ["my_slot", {count: 1, key: "a"}],
+        ["other_slot", rows],
+      ]);
+    });
+
+    it("gives the answers of a page being restored instead", () => {
+      const entries = [["other_slot", {count: 2, key: "b"}]];
+
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+      LocalDatabase.restoreAnswers(entries);
+
+      assert.deepStrictEqual(LocalDatabase.answerEntries(), entries);
+    });
+
+    it("leaves out an answer too long for a snapshot and gives the ones after it that fit", () => {
+      const ids = (length) =>
+        Array.from({length}, (_id, index) => String(index).padStart(22, "0"));
+
+      const long = {key: "a", rootIds: ids(20_000), term: {}};
+      const short = {key: "b", rootIds: ids(2), term: {}};
+
+      LocalDatabase.keepAnswer("my_slot", long);
+      LocalDatabase.keepAnswer("other_slot", short);
+
+      assert.deepStrictEqual(LocalDatabase.answerEntries(), [
+        ["other_slot", short],
+      ]);
+    });
+
+    it("leaves out an answer whose key is too long beside the ones before it", () => {
+      const first = {count: 1, key: "x".repeat(100_000)};
+      const second = {count: 2, key: "y".repeat(100_000)};
+
+      LocalDatabase.keepAnswer("my_slot", first);
+      LocalDatabase.keepAnswer("other_slot", second);
+
+      assert.deepStrictEqual(LocalDatabase.answerEntries(), [
+        ["my_slot", first],
+      ]);
+    });
+  });
+
+  describe("restoreAnswers() and mountAnswers()", () => {
+    it("leave the answers kept until the mount", () => {
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+
+      LocalDatabase.restoreAnswers([["other_slot", {count: 2, key: "b"}]]);
+
+      assert.deepStrictEqual(LocalDatabase.keptAnswer("my_slot"), {
+        count: 1,
+        key: "a",
+      });
+
+      assert.isNull(LocalDatabase.keptAnswer("other_slot"));
+    });
+
+    it("replace the answers kept at the mount", () => {
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+
+      LocalDatabase.restoreAnswers([["other_slot", {count: 2, key: "b"}]]);
+      LocalDatabase.mountAnswers();
+
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+
+      assert.deepStrictEqual(LocalDatabase.keptAnswer("other_slot"), {
+        count: 2,
+        key: "b",
+      });
+    });
+
+    it("keep the answers of the page mounted after it", () => {
+      LocalDatabase.restoreAnswers([["my_slot", {count: 1, key: "a"}]]);
+      LocalDatabase.mountAnswers();
+      LocalDatabase.keepAnswer("my_slot", {count: 2, key: "b"});
+
+      assert.deepStrictEqual(LocalDatabase.answerEntries(), [
+        ["my_slot", {count: 2, key: "b"}],
+      ]);
+    });
+
+    it("drop the answers kept at a mount nothing was restored for", () => {
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+
+      LocalDatabase.mountAnswers();
+
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+    });
   });
 
   describe("queryOwnIds()", () => {
@@ -3445,6 +3554,15 @@ describe("LocalDatabase", () => {
       LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
 
       LocalDatabase.reset();
+
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+    });
+
+    it("drops the answers of a page being restored", () => {
+      LocalDatabase.restoreAnswers([["my_slot", {count: 1, key: "a"}]]);
+
+      LocalDatabase.reset();
+      LocalDatabase.mountAnswers();
 
       assert.isNull(LocalDatabase.keptAnswer("my_slot"));
     });
