@@ -216,7 +216,8 @@ defmodule Hologram.Auth.Context do
   server-only values the browser never gets. A process the function starts in a session is rendering
   for its whole life. The rendering state set before the call is restored afterwards, raised
   exceptions included, so nested calls compose. Neither with_actor/2 nor without_session/1 changes
-  it.
+  it for the calling process, but a process started inside without_session/1 isn't marked as
+  rendering.
   """
   @spec in_render((-> result)) :: result when result: any
   def in_render(fun) do

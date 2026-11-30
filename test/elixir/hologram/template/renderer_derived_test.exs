@@ -88,6 +88,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module195
   alias Hologram.Test.Fixtures.Template.Renderer.Module196
   alias Hologram.Test.Fixtures.Template.Renderer.Module197
+  alias Hologram.Test.Fixtures.Template.Renderer.Module202
 
   use_module_stub :asset_manifest_cache
   use_module_stub :asset_path_registry
@@ -629,6 +630,29 @@ defmodule Hologram.Template.RendererDerivedTest do
       render_dom(node, @env, @server)
 
       assert to_string(value) == "tok_R4mQ"
+    end
+  end
+
+  describe "printed value of a built-in type whose String.Chars implementation reads the database" do
+    setup do
+      {:ok, entity} =
+        %{label: "Report", token: "tok_R4mQ"}
+        |> Module15.new()
+        |> create()
+
+      [value: Module202.printed_fun(entity.id)]
+    end
+
+    test "reads the row as stored outside of a render", %{value: value} do
+      assert to_string(value) == "tok_R4mQ"
+    end
+
+    test "reads the row with its server-only attributes as placeholders in a render", %{
+      value: value
+    } do
+      node = {:element, "div", [], [expression: {value}]}
+
+      assert render_dom(node, @env, @server) == {"<div>hidden</div>", %{}, @server}
     end
   end
 

@@ -44,7 +44,7 @@ defmodule Hologram.Component.Derived.QueryCheck do
         nil
 
       references ->
-        "filters or sorts on server_only attributes (#{server_only_listing(references)}) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows through the trusted backend API."
+        "filters or sorts on server_only attributes (#{server_only_listing(references)}) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows in init/3 or a command, through the trusted backend API."
     end
   end
 

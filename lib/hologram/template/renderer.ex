@@ -2304,13 +2304,16 @@ defmodule Hologram.Template.Renderer do
     end)
   end
 
-  # The text of a value a template prints. A struct's String.Chars implementation is app code the
-  # render runs, so what it reads holds its server-only values as placeholders, as in the template.
-  defp stringify(%_struct{} = value) do
-    Context.in_render(fn -> to_string(value) end)
+  # The text of a value a template prints. Elixir implements String.Chars for binaries, numbers and
+  # atoms itself. The implementation for any other value can be app code the render runs, so what it
+  # reads holds its server-only values as placeholders, as in the template.
+  defp stringify(value) when is_binary(value) or is_number(value) or is_atom(value) do
+    to_string(value)
   end
 
-  defp stringify(value), do: to_string(value)
+  defp stringify(value) do
+    Context.in_render(fn -> to_string(value) end)
+  end
 
   # A prop the component was not given holds its default. Its server-only values are replaced by
   # placeholders, like those of a prop a template passes, so neither the template, the derived

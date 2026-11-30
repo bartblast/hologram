@@ -13,7 +13,8 @@ defmodule Hologram.Component.Derived.QueryCheckTest do
   alias Hologram.Test.Fixtures.Entity.Module3, as: Entity3
 
   @server_only_tail " - the client never holds those values, so it could not evaluate the reference " <>
-                      "locally. Drop the reference, or read the rows through the trusted backend API."
+                      "locally. Drop the reference, or read the rows in init/3 or a command, through the " <>
+                      "trusted backend API."
 
   defmodule QuantifiedDeadSource do
     use Hologram.Entity

@@ -45,7 +45,7 @@ defmodule Hologram.DBReadTest do
     |> DB.create!()
   end
 
-  @server_only_refusal "DB.read can't answer the query: it filters or sorts on server_only attributes (Hologram.Test.Fixtures.Entity.Module15 :token) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows through the trusted backend API."
+  @server_only_refusal "DB.read can't answer the query: it filters or sorts on server_only attributes (Hologram.Test.Fixtures.Entity.Module15 :token) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows in init/3 or a command, through the trusted backend API."
 
   describe "read/1" do
     # A session's user id may be any string, integer or atom but true and false, and one that isn't

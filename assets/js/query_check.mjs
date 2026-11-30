@@ -360,7 +360,7 @@ export default class QueryCheck {
       )
       .join(", ");
 
-    return `filters or sorts on server_only attributes (${listing}) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows through the trusted backend API.`;
+    return `filters or sorts on server_only attributes (${listing}) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows in init/3 or a command, through the trusted backend API.`;
   }
 
   static #sourceChain(source, prefixes) {
