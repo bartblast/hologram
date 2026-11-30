@@ -4040,6 +4040,174 @@ describe("Hologram", () => {
       });
     });
 
+    // The tab keeps the code it holds, whatever digest the server serves the page under now.
+    describe("the digest recorded for a page's code", () => {
+      let assetManifest,
+        assetPathEntries,
+        dataLayer,
+        frames,
+        pageCount = 0,
+        pageModule,
+        sandbox;
+
+      // The module differs in each test, since the tab holds the code of a page it has mounted.
+      const visit = async (pageDigest) => {
+        await Hologram.loadNewPage("/target", {
+          ...payloadFor(pageDigest),
+          pageModule: serialized(pageModule),
+        });
+
+        frames.splice(0).forEach((frame) => frame());
+
+        ScriptRegistry.statuses.set(pageDigest, "loaded");
+        MountGate.settle();
+
+        frames.splice(0).forEach((frame) => frame());
+      };
+
+      beforeEach(() => {
+        pageCount += 1;
+
+        pageModule = Type.atom(
+          `Elixir.Hologram.Test.Fixtures.RecordedPage${pageCount}`,
+        );
+
+        frames = [];
+        window.requestAnimationFrame = (callback) => frames.push(callback);
+
+        assetManifest = globalThis.Hologram.assetManifest;
+        assetPathEntries = AssetPathRegistry.entries;
+        globalThis.Hologram.assetManifest = {};
+
+        dataLayer = {
+          closeBatch: sinon.spy(),
+          discardBatch: sinon.spy(),
+          ingestMountData: sinon.spy(),
+          pageAnswers: () => [],
+          pageCounts: () => [],
+          restore: sinon.spy(),
+          saved: async () => null,
+          stopped: () => false,
+        };
+
+        Hologram.dataLayer = dataLayer;
+
+        sandbox = sinon.createSandbox();
+        sandbox.stub(Hologram, "render");
+        sandbox.stub(Hologram, "queueActionsFromServerInits");
+        sandbox.stub(Hologram, "queueSelfEchoes");
+        sandbox.stub(Sse, "start");
+        sandbox.stub(history, "pushState");
+
+        seedCurrentPage();
+      });
+
+      afterEach(() => {
+        sandbox.restore();
+        delete window.requestAnimationFrame;
+        globalThis.Hologram.assetManifest = assetManifest;
+        globalThis.Hologram.config.liveReload = false;
+        AssetPathRegistry.entries = assetPathEntries;
+        LiveReload.pageBundleDigests = new Map();
+        Hologram.dataLayer = null;
+        Hologram.isPageShown = false;
+        Hologram.virtualDocument = null;
+        ComponentRegistry.clear();
+        removeBundleScripts();
+      });
+
+      it("is the one a page's first visit loaded", async () => {
+        await visit("first");
+
+        sinon.assert.calledOnce(dataLayer.ingestMountData);
+        assert.equal(LiveReload.heldPageDigest(pageModule), "first");
+      });
+
+      it("stays when the page is visited again after a deploy", async () => {
+        await visit("first");
+        await visit("second");
+
+        sinon.assert.calledTwice(dataLayer.ingestMountData);
+        assert.equal(LiveReload.heldPageDigest(pageModule), "first");
+      });
+
+      it("has the page loaded afresh where live reload rebuilt it", async () => {
+        globalThis.Hologram.config.liveReload = true;
+
+        await visit("first");
+        await visit("second");
+
+        assert.deepStrictEqual(assignedUrls, ["/target"]);
+        sinon.assert.calledOnce(dataLayer.ingestMountData);
+      });
+
+      it("has the page shown in the app where live reload left it as it was", async () => {
+        globalThis.Hologram.config.liveReload = true;
+
+        await visit("first");
+        await visit("first");
+
+        assert.deepStrictEqual(assignedUrls, []);
+        sinon.assert.calledTwice(dataLayer.ingestMountData);
+      });
+
+      it("is the document's for the page its first mount shows", async () => {
+        const bootFieldNames = [
+          "csrfToken",
+          "identityTag",
+          "initialChunkDigests",
+          "initialPageDigest",
+          "instanceId",
+          "replicaId",
+          "replicaToken",
+        ];
+
+        const bootFields = Object.fromEntries(
+          bootFieldNames.map((name) => [name, globalThis.Hologram[name]]),
+        );
+
+        const block = document.createElement("script");
+        block.type = "application/json";
+        block.id = "hologram-boot-data";
+
+        block.textContent = JSON.stringify({
+          assetManifest: {},
+          chunks: [],
+          componentRegistry: serializedComponentRegistry,
+          pageDigest: "document",
+          pageModule: serialized(pageModule),
+          pageParams: serializedNoParams,
+          selfEchoes: serializedEmptyList,
+          subReceiptAdds: serializedEmptyList,
+          subReceiptDrops: serializedEmptyList,
+        });
+
+        document.body.appendChild(block);
+
+        try {
+          Hologram.readBootData();
+
+          await Hologram.mountDocument(
+            null,
+            Math.max(Hologram.domEpoch, Hologram.registryEpoch),
+          );
+
+          ScriptRegistry.statuses.set("document", "loaded");
+          MountGate.settle();
+
+          sinon.assert.calledOnce(dataLayer.ingestMountData);
+          assert.equal(LiveReload.heldPageDigest(pageModule), "document");
+        } finally {
+          block.remove();
+          Hologram.readBootData();
+
+          for (const name of bootFieldNames) {
+            globalThis.Hologram[name] = bootFields[name];
+          }
+        }
+      });
+    });
+
     // The page the server described is patched in as soon as it arrives, so it is on screen a
     // round trip after it was asked for rather than a round trip plus a bundle plus a render.
     describe("showing the page the server described", () => {
@@ -4878,7 +5046,12 @@ describe("Hologram", () => {
       it("is handed to the browser when the stop arrives before the frame that shows it", async () => {
         const stopped = sinon.stub().returns(false);
 
-        Hologram.dataLayer = {saved: async () => null, stopped};
+        Hologram.dataLayer = {
+          pageAnswers: () => [],
+          pageCounts: () => [],
+          saved: async () => null,
+          stopped,
+        };
 
         await Hologram.loadNewPage("/target", payloadFor("stopped-5"));
 
@@ -4892,7 +5065,12 @@ describe("Hologram", () => {
       });
 
       it("is shown as usual in a tab the server serves", async () => {
-        Hologram.dataLayer = {stopped: () => false};
+        Hologram.dataLayer = {
+          pageAnswers: () => [],
+          pageCounts: () => [],
+          saved: async () => null,
+          stopped: () => false,
+        };
 
         await Hologram.loadNewPage("/target", payloadFor("served-1"));
 

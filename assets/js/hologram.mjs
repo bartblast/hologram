@@ -2760,7 +2760,7 @@ export default class Hologram {
   }
 
   // A loaded document has no payload, so it carries the same values in its boot data block.
-  static #loadMountData() {
+  static #loadMountData(isPageModuleRegistered) {
     const mountData = $.#mountData ?? $.#bootMountData();
 
     $.#mountData = null;
@@ -2771,7 +2771,10 @@ export default class Hologram {
     $.pageIdentityPeriod = mountData.identityPeriod ?? null;
     $.#recordReceiptsPeriod($.pageIdentityPeriod);
 
-    LiveReload.recordPageBundle(mountData.pageModule, mountData.pageDigest);
+    // A page whose code the tab holds keeps it, whatever digest the server serves it under now.
+    if (!isPageModuleRegistered) {
+      LiveReload.recordPageBundle(mountData.pageModule, mountData.pageDigest);
+    }
 
     ComponentRegistry.populate(mountData.componentRegistry);
 
@@ -2807,7 +2810,7 @@ export default class Hologram {
     let mountData = null;
 
     if ($.#shouldLoadMountData) {
-      mountData = Hologram.#loadMountData();
+      mountData = Hologram.#loadMountData(isPageModuleRegistered);
     } else {
       $.#shouldLoadMountData = true;
 
