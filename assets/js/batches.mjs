@@ -16,6 +16,10 @@ import SyncStream from "./sync_stream.mjs";
 import Tabs from "./tabs.mjs";
 import Type from "./type.mjs";
 
+// How long a tab that can't read the queue waits for its store writes and its messages to the other
+// tabs before it reads again (see Batches.flush).
+const HAND_OVER_PAUSE_MS = 10;
+
 // Which batch an action's writes go to, and what becomes of it when the action ends.
 //
 // An action opens one on the way in and closes it on the way out, so "the writes of one action"
@@ -272,14 +276,17 @@ export default class Batches {
   // Every batch the store holds, let go: out of the queue, so this tab does not send it, and out
   // of the overlay, so nothing is shown that this tab can no longer learn the fate of.
   //
-  // For a tab whose group has DISSOLVED. Those batches were numbered under the group's identity,
-  // the tab that kept that identity is still sending them, and this one has left the group the
-  // answers are told to. Kept, each would also go out from here, under the identity this tab is
-  // moving to, and stay on this screen until then whatever the other tab's send was answered.
+  // For a tab that leaves the group's identity to another tab: its group DISSOLVED under it, or it
+  // led and stepped down (see Tabs.stepDown). Those batches were numbered under that identity, and
+  // they're the tab's that sends under it: the one already leading, or the next one to take the
+  // lead and read the queue. This tab has left the group the answers are told to. Kept, each would
+  // also go out from here, under the identity this tab is moving to, and stay on this screen until
+  // then whatever the other tab's send was answered.
   //
   // The rows go back to what the server last said, and come back when its answer to those batches
-  // does, through this tab's own stream, as an ordinary frame. That gap is what a store breaking
-  // mid-session costs a tab that was not the one sending.
+  // does, through this tab's own stream, as an ordinary frame. That gap is what leaving the group
+  // mid-session costs a tab that doesn't keep the identity. After a step-down it lasts at least
+  // until the next leader has read the queue, since nobody sends until then.
   //
   // A batch the store doesn't hold stays: it exists nowhere else, so no other tab will send it. One
   // whose filing is still in flight can go either way, so it's decided when the filing settles.
@@ -366,14 +373,15 @@ export default class Batches {
 
   // The landed marks the store records, taken into the batches this tab holds - for a tab taking
   // up rows from the store that a stored frame already wrote a batch's writes into (see
-  // Tabs.#takeStore). Only added, never taken away: a mark this tab set itself is as true as one
-  // the store holds. Nothing is written: the store holds these marks already.
+  // Tabs.#takeStore and DataLayer.#resume). Only added, never taken away: a mark this tab set itself
+  // is as true as one the store holds. Nothing is written: the store holds these marks already. A
+  // record stored before the marks were has none.
   static takeLanded(records) {
     for (const {landed, seq} of records) {
       const batch = Batches.pending.find((held) => held.seq === seq);
 
       if (batch !== undefined) {
-        for (const index of landed) {
+        for (const index of landed ?? []) {
           batch.landed.add(index);
         }
       }
@@ -418,6 +426,9 @@ export default class Batches {
   }
 
   static async #sendPending() {
+    // How many reads of the queue have failed in a row.
+    let failedReads = 0;
+
     try {
       while (true) {
         // The queue as the STORE holds it, before every send rather than once: any tab can file a
@@ -437,7 +448,78 @@ export default class Batches {
 
         await head?.recorded;
 
-        await Batches.#readQueue(head?.seq ?? null);
+        if (await Batches.#readQueue(head?.seq ?? null)) {
+          failedReads = 0;
+        } else {
+          // A failed read is no answer: a lower batch may be waiting, and nothing above it can go
+          // ahead of it. Only a tab that still sends decides what to do about that. One that has
+          // stopped leaves it to the tab that sends now, or to its own next flush once it's ready.
+          if (!Tabs.sends()) {
+            return;
+          }
+
+          // Nothing left to read, and the queue of a tab with no store is what it holds.
+          if (Durability.mode === "memory") {
+            continue;
+          }
+
+          failedReads += 1;
+
+          // Read once more right away, on a transaction of its own.
+          if (failedReads < 2) {
+            continue;
+          }
+
+          // The next send reads twice again.
+          failedReads = 0;
+
+          const visit = Tabs.visit;
+          const someoneWaits = await Tabs.someoneWaitsToLead();
+
+          if (!Tabs.sends()) {
+            return;
+          }
+
+          // The tab left the group it asked about or lost its store meanwhile, so the answer is
+          // about a lead it no longer holds. A flush that came with that found this sender busy, so
+          // the loop goes on.
+          if (Tabs.visit !== visit || Durability.mode === "memory") {
+            continue;
+          }
+
+          // Nothing would go out anyway, so there's nothing to hand over, and the writes stay on the
+          // screen. What ends the hold wakes the sender. It returns rather than going on to the
+          // send, as a hold that ends on the way there would let one go out on a failed read.
+          if (SyncStream.holdsWrites()) {
+            return;
+          }
+
+          // A store write that fails after the store is let go of can't wipe the rows it left the
+          // store without. And a message still waiting behind one would be dropped by leaving the
+          // group, and it can carry an answer: the next leader would send that batch again. So both
+          // go first, and the queue is read again, which also notices that the tab moved to another
+          // group meanwhile. Only once a while has passed, as neither the reads nor the question have
+          // to leave the event loop any room, and the write needs it to finish.
+          if (someoneWaits && (Durability.inFlight > 0 || Tabs.hasQueued())) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, HAND_OVER_PAUSE_MS),
+            );
+
+            continue;
+          }
+
+          // Another tab takes the lead and reads the queue itself, so it sends from here on. This
+          // one keeps only the batches no store took (see Tabs.stepDown), and sends those under a
+          // pair of its own.
+          if (someoneWaits) {
+            Durability.readLost("the queue can't be read");
+
+            continue;
+          }
+
+          // Nobody would take the lead over, and the batches this tab holds would wait for a
+          // reload. So it sends them, as they're all it knows about.
+        }
 
         const batch = Batches.pending[0];
 
@@ -1190,6 +1272,9 @@ export default class Batches {
 
   // The frames are counted from the moment the read is created, and not before: one landed earlier
   // has its marks in the store by then, or on a batch this tab already holds.
+  //
+  // Answers whether the read worked. One that failed found nothing and says nothing about what the
+  // queue holds.
   static async #readQueue(below = null) {
     const landings = [];
 
@@ -1198,8 +1283,14 @@ export default class Batches {
     try {
       const records = await Durability.queuedBatches(below);
 
+      if (records === null) {
+        return false;
+      }
+
       // A reset during the read dropped what it counted.
       Batches.#takeUp(records, Batches.#landings === landings ? landings : []);
+
+      return true;
     } finally {
       if (Batches.#landings === landings) {
         Batches.#landings = null;
@@ -1207,7 +1298,9 @@ export default class Batches {
     }
   }
 
-  // For a queue that is about to stop, which doesn't drain down to what's above its head.
+  // For a queue that is about to stop, which doesn't drain down to what's above its head. A read
+  // that fails finds nothing: nothing is sent behind it, and the read ahead of the next send is the
+  // one that counts (see flush).
   static async #takeUpWhileHeld() {
     await Batches.#readQueue();
   }

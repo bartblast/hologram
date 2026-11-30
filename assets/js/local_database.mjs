@@ -41,6 +41,9 @@ const WAITING = "$waiting";
 // The numbers that place a row in the server's order, which a row holds only once they are final.
 const SEQUENCE_FIELDS = ["server_created_seq", "server_updated_seq"];
 
+// What the point the carried rows were rendered at is once a page came without a readable one.
+const UNKNOWN = Symbol("unknown");
+
 export default class LocalDatabase {
   // Who the client is, the session's user id as exact text from the server - null for a visitor.
   // It only tells owners apart: it names whose rows and queued writes this database holds, and is
@@ -83,6 +86,12 @@ export default class LocalDatabase {
   // type -> relationship -> source id -> Set of target ids
   static #actorUserId = null;
 
+  // The lowest point the pages filed since the last restore or reset were rendered at, as a BigInt:
+  // the final limit their renders read under (see Hologram.Template.Renderer). UNKNOWN once any of
+  // them came without a readable one, and null while none was noted. The lowest, since `restore`
+  // judges every held row by one comparison and the oldest render is the one that can be behind.
+  static #carriedPoint = null;
+
   static #facts = {};
 
   // How many times anything was filed here, which lets a reader of every id skip reading them again
@@ -110,10 +119,11 @@ export default class LocalDatabase {
   static #syncedTypes = new Set();
 
   // type -> relationship -> source id -> Set of the ids its stored set names and the set held here
-  // doesn't: a set a page filed is the fresher, so restoring leaves it and the stored one stays as
-  // it was. A pair a cut stream left there would come back on a later page load, so a drop naming
-  // one takes it out of the stored set too (see `takeStoredFactRemovals`). Only the pair: the
-  // holder held here can be older than the stored one, so it isn't written over it.
+  // doesn't: a set a page filed is kept in a tab that leads from the store when the store isn't
+  // past the page's render (see `restore`), and the stored one stays as it was. A pair a cut stream
+  // left there would come back on a later page load, so a drop naming one takes it out of the
+  // stored set too (see `takeStoredFactRemovals`). Only the pair: the holder held here can be older
+  // than the stored one, so it isn't written over it.
   static #storedOnlyFacts = {};
 
   // What the last frame took out of stored sets, each `{id, relationship, targetIds, type}`, until
@@ -887,31 +897,87 @@ export default class LocalDatabase {
     }
   }
 
-  // Fills the database with what a previous page load left in durable storage, WITHOUT disturbing
-  // anything this page already carried.
+  // Notes the point a page's render read at, as the server sent it: a string of digits, which can
+  // be past what a JavaScript Number holds. Anything else, a page with no point included, leaves
+  // the point unknown until the next restore or reset.
+  static noteCarriedPoint(point) {
+    if (LocalDatabase.#carriedPoint === UNKNOWN) {
+      return;
+    }
+
+    if (typeof point !== "string" || !/^\d+$/.test(point)) {
+      LocalDatabase.#carriedPoint = UNKNOWN;
+      return;
+    }
+
+    const noted = BigInt(point);
+
+    if (
+      LocalDatabase.#carriedPoint === null ||
+      noted < LocalDatabase.#carriedPoint
+    ) {
+      LocalDatabase.#carriedPoint = noted;
+    }
+  }
+
+  // Fills the database with what a previous page load left in durable storage, given with the final
+  // point and the place written down with it, and whether this tab leads from that place (see
+  // Tabs.leadsFromStore).
   //
-  // What the page carried is the fresher of the two by construction: the server rendered it for
-  // this request, and these records were written from frames that arrived before the last unload.
-  // So a row the page brought wins on its values, and a stored row fills only an id the page said
-  // nothing about. Facts are the one place a stored record still has something to add to a held
-  // row: a page's row states the target sets of the relationships its query included and stays
-  // silent about the rest, and a set nobody has filed is one the stored record may speak for.
+  // A row only the store holds is filed as stored. A row held already is one a page carried, and
+  // which of the two copies stays depends on what the tab is told after this. A copy is safe to
+  // keep when every change it lacks reaches the tab again. The stored record always is: it
+  // holds every frame up to the stored place, and what follows comes from the server to a leader,
+  // and as frames to a follower. A follower joins before it reads the store, and a frame is posted
+  // only once it is stored, so each is in what it read or held for it (see DataLayer.boot). The
+  // page's copy can lack changes the store holds, and is safe only when those come again:
   //
-  // A held row is also unmarked as carried, because holding a stored record for it IS the evidence
-  // the stream vouched for it on an earlier load. Left marked, it would be swept the moment the
-  // server declares the pot complete - and a resuming client is told only what changed while it
-  // was away, so nothing would resend it.
+  // - a tab that leads from the stored place greets the server from it, and the server reads again
+  //   every row that moved after it. Every save numbered at or below the point the page's render
+  //   read at had ended when the render read, so the page lacks only changes numbered above the
+  //   point. When the stored place isn't past the point, those all moved after the place and come
+  //   again.
+  // - a tab that follows is told only what the leader hears after it joined, and the store's place
+  //   can lag the rows it holds, since a frame can carry a row read later than the place it names.
+  //   Nothing has to bring back what the page lacks then. The same goes for a tab handed the lead
+  //   while it was starting: it replays what it held first, and greets from where that left it.
   //
-  // The final point comes in with the records, since it was written down with them, and so do the
-  // numbers they wait for. A row the page brought takes no stored number, waiting, shown or in the
-  // stored row: its numbers go with its values, which are the page's, and the page carried every
-  // number of that version it knew, including the ones its render hid (see carryNumbers). A stored
-  // number can be another version's, which filed under the page's would pass comparisons the
-  // page's own number fails. Only the stored own flag comes across, which lasts only while a
-  // created number the page hid waits above the restored point (see #settleEntry).
+  // So a tab that leads from the stored place takes the stored record of a held row whole - values,
+  // numbers and every stored set - when the store is past the page: the place's seq, which leads
+  // the cursor (see Hologram.Sync.Cursor), is above the lowest noted point, either side can't be
+  // read, or nothing was noted. Any other tab always does. A set the page stated and the store has
+  // none for stays. The user row a follow files is read outside any render, so the follow notes it
+  // as unknown (see DataLayer.followIdentity). Keeping the store is always safe, keeping the page
+  // isn't. The stored copy can be older than the page's when the render also saw saves the store
+  // doesn't hold yet, and the screen shows its values until the stream or the leader's frames bring
+  // them.
+  //
+  // Otherwise the page's row wins on its values, and a stored set fills only a relationship the
+  // page filed none for: a page's row states the target sets of the relationships its query
+  // included and stays silent about the rest, and a set nobody has filed is one the stored record
+  // may speak for. The page's row then takes no stored number, waiting, shown or in the stored row:
+  // its numbers go with its values, and the page carried every number of that version it knew,
+  // including the ones its render hid (see carryNumbers). A stored number can be another
+  // version's, which filed under the page's would pass comparisons the page's own number fails.
+  // Only the stored own flag comes across, which lasts only while a created number the page hid
+  // waits above the restored point (see #settleEntry).
+  //
+  // Either way a held row is unmarked as carried, because holding a stored record for it IS the
+  // evidence the stream vouched for it on an earlier load. Left marked, it would be swept the
+  // moment the server declares the pot complete - and a resuming client is told only what changed
+  // while it was away, so nothing would resend it.
+  //
   // A stored row can hold a number the stored point doesn't reach, which goes back beside it (see
-  // #holdStoredAbove).
-  static restore(records, finalSeq = null) {
+  // #holdStoredAbove). The noted point is used up: the rows filed from here on aren't judged by it.
+  static restore(
+    records,
+    finalSeq = null,
+    cursor = null,
+    leadsFromStore = false,
+  ) {
+    const ahead = !leadsFromStore || LocalDatabase.#isStoreAhead(cursor);
+
+    LocalDatabase.#carriedPoint = null;
     LocalDatabase.raiseFinal(finalSeq);
 
     for (const record of records) {
@@ -923,15 +989,26 @@ export default class LocalDatabase {
 
       const {facts, id, row, type} = record;
 
-      const stored = LocalDatabase.baseRow(type, id) === null;
+      const held = LocalDatabase.baseRow(type, id) !== null;
 
-      if (stored) {
+      if (held && ahead) {
+        LocalDatabase.putStored(type, row, record.waiting);
+        LocalDatabase.unmarkCarried(type, id);
+
+        for (const [relationship, targetIds] of Object.entries(facts)) {
+          LocalDatabase.replaceFacts(type, relationship, id, targetIds);
+        }
+
+        continue;
+      }
+
+      if (held) {
+        LocalDatabase.unmarkCarried(type, id);
+        LocalDatabase.#takeOwn(type, id, record.waiting);
+      } else {
         LocalDatabase.putRow(type, row);
         LocalDatabase.#takeWaiting(type, id, record.waiting);
         LocalDatabase.#holdStoredAbove(type, id);
-      } else {
-        LocalDatabase.unmarkCarried(type, id);
-        LocalDatabase.#takeOwn(type, id, record.waiting);
       }
 
       for (const [relationship, targetIds] of Object.entries(facts)) {
@@ -948,13 +1025,14 @@ export default class LocalDatabase {
 
   // Files a row the store holds as the store holds it, over anything held under its id, with the
   // numbers the store says it waits for - what a tab taking up the store's place does with each of
-  // its rows (see Tabs.#takeStore), after `takeStoredFinal`. A number this tab's page showed stays
-  // when the store's version has it too, in the row or waiting: it is final on the server, so a
-  // list keeps ordering the row by it. Any other is another version's, and goes. They are the ones
-  // held beside the row now, and the given ones, which `shownNumbers` took before the row was
-  // dropped. The numbers the page's render hid go with the page's row, since they are its
-  // version's, and the store's row brings its own. A number the store's point doesn't reach goes
-  // back beside the row, as `restore` does with it.
+  // its rows (see Tabs.#takeStore), after `takeStoredFinal`, and `restore` with each one that goes
+  // over a held row, after `raiseFinal`. A number this tab's page showed stays when the store's
+  // version has it too, in the row or waiting: it is final on the server, so a list keeps ordering
+  // the row by it. Any other is another version's, and goes. They are the ones held beside the row
+  // now, and the given ones, which `shownNumbers` took before the row was dropped. The numbers the
+  // page's render hid go with the page's row, since they are its version's, and the store's row
+  // brings its own. A number the store's point doesn't reach goes back beside the row, as `restore`
+  // does with it.
   static putStored(type, row, waiting, shown = {}) {
     const kept = Object.entries(
       Object.assign({}, LocalDatabase.#waiting[type]?.[row.id]?.shown),
@@ -1053,6 +1131,7 @@ export default class LocalDatabase {
     LocalDatabase.#everSyncedAll = false;
     LocalDatabase.#everSyncedTypes = new Set();
     LocalDatabase.#carried = new Set();
+    LocalDatabase.#carriedPoint = null;
     LocalDatabase.#facts = {};
     LocalDatabase.#finalSeq = null;
     LocalDatabase.#promotedSeqs = new Map();
@@ -1063,6 +1142,21 @@ export default class LocalDatabase {
     LocalDatabase.#tables = {};
     LocalDatabase.#typeFinalSeqs = {};
     LocalDatabase.#waiting = {};
+  }
+
+  // Whether the given stored place can be past the point the held rows were rendered at, which it
+  // is unless both read and its seq is at or below the point. A seq that isn't all digits, an
+  // empty one included, reads as unknown rather than as a number.
+  static #isStoreAhead(cursor) {
+    const point = LocalDatabase.#carriedPoint;
+
+    if (typeof point !== "bigint" || typeof cursor !== "string") {
+      return true;
+    }
+
+    const seq = cursor.split(".", 1)[0];
+
+    return !/^\d+$/.test(seq) || BigInt(seq) > point;
   }
 
   static #copyEntry(entry) {
