@@ -36,8 +36,9 @@ defmodule Hologram.Mutation.Body do
   Reads the request's body and decodes it as a JSON object.
 
   Returns `:too_large` for a body over the limit, `:timeout` for one that stopped arriving, and
-  `:invalid` for one that isn't a JSON object, each with the conn to answer on. A web server can also raise
-  for a body that stopped arriving (Bandit does over HTTP/1) or close the connection (Cowboy does).
+  `:invalid` for one that isn't a JSON object, each with the conn to answer on. For a body that stopped
+  arriving, a web server can also raise (Bandit does over HTTP/1), close the connection (Cowboy does
+  over HTTP/1) or keep waiting while the connection carries other data (Cowboy does over HTTP/2).
   """
   @spec read(Plug.Conn.t()) ::
           {:ok, map, Plug.Conn.t()} | {:error, :too_large | :timeout | :invalid, Plug.Conn.t()}

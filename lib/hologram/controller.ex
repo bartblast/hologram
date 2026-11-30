@@ -577,8 +577,11 @@ defmodule Hologram.Controller do
   def handle_mutation_request(initial_conn) do
     # The body is read before anything is refused, since an answer to a half-sent upload can reach
     # the browser as a reset connection, and before the session is fetched, since the upload can
-    # take minutes and a session kept on the server may change meanwhile.
+    # take minutes and a session kept on the server may change meanwhile. The wait for the data model
+    # goes between them, since a save can come during the upload, and the wait can be long too.
     {outcome, value, conn_after_read} = MutationBody.read(initial_conn)
+
+    maybe_await_model()
 
     # Every reply names the identity, since a tab that only saves learns of a change here (a save
     # never changes it). Named after Session.init/1, which mints a session for a browser that lost
@@ -1010,6 +1013,13 @@ defmodule Hologram.Controller do
       {key, :delete}, acc -> MapSet.delete(acc, key)
     end)
     |> MapSet.to_list()
+  end
+
+  # The wait the router makes for the other requests (see Hologram.Router.maybe_await_model/0).
+  defp maybe_await_model do
+    if Hologram.env() == :dev, do: LiveReload.await_model()
+
+    :ok
   end
 
   # In dev a live reload may still be building the page's bundle: the render names the bundle, so

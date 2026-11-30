@@ -12,6 +12,7 @@ defmodule Hologram.ControllerMutationTest do
   alias Hologram.DB.EntityOperations
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.LiveReload
   alias Hologram.Mutation.Body
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
@@ -24,6 +25,20 @@ defmodule Hologram.ControllerMutationTest do
   alias Hologram.Test.Fixtures.Entity.Module20
   alias Hologram.Test.Fixtures.Mutation.Module1, as: MutationModule1
   alias Hologram.Test.Fixtures.Mutation.Module2, as: MutationModule2
+
+  defmodule LiveReloadStub do
+    use GenServer
+
+    @impl GenServer
+    def init(test_pid), do: {:ok, test_pid}
+
+    @impl GenServer
+    def handle_call(:await_model, _from, test_pid) do
+      send(test_pid, :model_awaited)
+
+      {:reply, :ok, test_pid}
+    end
+  end
 
   defmodule StalledAdapter do
     @spec read_req_body(any, keyword) :: {:more, binary, any}
@@ -519,6 +534,36 @@ defmodule Hologram.ControllerMutationTest do
       |> handle_mutation_request()
 
       assert {:messages, [:body_read, :session_fetched | _rest]} = Process.info(self(), :messages)
+    end
+
+    # A save can hold the model during the upload, and the session may change during the wait.
+    test "waits on the data model in dev after it reads the body and before it fetches the session" do
+      System.put_env("HOLOGRAM_ENV", "dev")
+      on_exit(fn -> System.delete_env("HOLOGRAM_ENV") end)
+
+      start_supervised!(%{
+        id: LiveReloadStub,
+        start: {GenServer, :start_link, [LiveReloadStub, self(), [name: LiveReload]]}
+      })
+
+      test_pid = self()
+
+      fetch_session = fn conn ->
+        send(test_pid, :session_fetched)
+
+        conn
+      end
+
+      :post
+      |> Plug.Test.conn("/hologram/mutation", "")
+      |> Plug.Test.init_test_session(@anonymous_session)
+      |> put_csrf_header(@masked_csrf_token)
+      |> Plug.Conn.put_private(:plug_session_fetch, fetch_session)
+      |> Map.put(:adapter, {StalledAdapter, nil})
+      |> handle_mutation_request()
+
+      assert {:messages, [:body_read, :model_awaited, :session_fetched | _rest]} =
+               Process.info(self(), :messages)
     end
 
     test "refuses a body over the limit with no CSRF token as forbidden" do
