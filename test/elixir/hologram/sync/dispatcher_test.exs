@@ -312,7 +312,7 @@ defmodule Hologram.Sync.DispatcherTest do
     defp publishing do
       test_pid = self()
 
-      fn seq -> send(test_pid, {:published, seq}) end
+      fn seq, log_id -> send(test_pid, {:published, seq, log_id}) end
     end
 
     test "publishes nothing final at start with nowhere to resume from, then the first limit" do
@@ -320,28 +320,50 @@ defmodule Hologram.Sync.DispatcherTest do
 
       dispatcher = start_dispatcher!(publish: publishing())
 
-      assert_receive {:published, first}, 1_000
-      assert first == 0
+      log_id = Oplog.log_id()
 
-      assert_receive {:published, second}, 1_000
-      assert second == seq
+      assert_receive {:published, first, first_log_id}, 1_000
+      assert {first, first_log_id} == {0, nil}
+
+      assert_receive {:published, second, second_log_id}, 1_000
+      assert {second, second_log_id} == {seq, log_id}
+
+      settle(dispatcher)
+    end
+
+    test "publishes the log id with the limit of a log holding no entry" do
+      log_id = Oplog.log_id()
+
+      dispatcher = start_dispatcher!(publish: publishing())
+
+      assert_receive {:published, first, first_log_id}, 1_000
+      assert {first, first_log_id} == {0, nil}
+
+      assert_receive {:published, second, second_log_id}, 1_000
+      assert {second, second_log_id} == {0, log_id}
+
+      # The same pair isn't published again.
+      wake(dispatcher)
+      :sys.get_state(dispatcher)
+      refute_received {:published, _seq, _log_id}
 
       settle(dispatcher)
     end
 
     test "publishes the place it resumed from at start" do
       {seq, _tx, _at} = first = seed(200, @entity_id)
+      log_id = Oplog.log_id()
 
       dispatcher =
         start_dispatcher!(
           advance: sandbox_advance(running: ["a"]),
           publish: publishing(),
-          read_edge: start_read_edge!({first, Oplog.log_id()})
+          read_edge: start_read_edge!({first, log_id})
         )
 
-      assert_receive {:published, ^seq}, 1_000
+      assert_receive {:published, ^seq, ^log_id}, 1_000
       :sys.get_state(dispatcher)
-      refute_received {:published, 0}
+      refute_received {:published, 0, _log_id}
 
       settle(dispatcher)
     end
@@ -351,24 +373,72 @@ defmodule Hologram.Sync.DispatcherTest do
     test "publishes the limit published before it at start when it is above the place resumed" do
       {seq, _tx, _at} = first = seed(200, @entity_id)
       published_seq = seq + 9
+      log_id = Oplog.log_id()
 
       dispatcher =
         start_dispatcher!(
           advance: sandbox_advance(running: ["a"]),
           publish: publishing(),
           published: fn -> published_seq end,
-          read_edge: start_read_edge!({first, Oplog.log_id()})
+          read_edge: start_read_edge!({first, log_id})
         )
 
-      assert_receive {:published, ^published_seq}, 1_000
+      assert_receive {:published, ^published_seq, ^log_id}, 1_000
       :sys.get_state(dispatcher)
-      refute_received {:published, ^seq}
+      refute_received {:published, ^seq, _log_id}
+
+      settle(dispatcher)
+    end
+
+    # The place is resumed from a log since replaced, which the first round finds.
+    test "publishes the id remembered with the place it resumed from, not the log's own" do
+      {seq, _tx, _at} = first = seed(200, @entity_id)
+      log_id = Oplog.log_id()
+      old_log_id = "0123456789abcdef0123456789abcdef"
+
+      dispatcher =
+        start_dispatcher!(
+          publish: publishing(),
+          read_edge: start_read_edge!({first, old_log_id})
+        )
+
+      assert_receive {:published, first, first_log_id}, 1_000
+      assert {first, first_log_id} == {seq, old_log_id}
+
+      assert_receive {:published, second, second_log_id}, 1_000
+      assert {second, second_log_id} == {0, nil}
+
+      assert_receive {:published, third, third_log_id}, 1_000
+      assert {third, third_log_id} == {seq, log_id}
+
+      settle(dispatcher)
+    end
+
+    # A cursor given names no log, so its id is only known once the first round has run.
+    test "keeps the limit published before when the log id of its place becomes known" do
+      {seq, _tx, _at} = place = seed(200, @entity_id)
+      published_seq = seq + 9
+      log_id = Oplog.log_id()
+
+      dispatcher =
+        start_dispatcher!(
+          cursor: place,
+          publish: publishing(),
+          published: fn -> published_seq end
+        )
+
+      assert_receive {:published, first, first_log_id}, 1_000
+      assert {first, first_log_id} == {published_seq, nil}
+
+      assert_receive {:published, second, second_log_id}, 1_000
+      assert {second, second_log_id} == {published_seq, log_id}
 
       settle(dispatcher)
     end
 
     test "publishes the place each round moves to" do
       place = seed(200, @entity_id)
+      log_id = Oplog.log_id()
 
       dispatcher = start_dispatcher!(cursor: place, publish: publishing())
       :sys.get_state(dispatcher)
@@ -376,7 +446,7 @@ defmodule Hologram.Sync.DispatcherTest do
       {seq, _tx, _at} = seed(201, @entity_id)
       wake(dispatcher)
 
-      assert_receive {:published, ^seq}, 1_000
+      assert_receive {:published, ^seq, ^log_id}, 1_000
 
       settle(dispatcher)
     end
@@ -402,7 +472,7 @@ defmodule Hologram.Sync.DispatcherTest do
       wake(dispatcher)
 
       assert_receive {:handling, ^seq}, 1_000
-      assert_received {:published, ^seq}
+      assert_received {:published, ^seq, _log_id}
 
       send(dispatcher, :go)
       settle(dispatcher)
@@ -415,9 +485,9 @@ defmodule Hologram.Sync.DispatcherTest do
       test_pid = self()
       published = publishing()
 
-      publish = fn value ->
-        Process.put(:last_published, value)
-        published.(value)
+      publish = fn value, log_id ->
+        Process.put(:last_published, {value, log_id})
+        published.(value, log_id)
       end
 
       on_loss = fn -> send(test_pid, {:lost, Process.get(:last_published)}) end
@@ -430,10 +500,12 @@ defmodule Hologram.Sync.DispatcherTest do
         )
 
       assert_receive {:lost, published_at_loss}, 1_000
-      assert published_at_loss == 0
+      assert published_at_loss == {0, nil}
+
+      new_log_id = Oplog.log_id()
 
       # The limit worked out after the loss is below the place resumed, and still goes out.
-      assert_receive {:published, ^seq}, 1_000
+      assert_receive {:published, ^seq, ^new_log_id}, 1_000
 
       settle(dispatcher)
     end

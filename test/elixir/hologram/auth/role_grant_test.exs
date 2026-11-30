@@ -12,6 +12,7 @@ defmodule Hologram.Auth.RoleGrantTest do
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Job
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram, as: CompileHologram
   alias Hologram.Test.Fixtures.Mutation
   alias Hologram.Test.Fixtures.Policy
   alias Hologram.Test.Fixtures.Role
@@ -104,6 +105,7 @@ defmodule Hologram.Auth.RoleGrantTest do
                     Job.Module1,
                     Job.Module2,
                     Job.Module3,
+                    CompileHologram.Module12,
                     Mutation.Module1,
                     Mutation.Module2,
                     Mutation.Module3,

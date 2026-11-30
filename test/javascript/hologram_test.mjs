@@ -5528,6 +5528,7 @@ describe("Hologram", () => {
             ...payloadFor("pointed-1"),
             actorUserId: "u1",
             identityPeriod: IdentityTracker.period,
+            syncLogId: "log-1",
             syncPoint: "9007199254740993",
             syncRows: {},
           });
@@ -5547,6 +5548,7 @@ describe("Hologram", () => {
 
           sinon.assert.calledOnceWithMatch(dataLayer.ingestMountData, {
             pageDigest: "pointed-1",
+            syncLogId: "log-1",
             syncPoint: "9007199254740993",
           });
         });
@@ -6730,6 +6732,7 @@ describe("Hologram", () => {
           actorUserId: "u02x9QDX4pOzriCIlt0xKjn",
           syncCountTypes: {},
           syncCounts: {},
+          syncLogId: "log-1",
           syncPoint: "9007199254740993",
           syncRows,
         });
@@ -6803,6 +6806,7 @@ describe("Hologram", () => {
           identityPeriod: IdentityTracker.documentPeriod,
           syncCountTypes: {},
           syncCounts: {},
+          syncLogId: "log-1",
           syncPoint: "9007199254740993",
           syncRows,
         });
@@ -10675,6 +10679,7 @@ describe("Hologram", () => {
         subReceiptDrops: serialized(Type.list()),
         syncCountTypes: {},
         syncCounts: {},
+        syncLogId: "log-1",
         syncPoint: "9007199254740993",
         syncRows: {},
       });
@@ -10705,6 +10710,7 @@ describe("Hologram", () => {
 
         sinon.assert.calledOnceWithMatch(ingestMountData, {
           pageModule,
+          syncLogId: "log-1",
           syncPoint: "9007199254740993",
         });
       } finally {
@@ -11974,6 +11980,7 @@ describe("Hologram", () => {
         actorUserId: "02x9QDX4pOzriCIlt0xKjn",
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
+        syncLogId: "log-1",
         syncPoint: "9007199254740993",
         syncRows: syncRows,
       });
@@ -12015,7 +12022,8 @@ describe("Hologram", () => {
     });
 
     // The mount after a restore reads no mount data, and a new document's database holds neither
-    // who the document was rendered for, the rows its render read nor the point it read them at.
+    // who the document was rendered for, the rows its render read, nor the point it read them at
+    // and the log that point is of.
     it("hands the data layer the document's own actor, rows and point", () => {
       Hologram.restoreDocumentSnapshot(pageSnapshot);
 
@@ -12025,6 +12033,7 @@ describe("Hologram", () => {
         identityPeriod: IdentityTracker.documentPeriod,
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
+        syncLogId: "log-1",
         syncPoint: "9007199254740993",
         syncRows: syncRows,
       });

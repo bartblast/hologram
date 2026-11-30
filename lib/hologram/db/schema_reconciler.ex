@@ -3,6 +3,7 @@ defmodule Hologram.DB.SchemaReconciler do
 
   require Logger
 
+  alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.DDL
   alias Hologram.DB.IndexPlan
@@ -42,6 +43,26 @@ defmodule Hologram.DB.SchemaReconciler do
     ops
     |> Enum.filter(&match?(%{op: :add_column}, &1))
     |> Enum.each(&backfill_op!(&1, mapping))
+  end
+
+  @doc """
+  Raises when the connected database's encoding isn't UTF8, returns :ok otherwise.
+
+  Hologram writes its text as UTF-8, and a server whose database has another encoding doesn't read
+  it as that, so what it does with the text, like its length, its case or a pattern match, comes out
+  wrong. An encoding can't change after the database is created, so only a claim checks it.
+  """
+  @spec check_encoding!() :: :ok
+  def check_encoding! do
+    {:ok, %{rows: [[encoding]]}} = Connection.query("SHOW server_encoding")
+
+    if encoding != "UTF8" do
+      raise "the configured database's encoding is #{encoding} - Hologram needs a UTF8 " <>
+              "database, and a database's encoding can't change after it's created - create a " <>
+              "UTF8 database and point the config at it"
+    end
+
+    :ok
   end
 
   @doc """
@@ -85,14 +106,15 @@ defmodule Hologram.DB.SchemaReconciler do
   bookkeeping tables, and the marker are created, and :claimed is returned. A database
   whose marker matches the given context (:otp_app, :env, :hologram_version, and
   :timestamp - the latter two used when claiming) returns :managed. Every other state
-  raises with a specific message: Hologram schemas without a marker, a marker belonging
-  to another app or env, a database managed by migrations, or system tables at a newer
-  layout than the running one (see system_schema_version/1, which reads the context's
-  optional :system_upgrades). A database with only one of the two schemas raises as having no
-  marker once a marker left in it passes the app, env and managed-by checks. It never upgrades
-  the system tables of a database it finds managed - that is upgrade_system_tables!/1, which
-  reconcile/1 runs next in the same transaction. In the dev env, the messages of the states
-  mix holo.db.reset clears name it: the Hologram schemas without a marker and the newer layout.
+  raises with a specific message: a virgin database whose encoding isn't UTF8 (see
+  check_encoding!/0), Hologram schemas without a marker, a marker belonging to another app or env,
+  a database managed by migrations, or system tables at a newer layout than the running one (see
+  system_schema_version/1, which reads the context's optional :system_upgrades). A database with
+  only one of the two schemas raises as having no marker once a marker left in it passes the app,
+  env and managed-by checks. It never upgrades the system tables of a database it finds managed -
+  that is upgrade_system_tables!/1, which reconcile/1 runs next in the same transaction. In the
+  dev env, the messages of the states mix holo.db.reset clears name it: the Hologram schemas
+  without a marker and the newer layout.
   """
   @spec ensure_managed!(%{atom => any}) :: :claimed | :managed
   def ensure_managed!(context) do
@@ -191,6 +213,11 @@ defmodule Hologram.DB.SchemaReconciler do
   without which none is recorded, and :system_upgrades, steps in place of
   system_schema_upgrades/0's (see system_schema_version/1).
 
+  Type changes and their checks convert in UTC, with ISO dates and exact float text, whatever the
+  session's settings are (see Hologram.DB.Config.conversion_statement/0). Those are set for the
+  transaction only, and a server refusing them raises: converting by unknown settings can lose
+  data.
+
   In the dev env, every refusal mix holo.db.reset clears names it: those of ensure_managed!/1
   that it clears, a failed system table upgrade, an alien object, a primary key edited by hand
   and a preflight refusal.
@@ -201,6 +228,8 @@ defmodule Hologram.DB.SchemaReconciler do
       Connection.transaction(fn ->
         {:ok, _result} =
           Connection.query("SELECT pg_advisory_xact_lock($1)", [@advisory_lock_key])
+
+        {:ok, _result} = Connection.query(Config.conversion_statement(), [true])
 
         status = ensure_managed!(context)
         {ops, upgraded} = with_reset_hint(context, fn -> converge!(context) end)
@@ -600,6 +629,8 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   defp claim(context) do
+    check_encoding!()
+
     {:ok, _result} = Connection.query(~s(CREATE SCHEMA "#{Mapper.system_schema()}"))
     {:ok, _result} = Connection.query(~s(CREATE SCHEMA "#{Mapper.data_schema()}"))
 

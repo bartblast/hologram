@@ -17,14 +17,19 @@ defmodule Hologram.Test.DatabaseBootstrap do
   @ran_key {__MODULE__, :ran}
 
   @doc """
-  Creates the given database through the given connection, empty.
+  Creates the given database through the given connection, empty and UTF8-encoded.
   """
   @spec create_database!(pid, String.t()) :: Postgrex.Result.t()
   # From template0, which holds nothing: template1 may have been customised, and a database
-  # cannot be copied from a template anyone is connected to.
+  # cannot be copied from a template anyone is connected to. Its encoding is stated because the
+  # server's default can be another one, and Hologram claims only a UTF8 database.
   def create_database!(maintenance_pid, database) do
     quoted_database = Mapper.quote_identifier(database)
-    Connection.query!(maintenance_pid, "CREATE DATABASE #{quoted_database} TEMPLATE template0")
+
+    Connection.query!(
+      maintenance_pid,
+      "CREATE DATABASE #{quoted_database} TEMPLATE template0 ENCODING 'UTF8'"
+    )
   end
 
   @doc """

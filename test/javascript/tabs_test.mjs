@@ -1880,6 +1880,7 @@ describe("Tabs", () => {
       SyncStream.stopReason = "model_hash";
       SyncStream.syncCursor = "place-1";
       Durability.writeId = "write-1";
+      LocalDatabase.enterLog("log-1");
       LocalDatabase.raiseFinal(12);
 
       Tabs.postState();
@@ -1889,6 +1890,7 @@ describe("Tabs", () => {
         cursor: "place-1",
         finalSeq: 12,
         kind: "state",
+        logId: "log-1",
         replica: {id: "r-group", token: "statement-group"},
         rules: null,
         servedModelHash: "b7e1d4",
@@ -2389,6 +2391,74 @@ describe("Tabs", () => {
       }
     });
 
+    // It leads with no place, so it takes the state's, whatever log its own page named.
+    describe("the log a state names, in a tab that leads with no place", () => {
+      const TASK = "MyApp.Task";
+
+      const receive = (logId, finalSeq) =>
+        Tabs.receive({
+          cursor: "place-1",
+          finalSeq,
+          kind: "state",
+          logId,
+          replica: {id: null, token: null},
+          completeness: {all: false, types: []},
+          synced: [],
+        });
+
+      beforeEach(() => {
+        LocalDatabase.enterLog("log-1");
+        LocalDatabase.raiseFinal(10);
+
+        LocalDatabase.putRow(
+          TASK,
+          LocalDatabase.holdNumbers(TASK, {
+            id: "t1",
+            server_created_seq: 5,
+            server_updated_seq: 14,
+          }),
+        );
+      });
+
+      it("forgets the point and the numbers for another log", () => {
+        const rendering = sinon.stub(SyncStream, "scheduleRender");
+
+        receive("log-2", 10);
+
+        assert.equal(SyncStream.syncCursor, "place-1");
+        assert.equal(LocalDatabase.logId(), "log-2");
+        assert.equal(LocalDatabase.finalSeq(), 10);
+        assert.isNull(LocalDatabase.baseRow(TASK, "t1").server_created_seq);
+        assert.isNull(LocalDatabase.waitingNumbers(TASK, "t1"));
+
+        // Though the point is the same, the row's numbers went.
+        sinon.assert.calledOnce(rendering);
+      });
+
+      // A state naming no log enters none, so its point may be of a log other than the one held.
+      for (const [logId, finalSeq] of [
+        ["log-1", 12],
+        [null, 10],
+        [undefined, 10],
+      ]) {
+        it(`keeps the numbers for ${logId}, the point at ${finalSeq}`, () => {
+          sinon.stub(SyncStream, "scheduleRender");
+
+          receive(logId, 12);
+
+          assert.equal(LocalDatabase.logId(), "log-1");
+          assert.equal(LocalDatabase.finalSeq(), finalSeq);
+
+          assert.equal(LocalDatabase.baseRow(TASK, "t1").server_created_seq, 5);
+
+          assert.equal(
+            LocalDatabase.waitingNumbers(TASK, "t1").numbers.server_updated_seq,
+            14,
+          );
+        });
+      }
+    });
+
     it("leaves the final point alone with another place it already holds", () => {
       SyncStream.syncCursor = "place-2";
 
@@ -2777,6 +2847,103 @@ describe("Tabs", () => {
           {numbers: {}, own: false, shown: {server_updated_seq: 14}},
         );
       });
+
+      // A number a page of another log showed says nothing of the stored row.
+      it("takes up the store of another log without the numbers held", async () => {
+        LocalDatabase.enterLog("log-1");
+        LocalDatabase.raiseFinal(1000);
+
+        LocalDatabase.putRow(
+          "MyApp.Task",
+          LocalDatabase.carryNumbers(
+            "MyApp.Task",
+            {id: "t-stored", server_updated_seq: 1014, title: "vouched"},
+            "log-1",
+          ),
+        );
+
+        LocalDatabase.putRow("MyApp.Task", {
+          id: "t-carried",
+          server_created_seq: 900,
+          title: "carried",
+        });
+
+        LocalDatabase.markCarried("MyApp.Task", "t-carried");
+
+        sinon.stub(Durability, "readBase").resolves({
+          cursor: "place-2",
+          finalSeq: 10,
+          logId: "log-2",
+          records: [
+            Object.assign(record("t-stored", "stored"), {
+              waiting: {numbers: {server_updated_seq: 1014}, own: false},
+            }),
+          ],
+        });
+
+        await follow();
+
+        Tabs.receive(state("place-3"));
+        await waitForEventLoop();
+
+        assert.equal(LocalDatabase.logId(), "log-2");
+        assert.equal(LocalDatabase.finalSeq(), 10);
+
+        assert.isNull(
+          LocalDatabase.baseRow("MyApp.Task", "t-carried").server_created_seq,
+        );
+
+        assert.deepStrictEqual(
+          LocalDatabase.waitingNumbers("MyApp.Task", "t-stored"),
+          {numbers: {server_updated_seq: 1014}, own: false},
+        );
+      });
+
+      for (const [name, held, stored] of [
+        ["of the same log", "log-1", "log-1"],
+        ["naming no log", "log-1", null],
+        ["of a log, with none held,", null, "log-1"],
+      ]) {
+        it(`takes up the store ${name} with the numbers the page showed`, async () => {
+          LocalDatabase.enterLog(held);
+
+          if (held !== null) {
+            LocalDatabase.raiseFinal(10);
+          }
+
+          LocalDatabase.putRow(
+            "MyApp.Task",
+            LocalDatabase.carryNumbers(
+              "MyApp.Task",
+              {id: "t-stored", server_updated_seq: 14, title: "vouched"},
+              held,
+            ),
+          );
+
+          sinon.stub(Durability, "readBase").resolves({
+            cursor: "place-2",
+            finalSeq: 10,
+            logId: stored,
+            records: [
+              Object.assign(record("t-stored", "stored"), {
+                waiting: {numbers: {server_updated_seq: 14}, own: false},
+              }),
+            ],
+          });
+
+          await follow();
+
+          Tabs.receive(state("place-3"));
+          await waitForEventLoop();
+
+          assert.equal(LocalDatabase.logId(), "log-1");
+
+          assert.deepStrictEqual(
+            LocalDatabase.waitingNumbers("MyApp.Task", "t-stored"),
+            {numbers: {}, own: false, shown: {server_updated_seq: 14}},
+          );
+        });
+      }
 
       // Before there was a store to read, it took the state's place and swept every row it held.
       it("takes up the store when it holds no place", async () => {

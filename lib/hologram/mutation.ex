@@ -40,6 +40,7 @@ defmodule Hologram.Mutation do
   alias Hologram.Mutation.Write
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
+  alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.WireData
 
   # How far ahead of this node's wall clock a writer's stamp may run. A stamp is stored as given -
@@ -73,6 +74,10 @@ defmodule Hologram.Mutation do
   A batch already answered is answered from its record rather than evaluated a second time, and
   only for the user who sent it. It is the same batch whichever replica sends it again, and an
   answer recorded for another replica says so.
+
+  The answer to a batch that landed names, as `"log_id"`, the log the numbers of its rows come from,
+  unless no log is known (see `Hologram.Sync.FinalSeq.log_id/0`). It's the log known as the answer is
+  sent, so a replay names the one its rows are read under, and the record holds none.
   """
   @spec run(map, Server.t()) :: {:ok, map} | {:invalid, String.t()}
   def run(raw, server_struct) do
@@ -81,7 +86,7 @@ defmodule Hologram.Mutation do
       # that, rather than tripping over a field name its model no longer has.
       not is_binary(raw["model_hash"]) -> {:invalid, "model_hash must be a string"}
       raw["model_hash"] != Model.hash() -> {:ok, rejection(nil, :stale_build)}
-      true -> parse_and_apply(raw, server_struct)
+      true -> put_log_id(parse_and_apply(raw, server_struct))
     end
   end
 
@@ -669,6 +674,18 @@ defmodule Hologram.Mutation do
   end
 
   defp put_created(verdicts, _write), do: verdicts
+
+  # Only an answer that can carry a row names the log. A row it carries is numbered by the log: one
+  # the batch reads as it runs, or a grant a replay reads again (see current_answer/3). The columns
+  # of an update carry no numbers, and the browser takes none from the row a delete is answered with.
+  defp put_log_id({:ok, %{"status" => "confirmed"} = answer} = result) do
+    case FinalSeq.log_id() do
+      nil -> result
+      log_id -> {:ok, Map.put(answer, "log_id", log_id)}
+    end
+  end
+
+  defp put_log_id(result), do: result
 
   # The batch is recorded under another replica, so no frame of this one's stream will ever name it,
   # and the browser has to leave its rows to the stream. Said of this arrival only, so it is added to

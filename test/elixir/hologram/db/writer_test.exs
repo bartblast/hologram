@@ -25,6 +25,7 @@ defmodule Hologram.DB.WriterTest do
   alias Hologram.DB.EntityOperations
   alias Hologram.Entity
   alias Hologram.Entity.Metadata
+  alias Hologram.Entity.ServerOnly
   alias Hologram.Job
   alias Hologram.MisuseError
   alias Hologram.Test.Fixtures.Entity.Module10
@@ -32,7 +33,9 @@ defmodule Hologram.DB.WriterTest do
   alias Hologram.Test.Fixtures.Entity.Module15
   alias Hologram.Test.Fixtures.Entity.Module16
   alias Hologram.Test.Fixtures.Entity.Module20
+  alias Hologram.Test.Fixtures.Entity.Module3
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
+  alias Hologram.Test.Fixtures.Job.Module3, as: JobModule3
   alias Hologram.Test.Fixtures.Policy.Module1
   alias Hologram.Test.Fixtures.Policy.Module10, as: PolicyModule10
   alias Hologram.Test.Fixtures.Policy.Module11, as: PolicyModule11
@@ -47,12 +50,25 @@ defmodule Hologram.DB.WriterTest do
   alias Hologram.Test.Fixtures.Policy.Module60, as: ChangedLabel
   alias Hologram.Test.Fixtures.Policy.Module64
   alias Hologram.Test.Fixtures.Policy.Module9
+  alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersModule18
+
+  # Declared here rather than as a fixture, since the compiler refuses a create rule reading a
+  # server-only attribute. It has no table, so only a create its rule refuses can be asked for.
+  defmodule Reviewed do
+    use Hologram.Entity
+
+    attribute :reviewed, :boolean, default: false, server_only: true
+
+    allow :create, when: reviewed != false
+  end
 
   defp create_user(email) do
     %{email: email}
     |> Module14.new()
     |> DB.create!()
   end
+
+  defp server_only(name), do: %ServerOnly{__meta__: %{field: name}}
 
   defp with_past_updated_at(%entity_type{id: id}) do
     table = Map.fetch!(DB.mapping(), entity_type).table
@@ -312,6 +328,85 @@ defmodule Hologram.DB.WriterTest do
   end
 
   describe "create/1" do
+    test "writes the default of a server-only attribute holding the placeholder" do
+      entity = %{ReadersModule18.new() | reviewed: server_only(:reviewed)}
+
+      assert {:ok, %ReadersModule18{reviewed: false}} = create(entity)
+      assert DB.read(ReadersModule18, entity.id).reviewed == false
+    end
+
+    test "writes nil for an optional server-only attribute with no default holding the placeholder" do
+      entity = Module15.new(secret_note: server_only(:secret_note), token: "tok_1")
+
+      assert {:ok, %Module15{secret_note: nil}} = create(entity)
+      assert DB.read(Module15, entity.id).secret_note == nil
+    end
+
+    test "refuses the placeholder in a required server-only attribute with no default as a missing value" do
+      entity = Module15.new(token: server_only(:token))
+
+      assert create(entity) == {:error, %{token: [:required]}}
+      assert DB.read(Module15, entity.id) == nil
+    end
+
+    test "keeps a set value of a server-only attribute" do
+      entity =
+        %{ReadersModule18.new(reviewed: true) | steward_id: server_only(:steward_id)}
+
+      assert {:ok, %ReadersModule18{reviewed: true, steward_id: nil}} = create(entity)
+      assert DB.read(ReadersModule18, entity.id).reviewed == true
+    end
+
+    test "fills a placeholder naming another attribute" do
+      entity = %{ReadersModule18.new() | reviewed: server_only(:steward_id)}
+
+      assert {:ok, %ReadersModule18{reviewed: false}} = create(entity)
+    end
+
+    test "evaluates :create against the filled value" do
+      entity = %{Reviewed.new() | reviewed: server_only(:reviewed)}
+
+      expected_msg =
+        ~s(not allowed to create Hologram.DB.WriterTest.Reviewed "#{entity.id}")
+
+      assert_error AccessDeniedError, expected_msg, fn ->
+        as_user(nil, fn -> create(entity) end)
+      end
+    end
+
+    test "raises for the placeholder in an attribute that isn't server-only" do
+      entity = Module15.new(label: server_only(:label), token: "tok_1")
+
+      expected_msg =
+        ":label of Hologram.Test.Fixtures.Entity.Module15 holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out"
+
+      assert_error MisuseError, expected_msg, fn -> create(entity) end
+
+      assert DB.read(Module15, entity.id) == nil
+    end
+
+    test "raises for the placeholder in an attribute of a job" do
+      job = JobModule3.new(outcome: server_only(:outcome))
+
+      expected_msg =
+        ":outcome of Hologram.Test.Fixtures.Job.Module3 holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out"
+
+      assert_error MisuseError, expected_msg, fn -> create(job) end
+
+      assert DB.read(JobModule3, job.id) == nil
+    end
+
+    test "raises for the placeholder in a reference field before validating" do
+      entity = Module3.new(b_id: server_only(:b_id))
+
+      expected_msg =
+        ":b_id of Hologram.Test.Fixtures.Entity.Module3 holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out"
+
+      assert_error MisuseError, expected_msg, fn -> create(entity) end
+
+      assert DB.read(Module3, entity.id) == nil
+    end
+
     test "evaluates :create for the acting user" do
       user = create_user("author@example.com")
       entity = Module2.new(public: true)
@@ -1011,6 +1106,76 @@ defmodule Hologram.DB.WriterTest do
   end
 
   describe "update/1" do
+    test "raises for a put of the placeholder to a server-only attribute" do
+      entity =
+        [token: "tok_1"]
+        |> Module15.new()
+        |> DB.create!()
+
+      expected_msg =
+        ":token of Hologram.Test.Fixtures.Entity.Module15 holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out"
+
+      assert_error MisuseError, expected_msg, fn ->
+        entity
+        |> put_attribute(:token, server_only(:token))
+        |> update()
+      end
+
+      assert DB.read(Module15, entity.id).token == "tok_1"
+    end
+
+    test "raises for a put of the placeholder to another attribute, even with a trust claim" do
+      entity =
+        [label: "Report", token: "tok_1"]
+        |> Module15.new()
+        |> DB.create!()
+
+      expected_msg =
+        ":label of Hologram.Test.Fixtures.Entity.Module15 holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out"
+
+      assert_error MisuseError, expected_msg, fn ->
+        entity
+        |> put_attribute(:label, server_only(:label))
+        |> trust()
+        |> update()
+      end
+
+      assert DB.read(Module15, entity.id).label == "Report"
+    end
+
+    test "raises for a put of the placeholder to a reference field" do
+      target = DB.create!(PolicyModule10.new())
+
+      entity =
+        [parent_id: target.id]
+        |> PolicyModule11.new()
+        |> DB.create!()
+
+      expected_msg =
+        ":parent_id of Hologram.Test.Fixtures.Policy.Module11 holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out"
+
+      assert_error MisuseError, expected_msg, fn ->
+        entity
+        |> put_attribute(:parent_id, server_only(:parent_id))
+        |> update()
+      end
+    end
+
+    test "updates another field of an entity holding the placeholder" do
+      entity =
+        [secret_note: "internal", token: "tok_1"]
+        |> Module15.new()
+        |> DB.create!()
+
+      assert entity
+             |> Entity.strip_server_only()
+             |> put_attribute(:label, "Report")
+             |> update() == :ok
+
+      assert %Module15{label: "Report", secret_note: "internal", token: "tok_1"} =
+               DB.read(Module15, entity.id)
+    end
+
     test "refuses each attribute the framework sets on a job, even with a trust claim" do
       job = Job.create!(JobModule1)
 
@@ -1968,6 +2133,38 @@ defmodule Hologram.DB.WriterTest do
   end
 
   describe "update/3" do
+    test "raises for the placeholder in a server-only attribute" do
+      entity =
+        [token: "tok_1"]
+        |> Module15.new()
+        |> DB.create!()
+
+      expected_msg =
+        ":token of Hologram.Test.Fixtures.Entity.Module15 holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out"
+
+      assert_error MisuseError, expected_msg, fn ->
+        update(Module15, entity.id, token: server_only(:token))
+      end
+
+      assert DB.read(Module15, entity.id).token == "tok_1"
+    end
+
+    test "raises for the placeholder in another attribute of a map of changes" do
+      entity =
+        [label: "Report", token: "tok_1"]
+        |> Module15.new()
+        |> DB.create!()
+
+      expected_msg =
+        ":label of Hologram.Test.Fixtures.Entity.Module15 holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out"
+
+      assert_error MisuseError, expected_msg, fn ->
+        update(Module15, entity.id, %{label: server_only(:label)})
+      end
+
+      assert DB.read(Module15, entity.id).label == "Report"
+    end
+
     test "refuses each attribute the framework sets on a job, with no session" do
       job = Job.create!(JobModule1)
 
