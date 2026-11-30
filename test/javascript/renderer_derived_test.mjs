@@ -2260,8 +2260,8 @@ describe("Renderer derived fields", () => {
           Type.nil(),
         );
 
-        // As the last render computed them.
-        assert.deepStrictEqual(fieldOf(actionStruct, "derived"), derived);
+        // Not the previous user's.
+        assert.deepStrictEqual(fieldOf(actionStruct, "derived"), Type.map());
       });
 
       // Its props are the ones that render used, say from a component that overrides the context.

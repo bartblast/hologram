@@ -112,6 +112,33 @@ describe("ComponentRegistry", () => {
     assert.isFalse(ComponentRegistry.isDerivedCurrent(cid4));
   });
 
+  describe("clearComponentDerived()", () => {
+    beforeEach(() => {
+      initComponentRegistryEntry(cid4);
+
+      ComponentRegistry.putComponentDerived(
+        cid4,
+        Type.map([[Type.atom("double"), Type.integer(2)]]),
+      );
+
+      ComponentRegistry.clearComponentDerived(cid4);
+    });
+
+    it("leaves the struct with no derived fields", () => {
+      assert.deepStrictEqual(
+        Erlang_Maps["get/2"](
+          Type.atom("derived"),
+          ComponentRegistry.getComponentStruct(cid4),
+        ),
+        Type.map(),
+      );
+    });
+
+    it("leaves the derived fields not current", () => {
+      assert.isFalse(ComponentRegistry.isDerivedCurrent(cid4));
+    });
+  });
+
   describe("clearNextAction()", () => {
     it("clears next_action from the component struct in the registry", () => {
       const action = Type.actionStruct({

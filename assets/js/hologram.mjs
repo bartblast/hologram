@@ -423,10 +423,13 @@ export default class Hologram {
         Renderer.refreshDerived(target);
       } catch (error) {
         // A field that can't be computed for the new user is one reason the page can't render, which
-        // doesn't stop the action (see #renderForNewUser).
+        // doesn't stop the action (see #renderForNewUser). The fields the target holds can be the
+        // previous user's, so they go, and an action that reads one raises.
         if (!isLeftForPreviousUser) {
           throw error;
         }
+
+        ComponentRegistry.clearComponentDerived(target);
       }
     }
 

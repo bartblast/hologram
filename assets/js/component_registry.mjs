@@ -17,6 +17,14 @@ export default class ComponentRegistry {
     ComponentRegistry.currentDerivedCids = new Set();
   }
 
+  // Optimized (mutates derived field in-place)
+  //
+  // The struct holds no derived fields until they are computed again, so reading one raises.
+  static clearComponentDerived(cid) {
+    ComponentRegistry.putComponentDerived(cid, Type.map());
+    ComponentRegistry.currentDerivedCids.delete(Type.encodeMapKey(cid));
+  }
+
   // Optimized (mutates next_action field in-place)
   static clearNextAction(cid) {
     const entry = ComponentRegistry.entries.data[Type.encodeMapKey(cid)][1];
