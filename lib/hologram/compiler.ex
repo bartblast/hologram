@@ -22,6 +22,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Entity
   alias Hologram.Entity.Derived
   alias Hologram.Entity.Model
+  alias Hologram.Entity.ServerOnly
   alias Hologram.Entity.Validator
   alias Hologram.Job
   alias Hologram.Policy
@@ -827,11 +828,13 @@ defmodule Hologram.Compiler do
   compiles.
   A module with a consolidated beam on the code path is read from it, whatever beam the VM loaded the
   module from.
+  An entity type's IR holds no default of a server-only attribute in its struct, see
+  `hide_server_only_defaults/1`.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_ir_plt_0/README.md
   """
   @spec build_ir_plt(T.opts()) :: PLT.t()
-  # credo:disable-for-lines:27 Credo.Check.Refactor.Nesting
+  # credo:disable-for-lines:31 Credo.Check.Refactor.Nesting
   # The above Credo check is disabled because the function is optimised this way
   def build_ir_plt(opts \\ []) do
     ir_plt = opts[:plt] || PLT.start(opts)
@@ -855,7 +858,11 @@ defmodule Hologram.Compiler do
         beam_source = resolve_beam_source(module, consolidated_beams, umbrella?)
 
         if beam_source do
-          ir = IR.for_module(module, beam_source)
+          ir =
+            module
+            |> IR.for_module(beam_source)
+            |> hide_server_only_defaults()
+
           PLT.put(ir_plt, module, ir)
         end
       end)
@@ -2163,6 +2170,30 @@ defmodule Hologram.Compiler do
   @spec gzip_path(T.file_path()) :: T.file_path()
   def gzip_path(bundle_path) do
     bundle_path <> ".gz"
+  end
+
+  @doc """
+  Returns the given module's IR as the client may have it: in the struct an entity type's
+  `__struct__/0` and `__struct__/1` build, each server-only attribute holds `%ServerOnly{}` in place
+  of its default. The IR of a module that isn't an entity type is returned unchanged.
+
+  The server runs the module itself, so a struct built there holds the declared default.
+  """
+  @spec hide_server_only_defaults(IR.ModuleDefinition.t()) :: IR.ModuleDefinition.t()
+  # The grant type declares no server-only attribute, and listing its attributes reads the compiled
+  # data model, which the IR can be built without.
+  def hide_server_only_defaults(
+        %IR.ModuleDefinition{module: %IR.AtomType{value: RoleGrant}} = module_def
+      ) do
+    module_def
+  end
+
+  def hide_server_only_defaults(%IR.ModuleDefinition{} = module_def) do
+    if Enum.any?(module_def.body.expressions, &entity_marker?/1) do
+      hide_entity_struct_defaults(module_def)
+    else
+      module_def
+    end
   end
 
   @doc """
@@ -4068,6 +4099,10 @@ defmodule Hologram.Compiler do
     end)
   end
 
+  defp entity_marker?(%IR.FunctionDefinition{name: :__is_hologram_entity__, arity: 0}), do: true
+
+  defp entity_marker?(_expression), do: false
+
   # The arguments esbuild is run with for the given entry points, each given as `<name>=<path>`: a
   # bundle and its source map per entry point, named `<name>-<hash>`, in the given output dir, and
   # a metafile there that lists what was read and written.
@@ -4335,6 +4370,26 @@ defmodule Hologram.Compiler do
 
   defp has_spread?(props) do
     Enum.any?(props, &match?(%IR.TupleType{data: [%IR.AtomType{value: :spread}, _expr]}, &1))
+  end
+
+  defp hide_entity_struct_defaults(%IR.ModuleDefinition{} = module_def) do
+    module = module_def.module.value
+
+    sentinels =
+      module
+      |> Entity.server_only_attribute_names()
+      |> Map.new(&{&1, IR.for_term!(%ServerOnly{__meta__: %{field: &1}})})
+
+    expressions =
+      Enum.map(module_def.body.expressions, fn
+        %IR.FunctionDefinition{name: :__struct__, arity: arity} = fun_def when arity in [0, 1] ->
+          put_struct_values(fun_def, module, sentinels)
+
+        expression ->
+          expression
+      end)
+
+    %{module_def | body: %{module_def.body | expressions: expressions}}
   end
 
   # Only props whose value is known without running anything are judged. The comparison needs no
@@ -4832,6 +4887,39 @@ defmodule Hologram.Compiler do
 
   defp put_ref_loop(occurrence, _loop), do: occurrence
 
+  # Puts the given values, as IR by field name, in every literal of the given module's struct found
+  # in the given IR. Where the literal sits in a generated function depends on the Elixir version, so
+  # lists, maps (structs included) and tuples are walked, but not the values of a literal found.
+  defp put_struct_values(%IR.MapType{data: data} = map_type, module, values) do
+    struct_pair = {%IR.AtomType{value: :__struct__}, %IR.AtomType{value: module}}
+
+    new_data =
+      if struct_pair in data do
+        Enum.map(data, fn {key, value} -> {key, struct_value(key, value, values)} end)
+      else
+        put_struct_values(data, module, values)
+      end
+
+    %{map_type | data: new_data}
+  end
+
+  defp put_struct_values(list, module, values) when is_list(list) do
+    Enum.map(list, &put_struct_values(&1, module, values))
+  end
+
+  defp put_struct_values(map, module, values) when is_map(map) do
+    :maps.map(fn _key, value -> put_struct_values(value, module, values) end, map)
+  end
+
+  defp put_struct_values(tuple, module, values) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> put_struct_values(module, values)
+    |> List.to_tuple()
+  end
+
+  defp put_struct_values(ir, _module, _values), do: ir
+
   defp ref_loop_text({:for, module}),
     do: "for each item of a {%for} in the template of #{inspect(module)}"
 
@@ -4960,6 +5048,10 @@ defmodule Hologram.Compiler do
   end
 
   defp static_prop_value(_value_dom), do: :unknown
+
+  defp struct_value(%IR.AtomType{value: name}, value, values), do: Map.get(values, name, value)
+
+  defp struct_value(_key, value, _values), do: value
 
   # The entity types sync sends rows of (see build_sync_constants/2), for the build or one page: the
   # reached ones, and where permissions are checked on the client, the types their rules read rows of through

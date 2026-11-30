@@ -17,6 +17,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Derived
   alias Hologram.Entity.Model
+  alias Hologram.Entity.ServerOnly
   alias Hologram.Policy
   alias Hologram.Query
   alias Hologram.Query.Placeholder
@@ -119,6 +120,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Policy.Module63, as: ExactOnlyMember
   alias Hologram.Test.Fixtures.Policy.Module7, as: AttributeComparisonPolicyEntity
   alias Hologram.Test.Fixtures.Policy.Module8, as: TwoHopDelegationPolicyEntity
+  alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersReport
   alias Hologram.Test.Fixtures.Policy.Readers.Module22, as: ReadersTeam
   alias Hologram.Test.Fixtures.Policy.Readers.Module23, as: ReadersProject
   alias Hologram.Test.Fixtures.Policy.Readers.Module24, as: ReadersTask
@@ -4587,6 +4589,15 @@ defmodule Hologram.CompilerTest do
       refute PLT.get!(ir_plt, protocol) == IR.for_module(protocol, own_beam_path)
     end
 
+    test "hides the server-only defaults of an entity type" do
+      ir_plt = build_ir_plt(modules: [ReadersReport])
+
+      module_def = IR.for_module(ReadersReport)
+
+      assert PLT.get!(ir_plt, ReadersReport) == hide_server_only_defaults(module_def)
+      refute PLT.get!(ir_plt, ReadersReport) == module_def
+    end
+
     test "fills the given PLT" do
       plt = PLT.start()
 
@@ -8434,6 +8445,113 @@ defmodule Hologram.CompilerTest do
   test "gzip_path/1" do
     assert gzip_path("/my_static_dir/runtime-AAAAAAAA.js") ==
              "/my_static_dir/runtime-AAAAAAAA.js.gz"
+  end
+
+  describe "hide_server_only_defaults/1" do
+    # The fields of the struct literal in the given struct function, as IR by field name. __struct__/1
+    # reduces the given pairs over the literal.
+    defp struct_fields_ir(module_def, arity) do
+      fun_def =
+        Enum.find(
+          module_def.body.expressions,
+          &match?(%IR.FunctionDefinition{name: :__struct__, arity: ^arity}, &1)
+        )
+
+      %IR.MapType{data: data} = find_struct_literal(fun_def.clause.body, module_def.module)
+
+      Map.new(data, fn {%IR.AtomType{value: name}, value} -> {name, value} end)
+    end
+
+    defp find_struct_literal(%IR.MapType{data: data} = map_type, module) do
+      if {%IR.AtomType{value: :__struct__}, module} in data, do: map_type
+    end
+
+    defp find_struct_literal(%IR.Block{expressions: expressions}, module) do
+      Enum.find_value(expressions, &find_struct_literal(&1, module))
+    end
+
+    defp find_struct_literal(%IR.RemoteFunctionCall{args: args}, module) do
+      Enum.find_value(args, &find_struct_literal(&1, module))
+    end
+
+    defp find_struct_literal(_ir, _module), do: nil
+
+    test "puts the placeholder in each server-only attribute of an entity type's struct" do
+      module_def = IR.for_module(ReadersReport)
+      result = hide_server_only_defaults(module_def)
+
+      for arity <- [0, 1] do
+        fields = struct_fields_ir(module_def, arity)
+        assert fields.reviewed == %IR.AtomType{value: false}
+
+        expected =
+          Enum.reduce([:reviewed, :steward_id], fields, fn name, acc ->
+            %{acc | name => IR.for_term!(%ServerOnly{__meta__: %{field: name}})}
+          end)
+
+        assert struct_fields_ir(result, arity) == expected
+      end
+    end
+
+    test "keeps the default of an attribute that isn't server-only" do
+      module_def = IR.for_module(Entity2)
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    test "keeps the other functions of an entity type" do
+      other_functions = fn module_def ->
+        Enum.reject(
+          module_def.body.expressions,
+          &match?(%IR.FunctionDefinition{name: :__struct__}, &1)
+        )
+      end
+
+      module_def = IR.for_module(ReadersReport)
+      result = hide_server_only_defaults(module_def)
+
+      assert other_functions.(result) == other_functions.(module_def)
+    end
+
+    test "keeps the IR of a struct module that isn't an entity type" do
+      module_def = IR.for_module(ServerOnly)
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    test "keeps the IR of the grant type, without reading the data model" do
+      module_def = IR.for_module(RoleGrant)
+
+      on_exit(&Model.release/0)
+
+      # A read of the data model under a hold refuses.
+      Model.hold()
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    test "encodes to JavaScript with no server-only default" do
+      fun_defs =
+        ReadersReport
+        |> IR.for_module()
+        |> hide_server_only_defaults()
+        |> Map.fetch!(:body)
+        |> Map.fetch!(:expressions)
+        |> Enum.filter(&match?(%IR.FunctionDefinition{name: :__struct__}, &1))
+
+      assert length(fun_defs) == 2
+
+      for fun_def <- fun_defs do
+        js = Encoder.encode_ir(fun_def.clause, %Context{module: ReadersReport})
+
+        refute String.contains?(js, ~s/Type.atom("false")/)
+        assert String.contains?(js, ~s/Type.atom("Elixir.Hologram.Entity.ServerOnly")/)
+      end
+    end
+
+    test "leaves the struct the server builds with its default" do
+      assert %ReadersReport{reviewed: false, steward_id: nil} = %ReadersReport{}
+    end
   end
 
   describe "install_js_deps/1" do
