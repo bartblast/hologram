@@ -2,6 +2,7 @@
 
 import Batches from "./batches.mjs";
 import Client from "./client.mjs";
+import ComponentRegistry from "./component_registry.mjs";
 import Deltas from "./deltas.mjs";
 import Durability from "./durability.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
@@ -737,6 +738,11 @@ export default class DataLayer {
         mountData.syncCountTypes ?? {},
       );
     }
+
+    // The tab moved before the page's registry was loaded, and the page isn't rendered yet.
+    if ($.isRenderedForPreviousUser) {
+      ComponentRegistry.markForPreviousUser();
+    }
   }
 
   // Whether a page for the given user is for somebody else than this tab holds. Only once this
@@ -801,6 +807,7 @@ export default class DataLayer {
 
     if (!isSameUser) {
       $.isRenderedForPreviousUser = true;
+      ComponentRegistry.markForPreviousUser();
 
       LocalDatabase.reset();
 

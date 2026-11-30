@@ -315,10 +315,10 @@ export default class Renderer {
     ComponentRegistry.putComponentDerived(cid, derived);
   }
 
-  // Reads the session user again for the props of the target that take it from the context, when the
-  // render for a new user raised before it was done with the target. A prop the parent's template
-  // set is left as it was, since only the parent's render can set it. A page takes nothing from the
-  // context.
+  // Reads the session user again for the props of the target that take it from the context, when no
+  // render for a new user finished with the target: it left the page, or the render raised first. A
+  // prop the parent's template set is left as it was, since only the parent's render can set it. A
+  // page takes nothing from the context.
   // Deps: [:maps.get/2]
   static refreshSessionUser(cid) {
     const moduleProxy = Interpreter.moduleProxy(
@@ -562,6 +562,8 @@ export default class Renderer {
         false,
       ),
     );
+
+    ComponentRegistry.unmarkForPreviousUser(cid);
 
     const pageComponentStruct = ComponentRegistry.getComponentStruct(cid);
 
@@ -4299,6 +4301,7 @@ export default class Renderer {
     // Written even for a component that declares none, since the write is what tells
     // executeAction the render reached it (see ComponentRegistry.isDerivedCurrent).
     ComponentRegistry.putComponentDerived(cid, derived);
+    ComponentRegistry.unmarkForPreviousUser(cid);
 
     // WARNING: must match the vars of render_stateful_component/7 on the server.
     const propsAndState = Erlang_Maps["merge/2"](props, componentState);

@@ -404,11 +404,10 @@ export default class Hologram {
       );
     }
 
-    // Still set when the render above raised, perhaps before it reached the target.
-    const isLeftForPreviousUser =
-      Hologram.dataLayer?.isRenderedForPreviousUser ?? false;
+    // The target left the page, or the render above raised before it finished with the target.
+    const isTargetForPreviousUser = ComponentRegistry.isForPreviousUser(target);
 
-    if (isLeftForPreviousUser && !ComponentRegistry.isDerivedCurrent(target)) {
+    if (isTargetForPreviousUser) {
       Renderer.refreshSessionUser(target);
     }
 
@@ -422,10 +421,11 @@ export default class Hologram {
       try {
         Renderer.refreshDerived(target);
       } catch (error) {
-        // A field that can't be computed for the new user is one reason the page can't render, which
-        // doesn't stop the action (see #renderForNewUser). The fields the target holds can be the
-        // previous user's, so they go, and an action that reads one raises.
-        if (!isLeftForPreviousUser) {
+        // A field that can't be computed for the new user doesn't stop the action, whether it's the
+        // reason the page can't render (see #renderForNewUser) or the target left the page. The
+        // fields the target holds can be the previous user's, so they go, and an action that reads
+        // one raises.
+        if (!isTargetForPreviousUser) {
           throw error;
         }
 
@@ -3459,8 +3459,8 @@ export default class Hologram {
   // user's props (see DataLayer.isRenderedForPreviousUser).
   //
   // A render that raises doesn't stop the action, which may be the one that leaves a page that can't
-  // render for the new user, say after a logout (see #processActionResult). A target it wasn't done
-  // with has the session user it takes from the context read again (see
+  // render for the new user, say after a logout (see #processActionResult). A target it didn't
+  // finish with has the session user it takes from the context read again (see
   // Renderer.refreshSessionUser). The render the move scheduled raises the same error, unless it
   // stands down for a navigation, and only once the tab is shown when it's hidden.
   static #renderForNewUser() {
@@ -3496,6 +3496,11 @@ export default class Hologram {
     // answers for was advanced when the restore was decided on; the frame of the mount's first
     // render brings the displayed side level, as that render replaces the previous page's markup.
     ComponentRegistry.populate(componentRegistryEntries);
+
+    // No page has rendered since the tab moved to another user, this one included.
+    if (Hologram.dataLayer?.isRenderedForPreviousUser) {
+      ComponentRegistry.markForPreviousUser();
+    }
 
     App.instanceId = instanceId;
     App.subscriptionReceiptRegistry.populate(subscriptionReceipts);

@@ -1056,6 +1056,25 @@ describe("DataLayer", () => {
       LocalDatabase.syncCountsPeriod = null;
     });
 
+    it("takes the page's components as rendered for the previous user when the tab moved before the mount", () => {
+      const mark = sinon.stub(ComponentRegistry, "markForPreviousUser");
+      DataLayer.isRenderedForPreviousUser = true;
+
+      DataLayer.ingestMountData({});
+      mark.restore();
+
+      sinon.assert.calledOnce(mark);
+    });
+
+    it("leaves the page's components as they were when the tab didn't move", () => {
+      const mark = sinon.stub(ComponentRegistry, "markForPreviousUser");
+
+      DataLayer.ingestMountData({});
+      mark.restore();
+
+      sinon.assert.notCalled(mark);
+    });
+
     it("files the rows the page carried, and the counts beside them with their types", () => {
       const rows = {put_entity: {"MyApp.Task": [{id: "t1"}]}};
 
@@ -1764,6 +1783,15 @@ describe("DataLayer", () => {
         assert.isTrue(DataLayer.isRenderedForPreviousUser);
       });
 
+      it("takes the registry's components as rendered for the previous user", () => {
+        const mark = sinon.stub(ComponentRegistry, "markForPreviousUser");
+
+        followToSecondUser();
+        mark.restore();
+
+        sinon.assert.calledOnce(mark);
+      });
+
       it("takes in the new user's own row", () => {
         const applying = sinon.stub(Deltas, "apply");
         const userRow = {put_entity: {"MyApp.User": [{id: "entity-2"}]}};
@@ -2453,6 +2481,15 @@ describe("DataLayer", () => {
         followToSameUser({identityTag: "2.tag-2"});
 
         assert.isFalse(DataLayer.isRenderedForPreviousUser);
+      });
+
+      it("leaves the registry's components as they were", () => {
+        const mark = sinon.stub(ComponentRegistry, "markForPreviousUser");
+
+        followToSameUser({identityTag: "2.tag-2"});
+        mark.restore();
+
+        sinon.assert.notCalled(mark);
       });
 
       it("answers that it didn't move the tab", () => {

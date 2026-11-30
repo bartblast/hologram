@@ -5557,6 +5557,26 @@ describe("Hologram", () => {
               .forEach((script) => script.remove());
           });
 
+          it("takes the page as rendered for the previous user when none rendered since the move", async () => {
+            const mark = sinon.stub(ComponentRegistry, "markForPreviousUser");
+            dataLayer.isRenderedForPreviousUser = true;
+
+            await restore("history-snapshot-5", "restored-5");
+            mark.restore();
+
+            sinon.assert.calledOnce(mark);
+          });
+
+          it("takes the page as it was saved when a page rendered since the move", async () => {
+            const mark = sinon.stub(ComponentRegistry, "markForPreviousUser");
+            dataLayer.isRenderedForPreviousUser = false;
+
+            await restore("history-snapshot-6", "restored-6");
+            mark.restore();
+
+            sinon.assert.notCalled(mark);
+          });
+
           it("asks for the entry's page rather than mounting the old user's state", async () => {
             await restore("history-snapshot-1", "restored-1");
 

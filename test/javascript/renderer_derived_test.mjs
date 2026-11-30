@@ -1694,6 +1694,97 @@ describe("Renderer derived fields", () => {
       assert.isTrue(ComponentRegistry.isDerivedCurrent(Type.bitstring("page")));
     });
 
+    it("takes the page as rendered for the user the tab holds", () => {
+      definePage();
+
+      ComponentRegistry.markForPreviousUser();
+
+      Renderer.renderPage(
+        Type.alias("MyApp.Page"),
+        Type.map([[Type.atom("name"), Type.bitstring("ada")]]),
+      );
+
+      assert.isFalse(
+        ComponentRegistry.isForPreviousUser(Type.bitstring("page")),
+      );
+    });
+
+    it("takes a component it finished with as rendered for the user the tab holds", () => {
+      defineComponent("MyApp.OnPage", {});
+
+      render(statefulNode("MyApp.OnPage"));
+      ComponentRegistry.markForPreviousUser();
+      render(statefulNode("MyApp.OnPage"));
+
+      assert.isFalse(ComponentRegistry.isForPreviousUser(CID));
+    });
+
+    it("leaves a page whose derived field raised as rendered for the previous user", () => {
+      definePage();
+
+      ComponentRegistry.putEntry(
+        Type.bitstring("page"),
+        Type.map([
+          [Type.atom("module"), Type.alias("MyApp.Page")],
+          [Type.atom("struct"), Type.componentStruct()],
+        ]),
+      );
+
+      ComponentRegistry.markForPreviousUser();
+
+      assert.throw(
+        () =>
+          Renderer.renderPage(
+            Type.alias("MyApp.Page"),
+            Type.map([[Type.atom("name"), Type.bitstring("ada")]]),
+          ),
+        "suffix",
+      );
+
+      assert.isTrue(
+        ComponentRegistry.isForPreviousUser(Type.bitstring("page")),
+      );
+    });
+
+    it("leaves a component whose derived field raised as rendered for the previous user", () => {
+      let raises = false;
+
+      defineComponent("MyApp.Raising", {
+        derived: [
+          derivedEntry("label", Type.atom("integer"), ["step"], (step) => {
+            if (raises) {
+              throw new Error("boom");
+            }
+
+            return step;
+          }),
+        ],
+        state: [declaration("step", [[Type.atom("default"), Type.integer(1)]])],
+      });
+
+      render(statefulNode("MyApp.Raising"));
+      ComponentRegistry.markForPreviousUser();
+      raises = true;
+
+      assert.throws(() => render(statefulNode("MyApp.Raising")), "boom");
+      assert.isTrue(ComponentRegistry.isForPreviousUser(CID));
+    });
+
+    it("leaves a component it didn't reach as rendered for the previous user", () => {
+      definePage();
+      defineComponent("MyApp.OffPage", {});
+
+      render(statefulNode("MyApp.OffPage"));
+      ComponentRegistry.markForPreviousUser();
+
+      Renderer.renderPage(
+        Type.alias("MyApp.Page"),
+        Type.map([[Type.atom("name"), Type.bitstring("ada")]]),
+      );
+
+      assert.isTrue(ComponentRegistry.isForPreviousUser(CID));
+    });
+
     it("leaves a component the render didn't reach not current", () => {
       definePage();
       defineComponent("MyApp.OffPage", {});
@@ -2177,7 +2268,7 @@ describe("Renderer derived fields", () => {
       );
     });
 
-    describe("before an action, after the render for the new user raised", () => {
+    describe("before an action that follows a user change", () => {
       let actionStruct;
 
       const execute = () =>
@@ -2215,6 +2306,8 @@ describe("Renderer derived fields", () => {
 
           return struct;
         });
+
+        ComponentRegistry.markForPreviousUser();
       };
 
       it("hands the action the new user", () => {
@@ -2265,10 +2358,11 @@ describe("Renderer derived fields", () => {
       });
 
       // Its props are the ones that render used, say from a component that overrides the context.
-      it("leaves the props alone when the render reached the target", () => {
+      it("leaves the props alone when the render finished with the target", () => {
         putActionTarget();
 
         Hologram.render.callsFake(() => {
+          ComponentRegistry.unmarkForPreviousUser(CID);
           ComponentRegistry.putComponentDerived(CID, Type.map());
           throw new Error("boom");
         });
@@ -2285,6 +2379,7 @@ describe("Renderer derived fields", () => {
         DataLayer.isRenderedForPreviousUser = false;
 
         putActionTarget();
+        ComponentRegistry.unmarkForPreviousUser(CID);
 
         assert.throws(execute, "boom");
 
@@ -2294,7 +2389,7 @@ describe("Renderer derived fields", () => {
         );
       });
 
-      it("raises a derived field's error when the render didn't raise", () => {
+      it("raises a derived field's error when the render finished with the target", () => {
         LocalDatabase.actorUserId = null;
         LocalDatabase.actorEntityId = null;
 
@@ -2303,10 +2398,65 @@ describe("Renderer derived fields", () => {
 
         Hologram.render.callsFake(() => {
           DataLayer.isRenderedForPreviousUser = false;
+          ComponentRegistry.unmarkForPreviousUser(CID);
         });
 
         assert.throws(execute);
         assert.isNull(actionStruct);
+      });
+
+      describe("when the render didn't raise, and the target left the page", () => {
+        beforeEach(() => {
+          Hologram.render.callsFake(() => {
+            ComponentRegistry.resetCurrentDerived();
+            DataLayer.isRenderedForPreviousUser = false;
+          });
+
+          putActionTarget();
+        });
+
+        it("hands the action the new user", () => {
+          execute();
+
+          assert.deepStrictEqual(
+            fieldOf(
+              fieldOf(fieldOf(actionStruct, "props"), "current_user"),
+              "email",
+            ),
+            Type.bitstring("bob@example.com"),
+          );
+        });
+
+        it("hands a later action the user as the row stands then", () => {
+          execute();
+
+          LocalDatabase.putRow(USER, {
+            email: "bobby@example.com",
+            email$sort: "bobby@example.com",
+            id: "u2",
+          });
+
+          execute();
+
+          assert.deepStrictEqual(
+            fieldOf(fieldOf(actionStruct, "derived"), "label"),
+            Type.bitstring("bobby@example.com"),
+          );
+        });
+
+        it("runs the action when a derived field can't be computed for the new user", () => {
+          LocalDatabase.actorUserId = null;
+          LocalDatabase.actorEntityId = null;
+
+          execute();
+
+          assert.deepStrictEqual(
+            fieldOf(fieldOf(actionStruct, "props"), "current_user"),
+            Type.nil(),
+          );
+
+          assert.deepStrictEqual(fieldOf(actionStruct, "derived"), Type.map());
+        });
       });
     });
 

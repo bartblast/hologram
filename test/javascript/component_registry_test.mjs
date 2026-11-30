@@ -267,6 +267,58 @@ describe("ComponentRegistry", () => {
     });
   });
 
+  describe("isForPreviousUser()", () => {
+    beforeEach(() => {
+      initComponentRegistryEntry(cid4);
+    });
+
+    it("is false until the tab moves to another user", () => {
+      assert.isFalse(ComponentRegistry.isForPreviousUser(cid4));
+    });
+
+    it("is true for every entry once the tab moved to another user", () => {
+      initComponentRegistryEntry(cid1);
+
+      ComponentRegistry.markForPreviousUser();
+
+      assert.isTrue(ComponentRegistry.isForPreviousUser(cid1));
+      assert.isTrue(ComponentRegistry.isForPreviousUser(cid4));
+    });
+
+    it("is false for an entry put after the move", () => {
+      const newCid = Type.bitstring("my_component_5");
+
+      ComponentRegistry.markForPreviousUser();
+      initComponentRegistryEntry(newCid);
+
+      assert.isFalse(ComponentRegistry.isForPreviousUser(newCid));
+    });
+
+    it("is false once the entry is unmarked, leaving the others alone", () => {
+      initComponentRegistryEntry(cid1);
+
+      ComponentRegistry.markForPreviousUser();
+      ComponentRegistry.unmarkForPreviousUser(cid4);
+
+      assert.isFalse(ComponentRegistry.isForPreviousUser(cid4));
+      assert.isTrue(ComponentRegistry.isForPreviousUser(cid1));
+    });
+
+    it("is false once the registry is cleared", () => {
+      ComponentRegistry.markForPreviousUser();
+      ComponentRegistry.clear();
+
+      assert.isFalse(ComponentRegistry.isForPreviousUser(cid4));
+    });
+
+    it("is false once the registry is populated", () => {
+      ComponentRegistry.markForPreviousUser();
+      ComponentRegistry.populate(ComponentRegistry.entries);
+
+      assert.isFalse(ComponentRegistry.isForPreviousUser(cid4));
+    });
+  });
+
   it("populate()", () => {
     ComponentRegistry.populate("dummyentries");
     assert.equal(ComponentRegistry.entries, "dummyentries");
