@@ -9,7 +9,7 @@ defmodule HologramFeatureTests.WriteQueueTest do
   alias HologramFeatureTests.WriteQueuePage
 
   # What the browser does with a write it could not deliver, or whose answer it never got, across a
-  # page load. The lever in every scenario but the resent votes, which hold the answer instead, is
+  # page load. The lever in every scenario but the resent writes, which hold the answer instead, is
   # `hold_mutation_requests/1`: it parks the batch's request on the page that made it, and a reload
   # takes that page - and the parked request - with it. Whatever reaches the server afterwards was
   # taken up by the NEXT page load, out of the browser's own store.
@@ -43,7 +43,6 @@ defmodule HologramFeatureTests.WriteQueueTest do
   # The resend went out under another identity than the first send, and was answered. Only a mounted
   # page counts: before its mount a page presents the pair it was rendered with, and only the mount
   # takes up the stored one, so that a page presenting another pair then had the stored one refused.
-  # Every vote here is a move, so one applied or shown a second time reads as 2.
   defp await_resent(session, first_replica_id) do
     session
     |> await_script("""
@@ -53,16 +52,33 @@ defmodule HologramFeatureTests.WriteQueueTest do
     |> await_pending_writes(0)
   end
 
-  defp assert_voted_once(session, first_replica_id) do
-    assert_text(session, css("#todos"), "alpha 1")
-    assert_script_result(session, "return globalThis.Hologram.writes.rejected();", [])
+  # A create applied a second time names a row the server holds already, so it would be refused.
+  defp assert_created_once(session, first_replica_id) do
+    session
+    |> assert_has(css("#todos li", count: 1))
+    |> assert_text(css("#todos"), "alpha 0")
 
-    assert [%Todo{votes: 1}] = DB.read(Todo)
+    assert [%Todo{title: "alpha", votes: 0}] = DB.read(Todo)
+
+    assert_recorded_once(session, first_replica_id)
+  end
+
+  defp assert_recorded_once(session, first_replica_id) do
+    assert_script_result(session, "return globalThis.Hologram.writes.rejected();", [])
 
     assert [%{seq: 1, result: %{"status" => "confirmed"}}] =
              mutation_record_rows(first_replica_id)
 
     assert mutation_record_rows(replica_id(session)) == []
+  end
+
+  # Every vote is a move, so one applied or shown a second time reads as 2.
+  defp assert_voted_once(session, first_replica_id) do
+    assert_text(session, css("#todos"), "alpha 1")
+
+    assert [%Todo{votes: 1}] = DB.read(Todo)
+
+    assert_recorded_once(session, first_replica_id)
   end
 
   defp create_alpha do
@@ -227,9 +243,9 @@ defmodule HologramFeatureTests.WriteQueueTest do
 
   # The answer to the resend must not put the write into rows that hold it already, when nothing
   # ever told the page that the batch landed. The first page's stream is cut before the vote, so no
-  # frame of the first identity marks the stored batch. The second page gets the voted row from the
-  # new identity's stream while the answer is held, and then shows the vote twice, which is accepted
-  # until the answer comes - and proves the row got there first.
+  # frame of the first identity marks the stored batch. The second page gets the voted row from its
+  # render or its stream while the answer is held, and then shows the vote twice, which is accepted
+  # until the answer comes - and proves the row was there first.
   feature "counts a vote once when its row arrives before the answer to its resend", %{
     session: session
   } do
@@ -267,6 +283,29 @@ defmodule HologramFeatureTests.WriteQueueTest do
     |> release_mutations()
     |> await_resent(first_replica_id)
     |> assert_voted_once(first_replica_id)
+  end
+
+  # A create resent like the visitor's vote. Applied again, it would be refused, its row being there.
+  feature "keeps a visitor's create when the session is gone by its resend", %{session: session} do
+    session =
+      session
+      |> visit(WriteQueuePage)
+      |> await_local_fill()
+      |> hold_mutation_answers()
+      |> click(button("Create alpha"))
+      |> assert_text(css("#todos"), "alpha 0")
+
+    assert [%Todo{title: "alpha"}] = await_server_todos(1)
+
+    first_replica_id = replica_id(session)
+
+    session
+    |> await_pending_writes(1)
+    |> await_durable_writes()
+    |> delete_session_cookie()
+    |> reload()
+    |> await_resent(first_replica_id)
+    |> assert_created_once(first_replica_id)
   end
 
   # The whole point of the queue, in one round trip: the write outlives the page that made it, is
