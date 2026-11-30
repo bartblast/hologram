@@ -104,6 +104,9 @@ export default class LocalDatabase {
   // (see `filings`). A reset leaves it: a reset adds no id, and whatever is filed after one moves it.
   static #filings = 0;
 
+  // How many times anything was taken out of here, for `changes`. A reset counts too.
+  static #removals = 0;
+
   // The rows held on an earlier word of the server's - a page render's, or a stream's from before
   // a resync - until this fill confirms them. What is still here when the fill declares itself
   // complete was never the client's to hold, or is no longer: a grant revoked between a render
@@ -350,6 +353,16 @@ export default class LocalDatabase {
     );
   }
 
+  // What noteOwnRows was last told from for the answer of the given lazy query, as noteOwnBasis took
+  // it, or null when it wasn't since the answer came.
+  static ownBasis(key) {
+    return LocalDatabase.#queries.get(key)?.ownBasis ?? null;
+  }
+
+  static noteOwnBasis(key, basis) {
+    LocalDatabase.#queries.get(key).ownBasis = basis;
+  }
+
   // Marks the given lazy query ready: the server read it with this client's own batches up to the
   // given number, or null for none, and it was answered with the rows of the given ids, in order.
   static readyQuery(key, rootIds, appliedSeq) {
@@ -395,6 +408,11 @@ export default class LocalDatabase {
     return LocalDatabase.#queries.get(key)?.appliedSeq ?? null;
   }
 
+  // Whether the lazy query under the given key is answered by its root ids (see #queries).
+  static isQueryAnswered(key) {
+    return ["carried", "ready"].includes(LocalDatabase.queryState(key));
+  }
+
   // The state of the lazy query under the given key, or null for one this tab knows nothing of.
   static queryState(key) {
     return LocalDatabase.#queries.get(key)?.state ?? null;
@@ -438,6 +456,8 @@ export default class LocalDatabase {
   }
 
   static deleteFact(type, relationship, sourceId, targetId) {
+    LocalDatabase.#removals += 1;
+
     LocalDatabase.#facts[type]?.[relationship]?.[sourceId]?.delete(targetId);
   }
 
@@ -547,6 +567,8 @@ export default class LocalDatabase {
   // A row leaving takes its relationship facts with it - the pairs it was the source of say
   // nothing once there is no row to read them from.
   static deleteRow(type, id) {
+    LocalDatabase.#removals += 1;
+
     const table = LocalDatabase.#tables[type];
 
     if (table) {
@@ -774,6 +796,12 @@ export default class LocalDatabase {
   // of every id can tell whether reading them again could find a new one.
   static filings() {
     return LocalDatabase.#filings;
+  }
+
+  // Answers a value that differs whenever a row or a pair was filed or taken out since, so a caller
+  // that worked something out from the rows can tell whether they still stand.
+  static changes() {
+    return `${LocalDatabase.#filings} ${LocalDatabase.#removals}`;
   }
 
   // Every READ passes through the overlay, so what a query, a policy check or an action sees is
@@ -1380,6 +1408,7 @@ export default class LocalDatabase {
     LocalDatabase.#promotedSeqs = new Map();
     LocalDatabase.#queries = new Map();
     LocalDatabase.#refilled = new Set();
+    LocalDatabase.#removals += 1;
     LocalDatabase.#storedFactRemovals = [];
     LocalDatabase.#storedOnlyFacts = {};
     LocalDatabase.#syncedAll = false;

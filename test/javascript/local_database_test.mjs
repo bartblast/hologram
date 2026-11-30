@@ -663,6 +663,65 @@ describe("LocalDatabase", () => {
     });
   });
 
+  describe("isQueryAnswered()", () => {
+    it("is true for a carried query and a ready one", () => {
+      LocalDatabase.carryQueries({a: ["t1"]});
+      LocalDatabase.readyQuery("b", [], null);
+
+      assert.isTrue(LocalDatabase.isQueryAnswered("a"));
+      assert.isTrue(LocalDatabase.isQueryAnswered("b"));
+    });
+
+    it("is false for a stale query and an unknown one", () => {
+      LocalDatabase.readyQuery("a", [], null);
+      LocalDatabase.staleQuery("a");
+
+      assert.isFalse(LocalDatabase.isQueryAnswered("a"));
+      assert.isFalse(LocalDatabase.isQueryAnswered("b"));
+    });
+  });
+
+  describe("ownBasis()", () => {
+    it("gives what was noted for the query's answer", () => {
+      LocalDatabase.readyQuery("a", [], null);
+      LocalDatabase.noteOwnBasis("a", [1]);
+
+      assert.deepStrictEqual(LocalDatabase.ownBasis("a"), [1]);
+    });
+
+    it("is null once another answer comes, and for a query with none noted", () => {
+      LocalDatabase.readyQuery("a", [], null);
+      LocalDatabase.noteOwnBasis("a", [1]);
+      LocalDatabase.readyQuery("a", [], null);
+
+      assert.isNull(LocalDatabase.ownBasis("a"));
+      assert.isNull(LocalDatabase.ownBasis("b"));
+    });
+  });
+
+  describe("changes()", () => {
+    const TYPE = "MyApp.Thing";
+
+    for (const [what, change] of [
+      ["a row is filed", () => LocalDatabase.putRow(TYPE, {id: "x"})],
+      ["a row goes", () => LocalDatabase.deleteRow(TYPE, "x")],
+      ["a pair is filed", () => LocalDatabase.addFact(TYPE, "r", "x", "y")],
+      ["a pair goes", () => LocalDatabase.deleteFact(TYPE, "r", "x", "y")],
+      ["a set is filed", () => LocalDatabase.replaceFacts(TYPE, "r", "x", [])],
+      ["everything goes", () => LocalDatabase.reset()],
+    ]) {
+      it(`moves when ${what}`, () => {
+        const before = LocalDatabase.changes();
+
+        assert.equal(LocalDatabase.changes(), before);
+
+        change();
+
+        assert.notEqual(LocalDatabase.changes(), before);
+      });
+    }
+  });
+
   describe("uncoveredBatches()", () => {
     const pending = (seq) => {
       const batch = new Batch("cid");

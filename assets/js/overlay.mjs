@@ -105,6 +105,19 @@ export default class Overlay {
     return targetIds;
   }
 
+  // What the pending batches holding a write of any of the given types fold over the rows, as a list
+  // that stays equal, value by value, while they fold the same. An action that takes writes back and
+  // makes others can leave as many, so the last one is in it.
+  static foldedOf(types) {
+    return Overlay.batchesOf(types).flatMap((batch) => [
+      batch,
+      batch.seq,
+      batch.writes.length,
+      batch.writes.at(-1),
+      batch.landed.size,
+    ]);
+  }
+
   // Whether the given batch is pending and folded over the rows.
   static holds(batch) {
     return Overlay.#batches.includes(batch);

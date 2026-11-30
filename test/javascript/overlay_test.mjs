@@ -120,6 +120,46 @@ describe("Overlay", () => {
     });
   });
 
+  describe("foldedOf()", () => {
+    it("stays equal while the same writes fold, whatever other types' batches do", () => {
+      pushed(createWrite());
+      const before = Overlay.foldedOf([TODO]);
+
+      pushed({...createWrite(), type: "MyApp.Note"});
+
+      assert.deepStrictEqual(Overlay.foldedOf([TODO]), before);
+    });
+
+    for (const [what, change] of [
+      ["a batch is pushed", () => pushed(createWrite({id: "t3"}))],
+      ["a batch is removed", (batch) => Overlay.remove(batch)],
+      ["a batch is numbered", (batch) => batch.seal(4)],
+      ["a write is added", (batch) => batch.append(updateWrite({data: {}}))],
+      [
+        "a write takes the place of another",
+        (batch) => {
+          batch.writes.pop();
+          batch.append(createWrite({id: "t3"}));
+        },
+      ],
+      ["a write lands", (batch) => batch.landed.add(0)],
+    ]) {
+      it(`differs once ${what}`, () => {
+        const batch = pushed(createWrite());
+        const before = Overlay.foldedOf([TODO]);
+
+        change(batch);
+
+        const after = Overlay.foldedOf([TODO]);
+
+        assert.isFalse(
+          after.length === before.length &&
+            after.every((value, index) => value === before[index]),
+        );
+      });
+    }
+  });
+
   describe("holds()", () => {
     it("holds a pushed batch until it is removed", () => {
       const batch = pushed(createWrite());
