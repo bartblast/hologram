@@ -3,9 +3,10 @@ defmodule Hologram.Test.TCPProxy do
 
   # Stands between a connection and the configured database, so that a test can decide what the
   # link does: a proxy refuses connections until open/1 makes the database reachable through it,
-  # close_all/1 drops every session it carries, and freeze/1 makes them go silent - nothing is
-  # forwarded either way and nothing is closed, the way a link that stopped carrying packets looks
-  # to both ends.
+  # close_all/1 drops every session it carries, close_all_at_next_statement/1 drops each once its
+  # client sends something, the way a load balancer that gave up on an idle session does, and
+  # freeze/1 makes them go silent - nothing is forwarded either way and nothing is closed, the way a
+  # link that stopped carrying packets looks to both ends.
   #
   # It holds its port from the start rather than leaving it free until it opens, since a free port
   # can be taken meanwhile by anything else binding one - another test's proxy among them.
@@ -28,6 +29,15 @@ defmodule Hologram.Test.TCPProxy do
   """
   @spec close_all(GenServer.server()) :: :ok
   def close_all(proxy), do: GenServer.call(proxy, :close_all)
+
+  @doc """
+  Makes every connection the proxy carries close, both ends of it, once its client sends something,
+  and returns :ok. The proxy goes on accepting new ones.
+  """
+  @spec close_all_at_next_statement(GenServer.server()) :: :ok
+  def close_all_at_next_statement(proxy) do
+    GenServer.call(proxy, :close_all_at_next_statement)
+  end
 
   @doc """
   Stops forwarding anything on the connections the proxy carries, without closing them, and
@@ -77,6 +87,12 @@ defmodule Hologram.Test.TCPProxy do
     end
 
     {:reply, :ok, %{state | carriers: []}}
+  end
+
+  def handle_call(:close_all_at_next_statement, _from, state) do
+    Enum.each(state.carriers, &send(&1, :close_at_next_statement))
+
+    {:reply, :ok, state}
   end
 
   def handle_call(:freeze, _from, state) do
@@ -137,7 +153,7 @@ defmodule Hologram.Test.TCPProxy do
 
     :ok = :inet.setopts(client, active: true)
 
-    forward(client, upstream, false)
+    forward(client, upstream, :open)
   end
 
   defp close(client, upstream) do
@@ -145,18 +161,24 @@ defmodule Hologram.Test.TCPProxy do
     :gen_tcp.close(upstream)
   end
 
-  defp forward(client, upstream, frozen?) do
+  defp forward(client, upstream, mode) do
     receive do
+      {:tcp, ^client, _data} when mode == :closing ->
+        close(client, upstream)
+
       {:tcp, ^client, data} ->
-        unless frozen?, do: :gen_tcp.send(upstream, data)
-        forward(client, upstream, frozen?)
+        if mode != :frozen, do: :gen_tcp.send(upstream, data)
+        forward(client, upstream, mode)
 
       {:tcp, ^upstream, data} ->
-        unless frozen?, do: :gen_tcp.send(client, data)
-        forward(client, upstream, frozen?)
+        if mode != :frozen, do: :gen_tcp.send(client, data)
+        forward(client, upstream, mode)
 
       :freeze ->
-        forward(client, upstream, true)
+        forward(client, upstream, :frozen)
+
+      :close_at_next_statement ->
+        forward(client, upstream, :closing)
 
       :close ->
         close(client, upstream)
