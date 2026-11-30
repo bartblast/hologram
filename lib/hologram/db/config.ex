@@ -326,6 +326,20 @@ defmodule Hologram.DB.Config do
   def verify_ca_event(_cert, :valid_peer, state), do: {:valid, state}
 
   @doc """
+  Logs that the database refused the conversion settings (see conversion_statement/0) with the given
+  error, and returns :ok.
+
+  What a pool connection does. Type changes raise instead, since converting by unknown settings can
+  lose data.
+  """
+  @spec warn_conversions_refused(Exception.t()) :: :ok
+  def warn_conversions_refused(error) do
+    Logger.warning(
+      "the database refused the session's conversion settings, dates, datetimes and floats the server converts follow its own time zone, date style and float digits: #{Exception.message(error)}"
+    )
+  end
+
+  @doc """
   Logs that the database refused the keepalive settings (see keepalive_statement/0) with the given
   error, and returns :ok.
 
