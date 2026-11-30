@@ -34,7 +34,8 @@ defmodule Hologram.Auth.Context do
   @actor_key {__MODULE__, :actor_user_id}
 
   # Set while a template or a derived function is being evaluated, so what it reads holds its
-  # server-only attributes as placeholders, as what the template is handed does.
+  # server-only attributes as placeholders, as what the template is handed does. SpawnMark holds the
+  # same for the processes started meanwhile.
   @rendering_key {__MODULE__, :rendering}
 
   # The search's answer, kept since how a process was started can't change, while what the search
@@ -212,13 +213,16 @@ defmodule Hologram.Auth.Context do
   @doc """
   Runs the given function as rendering and returns its result. The renderer runs templates and
   derived functions through it: a row one reads itself would otherwise reach the HTML with
-  server-only values the browser never gets. The rendering state set before the call is restored
-  afterwards, raised exceptions included, so nested calls compose. Neither with_actor/2 nor
-  without_session/1 changes it.
+  server-only values the browser never gets. A process the function starts in a session is rendering
+  for its whole life. The rendering state set before the call is restored afterwards, raised
+  exceptions included, so nested calls compose. Neither with_actor/2 nor without_session/1 changes
+  it.
   """
   @spec in_render((-> result)) :: result when result: any
   def in_render(fun) do
+    outer_spawn_flag = SpawnMark.rendering?()
     outer = Process.put(@rendering_key, true)
+    SpawnMark.put_rendering(true)
 
     try do
       fun.()
@@ -228,16 +232,20 @@ defmodule Hologram.Auth.Context do
       else
         Process.delete(@rendering_key)
       end
+
+      SpawnMark.put_rendering(outer_spawn_flag)
     end
   end
 
   @doc """
   Returns true when the calling process is rendering, which is evaluating a template or a derived
-  function, or running a function captured by one that was.
+  function, running a function captured by a process that was, or having been started by one that
+  was, in a session. A task a supervisor starts inherits nothing, so it isn't found unless it runs
+  a captured function, and neither is work handed to a process that was already running.
   """
   @spec rendering?() :: boolean
   def rendering? do
-    Process.get(@rendering_key, false)
+    Process.get(@rendering_key, false) or SpawnMark.rendering?()
   end
 
   @doc """

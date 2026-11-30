@@ -3,6 +3,8 @@ defmodule Hologram.Auth.ContextTest do
 
   import Hologram.Auth.Context
 
+  alias Hologram.Auth.SpawnMark
+
   # Long enough for a loaded CI runner: a passing test never waits it out.
   @receive_timeout 5_000
 
@@ -1553,11 +1555,115 @@ defmodule Hologram.Auth.ContextTest do
         assert rendering?()
       end)
     end
+
+    test "leaves a process started afterwards not rendering" do
+      with_actor(nil, fn ->
+        in_render(fn -> :ok end)
+
+        refute in_spawned(&rendering?/0)
+      end)
+    end
+
+    test "leaves a process started afterwards not rendering when the function raises" do
+      with_actor(nil, fn ->
+        assert_raise RuntimeError, fn ->
+          in_render(fn -> raise "error_6" end)
+        end
+
+        refute in_spawned(&rendering?/0)
+      end)
+    end
+
+    test "keeps passing the outer render's state on after a nested one" do
+      with_actor(nil, fn ->
+        in_render(fn ->
+          in_render(fn -> :ok end)
+
+          assert in_spawned(&rendering?/0)
+        end)
+      end)
+    end
+
+    test "keeps the state a process started in a render inherited" do
+      with_actor(nil, fn ->
+        in_render(fn ->
+          assert in_spawned(fn ->
+                   in_render(fn -> :ok end)
+
+                   rendering?()
+                 end)
+        end)
+      end)
+    end
+
+    test "leaves the mark and the record of having served a session as they were" do
+      in_spawned(fn ->
+        with_actor(nil, fn ->
+          in_render(fn -> assert SpawnMark.marked?() end)
+
+          assert SpawnMark.marked?()
+        end)
+
+        in_render(fn -> refute SpawnMark.marked?() end)
+
+        refute SpawnMark.marked?()
+        assert SpawnMark.served_or_ended?(self())
+      end)
+    end
   end
 
   describe "rendering?/0" do
     test "returns false outside a render" do
       refute rendering?()
+    end
+
+    test "returns true in a process started in a render, also after the render" do
+      test_pid = self()
+      ref = make_ref()
+
+      pid =
+        with_actor(nil, fn ->
+          in_render(fn ->
+            spawn(fn ->
+              receive do
+                :go -> send(test_pid, {ref, rendering?()})
+              end
+            end)
+          end)
+        end)
+
+      refute rendering?()
+      send(pid, :go)
+
+      assert_receive {^ref, true}, @receive_timeout
+    end
+
+    test "returns true in a process started by a process started in a render" do
+      with_actor(nil, fn ->
+        in_render(fn ->
+          assert in_spawned(fn -> in_spawned(&rendering?/0) end)
+        end)
+      end)
+    end
+
+    test "returns false in a process started before the render" do
+      test_pid = self()
+      ref = make_ref()
+
+      with_actor(nil, fn ->
+        pid =
+          spawn(fn ->
+            receive do
+              :go -> send(test_pid, {ref, rendering?()})
+            end
+          end)
+
+        in_render(fn ->
+          send(pid, :go)
+
+          assert_receive {^ref, false}, @receive_timeout
+        end)
+      end)
     end
 
     test "returns true inside with_actor/2 in a render" do

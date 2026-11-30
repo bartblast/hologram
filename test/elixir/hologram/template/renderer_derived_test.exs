@@ -4,7 +4,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   use Hologram.Test.DatabaseCase, async: false
 
   import Hologram.DB.EntityOperations, only: [add_relationship: 4, create: 1, update: 3]
-  import Hologram.Query, only: [filter: 2, sort: 2]
+  import Hologram.Query, only: [filter: 2, one: 1, sort: 2, trust: 1]
   import Hologram.Template.Renderer
   import Hologram.Test.Stubs
   import Mox
@@ -124,6 +124,17 @@ defmodule Hologram.Template.RendererDerivedTest do
       Regex.run(~r'<script[^>]* id="hologram-boot-data"[^>]*>(.*?)</script>'s, html)
 
     Jason.decode!(json)
+  end
+
+  defp read_trusted_token(id) do
+    entity =
+      Module15
+      |> filter(id: ^id)
+      |> one()
+      |> trust()
+      |> DB.read()
+
+    entity.token
   end
 
   # Runs the function in a Task on the test's sandboxed connection.
@@ -453,6 +464,25 @@ defmodule Hologram.Template.RendererDerivedTest do
                 "derived = %Hologram.Entity.ServerOnly{__meta__: %{field: :token}}", _registry,
               _server_struct} =
                Context.with_actor(nil, fn -> render_dom(node, @env, @server) end)
+    end
+
+    test "hands a template and a derived function reading the database as trusted in a bare task the row with its server-only attributes replaced by the sentinel" do
+      {:ok, entity} =
+        %{label: "Report", token: "tok_R4mQ"}
+        |> Module15.new()
+        |> create()
+
+      read_token = fn -> run_in_sandboxed_task(fn -> read_trusted_token(entity.id) end) end
+
+      node = {:component, Module195, [{"read_token", [expression: {read_token}]}], []}
+
+      Context.with_actor(nil, fn ->
+        assert {"template = %Hologram.Entity.ServerOnly{__meta__: %{field: :token}}; " <>
+                  "derived = %Hologram.Entity.ServerOnly{__meta__: %{field: :token}}", _registry,
+                _server_struct} = render_dom(node, @env, @server)
+
+        assert read_token.() == "tok_R4mQ"
+      end)
     end
 
     test "carries a count under the field's name and the query its function built" do
