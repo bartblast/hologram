@@ -25,7 +25,7 @@ defmodule HologramClusterTests.MixProject do
       {:dialyxir, "~> 1.0", only: [:dev, :test], runtime: false},
       {:hologram,
        git: "https://github.com/bartblast/hologram.git",
-       ref: "d5ee0d73d3cc15a68c2d81cd0fee0e9c6cf21ef6"},
+       ref: "6930bb89b4ed02d7f08fd3016a2d81c7c45b0e71"},
       {:jason, "~> 1.0"},
       {:mint, "~> 1.0", only: :test},
       {:phoenix, "~> 1.7"},
