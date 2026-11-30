@@ -405,6 +405,7 @@ describe("Durability", () => {
       assert.deepStrictEqual(await readAll("entities"), []);
       assert.isUndefined(await readMeta("cursor"));
       assert.isUndefined(await readMeta("finalSeq"));
+      assert.isUndefined(await readMeta("write"));
 
       assert.equal(await readMeta("actorUserId"), "u1");
       assert.equal(await readMeta("seq"), 41);
@@ -1415,6 +1416,31 @@ describe("Durability", () => {
     });
   });
 
+  describe("noteWrite()", () => {
+    it("takes an id when it knows of no write", () => {
+      Durability.noteWrite("write-1");
+
+      assert.equal(Durability.writeId, "write-1");
+    });
+
+    it("takes a newer id", () => {
+      Durability.writeId = "write-1";
+
+      Durability.noteWrite("write-2");
+
+      assert.equal(Durability.writeId, "write-2");
+    });
+
+    // A frame held while the tab started can be older than the rows it read from the store.
+    it("leaves an older id", () => {
+      Durability.writeId = "write-2";
+
+      Durability.noteWrite("write-1");
+
+      assert.equal(Durability.writeId, "write-2");
+    });
+  });
+
   describe("asking the browser to keep the data", () => {
     let persistStub, previousNavigator;
 
@@ -2132,6 +2158,114 @@ describe("Durability", () => {
       await Durability.persistFrame([], null);
 
       assert.equal(await readMeta("cursor"), "place-1");
+    });
+
+    it("writes a fresh write id with the rows", async () => {
+      await Durability.open();
+      await Durability.load();
+      await Durability.persistFrame([taskRecord("t1", "Draft")], "place-1");
+
+      const first = await readMeta("write");
+
+      assert.isString(first);
+      assert.equal(Durability.writeId, first);
+
+      await Durability.persistFrame([taskRecord("t1", "Ship it")], "place-2");
+
+      const second = await readMeta("write");
+
+      assert.isTrue(second > first);
+      assert.equal(Durability.writeId, second);
+    });
+
+    // It changes the stored rows and leaves the place, so only the id tells them apart.
+    it("writes a fresh write id for a frame naming no place", async () => {
+      await Durability.open();
+      await Durability.load();
+      await Durability.persistFrame([], "place-1");
+
+      const first = await readMeta("write");
+
+      await Durability.persistFrame([taskRecord("t1", "Draft")], null);
+
+      const second = await readMeta("write");
+
+      assert.isTrue(second > first);
+      assert.equal(Durability.writeId, second);
+    });
+
+    // A message made in the same turn names the frame's write.
+    it("moves this tab's write id before the write lands", async () => {
+      await Durability.open();
+      await Durability.load();
+
+      const writing = Durability.persistFrame([], "place-1");
+      const id = Durability.writeId;
+
+      assert.isString(id);
+
+      await writing;
+
+      assert.equal(await readMeta("write"), id);
+    });
+
+    // Where the frame comes from a stream, as SyncStream.tell relies on it.
+    it("writes the write id the group is told of with the frame", async () => {
+      const listeners = {};
+      const posting = sinon.stub(Tabs, "post");
+
+      sinon.stub(SyncStream, "scheduleRender");
+      sinon.stub(Tabs, "postState");
+
+      await Durability.open();
+      await Durability.load();
+
+      SyncStream.listen({
+        addEventListener: (type, listener) => (listeners[type] = listener),
+      });
+
+      try {
+        listeners.sync_deltas({
+          data: JSON.stringify({
+            applied_seq: null,
+            cursor: "place-1",
+            deltas: {},
+            model_hash: "model-a",
+            protocol_version: 7,
+          }),
+        });
+
+        const [message, written] = posting.firstCall.args;
+
+        await written;
+
+        assert.isString(message.writeId);
+        assert.equal(await readMeta("write"), message.writeId);
+      } finally {
+        SyncStream.served = false;
+        SyncStream.servedModelHash = null;
+        SyncStream.syncCursor = null;
+      }
+    });
+
+    it("writes each frame's own write id when another follows before it lands", async () => {
+      await Durability.open();
+      await Durability.load();
+
+      const puts = sinon.spy(FDBObjectStore.prototype, "put");
+
+      const first = Durability.persistFrame([], "place-1");
+      const firstId = Durability.writeId;
+
+      const second = Durability.persistFrame([], "place-2");
+      const secondId = Durability.writeId;
+
+      await Promise.all([first, second]);
+
+      assert.deepStrictEqual(
+        puts.args.filter(([, key]) => key === "write").map(([id]) => id),
+        [firstId, secondId],
+      );
     });
 
     it("writes where the clock stands", async () => {
@@ -3051,6 +3185,53 @@ describe("Durability", () => {
       sinon.assert.notCalled(restoring);
     });
 
+    it("takes the stored write id with the rows", async () => {
+      await seedPreviousLoad({write: "write-1"});
+      await Durability.open();
+      await Durability.load();
+
+      Durability.restore(true);
+
+      assert.equal(Durability.writeId, "write-1");
+    });
+
+    it("holds no write id when the store has none", async () => {
+      await seedPreviousLoad();
+      await Durability.open();
+      await Durability.load();
+
+      Durability.writeId = "write-before";
+      Durability.restore(true);
+
+      assert.isNull(Durability.writeId);
+    });
+
+    it("holds no write id when it refuses the rows", async () => {
+      await seedPreviousLoad({cursor: undefined, write: "write-1"});
+      await Durability.open();
+      await Durability.load();
+
+      Durability.writeId = "write-before";
+      Durability.restore(true);
+
+      assert.isNull(Durability.writeId);
+    });
+
+    for (const leader of [true, false]) {
+      it(`holds no write id when the rows are another user's (leader: ${leader})`, async () => {
+        await seedPreviousLoad({write: "write-1"});
+        await Durability.open();
+        await Durability.load();
+
+        LocalDatabase.actorUserId = "u2";
+
+        Durability.writeId = "write-before";
+        Durability.restore(leader);
+
+        assert.isNull(Durability.writeId);
+      });
+    }
+
     it("answers that it took the rows", async () => {
       await seedPreviousLoad();
       await Durability.open();
@@ -3591,8 +3772,8 @@ describe("Durability", () => {
   describe("claim()", () => {
     const replica = {id: "r-claimed", token: "statement-claimed"};
 
-    it("wipes another owner's rows and place, and writes the owner and the pair", async () => {
-      await seedPreviousLoad();
+    it("wipes another owner's rows, place and write id, and writes the owner and the pair", async () => {
+      await seedPreviousLoad({write: "write-1"});
       await Durability.open();
       await Durability.load();
 
@@ -3600,6 +3781,7 @@ describe("Durability", () => {
 
       assert.deepStrictEqual(await readAll("entities"), []);
       assert.isUndefined(await readMeta("cursor"));
+      assert.isUndefined(await readMeta("write"));
       assert.equal(await readMeta("actorUserId"), "u2");
       assert.deepStrictEqual(await readPair("u2"), replica);
     });
@@ -3745,6 +3927,12 @@ describe("Durability", () => {
       );
 
       await expectOwnerUntouched();
+    });
+
+    it("takes no frame's write id", async () => {
+      await Durability.persistFrame([], null);
+
+      assert.isUndefined(await readMeta("write"));
     });
 
     it("still records where the clock stands", async () => {
@@ -4204,6 +4392,14 @@ describe("Durability", () => {
       assert.equal(Durability.mode, "memory");
 
       db.close();
+    });
+
+    it("forgets the write id", async () => {
+      Durability.writeId = "write-1";
+
+      await Durability.reset();
+
+      assert.isNull(Durability.writeId);
     });
   });
 });

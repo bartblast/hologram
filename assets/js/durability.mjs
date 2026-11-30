@@ -103,6 +103,11 @@ export default class Durability {
   // hold can have numbers recorded under it (see Batches.#numbered).
   static hadStore = false;
 
+  // The id of the last write of the stored rows that this tab's own rows take in, or null when it
+  // knows of none. Every frame written down gives the stored rows a fresh id, in the frame's own
+  // transaction, also one naming no place, which changes the rows and leaves the place standing.
+  static writeId = null;
+
   static #db = null;
 
   // What load() read, held until restore() consumes it. Read before the mount so that restore has
@@ -700,6 +705,9 @@ export default class Durability {
   // The marks go down even when the rows are refused (see #whileOwned), since the queue stays
   // writable per user: they say what the server's rows hold, and a later fill brings those rows.
   // Whenever the rows do go down, the marks go down with them.
+  //
+  // The rows go down under a fresh write id (see writeId). This tab's moves before the transaction
+  // is even created, so a message made in the same turn names this frame's (see SyncStream.tell).
   static persistFrame(
     records,
     cursor,
@@ -716,6 +724,9 @@ export default class Durability {
       : null;
 
     const stores = marks === null ? [ENTITIES, META] : [ENTITIES, META, QUEUE];
+    const writeId = Utils.uuidv7();
+
+    Durability.writeId = writeId;
 
     return Durability.#write(stores, (transaction) => {
       const entities = transaction.objectStore(ENTITIES);
@@ -735,6 +746,8 @@ export default class Durability {
         }
 
         Durability.#removeStoredFacts(entities, factRemovals);
+
+        meta.put(writeId, "write");
 
         // A frame sent mid-fill names no place, because a client holding part of a pot could not
         // honour the claim one makes. The place already stored still describes the rows that were
@@ -849,6 +862,16 @@ export default class Durability {
     });
 
     return Durability.#replicaWrite;
+  }
+
+  // The write of the stored rows that a frame another tab told of went down with (see
+  // SyncStream.tell). Only forward: a starting tab replays frames it held, which can be older than
+  // the rows it read from the store (see Tabs.ready), and it still holds everything the store's last
+  // write left. The ids sort by the time they were made, as Utils.uuidv7 spells them.
+  static noteWrite(id) {
+    if (Durability.writeId === null || id > Durability.writeId) {
+      Durability.writeId = id;
+    }
   }
 
   // The identity the store holds, for a tab that learned it from its group rather than reading or
@@ -1135,6 +1158,8 @@ export default class Durability {
     const owner = LocalDatabase.actorUserId ?? null;
     const storedPair = loaded.replicas[Durability.#ownerKey(owner)] ?? null;
 
+    Durability.writeId = takesRows ? loaded.writeId : null;
+
     if (takesRows) {
       LocalDatabase.restore(
         loaded.records,
@@ -1222,6 +1247,7 @@ export default class Durability {
     Durability.inFlight = 0;
     Durability.persisted = null;
     Durability.storedBatches = 0;
+    Durability.writeId = null;
 
     Durability.#loaded = null;
     Durability.#lastFiling = null;
@@ -1425,6 +1451,7 @@ export default class Durability {
       storedPairKeys,
       storedPairs,
       seq,
+      writeId,
     ] = await Promise.all([
       Durability.#request(meta.get("actorUserId")),
       Durability.#request(meta.get("claim")),
@@ -1436,6 +1463,7 @@ export default class Durability {
       Durability.#request(meta.getAllKeys(pairKeys)),
       Durability.#request(meta.getAll(pairKeys)),
       Durability.#request(meta.get("seq")),
+      Durability.#request(meta.get("write")),
     ]);
 
     return {
@@ -1453,6 +1481,7 @@ export default class Durability {
         ]),
       ),
       seq: seq ?? 0,
+      writeId: writeId ?? null,
     };
   }
 
@@ -1635,8 +1664,8 @@ export default class Durability {
     };
   }
 
-  // What is stored ON BEHALF OF THE SERVER, gone: the rows and the place they are dated at. Shared
-  // by the resync path, which means it deliberately, and by the failure path, which has no choice.
+  // What is stored ON BEHALF OF THE SERVER, gone: the rows, the place they are dated at and the id
+  // of their last write. Shared by the resync path, which means it deliberately, and by the failure path, which has no choice.
   //
   // The queue is deliberately not touched by either. A batch waiting to go out is this browser's
   // own work rather than a copy of the server's, so neither the server replacing what it says nor
@@ -1645,6 +1674,7 @@ export default class Durability {
     transaction.objectStore(ENTITIES).clear();
     transaction.objectStore(META).delete("cursor");
     transaction.objectStore(META).delete("finalSeq");
+    transaction.objectStore(META).delete("write");
   }
 
   // A place told with no final point - a server of a build from before it, or a point forgotten

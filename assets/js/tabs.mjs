@@ -403,6 +403,12 @@ export default class Tabs {
 
         SyncStream.receiveFrame(message.event, message.frame);
 
+        // A frame nothing was stored for names no write, and neither does one from a tab of an
+        // earlier build.
+        if (message.writeId !== undefined) {
+          Durability.noteWrite(message.writeId);
+        }
+
         // A place would name rows this tab never took up, and leading from it would ask the server
         // only for what changed since.
         if (Tabs.#readForeign) {
@@ -736,9 +742,10 @@ export default class Tabs {
   }
 
   // What this tab knows that a tab joining cannot read out of the store: the identity in use, the
-  // place the stream has reached, what the server has declared complete, the rules the stream
-  // syncs under, for a tab whose bundle answers by others, and why the server stopped serving the
-  // group, if it did.
+  // place the stream has reached, the last write of the stored rows this tab's rows take in (see
+  // Durability.writeId), what the server has declared complete, the rules the stream syncs under,
+  // for a tab whose bundle answers by others, and why the server stopped serving the group, if it
+  // did.
   //
   // What is complete travels twice: as `completeness`, the types and the whole pot, and as
   // `synced`, the list of scopes a tab of an earlier build iterates. Builds of one model and one
@@ -772,6 +779,7 @@ export default class Tabs {
         servedModelHash: SyncStream.servedModelHash,
         stopReason: SyncStream.stopReason,
         synced: completeness.all ? ["all"] : [],
+        writeId: Durability.writeId,
       },
       Durability.replicaWritten(),
     );

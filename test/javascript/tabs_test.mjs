@@ -153,6 +153,7 @@ describe("Tabs", () => {
     await Tabs.leave();
 
     Durability.noteStoredReplica({id: null});
+    Durability.writeId = null;
 
     globalThis.Hologram.sync = originalSync;
 
@@ -1686,6 +1687,7 @@ describe("Tabs", () => {
       SyncStream.servedModelHash = "b7e1d4";
       SyncStream.stopReason = "model_hash";
       SyncStream.syncCursor = "place-1";
+      Durability.writeId = "write-1";
       LocalDatabase.raiseFinal(12);
 
       Tabs.postState();
@@ -1700,6 +1702,7 @@ describe("Tabs", () => {
         servedModelHash: "b7e1d4",
         stopReason: "model_hash",
         synced: [],
+        writeId: "write-1",
       });
     });
 
@@ -1825,6 +1828,31 @@ describe("Tabs", () => {
       assert.isTrue(
         SyncStream.receiveFrame.calledOnceWithExactly("sync_deltas", frame),
       );
+    });
+
+    it("takes the write a frame names", () => {
+      Durability.writeId = "write-1";
+
+      Tabs.receive({
+        event: "sync_deltas",
+        frame: {applied_seq: null, cursor: null, deltas: {}},
+        kind: "frame",
+        writeId: "write-2",
+      });
+
+      assert.equal(Durability.writeId, "write-2");
+    });
+
+    it("keeps the write it holds for a frame naming none", () => {
+      Durability.writeId = "write-1";
+
+      Tabs.receive({
+        event: "sync_deltas",
+        frame: {applied_seq: null, cursor: null, deltas: {}},
+        kind: "frame",
+      });
+
+      assert.equal(Durability.writeId, "write-1");
     });
 
     // A leader of an earlier build names the page its stream was greeted with, and the tab hands
@@ -3881,6 +3909,46 @@ describe("Tabs", () => {
       Tabs.ready();
 
       assert.deepStrictEqual(seen, [barrier, frame(1), frame(2)]);
+    });
+
+    // What a starting tab reads from the store can be newer than the frames it held meanwhile.
+    it("keeps the write of a newer store when it replays older frames", async () => {
+      sinon.stub(SyncStream, "receiveFrame");
+
+      const group = nextGroup();
+
+      await holdLeaderLock(group);
+
+      let arrived;
+
+      const hasArrived = new Promise((resolve) => {
+        arrived = resolve;
+      });
+
+      await Tabs.join(group, {
+        onLead: () => {},
+        onMessage: (message) => {
+          if (message.kind === "barrier") {
+            arrived();
+          } else {
+            Tabs.receive(message);
+          }
+        },
+      });
+
+      const other = sibling(Tabs.name);
+
+      other.postMessage({...frame(1), writeId: "write-1"});
+      other.postMessage({...frame(2), writeId: "write-2"});
+      other.postMessage(barrier);
+
+      await hasArrived;
+
+      Durability.writeId = "write-3";
+      Tabs.ready();
+
+      sinon.assert.calledTwice(SyncStream.receiveFrame);
+      assert.equal(Durability.writeId, "write-3");
     });
 
     // A follower's: the tab that leads passes the frames it hears over.
