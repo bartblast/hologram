@@ -102,7 +102,7 @@ defmodule Hologram.Compiler.CallGraph do
   # already differs from the one at the last release tag, leave it
   # (`git show <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`, nothing printed
   # meaning 0).
-  @dump_version 2
+  @dump_version 3
 
   # Edges for dynamic dispatch: the caller reads the callee module from data
   # (e.g. a struct's calendar field), so static IR analysis can't see the
@@ -1490,6 +1490,65 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
+  Returns the modules whose IR depends on the struct of one of the given entity types, though their
+  own beams do not move when the type is added, edited or removed, or when a module becomes an entity
+  type or stops being one (see Hologram.Compiler.hide_server_only_defaults/2):
+
+    * `:callers` - the modules whose IR calls the type's `__struct__/1`, and the ones whose IR holds a
+      map or a pattern of the struct, which have an edge to the type itself. A module that only names
+      the type has that edge too, and the given IR PLT tells the two apart: a module with no IR there
+      counts, since what the graph holds of it can be out of date either way.
+    * `:inspect_impls` - the types' `Inspect` implementations. A derived one compares the fields to
+      their defaults, with no map of the struct and no call of `__struct__/1` in its IR.
+
+  All of them are modules of the graph. The given changed modules are left out, and so are the removed
+  ones, which the module info PLT no longer holds.
+  """
+  @spec list_struct_dependents(t, PLT.t(), [module], [module]) :: %{
+          callers: [module],
+          inspect_impls: [module]
+        }
+  def list_struct_dependents(_call_graph, _ir_plt, [], _changed_modules) do
+    %{callers: [], inspect_impls: []}
+  end
+
+  # sobelow_skip ["DOS.ModuleConcat"]
+  def list_struct_dependents(call_graph, ir_plt, entity_types, changed_modules) do
+    %{module_info_plt: module_info_plt} = call_graph
+    changed_modules = MapSet.new(changed_modules)
+    graph_modules = modules(call_graph)
+
+    dependent? = fn module ->
+      not MapSet.member?(changed_modules, module) and MapSet.member?(graph_modules, module) and
+        (is_nil(module_info_plt) or PLT.member?(module_info_plt, module))
+    end
+
+    inspect_impls =
+      entity_types
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      |> Enum.map(&Module.concat(Inspect, &1))
+      |> Enum.filter(dependent?)
+
+    struct_vertices = Enum.map(entity_types, &{&1, :__struct__, 1})
+    struct_callers = list_caller_modules(call_graph, struct_vertices)
+
+    struct_holders =
+      call_graph
+      |> list_caller_modules(entity_types)
+      |> MapSet.difference(struct_callers)
+      |> Enum.filter(&(dependent?.(&1) and holds_struct?(ir_plt, &1, entity_types)))
+
+    callers =
+      struct_callers
+      |> Enum.filter(dependent?)
+      |> Enum.concat(struct_holders)
+      |> Enum.reject(&(&1 in inspect_impls))
+      |> Enum.sort()
+
+    %{callers: callers, inspect_impls: Enum.sort(inspect_impls)}
+  end
+
+  @doc """
   Loads the graph, its modules and its reach from the given dump file and returns :ok, or returns
   :error and leaves the call graph as it is when the dump was written with another dump version (see
   dump/2), such as one written before the version existed.
@@ -1641,14 +1700,23 @@ defmodule Hologram.Compiler.CallGraph do
   def patch(call_graph, ir_plt, diff) do
     TaskUtils.map_concurrently(diff.removed_modules, &remove_module_vertices(call_graph, &1))
 
-    TaskUtils.map_concurrently(diff.edited_modules, fn module ->
-      remote_incoming_edges = remote_incoming_edges(call_graph, module)
+    # One phase at a time, each over every edited module: building one edited module adds edges to the
+    # vertices of another, and removing those vertices after that would lose the edges. The edges from
+    # the edited modules themselves are left to the build, since the old ones can be out of date.
+    edited_modules = MapSet.new(diff.edited_modules)
 
-      call_graph
-      |> remove_module_vertices(module)
-      |> build_for_module(ir_plt, module)
-      |> add_edges(remote_incoming_edges)
-    end)
+    kept_edges =
+      diff.edited_modules
+      |> TaskUtils.map_concurrently(&remote_incoming_edges(call_graph, &1))
+      |> Enum.concat()
+      |> Enum.reject(fn {from_vertex, _to_vertex} ->
+        MapSet.member?(edited_modules, vertex_module(from_vertex))
+      end)
+
+    TaskUtils.map_concurrently(diff.edited_modules, &remove_module_vertices(call_graph, &1))
+    TaskUtils.map_concurrently(diff.edited_modules, &build_for_module(call_graph, ir_plt, &1))
+
+    add_edges(call_graph, kept_edges)
 
     TaskUtils.map_concurrently(diff.added_modules, &build_for_module(call_graph, ir_plt, &1))
 
@@ -2494,6 +2562,15 @@ defmodule Hologram.Compiler.CallGraph do
       Enum.any?(@module_vertex_edge_flags, &flag?(module_info_plt, module, &1))
   end
 
+  # Whether the module's IR holds a map or a pattern of a struct of one of the given types, or the
+  # given IR PLT holds no IR of the module to tell.
+  defp holds_struct?(ir_plt, module, types) do
+    case PLT.get(ir_plt, module) do
+      {:ok, module_ir} -> struct_map?(module_ir, types)
+      :error -> true
+    end
+  end
+
   # Whether the walk enters the implementation: its target type is among the types the walk reached,
   # and the walk enters the implementations for struct types or the type is a built-in one. A state
   # that says nothing about struct implementations (the reach of build_reach/3, which a dump can
@@ -2552,6 +2629,12 @@ defmodule Hologram.Compiler.CallGraph do
     # the result is only used for MapSet.member? lookups against already-included MFAs.
     |> Enum.filter(&is_tuple/1)
     |> MapSet.new()
+  end
+
+  defp list_caller_modules(call_graph, vertices) do
+    call_graph
+    |> list_callers(vertices)
+    |> MapSet.new(&vertex_module/1)
   end
 
   defp list_chunk_mfas(graph, type, entries, walk) do
@@ -2922,7 +3005,16 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp remove_module_vertices(%{pid: pid} = call_graph, module) do
     remove_vertices(call_graph, module_vertices(call_graph, module))
-    Agent.cast(pid, fn state -> %{state | modules: MapSet.delete(state.modules, module)} end)
+
+    # A call, not a cast: it returns once the agent has handled it and the cast above, which the same
+    # process sent before it. patch/3 runs this in tasks, and the messages of different processes have
+    # no guaranteed order, so a cast could reach the agent after what a later step of the patch sends.
+    Agent.update(
+      pid,
+      fn state -> %{state | modules: MapSet.delete(state.modules, module)} end,
+      :infinity
+    )
+
     call_graph
   end
 
@@ -3058,6 +3150,29 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   defp struct_function?(_vertex, _module_info_plt), do: false
+
+  defp struct_map?(%IR.MapType{data: data}, types) do
+    Enum.any?(data, fn
+      {%IR.AtomType{value: :__struct__}, %IR.AtomType{value: type}} -> type in types
+      _pair -> false
+    end) or struct_map?(data, types)
+  end
+
+  defp struct_map?(list, types) when is_list(list), do: Enum.any?(list, &struct_map?(&1, types))
+
+  defp struct_map?(tuple, types) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> struct_map?(types)
+  end
+
+  defp struct_map?(map, types) when is_map(map) do
+    map
+    |> Map.values()
+    |> struct_map?(types)
+  end
+
+  defp struct_map?(_ir, _types), do: false
 
   # A component's module vertex, which carries the edges to its client functions, and its server
   # callbacks.

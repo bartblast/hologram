@@ -13,6 +13,7 @@ defmodule Hologram.Query.StageTest do
   alias Hologram.Test.Fixtures.Entity.Module10
   alias Hologram.Test.Fixtures.Entity.Module16
   alias Hologram.Test.Fixtures.Entity.Module2
+  alias Hologram.Test.Fixtures.Entity.Module21
   alias Hologram.Test.Fixtures.Entity.Module22
   alias Hologram.Test.Fixtures.Entity.Module23
   alias Hologram.Test.Fixtures.Entity.Module24
@@ -295,6 +296,20 @@ defmodule Hologram.Query.StageTest do
 
       assert_error MisuseError, expected_msg, fn ->
         decrement(Module32.new(), :message_count, 1)
+      end
+    end
+
+    test "raises when the struct's field holds the server-only placeholder" do
+      entity =
+        [balance: 5, label: "x"]
+        |> Module21.new()
+        |> Entity.strip_server_only()
+
+      expected_msg =
+        ":balance in Hologram.Test.Fixtures.Entity.Module21 holds %Hologram.Entity.ServerOnly{}, not a number - read the row first"
+
+      assert_error MisuseError, expected_msg, fn ->
+        decrement(entity, :balance, 1)
       end
     end
   end
@@ -3517,6 +3532,20 @@ defmodule Hologram.Query.StageTest do
 
       assert_error MisuseError, expected_msg, fn ->
         increment(entity, :count, 1)
+      end
+    end
+
+    test "raises when the struct's field holds the server-only placeholder" do
+      entity =
+        [balance: 5, label: "x"]
+        |> Module21.new()
+        |> Entity.strip_server_only()
+
+      expected_msg =
+        ":balance in Hologram.Test.Fixtures.Entity.Module21 holds %Hologram.Entity.ServerOnly{}, not a number - read the row first"
+
+      assert_error MisuseError, expected_msg, fn ->
+        increment(entity, :balance, 1)
       end
     end
 

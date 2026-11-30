@@ -11071,6 +11071,50 @@ describe("Interpreter", () => {
         );
       });
 
+      it("leaves the clauses out when one of the heads carries no rendered sources", () => {
+        // def my_fun(1)
+        const clauseHead = {
+          params: (_context) => [Type.integer(1)],
+          guards: [],
+        };
+
+        const blamedClauseHead = {
+          ...clauseHead,
+          blame: {params: ["1"], guards: []},
+        };
+
+        for (const clauseHeads of [
+          [blamedClauseHead, clauseHead],
+          [clauseHead, blamedClauseHead],
+        ]) {
+          Interpreter.defineFunctionClauseHeads(
+            "MyBlamedModule",
+            "my_fun",
+            1,
+            "public",
+            clauseHeads,
+          );
+
+          let caught;
+
+          try {
+            Interpreter.raiseFunctionClauseError(
+              "MyBlamedModule",
+              "my_fun",
+              1,
+              [Type.integer(2)],
+            );
+          } catch (e) {
+            caught = e;
+          }
+
+          assert.deepStrictEqual(
+            caught.value.data["atom(clauses)"][1],
+            Type.nil(),
+          );
+        }
+      });
+
       it("leaves the clauses out when the heads carry no rendered sources", () => {
         defineClauseHeads(false);
 

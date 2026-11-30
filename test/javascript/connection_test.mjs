@@ -30,6 +30,7 @@ describe("Connection", () => {
     Connection.clearPingTimer();
     Connection.clearPongTimer();
     Connection.clearPendingRequests(false);
+    Connection.connectionWaiters.clear();
 
     sinon.stub(GlobalRegistry, "set");
     clock = sinon.useFakeTimers();
@@ -867,6 +868,43 @@ describe("Connection", () => {
       clock.tick(Connection.PING_INTERVAL);
 
       sinon.assert.notCalled(sendPingSpy);
+    });
+  });
+
+  describe("whenConnected()", () => {
+    beforeEach(() => {
+      sinon.stub(console, "log");
+    });
+
+    it("answers true at once when connected", async () => {
+      Connection.status = "connected";
+
+      assert.isTrue(await Connection.whenConnected(1_000));
+      assert.equal(clock.countTimers(), 0);
+    });
+
+    it("answers true to everyone waiting once the socket opens", async () => {
+      const first = Connection.whenConnected(1_000);
+      const second = Connection.whenConnected(2_000);
+
+      clock.tick(999);
+      Connection.handleOpen({});
+
+      assert.isTrue(await first);
+      assert.isTrue(await second);
+      assert.equal(Connection.connectionWaiters.size, 0);
+
+      // The ping's.
+      assert.equal(clock.countTimers(), 1);
+    });
+
+    it("answers false when the socket doesn't open in time", async () => {
+      const waiting = Connection.whenConnected(1_000);
+
+      clock.tick(1_000);
+
+      assert.isFalse(await waiting);
+      assert.equal(Connection.connectionWaiters.size, 0);
     });
   });
 });

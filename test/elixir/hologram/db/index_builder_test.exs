@@ -934,6 +934,26 @@ defmodule Hologram.DB.IndexBuilderTest do
       end)
     end
 
+    test "runs in UTC, with ISO dates and exact float text, whatever the database sets", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      database = Mapper.quote_identifier(scratch_opts[:database])
+
+      statement =
+        "SELECT current_setting('TimeZone'), current_setting('DateStyle'), current_setting('extra_float_digits')"
+
+      route(scratch, fn ->
+        query!("ALTER DATABASE #{database} SET timezone TO 'America/New_York'")
+        query!("ALTER DATABASE #{database} SET datestyle TO 'SQL, DMY'")
+        query!("ALTER DATABASE #{database} SET extra_float_digits TO 0")
+
+        # The input order is the database's own, which output in ISO ignores.
+        assert {:ok, %Postgrex.Result{rows: [["UTC", "ISO, DMY", "1"]]}} =
+                 Migrator.with_migration_connection(fn -> Connection.query(statement) end)
+      end)
+    end
+
     test "ends the session for good when its connection is lost", %{
       scratch: scratch,
       scratch_opts: scratch_opts

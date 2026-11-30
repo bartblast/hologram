@@ -516,6 +516,11 @@ defmodule Hologram.Migrator do
   sits idle between two statements: the slowest page of an Elixir backfill, or the sort and search
   keys a fill computes for its rows.
 
+  Its type changes, their checks and the backfills convert in UTC, with ISO dates and exact float
+  text, whatever the role or the database sets (see Hologram.DB.Config.conversion_statement/0), and
+  so does what the index builds on the session run. A server refusing that raises: converting by
+  unknown settings can lose data.
+
   It also runs with the pool's keepalives and user timeout (see
   Hologram.DB.Config.keepalive_statement/0): a node that vanishes holding the migration lock or the
   boot key holds up every other node's boot or index builds until the server drops its session.
@@ -549,6 +554,8 @@ defmodule Hologram.Migrator do
             'transaction_timeout'
           )
           """)
+
+        {:ok, _result} = Connection.query(Config.conversion_statement(), [false])
 
         apply_keepalives()
 

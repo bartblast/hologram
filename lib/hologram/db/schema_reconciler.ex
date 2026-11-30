@@ -3,6 +3,7 @@ defmodule Hologram.DB.SchemaReconciler do
 
   require Logger
 
+  alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.DDL
   alias Hologram.DB.IndexPlan
@@ -212,6 +213,11 @@ defmodule Hologram.DB.SchemaReconciler do
   without which none is recorded, and :system_upgrades, steps in place of
   system_schema_upgrades/0's (see system_schema_version/1).
 
+  Type changes and their checks convert in UTC, with ISO dates and exact float text, whatever the
+  session's settings are (see Hologram.DB.Config.conversion_statement/0). Those are set for the
+  transaction only, and a server refusing them raises: converting by unknown settings can lose
+  data.
+
   In the dev env, every refusal mix holo.db.reset clears names it: those of ensure_managed!/1
   that it clears, a failed system table upgrade, an alien object, a primary key edited by hand
   and a preflight refusal.
@@ -222,6 +228,8 @@ defmodule Hologram.DB.SchemaReconciler do
       Connection.transaction(fn ->
         {:ok, _result} =
           Connection.query("SELECT pg_advisory_xact_lock($1)", [@advisory_lock_key])
+
+        {:ok, _result} = Connection.query(Config.conversion_statement(), [true])
 
         status = ensure_managed!(context)
         {ops, upgraded} = with_reset_hint(context, fn -> converge!(context) end)

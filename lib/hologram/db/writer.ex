@@ -31,6 +31,7 @@ defmodule Hologram.DB.Writer do
   alias Hologram.DB.Clock
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
+  alias Hologram.Entity
   alias Hologram.Entity.Metadata
   alias Hologram.Entity.Validator
   alias Hologram.Job
@@ -44,7 +45,13 @@ defmodule Hologram.DB.Writer do
   @doc false
   @spec create(struct) :: {:ok, struct} | {:error, %{atom => list(atom | {atom, any})}}
   def create(entity) do
-    stamped = stamp_job(entity)
+    # Filled before anything reads the entity, so the rules and the validation judge the values the
+    # write leaves.
+    filled = Entity.fill_server_only(entity)
+
+    refuse_server_only_placeholder!(entity.__struct__, filled)
+
+    stamped = stamp_job(filled)
 
     {:ok, result} =
       Connection.retry_on_deadlock(fn ->
@@ -134,6 +141,8 @@ defmodule Hologram.DB.Writer do
 
     {attribute_changes, attribute_deltas} = split_attribute_ops(attribute_ops)
 
+    refuse_server_only_placeholder!(entity_type, attribute_changes)
+
     fields = changed_fields(entity_type, Map.keys(attribute_ops), Map.keys(relationship_ops))
 
     change = %{
@@ -177,6 +186,7 @@ defmodule Hologram.DB.Writer do
     names = Enum.map(changes, fn {name, _value} -> name end)
 
     refuse_framework_attributes!(entity_type, names)
+    refuse_server_only_placeholder!(entity_type, Map.new(changes))
 
     if Context.session?() do
       fields = changed_fields(entity_type, names, [])
@@ -480,6 +490,21 @@ defmodule Hologram.DB.Writer do
       raise MisuseError,
         message:
           "#{inspect(framework_name)} of #{inspect(entity_type)} is set by the framework - an update can't change it"
+    end
+
+    :ok
+  end
+
+  # The server-only placeholder stands for a value its holder was never given, so writing it would
+  # write something other than what it stands for. Only the named values are judged - an update of
+  # another field leaves the ones a stripped entity carries alone.
+  defp refuse_server_only_placeholder!(entity_type, values) do
+    name = Entity.server_only_placeholder_field(entity_type, values)
+
+    if name do
+      raise MisuseError,
+        message:
+          "#{inspect(name)} of #{inspect(entity_type)} holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out"
     end
 
     :ok
