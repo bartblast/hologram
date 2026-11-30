@@ -3,6 +3,7 @@ defmodule HologramFeatureTests.Entities.Shoe do
 
   attribute :category, :string
   attribute :name, :string
+  attribute :price, :integer, default: 100
   attribute :public, :boolean, default: true
 
   role :viewer

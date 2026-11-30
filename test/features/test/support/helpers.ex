@@ -352,6 +352,15 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Blocks until a sync request waits for `release_sync_requests/1`, then returns the `session`. The
+  page asked for what it needs by then, and can't have an answer.
+  """
+  @spec await_held_sync_request(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def await_held_sync_request(session) do
+    await_script(session, "return globalThis.__hologramSyncHold.held.length > 0;")
+  end
+
+  @doc """
   Blocks until `count` tabs of this browser hold a tab group's leader lock (`:held`) or wait for
   it (`:pending`), then returns the `session`. Read from any tab of the browser, the one the
   session is looking at included, since locks are scoped to the origin.
@@ -1002,6 +1011,31 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Holds every sync request this page sends, until `release_sync_requests/1`, then returns the
+  `session`. The server gets none of them meanwhile, so it answers no query they ask for. A new
+  page load sends its requests as usual.
+  """
+  @spec hold_sync_requests(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def hold_sync_requests(session) do
+    script = """
+    const hold = {held: [], released: false};
+    const originalFetch = globalThis.fetch;
+
+    globalThis.__hologramSyncHold = hold;
+
+    globalThis.fetch = async (...args) => {
+      if (args[0] === "/hologram/sync" && !hold.released) {
+        await new Promise((resolve) => hold.held.push(resolve));
+      }
+
+      return originalFetch(...args);
+    };
+    """
+
+    Browser.execute_script(session, script)
+  end
+
+  @doc """
   Returns the URL of the app's plain HTTP listener, for a test that fetches from the server
   without a browser. The listener is up in HTTPS mode too, where `Endpoint.url/0` names the TLS
   listener: the clients such a test uses don't trust the test cert.
@@ -1181,6 +1215,25 @@ defmodule HologramFeatureTests.Helpers do
 
   def reload(session) do
     Browser.execute_script(session, "document.location.reload();")
+  end
+
+  @doc """
+  Sends the sync requests `hold_sync_requests/1` holds, and holds none from here on, then returns
+  the `session`.
+  """
+  @spec release_sync_requests(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def release_sync_requests(session) do
+    script = """
+    const hold = globalThis.__hologramSyncHold;
+
+    hold.released = true;
+
+    for (const send of hold.held.splice(0)) {
+      send();
+    }
+    """
+
+    Browser.execute_script(session, script)
   end
 
   @doc """
