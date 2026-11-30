@@ -27,6 +27,7 @@ defmodule Hologram.Template.Renderer do
   alias Hologram.Server
   alias Hologram.Sync.Carry
   alias Hologram.Sync.FinalSeq
+  alias Hologram.Sync.Rebuild
   alias Hologram.Template.DataTransfer
   alias Hologram.Template.DOM
   alias Hologram.Template.Helpers
@@ -428,6 +429,7 @@ defmodule Hologram.Template.Renderer do
           sync_counts: %{},
           sync_log_id: "0123456789abcdef0123456789abcdef",
           sync_point: "1234",
+          sync_rebuild_seq: 0,
           sync_rows: %{}
         },
         server_struct: %Server{session: %{user_id: 123}},
@@ -446,6 +448,7 @@ defmodule Hologram.Template.Renderer do
             sync_counts: %{String.t() => integer},
             sync_log_id: String.t() | nil,
             sync_point: String.t(),
+            sync_rebuild_seq: non_neg_integer,
             sync_rows: map
           },
           server_struct: Server.t(),
@@ -565,7 +568,8 @@ defmodule Hologram.Template.Renderer do
     # them. It goes as a string, since a JavaScript number can't hold every bigint - the limit a
     # test sandbox reads (see FinalSeq.all_final/0) is 2^63 - 1. The log id names the log the point
     # was worked out in, the only one it says anything about, and is nil when the point comes from
-    # no log (see FinalSeq.log_id/0).
+    # no log (see FinalSeq.log_id/0). The rebuild seq is the node's own, so the browser can tell a
+    # page rendered before the last rebuild it did (see Hologram.Sync.Rebuild).
     mount_data = %{
       actor_user_id: final_server_struct.user_id,
       component_registry: component_registry_for_client,
@@ -575,6 +579,7 @@ defmodule Hologram.Template.Renderer do
       sync_counts: Carry.take_counts(),
       sync_log_id: FinalSeq.log_id(),
       sync_point: Integer.to_string(FinalSeq.current()),
+      sync_rebuild_seq: Rebuild.seq(),
       sync_rows: Carry.take(final_server_struct.user_id)
     }
 

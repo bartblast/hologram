@@ -1842,6 +1842,113 @@ describe("LocalDatabase", () => {
         assert.deepStrictEqual(tasks(), ["t1"]);
       });
 
+      // The page's node can have run the code the rebuild repairs, so its point says nothing.
+      describe("by being of a later rebuild", () => {
+        const restoreOf = (rebuildSeq, seq = "12") =>
+          LocalDatabase.restore(
+            [stored()],
+            12,
+            `${place(seq)}${rebuildSeq}`,
+            true,
+            "log-1",
+          );
+
+        const name = () => LocalDatabase.baseRow(PROJECT, "p1").name;
+
+        for (const seq of ["90", "100"]) {
+          it(`puts the stored row over the page's, with the place's seq at ${seq} and the point at 100`, () => {
+            carry();
+            LocalDatabase.noteCarriedPoint("100", "log-1", 1);
+            restoreOf(".2", seq);
+
+            assert.deepStrictEqual(
+              LocalDatabase.baseRow(PROJECT, "p1"),
+              stored().row,
+            );
+            assert.deepStrictEqual(tasks(), ["t1", "t2"]);
+            assert.deepStrictEqual(LocalDatabase.carriedEntries(), []);
+          });
+        }
+
+        it("compares the rebuilds as numbers", () => {
+          carry();
+          LocalDatabase.noteCarriedPoint("100", "log-1", 9);
+          restoreOf(".10");
+
+          assert.equal(name(), "Website v2");
+        });
+
+        for (const [title, pageSeq, storeSeq] of [
+          ["the same", 2, ".2"],
+          ["an earlier", 3, ".2"],
+          ["no", 0, ""],
+        ]) {
+          it(`goes by the points for a store of ${title} rebuild`, () => {
+            carry();
+            LocalDatabase.noteCarriedPoint("100", "log-1", pageSeq);
+            restoreOf(storeSeq);
+
+            assert.equal(name(), "Website");
+          });
+
+          it(`takes a store past the point and of ${title} rebuild`, () => {
+            carry();
+            LocalDatabase.noteCarriedPoint("10", "log-1", pageSeq);
+            restoreOf(storeSeq);
+
+            assert.equal(name(), "Website v2");
+          });
+        }
+
+        it("reads a page naming no rebuild as of none", () => {
+          carry();
+          LocalDatabase.noteCarriedPoint("100", "log-1");
+          restoreOf(".1");
+
+          assert.equal(name(), "Website v2");
+        });
+
+        it("reads a store naming no rebuild as of none", () => {
+          carry();
+          LocalDatabase.noteCarriedPoint("100", "log-1", 1);
+          restoreOf("");
+
+          assert.equal(name(), "Website");
+        });
+
+        // The lowest seq need not come with the lowest point.
+        for (const seqs of [
+          [1, 2],
+          [2, 1],
+        ]) {
+          it(`judges the pages noted by the lowest rebuild, noted as ${seqs}`, () => {
+            carry();
+            LocalDatabase.noteCarriedPoint("100", "log-1", seqs[0]);
+            LocalDatabase.noteCarriedPoint("200", "log-1", seqs[1]);
+            restoreOf(".2");
+
+            assert.equal(name(), "Website v2");
+          });
+        }
+
+        for (const [title, clear] of [
+          ["a reset", () => LocalDatabase.reset()],
+          ["a restore", () => restoreOf(".2")],
+        ]) {
+          it(`isn't judged by a page noted before ${title}`, () => {
+            LocalDatabase.noteCarriedPoint("100", "log-1", 1);
+            clear();
+            LocalDatabase.deleteRow(PROJECT, "p1");
+
+            carry();
+            LocalDatabase.noteCarriedPoint("100", "log-1", 2);
+            restoreOf(".2");
+
+            assert.equal(name(), "Website");
+          });
+        }
+      });
+
       // The log was replaced after the page's render, and another tab stored rows of the new one.
       // Its places start over, so the stored one is below the page's point and the row isn't sent
       // again.
@@ -2104,6 +2211,23 @@ describe("LocalDatabase", () => {
         });
       }
     });
+  });
+
+  describe("rebuildSeqOf()", () => {
+    it("reads the seventh field", () => {
+      assert.equal(LocalDatabase.rebuildSeqOf(`${place("12")}.34`), 34);
+    });
+
+    for (const [name, cursor] of [
+      ["no place", null],
+      ["a cursor naming no rebuild", place("12")],
+      ["a seventh field that's empty", `${place("12")}.`],
+      ["a seventh field that isn't digits", `${place("12")}.3a`],
+    ]) {
+      it(`answers 0 for ${name}`, () => {
+        assert.equal(LocalDatabase.rebuildSeqOf(cursor), 0);
+      });
+    }
   });
 
   describe("syncedState()", () => {

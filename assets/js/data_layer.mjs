@@ -705,10 +705,24 @@ export default class DataLayer {
       LocalDatabase.actorEntityId = mountData.actorEntityId ?? null;
 
       const logId = mountData.syncLogId ?? null;
+      const rebuildSeq = mountData.syncRebuildSeq ?? 0;
+
+      // A page of a node behind the rebuild this tab did can have been rendered by the code the
+      // rebuild repaired, and nothing would take a wrong row of its away again. None of it is
+      // filed: a tab holding a place holds every row the server lets it see, and the stream brings
+      // the rest. A tab with no place files it, and the fill's markers sweep what it doesn't send.
+      if (rebuildSeq < LocalDatabase.rebuildSeqOf(SyncStream.syncCursor)) {
+        return;
+      }
 
       // After the follow above, whose reset would clear it: the store read judges the page's rows
-      // by the point its render read at and the log it is in (see LocalDatabase.restore).
-      LocalDatabase.noteCarriedPoint(mountData.syncPoint ?? null, logId);
+      // by the point its render read at, the log it is in and the rebuild its node knew (see
+      // LocalDatabase.restore).
+      LocalDatabase.noteCarriedPoint(
+        mountData.syncPoint ?? null,
+        logId,
+        rebuildSeq,
+      );
 
       // Only while no log is known. A page can be of an older log than the one the tab holds, so a
       // known log is never left on its word: its rows go in without their numbers. With no log

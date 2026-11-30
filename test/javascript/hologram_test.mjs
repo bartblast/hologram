@@ -5530,6 +5530,7 @@ describe("Hologram", () => {
             identityPeriod: IdentityTracker.period,
             syncLogId: "log-1",
             syncPoint: "9007199254740993",
+            syncRebuildSeq: 3,
             syncRows: {},
           });
 
@@ -5550,6 +5551,7 @@ describe("Hologram", () => {
             pageDigest: "pointed-1",
             syncLogId: "log-1",
             syncPoint: "9007199254740993",
+            syncRebuildSeq: 3,
           });
         });
 
@@ -6734,6 +6736,7 @@ describe("Hologram", () => {
           syncCounts: {},
           syncLogId: "log-1",
           syncPoint: "9007199254740993",
+          syncRebuildSeq: 3,
           syncRows,
         });
 
@@ -6808,6 +6811,7 @@ describe("Hologram", () => {
           syncCounts: {},
           syncLogId: "log-1",
           syncPoint: "9007199254740993",
+          syncRebuildSeq: 3,
           syncRows,
         });
       });
@@ -10681,6 +10685,7 @@ describe("Hologram", () => {
         syncCounts: {},
         syncLogId: "log-1",
         syncPoint: "9007199254740993",
+        syncRebuildSeq: 3,
         syncRows: {},
       });
 
@@ -10712,6 +10717,7 @@ describe("Hologram", () => {
           pageModule,
           syncLogId: "log-1",
           syncPoint: "9007199254740993",
+          syncRebuildSeq: 3,
         });
       } finally {
         Hologram.isMounting = false;
@@ -11982,6 +11988,7 @@ describe("Hologram", () => {
         syncCounts: {"App.Page/total/": 3},
         syncLogId: "log-1",
         syncPoint: "9007199254740993",
+        syncRebuildSeq: 3,
         syncRows: syncRows,
       });
 
@@ -12035,6 +12042,7 @@ describe("Hologram", () => {
         syncCounts: {"App.Page/total/": 3},
         syncLogId: "log-1",
         syncPoint: "9007199254740993",
+        syncRebuildSeq: 3,
         syncRows: syncRows,
       });
     });

@@ -98,6 +98,10 @@ export default class LocalDatabase {
   // the oldest render is the one that can be behind. Points of different logs have no order.
   static #carriedPoint = null;
 
+  // The lowest rebuild seq the pages noted with the point above were rendered under (see
+  // Hologram.Sync.Rebuild), and null while none was noted. The lowest for the same reason.
+  static #carriedRebuildSeq = null;
+
   static #facts = {};
 
   // How many times anything was filed here, which lets a reader of every id skip reading them again
@@ -973,10 +977,11 @@ export default class LocalDatabase {
   }
 
   // Notes the point a page's render read at, as the server sent it: a string of digits, which can
-  // be past what a JavaScript Number holds, and the id of the log it is in. Anything else, a page
-  // with no point or no log included, leaves the point unknown until the next restore or reset, and
-  // so does a page of another log than one noted before it.
-  static noteCarriedPoint(point, logId) {
+  // be past what a JavaScript Number holds, the id of the log it is in, and the rebuild seq of the
+  // node that rendered it, 0 for a page naming none. Any other point or log, none included, leaves
+  // the point unknown until the next restore or reset, and so does a page of another log than one
+  // noted before it.
+  static noteCarriedPoint(point, logId, rebuildSeq = 0) {
     if (LocalDatabase.#carriedPoint === UNKNOWN) {
       return;
     }
@@ -999,6 +1004,18 @@ export default class LocalDatabase {
       LocalDatabase.#carriedLogId = logId;
       LocalDatabase.#carriedPoint = noted;
     }
+
+    if (isFirst || rebuildSeq < LocalDatabase.#carriedRebuildSeq) {
+      LocalDatabase.#carriedRebuildSeq = rebuildSeq;
+    }
+  }
+
+  // The number of the last rebuild done by a client standing at the given place, the cursor's
+  // seventh field (see Hologram.Sync.Cursor). 0 for a cursor naming none, and for no place.
+  static rebuildSeqOf(cursor) {
+    const field = cursor?.split(".")[6] ?? "";
+
+    return /^\d+$/.test(field) ? Number(field) : 0;
   }
 
   // Fills the database with what a previous page load left in durable storage, given with the final
@@ -1036,6 +1053,10 @@ export default class LocalDatabase {
   // page's when the render also saw saves the store doesn't hold yet, and the screen shows its
   // values until the stream or the leader's frames bring them.
   //
+  // It also takes the stored record when the place's rebuild seq is above the lowest one noted (see
+  // rebuildSeqOf), whatever the points say. The page can have been rendered by the code the rebuild
+  // repairs, which can have got a row wrong that no change after the place will bring again.
+  //
   // Seqs of different logs have no order, and nothing here says which of the two logs is newer. If
   // it's the store's, the server takes the stored place and sends only what moved after it, so a
   // page's copy would stay as it is. If it's the page's, the server refuses the place and the
@@ -1069,6 +1090,7 @@ export default class LocalDatabase {
 
     LocalDatabase.#carriedLogId = null;
     LocalDatabase.#carriedPoint = null;
+    LocalDatabase.#carriedRebuildSeq = null;
     LocalDatabase.enterLog(logId);
     LocalDatabase.raiseFinal(finalSeq);
 
@@ -1226,6 +1248,7 @@ export default class LocalDatabase {
     LocalDatabase.#carried = new Set();
     LocalDatabase.#carriedLogId = null;
     LocalDatabase.#carriedPoint = null;
+    LocalDatabase.#carriedRebuildSeq = null;
     LocalDatabase.#facts = {};
     LocalDatabase.#finalSeq = null;
     LocalDatabase.#logId = null;
@@ -1240,9 +1263,10 @@ export default class LocalDatabase {
   }
 
   // Whether the given stored place, in the log with the given id, can be past the point the held
-  // rows were rendered at, which it is unless both read, both are in one log and the place's seq is
-  // at or below the point. A seq that isn't all digits, an empty one included, reads as unknown
-  // rather than as a number, and a store naming no log matches none.
+  // rows were rendered at, which it is unless both read, both are in one log, the place's rebuild
+  // seq isn't above the one the rows were rendered under and its seq is at or below the point. A
+  // seq that isn't all digits, an empty one included, reads as unknown rather than as a number, and
+  // a store naming no log matches none.
   static #isStoreAhead(cursor, logId) {
     const point = LocalDatabase.#carriedPoint;
 
@@ -1251,6 +1275,10 @@ export default class LocalDatabase {
       typeof cursor !== "string" ||
       logId !== LocalDatabase.#carriedLogId
     ) {
+      return true;
+    }
+
+    if (LocalDatabase.rebuildSeqOf(cursor) > LocalDatabase.#carriedRebuildSeq) {
       return true;
     }
 

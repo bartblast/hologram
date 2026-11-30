@@ -3,21 +3,22 @@ defmodule Hologram.Sync.Cursor do
 
   # Where a client got to in the oplog, in which log, under which rules, with which entity types
   # synced and after which rebuild of its local database, as a string it stores and hands back,
-  # reading only the seq at its front. The place is an entry's seq, with its transaction and the
-  # time it was written, which tell it from another entry given the same seq after the server lost
-  # the first's commit. The log id tells this log from one a dropped database was claimed again
-  # with, whose serials start over. The rules ride along because a deploy can change them without
-  # moving a row: what a client holds at a place is what those rules let it see, not what the
-  # current ones do. The types ride along for the same reason - a deploy that starts syncing a
-  # type moves no row of it, and a client filled before holds none. So does the number of the last
-  # rebuild the client did (see `Hologram.Sync.Rebuild`): starting one moves no row either. It's
-  # the last field, left out for a client that did none, so a database that never had a rebuild
-  # hands out the cursors it did before there were any. Opaque by convention, not by secrecy: what
-  # a place is made of can change without the protocol changing because the client interprets
-  # nothing in one but its seq, not because it could not. Nothing here hides the place or depends
-  # on its being hidden. The client reads the seq at the front to tell whether the place it stored
-  # is past the point a page's render read at (see LocalDatabase.restore), so the seq stays the
-  # first field.
+  # reading only the seq at its front and the rebuild it names. The place is an entry's seq, with
+  # its transaction and the time it was written, which tell it from another entry given the same
+  # seq after the server lost the first's commit. The log id tells this log from one a dropped
+  # database was claimed again with, whose serials start over. The rules ride along because a
+  # deploy can change them without moving a row: what a client holds at a place is what those
+  # rules let it see, not what the current ones do. The types ride along for the same reason - a
+  # deploy that starts syncing a type moves no row of it, and a client filled before holds none.
+  # So does the number of the last rebuild the client did (see `Hologram.Sync.Rebuild`): starting
+  # one moves no row either. It's the last field, left out for a client that did none, so a
+  # database that never had a rebuild hands out the cursors it did before there were any. Opaque
+  # by convention, not by secrecy: what a place is made of can change without the protocol
+  # changing because the client interprets nothing in one but its seq and its rebuild, not because
+  # it could not. Nothing here hides the place or depends on its being hidden. The client reads
+  # the seq at the front to tell whether the place it stored is past the point a page's render
+  # read at, and the rebuild to tell whether the page was rendered before it (see
+  # LocalDatabase.restore), so the seq stays the first field and the rebuild the seventh.
   #
   # Decoding treats it as what it is - a string a client sends - so it is parsed rather than
   # trusted. A forged one costs nothing: replaying from the wrong place reads rows that are

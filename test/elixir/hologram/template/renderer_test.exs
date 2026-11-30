@@ -15,6 +15,7 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Server.Broadcast
   alias Hologram.Server.Metadata
   alias Hologram.Sync.FinalSeq
+  alias Hologram.Sync.Rebuild
   alias Hologram.Template.Renderer
   alias Hologram.Template.TrustedHTML
   alias Hologram.Test.Fixtures.Entity.Module15, as: ServerOnlyEntity
@@ -3231,6 +3232,7 @@ defmodule Hologram.Template.RendererTest do
                :sync_counts,
                :sync_log_id,
                :sync_point,
+               :sync_rebuild_seq,
                :sync_rows
              ]
 
@@ -3293,6 +3295,24 @@ defmodule Hologram.Template.RendererTest do
 
       assert mount_data.sync_log_id == nil
       assert mount_data.sync_point == "4216"
+    end
+
+    # The browser tells from it whether the page was rendered before the last rebuild it did.
+    test "carries the node's rebuild seq" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module48,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      seq = Rebuild.seq()
+      on_exit(fn -> Rebuild.put_seq(seq) end)
+
+      Rebuild.put_seq(3)
+
+      %{mount_data: mount_data} = render_page(Module48, @params, @server, @opts)
+
+      assert mount_data.sync_rebuild_seq == 3
     end
   end
 

@@ -1047,17 +1047,18 @@ describe("DataLayer", () => {
       });
     });
 
-    it("notes the point the page's render read at, with the log it is in", () => {
+    it("notes the point the page's render read at, with the log it is in and its node's rebuild seq", () => {
       const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
 
       DataLayer.ingestMountData({
         actorUserId: null,
         syncLogId: "log-1",
         syncPoint: "42",
+        syncRebuildSeq: 3,
         syncRows: {},
       });
 
-      sinon.assert.calledOnceWithExactly(noting, "42", "log-1");
+      sinon.assert.calledOnceWithExactly(noting, "42", "log-1", 3);
       sinon.assert.callOrder(noting, applying);
     });
 
@@ -1066,7 +1067,78 @@ describe("DataLayer", () => {
 
       DataLayer.ingestMountData({actorUserId: null, syncRows: {}});
 
-      sinon.assert.calledOnceWithExactly(noting, null, null);
+      sinon.assert.calledOnceWithExactly(noting, null, null, 0);
+    });
+
+    describe("a page rendered before a rebuild", () => {
+      const key = "MyApp.Counting/count/";
+      const rows = {put_entity: {"MyApp.Task": [{id: "t1"}]}};
+
+      let originalCursor;
+
+      beforeEach(() => {
+        originalCursor = SyncStream.syncCursor;
+      });
+
+      afterEach(() => {
+        SyncStream.syncCursor = originalCursor;
+      });
+
+      const mount = (cursor, syncRebuildSeq) => {
+        SyncStream.syncCursor = cursor;
+
+        DataLayer.ingestMountData({
+          actorEntityId: "u1",
+          actorUserId: "u1",
+          syncCountTypes: {[key]: ["MyApp.Task"]},
+          syncCounts: {[key]: 3},
+          syncLogId: "log-1",
+          syncPoint: "42",
+          syncRebuildSeq,
+          syncRows: rows,
+        });
+      };
+
+      const rebuilt = "12.7.1700000000000000.log-1.p0.t0.2";
+      const neverRebuilt = "12.7.1700000000000000.log-1.p0.t0";
+
+      for (const [name, seq] of [
+        ["lower than the held place's", 1],
+        ["missing", undefined],
+      ]) {
+        it(`files no rows and no counts of a page whose seq is ${name}`, () => {
+          const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
+
+          mount(rebuilt, seq);
+
+          sinon.assert.notCalled(applying);
+          sinon.assert.notCalled(noting);
+          assert.deepStrictEqual(LocalDatabase.syncCounts, {});
+          assert.deepStrictEqual(LocalDatabase.syncCountTypes, {});
+
+          // Who the page is for is the session's, which no rebuild repairs.
+          assert.equal(LocalDatabase.actorEntityId, "u1");
+          assert.equal(LocalDatabase.actorUserId, "u1");
+        });
+      }
+
+      for (const [name, cursor, seq] of [
+        ["equal to the held place's", rebuilt, 2],
+        ["higher than the held place's", rebuilt, 3],
+        ["0, with a place of no rebuild held", neverRebuilt, 0],
+        ["0, with no place held", null, 0],
+      ]) {
+        it(`files the rows and the counts of a page whose seq is ${name}`, () => {
+          mount(cursor, seq);
+
+          sinon.assert.calledOnceWithExactly(applying, rows, {
+            insertOnly: true,
+            logId: "log-1",
+          });
+
+          assert.deepStrictEqual(LocalDatabase.syncCounts, {[key]: 3});
+        });
+      }
     });
 
     describe("the log the page names", () => {
@@ -2711,7 +2783,7 @@ describe("DataLayer", () => {
           syncRows: {},
         });
 
-        sinon.assert.calledOnceWithExactly(noting, "42", "log-1");
+        sinon.assert.calledOnceWithExactly(noting, "42", "log-1", 0);
         sinon.assert.callOrder(resetting, noting);
       });
 
