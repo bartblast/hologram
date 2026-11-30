@@ -4,11 +4,53 @@ defmodule Hologram.DB.ModelHistory do
   # The data models the database has had: one row per model, under the hash the rows written by it
   # carry as their model_hash, holding the term that hash was made from. A row is never updated or
   # deleted, so what a hash stands for stays readable after the code that declared it is gone.
+  #
+  # And the migrations that took it from one model to the next, as they were when they ran (see
+  # `Hologram.Migrator.record_applied/4`).
 
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
   alias Hologram.DB.TermCodec
   alias Hologram.Entity.Model
+
+  @doc """
+  Returns the migrations recorded as applied, ordered by version, each with its ops, the text of its
+  file - nil when the migration carried none (see `Hologram.Migration`) - the Hologram version that
+  shaped the ops, the time it was applied and the hash of the model it produced.
+
+  The ops are in the shape that version gave them, and a later one may shape ops differently. A regex
+  in an op comes back as the tuple `Hologram.DB.TermCodec` keeps one as. No module an op names has to
+  exist.
+  """
+  @spec fetch_migrations() ::
+          list(%{
+            applied_at: DateTime.t(),
+            hologram_version: String.t(),
+            model_hash: String.t(),
+            ops: list(%{atom => any}),
+            source: String.t() | nil,
+            version: String.t()
+          })
+  def fetch_migrations do
+    statement = """
+    SELECT "version", "applied_at", "hologram_version", "model_hash", "ops"::text, "source"
+    FROM "#{Mapper.system_schema()}"."migration"
+    ORDER BY "version"
+    """
+
+    {:ok, %{rows: rows}} = Connection.query(statement)
+
+    Enum.map(rows, fn [version, applied_at, hologram_version, model_hash, json, source] ->
+      %{
+        applied_at: applied_at,
+        hologram_version: hologram_version,
+        model_hash: model_hash,
+        ops: TermCodec.decode(json),
+        source: source,
+        version: version
+      }
+    end)
+  end
 
   @doc """
   Returns the model recorded under the given hash, with the Hologram version that shaped its term,

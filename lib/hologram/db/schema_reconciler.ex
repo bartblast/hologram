@@ -1011,6 +1011,9 @@ defmodule Hologram.DB.SchemaReconciler do
         "version" text NOT NULL,
         "applied_at" timestamptz NOT NULL,
         "model_hash" text NOT NULL,
+        "ops" jsonb NOT NULL,
+        "source" text,
+        "hologram_version" text NOT NULL,
         PRIMARY KEY ("version")
       )
       """,

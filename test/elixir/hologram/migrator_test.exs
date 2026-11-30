@@ -250,6 +250,36 @@ defmodule Hologram.MigratorTest do
              }
     end
 
+    test "records the ops and the source of each file, with the Hologram version" do
+      create =
+        "20260813091522"
+        |> migration([%{op: :create_entity, entity: MyApp.Task, line: 3}])
+        |> Map.put(:source, "the file's text")
+
+      delete =
+        migration("20260813142237", [%{op: :delete_entity, entity: MyApp.Task, line: 3}])
+
+      apply_pending([create, delete], Model.empty(), @context)
+
+      create_ops = create.ops
+      delete_ops = delete.ops
+
+      assert [
+               %{
+                 hologram_version: "0.5.0",
+                 ops: ^create_ops,
+                 source: "the file's text",
+                 version: "20260813091522"
+               },
+               %{
+                 hologram_version: "0.5.0",
+                 ops: ^delete_ops,
+                 source: nil,
+                 version: "20260813142237"
+               }
+             ] = ModelHistory.fetch_migrations()
+    end
+
     test "fills the rows that predate a required column with its backfill" do
       create =
         migration("20260813091522", [
@@ -855,8 +885,9 @@ defmodule Hologram.MigratorTest do
     test "returns the recorded versions" do
       ensure_managed!(@context)
 
-      record_applied("20260813091522", @context.timestamp, "abc123")
-      record_applied("20260813142237", @context.timestamp, "def456")
+      for version <- ["20260813091522", "20260813142237"] do
+        record_applied(migration(version, []), @context.timestamp, "0.5.0", Model.empty())
+      end
 
       assert applied_versions() == MapSet.new(["20260813091522", "20260813142237"])
     end
@@ -1305,18 +1336,43 @@ defmodule Hologram.MigratorTest do
     end
   end
 
-  describe "record_applied/3" do
-    test "records the version with its time and model hash" do
+  describe "record_applied/4" do
+    test "records the migration as it ran, and the model it produces" do
       ensure_managed!(@context)
 
-      assert record_applied("20260813091522", @context.timestamp, "abc123") == :ok
+      migration =
+        "20260813091522"
+        |> migration([%{op: :create_entity, entity: MyApp.Task, line: 4}])
+        |> Map.put(:source, "the file's text")
 
-      statement =
-        ~s(SELECT "version", "applied_at", "model_hash" FROM "hologram_system"."migration")
+      post_model = Model.fold(Model.empty(), migration.ops)
+      model_hash = Model.hash(post_model)
 
-      {:ok, %{rows: rows}} = Connection.query(statement)
+      assert record_applied(migration, @context.timestamp, "0.6.0", post_model) == :ok
 
-      assert rows == [["20260813091522", @context.timestamp, "abc123"]]
+      assert ModelHistory.fetch_migrations() == [
+               %{
+                 applied_at: @context.timestamp,
+                 hologram_version: "0.6.0",
+                 model_hash: model_hash,
+                 ops: migration.ops,
+                 source: "the file's text",
+                 version: "20260813091522"
+               }
+             ]
+
+      assert recorded_models() == %{
+               model_hash => %{hologram_version: "0.6.0", model: post_model}
+             }
+    end
+
+    test "records no source for a migration carrying none" do
+      ensure_managed!(@context)
+
+      migration = migration("20260813091522", [])
+
+      assert record_applied(migration, @context.timestamp, "0.5.0", Model.empty()) == :ok
+      assert [%{source: nil}] = ModelHistory.fetch_migrations()
     end
   end
 end
