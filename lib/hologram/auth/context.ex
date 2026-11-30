@@ -33,6 +33,10 @@ defmodule Hologram.Auth.Context do
   # :server inside without_session/1, which is no session by explicit choice.
   @actor_key {__MODULE__, :actor_user_id}
 
+  # Set while a template or a derived function is being evaluated, so what it reads holds its
+  # server-only attributes as placeholders, as what the template is handed does.
+  @rendering_key {__MODULE__, :rendering}
+
   # The search's answer, kept since how a process was started can't change, while what the search
   # can read about its ancestors does as they end or go on to serve a session.
   @started_by_request_key {__MODULE__, :started_by_request}
@@ -178,27 +182,62 @@ defmodule Hologram.Auth.Context do
 
   @doc """
   Returns a function that runs the given one in the calling process' current state, whichever
-  process calls it and whatever the calling process has moved on to by then. Backs
+  process calls it and whatever the calling process has moved on to by then. Captured while
+  rendering, it also runs as rendering, and otherwise the process that calls it keeps its own
+  rendering state, so a template can't read past it through a function captured elsewhere. Backs
   Hologram.Auth.as_current_user/1. Takes a function of arity 0 or 1 and keeps its arity.
   """
   @spec capture((-> result)) :: (-> result) when result: any
   @spec capture((arg -> result)) :: (arg -> result) when arg: any, result: any
   def capture(fun) when is_function(fun, 0) do
     state = captured_state()
+    captured_in_render? = rendering?()
 
-    fn -> run_in_state(state, fun) end
+    fn -> run_captured(state, captured_in_render?, fun) end
   end
 
   def capture(fun) when is_function(fun, 1) do
     state = captured_state()
+    captured_in_render? = rendering?()
 
-    fn arg -> run_in_state(state, fn -> fun.(arg) end) end
+    fn arg -> run_captured(state, captured_in_render?, fn -> fun.(arg) end) end
   end
 
   def capture(other) do
     raise Hologram.MisuseError,
       message:
         "as_current_user takes a function of no arguments or of one, got: #{inspect(other)}"
+  end
+
+  @doc """
+  Runs the given function as rendering and returns its result. The renderer runs templates and
+  derived functions through it: a row one reads itself would otherwise reach the HTML with
+  server-only values the browser never gets. The rendering state set before the call is restored
+  afterwards, raised exceptions included, so nested calls compose. Neither with_actor/2 nor
+  without_session/1 changes it.
+  """
+  @spec in_render((-> result)) :: result when result: any
+  def in_render(fun) do
+    outer = Process.put(@rendering_key, true)
+
+    try do
+      fun.()
+    after
+      if outer do
+        Process.put(@rendering_key, outer)
+      else
+        Process.delete(@rendering_key)
+      end
+    end
+  end
+
+  @doc """
+  Returns true when the calling process is rendering, which is evaluating a template or a derived
+  function, or running a function captured by one that was.
+  """
+  @spec rendering?() :: boolean
+  def rendering? do
+    Process.get(@rendering_key, false)
   end
 
   @doc """
@@ -280,6 +319,12 @@ defmodule Hologram.Auth.Context do
   defp put_state(nil), do: Process.delete(@actor_key)
 
   defp put_state(state), do: Process.put(@actor_key, state)
+
+  defp run_captured(state, true, fun) do
+    run_in_state(state, fn -> in_render(fun) end)
+  end
+
+  defp run_captured(state, false, fun), do: run_in_state(state, fun)
 
   # The mark is put back unchecked: a tracer that ended during the function mustn't replace its
   # result or its exception, and the next session this process enters refuses to start.

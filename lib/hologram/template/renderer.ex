@@ -1049,7 +1049,7 @@ defmodule Hologram.Template.Renderer do
   # as placeholders, as the browser computes it, so nothing computed from a server-only value
   # reaches the HTML.
   defp compute_derived(entries, module, props, state, computed, opts) do
-    DB.with_server_only_stripped(fn ->
+    Context.in_render(fn ->
       ComponentDerived.compute(entries, module, props, state, computed, opts)
     end)
   end
@@ -1193,7 +1193,7 @@ defmodule Hologram.Template.Renderer do
       |> Entity.strip_server_only_deep()
       |> Map.put(:__hologram_vars__, true)
 
-    DB.with_server_only_stripped(fn -> module.template().(marked_vars) end)
+    Context.in_render(fn -> module.template().(marked_vars) end)
   rescue
     error in KeyError ->
       case error do

@@ -16,6 +16,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Commons.ETS
   alias Hologram.Controller
   alias Hologram.DB
+  alias Hologram.DB.Connection
   alias Hologram.DB.QueryCache
   alias Hologram.Entity
   alias Hologram.Entity.NotIncluded
@@ -84,6 +85,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module192
   alias Hologram.Test.Fixtures.Template.Renderer.Module193
   alias Hologram.Test.Fixtures.Template.Renderer.Module194
+  alias Hologram.Test.Fixtures.Template.Renderer.Module195
 
   use_module_stub :asset_manifest_cache
   use_module_stub :asset_path_registry
@@ -122,6 +124,20 @@ defmodule Hologram.Template.RendererDerivedTest do
       Regex.run(~r'<script[^>]* id="hologram-boot-data"[^>]*>(.*?)</script>'s, html)
 
     Jason.decode!(json)
+  end
+
+  # Runs the function in a Task on the test's sandboxed connection.
+  defp run_in_sandboxed_task(fun) do
+    test_pid = self()
+
+    fn ->
+      :ok = DBConnection.Ownership.ownership_allow(DB.pool_name(), test_pid, self(), [])
+      Connection.enter_sandbox()
+
+      fun.()
+    end
+    |> Task.async()
+    |> Task.await()
   end
 
   # The document the HTML path serves: the tree printed with its boot data block filled in, the way
@@ -417,6 +433,26 @@ defmodule Hologram.Template.RendererDerivedTest do
 
       assert {"derived = %Hologram.Entity.ServerOnly{__meta__: %{field: :token}}", _registry,
               _server_struct} = render_dom(node, @env, @server)
+    end
+
+    test "hands a template and a derived function reading the database in a task run as the current user the row with its server-only attributes replaced by the sentinel" do
+      {:ok, entity} =
+        %{label: "Report", token: "tok_R4mQ"}
+        |> Module15.new()
+        |> create()
+
+      read_token = fn ->
+        fn -> DB.read(Module15, entity.id).token end
+        |> Auth.as_current_user()
+        |> run_in_sandboxed_task()
+      end
+
+      node = {:component, Module195, [{"read_token", [expression: {read_token}]}], []}
+
+      assert {"template = %Hologram.Entity.ServerOnly{__meta__: %{field: :token}}; " <>
+                "derived = %Hologram.Entity.ServerOnly{__meta__: %{field: :token}}", _registry,
+              _server_struct} =
+               Context.with_actor(nil, fn -> render_dom(node, @env, @server) end)
     end
 
     test "carries a count under the field's name and the query its function built" do
