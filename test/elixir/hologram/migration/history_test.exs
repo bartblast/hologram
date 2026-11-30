@@ -69,15 +69,43 @@ defmodule Hologram.Migration.HistoryTest do
       assert steps_since("h5", lacking) == :unknown
     end
 
-    test "returns each op after an older point with the model before and after it" do
+    test "returns each op after an older point with the models around it" do
       renamed_back = fold([@create, [@to_score], [@to_points]])
+      noted = fold([@create, [@to_score], [@to_points], [@add_note]])
 
       assert steps_since("h2", history()) ==
                {:ok,
                 [
-                  {@to_points, fold([@create, [@to_score]]), renamed_back},
-                  {@add_note, renamed_back,
-                   fold([@create, [@to_score], [@to_points], [@add_note]])}
+                  {@to_points, fold([@create, [@to_score]]), renamed_back, renamed_back},
+                  {@add_note, renamed_back, noted, noted}
+                ]}
+    end
+
+    test "returns with each op the model its chunk of the file leaves" do
+      file = [
+        @add_note,
+        %{op: :change_attribute, entity: Module39, name: :note, changes: [default: "none"]},
+        @to_score
+      ]
+
+      migrations = [
+        %{ops: @create, version: "20260101000000"},
+        %{ops: file, version: "20260102000000"}
+      ]
+
+      recorded = %{"20260101000000" => "h1", "20260102000000" => "h2"}
+
+      first = fold([@create])
+      added = fold([@create, Enum.take(file, 1)])
+      defaulted = fold([@create, Enum.take(file, 2)])
+      renamed = fold([@create, file])
+
+      assert steps_since("h1", build(recorded, migrations)) ==
+               {:ok,
+                [
+                  {Enum.at(file, 0), first, added, defaulted},
+                  {Enum.at(file, 1), added, defaulted, defaulted},
+                  {@to_score, defaulted, renamed, renamed}
                 ]}
     end
 
@@ -85,7 +113,7 @@ defmodule Hologram.Migration.HistoryTest do
       renamed_back = fold([@create, [@to_score], [@to_points]])
       noted = fold([@create, [@to_score], [@to_points], [@add_note]])
 
-      assert steps_since("h1", history()) == {:ok, [{@add_note, renamed_back, noted}]}
+      assert steps_since("h1", history()) == {:ok, [{@add_note, renamed_back, noted, noted}]}
     end
 
     # The latest point's file was removed from the release, so the history can't say what it held.

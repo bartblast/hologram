@@ -16,11 +16,14 @@ defmodule Hologram.Mutation.OldModelTest do
   alias Hologram.Migration.History
   alias Hologram.Migration.Value
   alias Hologram.Mutation.Record
+  alias Hologram.Mutation.Translation
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
   alias Hologram.Sync.Lens
+  alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module15, as: Tag
+  alias Hologram.Test.Fixtures.Entity.Module21
   alias Hologram.Test.Fixtures.Entity.Module26, as: Channel
   alias Hologram.Test.Fixtures.Entity.Module27, as: Topic
   alias Hologram.Test.Fixtures.Entity.Module53, as: Note
@@ -170,7 +173,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
   # A grant on the given row as an old tab sends it: under the type and role labels its model had,
   # and the id those labels derive.
-  defp old_grant(op, user_id, resource, role) do
+  defp old_grant(op, user_id, resource, role, stamp \\ System.os_time(:millisecond) * 1024) do
     entity_type = Codec.encode_enum_value(@old_shared)
     role = Atom.to_string(role)
 
@@ -184,7 +187,7 @@ defmodule Hologram.Mutation.OldModelTest do
         "role" => role,
         "user_id" => user_id
       },
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => stamp
     }
   end
 
@@ -347,9 +350,9 @@ defmodule Hologram.Mutation.OldModelTest do
 
     id = RoleGrant.derive_id(user.id, Shared, resource.id, :member)
 
-    assert EntityOperations.get(RoleGrant, id) != nil
+    grant = EntityOperations.get(RoleGrant, id)
 
-    write = old_grant("delete", user.id, resource, :associate)
+    write = old_grant("delete", user.id, resource, :associate, stamp_above(grant))
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server(member.id))
 
@@ -843,6 +846,831 @@ defmodule Hologram.Mutation.OldModelTest do
     }
 
     assert {:ok, %{"status" => "rejected", "write" => 0}} = run(envelope([write]), server())
+  end
+
+  # The batch's point has a note's `channel` to-one, and the file after it fills the note's `title`
+  # by the given term and deletes the to-one, between the given ops.
+  defp stand_title_fill(term, ops \\ [before: [], after: []]) do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: Channel},
+         %{op: :add_attribute, entity: Channel, name: :name, type: :string, opts: []},
+         %{op: :create_entity, entity: Topic},
+         %{op: :add_attribute, entity: Topic, name: :summary, type: :string, opts: []},
+         %{op: :add_attribute, entity: @old_note, name: :first, type: :string, opts: []},
+         %{op: :add_attribute, entity: @old_note, name: :c, type: :integer, opts: []},
+         %{
+           op: :add_relationship,
+           entity: @old_note,
+           name: :channel,
+           type: Channel,
+           opts: [optional: true]
+         }
+       ],
+       Enum.concat([
+         ops[:before],
+         [
+           %{
+             op: :add_attribute,
+             entity: Note,
+             line: 1,
+             name: :title,
+             type: :string,
+             opts: [optional: true, backfill: %Value{term: term}]
+           }
+         ],
+         ops[:after],
+         [
+           %{op: :delete_relationship, entity: Note, name: :channel},
+           %{op: :delete_attribute, entity: Note, name: :first}
+         ]
+       ])}
+    )
+  end
+
+  defp create_channel(name) do
+    %{name: name}
+    |> Channel.new()
+    |> DB.create!()
+  end
+
+  defp create_note(values) do
+    values
+    |> Note.new()
+    |> DB.create!()
+  end
+
+  defp old_note_create(data, id \\ Entity.generate_id()) do
+    %{
+      "op" => "create",
+      "type" => inspect(@old_note),
+      "id" => id,
+      "data" => data,
+      "stamp" => System.os_time(:millisecond) * 1024
+    }
+  end
+
+  defp old_note_update(note, data) do
+    %{
+      "op" => "update",
+      "type" => inspect(@old_note),
+      "id" => note.id,
+      "data" => data,
+      "stamp" => stamp_above(note)
+    }
+  end
+
+  test "fills an old create from the row a reference deleted since pointed at" do
+    stand_title_fill({:name, [:channel, :name]})
+
+    write = old_note_create(%{"channel_id" => create_channel("general").id})
+
+    assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope([write]), server())
+    refute Map.has_key?(answer, "left_out")
+    assert EntityOperations.get(Note, write["id"]).title == "general"
+  end
+
+  test "fills an old update from the row a reference deleted since, which it carries, pointed at" do
+    stand_title_fill({:name, [:channel, :name]})
+
+    note = create_note(%{title: "old"})
+    write = old_note_update(note, %{"channel_id" => create_channel("general").id})
+
+    assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope([write]), server())
+    refute Map.has_key?(answer, "left_out")
+    assert EntityOperations.get(Note, note.id).title == "general"
+  end
+
+  test "leaves out what an old update's fill reads beside a reference deleted since it doesn't carry" do
+    stand_title_fill({:concat, [name: [:first], name: [:channel, :name]]})
+
+    note = create_note(%{title: "old"})
+    write = old_note_update(note, %{"first" => "Ada"})
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope([write]), server())
+      assert answer["left_out"] == %{"0" => %{"first" => "Ada"}}
+    end)
+
+    assert EntityOperations.get(Note, note.id).title == "old"
+  end
+
+  test "lands an old create without an optional value whose source isn't at rest" do
+    stand_title_fill({:coalesce, [name: [:channel, :name], value: "none"]})
+
+    channel_id = Entity.generate_id()
+    write = old_note_create(%{"channel_id" => channel_id, "first" => "Ada"})
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope([write]), server())
+      assert answer["left_out"] == %{"0" => %{"channel_id" => channel_id, "first" => "Ada"}}
+    end)
+
+    assert EntityOperations.get(Note, write["id"]).title == nil
+  end
+
+  test "fills an old create from the type its reference pointed at, retargeted since" do
+    stand_title_fill({:name, [:channel, :name]},
+      before: [],
+      after: [
+        %{op: :change_relationship, entity: Note, name: :channel, changes: [type: Topic]}
+      ]
+    )
+
+    write = old_note_create(%{"channel_id" => create_channel("general").id})
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
+    assert EntityOperations.get(Note, write["id"]).title == "general"
+  end
+
+  test "fills an old create from the type its reference points at after a retarget before the fill" do
+    stand_title_fill({:name, [:channel, :summary]},
+      before: [
+        %{op: :change_relationship, entity: Note, name: :channel, changes: [type: Topic]}
+      ],
+      after: []
+    )
+
+    topic =
+      %{summary: "news"}
+      |> Topic.new()
+      |> DB.create!()
+
+    write = old_note_create(%{"channel_id" => topic.id})
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
+    assert EntityOperations.get(Note, write["id"]).title == "news"
+  end
+
+  # The batch's point has a note's `owner` pointing at a channel, and the file after it fills the
+  # note's `title` by the given term before giving `owner` the given type.
+  defp stand_owner_change(term, type) do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: Module1},
+         %{op: :create_entity, entity: Channel},
+         %{op: :add_attribute, entity: Channel, name: :name, type: :string, opts: []},
+         %{op: :add_attribute, entity: @old_note, name: :first, type: :string, opts: []},
+         %{
+           op: :add_relationship,
+           entity: @old_note,
+           name: :owner,
+           type: Channel,
+           opts: [optional: true]
+         }
+       ],
+       [
+         %{
+           op: :add_attribute,
+           entity: Note,
+           line: 1,
+           name: :title,
+           type: :string,
+           opts: [optional: true, backfill: %Value{term: term}]
+         },
+         %{op: :change_relationship, entity: Note, name: :owner, changes: [type: type]},
+         %{op: :delete_attribute, entity: Note, name: :first}
+       ]}
+    )
+  end
+
+  test "leaves out what an old update's fill reads beside a stored reference retargeted or widened since" do
+    owner =
+      %{}
+      |> Module1.new()
+      |> DB.create!()
+
+    for type <- [Module1, [Module1]] do
+      stand_owner_change({:concat, [name: [:first], name: [:owner, :name]]}, type)
+
+      note = create_note(%{owner_id: owner.id, title: "old"})
+      write = old_note_update(note, %{"first" => "Ada"})
+
+      capture_log(fn ->
+        assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope([write]), server())
+        assert answer["left_out"] == %{"0" => %{"first" => "Ada"}}
+      end)
+
+      assert EntityOperations.get(Note, note.id).title == "old"
+    end
+  end
+
+  # A backfill reading a number the column has since held as text.
+  @doc false
+  @spec counted(String.t(), integer) :: String.t()
+  def counted(first, count), do: "#{first} #{count + 1}"
+
+  test "casts a stored value back to the type it had when an old update's fill read it" do
+    stand_title_fill({:function, __MODULE__, :counted, [:first, :c]},
+      before: [],
+      after: [%{op: :change_attribute, entity: Note, name: :c, changes: [type: :string]}]
+    )
+
+    note = create_note(%{c: "7"})
+    uncast = create_note(%{c: "many", title: "old"})
+
+    writes = [
+      old_note_update(note, %{"first" => "Ada"}),
+      old_note_update(uncast, %{"first" => "Bob"})
+    ]
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope(writes), server())
+      assert answer["left_out"] == %{"1" => %{"first" => "Bob"}}
+    end)
+
+    assert EntityOperations.get(Note, note.id).title == "Ada 8"
+    assert EntityOperations.get(Note, uncast.id).title == "old"
+  end
+
+  test "fills no old update from a stored reference retargeted or widened since" do
+    owner =
+      %{}
+      |> Module1.new()
+      |> DB.create!()
+
+    note = create_note(%{owner_id: owner.id})
+
+    to_one = fn type, name, opts ->
+      %{op: :add_relationship, entity: type, line: 1, name: name, type: Channel, opts: opts}
+    end
+
+    backfill = %Value{term: {:coalesce, [name: [:primary_id], name: [:owner_id]]}}
+
+    for type <- [Module1, [Module1]] do
+      Lens.reset_cache()
+
+      stand_history(
+        %{@old_version => @old_hash, @current_version => Model.hash()},
+        {[
+           %{op: :create_entity, entity: Module1},
+           %{op: :create_entity, entity: Channel},
+           to_one.(@old_note, :owner, optional: true),
+           to_one.(@old_note, :primary, optional: true)
+         ],
+         [
+           to_one.(Note, :chan, optional: true, backfill: backfill),
+           %{op: :change_relationship, entity: Note, name: :owner, changes: [type: type]},
+           %{op: :delete_relationship, entity: Note, name: :primary}
+         ]}
+      )
+
+      {:ok, steps} = History.steps_since(@old_hash)
+
+      assert {:ok, %{"writes" => []}, %{left_out: %{"0" => %{"primary_id" => nil}}}} =
+               [old_note_update(note, %{"primary_id" => nil})]
+               |> envelope()
+               |> Translation.translate(steps)
+    end
+  end
+
+  # A backfill spelling what it's given.
+  @doc false
+  @spec spelled(String.t(), any) :: String.t()
+  def spelled(first, value), do: "#{first} #{inspect(value)}"
+
+  test "fills no old update from a stored value in place of one no cast took" do
+    for term <- [
+          {:function, __MODULE__, :spelled, [:first, :c]},
+          {:coalesce, [name: [:c], value: 3]}
+        ] do
+      type = if match?({:coalesce, _terms}, term), do: :integer, else: :string
+
+      stand_title_fill({:name, [:first]},
+        before: [
+          %{op: :rename_attribute, entity: Note, from: :c, to: :d},
+          %{op: :change_attribute, entity: Note, name: :d, changes: [type: :string]},
+          %{op: :change_attribute, entity: Note, name: :d, changes: [type: :integer]},
+          %{op: :rename_attribute, entity: Note, from: :d, to: :c},
+          %{
+            op: :add_attribute,
+            entity: Note,
+            line: 1,
+            name: :e,
+            type: type,
+            opts: [optional: true, backfill: %Value{term: term}]
+          }
+        ],
+        after: [%{op: :delete_attribute, entity: Note, name: :c}]
+      )
+
+      note = create_note(%{c: "7", e: "old"})
+      write = old_note_update(note, %{"c" => "many", "first" => "Ada"})
+
+      assert {:ok, [updated], left_out} = translated([write])
+
+      assert updated["data"] == %{"title" => "Ada"}
+      assert left_out == %{"0" => %{"c" => "many"}}
+    end
+  end
+
+  test "fills no old update from a stored value in place of one a fill couldn't give it" do
+    failing = fn name, term ->
+      %{
+        op: :add_attribute,
+        entity: Note,
+        line: 1,
+        name: name,
+        type: :string,
+        opts: [optional: true, backfill: %Value{term: term}]
+      }
+    end
+
+    failed = failing.(:a, {:function, String, :to_existing_atom, [:first]})
+    read = failing.(:e, {:concat, [name: [:first], name: [:a]]})
+
+    chain = [
+      failing.(:mid, {:function, String, :to_existing_atom, [:first]}),
+      failing.(:a, {:name, [:mid]}),
+      %{op: :delete_attribute, entity: Note, name: :mid}
+    ]
+
+    renamed = [
+      %{failed | name: :b},
+      %{op: :rename_attribute, entity: Note, from: :b, to: :a}
+    ]
+
+    for ops <- [[failed], chain, renamed] do
+      stand_title_fill({:name, [:first]}, before: Enum.concat(ops, [read]), after: [])
+
+      note = create_note(%{a: "stored", e: "old"})
+
+      assert {:ok, [updated], _left_out} =
+               translated([old_note_update(note, %{"first" => "no such atom here"})])
+
+      assert updated["data"] == %{"title" => "no such atom here"}
+    end
+
+    # With no fill tried, the row's own value is read.
+    stand_title_fill({:name, [:first]},
+      before: [%{failed | opts: [optional: true]}, read],
+      after: []
+    )
+
+    note = create_note(%{a: "stored", e: "old"})
+
+    assert {:ok, [updated], _left_out} = translated([old_note_update(note, %{"first" => "Ada "})])
+    assert updated["data"] == %{"e" => "Ada stored", "title" => "Ada "}
+  end
+
+  # The given writes rewritten along the stood history, with what is left out of them.
+  defp translated(writes) do
+    {:ok, steps} = History.steps_since(@old_hash)
+
+    with {:ok, %{"writes" => writes}, info} <-
+           writes
+           |> envelope()
+           |> Translation.translate(steps) do
+      {:ok, writes, info.left_out}
+    end
+  end
+
+  test "fills an old update from a stored enum value as the model there spelled it" do
+    rename = fn attribute, from, to ->
+      %{op: :rename_enum_value, entity: Note, attribute: attribute, from: from, to: to}
+    end
+
+    rename_attribute = fn from, to ->
+      %{op: :rename_attribute, entity: Note, from: from, to: to}
+    end
+
+    stand_title_fill({:function, __MODULE__, :spelled, [:first, :kind]},
+      before: [
+        rename.(:kind, :x, :aa),
+        %{op: :delete_enum_value, entity: Note, attribute: :kind, value: :y}
+      ],
+      after: [
+        rename.(:kind, :aa, :bb),
+        rename_attribute.(:kind, :sort),
+        rename.(:sort, :bb, :x),
+        %{op: :add_enum_value, entity: Note, attribute: :sort, value: :y, opts: []},
+        rename_attribute.(:sort, :kind)
+      ]
+    )
+
+    [renamed, added, none] =
+      for kind <- [:x, :y, nil], do: create_note(%{kind: kind, title: "old"})
+
+    writes = Enum.map([renamed, added, none], &old_note_update(&1, %{"first" => "Ada"}))
+
+    assert {:ok, [renamed, none], left_out} = translated(writes)
+
+    assert renamed["data"] == %{"title" => "Ada :aa"}
+    assert none["data"] == %{"title" => "Ada nil"}
+    assert left_out == %{"1" => %{"first" => "Ada"}}
+  end
+
+  test "fills an old update from no stored enum value added since under a label renamed since" do
+    stand_title_fill({:function, __MODULE__, :spelled, [:first, :kind]},
+      before: [],
+      after: [
+        %{op: :rename_enum_value, entity: Note, attribute: :kind, from: :x, to: :z},
+        %{op: :delete_enum_value, entity: Note, attribute: :kind, value: :y},
+        %{op: :rename_enum_value, entity: Note, attribute: :kind, from: :z, to: :y},
+        %{op: :add_enum_value, entity: Note, attribute: :kind, value: :x, opts: []}
+      ]
+    )
+
+    [added, renamed] = for kind <- [:x, :y], do: create_note(%{kind: kind})
+    writes = Enum.map([added, renamed], &old_note_update(&1, %{"first" => "Ada"}))
+
+    assert {:ok, [renamed], left_out} = translated(writes)
+
+    assert renamed["data"] == %{"title" => "Ada :x"}
+    assert left_out == %{"0" => %{"first" => "Ada"}}
+  end
+
+  test "fills an old update from no stored enum value added since under a label deleted since" do
+    stand_title_fill({:function, __MODULE__, :spelled, [:first, :kind]},
+      before: [],
+      after: [
+        %{op: :delete_enum_value, entity: Note, attribute: :kind, value: :y},
+        %{op: :rename_attribute, entity: Note, from: :kind, to: :sort},
+        %{op: :rename_attribute, entity: Note, from: :sort, to: :kind},
+        %{op: :add_enum_value, entity: Note, attribute: :kind, value: :y, opts: []}
+      ]
+    )
+
+    [kept, added] = for kind <- [:x, :y], do: create_note(%{kind: kind})
+    writes = Enum.map([kept, added], &old_note_update(&1, %{"first" => "Ada"}))
+
+    assert {:ok, [kept], left_out} = translated(writes)
+
+    assert kept["data"] == %{"title" => "Ada :x"}
+    assert left_out == %{"1" => %{"first" => "Ada"}}
+  end
+
+  test "fills an old update from a stored enum value whose label one chunk deletes and keeps" do
+    delete_label = fn attribute ->
+      %{op: :delete_enum_value, entity: Note, attribute: attribute, value: :y}
+    end
+
+    add_label = &%{op: :add_enum_value, entity: Note, attribute: :kind, value: &1, opts: []}
+
+    stand_title_fill({:function, __MODULE__, :spelled, [:first, :kind]},
+      before: [],
+      after: [delete_label.(:kind), add_label.(:y)]
+    )
+
+    write = old_note_update(create_note(%{kind: :y}), %{"first" => "Ada"})
+
+    assert {:ok, [updated], %{}} = translated([write])
+    assert updated["data"] == %{"title" => "Ada :y"}
+
+    # One turned to text in the chunk deleting it, and one the chunk adds before.
+    to_text = %{op: :change_attribute, entity: Note, name: :a, changes: [type: :string]}
+
+    for label_ops <- [
+          [delete_label.(:a)],
+          [delete_label.(:a), %{add_label.(:y) | attribute: :a}],
+          [%{add_label.(:new) | attribute: :a}, %{delete_label.(:a) | value: :new}]
+        ] do
+      stand_title_fill({:function, __MODULE__, :spelled, [:first, :a]},
+        before: [
+          %{
+            op: :add_attribute,
+            entity: Note,
+            line: 1,
+            name: :a,
+            type: :enum,
+            opts: [values: [:ex, :y], optional: true]
+          }
+        ],
+        after: Enum.concat(label_ops, [to_text])
+      )
+
+      [kept, added] = for a <- ["y", "new"], do: create_note(%{a: a})
+      writes = Enum.map([kept, added], &old_note_update(&1, %{"first" => "Ada"}))
+
+      assert {:ok, [kept], left_out} = translated(writes)
+      assert kept["data"] == %{"title" => "Ada :y"}
+      assert left_out == %{"1" => %{"first" => "Ada"}}
+    end
+  end
+
+  test "fills an old update from a stored enum value by the label its enum has around a chunk" do
+    change = fn attribute, changes ->
+      %{op: :change_attribute, entity: Note, name: attribute, changes: changes}
+    end
+
+    delete_label = %{op: :delete_enum_value, entity: Note, attribute: :a, value: :y}
+
+    # A type the chunk only names again, and one it turns to text and back, take the label away.
+    for changes <- [
+          [delete_label, change.(:a, type: :enum)],
+          [delete_label, change.(:a, type: :string), change.(:a, type: :enum, values: [:ex])],
+          [change.(:a, type: :string), change.(:a, type: :enum, values: [:ex])]
+        ] do
+      stand_title_fill({:function, __MODULE__, :spelled, [:first, :a]},
+        before: [
+          %{
+            op: :add_attribute,
+            entity: Note,
+            line: 1,
+            name: :a,
+            type: :enum,
+            opts: [values: [:ex, :y], optional: true]
+          }
+        ],
+        after:
+          Enum.concat(changes, [
+            %{op: :rename_attribute, entity: Note, from: :a, to: :b},
+            %{op: :rename_attribute, entity: Note, from: :b, to: :a},
+            change.(:a, type: :string)
+          ])
+      )
+
+      write = old_note_update(create_note(%{a: "y"}), %{"first" => "Ada"})
+
+      assert {:ok, [], left_out} = translated([write])
+      assert left_out == %{"0" => %{"first" => "Ada"}}
+    end
+
+    # One added again in the chunk that turned the enum to text and back without it.
+    stand_title_fill({:function, __MODULE__, :spelled, [:first, :kind]},
+      before: [],
+      after: [
+        change.(:kind, type: :string),
+        change.(:kind, type: :enum, values: [:x]),
+        %{op: :add_enum_value, entity: Note, attribute: :kind, value: :y, opts: []}
+      ]
+    )
+
+    write = old_note_update(create_note(%{kind: :y}), %{"first" => "Ada"})
+
+    assert {:ok, [updated], %{}} = translated([write])
+    assert updated["data"] == %{"title" => "Ada :y"}
+
+    # One that stood through text.
+    rename_label = fn from, to ->
+      %{op: :rename_enum_value, entity: Note, attribute: :kind, from: from, to: to}
+    end
+
+    stand_title_fill({:function, __MODULE__, :spelled, [:first, :kind]},
+      before: [rename_label.(:y, :w)],
+      after: [
+        change.(:kind, type: :string),
+        %{op: :rename_attribute, entity: Note, from: :kind, to: :sort},
+        %{op: :rename_attribute, entity: Note, from: :sort, to: :kind},
+        change.(:kind, type: :enum, values: [:x, :w]),
+        rename_label.(:w, :y)
+      ]
+    )
+
+    assert {:ok, [renamed], %{}} = translated([write])
+    assert renamed["data"] == %{"title" => "Ada :w"}
+  end
+
+  test "fills an old update from a stored enum value turned to text since, as the model there spelled it" do
+    stand_title_fill({:function, __MODULE__, :spelled, [:first, :a]},
+      before: [
+        %{
+          op: :add_attribute,
+          entity: Note,
+          line: 1,
+          name: :a,
+          type: :enum,
+          opts: [values: [:ex, :y], optional: true]
+        }
+      ],
+      after: [
+        %{op: :rename_enum_value, entity: Note, attribute: :a, from: :ex, to: :x},
+        %{op: :change_attribute, entity: Note, name: :a, changes: [type: :string]}
+      ]
+    )
+
+    notes = for a <- ["x", "y", "ex", "other", nil], do: create_note(%{a: a})
+    writes = Enum.map(notes, &old_note_update(&1, %{"first" => "Ada"}))
+
+    assert {:ok, filled, left_out} = translated(writes)
+
+    assert Enum.map(filled, & &1["data"]["title"]) == ["Ada :ex", "Ada :y", "Ada nil"]
+    assert left_out == %{"2" => %{"first" => "Ada"}, "3" => %{"first" => "Ada"}}
+  end
+
+  test "fills an old create from a related row's enum value as the model there spelled it" do
+    Lens.reset_cache()
+
+    kind = fn name, opts ->
+      %{op: :add_attribute, entity: Note, line: 1, name: name, type: :enum, opts: opts}
+    end
+
+    backfill = %Value{term: {:coalesce, [name: [:parent, :kind], value: :y]}}
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{
+           op: :add_relationship,
+           entity: @old_note,
+           name: :parent,
+           type: @old_note,
+           opts: [optional: true]
+         }
+       ],
+       [
+         %{op: :rename_enum_value, entity: Note, attribute: :kind, from: :x, to: :aa},
+         kind.(:copy, values: [:aa, :y], optional: true, backfill: backfill),
+         %{op: :rename_enum_value, entity: Note, attribute: :kind, from: :aa, to: :x},
+         %{op: :delete_relationship, entity: Note, name: :parent}
+       ]}
+    )
+
+    for {kind, copy} <- [{:x, "aa"}, {:y, "y"}, {nil, "y"}] do
+      parent = create_note(%{kind: kind})
+
+      assert {:ok, [created], %{}} = translated([old_note_create(%{"parent_id" => parent.id})])
+      assert created["data"] == %{"copy" => copy}
+    end
+  end
+
+  # What the fill by the given term, through a note's `parent` and `second` to-ones deleted since,
+  # gives a create holding the given data, its `a` and `c` retyped from
+  # numbers since.
+  defp filled_from_notes(term, data) do
+    Lens.reset_cache()
+
+    to_one = fn name ->
+      %{op: :add_relationship, entity: Note, name: name, type: Note, opts: [optional: true]}
+    end
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :add_attribute, entity: @old_note, name: :a, type: :integer, opts: []},
+         %{op: :add_attribute, entity: @old_note, name: :c, type: :integer, opts: []},
+         %{to_one.(:parent) | entity: @old_note, type: @old_note},
+         %{to_one.(:second) | entity: @old_note, type: @old_note}
+       ],
+       [
+         %{
+           op: :add_attribute,
+           entity: Note,
+           line: 1,
+           name: :total,
+           type: :integer,
+           opts: [optional: true, backfill: %Value{term: term}]
+         },
+         %{op: :change_attribute, entity: Note, name: :a, changes: [type: :string]},
+         %{op: :change_attribute, entity: Note, name: :c, changes: [type: :string]},
+         %{op: :delete_relationship, entity: Note, name: :parent},
+         %{op: :delete_relationship, entity: Note, name: :second}
+       ]}
+    )
+
+    {:ok, steps} = History.steps_since(@old_hash)
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             [old_note_create(data)]
+             |> envelope()
+             |> Translation.translate(steps)
+
+    created["data"]["total"]
+  end
+
+  test "casts a value of a row an old create refers to back to the type it had" do
+    cast = create_note(%{c: "7"})
+    uncast = create_note(%{c: "many"})
+
+    assert filled_from_notes({:name, [:parent, :c]}, %{"parent_id" => cast.id}) == 7
+    assert filled_from_notes({:name, [:parent, :c]}, %{"parent_id" => uncast.id}) == nil
+  end
+
+  test "casts back only the values an old create's fill reads of each row it refers to" do
+    parent = create_note(%{a: "5", c: "many"})
+    second = create_note(%{c: "7"})
+
+    term = {:coalesce, [name: [:parent, :a], name: [:second, :c]]}
+    data = %{"parent_id" => parent.id, "second_id" => second.id}
+
+    assert filled_from_notes(term, data) == 5
+  end
+
+  test "leaves an old create with a malformed id whose fill reads through a to-one widened since for the parse" do
+    Lens.reset_cache()
+
+    copy = %{
+      op: :add_attribute,
+      entity: Task,
+      line: 1,
+      name: :copy,
+      type: :boolean,
+      opts: [optional: true, backfill: %Value{term: {:name, [:labels, :blocked]}}]
+    }
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :change_relationship, entity: Task, name: :tags, changes: [type: Label]},
+         %{op: :add_attribute, entity: Label, name: :blocked, type: :boolean, opts: []}
+       ],
+       [
+         copy,
+         %{op: :change_relationship, entity: Task, name: :labels, changes: [type: [Label]]},
+         %{op: :delete_attribute, entity: Task, name: :copy}
+       ]}
+    )
+
+    label =
+      %{}
+      |> Label.new()
+      |> DB.create!()
+
+    write = %{
+      "op" => "create",
+      "type" => inspect(Task),
+      "id" => "x-y",
+      "data" => %{"tags_id" => label.id},
+      "stamp" => System.os_time(:millisecond) * 1024
+    }
+
+    assert {:ok, %{"status" => "rejected", "write" => 0}} = run(envelope([write]), server())
+  end
+
+  test "fills no old update from what a reference widened since, all it carries, points at" do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :change_relationship, entity: Task, name: :tags, changes: [type: Label]},
+         %{op: :add_attribute, entity: Label, name: :blocked, type: :boolean, opts: []}
+       ],
+       [
+         %{
+           op: :add_attribute,
+           entity: Task,
+           line: 1,
+           name: :copy,
+           type: :boolean,
+           opts: [optional: true, backfill: %Value{term: {:name, [:labels, :blocked]}}]
+         },
+         %{op: :change_relationship, entity: Task, name: :labels, changes: [type: [Label]]}
+       ]}
+    )
+
+    task = create_task()
+
+    label =
+      %{}
+      |> Label.new()
+      |> DB.create!()
+
+    write = %{
+      "op" => "update",
+      "type" => inspect(Task),
+      "id" => task.id,
+      "data" => %{"tags_id" => label.id},
+      "stamp" => stamp_above(task)
+    }
+
+    {:ok, steps} = History.steps_since(@old_hash)
+
+    assert {:ok, %{"writes" => [%{"op" => "add_relationship"}]}, _info} =
+             [write]
+             |> envelope()
+             |> Translation.translate(steps)
+  end
+
+  test "refuses an old create whose required server-only field only a backfill fills" do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: Module21},
+         %{op: :add_attribute, entity: Module21, name: :label, type: :string, opts: []}
+       ],
+       [
+         %{
+           op: :add_attribute,
+           entity: Module21,
+           line: 1,
+           name: :balance,
+           type: :integer,
+           opts: [backfill: 5, server_only: true]
+         }
+       ]}
+    )
+
+    write = %{
+      "op" => "create",
+      "type" => inspect(Module21),
+      "id" => Entity.generate_id(),
+      "data" => %{"label" => "a"},
+      "stamp" => System.os_time(:millisecond) * 1024
+    }
+
+    assert {:ok, %{"status" => "rejected", "write" => 0, "reason" => reason}} =
+             run(envelope([write]), server())
+
+    assert reason == Serializer.serialize!(%{balance: [:required]})
   end
 
   @widened "tags"
@@ -1386,6 +2214,7 @@ defmodule Hologram.Mutation.OldModelTest do
     Auth.grant_role(user, :member, resource)
 
     id = RoleGrant.derive_id(user.id, Shared, resource.id, :member)
+    grant = EntityOperations.get(RoleGrant, id)
 
     write = %{
       "op" => "delete",
@@ -1397,7 +2226,7 @@ defmodule Hologram.Mutation.OldModelTest do
         "role" => "member",
         "user_id" => user.id
       },
-      "stamp" => System.os_time(:millisecond) * 1024
+      "stamp" => stamp_above(grant)
     }
 
     # Answered by a node running the model the batch was built against.

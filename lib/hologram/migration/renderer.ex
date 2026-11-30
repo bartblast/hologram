@@ -26,7 +26,8 @@ defmodule Hologram.Migration.Renderer do
   ]
 
   # Each chunk with the op that cut it from the one before, nil when only the kind of op changed.
-  # Public for Check, which bounds a fill by the casts these chunks render.
+  # Public for Check, which bounds a fill by the casts these chunks render, and for History, which
+  # tells which model each op's chunk leaves.
   @doc false
   @spec chunks(list(%{atom => any})) :: list({%{atom => any} | nil, list(%{atom => any})})
   def chunks(logical_ops) do

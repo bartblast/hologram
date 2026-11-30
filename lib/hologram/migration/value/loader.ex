@@ -41,26 +41,6 @@ defmodule Hologram.Migration.Value.Loader do
     |> Enum.reject(&is_nil/1)
   end
 
-  @doc """
-  Returns the given row of the given entity type, one held in memory rather than read, with the
-  related data the given tree of reads names attached from the rows at rest. The row holds its id
-  and, for each to-one the reads go through, its reference, in the shape
-  `Hologram.Migration.Value.Evaluator` takes. Its reads come from one snapshot, as `load/4`'s do.
-  """
-  @spec attach_related(Evaluator.row(), module, %{(atom | {module, atom}) => map}, %{
-          module => %{atom => any}
-        }) :: Evaluator.row()
-  def attach_related(row, _entity_type, reads, _mapping) when reads == %{}, do: row
-
-  def attach_related(%{id: id} = row, entity_type, reads, mapping) do
-    {:ok, rows} =
-      Connection.snapshot(fn ->
-        attach(%{id => row}, Map.fetch!(mapping, entity_type), reads, mapping)
-      end)
-
-    Map.fetch!(rows, id)
-  end
-
   defp attach(rows, _entry, reads, _mapping) when reads == %{}, do: rows
 
   defp attach(rows, entry, reads, mapping) do

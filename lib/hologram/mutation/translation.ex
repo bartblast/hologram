@@ -7,10 +7,11 @@ defmodule Hologram.Mutation.Translation do
   # constraints, the merge - judges the rewritten batch as it judges any other: no check is skipped
   # or loosened for a write that is older than the model.
   #
-  # The steps are the ops of every migration file since the batch's point of the history, each
-  # with the model before and after it (see `Hologram.Migration.History.steps_since/1`), walked in
-  # order, so a chain of several deploys reads as one. An op changes each write that names what it
-  # changes, in the names the walk has reached by then.
+  # The steps are the ops of every migration file since the batch's point of the history, each with
+  # the model before and after it and the one its chunk of the file leaves (see
+  # `Hologram.Migration.History.steps_since/1`), walked in order, so a chain of several deploys
+  # reads as one. An op changes each write that names what it changes, in the names the walk has
+  # reached by then.
   #
   # Alongside the rewritten batch comes what it takes to answer in the write's own terms: where
   # each rewritten write came from, and what each write's fields are called now and were called
@@ -78,9 +79,20 @@ defmodule Hologram.Mutation.Translation do
   A member added since, or made required since, is filled the way the rows at rest were (see
   `Hologram.Mutation.Translation.Fill`): a create not carrying it, and a create or an update setting
   one made required to nil, take its backfill or declared default, and so does an update carrying a
-  field the backfill reads that no current write can carry, as a split or a merge reads one. A
-  field a fill read is not left out when it goes. A create whose fill reads a field of another row
-  gone since, or whose fill raises, answers `{:rejected, index, :unfillable}`.
+  field the backfill reads that no current write can carry, as a split or a merge reads one. A field
+  a fill read is not left out when it goes, unless every field filled from it goes too. A filled
+  field no write may set any more is still read by the later fills, and leaves the write after the
+  walk, with no report of its own.
+
+  A to-one of the write is read through by the reference the write carries, in the type the to-one
+  pointed at then, whatever became of the relationship since. A write whose fill can't read its
+  source, like a field of another row gone since, or whose fill raises, lands without the value,
+  except a create of a member that was required when it was added or made required and still is,
+  and that a write may still set, which answers `{:rejected, index, :unfillable}`.
+
+  A field a fill was tried for and couldn't give the write, or that holds a value no cast took, is
+  one the later fills of the write can't read either, whatever an update's row holds of it at rest,
+  until a later step gives the field a value or deletes it.
 
   The rewritten batch keeps the batch's own model hash. Anything malformed left in it is passed
   through as it is, for the parse to refuse. What the rewriting takes out or drops is not parsed, and
@@ -97,22 +109,32 @@ defmodule Hologram.Mutation.Translation do
         call_starts = call_starts(entries)
 
         walked = %{
+          chunk: nil,
+          chunk_filled: MapSet.new(),
           current: current_model(steps),
+          filled: %{},
+          holds: %{},
           later: steps,
           left_out: %{},
           originals: List.to_tuple(entries),
           read: %{},
           refused: nil,
           renamed: %{},
+          taken_read: %{},
           uncast: %{},
+          unfilled: %{},
           widened: MapSet.new(),
           writes: Enum.with_index(entries)
         }
 
         walked =
           steps
-          |> Enum.reduce(walked, fn step, acc -> step(step, %{acc | later: tl(acc.later)}) end)
+          |> Enum.reduce(walked, fn step, acc ->
+            step(step, enter_chunk(%{acc | later: tl(acc.later)}, step))
+          end)
+          |> take_withheld_fills()
           |> leave_out_withheld(steps)
+          |> leave_out_unheld()
 
         case first_refused(walked.refused, first_uncast(walked)) do
           {index, reason} ->
@@ -135,9 +157,16 @@ defmodule Hologram.Mutation.Translation do
   defp current_model([]), do: nil
 
   defp current_model(steps) do
-    {_op, _pre_model, post_model} = List.last(steps)
+    {_op, _pre_model, post_model, _chunk_model} = List.last(steps)
 
     post_model
+  end
+
+  # A field filled with the default its chunk leaves is in the type the chunk leaves until it ends.
+  defp enter_chunk(%{chunk: chunk} = walked, {_op, _pre_model, _post_model, chunk}), do: walked
+
+  defp enter_chunk(walked, {_op, _pre_model, _post_model, chunk_model}) do
+    %{walked | chunk: chunk_model, chunk_filled: MapSet.new()}
   end
 
   # The index each write's call starts at in the batch as it arrived, the way the envelope reads a
@@ -170,28 +199,31 @@ defmodule Hologram.Mutation.Translation do
     }
   end
 
-  defp step({%{op: :rename_attribute} = op, _pre_model, _post_model}, walked) do
+  defp step({%{op: :rename_attribute} = op, _pre_model, _post_model, _chunk_model}, walked) do
     label = Codec.encode_enum_value(op.entity)
     from = Atom.to_string(op.from)
     to = Atom.to_string(op.to)
 
     walked
+    |> move_field(label, from, to)
     |> update_writes(label, &rename_field(&1, from, to))
     |> put_renamed(label, from, to)
   end
 
   # A to-one is set through its reference field, a to-many through edge entries naming it.
-  defp step({%{op: :rename_relationship} = op, pre_model, _post_model}, walked) do
+  defp step({%{op: :rename_relationship} = op, pre_model, _post_model, _chunk_model}, walked) do
     label = Codec.encode_enum_value(op.entity)
     from = Atom.to_string(op.from)
     to = Atom.to_string(op.to)
 
     if to_many?(pre_model, op.entity, op.from) do
       walked
+      |> move_field(label, {:links, from}, {:links, to})
       |> update_writes(label, &rename_edge(&1, from, to))
       |> put_renamed(label, from, to)
     else
       walked
+      |> move_field(label, "#{from}_id", "#{to}_id")
       |> update_writes(label, &rename_field(&1, "#{from}_id", "#{to}_id"))
       |> put_renamed(label, from, to)
       |> put_renamed(label, "#{from}_id", "#{to}_id")
@@ -201,7 +233,7 @@ defmodule Hologram.Mutation.Translation do
   # A type is named by its label, in a write's own type and, on a grant, in the type the grant is
   # scoped to - the only place a type is a value, as the grant store's entity_type column is the
   # only one a type rename relabels at rest. What a write's fields were called goes with the type.
-  defp step({%{op: :rename_entity} = op, _pre_model, _post_model}, walked) do
+  defp step({%{op: :rename_entity} = op, _pre_model, _post_model, _chunk_model}, walked) do
     from = Codec.encode_enum_value(op.from)
     to = Codec.encode_enum_value(op.to)
 
@@ -215,7 +247,7 @@ defmodule Hologram.Mutation.Translation do
   end
 
   # A value is spelled by its label, which only a write's values carry.
-  defp step({%{op: :rename_enum_value} = op, _pre_model, _post_model}, walked) do
+  defp step({%{op: :rename_enum_value} = op, _pre_model, _post_model, _chunk_model}, walked) do
     attribute = Atom.to_string(op.attribute)
     from = Codec.encode_enum_value(op.from)
     to = Codec.encode_enum_value(op.to)
@@ -231,7 +263,10 @@ defmodule Hologram.Mutation.Translation do
 
   # A role of one type shares its label with the same name on any other, so only the grants scoped
   # to that type are its own. A global role's label is its module, which nothing else holds.
-  defp step({%{op: :rename_role, entity: entity_type} = op, _pre_model, _post_model}, walked) do
+  defp step(
+         {%{op: :rename_role, entity: entity_type} = op, _pre_model, _post_model, _chunk_model},
+         walked
+       ) do
     scope = Codec.encode_enum_value(entity_type)
     from = Codec.encode_enum_value(op.from)
     to = Codec.encode_enum_value(op.to)
@@ -243,7 +278,7 @@ defmodule Hologram.Mutation.Translation do
     )
   end
 
-  defp step({%{op: :rename_role} = op, _pre_model, _post_model}, walked) do
+  defp step({%{op: :rename_role} = op, _pre_model, _post_model, _chunk_model}, walked) do
     from = Codec.encode_enum_value(op.from)
     to = Codec.encode_enum_value(op.to)
 
@@ -256,7 +291,7 @@ defmodule Hologram.Mutation.Translation do
 
   # A field gone leaves every write of its type, and what a write set it to goes with the answer.
   # So does what the write called it: a field of the same name added later is another field.
-  defp step({%{op: :delete_attribute} = op, _pre_model, _post_model}, walked) do
+  defp step({%{op: :delete_attribute} = op, _pre_model, _post_model, _chunk_model}, walked) do
     label = Codec.encode_enum_value(op.entity)
     field = Atom.to_string(op.name)
 
@@ -265,7 +300,7 @@ defmodule Hologram.Mutation.Translation do
     |> forget_renamed(label, [field])
   end
 
-  defp step({%{op: :delete_relationship} = op, pre_model, _post_model}, walked) do
+  defp step({%{op: :delete_relationship} = op, pre_model, _post_model, _chunk_model}, walked) do
     label = Codec.encode_enum_value(op.entity)
     name = Atom.to_string(op.name)
 
@@ -284,7 +319,7 @@ defmodule Hologram.Mutation.Translation do
 
   # A row of a type gone is gone with it, and so are the grants scoped to the type, whose roles went
   # with it. A type of the same name created later is another type.
-  defp step({%{op: :delete_entity} = op, _pre_model, _post_model}, walked) do
+  defp step({%{op: :delete_entity} = op, _pre_model, _post_model, _chunk_model}, walked) do
     label = Codec.encode_enum_value(op.entity)
 
     walked
@@ -298,7 +333,10 @@ defmodule Hologram.Mutation.Translation do
     end)
   end
 
-  defp step({%{op: :delete_role, entity: entity_type} = op, _pre_model, _post_model}, walked) do
+  defp step(
+         {%{op: :delete_role, entity: entity_type} = op, _pre_model, _post_model, _chunk_model},
+         walked
+       ) do
     scope = Codec.encode_enum_value(entity_type)
     role = Codec.encode_enum_value(op.name)
 
@@ -309,7 +347,7 @@ defmodule Hologram.Mutation.Translation do
     end)
   end
 
-  defp step({%{op: :delete_role} = op, _pre_model, _post_model}, walked) do
+  defp step({%{op: :delete_role} = op, _pre_model, _post_model, _chunk_model}, walked) do
     role = Codec.encode_enum_value(op.role)
 
     remove_writes(walked, fn entry ->
@@ -318,7 +356,7 @@ defmodule Hologram.Mutation.Translation do
   end
 
   # The grant store is emptied: no grant made before it is one the store holds after it.
-  defp step({%{op: :delete_role_grants}, _pre_model, _post_model}, walked) do
+  defp step({%{op: :delete_role_grants}, _pre_model, _post_model, _chunk_model}, walked) do
     remove_writes(walked, fn entry ->
       if grant_data(entry) != %{}, do: :deleted_role
     end)
@@ -330,7 +368,7 @@ defmodule Hologram.Mutation.Translation do
   # unless a later op takes the field from the write, which then has nothing wrong to write.
   # A nil the op makes required is filled after the cast, as the column was cast before its nulls
   # were filled.
-  defp step({%{op: :change_attribute} = op, pre_model, post_model} = step, walked) do
+  defp step({%{op: :change_attribute} = op, pre_model, post_model, _chunk_model} = step, walked) do
     {from_type, from_opts} = attribute_member(pre_model, op.entity, op.name)
     {to_type, _to_opts} = attribute_member(post_model, op.entity, op.name)
 
@@ -342,13 +380,17 @@ defmodule Hologram.Mutation.Translation do
     fill_writes(walked, step)
   end
 
-  defp step({%{op: kind}, _pre_model, _post_model} = step, walked) when kind in @fill_ops do
+  defp step({%{op: kind}, _pre_model, _post_model, _chunk_model} = step, walked)
+       when kind in @fill_ops do
     fill_writes(walked, step)
   end
 
   # A to-one turned to-many is named by its edges from here on, which the write spelled by the
   # reference field the relationship had.
-  defp step({%{op: :change_relationship} = op, pre_model, post_model} = step, walked) do
+  defp step(
+         {%{op: :change_relationship} = op, pre_model, post_model, _chunk_model} = step,
+         walked
+       ) do
     if to_many?(post_model, op.entity, op.name) and not to_many?(pre_model, op.entity, op.name) do
       label = Codec.encode_enum_value(op.entity)
       name = Atom.to_string(op.name)
@@ -365,6 +407,52 @@ defmodule Hologram.Mutation.Translation do
   # the current rules when the rewritten batch is parsed and applied.
   defp step(_step, walked), do: walked
 
+  # A field a fill gave a write that no write may set any more leaves it: the later fills had it to
+  # read, and nothing the write sent goes with it.
+  defp take_withheld_fills(%{current: nil} = walked), do: walked
+
+  defp take_withheld_fills(walked) do
+    types = types_by_label(walked.current)
+
+    {writes, walked} =
+      Enum.map_reduce(walked.writes, walked, &take_withheld_fills(&1, &2, types))
+
+    %{walked | writes: writes}
+  end
+
+  defp take_withheld_fills({entry, index} = write, walked, types) do
+    with {:ok, fields} <- Map.fetch(walked.filled, index),
+         %{"data" => %{} = data} <- entry,
+         {:ok, entity_type} <- Map.fetch(types, type_label(entry)) do
+      withheld =
+        Enum.filter(fields, fn field ->
+          Map.has_key?(data, field) and withheld?(walked.current, entity_type, field)
+        end)
+
+      walked =
+        Enum.reduce(withheld, walked, fn field, acc ->
+          forget_field(acc, index, field)
+        end)
+
+      {{Map.put(entry, "data", Map.drop(data, withheld)), index}, walked}
+    else
+      _not_filled -> {write, walked}
+    end
+  end
+
+  # What went as a fill had read it is left out after all when no field filled from it is left.
+  defp leave_out_unheld(walked) do
+    Enum.reduce(walked.taken_read, walked, fn {index, values}, acc ->
+      held =
+        acc.holds
+        |> Map.get(index, %{})
+        |> Map.values()
+        |> Enum.reduce(MapSet.new(), &MapSet.union/2)
+
+      put_left_out(acc, index, Map.reject(values, fn {name, _value} -> name in held end))
+    end)
+  end
+
   # A write may not set a field server-only or the framework's to write - a client is never told
   # the one exists - and a field made either since the batch's point is one no current write can
   # carry, so it is left out like a field deleted since. Asked of the running model, at the end of
@@ -374,12 +462,10 @@ defmodule Hologram.Mutation.Translation do
   # every field the framework writes was one.
   defp leave_out_withheld(walked, []), do: walked
 
-  defp leave_out_withheld(walked, [{_op, point_model, _post_model} | _later] = steps) do
-    {_op, _pre_model, current_model} = List.last(steps)
-
+  defp leave_out_withheld(walked, [{_op, point_model, _post_model, _chunk_model} | _later]) do
     models = %{
-      current: current_model,
-      current_types: types_by_label(current_model),
+      current: walked.current,
+      current_types: types_by_label(walked.current),
       point: point_model,
       point_types: types_by_label(point_model)
     }
@@ -550,9 +636,10 @@ defmodule Hologram.Mutation.Translation do
 
     {writes, walked} =
       Enum.map_reduce(walked.writes, walked, fn {entry, index} = write, acc ->
-        if is_map(entry) and type_label(entry) == label and not uncast?(acc, index, spelled),
-          do: cast_write(write, acc, {field, spelled}, from, to_type),
-          else: {write, acc}
+        if is_map(entry) and type_label(entry) == label and not uncast?(acc, index, field) and
+             {index, field} not in walked.chunk_filled,
+           do: cast_write(write, acc, {field, spelled}, from, to_type),
+           else: {write, acc}
       end)
 
     %{walked | writes: writes}
@@ -573,15 +660,10 @@ defmodule Hologram.Mutation.Translation do
         {{cast, index}, walked}
 
       violations ->
-        uncast =
-          Map.update(
-            walked.uncast,
-            index,
-            %{spelled => violations},
-            &Map.put(&1, spelled, violations)
-          )
+        uncast = Map.get(walked.uncast, index, %{})
+        uncast = Map.put(uncast, field, {spelled, violations})
 
-        {{entry, index}, %{walked | uncast: uncast}}
+        {{entry, index}, %{walked | uncast: Map.put(walked.uncast, index, uncast)}}
     end
   end
 
@@ -595,10 +677,10 @@ defmodule Hologram.Mutation.Translation do
     end
   end
 
-  defp uncast?(walked, index, spelled) do
+  defp uncast?(walked, index, field) do
     walked.uncast
     |> Map.get(index, %{})
-    |> Map.has_key?(spelled)
+    |> Map.has_key?(field)
   end
 
   # The first write left in the batch holding a value no cast took, with its violations under the
@@ -606,20 +688,20 @@ defmodule Hologram.Mutation.Translation do
   defp first_uncast(walked) do
     Enum.find_value(walked.writes, fn {_entry, index} ->
       case Map.fetch(walked.uncast, index) do
-        {:ok, fields} ->
+        {:ok, fields} when fields != %{} ->
           {index,
-           Map.new(fields, fn {name, violations} ->
-             {String.to_existing_atom(name), violations}
+           Map.new(fields, fn {_field, {spelled, violations}} ->
+             {String.to_existing_atom(spelled), violations}
            end)}
 
-        :error ->
+        _none ->
           nil
       end
     end)
   end
 
-  defp fill_writes(walked, {op, pre_model, _post_model} = step) do
-    case Fill.of(op, pre_model, elem(step, 2)) do
+  defp fill_writes(walked, {op, pre_model, _post_model, _chunk_model} = step) do
+    case Fill.of(step) do
       nil ->
         walked
 
@@ -629,7 +711,8 @@ defmodule Hologram.Mutation.Translation do
           edges: %{},
           entity: op.entity,
           later: walked.later,
-          model: pre_model
+          model: pre_model,
+          unreadable: MapSet.new()
         }
 
         update_walked(
@@ -641,24 +724,86 @@ defmodule Hologram.Mutation.Translation do
   end
 
   defp fill_write({entry, index} = write, walked, fill, context) do
-    with %{} = data <- fill_data(entry, fill, context),
-         {:ok, value, read} <- Fill.value(fill, entry, %{context | edges: edges(walked, entry)}) do
-      filled =
-        entry
-        |> Map.put("data", Map.put(data, fill.field, value))
-        |> drop_revision(fill.field)
+    context = %{context | unreadable: unreadable(walked, write)}
 
-      # A field the write didn't send under its name has nothing of the write's to answer with if
-      # it goes later.
-      read = if sent?(walked, index, entry, fill.field), do: read, else: [fill.field | read]
+    case fill_data(entry, fill, context) do
+      %{} = data ->
+        case Fill.value(fill, entry, %{context | edges: edges(walked, entry)}) do
+          {:ok, value, read} ->
+            put_fill({entry, index}, walked, {fill, data, value, read}, context)
 
-      {{filled, index}, put_read(walked, index, type_label(entry), read)}
-    else
-      :unfillable ->
-        {write, %{walked | refused: first_refused(walked.refused, {index, :unfillable})}}
+          failed ->
+            {write, put_failed_fill(walked, index, failed, fill, context)}
+        end
 
-      _not_filled ->
+      _not_to_fill ->
         {write, walked}
+    end
+  end
+
+  defp put_fill({entry, index}, walked, {fill, data, value, read}, context) do
+    label = type_label(entry)
+
+    filled =
+      entry
+      |> Map.put("data", Map.put(data, fill.field, value))
+      |> drop_revision(fill.field)
+
+    walked =
+      walked
+      |> put_hold(index, label, fill.field, read)
+      |> put_chunk_filled(index, fill)
+      |> forget_unfilled(index, fill.field)
+
+    # What a fill of a field no write may set any more read isn't in what lands.
+    read = if withheld_fill?(fill, context), do: [], else: read
+
+    # A field the write didn't send under its name has nothing of the write's to answer with if
+    # it goes later.
+    if sent?(walked, index, entry, fill.field) do
+      {{filled, index}, put_read(walked, index, label, read)}
+    else
+      {{filled, index},
+       walked
+       |> put_filled(index, fill.field)
+       |> put_read(index, label, [fill.field | read])}
+    end
+  end
+
+  # A field no write may set any more is filled for the later fills alone, so it refuses no write.
+  defp put_failed_fill(walked, index, failed, fill, context) do
+    walked = put_unfilled(walked, index, fill.field)
+
+    if failed == :unfillable and not withheld_fill?(fill, context),
+      do: %{walked | refused: first_refused(walked.refused, {index, :unfillable})},
+      else: walked
+  end
+
+  # The fields of the write no fill can read: those a fill couldn't give it, and those it carries a
+  # value of no cast took.
+  defp unreadable(walked, {entry, index}) do
+    unfilled = Map.get(walked.unfilled, index, MapSet.new())
+
+    case entry do
+      %{"data" => %{} = data} ->
+        data
+        |> Map.keys()
+        |> Enum.filter(&uncast?(walked, index, &1))
+        |> MapSet.new()
+        |> MapSet.union(unfilled)
+
+      _no_values ->
+        unfilled
+    end
+  end
+
+  # Only an attribute can be server-only or the framework's.
+  defp withheld_fill?(%{kind: :relationship}, _context), do: false
+
+  defp withheld_fill?(fill, context) do
+    case Fill.forward(fill, context) do
+      {:ok, {entity_type, name}} -> withheld?(context.current, entity_type, Atom.to_string(name))
+      :error -> false
     end
   end
 
@@ -722,6 +867,128 @@ defmodule Hologram.Mutation.Translation do
         Map.put(acc, edge["relationship"], target_ids)
     end
     |> Map.new(fn {relationship, target_ids} -> {relationship, Enum.reverse(target_ids)} end)
+  end
+
+  # The fields a write holds that a fill gave it, under their current names.
+  defp put_filled(walked, index, field) do
+    update_in(walked.filled[index], &MapSet.put(&1 || MapSet.new(), field))
+  end
+
+  defp filled?(walked, index, field) do
+    walked.filled
+    |> Map.get(index, MapSet.new())
+    |> MapSet.member?(field)
+  end
+
+  defp forget_filled(%{filled: filled} = walked, index, field) when is_map_key(filled, index) do
+    update_in(walked.filled[index], &MapSet.delete(&1, field))
+  end
+
+  defp forget_filled(walked, _index, _field), do: walked
+
+  # What each filled field of a write holds of what the write sent, by the names it sent it under:
+  # the fields its fill read, and what a field filled before held itself.
+  defp put_hold(walked, _index, _label, _field, []), do: walked
+
+  defp put_hold(walked, index, label, field, read) do
+    holds = Map.get(walked.holds, index, %{})
+
+    held =
+      Enum.reduce(read, MapSet.new(), fn name, acc ->
+        acc
+        |> MapSet.put(spelled(walked, label, name))
+        |> MapSet.union(Map.get(holds, name, MapSet.new()))
+      end)
+
+    %{walked | holds: Map.put(walked.holds, index, Map.put(holds, field, held))}
+  end
+
+  defp release(%{holds: holds} = walked, index, field) when is_map_key(holds, index) do
+    update_in(walked.holds[index], &Map.delete(&1, field))
+  end
+
+  defp release(walked, _index, _field), do: walked
+
+  defp put_unfilled(walked, index, field) do
+    update_in(walked.unfilled[index], &MapSet.put(&1 || MapSet.new(), field))
+  end
+
+  defp forget_unfilled(%{unfilled: unfilled} = walked, index, field)
+       when is_map_key(unfilled, index) do
+    update_in(walked.unfilled[index], &MapSet.delete(&1, field))
+  end
+
+  defp forget_unfilled(walked, _index, _field), do: walked
+
+  defp forget_uncast(%{uncast: uncast} = walked, index, field) when is_map_key(uncast, index) do
+    update_in(walked.uncast[index], &Map.delete(&1, field))
+  end
+
+  defp forget_uncast(walked, _index, _field), do: walked
+
+  # What the walk knows of a write's field goes with the field.
+  defp forget_field(walked, index, field) do
+    walked
+    |> forget_filled(index, field)
+    |> forget_uncast(index, field)
+    |> forget_unfilled(index, field)
+    |> release(index, field)
+  end
+
+  defp put_chunk_filled(walked, index, %{chunk_default: true} = fill) do
+    %{walked | chunk_filled: MapSet.put(walked.chunk_filled, {index, fill.field})}
+  end
+
+  defp put_chunk_filled(walked, _index, _fill), do: walked
+
+  # Follows `rename_key/3`, which moves no value onto one the write carries already. A link a widened
+  # reference became shares its write's index and holds no fields.
+  defp move_field(walked, label, from, to) do
+    update_walked(walked, label, fn {entry, index} = write, acc ->
+      case entry do
+        %{"data" => data} when is_map_key(data, to) -> {write, acc}
+        %{"op" => op} when op in @edge_ops -> {write, acc}
+        _movable -> {write, move_field_at(acc, index, from, to)}
+      end
+    end)
+  end
+
+  defp move_field_at(walked, index, from, to) do
+    walked
+    |> move_member(:filled, index, from, to)
+    |> move_member(:unfilled, index, from, to)
+    |> move_key(:holds, index, from, to)
+    |> move_key(:uncast, index, from, to)
+  end
+
+  defp move_member(walked, key, index, from, to) do
+    fields = walked[key][index]
+
+    if fields != nil and from in fields do
+      moved =
+        fields
+        |> MapSet.delete(from)
+        |> MapSet.put(to)
+
+      put_in(walked, [key, index], moved)
+    else
+      walked
+    end
+  end
+
+  defp move_key(walked, key, index, from, to) do
+    case walked[key][index] do
+      %{^from => value} = values ->
+        moved =
+          values
+          |> Map.delete(from)
+          |> Map.put(to, value)
+
+        put_in(walked, [key, index], moved)
+
+      _absent ->
+        walked
+    end
   end
 
   defp put_read(walked, _index, _label, []), do: walked
@@ -791,33 +1058,23 @@ defmodule Hologram.Mutation.Translation do
     # carry it holds nothing the write sent.
     read = Map.get(walked.read, index, MapSet.new())
 
+    {taken_read, reported} = Map.split_with(left_out, fn {name, _value} -> name in read end)
+    filled? = filled?(walked, index, field)
+
     walked =
       walked
-      |> put_left_out(index, Map.reject(left_out, fn {name, _value} -> name in read end))
-      |> forget_uncast(index, spelled, left_out)
+      |> put_taken_read(index, if(filled?, do: %{}, else: taken_read))
+      |> put_left_out(index, reported)
+      |> forget_field(index, field)
 
     {{taken, index}, walked}
   end
 
-  # Only a write that carried the field forgets it, as a field of the same name added since is
-  # another field, and a write's value of it no cast took may be spelled by the same name.
-  defp forget_uncast(walked, _index, _spelled, left_out) when left_out == %{}, do: walked
+  # A value that went as a fill had read it, for `leave_out_unheld/1` to judge at the end of the walk.
+  defp put_taken_read(walked, _index, values) when values == %{}, do: walked
 
-  defp forget_uncast(walked, index, spelled, _left_out) do
-    case Map.fetch(walked.uncast, index) do
-      {:ok, fields} ->
-        fields = Map.delete(fields, spelled)
-
-        uncast =
-          if fields == %{},
-            do: Map.delete(walked.uncast, index),
-            else: Map.put(walked.uncast, index, fields)
-
-        %{walked | uncast: uncast}
-
-      :error ->
-        walked
-    end
+  defp put_taken_read(walked, index, values) do
+    %{walked | taken_read: Map.update(walked.taken_read, index, values, &Map.merge(&1, values))}
   end
 
   # What the write sent under its own name, or, when it carried both names, the value the rename
@@ -844,11 +1101,12 @@ defmodule Hologram.Mutation.Translation do
   # answer, under the relationship as the write spelled it, and so does the nil a removal came of.
   defp take_edges(walked, label, name) do
     spelled = spelled(walked, label, name)
+    indexes = for {entry, index} <- walked.writes, type_label(entry) == label, do: index
 
     {writes, walked} =
       Enum.flat_map_reduce(walked.writes, walked, &take_edge(&1, &2, label, name, spelled))
 
-    %{walked | writes: writes}
+    Enum.reduce(indexes, %{walked | writes: writes}, &forget_field(&2, &1, {:links, name}))
   end
 
   defp take_edge(
@@ -859,38 +1117,42 @@ defmodule Hologram.Mutation.Translation do
          spelled
        )
        when op in @edge_ops do
-    if type_label(entry) == label do
-      {[], put_left_out(walked, index, sent_target(entry, index, walked, spelled))}
-    else
-      {[write], walked}
-    end
+    if type_label(entry) == label,
+      do: {[], put_taken_edge(walked, entry, index, spelled)},
+      else: {[write], walked}
   end
 
   defp take_edge(write, walked, _label, _name, _spelled), do: {[write], walked}
 
-  # The target as the write sent it: an edge's own, or the reference a to-one widened since was set
-  # to, which a fill may have given a write that didn't send it, or read. The removal of a target
-  # the write moved the reference off sent none, and neither did a write sending the removal itself.
-  defp sent_target(entry, index, walked, spelled) do
+  # An edge the write itself is sends its own target, left out whether a fill read it or not. A
+  # reference a fill read goes as `take_field/4` takes one.
+  defp put_taken_edge(walked, %{"relationship" => name} = entry, index, spelled) do
     original = elem(walked.originals, index)
+    target = sent_target(entry, original, spelled)
     read = Map.get(walked.read, index, MapSet.new())
 
-    case {entry, original} do
-      {%{"op" => "add_relationship"}, %{"op" => op}} when op in @edge_ops ->
-        %{spelled => original["target_id"]}
-
-      {%{"op" => "add_relationship"}, _widened} ->
-        if spelled in read,
-          do: %{},
-          else: %{spelled => sent(original, "data", spelled, entry["target_id"])}
-
-      {_removal, %{"op" => "update", "data" => %{^spelled => nil}}} ->
-        if spelled in read, do: %{}, else: %{spelled => nil}
-
-      _no_nil_sent ->
-        %{}
+    cond do
+      original["op"] in @edge_ops or spelled not in read -> put_left_out(walked, index, target)
+      filled?(walked, index, {:links, name}) -> walked
+      true -> put_taken_read(walked, index, target)
     end
   end
+
+  # The target as the write sent it: an edge's own, or the reference a to-one widened since was set
+  # to. The removal of a target the write moved the reference off sent none, and neither did a write
+  # sending the removal itself.
+  defp sent_target(%{"op" => "add_relationship"}, %{"op" => op} = original, spelled)
+       when op in @edge_ops,
+       do: %{spelled => original["target_id"]}
+
+  defp sent_target(%{"op" => "add_relationship"} = entry, original, spelled),
+    do: %{spelled => sent(original, "data", spelled, entry["target_id"])}
+
+  defp sent_target(_removal, %{"op" => "update", "data" => %{} = data}, spelled)
+       when :erlang.map_get(spelled, data) == nil,
+       do: %{spelled => nil}
+
+  defp sent_target(_removal, _no_nil_sent, _spelled), do: %{}
 
   # A create or an update setting the reference sets it through an edge of its own right after it,
   # joined to an update's call. The rows at rest moved their reference into the set, so a link is
@@ -910,12 +1172,16 @@ defmodule Hologram.Mutation.Translation do
     %{walked | writes: writes}
   end
 
+  # What the walk knows of the reference is known of the links from here on.
   defp widen_write({entry, index} = write, walked, %{field: field, label: label} = widen) do
+    links = {:links, widen.name}
+
     case reference_edges(entry, widen) do
       nil ->
+        unfilled? = field in Map.get(walked.unfilled, index, MapSet.new())
         {taken, walked} = take_reference(write, walked, label, field)
 
-        {[taken], walked}
+        {[taken], if(unfilled?, do: put_unfilled(walked, index, links), else: walked)}
 
       edges ->
         taken =
@@ -924,7 +1190,12 @@ defmodule Hologram.Mutation.Translation do
           |> Map.update!("data", &Map.delete(&1, field))
           |> drop_revision(field)
 
-        {[{taken, index} | Enum.map(edges, &{&1, index})], put_widened(walked, entry, index)}
+        walked =
+          walked
+          |> move_field_at(index, field, links)
+          |> put_widened(entry, index)
+
+        {[{taken, index} | Enum.map(edges, &{&1, index})], walked}
     end
   end
 

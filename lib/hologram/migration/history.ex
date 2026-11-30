@@ -11,6 +11,7 @@ defmodule Hologram.Migration.History do
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Model
   alias Hologram.Migration.Loader
+  alias Hologram.Migration.Renderer
 
   @type t :: %{
           applied: %{String.t() => DateTime.t()},
@@ -20,7 +21,9 @@ defmodule Hologram.Migration.History do
           recorded: %{String.t() => String.t()}
         }
 
-  @type step :: {%{atom => any}, %{atom => any}, %{atom => any}}
+  # An op, the model before and after it, and the model the chunk its file renders it in leaves,
+  # which is where the rows at rest took an attribute's declared default from.
+  @type step :: {%{atom => any}, %{atom => any}, %{atom => any}, %{atom => any}}
 
   # How long a process waiting for another to work out a cached answer sleeps between looks.
   @wait_ms 5
@@ -225,18 +228,24 @@ defmodule Hologram.Migration.History do
 
   defp since(model_hash, history, point_at) do
     with {:ok, [latest | _earlier]} <- positions(history, model_hash),
-         {:ok, model, ops} <- point_at.(latest) do
-      {steps, _model} =
-        Enum.map_reduce(ops, model, fn op, pre_model ->
-          post_model = Model.fold_op(pre_model, op)
-
-          {{op, pre_model, post_model}, post_model}
-        end)
+         {:ok, model, chunks} <- point_at.(latest) do
+      {steps, _model} = Enum.flat_map_reduce(chunks, model, &chunk_steps/2)
 
       {:ok, steps}
     else
       :error -> :unknown
     end
+  end
+
+  defp chunk_steps(ops, model) do
+    {steps, chunk_model} =
+      Enum.map_reduce(ops, model, fn op, pre_model ->
+        post_model = Model.fold_op(pre_model, op)
+
+        {{op, pre_model, post_model}, post_model}
+      end)
+
+    {Enum.map(steps, &Tuple.insert_at(&1, tuple_size(&1), chunk_model)), chunk_model}
   end
 
   defp cached_point(current_hash, version, history) do
@@ -245,10 +254,13 @@ defmodule Hologram.Migration.History do
     end)
   end
 
-  # The model at the point and the ops of every file after it.
+  # The model at the point and the ops of every file after it, by the chunk each is rendered in.
   defp point(version, history) do
     with {:ok, model, later} <- model_at(version, history) do
-      {:ok, model, Enum.flat_map(later, & &1.ops)}
+      chunks =
+        for migration <- later, {_cut, ops} <- Renderer.chunks(migration.ops), do: ops
+
+      {:ok, model, chunks}
     end
   end
 
