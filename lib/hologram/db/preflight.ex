@@ -9,9 +9,6 @@ defmodule Hologram.DB.Preflight do
   alias Hologram.Entity.Validator
   alias Hologram.Migration.Value.SQL
 
-  # Names standing for the columns of an index, as many as PostgreSQL lets one have.
-  @key_fields Enum.map(1..32, &:"field_#{&1}")
-
   @doc """
   Validates that the existing rows can follow the given op, against the database as it
   stands now, the way run!/3 does for a list of ops.
@@ -511,16 +508,10 @@ defmodule Hologram.DB.Preflight do
   defp check_default_bytes!(_op, _indexes), do: :ok
 
   defp check_key_bytes!(op, key_columns, columns) do
-    attributes =
-      Enum.zip_with(@key_fields, key_columns, fn field, column ->
-        {field, key_type(columns[column].type), unique: match?([_column], key_columns)}
-      end)
-
-    fields = Enum.map(attributes, fn {field, _type, _opts} -> field end)
-    keys = if match?([_field], fields), do: [], else: [fields]
-    filled_field = Enum.at(fields, Enum.find_index(key_columns, &(&1 == op.column)))
-
-    %{^filled_field => max_bytes} = Validator.unique_string_max_bytes(attributes, keys)
+    max_bytes =
+      key_columns
+      |> Enum.map(&key_type(columns[&1].type))
+      |> Validator.key_string_max_bytes()
 
     if byte_size(op.fill) > max_bytes, do: raise_long_default!(op, key_columns, max_bytes)
   end
