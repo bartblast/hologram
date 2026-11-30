@@ -93,6 +93,24 @@ defmodule Hologram.Sync.SubscriptionTest do
     end)
   end
 
+  describe "find_field/2" do
+    test "returns the module and the field" do
+      assert find_field(@module, "all") == {:ok, {Catalog, :all}}
+    end
+
+    test "refuses a module that isn't there" do
+      assert find_field("MyApp.Missing", "all") == {:refused, :stale}
+    end
+
+    test "refuses a module that is no component or page" do
+      assert find_field(inspect(LazyModule), "all") == {:refused, :stale}
+    end
+
+    test "refuses a field that isn't there" do
+      assert find_field(@module, "missing") == {:refused, :stale}
+    end
+  end
+
   describe "own_columns?/1" do
     defp own_columns_of?(query) do
       query

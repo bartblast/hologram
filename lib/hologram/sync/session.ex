@@ -33,6 +33,8 @@ defmodule Hologram.Sync.Session do
 
   use GenServer, restart: :temporary
 
+  require Logger
+
   alias Hologram.Auth
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB.Codec
@@ -43,6 +45,7 @@ defmodule Hologram.Sync.Session do
   alias Hologram.Policy.Edges
   alias Hologram.Query.Window
   alias Hologram.Reflection
+  alias Hologram.Sync.BoundedRead
   alias Hologram.Sync.Carry
   alias Hologram.Sync.Catchup
   alias Hologram.Sync.Cursor
@@ -174,7 +177,9 @@ defmodule Hologram.Sync.Session do
   reason. The rows a client presents are read with it too.
 
   `:read_query` reads a lazy query the client subscribes to, answering what
-  `Hologram.Sync.Subscription.read/3` answers, which it defaults to - a reader for the same reason.
+  `Hologram.Sync.Subscription.read/3` answers, which it defaults to - a reader for the same reason. It
+  runs in a process of its own (see `read_bounded/3`), within the limits given as `:read_limits`, the
+  options of `Hologram.Sync.BoundedRead.run/2`, none by default.
 
   `:read_part` reads, for a returning client, its user's part of one chunk of the gap, answering
   what `Hologram.Sync.Live.part/6` answers, which it defaults to - a reader for the same reason.
@@ -256,6 +261,7 @@ defmodule Hologram.Sync.Session do
       read_gap: read_gap,
       read_held_rows: Keyword.get(opts, :read_held_rows, &Fill.read_held_rows/5),
       read_ids: Keyword.get(opts, :read_ids, &Fill.read_ids/2),
+      read_limits: Keyword.get(opts, :read_limits, []),
       read_part: Keyword.get(opts, :read_part, &Live.part/6),
       read_query: Keyword.get(opts, :read_query, &Subscription.read/3),
       replica_id: Keyword.get(opts, :replica_id),
@@ -946,20 +952,15 @@ defmodule Hologram.Sync.Session do
     end
   end
 
-  defp open_query(state, {:subscribe, key, module, field, encoded_args}, number) do
+  defp open_query(state, {:subscribe, key, module, field, _encoded_args} = op, number) do
     with :ok <- check_subscribable(state, key),
-         args = Request.decode_args(encoded_args),
-         {:ok, term} <-
-           Subscription.rebuild(key, module, field, args,
-             actor_user_id: state.actor_user_id,
-             synced_types: state.synced_types
-           ),
-         read_term = Subscription.read_term(term),
-         {:ok, result, read_seq} <-
-           state.read_query.(read_term, state.actor_user_id, state.replica_id) do
+         {:ok, found_field} <- Subscription.find_field(module, field),
+         {:ok, term, read_term, result, read_seq} <-
+           read_new_query(state, op, found_field) do
       query = %{
         applied_seq: nil,
         count: nil,
+        field: found_field,
         number: number,
         own_columns?: Subscription.own_columns?(read_term),
         read_term: read_term,
@@ -972,6 +973,66 @@ defmodule Hologram.Sync.Session do
     else
       {:refused, reason} -> refuse_query(state, key, reason)
     end
+  end
+
+  # The arguments come from the client, so all that is done with them is done within the limits of a
+  # read. What the reader's process is given is copied to it, so the state isn't.
+  defp read_new_query(state, {:subscribe, key, module, field, encoded_args}, found_field) do
+    %{actor_user_id: actor_user_id, read_query: read_query, replica_id: replica_id} = state
+    opts = [actor_user_id: actor_user_id, synced_types: state.synced_types]
+
+    read = fn read_term, on_connection ->
+      on_connection.(fn -> read_query.(read_term, actor_user_id, replica_id) end)
+    end
+
+    read_bounded(state, found_field, fn on_connection ->
+      args = Request.decode_args(encoded_args)
+
+      with {:ok, term} <- Subscription.rebuild(key, module, field, args, opts),
+           read_term = Subscription.read_term(term),
+           {:ok, result, read_seq} <- read.(read_term, on_connection) do
+        {:ok, term, read_term, result, read_seq}
+      end
+    end)
+  end
+
+  # Reads a query that is open already, as the given read term reads it.
+  defp read_open_query(state, query, read_term) do
+    %{actor_user_id: actor_user_id, read_query: read_query, replica_id: replica_id} = state
+
+    read_bounded(state, query.field, fn on_connection ->
+      on_connection.(fn -> read_query.(read_term, actor_user_id, replica_id) end)
+    end)
+  end
+
+  # A client picks the arguments of a lazy query, so it can ask for more rows than the node has memory
+  # for, or have the field's function run for good. A read stopped at a limit is refused as one whose
+  # function raises, and told of in the log by the field alone: the arguments hold values the user
+  # entered. What it raises is raised here, as if it ran in the session.
+  defp read_bounded(state, {module, name}, read) do
+    case BoundedRead.run(read, state.read_limits) do
+      {:ok, result} ->
+        result
+
+      {:error, reason} ->
+        Logger.error(
+          "refused a lazy query of the derived field #{inspect(name)} of #{inspect(module)}: " <>
+            stopped_reason(reason)
+        )
+
+        {:refused, :raised}
+    end
+  end
+
+  defp stopped_reason(:exit),
+    do: "the process reading it was ended by another one it was linked to"
+
+  defp stopped_reason(:memory) do
+    "reading it took too much memory, bound what its arguments can ask for"
+  end
+
+  defp stopped_reason(:time) do
+    "reading it took too long, bound what its arguments can ask for"
   end
 
   # Decoded only now, since a request takes more memory decoded (see `Hologram.Sync.Request`).
@@ -1299,7 +1360,7 @@ defmodule Hologram.Sync.Session do
   end
 
   defp rerun_in_full(state, key, query, own?) do
-    case state.read_query.(query.read_term, state.actor_user_id, state.replica_id) do
+    case read_open_query(state, query, query.read_term) do
       {:ok, count, _read_seq} when query.term.cardinality == :count and count == query.count ->
         state
 
@@ -1343,7 +1404,7 @@ defmodule Hologram.Sync.Session do
   defp ask_about(state, query, ids, part) do
     read_term = Subscription.restrict(query.read_term, ids)
 
-    case state.read_query.(read_term, state.actor_user_id, state.replica_id) do
+    case read_open_query(state, query, read_term) do
       {:ok, rows, _read_seq} ->
         known_ids = MapSet.new(query.root_ids)
         in_place? = &in_place?(&1, state, query, known_ids, part)

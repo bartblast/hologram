@@ -26,6 +26,19 @@ defmodule Hologram.Sync.Subscription do
   @data_exception_class "22"
 
   @doc """
+  Returns the component or page module and the derived field with the given names, or
+  `{:refused, :stale}` when this build has none. The names come from a client, so no atom is made of
+  them.
+  """
+  @spec find_field(String.t(), String.t()) :: {:ok, {module, atom}} | {:refused, :stale}
+  def find_field(module_name, field_name) do
+    with {:ok, module} <- find_module(module_name),
+         {:ok, entry} <- find_entry(module, field_name) do
+      {:ok, {module, entry.name}}
+    end
+  end
+
+  @doc """
   Returns whether the given read term (see `read_term/1`) answers with a set of rows, each judged and
   placed by its own columns alone, so a change to other rows can neither make a row answer it nor
   stop it: a term with no window, reading no rows beside the ones answering it, filtered by columns

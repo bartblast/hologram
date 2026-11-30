@@ -4,6 +4,7 @@ defmodule Hologram.Sync.SessionTest do
   # the node can hold at a time.
   use Hologram.Test.DatabaseCase, async: false
 
+  import ExUnit.CaptureLog
   import Hologram.Test.Stubs
   import Mox
 
@@ -67,6 +68,7 @@ defmodule Hologram.Sync.SessionTest do
   @logged_at ~U[2026-11-24 00:00:00Z]
   @logged_tx 900
   @made_up_seqs_below 1_000_000
+  @max_memory 10 * 1024 * 1024
   @other_page MyApp.SettingsPage
   @page MyApp.BoardPage
   @policy_hash "0123456789abcdef0123456789abcdef"
@@ -168,6 +170,7 @@ defmodule Hologram.Sync.SessionTest do
     enter_sandbox = fn ->
       Process.flag(:trap_exit, true)
       allow_into_sandbox(self(), test_pid)
+      read_in_sandbox()
     end
 
     read_fill = Keyword.get(opts, :read_fill, &read_fill_in_sandbox/4)
@@ -211,6 +214,13 @@ defmodule Hologram.Sync.SessionTest do
     allow_into_sandbox(session)
 
     session
+  end
+
+  # A query is read in a process of its own, which takes over what the session's statements go
+  # through (see `Hologram.DB.Connection.capture/1`): in the sandbox's mode, it checks no connection
+  # out before its reader lets it in. A session on a pool of sync's own stays on it.
+  defp read_in_sandbox do
+    if Process.whereis(Pool.name()) == nil, do: Connection.enter_sandbox()
   end
 
   # The session's readers let it in themselves when it calls them, which can be before this test
@@ -319,6 +329,7 @@ defmodule Hologram.Sync.SessionTest do
     fn effects, actor_user_id, edges, synced_types, place, overtaken_above ->
       Process.flag(:trap_exit, true)
       allow_into_sandbox(self(), test_pid)
+      read_in_sandbox()
 
       Live.part_now(effects, actor_user_id, edges, synced_types, place, overtaken_above)
     end
@@ -333,6 +344,7 @@ defmodule Hologram.Sync.SessionTest do
     fn entity_type, actor_user_id ->
       Process.flag(:trap_exit, true)
       allow_into_sandbox(self(), test_pid)
+      read_in_sandbox()
 
       Fill.read_ids(entity_type, actor_user_id)
     end
@@ -3187,6 +3199,8 @@ defmodule Hologram.Sync.SessionTest do
       derived :all, [LazyModule], fn -> LazyModule end
       derived :by_name, [LazyModule], fn -> sort(LazyModule, name) end
       derived :count, :integer, fn -> count(LazyModule) end
+      derived :endless, [LazyModule], fn nickname -> sleep_for_good(nickname) end
+      derived :greedy, [LazyModule], fn nickname -> take_memory(nickname) end
       derived :held, [LazyModule], fn -> raise(Hologram.StaleModelError, message: "held") end
       derived :latest, LazyModule, fn -> one(sort(LazyModule, name: :desc)) end
       derived :listings, [Listing], fn -> Listing end
@@ -3199,6 +3213,10 @@ defmodule Hologram.Sync.SessionTest do
       def template do
         ~HOLO""
       end
+
+      defp sleep_for_good(_nickname), do: Process.sleep(:infinity)
+
+      defp take_memory(nickname), do: List.duplicate(nickname, 100_000_000)
     end
 
     setup do
@@ -3217,6 +3235,12 @@ defmodule Hologram.Sync.SessionTest do
       session = start_session!(Keyword.put_new(opts, :synced_types, [LazyModule, Module2]))
       await_fill()
 
+      # A session given lazy types alone has read nothing by now.
+      :sys.replace_state(session, fn state ->
+        read_in_sandbox()
+        state
+      end)
+
       session
     end
 
@@ -3228,6 +3252,12 @@ defmodule Hologram.Sync.SessionTest do
       query
       |> Stage.normalize()
       |> Carry.spell_query()
+    end
+
+    defp read_term(query) do
+      query
+      |> Stage.normalize()
+      |> Subscription.read_term()
     end
 
     defp by_name, do: Stage.sort(LazyModule, :name)
@@ -3838,6 +3868,114 @@ defmodule Hologram.Sync.SessionTest do
       assert :sys.get_state(session).queries == %{}
     end
 
+    test "refuses a query whose field's function takes too much memory, and only it" do
+      row = catalog("shoes")
+      session = start_lazy_session!(read_limits: [max_memory: @max_memory])
+      key = key(named("my_secret"))
+
+      log =
+        capture_log(fn ->
+          ask(session, [
+            {:subscribe, key, inspect(Catalog), "greedy", ["my_secret"]},
+            subscribe(LazyModule, "all")
+          ])
+
+          assert_receive {:sync_query, {:refused, ^key, :raised}}, 5_000
+        end)
+
+      all_key = key(LazyModule)
+      id = row.id
+
+      assert_receive {:sync_query, {:ready, ^all_key, [^id], nil}}, 1_000
+      assert Map.keys(:sys.get_state(session).queries) == [all_key]
+      assert log =~ "refused a lazy query of the derived field :greedy of #{inspect(Catalog)}"
+      assert log =~ "took too much memory"
+      refute log =~ "my_secret"
+    end
+
+    test "refuses a query whose field's function doesn't end, and only it" do
+      row = catalog("shoes")
+      session = start_lazy_session!(read_limits: [max_time_ms: 2_000])
+      key = key(named("my_secret"))
+
+      log =
+        capture_log(fn ->
+          ask(session, [
+            {:subscribe, key, inspect(Catalog), "endless", ["my_secret"]},
+            subscribe(LazyModule, "all")
+          ])
+
+          assert_receive {:sync_query, {:refused, ^key, :raised}}, 5_000
+        end)
+
+      all_key = key(LazyModule)
+      id = row.id
+
+      assert_receive {:sync_query, {:ready, ^all_key, [^id], nil}}, 1_000
+      assert Map.keys(:sys.get_state(session).queries) == [all_key]
+      assert log =~ "refused a lazy query of the derived field :endless of #{inspect(Catalog)}"
+      assert log =~ "took too long"
+      refute log =~ "my_secret"
+    end
+
+    test "refuses a query whose read takes too much memory" do
+      read_query = fn _read_term, _actor_user_id, _replica_id ->
+        {:ok, Enum.to_list(1..10_000_000), nil}
+      end
+
+      session =
+        start_lazy_session!(read_limits: [max_memory: @max_memory], read_query: read_query)
+
+      log =
+        capture_log(fn ->
+          ask(session, [subscribe(named("my_secret"), "named", ["my_secret"])])
+
+          assert_receive {:sync_query, {:refused, _key, :raised}}, 5_000
+        end)
+
+      assert :sys.get_state(session).queries == %{}
+      assert log =~ "refused a lazy query of the derived field :named of #{inspect(Catalog)}"
+      refute log =~ "my_secret"
+    end
+
+    test "reads the next query on the connection of one that was stopped" do
+      put_app_env(:sync, pool_size: 1)
+      start_supervised!(Pool.child_spec())
+
+      stopped_term = read_term(LazyModule)
+
+      read_query = fn read_term, _actor_user_id, _replica_id ->
+        if read_term == stopped_term do
+          Connection.query("SELECT pg_sleep(60)")
+        else
+          {:ok, %Postgrex.Result{rows: [[1]]}} = Connection.query("SELECT 1")
+        end
+
+        {:ok, [], nil}
+      end
+
+      session =
+        start_session!(
+          read_fill: fn _entity_type, _actor_user_id, _replica_id, _synced_types -> {[], nil} end,
+          read_limits: [max_time_ms: 2_000],
+          read_query: read_query,
+          synced_types: [LazyModule]
+        )
+
+      await_fill()
+
+      # The driver logs that it closes the connection.
+      capture_log(fn ->
+        ask(session, [subscribe(LazyModule, "all"), subscribe(named("a"), "named", ["a"])])
+
+        all_key = key(LazyModule)
+        named_key = key(named("a"))
+
+        assert_receive {:sync_query, {:refused, ^all_key, :raised}}, 5_000
+        assert_receive {:sync_query, {:ready, ^named_key, [], nil}}, 5_000
+      end)
+    end
+
     test "closes an open query that is refused when asked again" do
       session = start_lazy_session!()
 
@@ -3902,6 +4040,19 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}
       refute_received {:sync_query, _scope}
+    end
+
+    test "ends when a query's read finds the model held" do
+      read_query = fn _read_term, _actor_user_id, _replica_id ->
+        raise Hologram.StaleModelError, message: "held"
+      end
+
+      session = start_lazy_session!(read_query: read_query)
+      ref = Process.monitor(session)
+
+      ask(session, [subscribe(LazyModule, "all")])
+
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}
     end
   end
 
@@ -5451,6 +5602,7 @@ defmodule Hologram.Sync.SessionTest do
   end
 
   describe "handle :live with lazy queries open" do
+    alias Hologram.Sync.SessionTest.Catalog
     alias Hologram.Sync.SessionTest.Listing
     alias Hologram.Sync.SessionTest.Stock
 
@@ -5845,6 +5997,92 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_receive {:sync_query, {:refused, _key, :raised}}, 1_000
       assert :sys.get_state(session).queries == %{}
+    end
+
+    test "refuses a query whose rerun takes too much memory, closes it, and keeps the others" do
+      {:ok, reads} = Agent.start_link(fn -> 0 end)
+      stopped_term = read_term(by_name())
+
+      # The query asked for first is read for the second time by its rerun.
+      read_query = fn read_term, actor_user_id, replica_id ->
+        if read_term == stopped_term and
+             Agent.get_and_update(reads, &{&1, &1 + 1}) > 0 do
+          {:ok, Enum.to_list(1..10_000_000), nil}
+        else
+          Subscription.read_now(read_term, actor_user_id, replica_id)
+        end
+      end
+
+      session =
+        start_subscribed!(by_name(), "by_name", [],
+          read_limits: [max_memory: @max_memory],
+          read_query: read_query
+        )
+
+      ask(session, [subscribe(LazyModule, "all")], 2)
+      key = key(by_name())
+      all_key = key(LazyModule)
+      assert_receive {:sync_query, {:ready, ^all_key, [], nil}}, 1_000
+
+      row = catalog("shoes")
+      id = row.id
+
+      log =
+        capture_log(fn ->
+          route_created(row)
+
+          assert_receive {:sync_query, {:refused, ^key, :raised}}, 5_000
+          assert_receive {:sync_query, {:ready, ^all_key, [^id], nil}}, 1_000
+        end)
+
+      assert Map.keys(:sys.get_state(session).queries) == [all_key]
+      assert log =~ "refused a lazy query of the derived field :by_name of #{inspect(Catalog)}"
+    end
+
+    test "refuses a query whose rerun in full takes too long, and closes it" do
+      {:ok, reads} = Agent.start_link(fn -> 0 end)
+
+      read_query = fn _read_term, _actor_user_id, _replica_id ->
+        if Agent.get_and_update(reads, &{&1, &1 + 1}) > 0, do: Process.sleep(:infinity)
+
+        {:ok, [], nil}
+      end
+
+      session =
+        start_subscribed!(sorted_page(), "page", [],
+          read_limits: [max_time_ms: 2_000],
+          read_query: read_query
+        )
+
+      log =
+        capture_log(fn ->
+          route_created(catalog("shoes"))
+
+          assert_receive {:sync_query, {:refused, _key, :raised}}, 5_000
+        end)
+
+      assert :sys.get_state(session).queries == %{}
+      assert log =~ "refused a lazy query of the derived field :page of #{inspect(Catalog)}"
+      assert log =~ "took too long"
+    end
+
+    test "ends when a rerun finds the model held" do
+      {:ok, reads} = Agent.start_link(fn -> 0 end)
+
+      read_query = fn _read_term, _actor_user_id, _replica_id ->
+        if Agent.get_and_update(reads, &{&1, &1 + 1}) > 0 do
+          raise Hologram.StaleModelError, message: "held"
+        end
+
+        {:ok, [], nil}
+      end
+
+      session = start_subscribed!(LazyModule, "all", [], read_query: read_query)
+      ref = Process.monitor(session)
+
+      route_created(catalog("shoes"))
+
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}, 1_000
     end
 
     test "drops a held row the user may no longer read before the query's ids leave it" do
