@@ -584,7 +584,7 @@ defmodule Hologram.Mutation.Translation do
   end
 
   defp carried_fields(entry) do
-    ["data", "deltas"]
+    ["based_on", "data", "deltas"]
     |> Enum.flat_map(fn part ->
       case Map.get(entry, part) do
         fields when is_map(fields) -> Map.keys(fields)

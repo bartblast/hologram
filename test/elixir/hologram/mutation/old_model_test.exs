@@ -2720,6 +2720,95 @@ defmodule Hologram.Mutation.OldModelTest do
     assert reason == Serializer.serialize!(%{balance: [:required]})
   end
 
+  # The batch's point has a `total` its clients may write, and the file after it renames it to the
+  # `balance` it makes server-only.
+  defp stand_server_only do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: Module21},
+         %{op: :add_attribute, entity: Module21, name: :label, type: :string, opts: []},
+         %{op: :add_attribute, entity: Module21, name: :total, type: :integer, opts: []}
+       ],
+       [
+         %{op: :rename_attribute, entity: Module21, from: :total, to: :balance},
+         %{op: :change_attribute, entity: Module21, name: :balance, changes: [server_only: true]}
+       ]}
+    )
+  end
+
+  defp create_account(label) do
+    %{balance: 5, label: label}
+    |> Module21.new()
+    |> DB.create!()
+  end
+
+  # A delete as an old tab sends it, with every revision the row it held had.
+  defp account_delete(account, opts \\ []) do
+    revisions = account.__meta__.revisions
+
+    %{
+      "op" => "delete",
+      "type" => inspect(Module21),
+      "id" => account.id,
+      "based_on" => %{"label" => revisions.label, "total" => revisions.balance},
+      "stamp" => Keyword.get(opts, :stamp, stamp_above(account))
+    }
+  end
+
+  test "lands an old delete based on a revision of an attribute made server-only since" do
+    stand_server_only()
+
+    account = create_account("gone")
+    other = create_account("old")
+
+    update =
+      typed_write("update", Module21, other.id, %{"label" => "new"}, stamp: stamp_above(other))
+
+    assert run(envelope([account_delete(account), update]), server()) ==
+             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+    assert EntityOperations.get(Module21, account.id) == nil
+    assert EntityOperations.get(Module21, other.id).label == "new"
+  end
+
+  # The delete no longer says it saw the attribute, so only its stamp speaks for that one.
+  test "lands an old delete stamped above a later revision of an attribute made server-only since" do
+    stand_server_only()
+
+    account = create_account("a")
+    later = account.__meta__.revisions.balance + 1_000_000
+
+    set_revisions(Module21, account.id, %{
+      "balance" => later,
+      "label" => account.__meta__.revisions.label
+    })
+
+    assert run(envelope([account_delete(account, stamp: later + 1)]), server()) ==
+             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+    assert EntityOperations.get(Module21, account.id) == nil
+  end
+
+  test "keeps the row of an old delete once the server changed an attribute made server-only since after it" do
+    stand_server_only()
+
+    account = create_account("a")
+    delete = account_delete(account)
+
+    set_revisions(Module21, account.id, %{
+      "balance" => delete["stamp"] + 1,
+      "label" => account.__meta__.revisions.label
+    })
+
+    assert {:ok, %{"status" => "confirmed", "dropped" => %{"0" => _lost}}} =
+             run(envelope([delete]), server())
+
+    assert EntityOperations.get(Module21, account.id).balance == 5
+  end
+
   @widened "tags"
 
   # The batch's point has a task's `tags` as a to-one, and the file after it widens it, renamed, to

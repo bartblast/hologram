@@ -68,6 +68,16 @@ defmodule Hologram.Mutation.TranslationTest do
     }
   end
 
+  defp row_delete(based_on, opts \\ []) do
+    %{
+      "op" => "delete",
+      "type" => Keyword.get(opts, :type, @label),
+      "id" => "1",
+      "based_on" => based_on,
+      "stamp" => 5
+    }
+  end
+
   @rename_stage %{op: :rename_attribute, entity: Task, from: :stage, to: :phase}
 
   @rename_old_task %{
@@ -507,6 +517,55 @@ defmodule Hologram.Mutation.TranslationTest do
     assert info.left_out == %{"0" => %{"stage" => "x"}, "1" => %{"stage" => "y"}}
   end
 
+  test "takes the revision of an attribute made server-only since out of a delete" do
+    ops = [
+      @rename_stage,
+      %{op: :change_attribute, entity: Task, name: :phase, changes: [server_only: true]}
+    ]
+
+    delete = row_delete(%{"stage" => 3, "signed_by" => 4})
+
+    assert {:ok, %{"writes" => [translated]}, info} =
+             translate(batch([delete]), steps(ops))
+
+    assert translated == %{delete | "based_on" => %{"signed_by" => 4}}
+    assert info.positions == [0]
+    assert info.left_out == %{}
+  end
+
+  test "takes the revision of an attribute made server-only since, all a write names of it, out of it" do
+    ops = [%{op: :change_attribute, entity: Task, name: :stage, changes: [server_only: true]}]
+
+    update = update(%{"signed_by" => "ann"}, based_on: %{"stage" => 3, "signed_by" => 4})
+    create = %{update | "op" => "create"}
+
+    assert {:ok, %{"writes" => translated}, info} =
+             translate(batch([update, create]), steps(ops))
+
+    assert translated == [
+             %{update | "based_on" => %{"signed_by" => 4}},
+             %{create | "based_on" => %{"signed_by" => 4}}
+           ]
+
+    assert info.left_out == %{}
+  end
+
+  test "leaves the revision of an attribute server-only already at the batch's point for the parse" do
+    [_made_server_only | later] =
+      steps([
+        %{op: :change_attribute, entity: Task, name: :stage, changes: [server_only: true]},
+        %{op: :rename_attribute, entity: Task, from: :signed_by, to: :signer}
+      ])
+
+    delete = row_delete(%{"stage" => 3})
+    update = update(%{"state" => "open"}, based_on: %{"stage" => 3})
+
+    assert {:ok, %{"writes" => [^delete, ^update]}, %{left_out: left_out}} =
+             translate(batch([delete, update]), later)
+
+    assert left_out == %{}
+  end
+
   test "leaves a value of an attribute server-only already at the batch's point for the parse" do
     [_made_server_only | later] =
       steps([
@@ -569,6 +628,17 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([write]), steps(@job_attributes, point))
 
     assert left_out == %{"0" => %{"status" => "done"}}
+  end
+
+  test "takes the revision of a field the framework now writes out of a delete of a type made a job since" do
+    point = Model.fold(Model.empty(), [%{op: :create_entity, entity: @job}, @job_status])
+    delete = row_delete(%{"status" => 3}, type: @job_label)
+
+    assert {:ok, %{"writes" => [translated]}, info} =
+             translate(batch([delete]), steps(@job_attributes, point))
+
+    assert translated == %{delete | "based_on" => %{}}
+    assert info.left_out == %{}
   end
 
   defp retype(name, type, entity \\ Task),

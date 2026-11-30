@@ -347,7 +347,7 @@ defmodule HologramFeatureTests.MutationsTest do
     assert [%Note{body: "once"}] = DB.read(Note)
   end
 
-  feature "refuses a batch built against another model", %{session: session} do
+  feature "refuses a batch built against a model the history can't place", %{session: session} do
     session = log_in(session)
 
     script = """

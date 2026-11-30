@@ -1,8 +1,9 @@
 defmodule Hologram.Mutation do
   @moduledoc false
 
-  # Applies a batch of client writes: refuses one built against another model, answers one already
-  # answered from its record, and runs the rest in ONE transaction under the session's own user.
+  # Applies a batch of client writes: refuses one built against a model this app's history can't
+  # place, answers one already answered from its record, and runs the rest in ONE transaction under
+  # the session's own user.
   #
   # Every write goes through the same executor a server-side verb goes through, so a value, a
   # reference and a merge are judged exactly as they are for a write made on the server - there is
@@ -617,7 +618,9 @@ defmodule Hologram.Mutation do
   # is kept of it is written after the rollback, on its own statement: the batch as it arrived and
   # the answer it got, so that a change a browser made and then lost is somewhere, with the reason.
   #
-  # A refusal the EVALUATOR made reaches here, and so does a value this server couldn't read. Any
+  # A refusal the EVALUATOR made reaches here, and so does a value this server couldn't read, and a
+  # refusal rewriting an older model's batch made: for a deleted type or role, a value a fill
+  # couldn't give or no cast took, or a rewritten write the parse refused (`:untranslatable`). Any
   # other batch refused before its transaction was refused for its build or its clock rather than
   # for what it writes, and the server read nothing of it worth keeping - a stale one it could not
   # parse at all.

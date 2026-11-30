@@ -683,11 +683,11 @@ export default class Batches {
         }
 
         // A refusal that judges the BUILD rather than the writes is no verdict about them. The
-        // server refused the batch because this bundle was built against another model, which is
-        // what a stop over the model says - and a send can reach the server before the stream
-        // does, since opening the stream is what wakes the queue. So it is taken as that stop: the
-        // batch goes back to waiting, nothing is forgotten, settled or told to the group as
-        // answered, and the drain stops, with no retry - a reload is what moves it on. The server
+        // server refused the batch because its history can't place the model this bundle was built
+        // against, which is what a stop over the model says - and a send can reach the server before
+        // the stream does, since opening the stream is what wakes the queue. So it is taken as that
+        // stop: the batch goes back to waiting, nothing is forgotten, settled or told to the group
+        // as answered, and the drain stops, with no retry - a reload is what moves it on. The server
         // records nothing for such a refusal, so a later send of the same batch is judged afresh.
         //
         // Kept while the tab lives, and no longer than that: after a reload the new bundle opens
@@ -1184,7 +1184,8 @@ export default class Batches {
     }
   }
 
-  // Whether the server refused a batch because this bundle was built against another model.
+  // Whether the server refused a batch because its history can't place the model this bundle was
+  // built against.
   static #refusesBuild(answer) {
     if (answer.status !== "rejected") {
       return false;

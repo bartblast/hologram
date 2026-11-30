@@ -8,6 +8,7 @@ defmodule Hologram.Test.Fixtures.Entity.Module21 do
   attribute :label, :string
 
   allow :create
+  allow :delete
   allow :read
   allow :update
 end
