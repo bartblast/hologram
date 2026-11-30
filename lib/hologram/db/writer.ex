@@ -12,7 +12,8 @@ defmodule Hologram.DB.Writer do
   # verb answers the way it would have a moment later. Inside a caller's transaction the error
   # propagates to it instead.
   # EntityOperations itself stays claim-blind, so the framework's own writes (a grant under an
-  # acting user) reach it as they always have.
+  # acting user) reach it as they always have. What the executors resolve is set around its calls
+  # alone, for the oplog to record, so a rule's own code never runs under it.
   #
   # A rule reading the row after the change (new()) is judged on that row: the stored one with what
   # the write states applied. A batch's write is judged twice, on what it states before the merge
@@ -28,6 +29,7 @@ defmodule Hologram.DB.Writer do
 
   alias Hologram.Auth
   alias Hologram.Auth.Context
+  alias Hologram.DB.Authority
   alias Hologram.DB.Clock
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
@@ -48,7 +50,9 @@ defmodule Hologram.DB.Writer do
 
     {:ok, result} =
       Connection.retry_on_deadlock(fn ->
-        if evaluated?(stamped) do
+        authority = authority(stamped)
+
+        if authority == :rules do
           # The row being inserted is the struct in hand, so the claim is evaluated against it -
           # inside the transaction the insert runs in, which is what holds the grants the answer
           # rests on, and the related rows its delegations read, until the row lands. The
@@ -60,13 +64,10 @@ defmodule Hologram.DB.Writer do
           evaluate_operation!(:create, stamped)
 
           stamped
-          |> clean()
-          |> EntityOperations.create()
+          |> insert_as(authority)
           |> refuse_absent_references!(stamped, absent)
         else
-          stamped
-          |> clean()
-          |> EntityOperations.create()
+          insert_as(stamped, authority)
         end
       end)
 
@@ -76,24 +77,7 @@ defmodule Hologram.DB.Writer do
   @doc false
   @spec delete(struct) :: :ok | {:error, %{referenced_by: module, relationship: atom}}
   def delete(entity) do
-    entity_type = entity.__struct__
-
-    {:ok, applied} =
-      Connection.retry_on_deadlock(fn ->
-        # No row is nothing to authorize against, and deleting an id that names none is a no-op
-        # through the type-indexed verb too.
-        case EntityOperations.get(entity_type, entity.id, lock: :update) do
-          nil ->
-            :ok
-
-          row ->
-            evaluate!(entity, :delete, row)
-
-            EntityOperations.delete(entity_type, entity.id)
-        end
-      end)
-
-    applied
+    delete_row(entity, fn -> authority(entity) end)
   end
 
   # Naming the row by type and id carries no claim, so in a session this is delete/1 of a
@@ -103,11 +87,15 @@ defmodule Hologram.DB.Writer do
   @doc false
   @spec delete(module, String.t()) :: :ok | {:error, %{referenced_by: module, relationship: atom}}
   def delete(entity_type, id) do
-    if Context.session?() do
-      delete(%{struct!(entity_type) | id: id})
+    authority = Authority.resolve(nil)
+
+    if authority == :rules do
+      entity = %{struct!(entity_type) | id: id}
+
+      delete_row(entity, fn -> authority end)
     else
       {:ok, applied} =
-        Connection.retry_on_deadlock(fn -> EntityOperations.delete(entity_type, id) end)
+        Connection.retry_on_deadlock(fn -> delete_as(entity_type, id, authority) end)
 
       applied
     end
@@ -147,17 +135,21 @@ defmodule Hologram.DB.Writer do
       Connection.retry_on_deadlock(fn ->
         row = lock_row!(entity_type, entity.id, "update")
 
-        judged = evaluate_update!(entity, row, fields, change)
+        authority = authority(entity)
+        judged = evaluate_update!(authority, row, fields, change)
 
-        entity_type
-        |> apply_update(
-          entity.id,
-          attribute_changes,
-          attribute_deltas,
-          relationship_ops,
-          stamp,
-          judged.clock_stamp
-        )
+        authority
+        |> Authority.with_authority(fn ->
+          apply_update(
+            entity_type,
+            entity.id,
+            attribute_changes,
+            attribute_deltas,
+            relationship_ops,
+            stamp,
+            judged.clock_stamp
+          )
+        end)
         |> refuse_unjudged_targets!(row, judged)
       end)
 
@@ -178,7 +170,9 @@ defmodule Hologram.DB.Writer do
 
     refuse_framework_attributes!(entity_type, names)
 
-    if Context.session?() do
+    authority = Authority.resolve(nil)
+
+    if authority == :rules do
       fields = changed_fields(entity_type, names, [])
       change = %{deltas: %{}, edges: %{}, stamp: nil, values: Map.new(changes)}
 
@@ -189,14 +183,14 @@ defmodule Hologram.DB.Writer do
           judged = check_fields!(row, fields, change)
 
           entity_type
-          |> EntityOperations.update(id, changes, clock_opts(judged.clock_stamp))
+          |> update_as(id, changes, clock_opts(judged.clock_stamp), authority)
           |> refuse_unjudged_targets!(row, judged)
         end)
 
       applied
     else
       {:ok, applied} =
-        Connection.retry_on_deadlock(fn -> EntityOperations.update(entity_type, id, changes) end)
+        Connection.retry_on_deadlock(fn -> update_as(entity_type, id, changes, [], authority) end)
 
       applied
     end
@@ -281,20 +275,44 @@ defmodule Hologram.DB.Writer do
     %{entity | __meta__: %Metadata{stamp: entity.__meta__.stamp}}
   end
 
-  # Which authority the write is on. A trust claim is the server's own and evaluates nothing. A
-  # client claim is a write a browser sent, the verb's own operation evaluated whether or not a
-  # session is set: a client is never the trusted tier. No claim in a session is the verb's own
-  # operation on the session user's authority, with the anonymous semantics for a signed-out
-  # visitor, which is what keeps every write a session makes evaluated. No claim and no session is
-  # the trusted tier, and writes raw.
-  defp evaluated?(%{__meta__: %Metadata{claim: :trust}}), do: false
+  # Which authority the write is on: the rules are evaluated for :rules alone. A trust claim is the
+  # server's own and evaluates nothing. A client claim is a write a browser sent, the verb's own
+  # operation evaluated whether or not a session is set: a client is never the trusted tier. No
+  # claim in a session is the verb's own operation on the session user's authority, with the
+  # anonymous semantics for a signed-out visitor, which is what keeps every write a session makes
+  # evaluated. No claim and no session is the trusted tier, and writes raw.
+  defp authority(%{__meta__: %Metadata{claim: claim}}), do: Authority.resolve(claim)
 
-  defp evaluated?(%{__meta__: %Metadata{claim: :client}}), do: true
+  defp delete_as(entity_type, id, authority) do
+    Authority.with_authority(authority, fn -> EntityOperations.delete(entity_type, id) end)
+  end
 
-  defp evaluated?(_entity), do: Context.session?()
+  # The authority is a function, called once the row is found and locked.
+  defp delete_row(entity, authority_fun) do
+    entity_type = entity.__struct__
 
-  defp evaluate!(entity, operation, row) do
-    if evaluated?(entity), do: evaluate_operation!(operation, row), else: :ok
+    {:ok, applied} =
+      Connection.retry_on_deadlock(fn ->
+        # No row is nothing to authorize against, and deleting an id that names none is a no-op
+        # through the type-indexed verb too.
+        case EntityOperations.get(entity_type, entity.id, lock: :update) do
+          nil ->
+            :ok
+
+          row ->
+            authority = authority_fun.()
+
+            evaluate!(authority, :delete, row)
+
+            delete_as(entity_type, entity.id, authority)
+        end
+      end)
+
+    applied
+  end
+
+  defp evaluate!(authority, operation, row) do
+    if authority == :rules, do: evaluate_operation!(operation, row), else: :ok
   end
 
   # Asked with :held, so the grant rows the answer rests on, and the related rows its delegations
@@ -402,10 +420,16 @@ defmodule Hologram.DB.Writer do
     end
   end
 
-  # An update is judged as any write is - by its claim, on the trusted tier not at all - but by
+  # An update is judged as any write is - by its authority, on the trusted tier not at all - but by
   # the fields it changes rather than the operation alone.
-  defp evaluate_update!(entity, row, fields, change) do
-    if evaluated?(entity), do: check_fields!(row, fields, change), else: @not_judged
+  defp evaluate_update!(authority, row, fields, change) do
+    if authority == :rules, do: check_fields!(row, fields, change), else: @not_judged
+  end
+
+  defp insert_as(stamped, authority) do
+    cleaned = clean(stamped)
+
+    Authority.with_authority(authority, fn -> EntityOperations.create(cleaned) end)
   end
 
   # Read as the transaction will commit it: nothing can change the row between the claim's
@@ -516,6 +540,12 @@ defmodule Hologram.DB.Writer do
     else
       entity
     end
+  end
+
+  defp update_as(entity_type, id, changes, opts, authority) do
+    Authority.with_authority(authority, fn ->
+      EntityOperations.update(entity_type, id, changes, opts)
+    end)
   end
 
   defp update_attributes(_entity_type, _id, attribute_changes, attribute_deltas, _stamp, _clock)

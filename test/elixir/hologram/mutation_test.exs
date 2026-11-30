@@ -160,7 +160,7 @@ defmodule Hologram.MutationTest do
   # the effects of the batch under test rather than everything the table happens to hold.
   defp oplog_rows(replica_id) do
     statement = """
-    SELECT "type", "entity_id", "actor_id", "mutation_ref"
+    SELECT "op", "type", "entity_id", "actor_id", "authority", "mutation_ref"
     FROM "hologram_system"."oplog"
     WHERE "mutation_ref"->>'replica_id' = $1
     ORDER BY "seq"
@@ -168,11 +168,13 @@ defmodule Hologram.MutationTest do
 
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [replica_id])
 
-    Enum.map(rows, fn [type, entity_id, actor_id, mutation_ref] ->
+    Enum.map(rows, fn [op, type, entity_id, actor_id, authority, mutation_ref] ->
       %{
         actor_id: Codec.decode(actor_id, :id),
+        authority: authority,
         entity_id: Codec.decode(entity_id, :id),
         mutation_ref: mutation_ref,
+        op: op,
         type: type
       }
     end)
@@ -390,6 +392,54 @@ defmodule Hologram.MutationTest do
 
       assert [%{actor_id: actor_id}] = oplog_rows(replica_id)
       assert actor_id == user.id
+    end
+
+    test "records the rules as the authority of a user's create, update and delete" do
+      user = create_user("rules-authority@example.com")
+      created_id = Entity.generate_id()
+      updated_row = create_authored(user, priority: 5)
+      deleted_row = create_authored(user, priority: 5)
+      replica_id = Entity.generate_id()
+
+      writes = [
+        create_write(MutationModule1, created_id, %{"author_id" => user.id}),
+        update_write(MutationModule1, updated_row.id, %{"priority" => 9},
+          based_on: based_on(updated_row),
+          stamp: stamp_above(updated_row)
+        ),
+        delete_write(MutationModule1, deleted_row.id,
+          based_on: based_on(deleted_row),
+          stamp: stamp_above(deleted_row)
+        )
+      ]
+
+      assert {:ok, %{"status" => "confirmed", "dropped" => dropped}} =
+               run(envelope(writes, replica_id: replica_id), server(user.id))
+
+      assert dropped == %{}
+
+      # The create's creator grant is recorded under an authority of its own.
+      rows =
+        replica_id
+        |> oplog_rows()
+        |> Enum.reject(&(&1.type == "Hologram.Auth.RoleGrant"))
+
+      assert Enum.map(rows, &{&1.op, &1.entity_id, &1.authority, &1.actor_id}) == [
+               {"put_entity", created_id, "rules", user.id},
+               {"patch_entity", updated_row.id, "rules", user.id},
+               {"del_entity", deleted_row.id, "rules", user.id}
+             ]
+    end
+
+    test "records the rules as the authority of a visitor's create" do
+      id = Entity.generate_id()
+      replica_id = Entity.generate_id()
+
+      assert {:ok, %{"status" => "confirmed"}} =
+               run(envelope([public_write(id)], replica_id: replica_id), server())
+
+      assert [%{actor_id: nil, authority: "rules", entity_id: ^id, op: "put_entity"}] =
+               oplog_rows(replica_id)
     end
 
     test "records the applied batch" do
