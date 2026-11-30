@@ -306,12 +306,13 @@ defmodule Hologram.Migrator do
   A database containing neither Hologram schema is virgin: both schemas, the bookkeeping
   tables, and the marker are created, and :claimed is returned. A database whose marker
   matches the given context returns :managed. Every other state raises with a specific
-  message: Hologram schemas without a marker, a marker belonging to another app or env,
-  a database managed by schema reconciliation - dev's mechanism, which never shares a
-  database with production - or system tables at a newer layout than the running one (see
-  Hologram.DB.SchemaReconciler.system_schema_version/1, which reads the context's optional
-  :system_upgrades). It never upgrades the system tables of a database it finds managed - that is
-  Hologram.DB.SchemaReconciler.upgrade_system_tables!/1, which run/3 runs next in the same
+  message: a virgin database whose encoding isn't UTF8 (see
+  Hologram.DB.SchemaReconciler.check_encoding!/0), Hologram schemas without a marker, a marker
+  belonging to another app or env, a database managed by schema reconciliation - dev's mechanism,
+  which never shares a database with production - or system tables at a newer layout than the
+  running one (see Hologram.DB.SchemaReconciler.system_schema_version/1, which reads the context's
+  optional :system_upgrades). It never upgrades the system tables of a database it finds managed -
+  that is Hologram.DB.SchemaReconciler.upgrade_system_tables!/1, which run/3 runs next in the same
   transaction.
 
   The migration lock is the caller's to hold - run/3 takes it before this runs and keeps it
@@ -1013,6 +1014,8 @@ defmodule Hologram.Migrator do
   # goes through check_marker!/1 above, which refuses a newer layout, and the upgrade steps carry
   # an older one forward (see Hologram.DB.SchemaReconciler.system_schema_upgrades/0).
   defp claim(context) do
+    SchemaReconciler.check_encoding!()
+
     {:ok, _result} = Connection.query(~s(CREATE SCHEMA "#{Mapper.system_schema()}"))
     {:ok, _result} = Connection.query(~s(CREATE SCHEMA "#{Mapper.data_schema()}"))
 

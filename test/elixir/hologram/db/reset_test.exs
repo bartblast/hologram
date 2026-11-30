@@ -35,6 +35,23 @@ defmodule Hologram.DB.ResetTest do
     query!(scratch, ~s[INSERT INTO "hologram_data"."post" VALUES (7)])
   end
 
+  # What claim/2 leaves, for a database whose encoding the claim refuses.
+  defp claim_by_hand(scratch, otp_app) do
+    query!(scratch, ~s(CREATE SCHEMA "hologram_data"))
+    query!(scratch, ~s(CREATE SCHEMA "hologram_system"))
+
+    query!(scratch, """
+    CREATE TABLE "hologram_system"."database" ("otp_app" text, "env" text, "managed_by" text)
+    """)
+
+    query!(scratch, """
+    INSERT INTO "hologram_system"."database" VALUES ('#{otp_app}', 'dev', 'reconciliation')
+    """)
+
+    query!(scratch, ~s[CREATE TABLE "hologram_data"."post" ("id" integer PRIMARY KEY)])
+    query!(scratch, ~s[INSERT INTO "hologram_data"."post" VALUES (7)])
+  end
+
   defp count_client_sessions(scratch_opts) do
     with_maintenance(scratch_opts, fn maintenance ->
       %{rows: [[count]]} =
@@ -132,6 +149,10 @@ defmodule Hologram.DB.ResetTest do
         []
       )
     end)
+  end
+
+  defp encoding_message(scratch_opts) do
+    ~s(database "#{scratch_opts[:database]}" has the LATIN1 encoding - Hologram needs a UTF8 database, and a database's encoding can't change after it's created - point the config at another database, which the reset creates as UTF8 when it's missing)
   end
 
   defp existing_databases(scratch_opts, databases) do
@@ -836,6 +857,25 @@ defmodule Hologram.DB.ResetTest do
       assert post_rows(scratch_opts) == [[7]]
     end
 
+    # Passes without the encoding check too, it pins that the marker is checked first: the encoding's
+    # refusal would send another app's database the wrong way.
+    @tag scratch_encoding: "LATIN1"
+    test "refuses another app's database that isn't UTF8 as another app's", %{
+      database_opts: database_opts,
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      claim_by_hand(scratch, "other_app")
+      disconnect(scratch_opts)
+
+      message =
+        ~s(database "#{scratch_opts[:database]}" belongs to app "other_app" - the current app is "hologram" - the reset leaves another app's database alone, point the config at the right database)
+
+      assert_raise RuntimeError, message, fn -> reset!(database_opts, :hologram, :dev) end
+
+      assert post_rows(scratch_opts) == [[7]]
+    end
+
     test "refuses another env's database, changing nothing", %{
       database_opts: database_opts,
       scratch: scratch,
@@ -867,6 +907,39 @@ defmodule Hologram.DB.ResetTest do
       assert_raise RuntimeError, message, fn -> reset!(database_opts, :hologram, :dev) end
 
       assert post_rows(scratch_opts) == [[7]]
+    end
+
+    @tag scratch_encoding: "LATIN1"
+    test "refuses a database with Hologram schemas that isn't UTF8, changing nothing", %{
+      database_opts: database_opts,
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      claim_by_hand(scratch, "hologram")
+      disconnect(scratch_opts)
+
+      message = encoding_message(scratch_opts)
+
+      assert_raise RuntimeError, message, fn -> reset!(database_opts, :hologram, :dev) end
+
+      assert post_rows(scratch_opts) == [[7]]
+    end
+
+    @tag scratch_encoding: "LATIN1"
+    test "refuses a database without Hologram schemas that isn't UTF8, changing nothing", %{
+      database_opts: database_opts,
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      query!(scratch, ~s[CREATE TABLE "public"."kept" ("id" integer)])
+      query!(scratch, ~s[INSERT INTO "public"."kept" VALUES (1)])
+      disconnect(scratch_opts)
+
+      message = encoding_message(scratch_opts)
+
+      assert_raise RuntimeError, message, fn -> reset!(database_opts, :hologram, :dev) end
+
+      assert other_table_rows(scratch_opts) == [[1]]
     end
 
     test "refuses while another client is connected, changing nothing", %{

@@ -46,6 +46,26 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   @doc """
+  Raises when the connected database's encoding isn't UTF8, returns :ok otherwise.
+
+  Hologram writes its text as UTF-8, and a server whose database has another encoding doesn't read
+  it as that, so what it does with the text, like its length, its case or a pattern match, comes out
+  wrong. An encoding can't change after the database is created, so only a claim checks it.
+  """
+  @spec check_encoding!() :: :ok
+  def check_encoding! do
+    {:ok, %{rows: [[encoding]]}} = Connection.query("SHOW server_encoding")
+
+    if encoding != "UTF8" do
+      raise "the configured database's encoding is #{encoding} - Hologram needs a UTF8 " <>
+              "database, and a database's encoding can't change after it's created - create a " <>
+              "UTF8 database and point the config at it"
+    end
+
+    :ok
+  end
+
+  @doc """
   Raises when the given marker's hologram_system layout is newer than the running Hologram's - a
   database a later release claimed or upgraded, booted by an earlier one, whose code would read
   and write tables it doesn't know. Returns :ok otherwise. The running version follows the
@@ -86,14 +106,15 @@ defmodule Hologram.DB.SchemaReconciler do
   bookkeeping tables, and the marker are created, and :claimed is returned. A database
   whose marker matches the given context (:otp_app, :env, :hologram_version, and
   :timestamp - the latter two used when claiming) returns :managed. Every other state
-  raises with a specific message: Hologram schemas without a marker, a marker belonging
-  to another app or env, a database managed by migrations, or system tables at a newer
-  layout than the running one (see system_schema_version/1, which reads the context's
-  optional :system_upgrades). A database with only one of the two schemas raises as having no
-  marker once a marker left in it passes the app, env and managed-by checks. It never upgrades
-  the system tables of a database it finds managed - that is upgrade_system_tables!/1, which
-  reconcile/1 runs next in the same transaction. In the dev env, the messages of the states
-  mix holo.db.reset clears name it: the Hologram schemas without a marker and the newer layout.
+  raises with a specific message: a virgin database whose encoding isn't UTF8 (see
+  check_encoding!/0), Hologram schemas without a marker, a marker belonging to another app or env,
+  a database managed by migrations, or system tables at a newer layout than the running one (see
+  system_schema_version/1, which reads the context's optional :system_upgrades). A database with
+  only one of the two schemas raises as having no marker once a marker left in it passes the app,
+  env and managed-by checks. It never upgrades the system tables of a database it finds managed -
+  that is upgrade_system_tables!/1, which reconcile/1 runs next in the same transaction. In the
+  dev env, the messages of the states mix holo.db.reset clears name it: the Hologram schemas
+  without a marker and the newer layout.
   """
   @spec ensure_managed!(%{atom => any}) :: :claimed | :managed
   def ensure_managed!(context) do
@@ -608,6 +629,8 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   defp claim(context) do
+    check_encoding!()
+
     {:ok, _result} = Connection.query(~s(CREATE SCHEMA "#{Mapper.system_schema()}"))
     {:ok, _result} = Connection.query(~s(CREATE SCHEMA "#{Mapper.data_schema()}"))
 
