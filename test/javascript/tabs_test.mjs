@@ -3749,7 +3749,21 @@ describe("Tabs", () => {
       new Map(
         keys.map((key) => [
           key,
-          {args: [Type.integer(1)], field: "tasks", module: "MyApp.Board"},
+          {
+            args: [Type.integer(1)],
+            field: "tasks",
+            cids: new Set([null]),
+            module: "MyApp.Board",
+            term: {
+              cardinality: "set",
+              entity: key,
+              filter: [],
+              include: {},
+              skip: null,
+              sort: [],
+              take: null,
+            },
+          },
         ]),
       );
 
@@ -3913,6 +3927,7 @@ describe("Tabs", () => {
         });
 
         LocalDatabase.readyQuery("a", [], null);
+        LazyQueries.pageLeft();
         LazyQueries.show(shown());
         await settle();
 
@@ -4350,6 +4365,7 @@ describe("Tabs", () => {
           [["a", "tasks"]],
         );
 
+        LazyQueries.pageLeft();
         LazyQueries.show(shown());
         await settle();
 
@@ -4370,6 +4386,68 @@ describe("Tabs", () => {
         await settle();
 
         assert.isTrue(await isPresenceFree());
+      });
+
+      it("tells the group of the queries it no longer shows and keeps open", async () => {
+        const {channel} = await follow();
+        const heard = listen(channel, "shown");
+
+        LocalDatabase.readyQuery("a", [], null);
+        LocalDatabase.readyQuery("b", [], null);
+        LazyQueries.show(shown("a"));
+        LazyQueries.show(shown("b"));
+        await settle();
+
+        assert.deepStrictEqual(
+          heard[1].queries.map(([key, query]) => [key, Object.keys(query)]),
+          [
+            ["b", ["args", "field", "module", "size"]],
+            ["a", ["args", "field", "module", "size"]],
+          ],
+        );
+
+        // The same queries are open, so there is nothing to tell.
+        LazyQueries.show(shown("a"));
+        await settle();
+
+        assert.equal(heard.length, 2);
+      });
+
+      it("takes the answers the group passes on to a query it no longer shows", async () => {
+        const {channel} = await follow();
+
+        LocalDatabase.readyQuery("a", [], null);
+        LazyQueries.show(shown("a"));
+        LazyQueries.show(shown("b"));
+
+        await say(channel, {
+          frame: {applied_seq: 4, ids: ["t1"], key: "a", scope: "ready"},
+          kind: "query",
+        });
+
+        assert.isTrue(LazyQueries.keepsCurrent("a"));
+      });
+
+      it("closes the queries it no longer shows when one of the group is over the limit", async () => {
+        const {channel} = await follow();
+
+        LocalDatabase.readyQuery("a", [], null);
+        LazyQueries.show(shown("a"));
+        LazyQueries.show(shown("b"));
+
+        const heard = listen(channel, "shown");
+
+        await say(channel, {
+          frame: {key: "other", reason: "limit", scope: "refused"},
+          kind: "query",
+        });
+
+        assert.isFalse(LazyQueries.isOpen("a"));
+
+        assert.deepStrictEqual(
+          heard.at(-1).queries.map(([key]) => key),
+          ["b"],
+        );
       });
 
       it("hands over the rows a page carried", async () => {

@@ -1511,7 +1511,24 @@ describe("SyncStream", () => {
       LazyQueries.reset();
       LazyQueries.show(
         new Map([
-          ["my_key", {args: [], field: "tasks", module: "MyApp.Board"}],
+          [
+            "my_key",
+            {
+              args: [],
+              cids: new Set([null]),
+              field: "tasks",
+              module: "MyApp.Board",
+              term: {
+                cardinality: "set",
+                entity: TASK,
+                filter: [],
+                include: {},
+                skip: null,
+                sort: [],
+                take: null,
+              },
+            },
+          ],
         ]),
       );
 
@@ -1568,7 +1585,31 @@ describe("SyncStream", () => {
       assert.equal(animationFrames.length, 1);
     });
 
-    it("lets go of an answer to a query that left the screen", () => {
+    it("closes a refused query this tab no longer shows, and asks no person to reload", () => {
+      LocalDatabase.readyQuery("my_key", [], null);
+      LazyQueries.show(new Map());
+
+      query({key: "my_key", reason: "stale", scope: "refused"});
+
+      assert.isFalse(LazyQueries.isOpen("my_key"));
+      assert.isNull(LocalDatabase.queryState("my_key"));
+      assert.isFalse(SyncStream.isStopped());
+    });
+
+    it("closes the queries no longer shown when one is over the limit, and tells every tab", () => {
+      const telling = sinon.stub(Tabs, "post");
+
+      LocalDatabase.readyQuery("my_key", [], null);
+      LazyQueries.show(new Map());
+
+      query({key: "other", reason: "limit", scope: "refused"});
+
+      assert.isFalse(LazyQueries.isOpen("my_key"));
+      sinon.assert.calledOnce(telling);
+      assert.equal(telling.firstCall.args[0].frame.reason, "limit");
+    });
+
+    it("lets go of an answer to a query that isn't open", () => {
       query({applied_seq: null, ids: [], key: "other", scope: "ready"});
       query({applied_seq: null, key: "other", n: 1, scope: "count"});
       query({key: "other", reason: "stale", scope: "refused"});

@@ -2811,8 +2811,8 @@ export default class Hologram {
     } else {
       $.#shouldLoadMountData = true;
 
-      // A restored page has no mount data to take in, which is what drops them otherwise.
-      Hologram.dataLayer?.dropAnswers();
+      // A restored page has no mount data to take in, which tells the data layer otherwise.
+      Hologram.dataLayer?.leavePage();
     }
 
     if (!isPageModuleRegistered) {

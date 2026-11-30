@@ -265,9 +265,11 @@ export default class SyncStream {
       $.tell("sync_deltas", frame, stored);
     });
 
-    // Told to the group when another of its tabs shows the query, behind the rows of the frames
+    // Told to the group when another of its tabs keeps the query open, behind the rows of the frames
     // before it, which it was answered with. A refusal is told once no way of asking the query is
     // left, with the ways refused, since it says nothing to a tab that asks it in another by then.
+    // One over the limit on open queries is told whoever keeps the query open, since every tab then
+    // makes room (see receiveQuery).
     eventSource.addEventListener("sync_query", (event) => {
       const frame = JSON.parse(event.data);
 
@@ -287,11 +289,13 @@ export default class SyncStream {
 
       $.receiveQuery(frame);
 
-      if (!LazyQueries.isShared(frame.key)) {
+      const isOverLimit = frame.scope === "refused" && frame.reason === "limit";
+
+      if (!isOverLimit && !LazyQueries.isShared(frame.key)) {
         return;
       }
 
-      if (frame.scope === "refused" && frame.reason !== "limit") {
+      if (frame.scope === "refused" && !isOverLimit) {
         frame.ways = LazyQueries.refusedWays(frame.key);
 
         if (frame.ways === null) {
@@ -656,8 +660,14 @@ export default class SyncStream {
   }
 
   // What the session answers of the queries it was asked for (see LazyQueries), as this tab's own
-  // stream or its group tells it. An answer to a query that left the screen since is let go.
+  // stream or its group tells it. An answer to a query closed since is let go. A refusal over the
+  // limit on open queries has each tab close the ones it no longer shows, whichever query it is of,
+  // so that they never keep one on screen from being answered.
   static receiveQuery(frame) {
+    if (frame.scope === "refused" && frame.reason === "limit") {
+      LazyQueries.closeRecent();
+    }
+
     if (!LazyQueries.isOpen(frame.key)) {
       return;
     }
@@ -683,6 +693,7 @@ export default class SyncStream {
         }
 
         LocalDatabase.staleQuery(frame.key);
+        LazyQueries.closeRefused(frame.key);
 
         if (frame.reason !== "limit" && LazyQueries.isShown(frame.key)) {
           Logger.debug(`Hologram: lazy query refused (${frame.reason})`);

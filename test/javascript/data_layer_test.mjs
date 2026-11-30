@@ -939,14 +939,39 @@ describe("DataLayer", () => {
             [
               [
                 QuerySpelling.spell(doneTasks(false)),
-                {args: ARGS, field: "tasks", module: "MyApp.Lazy"},
+                {
+                  args: ARGS,
+                  cids: new Set([CID]),
+                  field: "tasks",
+                  module: "MyApp.Lazy",
+                  term: doneTasks(false),
+                },
               ],
               [
                 QuerySpelling.spell(notDoneCount()),
-                {args: [], field: "tasks", module: "MyApp.Lazy"},
+                {
+                  args: [],
+                  cids: new Set([null]),
+                  field: "tasks",
+                  module: "MyApp.Lazy",
+                  term: notDoneCount(),
+                },
               ],
             ],
           );
+        });
+
+        it("shows a query with the cid of each component that answered it", () => {
+          const other = Type.bitstring("other_component");
+
+          DataLayer.markRendered();
+          answerWith(CID, doneTasks(false), ARGS);
+          answerWith(other, doneTasks(false), ARGS);
+          DataLayer.rendered();
+
+          const [query] = showing.firstCall.args[0].values();
+
+          assert.deepStrictEqual([...query.cids], [CID, other]);
         });
 
         it("shows no query answered before the render", () => {
@@ -965,6 +990,61 @@ describe("DataLayer", () => {
           DataLayer.rendered();
 
           assert.equal(showing.firstCall.args[0].size, 0);
+        });
+
+        describe("a query the page showed before", () => {
+          const render = (term) => {
+            DataLayer.markRendered();
+            const result = answerWith(CID, term, ARGS);
+            DataLayer.rendered();
+
+            return result;
+          };
+
+          const ready = (term, rootIds) =>
+            LocalDatabase.readyQuery(QuerySpelling.spell(term), rootIds, null);
+
+          let posting;
+
+          beforeEach(() => {
+            posting = sinon.stub(Client, "sendSyncOps").resolves(204);
+            LazyQueries.started("my_token");
+
+            render(doneTasks(false));
+            ready(doneTasks(false), ["t1"]);
+            render(doneTasks(true));
+            ready(doneTasks(true), ["t2"]);
+          });
+
+          it("answers at once when it is shown again, and nothing is asked", async () => {
+            await new Promise((resolve) => setTimeout(resolve));
+            posting.resetHistory();
+
+            const result = render(doneTasks(false));
+            await new Promise((resolve) => setTimeout(resolve));
+
+            assert.isTrue(result.ready);
+            assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
+            sinon.assert.notCalled(posting);
+          });
+
+          it("answers at once when it is shown again with the stream closed", () => {
+            DataLayer.streamClosed();
+
+            assert.isTrue(render(doneTasks(false)).ready);
+          });
+
+          for (const [mount, leave] of [
+            ["a page mount", () => DataLayer.ingestMountData({})],
+            ["a restore", () => DataLayer.leavePage()],
+          ]) {
+            it(`isn't ready when it is shown again after ${mount}`, () => {
+              leave();
+              render(doneTasks(true));
+
+              assert.isFalse(render(doneTasks(false)).ready);
+            });
+          }
         });
 
         describe("a page's answer", () => {
@@ -1020,7 +1100,7 @@ describe("DataLayer", () => {
         };
 
         beforeEach(() => {
-          DataLayer.dropAnswers();
+          DataLayer.leavePage();
           carry(doneTasks(false), ["t1"]);
         });
 

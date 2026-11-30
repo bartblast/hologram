@@ -2,6 +2,7 @@
 
 import Client from "./client.mjs";
 import Clock from "./clock.mjs";
+import ComponentRegistry from "./component_registry.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Serializer from "./serializer.mjs";
 import Tabs from "./tabs.mjs";
@@ -11,18 +12,22 @@ import Type from "./type.mjs";
 // request timeout and too many requests.
 const BUSY_STATUSES = new Set([408, 429]);
 
-// What this tab asks of its sync session: the lazy queries on screen, kept subscribed, and the rows
-// of lazy types it holds, presented for the session to verify.
+// What this tab asks of its sync session: the lazy queries it keeps open, kept subscribed, and the
+// rows of lazy types it holds, presented for the session to verify.
+//
+// A tab keeps open the queries on screen and the last ones its page showed before (see
+// RECENT_LIMIT), so flipping back to one of those answers at once. A page leaves none of its own
+// behind.
 //
 // The tabs of a group share the session of the one that leads (see Tabs). A tab that follows tells
-// the leader what it shows and hands over the rows its pages carried, and the leader asks for what
-// any tab of the group shows and passes the answers on. So a query several tabs show is one
-// subscription, closed once none of them shows it.
+// the leader what it keeps open and hands over the rows its pages carried, and the leader asks for
+// what any tab of the group keeps open and passes the answers on. So a query several tabs keep open
+// is one subscription, closed once none of them does.
 //
 // A session is asked by a POST that names its token, and answers over the stream (see
-// SyncStream.receiveQuery). What to ask is worked out when a POST is made, from what is on screen
-// and what the session was asked before, so a query shown and gone again between two POSTs costs
-// nothing, and a POST that failed is made again from what is on screen by then. A session that has
+// SyncStream.receiveQuery). What to ask is worked out when a POST is made, from what is open and
+// what the session was asked before, so a query opened and closed again between two POSTs costs
+// nothing, and a POST that failed is made again from what is open by then. A session that has
 // not filled its client yet keeps what it is asked until it has. One that ended drops it, and the
 // next one is asked for everything again.
 export default class LazyQueries {
@@ -34,6 +39,10 @@ export default class LazyQueries {
   // refuses a body of more than 1,000,000 bytes, counted in its own format, which can take a few
   // times the characters of a spelling and has the page of rows beside it. A longer one goes alone.
   static MAX_LENGTH = 200_000;
+
+  // The most queries a tab keeps open that its page no longer shows. Each is read again by the
+  // session as its rows change, and a few filters or sort orders are what a person flips between.
+  static RECENT_LIMIT = 10;
 
   // How long a POST that got no answer waits to be made again.
   static RETRY_DELAY_MS = 2000;
@@ -51,7 +60,11 @@ export default class LazyQueries {
   // Whether a session serves the group this tab follows.
   static #groupServed = false;
 
-  // The keys that left the screen while no session served the tab, and kept their answers.
+  // Whether the page that showed what is on screen was left, and the next page's render hasn't
+  // finished yet.
+  static #isPageLeft = false;
+
+  // The keys closed while no session served the tab, and kept their answers.
   static #kept = new Set();
 
   // The tab leading the group this tab follows, as it last said (see Tabs.postState), or null.
@@ -60,7 +73,8 @@ export default class LazyQueries {
   // The keys the session refused for having too many open.
   static #limited = new Set();
 
-  // What the other tabs of the group this tab leads show, by tab, each as #shown is.
+  // What the other tabs of the group this tab leads keep open, by tab, each by key with what a
+  // subscribe names it by, as #shown has it.
   static #others = new Map();
 
   // The rows another tab of the group holds as a page carried them, and this tab vouched for by an
@@ -69,6 +83,10 @@ export default class LazyQueries {
 
   // The pages of rows still to be presented, each a list of [type, id].
   static #pages = [];
+
+  // The queries this tab's page showed before and keeps open, as #shown is, the ones that left the
+  // screen longest ago first.
+  static #recent = new Map();
 
   // What the session refused over the code a tab runs: by key, the ways of asking it refused (see
   // #askedAs). Tabs of different builds can ask one query in different ways.
@@ -86,7 +104,8 @@ export default class LazyQueries {
   static #sending = false;
 
   // The queries on this tab's screen, by key, each with what a subscribe names it by: {args, field,
-  // module, size}, with null args for arguments that can't be sent.
+  // module, size}, with null args for arguments that can't be sent. With it the query's
+  // term, and the cids of the components that showed it last.
   static #shown = new Map();
 
   // The token of the session serving this tab, or null while none is known to.
@@ -100,7 +119,7 @@ export default class LazyQueries {
   static #unverified = new Set();
 
   // The keys to ask about again: the ones a POST that failed named, so the session may have them
-  // open or not, and the ones it has open whose answers were dropped as they left the screen.
+  // open or not, and the ones it has open whose answers were dropped as they were closed.
   static #unsure = new Set();
 
   // Made public to make tests easier
@@ -110,11 +129,13 @@ export default class LazyQueries {
     $.#answered = new Set();
     $.#carriedDue = false;
     $.#groupServed = false;
+    $.#isPageLeft = false;
     $.#kept = new Set();
     $.#leader = null;
     $.#others = new Map();
     $.#owed = new Set();
     $.#pages = [];
+    $.#recent = new Map();
     $.#shown = new Map();
     $.#unshown = new Set();
     $.#unverified = new Set();
@@ -141,7 +162,7 @@ export default class LazyQueries {
   }
 
   // A session with the given token serves this tab now, and knows of nothing it was asked before.
-  // What the other tabs of the group show, this tab still knows.
+  // What the other tabs of the group keep open, this tab still knows.
   static started(token) {
     $.disconnected();
     $.#startAfresh();
@@ -159,7 +180,7 @@ export default class LazyQueries {
   }
 
   // The tab leading the group this tab follows said which one it is, and whether a session serves
-  // it. A tab that just took the lead knows nothing of what this one shows, so it is told.
+  // it. A tab that just took the lead knows nothing of what this one keeps open, so it is told.
   static follow({served, tab}) {
     if (tab === $.#leader) {
       return;
@@ -182,7 +203,7 @@ export default class LazyQueries {
     }
   }
 
-  // This tab left its group, where it led or followed. What the tabs it led showed is theirs, and
+  // This tab left its group, where it led or followed. What the tabs it led kept open is theirs, and
   // what a group it followed passed on is kept current no more.
   static leftGroup(led) {
     if (!led) {
@@ -198,11 +219,11 @@ export default class LazyQueries {
     }
   }
 
-  // Takes what another tab of the group this tab leads shows now, as [key, {args, field, module,
+  // Takes what another tab of the group this tab leads keeps open now, as [key, {args, field, module,
   // size}], and the rows its pages carried, as LocalDatabase.records gives them. A key it didn't
-  // show before that the session answered already is answered from here, and any when the tab asks
-  // anew. A row that the session keeps current already is handed back as it stands. Answers whether
-  // the tab is a new one.
+  // keep open before that the session answered already is answered from here, and any when the tab
+  // asks anew. A row that the session keeps current already is handed back as it stands. Answers
+  // whether the tab is a new one.
   static takeTab(tab, queries, records, anew = false) {
     const before = $.#others.get(tab);
     const after = new Map(queries);
@@ -255,7 +276,7 @@ export default class LazyQueries {
   }
 
   // Presents every row of a lazy type this tab holds to the session, if one serves it. The rows the
-  // queries on screen answered with go first, so that they are known to the session by the time it
+  // open queries were answered with go first, so that they are known to the session by the time it
   // reads those queries, and aren't sent again.
   static presentAll() {
     if ($.#token === null) {
@@ -281,6 +302,26 @@ export default class LazyQueries {
     ]);
 
     $.#send();
+  }
+
+  // Closes the queries this tab keeps open that its page no longer shows. Once that page was left,
+  // the next page's render does, since that page can show some of them.
+  static closeRecent() {
+    if (!$.#isPageLeft) {
+      $.#closeRecent([...$.#recent.keys()]);
+    }
+  }
+
+  // The session refused the given query. One this tab's page no longer shows isn't kept open: shown
+  // again, it is asked for anew, as a query on screen is.
+  static closeRefused(key) {
+    $.#closeRecent([key]);
+  }
+
+  // The page on screen was left, for one whose render is the next to finish. That render closes what
+  // the page left kept open and the new one doesn't show (see show).
+  static pageLeft() {
+    $.#isPageLeft = true;
   }
 
   // A page's render on the server answered the lazy queries with the given keys, and brought rows in.
@@ -315,10 +356,10 @@ export default class LazyQueries {
     $.#send();
   }
 
-  // Whether the given lazy query is on screen here or in a tab of the group this tab leads, so its
+  // Whether this tab keeps the given lazy query open, or a tab of the group it leads does, so its
   // answers are taken.
   static isOpen(key) {
-    return $.isShown(key) || $.isShared(key);
+    return $.#isOwn(key) || $.isShared(key);
   }
 
   // Whether another tab of the group holds the given row as a page carried it, and waits to be told
@@ -327,7 +368,7 @@ export default class LazyQueries {
     return $.#owed.has(`${type} ${id}`);
   }
 
-  // Whether another tab of the group this tab leads shows the given lazy query.
+  // Whether another tab of the group this tab leads keeps the given lazy query open.
   static isShared(key) {
     return [...$.#others.values()].some((queries) => queries.has(key));
   }
@@ -342,7 +383,7 @@ export default class LazyQueries {
   static keepsCurrent(key) {
     return (
       $.#answered.has(key) &&
-      (Tabs.leader ? $.#sent.has(key) : $.isShown(key)) &&
+      (Tabs.leader ? $.#sent.has(key) : $.#isOwn(key)) &&
       (LocalDatabase.queryState(key) === "ready" ||
         LocalDatabase.liveCount(key) !== null)
     );
@@ -410,28 +451,34 @@ export default class LazyQueries {
     $.#unverified.delete(`${type} ${id}`);
   }
 
-  // Takes the lazy queries the render that just finished showed, as key -> {args, field, module},
-  // with the args boxed. The answer of one that left the screen goes, since nothing keeps it current
-  // from here on. Except for what a page's render answered in a tab no session serves, which is all
-  // that tab has (see #keepsLeft).
+  // Takes the lazy queries the render that just finished showed, as key -> {args, cids, field,
+  // module, term}, with the args boxed. One that left the screen stays open among the page's recent
+  // ones (see #recentOf). The answer of one closed goes, since nothing keeps it current from here on.
+  // Except for what a page's render answered in a tab no session serves, which is all that tab has
+  // (see #keepsLeft).
   static show(shown) {
-    const before = $.#shown;
+    const before = new Map([...$.#recent, ...$.#shown]);
+    const shownBefore = $.#shown;
 
     $.#shown = new Map();
 
-    let changed = false;
-
     for (const [key, query] of shown) {
-      $.#shown.set(key, before.get(key) ?? $.#spelled(key, query));
+      $.#shown.set(key, {
+        ...(before.get(key) ?? $.#spelled(key, query)),
+        cids: query.cids,
+      });
 
-      if (!before.has(key)) {
+      if (!shownBefore.has(key)) {
         $.#askAgain(key, $.#shown.get(key));
-
-        changed = true;
       }
     }
 
-    changed ||= [...before.keys()].some((key) => !shown.has(key));
+    $.#recent = $.#isPageLeft ? new Map() : $.#recentOf(before);
+    $.#isPageLeft = false;
+
+    const changed =
+      [...before.keys()].some((key) => !$.#isOwn(key)) ||
+      [...$.#shown.keys()].some((key) => !before.has(key));
 
     $.#closeLeft(before);
 
@@ -467,8 +514,8 @@ export default class LazyQueries {
     return JSON.stringify([module, field, args]);
   }
 
-  // Closes the ones of the given queries that no tab shows any more. The answer of one a page carried
-  // whose render hasn't finished yet stays for that render (see show).
+  // Closes the ones of the given queries that no tab keeps open any more. The answer of one a page
+  // carried whose render hasn't finished yet stays for that render (see show).
   static #closeLeft(queries) {
     for (const key of queries.keys()) {
       if ($.isOpen(key)) {
@@ -485,7 +532,7 @@ export default class LazyQueries {
       $.#limited.delete(key);
       $.#refused.delete(key);
 
-      // Shown again before it was closed, it is asked for again, since its answer is gone.
+      // Opened again before the session closed it, it is asked for again, since its answer is gone.
       if ($.#sent.delete(key)) {
         $.#unsure.add(key);
       }
@@ -494,6 +541,30 @@ export default class LazyQueries {
         $.#leave(key);
       }
     }
+  }
+
+  // Closes the given ones of the queries this tab keeps open that its page no longer shows.
+  static #closeRecent(keys) {
+    const closed = new Map();
+
+    for (const key of keys) {
+      if ($.#recent.has(key)) {
+        closed.set(key, $.#recent.get(key));
+        $.#recent.delete(key);
+      }
+    }
+
+    if (closed.size === 0) {
+      return;
+    }
+
+    $.#closeLeft(closed);
+
+    if (!Tabs.leader) {
+      $.#tellLeader();
+    }
+
+    $.#send();
   }
 
   // Files a row as another tab of the group holds it.
@@ -532,7 +603,12 @@ export default class LazyQueries {
     return rows;
   }
 
-  // Whether the answer to the given query, which left the screen, is kept: no session serves the tab
+  // Whether this tab itself keeps the given lazy query open.
+  static #isOwn(key) {
+    return $.#shown.has(key) || $.#recent.has(key);
+  }
+
+  // Whether the answer to the given query, which was closed, is kept: no session serves the tab
   // and the answer is a page's. A count's is that when none came over a stream, even when the query
   // isn't marked carried, as one a restored page brought isn't.
   static #keepsLeft(key) {
@@ -551,17 +627,13 @@ export default class LazyQueries {
     }
   }
 
-  // The keys any tab this one asks for shows, this tab's own first.
+  // The keys any tab this one asks for keeps open, the ones on this tab's screen first.
   static #openKeys() {
-    const keys = new Set($.#shown.keys());
-
-    for (const queries of $.#others.values()) {
-      for (const key of queries.keys()) {
-        keys.add(key);
-      }
-    }
-
-    return keys;
+    return new Set(
+      [$.#shown, $.#recent, ...$.#others.values()].flatMap((queries) => [
+        ...queries.keys(),
+      ]),
+    );
   }
 
   static #paged(rows) {
@@ -574,13 +646,13 @@ export default class LazyQueries {
     return pages;
   }
 
-  // What to ask the session to open the given query by: the first way a tab showing it asks it in
-  // that can be sent and wasn't refused, or null for none.
+  // What to ask the session to open the given query by: the first way a tab keeping it open asks it
+  // in that can be sent and wasn't refused, or null for none.
   static #queryToAsk(key) {
     const refused = $.#refused.get(key);
 
-    const queries = [$.#shown, ...$.#others.values()].flatMap((shown) =>
-      shown.has(key) ? [shown.get(key)] : [],
+    const queries = [$.#shown, $.#recent, ...$.#others.values()].flatMap(
+      (open) => (open.has(key) ? [open.get(key)] : []),
     );
 
     return (
@@ -588,6 +660,35 @@ export default class LazyQueries {
         (query) => query.args !== null && !refused?.has($.#askedAs(query)),
       ) ?? null
     );
+  }
+
+  // Whether a component that showed the given query last is still on the page. One with no cid can't
+  // be told, so it counts as gone.
+  static #isComponentOnPage({cids}) {
+    return [...cids].some(
+      (cid) => cid !== null && ComponentRegistry.isDerivedCurrent(cid),
+    );
+  }
+
+  // The ones of the given queries, which the page showed, that stay open now that others are on
+  // screen. Only one with an answer, since another has nothing to show at once. At most
+  // RECENT_LIMIT: over it, the ones whose component left the page go first, so the queries of a
+  // list's rows don't push out the list's own, and then the ones shown the longest ago.
+  static #recentOf(queries) {
+    const recent = [...queries].filter(
+      ([key, query]) =>
+        !$.#shown.has(key) &&
+        query.args !== null &&
+        (LocalDatabase.isQueryAnswered(key) ||
+          LocalDatabase.liveCount(key) !== null),
+    );
+
+    const closing = [
+      ...recent.filter(([_key, query]) => !$.#isComponentOnPage(query)),
+      ...recent.filter(([_key, query]) => $.#isComponentOnPage(query)),
+    ].slice(0, Math.max(recent.length - $.RECENT_LIMIT, 0));
+
+    return new Map(recent.filter((entry) => !closing.includes(entry)));
   }
 
   static async #send() {
@@ -652,7 +753,7 @@ export default class LazyQueries {
 
   // What a subscribe names the given query by. Arguments that can't be sent leave the query not
   // ready. They mustn't end the render that showed it.
-  static #spelled(key, {args, field, module}) {
+  static #spelled(key, {args, field, module, term}) {
     try {
       const spelledArgs = Serializer.serialize(Type.list(args), "server");
 
@@ -661,6 +762,7 @@ export default class LazyQueries {
         field,
         module,
         size: spelledArgs.length + key.length + module.length + field.length,
+        term,
       };
     } catch (error) {
       console.error(
@@ -668,13 +770,13 @@ export default class LazyQueries {
         error,
       );
 
-      return {args: null, field, module, size: 0};
+      return {args: null, field, module, size: 0, term};
     }
   }
 
   // Forgets what the session before was asked, as one starts that knows of none of it. The answers
-  // kept while none served the tab go, since they can be old by now, unless they are on screen or of
-  // a page whose render hasn't finished yet.
+  // kept while none served the tab go, since they can be old by now, unless they are open or of a
+  // page whose render hasn't finished yet.
   static #startAfresh() {
     $.#forget();
 
@@ -687,8 +789,8 @@ export default class LazyQueries {
     $.#kept = new Set();
   }
 
-  // Undoes what the request recorded, whose POST may have reached the session or not. A key on
-  // screen is asked for again, which the session answers again, and one that left is closed again,
+  // Undoes what the request recorded, whose POST may have reached the session or not. An open key
+  // is asked for again, which the session answers again, and a closed one is closed again,
   // which it takes for nothing when it isn't open.
   static #takeBack({page, released, subscribed}) {
     if (page !== null) {
@@ -823,8 +925,7 @@ export default class LazyQueries {
     }
   }
 
-  // Passes on the answer the session gave the given query, if it did, to a tab that started showing
-  // it.
+  // Passes on the answer the session gave the given query, if it did, to a tab that opened it.
   static #tellAnswer(key) {
     if ($.#token === null || !$.#answered.has(key)) {
       return;
@@ -847,13 +948,18 @@ export default class LazyQueries {
     }
   }
 
-  // Tells the tab leading the group what this tab shows, and hands it the rows its pages carried
+  // Tells the tab leading the group what this tab keeps open, and hands it the rows its pages carried
   // that the session wasn't asked about. A leader told anew gives its answers again.
   static #tellLeader(anew = false) {
     $.#carriedDue = false;
 
     Tabs.postShown(
-      [...$.#shown].filter(([_key, query]) => query.args !== null),
+      [...$.#shown, ...$.#recent]
+        .filter(([_key, query]) => query.args !== null)
+        .map(([key, {args, field, module, size}]) => [
+          key,
+          {args, field, module, size},
+        ]),
       LocalDatabase.records(
         LocalDatabase.carriedLazyRows().map(([type, id]) => `${type} ${id}`),
       ).map((record) => ({

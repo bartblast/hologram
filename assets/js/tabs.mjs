@@ -584,8 +584,8 @@ export default class Tabs {
     Tabs.#channel?.postMessage(message);
   }
 
-  // Tells the tab that leads which lazy queries this tab shows, with the rows its pages carried (see
-  // LazyQueries.takeTab). Said only once this tab's presence is held, since the leader takes the
+  // Tells the tab that leads which lazy queries this tab keeps open, with the rows its pages carried
+  // (see LazyQueries.takeTab). Said only once this tab's presence is held, since the leader takes the
   // lock being free as the tab being gone.
   static postShown(queries, rows, anew) {
     if (Tabs.name !== null) {

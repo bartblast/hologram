@@ -3,6 +3,7 @@
 import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
 
 import Client from "../../assets/js/client.mjs";
+import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import LazyQueries from "../../assets/js/lazy_queries.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Model from "../../assets/js/model.mjs";
@@ -23,13 +24,30 @@ describe("LazyQueries", () => {
     Serializer.serialize(Type.list(ARGS), "server"),
   );
 
-  const shown = (...keys) =>
-    new Map(
-      keys.map((key) => [
-        key,
-        {args: ARGS, field: "tasks", module: "MyApp.Board"},
-      ]),
-    );
+  const query = (key, window = {}) => ({
+    args: ARGS,
+    cids: new Set([null]),
+    field: "tasks",
+    module: "MyApp.Board",
+    term: {
+      cardinality: "set",
+      entity: key,
+      filter: [],
+      include: {},
+      skip: null,
+      sort: [],
+      take: null,
+      ...window,
+    },
+  });
+
+  const shown = (...keys) => new Map(keys.map((key) => [key, query(key)]));
+
+  // The first render of the next page, which shows the given queries.
+  const showNextPage = (...keys) => {
+    LazyQueries.pageLeft();
+    LazyQueries.show(shown(...keys));
+  };
 
   const subscribe = (key) => [
     "subscribe",
@@ -84,7 +102,7 @@ describe("LazyQueries", () => {
       sinon.assert.calledOnceWithExactly(posting, "token_1", [subscribe("a")]);
     });
 
-    it("asks the session to close a query that left the screen, and forgets its answer", async () => {
+    it("asks the session to close a query the next page doesn't show, and forgets its answer", async () => {
       LazyQueries.started("token_1");
       LazyQueries.show(shown("a", "b"));
       await settle();
@@ -92,7 +110,7 @@ describe("LazyQueries", () => {
       LocalDatabase.readyQuery("a", [], null);
       LocalDatabase.putLiveCount("a", 3);
 
-      LazyQueries.show(shown("b"));
+      showNextPage("b");
       await settle();
 
       assert.deepStrictEqual(posted()[1], [["release", "a"]]);
@@ -100,13 +118,13 @@ describe("LazyQueries", () => {
       assert.isNull(LocalDatabase.liveCount("a"));
     });
 
-    it("asks again for a query that left the screen and came back while a POST was out", async () => {
+    it("asks again for a query that was closed and came back while a POST was out", async () => {
       LazyQueries.started("token_1");
       LazyQueries.show(shown("a"));
       await settle();
 
       LazyQueries.show(shown("a", "b"));
-      LazyQueries.show(shown("b"));
+      showNextPage("b");
       LazyQueries.show(shown("a", "b"));
       await settle();
 
@@ -123,7 +141,7 @@ describe("LazyQueries", () => {
       LazyQueries.show(shown(longKey("a"), longKey("b")));
       await settle();
 
-      LazyQueries.show(shown());
+      showNextPage();
       await settle();
 
       assert.deepStrictEqual(
@@ -138,7 +156,7 @@ describe("LazyQueries", () => {
       LazyQueries.started("token_1");
       LazyQueries.show(shown("a"));
       LazyQueries.show(shown("a", "b"));
-      LazyQueries.show(shown("a"));
+      showNextPage("a");
       await settle();
 
       assert.deepStrictEqual(posted(), [[subscribe("a")]]);
@@ -151,32 +169,32 @@ describe("LazyQueries", () => {
       sinon.assert.notCalled(posting);
     });
 
-    it("keeps a carried answer that left the screen while no session serves the tab", () => {
+    it("keeps a carried answer of a left page while no session serves the tab", () => {
       LocalDatabase.carryQueries({a: ["t1"]});
 
       LazyQueries.show(shown("a"));
-      LazyQueries.show(shown());
+      showNextPage();
 
       assert.equal(LocalDatabase.queryState("a"), "carried");
     });
 
-    it("keeps a restored count that left the screen while no session serves the tab", () => {
+    it("keeps a restored count of a left page while no session serves the tab", () => {
       LocalDatabase.syncCounts = {"MyApp.Board/total/a": 3};
 
       LazyQueries.show(shown("a"));
-      LazyQueries.show(shown());
+      showNextPage();
 
       assert.deepStrictEqual(LocalDatabase.syncCounts, {
         "MyApp.Board/total/a": 3,
       });
     });
 
-    it("forgets a live count that left the screen while no session serves the tab", () => {
+    it("forgets a live count of a left page while no session serves the tab", () => {
       LocalDatabase.carryQueries({a: null});
 
       LazyQueries.show(shown("a"));
       LocalDatabase.putLiveCount("a", 5);
-      LazyQueries.show(shown());
+      showNextPage();
 
       assert.isNull(LocalDatabase.liveCount("a"));
     });
@@ -203,11 +221,11 @@ describe("LazyQueries", () => {
       assert.isNull(LocalDatabase.queryState("a"));
     });
 
-    it("forgets a ready answer that left the screen while no session serves the tab", () => {
+    it("forgets a ready answer of a left page while no session serves the tab", () => {
       LazyQueries.show(shown("a"));
       LocalDatabase.readyQuery("a", [], null);
 
-      LazyQueries.show(shown());
+      showNextPage();
 
       assert.isNull(LocalDatabase.queryState("a"));
     });
@@ -283,6 +301,283 @@ describe("LazyQueries", () => {
     });
   });
 
+  describe("a query the page no longer shows", () => {
+    const KEYS = Array.from(
+      {length: LazyQueries.RECENT_LIMIT + 2},
+      (_item, index) => `key_${index}`,
+    );
+
+    const answer = (key) => {
+      LazyQueries.answered(key);
+      LocalDatabase.readyQuery(key, [], null);
+    };
+
+    const showEach = (keys) => {
+      for (const key of keys) {
+        LazyQueries.show(shown(key));
+        answer(key);
+      }
+    };
+
+    beforeEach(async () => {
+      LazyQueries.started("token_1");
+      await settle();
+    });
+
+    it("stays open with its answer, and is asked nothing more when it is shown again", async () => {
+      showEach(["a", "b"]);
+      await settle();
+
+      LazyQueries.show(shown("a"));
+      await settle();
+
+      assert.deepStrictEqual(posted(), [[subscribe("a")], [subscribe("b")]]);
+      assert.equal(LocalDatabase.queryState("a"), "ready");
+      assert.equal(LocalDatabase.queryState("b"), "ready");
+    });
+
+    it("keeps its live count", () => {
+      LazyQueries.show(shown("a"));
+      LazyQueries.answered("a");
+      LocalDatabase.putLiveCount("a", 3);
+      LazyQueries.show(shown("b"));
+
+      assert.equal(LocalDatabase.liveCount("a"), 3);
+    });
+
+    it("stays open with the answer a page carried", () => {
+      LocalDatabase.carryQueries({a: ["t1"]});
+
+      LazyQueries.show(shown("a"));
+      LazyQueries.show(shown("b"));
+
+      assert.isTrue(LazyQueries.isOpen("a"));
+      assert.isFalse(LazyQueries.isShown("a"));
+    });
+
+    it("isn't kept open when it wasn't answered", async () => {
+      LazyQueries.show(shown("a"));
+      await settle();
+
+      LazyQueries.show(shown("b"));
+      await settle();
+
+      assert.isFalse(LazyQueries.isOpen("a"));
+      assert.deepStrictEqual(posted()[1], [["release", "a"], subscribe("b")]);
+    });
+
+    it("is closed once the limit of later ones left the screen", async () => {
+      showEach(KEYS.slice(0, -1));
+      await settle();
+
+      assert.isTrue(LazyQueries.isOpen(KEYS[0]));
+
+      showEach(KEYS.slice(-1));
+      await settle();
+
+      assert.deepStrictEqual(
+        KEYS.filter((key) => !LazyQueries.isOpen(key)),
+        [KEYS[0]],
+      );
+
+      assert.deepStrictEqual(posted().at(-1), [
+        ["release", KEYS[0]],
+        subscribe(KEYS.at(-1)),
+      ]);
+
+      assert.isNull(LocalDatabase.queryState(KEYS[0]));
+    });
+
+    it("is closed by when it was last shown", () => {
+      showEach(KEYS.slice(0, -1));
+      showEach([KEYS[0]]);
+      showEach([KEYS.at(-1)]);
+
+      assert.deepStrictEqual(
+        KEYS.filter((key) => !LazyQueries.isOpen(key)),
+        [KEYS[1]],
+      );
+    });
+
+    describe("over the limit", () => {
+      const LIST_CID = Type.bitstring("list");
+      const ROW_CID = Type.bitstring("row");
+
+      const showBy = (cids, ...keys) => {
+        LazyQueries.show(
+          new Map(
+            keys.map((key) => [key, {...query(key), cids: new Set(cids)}]),
+          ),
+        );
+
+        keys.forEach(answer);
+      };
+
+      const closed = (keys) => keys.filter((key) => !LazyQueries.isOpen(key));
+
+      beforeEach(() => {
+        sinon
+          .stub(ComponentRegistry, "isDerivedCurrent")
+          .callsFake((cid) => cid === LIST_CID);
+      });
+
+      it("is closed before one shown longer ago whose component is still on the page", () => {
+        showBy([LIST_CID], "list");
+        showBy([ROW_CID], ...KEYS);
+        showBy([LIST_CID], "other_list");
+
+        assert.deepStrictEqual(closed(["list", ...KEYS]), KEYS.slice(0, 3));
+      });
+
+      it("counts as its component's while one of those that showed it is on the page", () => {
+        showBy([ROW_CID, LIST_CID], "list");
+        showBy([ROW_CID], ...KEYS);
+        showBy([LIST_CID], "other_list");
+
+        assert.isTrue(LazyQueries.isOpen("list"));
+      });
+
+      it("counts as left by its component when it was shown by one with no cid", () => {
+        showBy([null], "list");
+        showBy([LIST_CID], ...KEYS.slice(0, LazyQueries.RECENT_LIMIT));
+        showBy([LIST_CID], "other_list");
+
+        assert.deepStrictEqual(closed(["list", ...KEYS.slice(0, -2)]), [
+          "list",
+        ]);
+      });
+
+      it("goes by the components that showed it last", () => {
+        showBy([LIST_CID], "list");
+        showBy([ROW_CID], "list");
+        showBy([ROW_CID], ...KEYS.slice(0, LazyQueries.RECENT_LIMIT));
+        showBy([LIST_CID], "other_list");
+
+        assert.isFalse(LazyQueries.isOpen("list"));
+      });
+
+      it("is closed when the components of all are on the page, shown the longest ago", () => {
+        showBy([LIST_CID], ...KEYS);
+        showBy([LIST_CID], "other_list");
+
+        assert.deepStrictEqual(closed(KEYS), KEYS.slice(0, 2));
+      });
+    });
+
+    it("is closed by a page mount, unless the new page shows it", async () => {
+      showEach(["a", "b", "c"]);
+      await settle();
+
+      showNextPage("a");
+      await settle();
+
+      assert.deepStrictEqual(posted().at(-1), [
+        ["release", "b"],
+        ["release", "c"],
+      ]);
+
+      assert.equal(LocalDatabase.queryState("a"), "ready");
+      assert.isNull(LocalDatabase.queryState("b"));
+      assert.isNull(LocalDatabase.queryState("c"));
+
+      // The new page keeps its own.
+      LazyQueries.show(shown("d"));
+
+      assert.isTrue(LazyQueries.isOpen("a"));
+    });
+
+    it("stays open while another tab shows it", async () => {
+      LazyQueries.show(shown("a"));
+
+      LazyQueries.takeTab(
+        "tab_2",
+        [["a", {args: [1], field: "tasks", module: "MyApp.Board", size: 0}]],
+        [],
+      );
+
+      answer("a");
+      showNextPage();
+      await settle();
+
+      assert.deepStrictEqual(posted(), [[subscribe("a")]]);
+      assert.equal(LocalDatabase.queryState("a"), "ready");
+    });
+
+    it("is asked for again when a session starts", async () => {
+      showEach(["a", "b"]);
+      await settle();
+
+      LazyQueries.started("token_2");
+      await settle();
+
+      assert.deepStrictEqual(posted().at(-1), [subscribe("b"), subscribe("a")]);
+      assert.equal(LocalDatabase.queryState("a"), "ready");
+    });
+
+    it("keeps its answer while no session serves the tab", () => {
+      showEach(["a"]);
+      LazyQueries.disconnected();
+      LazyQueries.show(shown("b"));
+
+      assert.equal(LocalDatabase.queryState("a"), "ready");
+    });
+
+    it("isn't kept open when the session refused it", async () => {
+      LazyQueries.show(shown("a"));
+      await settle();
+
+      LazyQueries.refused("a", "stale", [LazyQueries.askedAs("a")]);
+      LocalDatabase.staleQuery("a");
+      LazyQueries.show(shown("b"));
+
+      assert.isFalse(LazyQueries.isOpen("a"));
+      assert.isNull(LocalDatabase.queryState("a"));
+    });
+
+    it("isn't kept open when its arguments can't be sent", () => {
+      sinon.stub(console, "error");
+      sinon.stub(Serializer, "serialize").throws(new Error());
+
+      LazyQueries.show(shown("a"));
+      LazyQueries.show(shown("b"));
+
+      assert.isFalse(LazyQueries.isOpen("a"));
+    });
+  });
+
+  describe("closeRecent()", () => {
+    beforeEach(() => {
+      LocalDatabase.readyQuery("a", [], null);
+    });
+
+    it("closes the queries the page no longer shows", async () => {
+      LazyQueries.started("token_1");
+      LazyQueries.show(shown("a", "b"));
+      LazyQueries.show(shown("b"));
+      await settle();
+
+      LazyQueries.closeRecent();
+      await settle();
+
+      assert.deepStrictEqual(posted()[1], [["release", "a"]]);
+      assert.isTrue(LazyQueries.isOpen("b"));
+    });
+
+    it("closes none once the page was left, until the next page's render", () => {
+      LazyQueries.show(shown("a", "b"));
+      LazyQueries.show(shown("b"));
+
+      LazyQueries.pageLeft();
+      LazyQueries.closeRecent();
+
+      assert.isTrue(LazyQueries.isOpen("a"));
+
+      LazyQueries.show(shown("b"));
+
+      assert.isFalse(LazyQueries.isOpen("a"));
+    });
+  });
+
   describe("started()", () => {
     it("presents every lazy row held and opens every query on screen", async () => {
       LocalDatabase.putRow(PROJECT, {id: "p1", server_created_seq: 1});
@@ -311,7 +606,7 @@ describe("LazyQueries", () => {
       LocalDatabase.carryQueries({a: ["t1"]});
 
       LazyQueries.show(shown("a"));
-      LazyQueries.show(shown());
+      showNextPage();
       LazyQueries.started("token_1");
 
       assert.isNull(LocalDatabase.queryState("a"));
@@ -321,7 +616,7 @@ describe("LazyQueries", () => {
       LocalDatabase.carryQueries({a: ["t1"]});
 
       LazyQueries.show(shown("a"));
-      LazyQueries.show(shown());
+      showNextPage();
       LazyQueries.show(shown("a"));
       LazyQueries.started("token_1");
 
@@ -332,7 +627,7 @@ describe("LazyQueries", () => {
       LocalDatabase.carryQueries({a: ["t1"]});
 
       LazyQueries.show(shown("a"));
-      LazyQueries.show(shown());
+      showNextPage();
       LazyQueries.pageCarried(["a"]);
       LazyQueries.started("token_1");
 
@@ -524,14 +819,14 @@ describe("LazyQueries", () => {
       assert.deepStrictEqual(posted()[1], [subscribe("a"), subscribe("b")]);
     });
 
-    it("closes a query it may have opened that left the screen meanwhile", async () => {
+    it("closes a query it may have opened that was closed meanwhile", async () => {
       posting.onFirstCall().resolves(null);
 
       LazyQueries.started("token_1");
       LazyQueries.show(shown("a"));
       await settle();
 
-      LazyQueries.show(shown());
+      showNextPage();
       await clock.tickAsync(LazyQueries.RETRY_DELAY_MS);
 
       assert.deepStrictEqual(posted()[1], [["release", "a"]]);
@@ -544,7 +839,7 @@ describe("LazyQueries", () => {
       LazyQueries.show(shown("a"));
       await settle();
 
-      LazyQueries.show(shown());
+      showNextPage();
       LazyQueries.show(shown("a"));
       await settle();
       await clock.tickAsync(LazyQueries.RETRY_DELAY_MS);
@@ -576,7 +871,7 @@ describe("LazyQueries", () => {
       await settle();
       sinon.assert.calledOnce(posting);
 
-      LazyQueries.show(shown("b"));
+      showNextPage("b");
       await settle();
 
       assert.deepStrictEqual(posted().slice(1), [
@@ -590,7 +885,7 @@ describe("LazyQueries", () => {
       LazyQueries.show(shown("a", "b"));
       await settle();
 
-      LazyQueries.show(shown("b"));
+      showNextPage("b");
       await settle();
 
       LazyQueries.refused("b", "limit");
@@ -614,7 +909,7 @@ describe("LazyQueries", () => {
       await settle();
 
       LazyQueries.refused("b", "stale", [LazyQueries.askedAs("b")]);
-      LazyQueries.show(shown("b"));
+      showNextPage("b");
       await settle();
 
       assert.deepStrictEqual(posted().slice(1), [[["release", "a"]]]);
@@ -742,7 +1037,7 @@ describe("LazyQueries", () => {
 
     it("is asked in the way of the tab that still shows it", async () => {
       LazyQueries.disconnected();
-      LazyQueries.show(shown());
+      showNextPage();
       LazyQueries.started("token_2");
       await settle();
 
@@ -885,7 +1180,7 @@ describe("LazyQueries", () => {
     });
 
     it("is false for a query being closed and opened again, whatever an answer from before says", async () => {
-      LazyQueries.show(shown());
+      showNextPage();
       LazyQueries.show(shown("a"));
       LazyQueries.answered("a");
       LocalDatabase.readyQuery("a", [], null);
@@ -893,9 +1188,17 @@ describe("LazyQueries", () => {
       assert.isFalse(LazyQueries.keepsCurrent("a"));
     });
 
-    it("is false for a query that left the screen", () => {
+    it("is true for a query the page no longer shows and keeps open", () => {
       LazyQueries.answered("a");
+      LocalDatabase.readyQuery("a", [], null);
       LazyQueries.show(shown());
+
+      assert.isTrue(LazyQueries.keepsCurrent("a"));
+    });
+
+    it("is false for a query of a left page", () => {
+      LazyQueries.answered("a");
+      showNextPage();
       LocalDatabase.readyQuery("a", [], null);
 
       assert.isFalse(LazyQueries.keepsCurrent("a"));

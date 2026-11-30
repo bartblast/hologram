@@ -67,8 +67,9 @@ export default class DataLayer {
   // The slots of those the last finished render showed, or null when the page has had none.
   static #renderedSlots = null;
 
-  // The lazy queries answered since the last render began, as key -> {args, field, module}, the args
-  // being the ones the field's function was called with (see LazyQueries.show).
+  // The lazy queries answered since the last render began, as key -> {args, cids, field, module,
+  // term}, the args being the ones the field's function was called with, and the cids those of the
+  // components that ran it, null for one without (see LazyQueries.show).
   static #shownQueries = new Map();
 
   // The counts of a restored page that came too early to be filed, which its next save keeps.
@@ -144,7 +145,15 @@ export default class DataLayer {
     }
 
     if (lazyKey !== null) {
-      $.#shownQueries.set(lazyKey, {args, field: name.value, module});
+      const cids = $.#shownQueries.get(lazyKey)?.cids ?? new Set();
+
+      $.#shownQueries.set(lazyKey, {
+        args,
+        cids: cids.add(cid),
+        field: name.value,
+        module,
+        term,
+      });
     }
 
     const carried =
@@ -720,13 +729,6 @@ export default class DataLayer {
     Batches.flush();
   }
 
-  // Drops every last ready answer kept (see answerDerivedQuery): a mounted page never shows what the
-  // page before it did.
-  static dropAnswers() {
-    $.#renderedSlots = null;
-    LocalDatabase.dropAnswers();
-  }
-
   // Drops the last ready answer kept for the given field (see answerDerivedQuery), once the field
   // holds a value no lazy query answered, or a new component takes the cid: a later query starts
   // from no answer rather than from one the field stopped showing.
@@ -757,7 +759,7 @@ export default class DataLayer {
   // A bundle built before any of this existed carries neither field - it leaves the database as it
   // was.
   static ingestMountData(mountData) {
-    $.dropAnswers();
+    $.leavePage();
 
     $.#shownCounts = new Set(Object.keys(mountData.syncCounts ?? {}));
     $.#unfiledCounts = [];
@@ -1132,6 +1134,16 @@ export default class DataLayer {
     $.#reconnectsAfterMount = Sse.isStarted;
   }
 
+  // Called by every page mount: the page that showed what is on screen was left. Its last ready
+  // answers go (see answerDerivedQuery), since a mounted page never shows what the page before it
+  // did, and so do the lazy queries it kept open, with the mounted page's first render.
+  static leavePage() {
+    $.#renderedSlots = null;
+
+    LazyQueries.pageLeft();
+    LocalDatabase.dropAnswers();
+  }
+
   // The sync kinds the stream delivers (see SyncStream.listen). A tab the server refused an
   // identity shows its pair only on a handshake, so when the signed-in user changes it asks again,
   // since its owner may be back.
@@ -1249,7 +1261,8 @@ export default class DataLayer {
   // Called by every render that finished: a tab the server stopped serving says so to the person
   // (see ReloadNotice). The last ready answers of the fields it didn't show go: a component that
   // left the page, like a closed popup, starts with none when it is shown again. The lazy queries
-  // it did show are the ones kept subscribed.
+  // it did show are kept subscribed, with the last ones the page showed before (see
+  // LazyQueries.show).
   static rendered() {
     $.#renderedSlots = $.#answeredSlots;
     $.#answeredSlots = new Set();
@@ -1569,6 +1582,22 @@ export default class DataLayer {
     );
   }
 
+  // Notes what this client's own pending writes change of the answer to the given lazy term under the
+  // given key, while they are told from the rows they were made on (see LocalDatabase.noteOwnRows).
+  static #noteOwnChanges(key, term) {
+    const batches = LocalDatabase.uncoveredBatches(
+      key,
+      QueryCheck.readTypes(term),
+    );
+
+    if (batches.length > 0) {
+      LocalDatabase.noteOwnRows(
+        key,
+        QueryKernel.ownChanges(term, LocalDatabase.queryRootIds(key), batches),
+      );
+    }
+  }
+
   // The field's last ready answer kept under the given slot, read over the held rows it named, or
   // the empty value of the given term's kind when there is none (see answerDerivedQuery).
   static #keptValue(slot, term) {
@@ -1619,24 +1648,14 @@ export default class DataLayer {
       return QueryKernel.run(term);
     }
 
-    const state = LocalDatabase.queryState(key);
+    if (LocalDatabase.isQueryAnswered(key)) {
+      $.#noteOwnChanges(key, term);
 
-    if (state === "carried" || state === "ready") {
-      const rootIds = LocalDatabase.queryRootIds(key);
-
-      const batches = LocalDatabase.uncoveredBatches(
-        key,
-        QueryCheck.readTypes(term),
+      return QueryKernel.runIds(
+        term,
+        LocalDatabase.queryRootIds(key),
+        LocalDatabase.queryOwnIds(key),
       );
-
-      if (batches.length > 0) {
-        LocalDatabase.noteOwnRows(
-          key,
-          QueryKernel.ownChanges(term, rootIds, batches),
-        );
-      }
-
-      return QueryKernel.runIds(term, rootIds, LocalDatabase.queryOwnIds(key));
     }
 
     return NOT_READY;
