@@ -94,6 +94,7 @@ defmodule Hologram.Entity do
         @doc """
         Builds a new entity struct of this entity type from the given values (a map or a keyword list).
         The id is generated unless provided, declared attribute defaults are applied to absent attributes, and system timestamps are nil.
+        In the browser, an absent server-only attribute holds `%Hologram.Entity.ServerOnly{}` whether it declares a default or not, and the server fills in the default when it creates the row.
         To-one references are set via their `<name>_id` fields - relationship values themselves cannot be assigned at construction.
         """
         @spec new(%{optional(atom) => any} | keyword) :: t
@@ -527,6 +528,7 @@ defmodule Hologram.Entity do
   @doc """
   Builds a new entity struct of the given entity type from the given values (a map or a keyword list).
   The id is generated unless provided, declared attribute defaults are applied to absent attributes, and system timestamps are nil.
+  In the browser, an absent server-only attribute holds `%Hologram.Entity.ServerOnly{}` whether it declares a default or not, and the server fills in the default when it creates the row.
   To-one references are set via their `<name>_id` fields - relationship values themselves cannot be assigned at construction.
   This is the form for an entity type held in a variable - a type written by name has its own generated new/1, which delegates here.
   """
