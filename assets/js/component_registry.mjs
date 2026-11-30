@@ -88,23 +88,15 @@ export default class ComponentRegistry {
 
   // Optimized (mutates derived field in-place)
   //
-  // With the names of the fields that aren't ready, as the map Hologram.Component.ready?/2 reads
-  // under the struct's __hologram_unready__ key, or null when every field is ready.
+  // With the names of the props and fields that aren't ready, as the map
+  // Hologram.Component.ready?/2 reads under the struct's __hologram_unready__ key, or null when
+  // every prop and field is ready.
   static putComponentDerived(cid, derived, unready = null) {
     const key = Type.encodeMapKey(cid);
     const entry = ComponentRegistry.entries.data[key][1];
     const componentStruct = entry.data["atom(struct)"][1];
     componentStruct.data["atom(derived)"][1] = derived;
-
-    if (unready === null) {
-      delete componentStruct.data["atom(__hologram_unready__)"];
-    } else {
-      componentStruct.data["atom(__hologram_unready__)"] = [
-        Type.atom("__hologram_unready__"),
-        unready,
-      ];
-    }
-
+    ComponentRegistry.#putUnready(componentStruct, unready);
     ComponentRegistry.currentDerivedCids.add(key);
   }
 
@@ -116,10 +108,33 @@ export default class ComponentRegistry {
   }
 
   // Optimized (mutates props field in-place)
-  static putComponentProps(cid, props) {
+  //
+  // With the names of the props that aren't ready (see putComponentDerived), so that a render which
+  // raises before it computes the derived fields doesn't leave the names of earlier props. The names
+  // of derived fields stay, since the struct still holds their earlier values.
+  static putComponentProps(cid, props, unready = null) {
     const entry = ComponentRegistry.entries.data[Type.encodeMapKey(cid)][1];
     const componentStruct = entry.data["atom(struct)"][1];
+    const earlierProps = componentStruct.data["atom(props)"][1];
+    const earlierUnready = componentStruct.data["atom(__hologram_unready__)"];
+
+    const fieldNames = Object.entries(earlierUnready?.[1].data ?? {}).filter(
+      ([key]) => !(key in earlierProps.data) && !(key in props.data),
+    );
+
     componentStruct.data["atom(props)"][1] = props;
+
+    if (fieldNames.length === 0) {
+      ComponentRegistry.#putUnready(componentStruct, unready);
+    } else {
+      ComponentRegistry.#putUnready(
+        componentStruct,
+        Type.map([
+          ...fieldNames.map(([_key, nameAndValue]) => nameAndValue),
+          ...Object.values(unready?.data ?? {}),
+        ]),
+      );
+    }
   }
 
   // Optimized (mutates entries/struct field in-place)
@@ -143,5 +158,16 @@ export default class ComponentRegistry {
   // Optimized (mutates entries field in-place)
   static putEntry(cid, entry) {
     ComponentRegistry.entries.data[Type.encodeMapKey(cid)] = [cid, entry];
+  }
+
+  static #putUnready(componentStruct, unready) {
+    if (unready === null) {
+      delete componentStruct.data["atom(__hologram_unready__)"];
+    } else {
+      componentStruct.data["atom(__hologram_unready__)"] = [
+        Type.atom("__hologram_unready__"),
+        unready,
+      ];
+    }
   }
 }

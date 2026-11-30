@@ -435,6 +435,70 @@ describe("ComponentRegistry", () => {
       );
     });
 
+    it("puts the map of the props that aren't ready in place of the earlier one", () => {
+      const unready = Type.map([[Type.atom("prop_b"), Type.boolean(true)]]);
+      const key = Type.atom("__hologram_unready__");
+
+      ComponentRegistry.entries = Type.map([
+        [cid3, buildEntry(module3, emittedContext3, state3)],
+      ]);
+
+      ComponentRegistry.putComponentProps(cid3, newProps, unready);
+
+      assert.deepStrictEqual(
+        Erlang_Maps["get/2"](key, ComponentRegistry.getComponentStruct(cid3)),
+        unready,
+      );
+
+      ComponentRegistry.putComponentProps(cid3, newProps);
+
+      assert.deepStrictEqual(
+        Erlang_Maps["is_key/2"](
+          key,
+          ComponentRegistry.getComponentStruct(cid3),
+        ),
+        Type.boolean(false),
+      );
+    });
+
+    it("keeps the names of derived fields that aren't ready, not those of earlier props", () => {
+      const key = Type.atom("__hologram_unready__");
+
+      ComponentRegistry.entries = Type.map([
+        [cid3, buildEntry(module3, emittedContext3, state3)],
+      ]);
+
+      ComponentRegistry.putComponentDerived(
+        cid3,
+        Type.map(),
+        Type.map([
+          [Type.atom("prop_a"), Type.boolean(true)],
+          [Type.atom("field_a"), Type.boolean(true)],
+        ]),
+      );
+
+      ComponentRegistry.putComponentProps(
+        cid3,
+        newProps,
+        Type.map([[Type.atom("prop_b"), Type.boolean(true)]]),
+      );
+
+      assert.deepStrictEqual(
+        Erlang_Maps["get/2"](key, ComponentRegistry.getComponentStruct(cid3)),
+        Type.map([
+          [Type.atom("field_a"), Type.boolean(true)],
+          [Type.atom("prop_b"), Type.boolean(true)],
+        ]),
+      );
+
+      ComponentRegistry.putComponentProps(cid3, newProps);
+
+      assert.deepStrictEqual(
+        Erlang_Maps["get/2"](key, ComponentRegistry.getComponentStruct(cid3)),
+        Type.map([[Type.atom("field_a"), Type.boolean(true)]]),
+      );
+    });
+
     it("leaves the other components alone", () => {
       ComponentRegistry.entries = Type.map([
         [cid3, buildEntry(module3, emittedContext3, state3)],
