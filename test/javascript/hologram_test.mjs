@@ -4136,6 +4136,8 @@ describe("Hologram", () => {
       it("records the URL the page is shown under", async () => {
         const originalHistoryId = Hologram.historyId;
         const originalPagePath = Hologram.pagePath;
+        const originalState = history.state;
+        const originalUrl = window.location.href;
 
         Hologram.isPageAtLocation = false;
 
@@ -4150,6 +4152,7 @@ describe("Hologram", () => {
         } finally {
           Hologram.historyId = originalHistoryId;
           Hologram.pagePath = originalPagePath;
+          history.replaceState(originalState, null, originalUrl);
         }
       });
 
@@ -4157,6 +4160,8 @@ describe("Hologram", () => {
       it("ends the wait for a popstate that app code stopped", async () => {
         const originalHistoryId = Hologram.historyId;
         const originalPagePath = Hologram.pagePath;
+        const originalState = history.state;
+        const originalUrl = window.location.href;
 
         let listener;
 
@@ -4181,6 +4186,7 @@ describe("Hologram", () => {
           delete globalThis.navigation;
           Hologram.historyId = originalHistoryId;
           Hologram.pagePath = originalPagePath;
+          history.replaceState(originalState, null, originalUrl);
         }
       });
 
