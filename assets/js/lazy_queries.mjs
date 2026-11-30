@@ -79,7 +79,8 @@ export default class LazyQueries {
   // and the session drops those.
   static #failed = [];
 
-  // The number of the next POST, which no other POST to the session has.
+  // The number of the next POST. It only goes up for as long as the tab lives, whatever session is
+  // asked, since a session takes a request with a lower number to be an earlier one.
   static #number = 1;
 
   // Whether the page that showed what is on screen was left, and the next page's render hasn't
@@ -153,6 +154,7 @@ export default class LazyQueries {
     $.#groupServed = false;
     $.#isPageLeft = false;
     $.#leader = null;
+    $.#number = 1;
     $.#others = new Map();
     $.#owed = new Set();
     $.#pages = [];
@@ -631,7 +633,6 @@ export default class LazyQueries {
   static #forget() {
     $.#failed = [];
     $.#limited = new Set();
-    $.#number = 1;
     $.#refused = new Map();
     $.#releases = 0;
     $.#sent = new Map();

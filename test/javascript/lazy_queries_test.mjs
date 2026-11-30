@@ -732,7 +732,7 @@ describe("LazyQueries", () => {
 
       assert.deepStrictEqual(posting.args, [
         ["token_1", {number: 1, replaces: []}, [subscribe("a")]],
-        ["token_2", {number: 1, replaces: []}, [subscribe("a")]],
+        ["token_2", {number: 2, replaces: []}, [subscribe("a")]],
       ]);
     });
 
@@ -817,6 +817,30 @@ describe("LazyQueries", () => {
       await settle();
 
       assert.equal(posting.callCount, 1);
+    });
+  });
+
+  describe("groupSession()", () => {
+    it("leaves the numbers of POSTs going on", async () => {
+      LazyQueries.show(shown("a"));
+      LazyQueries.started("token_1");
+      await settle();
+
+      LazyQueries.groupSession(true);
+      LazyQueries.show(shown("a", "b"));
+      await settle();
+
+      LazyQueries.started("token_2");
+      await settle();
+
+      assert.deepStrictEqual(
+        posting.args.map(([token, {number}]) => [token, number]),
+        [
+          ["token_1", 1],
+          ["token_1", 2],
+          ["token_2", 3],
+        ],
+      );
     });
   });
 
@@ -973,7 +997,7 @@ describe("LazyQueries", () => {
       assert.equal(replaces.at(-1), LazyQueries.MAX_REPLACED + 1);
     });
 
-    it("isn't named to the next session, whose numbers start over", async () => {
+    it("isn't named to the next session, whose numbers go on", async () => {
       posting.onFirstCall().resolves(null);
       posting.onSecondCall().resolves(null);
 
@@ -993,7 +1017,7 @@ describe("LazyQueries", () => {
         [
           ["token_1", 1, []],
           ["token_1", 2, [1]],
-          ["token_2", 1, []],
+          ["token_2", 3, []],
         ],
       );
     });
