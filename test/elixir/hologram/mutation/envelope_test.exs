@@ -17,6 +17,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
   alias Hologram.Test.Fixtures.Job.Module3, as: JobModule3
   alias Hologram.Test.Fixtures.Policy.Module2, as: PolicyModule2
 
+  @batch_id "4fXPgrMlrHtYA9xPEmAuCe"
   @granter_id "02y1zRviSAYGVwSyzxs4q9"
   @id "02y1zRviSAYGVwSyzxs4q7"
   @target_id "02y1zRviSAYGVwSyzxs4q8"
@@ -71,6 +72,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
 
   defp raw(writes) do
     %{
+      "batch_id" => @batch_id,
       "instance_id" => "i1",
       "replica_id" => "c1",
       "model_hash" => "h",
@@ -105,6 +107,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
       assert parse(raw([])) ==
                {:ok,
                 %Envelope{
+                  batch_id: @batch_id,
                   instance_id: "i1",
                   model_hash: "h",
                   replica_id: "c1",
@@ -432,6 +435,22 @@ defmodule Hologram.Mutation.EnvelopeTest do
                {:error, "write 0: a role grant's id is derived from the grant it names"}
     end
 
+    test "refuses a batch with no batch id" do
+      batch =
+        []
+        |> raw()
+        |> Map.delete("batch_id")
+
+      assert parse(batch) == {:error, "batch_id must be an entity id"}
+    end
+
+    test "refuses a batch id that is not an entity id" do
+      for value <- [nil, 1, "", "nope", @batch_id <> "0", "zzzzzzzzzzzzzzzzzzzzzz"] do
+        assert parse(%{raw([]) | "batch_id" => value}) ==
+                 {:error, "batch_id must be an entity id"}
+      end
+    end
+
     test "refuses an instance id that is not a string" do
       assert parse(%{raw([]) | "instance_id" => 1}) == {:error, "instance_id must be a string"}
     end
@@ -647,14 +666,16 @@ defmodule Hologram.Mutation.EnvelopeTest do
       assert {:refused, envelope, 0, _violations} = parse(batch)
 
       assert %Envelope{
+               batch_id: batch_id,
                instance_id: instance_id,
                model_hash: model_hash,
                replica_id: replica_id,
                seq: seq
              } = envelope
 
-      assert {instance_id, model_hash, replica_id, seq} ==
-               {batch["instance_id"], batch["model_hash"], batch["replica_id"], batch["seq"]}
+      assert {batch_id, instance_id, model_hash, replica_id, seq} ==
+               {batch["batch_id"], batch["instance_id"], batch["model_hash"], batch["replica_id"],
+                batch["seq"]}
     end
 
     test "still answers a date or datetime that isn't text as a bad request" do

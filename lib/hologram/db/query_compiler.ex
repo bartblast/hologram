@@ -2265,8 +2265,9 @@ defmodule Hologram.DB.QueryCompiler do
     {value_sql, column, new_params}
   end
 
-  defp direction_sql(:asc), do: "ASC"
-  defp direction_sql(:desc), do: "DESC"
+  defp direction_sql(:asc, _nullable?), do: "ASC"
+  defp direction_sql(:desc, true), do: "DESC NULLS LAST"
+  defp direction_sql(:desc, false), do: "DESC"
 
   # A definition's expression, read on the row the scope is about, as a value of the given column's
   # type.
@@ -2572,19 +2573,39 @@ defmodule Hologram.DB.QueryCompiler do
   # A sequence number orders by its raw column: the rows a term arranges hold only final ones (see
   # arranged_filter/1), where it is the masked value and an index serves it, and the order of the
   # rows a count counts can't change how many there are.
+  #
+  # NULL goes at the end, whether the sort is ascending or descending. Ascending already puts it
+  # there; descending says NULLS LAST only for a field that can be nil, since PostgreSQL serves an
+  # ORDER BY from an index only when their NULL placements match, even on a NOT NULL column, and the
+  # plain DESC lets the primary key and the other indexes serve a required field.
   defp order_clause(%{sort: []}, _scope, reversed_params), do: {"", reversed_params}
 
   defp order_clause(%{sort: entries}, scope, reversed_params) do
     {rendered_entries, new_params} =
       Enum.map_reduce(entries, reversed_params, fn {name, direction}, acc_params ->
         {keys_sql, next_params} = order_keys_sql(scope, name, acc_params)
+        nullable? = nullable_order_key?(scope.entity_mapping, name)
 
-        rendered_entry = Enum.map_join(keys_sql, ", ", &"#{&1} #{direction_sql(direction)}")
+        rendered_entry =
+          Enum.map_join(keys_sql, ", ", &"#{&1} #{direction_sql(direction, nullable?)}")
 
         {rendered_entry, next_params}
       end)
 
     {" ORDER BY " <> Enum.join(rendered_entries, ", "), new_params}
+  end
+
+  @doc false
+  # Whether the named field a sort orders by can be nil, by the entity's mapping: an attribute's or
+  # a reference's column says, a string's sort key companion included, which follows its
+  # attribute's column rather than its own nullable one since it's written with the value, and a
+  # derived field, which has no column, can always be nil.
+  @spec nullable_order_key?(map, atom) :: boolean
+  def nullable_order_key?(entity_mapping, name) do
+    case name_column(entity_mapping, name) do
+      nil -> true
+      column -> column.null
+    end
   end
 
   defp order_keys_sql(scope, name, reversed_params) do

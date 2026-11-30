@@ -100,8 +100,9 @@ defmodule Hologram.Sync.Frame do
   Builds the SSE event-stream chunk carrying a batch of deltas, with the place in the log they
   leave the client at.
 
-  The cursor is the client's to keep and hand back, never to read: what it is made of is the
-  reader's business, so its shape can change without the protocol changing.
+  The cursor is the client's to keep and hand back. It reads nothing in it but the seq at its front
+  (see `Hologram.Sync.Cursor`): the rest is the server's business, so its shape can change without
+  the protocol changing.
 
   The model hash is stamped once for the frame rather than once per delta, and it is the hash of
   the model the server runs. Every value in the frame was read from the rows as they stand, so a
@@ -124,9 +125,12 @@ defmodule Hologram.Sync.Frame do
   every row it may read numbered at or below it, so a number there tells it nothing it holds is
   missing below it, and a number above it may still be passed by a save that hasn't ended. Nil says
   nothing, as on every frame of a batch but its last, which a client cut off among them replays.
-  Each node works out its own, so a client keeps the highest it was told under one log id: a fill
-  under a new one (see `Hologram.Sync.Cursor`) starts it over, since the log's numbers may have
-  been given out again.
+  Each node works out its own, so a client keeps the highest it was told under one log id.
+
+  The log id (see `Hologram.DB.Oplog.log_id/0`) names the log the final sequence number and the
+  rows' numbers belong to, on every frame, whether or not it says how far they are final or names a
+  place. The numbers of another log may have been given out again in this one, so the number a
+  client was told under one log says nothing about the rows of another.
 
   The applied sequence number says how far the receiving replica's own writes are reflected in
   what this frame carries: every batch it sent up to that number has been applied to the rows the
@@ -146,14 +150,16 @@ defmodule Hologram.Sync.Frame do
           String.t() | nil,
           list(map),
           non_neg_integer | nil,
-          non_neg_integer | nil
+          non_neg_integer | nil,
+          String.t() | nil
         ) :: String.t()
-  def encode_deltas_envelope(id, cursor, deltas, applied_seq, final_seq) do
+  def encode_deltas_envelope(id, cursor, deltas, applied_seq, final_seq, log_id) do
     payload = %{
       applied_seq: applied_seq,
       cursor: cursor,
       deltas: group(deltas),
       final_seq: Codec.encode_wire(final_seq, :integer),
+      log_id: log_id,
       model_hash: Model.hash(),
       protocol_version: @protocol_version
     }
@@ -184,13 +190,14 @@ defmodule Hologram.Sync.Frame do
   without this a quiet app would keep everything it was sent and still have nowhere to resume
   from, and would be filled from nothing on its next visit.
 
-  It names the model the server runs, as a deltas frame does (see `encode_deltas_envelope/5`): a
+  It names the model the server runs, as a deltas frame does (see `encode_deltas_envelope/6`): a
   client caught up with nothing to be told receives no deltas frame.
 
   The final sequence number says how far the numbers the rows of the scope carry are final, as a
   deltas frame's does. Past what a JavaScript number holds exactly it travels as its decimal
   text, as the rows' numbers do (see `Hologram.DB.Codec.encode_wire/2`). A fill has one for all of it, read before its first type, so a marker for
   some types says it of those, and the rows a fill sends carry none until their type's marker.
+  The log id names the log it belongs to, as a deltas frame's does.
 
   Whether the marker names a place is about the CLIENT, not the scope. A first arrival holds a
   whole pot only once `:all` has been announced, so its types markers name none - the scope is
@@ -200,15 +207,17 @@ defmodule Hologram.Sync.Frame do
           integer,
           :all | {:types, list(module), non_neg_integer | nil},
           String.t() | nil,
-          non_neg_integer | nil
+          non_neg_integer | nil,
+          String.t() | nil
         ) :: String.t()
-  def encode_synced_envelope(id, scope, cursor, final_seq) do
+  def encode_synced_envelope(id, scope, cursor, final_seq, log_id) do
     payload =
       scope
       |> scope_payload()
       |> Map.merge(%{
         cursor: cursor,
         final_seq: Codec.encode_wire(final_seq, :integer),
+        log_id: log_id,
         model_hash: Model.hash(),
         protocol_version: @protocol_version
       })
@@ -231,7 +240,7 @@ defmodule Hologram.Sync.Frame do
 
   A resync a change of identity sends names the tag of the identity it is for (see
   `Hologram.Runtime.Session.identity_tag/1`), so a client that already followed that change from
-  `encode_identity_envelope/4` lets it pass instead of dropping its rows a second time.
+  `encode_identity_envelope/5` lets it pass instead of dropping its rows a second time.
   """
   @spec encode_resync_envelope(integer, atom, String.t() | nil) :: String.t()
   def encode_resync_envelope(id, reason, identity_tag \\ nil) do
@@ -248,6 +257,9 @@ defmodule Hologram.Sync.Frame do
   `Hologram.Runtime.Session.identity_tag/1`), with the user's row spelled the way a page carries its
   rows (see `Hologram.Template.Renderer.session_user_rows/1`), or nil when there's none to carry.
 
+  The log id names the log the row's numbers belong to, as a page names the one of its rows (see
+  `Hologram.Sync.FinalSeq.log_id/0`), or is nil when there's no row or its numbers come from no log.
+
   Sent on every stream of a session whose identity changed, whether or not it syncs, so that every
   tab hears it from its own stream, whichever tab leads its group. It carries no replica pair: each
   tab takes one from its next handshake, which mints a pair for it alone.
@@ -256,13 +268,15 @@ defmodule Hologram.Sync.Frame do
           integer,
           Server.identity_id() | nil,
           String.t() | nil,
-          map | nil
+          map | nil,
+          String.t() | nil
         ) :: String.t()
-  def encode_identity_envelope(id, user_id, identity_tag, user_rows) do
+  def encode_identity_envelope(id, user_id, identity_tag, user_rows, log_id) do
     payload =
       %{
         actor_entity_id: Auth.canonical_id(user_id),
         actor_user_id: Auth.owner_key(user_id),
+        log_id: log_id,
         protocol_version: @protocol_version
       }
       |> maybe_put_identity_tag(identity_tag)
@@ -344,6 +358,15 @@ defmodule Hologram.Sync.Frame do
   end
 
   @doc """
+  Returns whether the rows of the given entity type carry the server's verdicts, so that building a
+  put of one reads them (see `row_verdicts/2`).
+  """
+  @spec reads_verdicts?(module) :: boolean
+  def reads_verdicts?(entity_type) do
+    Policy.verdict_operations(entity_type) != [] and QueryCache.permission_checking?()
+  end
+
+  @doc """
   Returns the server's verdicts on the operations of the given row's type for the given user, as a
   put carries them (see `Hologram.Auth.verdicts/2`) - none when the build has no client checking
   permissions, which never reads one, or the server sends no verdict on the row's type (see
@@ -351,7 +374,7 @@ defmodule Hologram.Sync.Frame do
   """
   @spec row_verdicts(Hologram.Server.identity_id() | nil, struct) :: %{String.t() => boolean}
   def row_verdicts(actor_user_id, %entity_type{} = row) do
-    if Policy.verdict_operations(entity_type) != [] and QueryCache.permission_checking?() do
+    if reads_verdicts?(entity_type) do
       Auth.verdicts(actor_user_id, row)
     else
       %{}

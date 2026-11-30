@@ -5,6 +5,8 @@ defmodule Hologram.DB.EntityOperationsTest do
 
   alias Hologram.Auth.Context
   alias Hologram.Auth.RoleGrant
+  alias Hologram.DB
+  alias Hologram.DB.Authority
   alias Hologram.DB.Clock
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
@@ -13,6 +15,7 @@ defmodule Hologram.DB.EntityOperationsTest do
   alias Hologram.Entity.Metadata
   alias Hologram.Entity.Validator
   alias Hologram.MisuseError
+  alias Hologram.Query
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module10
   alias Hologram.Test.Fixtures.Entity.Module13
@@ -87,6 +90,19 @@ defmodule Hologram.DB.EntityOperationsTest do
       |> Base.encode64()
     end)
     |> binary_part(0, byte_count)
+  end
+
+  # The log's entries from the given position on, in order, as {type, authority, actor id}.
+  defp oplog_authorities_after(seq) do
+    statement =
+      ~s|SELECT "type", "authority", "actor_id" FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "seq" > $1 ORDER BY "seq"|
+
+    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, [seq])
+
+    Enum.map(rows, fn [type, authority, actor_id] ->
+      {type, authority, Codec.decode(actor_id, :id)}
+    end)
   end
 
   defp oplog_effects do
@@ -1131,6 +1147,46 @@ defmodule Hologram.DB.EntityOperationsTest do
       {:ok, %{rows: [[count]]}} = Connection.query(select_sql, [Codec.encode(entity.id, :id)])
 
       assert count == 0
+    end
+
+    test "records the creator's grants as such, beside the entity under the create's own authority" do
+      {:ok, user} =
+        %{email: "user_6@example.com"}
+        |> Module14.new()
+        |> create()
+
+      [{"put_entity", user_seq}] = effect_seqs(user.id)
+
+      {:ok, _resource} =
+        Context.with_actor(user.id, fn ->
+          Authority.with_authority(:rules, fn -> create(PolicyModule1.new()) end)
+        end)
+
+      assert oplog_authorities_after(user_seq) == [
+               {"Hologram.Test.Fixtures.Policy.Module1", "rules", user.id},
+               {"Hologram.Auth.RoleGrant", "creator_grant", user.id},
+               {"Hologram.Auth.RoleGrant", "creator_grant", user.id}
+             ]
+    end
+
+    test "records the creator's grants as such for a trusted create" do
+      {:ok, user} =
+        %{email: "user_7@example.com"}
+        |> Module14.new()
+        |> create()
+
+      [{"put_entity", user_seq}] = effect_seqs(user.id)
+
+      trusted_entity = Query.trust(PolicyModule1.new())
+
+      {:ok, _resource} =
+        Context.with_actor(user.id, fn -> DB.create(trusted_entity) end)
+
+      assert oplog_authorities_after(user_seq) == [
+               {"Hologram.Test.Fixtures.Policy.Module1", "trust", user.id},
+               {"Hologram.Auth.RoleGrant", "creator_grant", user.id},
+               {"Hologram.Auth.RoleGrant", "creator_grant", user.id}
+             ]
     end
   end
 

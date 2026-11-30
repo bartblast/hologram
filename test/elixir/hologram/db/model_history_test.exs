@@ -1,0 +1,192 @@
+defmodule Hologram.DB.ModelHistoryTest do
+  use Hologram.Test.DatabaseCase, async: true
+
+  import Hologram.DB.ModelHistory
+
+  alias Hologram.DB.Connection
+  alias Hologram.Entity.Model
+  alias Hologram.Migrator
+  alias Hologram.Test.Fixtures.Entity.Module13
+  alias Hologram.Test.Fixtures.Entity.Module14
+  alias Hologram.Test.Fixtures.Entity.Module2
+  alias Hologram.Test.Fixtures.Role.Module1, as: RoleModule1
+
+  # The suite's own model is recorded when its database is built, so the tests record others.
+  defp model, do: Model.from_modules([Module13, Module14, Module2], [RoleModule1])
+
+  defp rows(hash) do
+    statement = """
+    SELECT "hologram_version", "recorded_at" FROM "hologram_system"."model" WHERE "hash" = $1
+    """
+
+    {:ok, %{rows: rows}} = Connection.query(statement, [hash])
+
+    rows
+  end
+
+  describe "fetch_migrations/0" do
+    test "returns the recorded migrations ordered by version" do
+      ops = [%{op: :create_entity, entity: MyApp.Task, line: 4}]
+      later = %{version: "20260813142237", ops: [], source: "later"}
+      earlier = %{version: "20260813091522", ops: ops}
+
+      Migrator.record_applied(later, ~U[2026-08-13 14:30:00.000000Z], "0.6.0", model())
+      Migrator.record_applied(earlier, ~U[2026-08-13 09:30:00.000000Z], "0.5.0", Model.empty())
+
+      assert fetch_migrations() == [
+               %{
+                 applied_at: ~U[2026-08-13 09:30:00.000000Z],
+                 hologram_version: "0.5.0",
+                 model_hash: Model.hash(Model.empty()),
+                 ops: ops,
+                 source: nil,
+                 version: "20260813091522"
+               },
+               %{
+                 applied_at: ~U[2026-08-13 14:30:00.000000Z],
+                 hologram_version: "0.6.0",
+                 model_hash: Model.hash(model()),
+                 ops: [],
+                 source: "later",
+                 version: "20260813142237"
+               }
+             ]
+    end
+
+    test "returns the ops of a compiled migration as it holds them, with a regex as a tuple" do
+      module =
+        compile_migration("20260813091522", """
+        rename_entity Hologram.Test.ModelHistoryGone.Old, Hologram.Test.ModelHistoryGone.New
+        delete_entity Hologram.Test.ModelHistoryGone.Archive
+
+        change_entity Hologram.Test.ModelHistoryGone.New do
+          rename_attribute :name, :title
+          add_attribute :code, :string, optional: true, format: ~r/^[A-Z]+$/i
+          add_attribute :due_on, :date, default: ~D[2026-08-13]
+          add_attribute :rank, :integer, backfill: 7
+          add_attribute :label, :string, backfill: coalesce(title, "none")
+          add_attribute :slug, :string, backfill: fn title -> String.downcase(title) end
+        end
+        """)
+
+      %{ops: ops} = migration = module.__hologram_migration__()
+
+      Migrator.record_applied(migration, DateTime.utc_now(), "0.5.0", Model.empty())
+
+      # A module of its own per compile, so it's gone like the one of a removed file.
+      :code.purge(module)
+      :code.delete(module)
+
+      assert [%{ops: read_ops}] = fetch_migrations()
+
+      expected_ops =
+        Enum.map(ops, fn
+          %{name: :code} = op ->
+            %{op | opts: [optional: true, format: {:regex, "^[A-Z]+$", [:caseless]}]}
+
+          op ->
+            op
+        end)
+
+      assert read_ops == expected_ops
+      assert Enum.map(read_ops, & &1.line) == [4, 5, 8, 9, 10, 11, 12, 13]
+
+      assert [%{term: {:function, ^module, _name, [:title]}}] =
+               for(%{name: :slug, opts: opts} <- read_ops, do: opts[:backfill])
+    end
+
+    test "returns an empty list for a database with no recorded migration" do
+      assert fetch_migrations() == []
+    end
+  end
+
+  describe "fetch_model/1" do
+    test "returns the recorded model with the Hologram version that shaped it" do
+      record_model(model(), "0.5.0")
+
+      model_hash = Model.hash(model())
+
+      assert {:ok, %{hologram_version: "0.5.0", model: read_model} = fetched} =
+               fetch_model(model_hash)
+
+      assert fetched == %{hologram_version: "0.5.0", model: model()}
+      assert Model.hash(read_model) == model_hash
+    end
+
+    test "returns a model naming modules that don't exist" do
+      missing_model = %{
+        Model.empty()
+        | entities: %{
+            Hologram.Test.ModelHistoryMissing => %{
+              attributes: [{:title, :string, [format: {:regex, "@", [:caseless]}]}],
+              relationships: [],
+              roles: [],
+              uniques: []
+            }
+          }
+      }
+
+      record_model(missing_model, "0.5.0")
+
+      assert {:ok, %{model: ^missing_model}} = fetch_model(Model.hash(missing_model))
+    end
+
+    test "returns :error for a hash no model is recorded under" do
+      assert fetch_model("unknown") == :error
+    end
+
+    test "returns the suite's own model, which building its database recorded" do
+      assert fetch_model(Model.hash()) ==
+               {:ok,
+                %{
+                  hologram_version: to_string(Application.spec(:hologram, :vsn)),
+                  model: Model.current()
+                }}
+    end
+  end
+
+  describe "record_model/2" do
+    test "records the model under its hash" do
+      assert record_model(model(), "0.5.0") == :ok
+
+      assert {:ok, %{model: read_model}} = fetch_model(Model.hash(model()))
+      assert read_model == model()
+    end
+  end
+
+  describe "record_model/3" do
+    test "records the model under the given hash, with the time" do
+      model_hash = Model.hash(model())
+
+      assert record_model(model_hash, model(), "0.5.0") == :ok
+
+      assert [["0.5.0", %DateTime{}]] = rows(model_hash)
+    end
+
+    test "leaves a recorded hash as it is" do
+      model_hash = Model.hash(model())
+
+      record_model(model_hash, model(), "0.5.0")
+      recorded = rows(model_hash)
+
+      assert record_model(model_hash, model(), "0.6.0") == :ok
+
+      assert rows(model_hash) == recorded
+      assert {:ok, %{hologram_version: "0.5.0"}} = fetch_model(model_hash)
+    end
+
+    test "rolls back with the caller's transaction" do
+      model_hash = Model.hash(model())
+
+      assert {:error, :undo} =
+               Connection.transaction(fn ->
+                 record_model(model_hash, model(), "0.5.0")
+                 assert {:ok, _fetched} = fetch_model(model_hash)
+
+                 Connection.rollback(:undo)
+               end)
+
+      assert fetch_model(model_hash) == :error
+    end
+  end
+end

@@ -8,10 +8,11 @@ defmodule HologramFeatureTests.WriteQueueTest do
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.WriteQueuePage
 
-  # What the browser does with a write it could not deliver, across a page load. The lever in
-  # every scenario is `hold_mutation_requests/1`: it parks the batch's request on the page that
-  # made it, and a reload takes that page - and the parked request - with it. Whatever reaches the
-  # server afterwards was taken up by the NEXT page load, out of the browser's own store.
+  # What the browser does with a write it could not deliver, or whose answer it never got, across a
+  # page load. The lever in every scenario but the resent writes, which hold the answer instead, is
+  # `hold_mutation_requests/1`: it parks the batch's request on the page that made it, and a reload
+  # takes that page - and the parked request - with it. Whatever reaches the server afterwards was
+  # taken up by the NEXT page load, out of the browser's own store.
   #
   # Todo references nothing, so it truncates alone. User is deliberately NOT truncated: it is
   # referenced by other tables, and the sign-in commands find their user by email, so one left by
@@ -37,6 +38,53 @@ defmodule HologramFeatureTests.WriteQueueTest do
         {:cont, todos}
       end
     end)
+  end
+
+  # The resend went out under another identity than the first send, and was answered. Only a mounted
+  # page counts: before its mount a page presents the pair it was rendered with, and only the mount
+  # takes up the stored one, so that a page presenting another pair then had the stored one refused.
+  defp await_resent(session, first_replica_id) do
+    session
+    |> await_script("""
+    return globalThis.Hologram?.mountedPage === "#{inspect(WriteQueuePage)}" &&
+      globalThis.Hologram.durability.replicaId() !== "#{first_replica_id}";
+    """)
+    |> await_pending_writes(0)
+  end
+
+  # A create applied a second time names a row the server holds already, so it would be refused.
+  defp assert_created_once(session, first_replica_id) do
+    session
+    |> assert_has(css("#todos li", count: 1))
+    |> assert_text(css("#todos"), "alpha 0")
+
+    assert [%Todo{title: "alpha", votes: 0}] = DB.read(Todo)
+
+    assert_recorded_once(session, first_replica_id)
+  end
+
+  defp assert_recorded_once(session, first_replica_id) do
+    assert_script_result(session, "return globalThis.Hologram.writes.rejected();", [])
+
+    assert [%{seq: 1, result: %{"status" => "confirmed"}}] =
+             mutation_record_rows(first_replica_id)
+
+    assert mutation_record_rows(replica_id(session)) == []
+  end
+
+  # Every vote is a move, so one applied or shown a second time reads as 2.
+  defp assert_voted_once(session, first_replica_id) do
+    assert_text(session, css("#todos"), "alpha 1")
+
+    assert [%Todo{votes: 1}] = DB.read(Todo)
+
+    assert_recorded_once(session, first_replica_id)
+  end
+
+  defp create_alpha do
+    %{title: "alpha"}
+    |> Todo.new()
+    |> DB.create!()
   end
 
   defp replica_id(session) do
@@ -90,6 +138,54 @@ defmodule HologramFeatureTests.WriteQueueTest do
     assert [%Todo{title: "alpha"}] = await_server_todos(1)
   end
 
+  # A proxy in front of the server can have a limit lower than the server's, and answers for it. The
+  # writes behind the refused batch must still go out, so the second one is made while the first is
+  # held.
+  feature "refuses a batch answered with a 413 and sends the writes behind it", %{
+    session: session
+  } do
+    session =
+      session
+      |> visit(WriteQueuePage)
+      |> await_local_fill()
+      |> refuse_next_batch_as_too_large()
+      |> hold_mutation_requests()
+      |> click(button("Create alpha"))
+      |> assert_text(css("#todos"), "alpha 0")
+      |> click(button("Create gamma"))
+      |> assert_text(css("#todos"), "gamma 0")
+      |> await_pending_writes(2)
+      |> release_mutations()
+
+    assert [%{"reason" => ":batch_too_large", "seq" => 1, "write" => nil}] =
+             await_rejected_writes(session)
+
+    session
+    |> await_pending_writes(0)
+    |> assert_text(css("#todos"), "gamma 0")
+
+    refute_text(session, css("#todos"), "alpha")
+
+    assert [%Todo{title: "gamma"}] = await_server_todos(1)
+  end
+
+  # The action's only write is over the limit, so nothing of it is kept: no row, and no batch to send.
+  feature "refuses a write over the batch limit in the action and sends the next one", %{
+    session: session
+  } do
+    session
+    |> visit(WriteQueuePage)
+    |> await_local_fill()
+    |> click(button("Create oversized"))
+    |> assert_text(css("#result"), ~r/^this action's writes are too big to send: \d+ bytes/)
+    |> refute_has(css("#todos li"))
+    |> await_pending_writes(0)
+    |> click(button("Create alpha"))
+    |> assert_text(css("#todos"), "alpha 0")
+
+    assert [%Todo{title: "alpha"}] = await_server_todos(1)
+  end
+
   # A refusal that lands on a page that did not make the write. Uniqueness is a question about rows
   # the client does not hold, so the create passes in the browser, is stored, and is refused only
   # when the NEXT page load sends it - and that page has to roll back a row it restored from the
@@ -128,6 +224,136 @@ defmodule HologramFeatureTests.WriteQueueTest do
 
     assert [%{seq: 1, result: %{"status" => "rejected"}}] =
              mutation_record_rows(replica_id(session))
+  end
+
+  # A batch the server applied, resent under a new identity because the answer never came and the
+  # old identity is refused. A visitor's identity is bound to the session, so it goes with the
+  # session's cookie.
+  feature "counts a visitor's vote once when the session is gone by its resend", %{
+    session: session
+  } do
+    create_alpha()
+
+    session =
+      session
+      |> visit(WriteQueuePage)
+      |> await_local_fill()
+      |> assert_text(css("#todos"), "alpha 0")
+      |> hold_mutation_answers()
+      |> click(button("Vote"))
+      |> assert_text(css("#todos"), "alpha 1")
+
+    await_server_votes(1)
+
+    first_replica_id = replica_id(session)
+
+    session
+    |> await_pending_writes(1)
+    |> await_durable_writes()
+    |> delete_session_cookie()
+    |> reload()
+    |> await_resent(first_replica_id)
+    |> assert_voted_once(first_replica_id)
+  end
+
+  # The same for a signed-in user, whose identity stops being accepted when the server's secret key
+  # changes. The spoiled token stands in for that: the server refuses both the same way.
+  feature "counts a user's vote once when the identity is refused by its resend", %{
+    session: session
+  } do
+    create_alpha()
+
+    session =
+      session
+      |> visit(WriteQueuePage)
+      |> click(button("Log in as Alice"))
+      |> assert_text(css("#result"), "logged_in_alice")
+      |> reload()
+      |> assert_page(WriteQueuePage)
+      |> await_local_fill()
+      |> assert_text(css("#todos"), "alpha 0")
+      |> hold_mutation_answers()
+      |> click(button("Vote"))
+      |> assert_text(css("#todos"), "alpha 1")
+
+    await_server_votes(1)
+
+    first_replica_id = replica_id(session)
+
+    session
+    |> await_pending_writes(1)
+    |> await_durable_writes()
+    |> corrupt_stored_replica_token()
+    |> reload()
+    |> await_resent(first_replica_id)
+    |> assert_voted_once(first_replica_id)
+  end
+
+  # The answer to the resend must not put the write into rows that hold it already, when nothing
+  # ever told the page that the batch landed. The first page's stream is cut before the vote, so no
+  # frame of the first identity marks the stored batch. The second page gets the voted row from its
+  # render or its stream while the answer is held, and then shows the vote twice, which is accepted
+  # until the answer comes - and proves the row was there first.
+  feature "counts a vote once when its row arrives before the answer to its resend", %{
+    session: session
+  } do
+    create_alpha()
+
+    session =
+      session
+      |> visit(WriteQueuePage)
+      |> await_local_fill()
+      |> assert_text(css("#todos"), "alpha 0")
+      |> await_durable_writes()
+      |> hold_sync_frames()
+
+    session
+    |> current_instance_id()
+    |> simulate_sse_disconnect()
+
+    session
+    |> hold_mutation_answers()
+    |> click(button("Vote"))
+    |> assert_text(css("#todos"), "alpha 1")
+
+    await_server_votes(1)
+
+    first_replica_id = replica_id(session)
+
+    session
+    |> await_pending_writes(1)
+    |> await_durable_writes()
+    |> hold_resent_answers_on_load(first_replica_id)
+    |> delete_session_cookie()
+    |> reload()
+    |> await_script("return globalThis.__hologramMutationGate?.holding === true;")
+    |> assert_text(css("#todos"), "alpha 2")
+    |> release_mutations()
+    |> await_resent(first_replica_id)
+    |> assert_voted_once(first_replica_id)
+  end
+
+  # A create resent like the visitor's vote. Applied again, it would be refused, its row being there.
+  feature "keeps a visitor's create when the session is gone by its resend", %{session: session} do
+    session =
+      session
+      |> visit(WriteQueuePage)
+      |> await_local_fill()
+      |> hold_mutation_answers()
+      |> click(button("Create alpha"))
+      |> assert_text(css("#todos"), "alpha 0")
+
+    assert [%Todo{title: "alpha"}] = await_server_todos(1)
+
+    first_replica_id = replica_id(session)
+
+    session
+    |> await_pending_writes(1)
+    |> await_durable_writes()
+    |> delete_session_cookie()
+    |> reload()
+    |> await_resent(first_replica_id)
+    |> assert_created_once(first_replica_id)
   end
 
   # The whole point of the queue, in one round trip: the write outlives the page that made it, is

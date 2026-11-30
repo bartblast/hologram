@@ -14,6 +14,7 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Server
   alias Hologram.Server.Broadcast
   alias Hologram.Server.Metadata
+  alias Hologram.Sync.FinalSeq
   alias Hologram.Template.Renderer
   alias Hologram.Template.TrustedHTML
   alias Hologram.Test.Fixtures.Entity.Module15, as: ServerOnlyEntity
@@ -3228,6 +3229,8 @@ defmodule Hologram.Template.RendererTest do
                :page_params,
                :sync_count_types,
                :sync_counts,
+               :sync_log_id,
+               :sync_point,
                :sync_rows
              ]
 
@@ -3238,6 +3241,58 @@ defmodule Hologram.Template.RendererTest do
       assert mount_data.sync_counts == %{}
       assert mount_data.sync_rows == %{}
       assert %{"page" => %{module: Module48}} = mount_data.component_registry
+    end
+
+    # The browser tells from it whether the place it stored is past what the render read, so it is
+    # the limit the render's queries read under, as text a JavaScript number can't round.
+    test "carries the final limit the render read under as the sync point" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module48,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      %{mount_data: mount_data} =
+        FinalSeq.with_pinned(9_007_199_254_740_993, fn ->
+          render_page(Module48, @params, @server, @opts)
+        end)
+
+      assert mount_data.sync_point == "9007199254740993"
+    end
+
+    # A point says nothing of another log, so the browser reads it by the log the page names.
+    test "carries the id of the log the sync point is from" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module48,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      log_id = "0123456789abcdef0123456789abcdef"
+
+      %{mount_data: mount_data} =
+        FinalSeq.with_pinned(4_216, log_id, fn ->
+          render_page(Module48, @params, @server, @opts)
+        end)
+
+      assert mount_data.sync_log_id == log_id
+      assert mount_data.sync_point == "4216"
+    end
+
+    test "carries no log id when the sync point comes from no log" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module48,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      %{mount_data: mount_data} =
+        FinalSeq.with_pinned(4_216, fn ->
+          render_page(Module48, @params, @server, @opts)
+        end)
+
+      assert mount_data.sync_log_id == nil
+      assert mount_data.sync_point == "4216"
     end
   end
 

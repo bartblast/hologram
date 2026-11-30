@@ -38,12 +38,14 @@ defmodule HologramClusterTests.OldBatchTest do
     %{boot_data: Jason.decode!(boot_data_json), cookie: cookie}
   end
 
-  # Posts the writes as a tab of the old model does, and returns the answer.
+  # Posts the writes as a tab of the old model does, and returns the answer, without the log its
+  # rows are numbered by, which a peer may or may not know yet.
   defp post_old_batch(peer, writes) do
     %{boot_data: boot_data, cookie: cookie} = load_tab(peer)
 
     batch = %{
       "actor_user_id" => nil,
+      "batch_id" => Entity.generate_id(),
       "instance_id" => boot_data["instanceId"],
       "model_hash" => recorded_hash(@old_version),
       "replica_id" => boot_data["replicaId"],
@@ -60,7 +62,9 @@ defmodule HologramClusterTests.OldBatchTest do
 
     assert response.status == 200
 
-    Jason.decode!(response.body)
+    response.body
+    |> Jason.decode!()
+    |> Map.delete("log_id")
   end
 
   # The migration applies to rows written under the old model, so they're put in as that model's

@@ -15,8 +15,10 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Compiler.IR
   alias Hologram.Component
   alias Hologram.DB.Codec
+  alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.Protocol
   alias Hologram.Entity
   alias Hologram.Entity.Derived
   alias Hologram.Query
@@ -24,6 +26,7 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Realtime
   alias Hologram.Reflection
   alias Hologram.Server
+  alias Hologram.Sync.Catchup
   alias Hologram.Template.Parser
   alias Hologram.Template.Renderer
   alias Hologram.Template.Renderer.Env
@@ -390,6 +393,18 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Sets the given sync limits for the length of the test and goes back to the fixed ones after it.
+
+  The limits are one value for the whole node, so a test that sets them cannot be async.
+  """
+  @spec put_sync_limits(keyword) :: :ok
+  def put_sync_limits(limits) do
+    :ok = Catchup.put_limits(limits)
+
+    ExUnit.Callbacks.on_exit(fn -> Catchup.put_limits([]) end)
+  end
+
+  @doc """
   Generates a unique random atom.
   """
   @spec random_atom() :: atom
@@ -485,6 +500,56 @@ defmodule Hologram.Test.Helpers do
         Exception.blame(:error, unquote(error), unquote(stacktrace))
 
       Exception.message(error_with_blame)
+    end
+  end
+
+  @doc """
+  Runs the given function with the calling process's queries routed to a pool that turns every
+  checkout away, and returns what it returns.
+
+  The pool has one connection, held by another process for as long as the function runs, and gives
+  up on a checkout after a millisecond, so each query answers
+  `{:error, %DBConnection.ConnectionError{reason: :queue_timeout}}`, the way an overloaded pool
+  does. The routing leaves the test's sandbox for the function's duration.
+  """
+  @spec run_on_refusing_pool((-> result)) :: result when result: any
+  def run_on_refusing_pool(fun) do
+    opts = Config.connection_opts(pool_size: 1, queue_interval: 1, queue_target: 1)
+    {:ok, pool} = Protocol.start_link(opts)
+
+    # A checkout made before the connection is up waits in the queue, so it could be turned away
+    # for that alone. Once one succeeds, the only reason left is the holder.
+    wait_until(fn -> match?({:ok, _result}, Postgrex.query(pool, "SELECT 1", [])) end)
+
+    test_pid = self()
+
+    holder =
+      spawn_link(fn ->
+        DBConnection.run(pool, fn _connection ->
+          send(test_pid, {:refusing_pool_held, self()})
+
+          receive do
+            :release -> :ok
+          end
+        end)
+      end)
+
+    receive do
+      {:refusing_pool_held, ^holder} -> :ok
+    end
+
+    try do
+      Connection.with_connection(pool, fun)
+    after
+      # Stopped only once the holder has checked its connection back in and gone.
+      ref = Process.monitor(holder)
+      send(holder, :release)
+
+      receive do
+        {:DOWN, ^ref, :process, ^holder, _reason} -> :ok
+      end
+
+      GenServer.stop(pool)
     end
   end
 

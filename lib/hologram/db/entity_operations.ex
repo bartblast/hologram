@@ -12,6 +12,7 @@ defmodule Hologram.DB.EntityOperations do
   alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.KernelUtils
   alias Hologram.DB
+  alias Hologram.DB.Authority
   alias Hologram.DB.Clock
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
@@ -82,9 +83,7 @@ defmodule Hologram.DB.EntityOperations do
             # The grants ride in the create's own transaction rather than opening one each -
             # a row never exists without its creator's roles, and a nested transaction per
             # grant would be a savepoint per grant once transactions nest.
-            entity
-            |> creator_grants()
-            |> Enum.each(&insert_if_absent/1)
+            insert_creator_grants(entity)
 
             stamped_entity
           end)
@@ -219,6 +218,10 @@ defmodule Hologram.DB.EntityOperations do
   # With lock: :no_key_update it is read FOR NO KEY UPDATE, the lock an update of columns other than
   # the key takes anyway: held like :update's, except that a row being inserted with a reference to
   # this one does not wait for it, nor this read for that insert.
+  #
+  # With lock: :key_share it is read FOR KEY SHARE, the lock an insert's foreign key check takes on
+  # the row it references: the row can't be deleted or have its key changed until the transaction
+  # ends, while an update of its other columns goes ahead.
   @doc false
   @spec get(module, String.t(), keyword) :: struct | nil
   # sobelow_skip ["SQL.Query"]
@@ -937,6 +940,13 @@ defmodule Hologram.DB.EntityOperations do
     Enum.join(values, ", ")
   end
 
+  # The grants rest on the granted_to: :creator declaration, whatever let the create itself through.
+  defp insert_creator_grants(entity) do
+    grants = creator_grants(entity)
+
+    Authority.with_authority(:creator_grant, fn -> Enum.each(grants, &insert_if_absent/1) end)
+  end
+
   defp insert_if_absent(entity) do
     # The framework writes its own grants through this path, so an invalid one is a broken
     # invariant rather than something a caller can answer - it raises where create/1 returns.
@@ -1012,6 +1022,8 @@ defmodule Hologram.DB.EntityOperations do
   # One clause per mode and none for anything else, so a misspelled mode fails to match rather
   # than reading the row without a lock.
   defp lock_clause(nil), do: ""
+
+  defp lock_clause(:key_share), do: " FOR KEY SHARE"
 
   defp lock_clause(:no_key_update), do: " FOR NO KEY UPDATE"
 

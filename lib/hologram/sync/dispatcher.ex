@@ -91,14 +91,16 @@ defmodule Hologram.Sync.Dispatcher do
   at the edge as it stands would skip the effects the last one was reading. It is optional: without
   one the edge lives in this process alone, and dies with it.
 
-  `:publish` is called with the seq every number at or below which is final, each time the place
-  moves, so that queries can tell a final number from one a running save may yet be ordered below
-  (see `Hologram.Sync.FinalSeq`). A round that moves the limit publishes it before the handler is
-  called, so a session joining too late to be in the round's list reads it as it joins. A
-  dispatcher resuming publishes its place or the limit published before it, whichever is higher,
-  so a restart in the middle of a round never lowers it. It is called with 0 when the dispatcher
-  starts with nowhere to resume from and once a loss is found. It is optional, and does nothing
-  unless given: only the node's own dispatcher publishes.
+  `:publish` is called with the seq every number at or below which is final, and the id of the log
+  it was worked out in (see `Hologram.DB.Oplog.log_id/0`), each time the place moves or the id is
+  first known, so that queries can tell a final number from one a running save may yet be ordered
+  below (see `Hologram.Sync.FinalSeq`). A round that moves the limit publishes it before the
+  handler is called, so a session joining too late to be in the round's list reads it as it joins.
+  A dispatcher resuming publishes its place or the limit published before it, whichever is higher,
+  with the id remembered beside the place, so a restart in the middle of a round never lowers it.
+  It is called with 0 and nil when the dispatcher starts with nowhere to resume from and once a
+  loss is found. It is optional, and does nothing unless given: only the node's own dispatcher
+  publishes.
 
   `:published` reads the limit last published on this node, which a dispatcher resuming publishes
   again when it is above its place. It is optional, and reads 0 unless given.
@@ -134,8 +136,10 @@ defmodule Hologram.Sync.Dispatcher do
       on_loss: Keyword.get(opts, :on_loss, fn -> :ok end),
       poll_interval_ms: Keyword.get(opts, :poll_interval_ms, @default_poll_interval_ms),
       prepared_since: nil,
-      publish: Keyword.get(opts, :publish, fn _seq -> :ok end),
+      publish: Keyword.get(opts, :publish, fn _seq, _log_id -> :ok end),
       published: Keyword.get(opts, :published, fn -> 0 end),
+      # The log id last published with the seq.
+      published_log_id: nil,
       # The seq last published, which nothing short of a loss publishes below.
       published_seq: 0,
       # The id of the log the place is in, taken from the first round's run when the place isn't
@@ -173,9 +177,9 @@ defmodule Hologram.Sync.Dispatcher do
     # publishes 0. So does a limit a round published before it put the place and then crashed: a
     # loss clears the edge before it publishes 0, so a place resumed is from the same log. Nothing
     # to resume from leaves no number final until the first round's limit.
-    resumed = publish_resumed(state, cursor)
+    resumed = publish_resumed(%{state | cursor: cursor, log_id: log_id})
 
-    {:noreply, resume(%{resumed | cursor: cursor, log_id: log_id})}
+    {:noreply, resume(resumed)}
   end
 
   @impl GenServer
@@ -446,35 +450,34 @@ defmodule Hologram.Sync.Dispatcher do
 
   defp resume(state), do: dispatch(state)
 
+  defp publish(state, seq, log_id) do
+    state.publish.(seq, log_id)
+
+    %{state | published_log_id: log_id, published_seq: seq}
+  end
+
   # A seq at or below the one last published is final already, so only a higher one is published:
   # a round without a limit yet, as one resumed has, keeps its place, which can be below the limit
-  # published before it.
-  defp publish_above(%{published_seq: published_seq} = state, seq) when seq <= published_seq,
-    do: state
+  # published before it. The first publish under an id goes out even when the seq isn't higher, as
+  # for an empty log, whose limit is 0, so that the id goes out.
+  defp publish_above(
+         %{log_id: log_id, published_log_id: log_id, published_seq: published_seq} = state,
+         seq
+       )
+       when seq <= published_seq,
+       do: state
 
-  defp publish_above(state, seq) do
-    state.publish.(seq)
+  defp publish_above(state, seq), do: publish(state, max(seq, state.published_seq), state.log_id)
 
-    %{state | published_seq: seq}
-  end
-
-  defp publish_none(state) do
-    state.publish.(0)
-
-    %{state | published_seq: 0}
-  end
+  defp publish_none(state), do: publish(state, 0, nil)
 
   # The place's seq is final: the place is the limit, or a cursor above it every save at or below
   # which was read. So is the limit published before it, which a dispatcher that crashed after
   # publishing it and before putting its place leaves above the place.
-  defp publish_resumed(state, nil), do: publish_none(state)
+  defp publish_resumed(%{cursor: nil} = state), do: publish_none(state)
 
-  defp publish_resumed(state, {seq, _tx, _at}) do
-    resumed_seq = max(seq, state.published.())
-
-    state.publish.(resumed_seq)
-
-    %{state | published_seq: resumed_seq}
+  defp publish_resumed(%{cursor: {seq, _tx, _at}} = state) do
+    publish(state, max(seq, state.published.()), state.log_id)
   end
 
   defp remembered(nil), do: {nil, nil}

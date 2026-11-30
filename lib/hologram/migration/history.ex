@@ -429,9 +429,9 @@ defmodule Hologram.Migration.History do
     statement =
       ~s(SELECT "version", "model_hash", "applied_at" FROM "#{Mapper.system_schema()}"."migration")
 
-    # A read the database fails raises, as every other read starting a stream does: the stream
-    # ends and the browser greets again, where an answer of `:error` would tell it never to expect
-    # sync from this page.
+    # A read the database fails raises: the stream ends and the browser greets again, where an
+    # answer of `:error` would tell it never to expect sync from this page. A read the pool turns
+    # away ends it quietly (see `Hologram.Realtime.SSE.check_handshake/1`).
     case Connection.query(statement) do
       {:ok, %Postgrex.Result{rows: rows}} ->
         recorded = Map.new(rows, fn [version, model_hash, _at] -> {version, model_hash} end)

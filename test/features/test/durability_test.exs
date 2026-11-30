@@ -141,6 +141,55 @@ defmodule HologramFeatureTests.DurabilityTest do
     assert [%Todo{votes: 2}] = DB.read(Todo)
   end
 
+  # The batch's delete is lost, so a tab loading later takes it up again, and the frame carrying
+  # its move is stored only after the tab that sent it let go of it. What keeps the later tab from
+  # folding the move over a row that already holds it is the mark that frame stores on the batch's
+  # record, in the same transaction as the row.
+  #
+  # The gate is armed on a fresh stream, and the vote's frame is held behind the reconnect's marker
+  # until the answer is in. The later tab is a second one rather than a reload: a reload would send
+  # the batch again, and the server's answer would correct what it shows. The first tab leads and
+  # settled the batch, so it never sends it again (see Batches.adopt), and the later tab goes on
+  # showing what it took up from the store.
+  feature "counts a moved counter once when its delete is lost and its frame lands after the answer",
+          %{session: session} do
+    filled =
+      session
+      |> visit(ActionWritesPage)
+      |> click(button("Add one todo"))
+      |> assert_text(css("#todos"), "alpha 0")
+
+    assert [%Todo{votes: 0}] = await_server_todos(1)
+
+    held =
+      filled
+      |> await_pending_writes(0)
+      |> await_durable_writes()
+      |> hold_sync_frames()
+
+    simulate_sse_disconnect(current_instance_id(held))
+
+    answered =
+      held
+      |> await_held_all_marker()
+      |> drop_queue_deletes()
+      |> click(button("Vote"))
+      |> assert_text(css("#todos"), "alpha 1")
+      |> await_pending_writes(0)
+
+    assert %Todo{votes: 1} = await_server_votes(1)
+
+    answered
+    |> await_held(~s(event.type === "sync_deltas"))
+    |> release_sync_frames()
+    |> await_durable_writes()
+    |> open_tab(ActionWritesPage)
+    |> await_pending_writes(1)
+    |> assert_text(css("#todos"), "alpha 1")
+
+    assert [%Todo{votes: 1}] = DB.read(Todo)
+  end
+
   # There is deliberately no feature here for the place a returning client resumes from, and the
   # reason is worth keeping: nothing a browser can be asked would discriminate. The completeness
   # marker now hands over a place on every connect, a first arrival included, so a client that

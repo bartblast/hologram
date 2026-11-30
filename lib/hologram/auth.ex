@@ -6,6 +6,7 @@ defmodule Hologram.Auth do
   alias Hologram.Auth.Context
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB
+  alias Hologram.DB.Authority
   alias Hologram.DB.Clock
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
@@ -115,8 +116,9 @@ defmodule Hologram.Auth do
   and hasn't written yet, a check on, or delegating to, a row the browser created that the server
   hasn't sent back with its verdicts, a check about another user, or about a visitor in a signed-in
   session, a check while a write of the browser's the server hasn't answered names a type the
-  operation's rules read, and a rule delegating `:create` to a row whose create rules read a row the
-  browser doesn't hold.
+  operation's rules read, a check on a row held from before the rules changed, until sync sends it
+  again, and a rule delegating `:create` to a row whose create rules read a row the browser doesn't
+  hold.
   """
   @spec can?(struct | Server.identity_id() | nil, atom | {atom, atom | list(atom)}, struct) ::
           boolean
@@ -301,7 +303,11 @@ defmodule Hologram.Auth do
 
         granter_id = if not trust?, do: Context.actor_entity_id()
 
-        write_grant(user_id, entity_type, entity_id, role, granter_id)
+        trust?
+        |> claimed_authority()
+        |> Authority.with_authority(fn ->
+          write_grant(user_id, entity_type, entity_id, role, granter_id)
+        end)
       end)
 
     :ok
@@ -332,11 +338,16 @@ defmodule Hologram.Auth do
   def apply_grant_write(%RoleGrant{} = grant, actor_user_id, created_rows) do
     entity_type = RoleGrant.entity_type(grant.entity_type)
 
-    if not creator_grant?(grant, entity_type, actor_user_id, created_rows) do
-      check_grant!(gate_entity(entity_type, grant.entity_id), grant.role, actor_user_id)
-    end
+    authority =
+      if creator_grant?(grant, entity_type, actor_user_id, created_rows) do
+        :creator_grant
+      else
+        check_grant!(gate_entity(entity_type, grant.entity_id), grant.role, actor_user_id)
 
-    EntityOperations.create_if_absent(grant)
+        :rules
+      end
+
+    Authority.with_authority(authority, fn -> EntityOperations.create_if_absent(grant) end)
   rescue
     error in Postgrex.Error ->
       # A grantee that does not exist is the write's own mistake, answered the way any create
@@ -484,7 +495,11 @@ defmodule Hologram.Auth do
       Connection.retry_on_deadlock(fn ->
         if not trust?, do: authorize_revoke!(entity_type, entity_id, user_id, role)
 
-        delete_grant(user_id, entity_type, entity_id, role)
+        trust?
+        |> claimed_authority()
+        |> Authority.with_authority(fn ->
+          delete_grant(user_id, entity_type, entity_id, role)
+        end)
       end)
 
     :ok
@@ -506,7 +521,8 @@ defmodule Hologram.Auth do
     # grant row - its relationships point at the user table, and no entity points at the store -
     # so the refusal has nothing to answer here, and the match says so rather than passing one on
     # as the :ok this function promises.
-    :ok = EntityOperations.delete(RoleGrant, grant.id)
+    :ok =
+      Authority.with_authority(:rules, fn -> EntityOperations.delete(RoleGrant, grant.id) end)
 
     :ok
   end
@@ -595,7 +611,8 @@ defmodule Hologram.Auth do
 
   Run the wrapped function in a process started for it. A long-lived process that runs one, handed
   over through `Agent.update/2` or a `GenServer` message, counts as having served a request from
-  then on, so the tasks a `Task.Supervisor` starts for it have to carry a user or claim trust.
+  then on, so the tasks a `Task.Supervisor` starts for it, and the processes it starts on another
+  node, have to carry a user or claim trust.
 
   Takes a function of no arguments, or of one for the likes of `Task.async_stream/3`, and returns a
   function of the same arity. It takes no user, so it can't be used to act as anyone else.
@@ -1106,24 +1123,39 @@ defmodule Hologram.Auth do
     check_authority!(entity, :revoke_role, role, actor_user_id)
   end
 
+  # The authority of a write the verb's own gate let through, or that a trust claim took past it. A
+  # user dropping their own role is on the rules' authority too: the gate is what answers for them.
+  defp claimed_authority(true), do: Authority.resolve(:trust)
+
+  defp claimed_authority(false), do: Authority.resolve(nil)
+
   # The row a chain of to-one relationships leads to, read with the given options, or nil at the
-  # first reference that is empty or names a row that is gone.
+  # first reference that is empty or names a row that is gone. A reference to the row's own id on
+  # its own type that finds no stored row names the row being created, so it leads to the row in
+  # hand: no other transaction can commit a row under that id, since the insert would collide with
+  # it. A stored row is found by the read, so the reference leads to it as stored.
   defp chain_row(nil, _relationship_names, _read_opts), do: nil
 
   defp chain_row(entity, [], _read_opts), do: entity
 
-  defp chain_row(entity, [relationship_name | rest], read_opts) do
+  defp chain_row(%entity_type{} = entity, [relationship_name | rest], read_opts) do
     case related_id(entity, relationship_name) do
       nil ->
         nil
 
       target_id ->
-        entity.__struct__
-        |> relationship_target(relationship_name)
+        target_type = relationship_target(entity_type, relationship_name)
+
+        target_type
         |> EntityOperations.get(target_id, read_opts)
+        |> own_row_if_missing(entity, target_type, target_id)
         |> chain_row(rest, read_opts)
     end
   end
+
+  defp own_row_if_missing(nil, %entity_type{id: id} = entity, entity_type, id), do: entity
+
+  defp own_row_if_missing(row, _entity, _target_type, _target_id), do: row
 
   # The creator's own grant, arriving beside the create that earned it: the acting user taking a
   # role the type declares granted_to: :creator, on a row an earlier write of this same batch made.
@@ -1411,11 +1443,13 @@ defmodule Hologram.Auth do
 
     validate_global_role!(role)
 
-    if not trust_claimed?(opts, "grant_role") do
-      authorize_trusted_write!("global", "granted")
-    end
+    trust? = trust_claimed?(opts, "grant_role")
 
-    write_grant(user_id, nil, nil, role, nil)
+    if not trust?, do: authorize_trusted_write!("global", "granted")
+
+    trust?
+    |> claimed_authority()
+    |> Authority.with_authority(fn -> write_grant(user_id, nil, nil, role, nil) end)
   end
 
   defp grant_group_key({user_id, {:own, entity_type, _entity_id}}), do: {user_id, entity_type}
@@ -1611,11 +1645,13 @@ defmodule Hologram.Auth do
 
     validate_global_role!(role)
 
-    if not trust_claimed?(opts, "revoke_role") do
-      authorize_trusted_write!("global", "revoked")
-    end
+    trust? = trust_claimed?(opts, "revoke_role")
 
-    delete_grant(user_id, nil, nil, role)
+    if not trust?, do: authorize_trusted_write!("global", "revoked")
+
+    trust?
+    |> claimed_authority()
+    |> Authority.with_authority(fn -> delete_grant(user_id, nil, nil, role) end)
   end
 
   # What a role check reads. A struct asks about its row and the type-wide grant beside it - the

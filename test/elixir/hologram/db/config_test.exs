@@ -759,10 +759,13 @@ defmodule Hologram.DB.ConfigTest do
     # In a VM of its own, since the ssl application caches the system's CAs for the whole VM, so
     # failing their load here would fail it for the tests running alongside.
     test "raises when a checking mode has no CA and the system's CAs fail to load" do
+      # The default 15 seconds to boot can run out on a busy Windows CI runner, and 45 stays under
+      # the 60 the test itself has.
       {:ok, peer, _node} =
         :peer.start_link(%{
           args: Enum.flat_map(:code.get_path(), &[~c"-pa", &1]),
-          connection: :standard_io
+          connection: :standard_io,
+          wait_boot: 45_000
         })
 
       missing_path = Path.join(System.tmp_dir!(), "hologram_no_such_cacerts.pem")

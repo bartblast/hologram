@@ -16,8 +16,9 @@ defmodule Hologram.Mutation do
   # applies them: every field the call changes is judged against the row the call started from. A
   # refusal at any step rolls the whole batch back and names the write it refused, a call's by the
   # write it starts at - and a refusal the EVALUATOR made is then kept, the batch as it arrived
-  # beside its answer, for the session that sent it. So is a batch holding a date or datetime this
-  # server can't read, which is refused before any transaction.
+  # beside its answer, for the user who sent it. So is a batch holding a date or datetime this
+  # server can't read, which is refused before any transaction. A batch refused because its number is
+  # another batch's isn't kept: the record under that number is the other batch's.
   #
   # A batch built against an older model of this app's migration history is rewritten into the
   # batch a current client would have sent (see `Hologram.Mutation.Translation`) and then runs as
@@ -47,6 +48,7 @@ defmodule Hologram.Mutation do
   alias Hologram.Mutation.Write
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
+  alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Lens
   alias Hologram.Sync.WireData
 
@@ -56,9 +58,8 @@ defmodule Hologram.Mutation do
   # unfair tiebreak for at most this long. The number is policy: its floor is real (a synchronized
   # device is within milliseconds, an unsynchronized one drifts seconds to minutes, so under a
   # minute would refuse honest clients), its ceiling is judgement, and five minutes is where
-  # Kerberos put its skew tolerance for the same reason. Overridable per app under the :mutation
-  # key, since a managed fleet can afford a tighter one.
-  @default_clock_allowance_ms 300_000
+  # Kerberos put its skew tolerance for the same reason.
+  @clock_allowance_ms 300_000
 
   @type rejection ::
           :actor_not_found
@@ -68,6 +69,7 @@ defmodule Hologram.Mutation do
           | :deleted_type
           | :forged_client
           | :not_found
+          | :number_taken
           | :unfillable
           | :unstorable
           | {:untranslatable, String.t()}
@@ -82,29 +84,40 @@ defmodule Hologram.Mutation do
   at all.
 
   A batch already answered is answered from its record rather than evaluated a second time, and
-  only for the session that sent it.
+  only for the user who sent it. It is the same batch whichever replica sends it again, and an
+  answer recorded for another replica says so.
+
+  The answer to a batch that landed names, as `"log_id"`, the log the numbers of its rows come from,
+  unless no log is known (see `Hologram.Sync.FinalSeq.log_id/0`). It's the log known as the answer is
+  sent, so a replay names the one its rows are read under, and the record holds none.
+
+  Only tests give the `:clock_allowance_ms` option, to reach the clock allowance with a stamp close
+  to the server's clock.
   """
-  @spec run(map, Server.t()) :: {:ok, map} | {:invalid, String.t()}
-  def run(raw, server_struct) do
+  @spec run(map, Server.t(), keyword) :: {:ok, map} | {:invalid, String.t()}
+  def run(raw, server_struct, opts \\ []) do
+    valid_opts = Keyword.validate!(opts, clock_allowance_ms: @clock_allowance_ms)
+    clock_allowance_ms = valid_opts[:clock_allowance_ms]
+
     cond do
       # Checked before anything is parsed: a client built against another model has its batch
       # rewritten into this model's names first, rather than tripping over a field name its model
       # no longer has.
-      not is_binary(raw["model_hash"]) -> {:invalid, "model_hash must be a string"}
-      raw["model_hash"] != Model.hash() -> translate_and_apply(raw, server_struct)
-      true -> parse_and_apply(raw, server_struct, nil)
+      not is_binary(raw["model_hash"]) ->
+        {:invalid, "model_hash must be a string"}
+
+      raw["model_hash"] != Model.hash() ->
+        put_log_id(translate_and_apply(raw, server_struct, clock_allowance_ms))
+
+      true ->
+        put_log_id(parse_and_apply(raw, server_struct, nil, clock_allowance_ms))
     end
   end
 
-  defp allowance_ms do
-    :hologram
-    |> Application.get_env(:mutation, [])
-    |> Keyword.get(:clock_allowance_ms, @default_clock_allowance_ms)
-  end
-
-  # The claim lost to an arrival that has COMMITTED by now: a unique violation against a row still
-  # uncommitted blocks until that transaction ends, and one that ends by aborting leaves the key
-  # free - so the only way to lose the key is to lose it to a batch that finished, answer and all.
+  # The claim lost to an arrival that has COMMITTED by now: a conflict with a row still uncommitted
+  # blocks until that transaction ends, and one that ends by aborting leaves both keys free - so the
+  # only way to lose either is to lose it to a batch that finished, answer and all. That arrival may
+  # have come under another replica, so it is looked up by both keys, like any other.
   defp answer_from_race(envelope, raw, actor_id) do
     case recorded_answer(envelope, raw, actor_id) do
       nil ->
@@ -118,14 +131,17 @@ defmodule Hologram.Mutation do
   # The actor outside, the batch reference inside it, the transaction innermost - the same wrap a
   # command runs under, with the reference added so the oplog knows whose effects these are.
   #
-  # The record keys a batch by its sender as the data layer stores a user, so a user id no user
+  # The record names a batch's sender as the data layer stores a user, so a user id no user
   # entity can have - an app's own serial id - is recorded as nobody, a visitor's batch. The writes
   # still run under the user id itself, which is acting and so judged rather than trusted.
-  defp apply_batch(envelope, raw, server_struct, translation) do
+  defp apply_batch(envelope, raw, server_struct, translation, clock_allowance_ms) do
     record_actor_id = Auth.canonical_id(server_struct.user_id)
 
-    case recorded_answer(envelope, raw, record_actor_id) do
-      nil -> apply_new_batch(envelope, raw, server_struct, record_actor_id, translation)
+    with nil <- recorded_answer(envelope, raw, record_actor_id),
+         :ok <- check_clocks(envelope.writes, clock_allowance_ms) do
+      apply_new_batch(envelope, raw, server_struct, record_actor_id, translation)
+    else
+      {:rejected, index, reason} -> {:ok, refusal(index, reason, translation)}
       answer -> answer
     end
   end
@@ -208,6 +224,7 @@ defmodule Hologram.Mutation do
       Record.claim!(
         envelope.replica_id,
         envelope.seq,
+        envelope.batch_id,
         record_actor_id,
         envelope.model_hash
       )
@@ -403,13 +420,17 @@ defmodule Hologram.Mutation do
     end
   end
 
-  # Checked before anything runs, against the writes as a whole - a stamp the server cannot vouch
-  # for refuses the batch and names the write that carried it.
-  defp check_clocks(writes) do
+  # Checked before anything is claimed or written, against the writes as a whole - a stamp the server
+  # cannot vouch for refuses the batch and names the write that carried it. The batch's record is
+  # asked first: a resend can meet a server whose clock is behind that of the one that applied it,
+  # and refusing it there would tell the browser that a change already saved was lost.
+  # Not covered: a resend that comes while the first send still runs on another server finds no
+  # record yet, so it can be refused for its clock though the first send lands.
+  defp check_clocks(writes, clock_allowance_ms) do
     writes
     |> Enum.with_index()
     |> Enum.find_value(:ok, fn {write, index} ->
-      if clock_off?(write), do: {:rejected, index, :clock}
+      if clock_off?(write, clock_allowance_ms), do: {:rejected, index, :clock}
     end)
   end
 
@@ -418,10 +439,10 @@ defmodule Hologram.Mutation do
   # the same write says it was based on - a writer's stamp is above everything it has seen, so this
   # is a clock that went backwards, and the executor would raise the stamp to the stored revision
   # plus one on the way in, which is the one rewrite the design forbids.
-  defp clock_off?(%Write{stamp: nil}), do: false
+  defp clock_off?(%Write{stamp: nil}, _clock_allowance_ms), do: false
 
-  defp clock_off?(%Write{stamp: stamp, based_on: based_on}) do
-    Clock.wall_clock_ms(stamp) > System.os_time(:millisecond) + allowance_ms() or
+  defp clock_off?(%Write{stamp: stamp, based_on: based_on}, clock_allowance_ms) do
+    Clock.wall_clock_ms(stamp) > System.os_time(:millisecond) + clock_allowance_ms or
       Enum.any?(based_on, fn {_name, revision} -> stamp <= revision end)
   end
 
@@ -625,12 +646,13 @@ defmodule Hologram.Mutation do
   # for what it writes, and the server read nothing of it worth keeping - a stale one it could not
   # parse at all.
   #
-  # Nothing is kept for an anonymous session either, nor for a user id no user entity can have: an
-  # answer is replayed only to the session that earned it, and the record holds every such session
-  # as nobody - so a refusal kept under no actor would be readable by any of them, or by nobody.
+  # Nothing is kept for an anonymous session either, nor for a user id no user entity can have: the
+  # record holds every such session as nobody, so a kept refusal would be nobody's to recover. Such
+  # a batch sent again is judged afresh.
   #
   # The answer comes from the record, because another arrival of this batch may have landed it after
-  # this one was refused, and the record is what every arrival has to agree with. Keeping a refusal
+  # this one was refused, and the record is what every arrival has to agree with. Another batch may
+  # have taken the number meanwhile too, and then this refusal isn't kept. Keeping a refusal
   # waits for an arrival still running. A visitor's refusal keeps nothing, so it has nothing to wait
   # on and sees only an arrival that has already finished.
   #
@@ -638,7 +660,15 @@ defmodule Hologram.Mutation do
   # the batch kept is the one that arrived, before any rewriting into the current model's names.
   defp keep_refused(batch, raw, actor_id, answer) do
     if actor_id do
-      Record.refuse!(batch.replica_id, batch.seq, actor_id, batch.model_hash, raw, answer)
+      Record.refuse!(
+        batch.replica_id,
+        batch.seq,
+        batch.batch_id,
+        actor_id,
+        batch.model_hash,
+        raw,
+        answer
+      )
     end
 
     recorded_answer(batch, raw, actor_id) || {:ok, answer}
@@ -785,26 +815,16 @@ defmodule Hologram.Mutation do
     end
   end
 
-  # An answer is replayed only to the session that earned it. Anyone can present anyone's replica id
-  # and sequence number, and a stored answer is revealing - a denial names a row, a violation map
-  # shows what was written - so a record belonging to another session is refused rather than read
-  # back. An anonymous session's record has no actor and matches only another anonymous one, which
-  # is the same rule rather than an exception to it - and so does the record of a user id no user
-  # entity can have, which holds no actor either.
-  #
   # A batch rewritten from an older model is parsed as rewritten, and kept as it arrived.
-  defp parse_and_apply(raw, server_struct, translation) do
+  defp parse_and_apply(raw, server_struct, translation, clock_allowance_ms) do
     arrived = if translation, do: translation.raw, else: raw
 
-    with {:ok, envelope} <- parse(raw),
-         :ok <- check_clocks(envelope.writes) do
-      apply_batch(envelope, arrived, server_struct, translation)
-    else
+    case parse(raw) do
+      {:ok, envelope} ->
+        apply_batch(envelope, arrived, server_struct, translation, clock_allowance_ms)
+
       {:invalid, message} ->
         invalid(message, arrived, server_struct, translation)
-
-      {:rejected, index, reason} ->
-        {:ok, refusal(index, reason, translation)}
 
       {:refused, envelope, index, violations} ->
         refuse_unread(envelope, arrived, server_struct, refusal(index, violations, translation))
@@ -838,6 +858,27 @@ defmodule Hologram.Mutation do
   end
 
   defp put_created(verdicts, _write), do: verdicts
+
+  # Only an answer that can carry a row names the log. A row it carries is numbered by the log: one
+  # the batch reads as it runs, or a grant a replay reads again (see current_answer/3). The columns
+  # of an update carry no numbers, and the browser takes none from the row a delete is answered with.
+  defp put_log_id({:ok, %{"status" => "confirmed"} = answer} = result) do
+    case FinalSeq.log_id() do
+      nil -> result
+      log_id -> {:ok, Map.put(answer, "log_id", log_id)}
+    end
+  end
+
+  defp put_log_id(result), do: result
+
+  # The batch is recorded under another replica, so no frame of this one's stream will ever name it,
+  # and the browser has to leave its rows to the stream. Said of this arrival only, so it is added to
+  # the answer and never stored with it.
+  defp put_other_replica(answer, %{replica_id: replica_id}, %{replica_id: replica_id}) do
+    answer
+  end
+
+  defp put_other_replica(answer, _record, _batch), do: Map.put(answer, "other_replica", true)
 
   # A write that lost nothing and a row that kept nothing are both spoken of by saying nothing -
   # an entry per write would make every answer carry a key for each of them.
@@ -903,6 +944,15 @@ defmodule Hologram.Mutation do
     end
   end
 
+  # An answer is replayed only to the user who earned it. A stored answer is revealing - a denial
+  # names a row, a violation map shows what was written - so a record of another actor is refused
+  # rather than read back. A visitor's record has no actor, and neither has one of a user id no user
+  # entity can have. Those match any other actorless session, so there the batch id, which only the
+  # batch's own browser holds, is the proof that the resend is the sender's.
+  #
+  # A record found by the pair alone is another batch of this replica, so this one can't be saved
+  # under that number, and reading the other batch's answer back would report it saved.
+  #
   # Asked of an envelope, or of the identity of a batch that has none: a batch no parse got through
   # has no writes to read a grant by again, and is a refusal in any case. The batch as it arrived
   # says whether the answer is a rewritten batch's: one built against an older model, or one whose
@@ -910,22 +960,34 @@ defmodule Hologram.Mutation do
   # is given in the batch's own terms, the way a resend of it is (see `replay/3`), whichever path
   # found the record.
   defp recorded_answer(batch, raw, actor_id) do
-    case Record.find(batch.replica_id, batch.seq) do
+    case Record.find(batch.replica_id, batch.seq, batch.batch_id) do
       nil ->
         nil
+
+      %{actor_id: ^actor_id, matched_by: :pair} ->
+        {:ok, rejection(nil, :number_taken)}
 
       %{actor_id: ^actor_id, result: nil} ->
         nil
 
-      %{actor_id: ^actor_id, result: result} ->
-        if Map.has_key?(result, "$translation") or raw["model_hash"] != Model.hash() do
-          {:ok, replay(result, raw, actor_id)}
-        else
-          {:ok, current_answer(result, Map.get(batch, :writes, []), actor_id)}
-        end
+      %{actor_id: ^actor_id} = record ->
+        answer =
+          record.result
+          |> replayed_answer(batch, raw, actor_id)
+          |> put_other_replica(record, batch)
 
-      _another_sessions ->
+        {:ok, answer}
+
+      _another_actors ->
         {:ok, rejection(nil, :forged_client)}
+    end
+  end
+
+  defp replayed_answer(result, batch, raw, actor_id) do
+    if Map.has_key?(result, "$translation") or raw["model_hash"] != Model.hash() do
+      replay(result, raw, actor_id)
+    else
+      current_answer(result, Map.get(batch, :writes, []), actor_id)
     end
   end
 
@@ -994,7 +1056,8 @@ defmodule Hologram.Mutation do
 
   # A batch holding a value this server can't read never reaches a transaction, and is kept like any
   # other refused batch, so a signed-in user's write can still be recovered. Its record is asked
-  # first, which answers a repeat from it and refuses another session's pair as forged.
+  # first, which answers a repeat from it, refuses another user's pair or batch id as forged and
+  # refuses a number another batch of this user's has.
   defp refuse_unread(envelope, raw, server_struct, answer) do
     record_actor_id = Auth.canonical_id(server_struct.user_id)
 
@@ -1018,7 +1081,7 @@ defmodule Hologram.Mutation do
     }
   end
 
-  # A rewritten batch's recorded answer, given again to the session that earned it. The resend is
+  # A rewritten batch's recorded answer, given again to the user who earned it. The resend is
   # rewritten again first, so the grants the answer names are read again by the writes it rewrites
   # to. That holds only while the model is the one the answer was recorded under: after a deploy
   # since, the recorded rows are spelled in names the lens no longer starts from, and the resend
@@ -1160,11 +1223,11 @@ defmodule Hologram.Mutation do
   # build too old - or too new - to say what its writes mean, answered as before. Otherwise the
   # batch is rewritten into the current model's names and runs as any other, and its answer goes
   # back in its own terms.
-  defp translate_and_apply(raw, server_struct) do
+  defp translate_and_apply(raw, server_struct, clock_allowance_ms) do
     record_actor_id = Auth.canonical_id(server_struct.user_id)
 
     case recorded_translated_answer(raw, record_actor_id) do
-      nil -> translate_new(raw, server_struct)
+      nil -> translate_new(raw, server_struct, clock_allowance_ms)
       answer -> answer
     end
   end
@@ -1176,7 +1239,7 @@ defmodule Hologram.Mutation do
     end
   end
 
-  defp translate_new(raw, server_struct) do
+  defp translate_new(raw, server_struct, clock_allowance_ms) do
     case History.steps_since(raw["model_hash"]) do
       {:ok, steps} ->
         actor_id = Auth.canonical_id(server_struct.user_id)
@@ -1187,7 +1250,7 @@ defmodule Hologram.Mutation do
 
             warn_left_out(info.left_out, raw)
 
-            parse_and_apply(translated, server_struct, translation)
+            parse_and_apply(translated, server_struct, translation, clock_allowance_ms)
 
           {:rejected, position, reason} ->
             refuse_untranslated(raw, server_struct, rejection(position, reason))

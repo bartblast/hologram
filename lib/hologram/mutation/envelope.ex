@@ -1,8 +1,8 @@
 defmodule Hologram.Mutation.Envelope do
   @moduledoc false
 
-  # A batch as it arrived, checked and decoded: the replica's identity and sequence number, the
-  # model it was built against, and its writes as Write structs.
+  # A batch as it arrived, checked and decoded: the batch's own id, the replica's identity and
+  # sequence number, the model it was built against, and its writes as Write structs.
   #
   # Everything a client sends is checked HERE, against this build's own model - a type it does not
   # have, a field a client may not write, a value that is not that field's spelling - so what the
@@ -30,9 +30,15 @@ defmodule Hologram.Mutation.Envelope do
 
   @ops "create, update, delete, add_relationship, delete_relationship"
 
-  defstruct instance_id: nil, model_hash: nil, replica_id: nil, seq: nil, writes: []
+  defstruct batch_id: nil,
+            instance_id: nil,
+            model_hash: nil,
+            replica_id: nil,
+            seq: nil,
+            writes: []
 
   @type t :: %__MODULE__{
+          batch_id: String.t() | nil,
           instance_id: String.t() | nil,
           model_hash: String.t() | nil,
           replica_id: String.t() | nil,
@@ -41,19 +47,26 @@ defmodule Hologram.Mutation.Envelope do
         }
 
   @doc """
-  Returns the identity of the given decoded JSON object's batch - its replica id, its sequence
-  number and the model hash it was built against - read the way `parse/1` reads them, or `:error`
+  Returns the identity of the given decoded JSON object's batch - its own id, its replica id, its
+  sequence number and the model hash it was built against - read the way `parse/1` reads them, or `:error`
   when one of them is malformed. Asked before a batch built against an older model is rewritten,
   which its writes have to be before they can be parsed.
   """
   @spec identity(map) ::
-          {:ok, %{model_hash: String.t(), replica_id: String.t(), seq: non_neg_integer}}
+          {:ok,
+           %{
+             batch_id: String.t(),
+             model_hash: String.t(),
+             replica_id: String.t(),
+             seq: non_neg_integer
+           }}
           | :error
   def identity(raw) do
-    with {:ok, replica_id} <- string(raw, "replica_id"),
+    with {:ok, batch_id} <- batch_id(raw),
+         {:ok, replica_id} <- string(raw, "replica_id"),
          {:ok, seq} <- non_negative_integer(raw, "seq"),
          {:ok, model_hash} <- string(raw, "model_hash") do
-      {:ok, %{model_hash: model_hash, replica_id: replica_id, seq: seq}}
+      {:ok, %{batch_id: batch_id, model_hash: model_hash, replica_id: replica_id, seq: seq}}
     else
       {:error, _message} -> :error
     end
@@ -73,11 +86,13 @@ defmodule Hologram.Mutation.Envelope do
           | {:refused, t, non_neg_integer, %{atom => list({:type, atom})}}
           | {:error, String.t()}
   def parse(raw) do
-    with {:ok, instance_id} <- string(raw, "instance_id"),
+    with {:ok, batch_id} <- batch_id(raw),
+         {:ok, instance_id} <- string(raw, "instance_id"),
          {:ok, replica_id} <- string(raw, "replica_id"),
          {:ok, seq} <- non_negative_integer(raw, "seq"),
          {:ok, model_hash} <- string(raw, "model_hash") do
       envelope = %__MODULE__{
+        batch_id: batch_id,
         instance_id: instance_id,
         model_hash: model_hash,
         replica_id: replica_id,
@@ -100,6 +115,18 @@ defmodule Hologram.Mutation.Envelope do
       nil -> {:ok, %{}}
       revisions when is_map(revisions) -> decode_based_on(revisions, entity_type)
       _other -> {:error, "based_on must be an object"}
+    end
+  end
+
+  # An entity id's spelling, which bounds its size and shape. The message never repeats the value:
+  # for a visitor's batch the id is the only proof that a resend is theirs.
+  defp batch_id(raw) do
+    value = Map.get(raw, "batch_id")
+
+    if Validator.attribute_value_valid?(value, :id) do
+      {:ok, value}
+    else
+      {:error, "batch_id must be an entity id"}
     end
   end
 

@@ -124,6 +124,12 @@ defmodule HologramFeatureTests.TaskRulesTest do
     assert release_held_between_requests() == "refused"
   end
 
+  feature "refuses a Task whose supervised starter has ended", %{session: session} do
+    session
+    |> sign_in_stranger()
+    |> click_and_expect("Nested supervised", "nested_supervised_refused")
+  end
+
   feature "gives a carried Task what the signed-in user may read", %{session: session} do
     session
     |> sign_in_author()

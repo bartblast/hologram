@@ -83,8 +83,8 @@ defmodule Hologram.Sync.LiveTest do
 
   defp log_batch(row, tx, replica_id, seq) do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_hash", "mutation_ref")
-    VALUES ('patch_entity', $1, $2, $3::text::xid8, 'h', $4)
+    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_hash", "authority", "mutation_ref")
+    VALUES ('patch_entity', $1, $2, $3::text::xid8, 'h', 'framework', $4)
     RETURNING "seq"
     """
 

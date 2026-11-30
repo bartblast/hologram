@@ -213,4 +213,26 @@ defmodule Hologram.Auth.SpawnMarkTest do
       assert restore(true, session) == :ok
     end
   end
+
+  describe "handle_call/3" do
+    test "answers a stray call and keeps the tracer running" do
+      tracer = Process.whereis(Hologram.Auth.SpawnMark)
+
+      assert GenServer.call(Hologram.Auth.SpawnMark, :stray) == {:error, :unknown_call}
+      assert Process.whereis(Hologram.Auth.SpawnMark) == tracer
+      assert Process.alive?(tracer)
+    end
+  end
+
+  describe "handle_cast/2" do
+    test "ignores a stray cast and keeps the tracer running" do
+      tracer = Process.whereis(Hologram.Auth.SpawnMark)
+
+      assert GenServer.cast(Hologram.Auth.SpawnMark, :stray) == :ok
+
+      # Handled after the cast, so the cast has been handled by the time it answers.
+      assert :sys.get_state(tracer)
+      assert Process.whereis(Hologram.Auth.SpawnMark) == tracer
+    end
+  end
 end

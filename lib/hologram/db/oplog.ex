@@ -13,9 +13,11 @@ defmodule Hologram.DB.Oplog do
   # those are read afresh like any other.
 
   alias Hologram.Auth.Context
+  alias Hologram.DB.Authority
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
   alias Hologram.Mutation.Ref
 
@@ -29,6 +31,7 @@ defmodule Hologram.DB.Oplog do
     "data",
     "model_hash",
     "actor_id",
+    "authority",
     "revisions",
     "old",
     "mutation_ref"
@@ -66,6 +69,12 @@ defmodule Hologram.DB.Oplog do
   listening for them. Appending nothing does nothing. A large append goes in as several statements,
   all in the caller's transaction, and wakes the dispatchers once.
 
+  The model the rows are stamped with is recorded in the same transaction when it isn't yet (see
+  `Hologram.DB.ModelHistory`), so a row in the log always has its model beside it. A transaction
+  recording a model waits for one that is recording it already to end, and the two deadlock when the
+  first then needs a row the second holds, which is why the boot and the reconciliation record the
+  model ahead of the writes.
+
   An effect names its `:op`, the `:entity_type` and `:entity_id` it happened to, and what the op
   carries: `:data` for `:put_entity` (every attribute), `:patch_entity` (the changed ones) and
   `:del_entity` (every attribute the row held when it was removed), `:relationship` and
@@ -89,8 +98,12 @@ defmodule Hologram.DB.Oplog do
   for good, and what an attribute is allowed to show is a fact about the model NOW, which the wire
   applies when a row reaches it. Nothing reads a value from here to send it - the readers below
   take the KEYS, to know what moved, and the old references, to know which rows to look at again.
-  The acting user is read from the ambient context, so writes made by the framework itself, which
-  have no actor, record none, and neither do writes under a user id no user entity can have.
+  The acting user is read from the ambient context. A write without one records none: a visitor's,
+  one server code makes outside a session, the framework's own. A write under a user id no user
+  entity can have records none either.
+
+  How the write got through access control is read from the ambient context too, and every effect
+  of the append records it (see `Hologram.DB.Authority`).
 
   The batch of client writes being applied is read from the ambient context the same way, and an
   effect written outside one records none - a command's write, a seed's, the framework's own. It
@@ -101,15 +114,21 @@ defmodule Hologram.DB.Oplog do
   def append([]), do: :ok
 
   def append(effects) do
-    model_hash = Model.hash()
+    {model_hash, model} = Model.identified()
     actor_id = Codec.encode(Context.actor_entity_id(), :id)
+    authority = Authority.get()
     mutation_ref = Ref.get()
 
     effects
     |> Enum.chunk_every(@max_rows_per_insert)
-    |> Enum.each(&insert(&1, model_hash, actor_id, mutation_ref))
+    |> Enum.each(&insert(&1, model_hash, actor_id, authority, mutation_ref))
 
-    notify()
+    if not notify(model_hash) do
+      hologram_version = to_string(Application.spec(:hologram, :vsn))
+      ModelHistory.record_model(model_hash, model, hologram_version)
+    end
+
+    :ok
   end
 
   @doc """
@@ -264,7 +283,7 @@ defmodule Hologram.DB.Oplog do
   """
   @spec log_id() :: String.t() | nil
   def log_id do
-    {:ok, %Postgrex.Result{rows: [[log_id]]}} = Connection.query("SELECT #{log_id_sql()}")
+    %Postgrex.Result{rows: [[log_id]]} = Connection.query!("SELECT #{log_id_sql()}")
 
     log_id
   end
@@ -316,11 +335,11 @@ defmodule Hologram.DB.Oplog do
     WHERE "seq" = $1
     """
 
-    case Connection.query(statement, [seq]) do
-      {:ok, %Postgrex.Result{rows: [[^seq, tx, inserted_at]]}} ->
+    case Connection.query!(statement, [seq]) do
+      %Postgrex.Result{rows: [[^seq, tx, inserted_at]]} ->
         place(%{inserted_at: inserted_at, seq: seq, tx: tx}) == place
 
-      {:ok, %Postgrex.Result{rows: []}} ->
+      %Postgrex.Result{rows: []} ->
         false
     end
   end
@@ -436,8 +455,8 @@ defmodule Hologram.DB.Oplog do
     ) AS "gap"
     """
 
-    {:ok, %Postgrex.Result{rows: [[count, other_model?]]}} =
-      Connection.query(statement, [seq, limit, model_hash])
+    %Postgrex.Result{rows: [[count, other_model?]]} =
+      Connection.query!(statement, [seq, limit, model_hash])
 
     {count, other_model?}
   end
@@ -660,8 +679,8 @@ defmodule Hologram.DB.Oplog do
   end
 
   # sobelow_skip ["SQL.Query"]
-  defp insert(effects, model_hash, actor_id, mutation_ref) do
-    values = Enum.flat_map(effects, &row(&1, model_hash, actor_id, mutation_ref))
+  defp insert(effects, model_hash, actor_id, authority, mutation_ref) do
+    values = Enum.flat_map(effects, &row(&1, model_hash, actor_id, authority, mutation_ref))
 
     column_list = Enum.map_join(@columns, ", ", &Mapper.quote_identifier/1)
     row_list = row_placeholders(length(effects))
@@ -672,10 +691,20 @@ defmodule Hologram.DB.Oplog do
     {:ok, _result} = Connection.query(statement, values)
   end
 
-  defp notify do
-    {:ok, _result} = Connection.query("SELECT pg_notify($1, '')", [@channel])
+  # Wakes the dispatchers and returns whether the model under the given hash is recorded, in one
+  # statement, so that asking costs a write no round trip. Asked of the database each time: a cached
+  # yes would outlive a rolled back transaction, or a database reset under a running node.
+  defp notify(model_hash) do
+    statement = """
+    SELECT
+      pg_notify($1, ''),
+      EXISTS (SELECT FROM "#{Mapper.system_schema()}"."model" WHERE "hash" = $2)
+    """
 
-    :ok
+    {:ok, %Postgrex.Result{rows: [[_notified, recorded?]]}} =
+      Connection.query(statement, [@channel, model_hash])
+
+    recorded?
   end
 
   defp qualified_table do
@@ -686,6 +715,7 @@ defmodule Hologram.DB.Oplog do
          %{op: op, entity_type: entity_type, entity_id: entity_id} = effect,
          model_hash,
          actor_id,
+         authority,
          mutation_ref
        ) do
     [
@@ -696,6 +726,7 @@ defmodule Hologram.DB.Oplog do
       data(effect),
       model_hash,
       actor_id,
+      Atom.to_string(authority),
       Map.get(effect, :revisions),
       old(effect),
       mutation_ref

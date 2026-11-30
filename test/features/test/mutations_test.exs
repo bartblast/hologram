@@ -9,6 +9,7 @@ defmodule HologramFeatureTests.MutationsTest do
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
   alias Hologram.DB.Mapper
+  alias Hologram.DB.Oplog
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Realtime.SubscriptionRegistry
@@ -70,6 +71,16 @@ defmodule HologramFeatureTests.MutationsTest do
           {:halt, response}
       end
     end)
+  end
+
+  # The answer to a batch that landed whole, naming the log its numbers come from.
+  defp confirmed_answer do
+    %{
+      "status" => "confirmed",
+      "dropped" => %{},
+      "kept" => %{},
+      "log_id" => Oplog.log_id()
+    }
   end
 
   defp create_item(stock) do
@@ -227,6 +238,8 @@ defmodule HologramFeatureTests.MutationsTest do
   # The batch is built and sent IN THE BROWSER, from the identity and the model hash the runtime
   # already holds - so what this exercises is the endpoint a client will really reach, headers
   # included, rather than a request assembled in the test process.
+  #
+  # A number posted again from the same document is the same batch sent again, so it keeps its id.
   defp post_batch(session, seq, writes, identity \\ nil) do
     {replica_id_js, replica_token_js} =
       case identity do
@@ -238,8 +251,12 @@ defmodule HologramFeatureTests.MutationsTest do
       end
 
     script = """
+    globalThis.__batchIds ??= {};
+    globalThis.__batchIds[#{seq}] ??= #{Jason.encode!(Entity.generate_id())};
+
     const payload = {
       actor_user_id: #{Jason.encode!(session_owner())},
+      batch_id: globalThis.__batchIds[#{seq}],
       instance_id: globalThis.Hologram.instanceId,
       replica_id: #{replica_id_js},
       replica_token: #{replica_token_js},
@@ -250,11 +267,8 @@ defmodule HologramFeatureTests.MutationsTest do
 
     fetch("/hologram/mutation", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Csrf-Token": globalThis.Hologram.csrfToken
-      },
-      body: JSON.stringify(payload)
+      headers: {"X-Csrf-Token": globalThis.Hologram.csrfToken},
+      body: new TextEncoder().encode(JSON.stringify(payload))
     })
       .then((response) => response.ok ? response.json() : {status: response.status})
       .then((json) => { globalThis.__mutationResponse = json; });
@@ -301,8 +315,7 @@ defmodule HologramFeatureTests.MutationsTest do
 
     post_batch(session, 1, [create_note_write(session_user().id, "posted")])
 
-    assert await_response(session) ==
-             %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
+    assert await_response(session) == confirmed_answer()
 
     session
     |> assert_text(css("#notes"), "posted")
@@ -341,7 +354,7 @@ defmodule HologramFeatureTests.MutationsTest do
     post_batch(session, 1, writes)
     second_response = await_response(session)
 
-    assert first_response == %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
+    assert first_response == confirmed_answer()
     assert second_response == first_response
 
     assert [%Note{body: "once"}] = DB.read(Note)
@@ -491,13 +504,11 @@ defmodule HologramFeatureTests.MutationsTest do
 
     post_batch(session, 1, [move_stock_write(item.id, 1)])
 
-    assert await_response(session) ==
-             %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
+    assert await_response(session) == confirmed_answer()
 
     post_batch(session, 2, [move_stock_write(item.id, 1)])
 
-    assert await_response(session) ==
-             %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
+    assert await_response(session) == confirmed_answer()
 
     session
     |> assert_text(css("#items"), "widget: 2")
@@ -550,8 +561,7 @@ defmodule HologramFeatureTests.MutationsTest do
 
     post_batch(session, 1, [create_restock_write(item.id, 1)])
 
-    assert await_response(session) ==
-             %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
+    assert await_response(session) == confirmed_answer()
 
     session
     |> assert_text(css("#items"), "widget: 1")
@@ -591,8 +601,7 @@ defmodule HologramFeatureTests.MutationsTest do
     # raises out of the job's run/1.
     post_batch(session, 1, [create_restock_write(item.id, -5)])
 
-    assert await_response(session) ==
-             %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
+    assert await_response(session) == confirmed_answer()
 
     assert_text(session, css("#jobs"), "-5:failed")
 
@@ -608,8 +617,7 @@ defmodule HologramFeatureTests.MutationsTest do
 
     post_batch(session, 1, [create_kill_run_write("x")])
 
-    assert await_response(session) ==
-             %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
+    assert await_response(session) == confirmed_answer()
 
     assert_text(session, css("#killed_jobs"), "x:failed")
 
@@ -622,8 +630,7 @@ defmodule HologramFeatureTests.MutationsTest do
 
     post_batch(session, 1, [create_flaky_run_write("x", 2)])
 
-    assert await_response(session) ==
-             %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
+    assert await_response(session) == confirmed_answer()
 
     assert_text(session, css("#flaky_jobs"), "x:queued:1")
 
@@ -642,8 +649,7 @@ defmodule HologramFeatureTests.MutationsTest do
 
     post_batch(session, 1, [create_flaky_run_write("x", 3)])
 
-    assert await_response(session) ==
-             %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
+    assert await_response(session) == confirmed_answer()
 
     assert_text(session, css("#flaky_jobs"), "x:queued:1")
 
@@ -660,8 +666,7 @@ defmodule HologramFeatureTests.MutationsTest do
 
     post_batch(session, 1, [create_slow_run_write("x")])
 
-    assert await_response(session) ==
-             %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
+    assert await_response(session) == confirmed_answer()
 
     assert_text(session, css("#slow_jobs"), "x:failed")
 
@@ -685,8 +690,7 @@ defmodule HologramFeatureTests.MutationsTest do
 
     post_batch(session, 1, writes)
 
-    assert await_response(session) ==
-             %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
+    assert await_response(session) == confirmed_answer()
 
     session
     |> assert_text(css("#held_jobs"), "a:running,b:running")

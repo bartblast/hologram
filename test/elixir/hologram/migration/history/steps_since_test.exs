@@ -48,8 +48,17 @@ defmodule Hologram.Migration.History.StepsSinceTest do
   # The suite's release holds no migration, so its files fold to an empty model, not the suite's,
   # and no hash can be placed along them.
   test "answers a recorded hash as unknown while the release's files fold to another model" do
-    Migrator.record_applied("20260101000000", DateTime.utc_now(), "h1")
+    model = Model.fold(Model.empty(), @create)
 
-    assert History.steps_since("h1") == :unknown
+    Migrator.record_applied(
+      %{version: "20260101000000", ops: @create},
+      DateTime.utc_now(),
+      "0.5.0",
+      model
+    )
+
+    model_hash = Model.hash(model)
+
+    assert History.steps_since(model_hash) == :unknown
   end
 end

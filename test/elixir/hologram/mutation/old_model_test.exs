@@ -155,6 +155,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
   defp envelope(writes, opts \\ []) do
     %{
+      "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "replica_id" => Keyword.get(opts, :replica_id, Entity.generate_id()),
       "model_hash" => Keyword.get(opts, :model_hash, @old_hash),
@@ -427,7 +428,7 @@ defmodule Hologram.Mutation.OldModelTest do
     assert EntityOperations.get(Task, task.id).phase == "review"
 
     # The record keeps what was left out with the answer.
-    assert Record.find(raw["replica_id"], 1).result["left_out"] == %{
+    assert Record.find(raw["replica_id"], 1, raw["batch_id"]).result["left_out"] == %{
              "0" => %{"memo" => "private words"}
            }
   end
@@ -497,7 +498,7 @@ defmodule Hologram.Mutation.OldModelTest do
     user = create_user("old-header@example.com")
 
     assert {:invalid, _message} = run(raw, server(user.id))
-    assert Record.find(raw["replica_id"], 1) == nil
+    assert Record.find(raw["replica_id"], 1, raw["batch_id"]) == nil
   end
 
   test "drops an old delete of a deleted type" do
@@ -3186,7 +3187,7 @@ defmodule Hologram.Mutation.OldModelTest do
       )
 
     assert run(raw, server()) == rejected(nil, :stale_build)
-    assert Record.find(replica_id, 1) == nil
+    assert Record.find(replica_id, 1, raw["batch_id"]) == nil
   end
 
   test "refuses an old write by a current constraint, naming the field as the write spelled it" do
@@ -3234,9 +3235,38 @@ defmodule Hologram.Mutation.OldModelTest do
 
     # The record keeps the answer as the rewritten writes got it.
     assert %{"dropped" => %{"0" => %{"phase" => "review"}}} =
-             Record.find(batch["replica_id"], 1).result
+             Record.find(batch["replica_id"], 1, batch["batch_id"]).result
 
     assert run(batch, server()) == first
+  end
+
+  test "answers an old batch resent under another replica from its record" do
+    task = create_task()
+    batch = envelope([update_write(task, %{"stage" => "review"})])
+
+    assert {:ok, %{"status" => "confirmed"} = first} = run(batch, server())
+
+    resent = %{batch | "replica_id" => Entity.generate_id(), "seq" => 2}
+
+    assert run(resent, server()) == {:ok, Map.put(first, "other_replica", true)}
+  end
+
+  test "refuses an old batch under a number another batch of its replica has" do
+    task = create_task()
+    batch = envelope([update_write(task, %{"stage" => "review"})])
+
+    assert {:ok, %{"status" => "confirmed"}} = run(batch, server())
+
+    assert run(%{batch | "batch_id" => Entity.generate_id()}, server()) ==
+             rejected(nil, :number_taken)
+  end
+
+  test "refuses an old write for its clock at its place in the batch as sent" do
+    task = create_task()
+    ahead = (System.os_time(:millisecond) + 1_000) * 1024
+    batch = envelope([update_write(task, %{"stage" => "review"}, stamp: ahead)])
+
+    assert run(batch, server(), clock_allowance_ms: -30_000) == rejected(0, :clock)
   end
 
   # The batch's point has `first` as the text a note's and a board's title were split from, and the

@@ -22,6 +22,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Entity
   alias Hologram.Entity.Derived
   alias Hologram.Entity.Model
+  alias Hologram.Entity.ServerOnly
   alias Hologram.Entity.Validator
   alias Hologram.Job
   alias Hologram.Policy
@@ -36,9 +37,9 @@ defmodule Hologram.Compiler do
   alias Hologram.Sync.Frame
 
   # The declaration options a write is judged against, which is why they are the ones baked into
-  # the client's model. What is missing from the list is missing on purpose: :values already
-  # travels as the entry's enum values, :default as its defaults, and :server_only as the names a
-  # client is told it may not have.
+  # the client's model, bar those of a server-only attribute, which stay on the server. What is
+  # missing from the list is missing on purpose: :values already travels as the entry's enum values,
+  # :default as its defaults, and :server_only as the names a client is told it may not have.
   @baked_constraint_opts [
     :format,
     :in,
@@ -66,22 +67,6 @@ defmodule Hologram.Compiler do
     {Hologram.Auth, :has_role?, 3},
     {Hologram.Auth, :revoke_role, 3},
     {Hologram.Auth, :revoke_role, 4}
-  ]
-
-  # The functions that run only on the server: the SQL surface, which reads the database through
-  # the driver and hands back names for SQL text. A page whose client code reaches one would have
-  # its server call tree transpiled into the bundle, down to the driver. The defaulted arities are
-  # functions of their own, each a vertex a page can reach.
-  @server_only_mfas [
-    {Hologram.DB, :join_table_name, 2},
-    {Hologram.DB, :schema_name, 0},
-    {Hologram.DB, :sql, 1},
-    {Hologram.DB, :sql, 2},
-    {Hologram.DB, :sql, 3},
-    {Hologram.DB, :sql!, 1},
-    {Hologram.DB, :sql!, 2},
-    {Hologram.DB, :sql!, 3},
-    {Hologram.DB, :table_name, 1}
   ]
 
   # The calls an app spells an entity operation at, each with the position of the argument the
@@ -130,6 +115,9 @@ defmodule Hologram.Compiler do
     Type
     Utils
   )
+
+  # The key of a struct's type in the pairs of a map literal's IR.
+  @struct_key_ir %IR.AtomType{value: :__struct__}
 
   # The hand-written runtime modules a build ships only when it needs them, each with its file under
   # the js dir, its class, the handle the runtime reads it through and the Elixir modules whose
@@ -569,7 +557,7 @@ defmodule Hologram.Compiler do
   @spec server_only_mfas() :: list(mfa)
   # None of these may be manually ported: a ported function leaves the graph the reach is listed
   # on, so the check could never see a page reaching it.
-  def server_only_mfas, do: @server_only_mfas
+  defdelegate server_only_mfas, to: CallGraph
 
   @doc """
   Refuses a page whose client code reaches a function that runs only on the server, or returns :ok.
@@ -585,10 +573,12 @@ defmodule Hologram.Compiler do
   """
   @spec validate_server_only_mfas!([{module, page_reach}]) :: :ok
   def validate_server_only_mfas!(reach_by_page) do
+    server_only_mfas = CallGraph.server_only_mfas()
+
     reach_by_page
     |> Enum.sort_by(fn {page_module, _reach} -> page_module end)
     |> Enum.each(fn {page_module, %{mfas: mfas}} ->
-      case Enum.find(mfas, &(&1 in @server_only_mfas)) do
+      case Enum.find(mfas, &(&1 in server_only_mfas)) do
         nil -> :ok
         mfa -> raise Hologram.CompileError, message: server_only_mfa_message(page_module, mfa)
       end
@@ -827,11 +817,14 @@ defmodule Hologram.Compiler do
   compiles.
   A module with a consolidated beam on the code path is read from it, whatever beam the VM loaded the
   module from.
+  Neither an entity type's struct, its derived `Inspect` implementation, nor a struct literal of it in
+  any module holds a default of a server-only attribute in the IR, and nor does a pattern of the whole
+  struct, see `hide_server_only_defaults/2`.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_ir_plt_0/README.md
   """
   @spec build_ir_plt(T.opts()) :: PLT.t()
-  # credo:disable-for-lines:27 Credo.Check.Refactor.Nesting
+  # credo:disable-for-lines:40 Credo.Check.Refactor.Nesting
   # The above Credo check is disabled because the function is optimised this way
   def build_ir_plt(opts \\ []) do
     ir_plt = opts[:plt] || PLT.start(opts)
@@ -848,18 +841,29 @@ defmodule Hologram.Compiler do
     # when resolve_beam_source/2 goes (see the removal note there).
     umbrella? = Reflection.umbrella?()
 
-    modules
-    |> Enum.chunk_every(chunk_size)
-    |> TaskUtils.map_concurrently(fn module_chunk ->
-      Enum.each(module_chunk, fn module ->
-        beam_source = resolve_beam_source(module, consolidated_beams, umbrella?)
+    # An entity type is asked about once per build, however many struct literals of it there are.
+    hidden_values_plt = PLT.start()
 
-        if beam_source do
-          ir = IR.for_module(module, beam_source)
-          PLT.put(ir_plt, module, ir)
-        end
+    try do
+      modules
+      |> Enum.chunk_every(chunk_size)
+      |> TaskUtils.map_concurrently(fn module_chunk ->
+        Enum.each(module_chunk, fn module ->
+          beam_source = resolve_beam_source(module, consolidated_beams, umbrella?)
+
+          if beam_source do
+            ir =
+              module
+              |> IR.for_module(beam_source)
+              |> hide_server_only_defaults(hidden_values_plt)
+
+            PLT.put(ir_plt, module, ir)
+          end
+        end)
       end)
-    end)
+    after
+      PLT.stop(hidden_values_plt)
+    end
 
     ir_plt
   end
@@ -1769,9 +1773,9 @@ defmodule Hologram.Compiler do
 
   @doc """
   Deletes the IR of the given modules from the IR PLT and returns the PLT. The compile task calls it
-  with the removed and edited modules of a compile: a removed module's IR is not read again, and an
-  edited module's is built again from its new beam, with `build_missing_ir!/2`, by whatever reads it
-  in this compile or a later one.
+  with the removed and edited modules of a compile, and the modules that depend on a changed entity
+  type's struct: a removed module's IR is not read again, and another module's is built again from its
+  beam, with `build_missing_ir!/2`, by whatever reads it in this compile or a later one.
   """
   @spec delete_module_ir(PLT.t(), [module]) :: PLT.t()
   def delete_module_ir(ir_plt, modules) do
@@ -2163,6 +2167,55 @@ defmodule Hologram.Compiler do
   @spec gzip_path(T.file_path()) :: T.file_path()
   def gzip_path(bundle_path) do
     bundle_path <> ".gz"
+  end
+
+  @doc """
+  Returns the given module's IR as the client may have it, with no default of a server-only attribute:
+
+    * the struct an entity type's `__struct__/0` and `__struct__/1` build holds `%ServerOnly{}` in
+      each server-only attribute.
+    * the defaults that an `Inspect` implementation derived with `optional:` for an entity type
+      compares the fields with hold it too. A hand-written implementation that looks a default up
+      with the same code counts as derived.
+    * a struct literal of an entity type, which Elixir expands into every field with its default, is
+      left without the server-only attributes that hold their default, and the type's `__struct__/1`
+      fills them in. An attribute that `@enforce_keys` lists holds `%ServerOnly{}` instead, since
+      `__struct__/1` raises without it. A map literal of the whole struct, like the value of a module
+      attribute, becomes such a call, and one with other keys than the struct's holds `%ServerOnly{}`
+      too. An attribute set to another value keeps it.
+    * a pattern that spells every field of an entity type's struct, like a module attribute in a
+      clause head, holds `%ServerOnly{}` in place of the defaults. A pattern of some of the fields stays
+      as it is, with the values the code spells.
+    * a function clause changed in its head or its guards loses its blame, whose texts spell the
+      defaults.
+
+  The server runs the modules themselves, so a struct built there holds the declared default.
+
+  What is hidden of each entity type is kept in the given PLT, for the other modules of a build.
+  Without one it is looked up each time.
+  """
+  @spec hide_server_only_defaults(IR.ModuleDefinition.t(), PLT.t() | nil) ::
+          IR.ModuleDefinition.t()
+  def hide_server_only_defaults(module_def, hidden_values_plt \\ nil)
+
+  # The grant type declares no server-only attribute, and listing its attributes reads the compiled
+  # data model, which the IR can be built without.
+  def hide_server_only_defaults(
+        %IR.ModuleDefinition{module: %IR.AtomType{value: RoleGrant}} = module_def,
+        _hidden_values_plt
+      ) do
+    module_def
+  end
+
+  def hide_server_only_defaults(%IR.ModuleDefinition{} = module_def, hidden_values_plt) do
+    new_module_def =
+      if Enum.any?(module_def.body.expressions, &entity_marker?/1) do
+        hide_entity_struct_defaults(module_def)
+      else
+        hide_derived_inspect_defaults(module_def, hidden_values_plt)
+      end
+
+    hide_struct_literal_defaults(new_module_def, hidden_values_plt)
   end
 
   @doc """
@@ -3633,27 +3686,6 @@ defmodule Hologram.Compiler do
 
   defp edge_entity_types(_checked_type, _edge), do: []
 
-  # The type of the rows of the set a quantifier's source leads to, from the row it is read on - the
-  # row the quantifier is about, the nearest of the given types, or the row that many out.
-  defp quantified_through_derived_set?({:outer, levels, hops}, types) do
-    types
-    |> Enum.at(levels)
-    |> Derived.through_set?(hops)
-  end
-
-  defp quantified_through_derived_set?(hops, [entity_type | _types_above]) do
-    Derived.through_set?(entity_type, hops)
-  end
-
-  defp quantified_type({:outer, levels, hops}, types) do
-    types
-    |> Enum.at(levels)
-    |> Derived.path_target(hops)
-  end
-
-  defp quantified_type(hops, [entity_type | _types_above]),
-    do: Derived.path_target(entity_type, hops)
-
   # Whether the given role reference, as {:to, reference}, or delegation, as {:via, via}, of a rule
   # is one the client can't decide, which it answers as unknown, leaving the rule to the server's
   # verdict on the operation.
@@ -4089,6 +4121,17 @@ defmodule Hologram.Compiler do
     end)
   end
 
+  # Whether a struct literal of the given module has to give the given field.
+  defp enforced_key?(module, name) do
+    :struct
+    |> module.__info__()
+    |> Enum.any?(&(&1.field == name and &1.required))
+  end
+
+  defp entity_marker?(%IR.FunctionDefinition{name: :__is_hologram_entity__, arity: 0}), do: true
+
+  defp entity_marker?(_expression), do: false
+
   # The arguments esbuild is run with for the given entry points, each given as `<name>=<path>`: a
   # bundle and its source map per entry point, named `<name>-<hash>`, in the given output dir, and
   # a metafile there that lists what was read and written.
@@ -4358,6 +4401,254 @@ defmodule Hologram.Compiler do
     Enum.any?(props, &match?(%IR.TupleType{data: [%IR.AtomType{value: :spread}, _expr]}, &1))
   end
 
+  # What is left of a pair of a __struct__/1 call that holds a hidden default, see hide_struct_pairs/3.
+  defp hidden_pair(key, sentinel, module) do
+    if enforced_key?(module, key.value), do: [%IR.TupleType{data: [key, sentinel]}], else: []
+  end
+
+  # What the client gets in place of the given value of the given struct field: the sentinel when the
+  # value is the default it stands in for (see hidden_values/2), or the value itself.
+  defp hidden_value(%IR.AtomType{value: name}, value, hidden_values) do
+    with {default, sentinel} <- hidden_values[name],
+         true <- sort_map_pairs(value) === default do
+      sentinel
+    else
+      _other_value -> value
+    end
+  end
+
+  defp hidden_value(_key, value, _hidden_values), do: value
+
+  # What the client may not have of the given module's struct: the {default, sentinel} pair of IR of
+  # each server-only attribute, by attribute name. Empty for any module but an entity type.
+  defp hidden_values(module, nil), do: list_hidden_values(module)
+
+  defp hidden_values(module, hidden_values_plt) do
+    case PLT.get(hidden_values_plt, module) do
+      {:ok, hidden_values} ->
+        hidden_values
+
+      :error ->
+        hidden_values = list_hidden_values(module)
+        PLT.put(hidden_values_plt, module, hidden_values)
+
+        hidden_values
+    end
+  end
+
+  # Nothing tells a derived implementation from a hand-written one but the shape of the code, see
+  # put_inspect_defaults/2.
+  defp hide_derived_inspect_defaults(%IR.ModuleDefinition{} = module_def, hidden_values_plt) do
+    if entity_type = inspect_target(module_def) do
+      hidden_values = hidden_values(entity_type, hidden_values_plt)
+      expressions = put_inspect_defaults(module_def.body.expressions, hidden_values)
+
+      %{module_def | body: %{module_def.body | expressions: expressions}}
+    else
+      module_def
+    end
+  end
+
+  defp hide_entity_struct_defaults(%IR.ModuleDefinition{} = module_def) do
+    module = module_def.module.value
+
+    sentinels = server_only_sentinels(module)
+
+    expressions =
+      Enum.map(module_def.body.expressions, fn
+        %IR.FunctionDefinition{name: :__struct__, arity: arity} = fun_def when arity in [0, 1] ->
+          put_struct_values(fun_def, module, sentinels)
+
+        expression ->
+          expression
+      end)
+
+    %{module_def | body: %{module_def.body | expressions: expressions}}
+  end
+
+  # Hides the server-only defaults in the struct literals of the given IR, and in its patterns that spell
+  # a whole struct.
+  defp hide_struct_literal_defaults(%leaf{} = ir, _plt)
+       when leaf in [IR.AtomType, IR.IntegerType, IR.StringType, IR.Variable] do
+    ir
+  end
+
+  defp hide_struct_literal_defaults(
+         %IR.RemoteFunctionCall{
+           module: %IR.AtomType{value: module},
+           function: :__struct__,
+           args: [%IR.ListType{data: pairs}]
+         } = call,
+         plt
+       ) do
+    new_pairs =
+      pairs
+      |> hide_struct_pairs(module, hidden_values(module, plt))
+      |> hide_struct_literal_defaults(plt)
+
+    %{call | args: [%IR.ListType{data: new_pairs}]}
+  end
+
+  # A whole struct becomes a call, so that code the compiler runs at build time gets the defaults from the
+  # type's __struct__/1. Anything else the code or a module attribute spells holds the sentinels.
+  defp hide_struct_literal_defaults(%IR.MapType{data: data} = map_type, plt) do
+    {module, hidden_values} = struct_hidden_values(data, plt)
+    new_data = put_hidden_values(data, hidden_values)
+
+    if new_data != data and whole_struct?(data, module) do
+      pairs =
+        for {key, value} <- data, key != @struct_key_ir, do: %IR.TupleType{data: [key, value]}
+
+      hide_struct_literal_defaults(
+        %IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: module},
+          function: :__struct__,
+          args: [%IR.ListType{data: pairs}]
+        },
+        plt
+      )
+    else
+      %{map_type | data: hide_struct_literal_defaults(new_data, plt)}
+    end
+  end
+
+  # The blame holds the source of the params and the guards as Elixir expanded them, the struct's
+  # defaults included, so it goes when one of them holds a hidden default.
+  defp hide_struct_literal_defaults(%IR.FunctionClause{} = clause, plt) do
+    guards = hide_struct_literal_defaults(clause.guards, plt)
+    params = hide_struct_pattern_defaults(clause.params, plt)
+
+    blame = if guards == clause.guards and params == clause.params, do: clause.blame
+
+    %{
+      clause
+      | blame: blame,
+        body: hide_struct_literal_defaults(clause.body, plt),
+        guards: guards,
+        params: params
+    }
+  end
+
+  defp hide_struct_literal_defaults(%IR.Clause{} = clause, plt) do
+    %{
+      clause
+      | body: hide_struct_literal_defaults(clause.body, plt),
+        guards: hide_struct_literal_defaults(clause.guards, plt),
+        match: hide_struct_pattern_defaults(clause.match, plt)
+    }
+  end
+
+  defp hide_struct_literal_defaults(%IR.TryCatchClause{} = clause, plt) do
+    %{
+      clause
+      | body: hide_struct_literal_defaults(clause.body, plt),
+        guards: hide_struct_literal_defaults(clause.guards, plt),
+        kind: hide_struct_pattern_defaults(clause.kind, plt),
+        value: hide_struct_pattern_defaults(clause.value, plt)
+    }
+  end
+
+  defp hide_struct_literal_defaults(%IR.WithMatchClause{} = clause, plt) do
+    %{
+      clause
+      | expression: hide_struct_literal_defaults(clause.expression, plt),
+        guards: hide_struct_literal_defaults(clause.guards, plt),
+        match: hide_struct_pattern_defaults(clause.match, plt)
+    }
+  end
+
+  defp hide_struct_literal_defaults(%IR.MatchOperator{} = match, plt) do
+    %{
+      match
+      | left: hide_struct_pattern_defaults(match.left, plt),
+        right: hide_struct_literal_defaults(match.right, plt)
+    }
+  end
+
+  defp hide_struct_literal_defaults(list, plt) when is_list(list) do
+    Enum.map(list, &hide_struct_literal_defaults(&1, plt))
+  end
+
+  defp hide_struct_literal_defaults(map, plt) when is_map(map) do
+    :maps.map(fn _key, value -> hide_struct_literal_defaults(value, plt) end, map)
+  end
+
+  defp hide_struct_literal_defaults(tuple, plt) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> hide_struct_literal_defaults(plt)
+    |> List.to_tuple()
+  end
+
+  defp hide_struct_literal_defaults(ir, _plt), do: ir
+
+  # A pattern can't hold a call, and the browser's structs hold the sentinels, so a pattern of a whole
+  # struct gets them. One that spells some of the fields is what the developer wrote.
+  defp hide_struct_pattern_defaults(%IR.MapType{data: data} = map_type, plt) do
+    {module, hidden_values} = struct_hidden_values(data, plt)
+    new_data = put_hidden_values(data, hidden_values)
+
+    visible_data =
+      if new_data != data and whole_struct?(data, module), do: new_data, else: data
+
+    %{map_type | data: hide_struct_pattern_defaults(visible_data, plt)}
+  end
+
+  defp hide_struct_pattern_defaults(list, plt) when is_list(list) do
+    Enum.map(list, &hide_struct_pattern_defaults(&1, plt))
+  end
+
+  defp hide_struct_pattern_defaults(map, plt) when is_map(map) do
+    :maps.map(fn _key, value -> hide_struct_pattern_defaults(value, plt) end, map)
+  end
+
+  defp hide_struct_pattern_defaults(tuple, plt) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> hide_struct_pattern_defaults(plt)
+    |> List.to_tuple()
+  end
+
+  defp hide_struct_pattern_defaults(ir, _plt), do: ir
+
+  # The given pairs of a __struct__/1 call of the given module without the hidden defaults, or with the
+  # sentinel in place of one that the call has to give.
+  defp hide_struct_pairs(pairs, module, hidden_values) do
+    Enum.flat_map(pairs, fn
+      %IR.TupleType{data: [key, value]} ->
+        case hidden_value(key, value, hidden_values) do
+          ^value -> [%IR.TupleType{data: [key, value]}]
+          sentinel -> hidden_pair(key, sentinel, module)
+        end
+
+      pair ->
+        [pair]
+    end)
+  end
+
+  # What the given expressions' __impl__/1 returns for the given key, or nil when they define none.
+  defp impl_value(expressions, key) do
+    Enum.find_value(expressions, fn
+      %IR.FunctionDefinition{
+        name: :__impl__,
+        arity: 1,
+        clause: %IR.FunctionClause{
+          params: [%IR.AtomType{value: ^key}],
+          body: %IR.Block{expressions: [%IR.AtomType{value: value}]}
+        }
+      } ->
+        value
+
+      _expression ->
+        nil
+    end)
+  end
+
+  # The module the given module implements Inspect for, or nil when it isn't an implementation of it.
+  defp inspect_target(%IR.ModuleDefinition{body: %IR.Block{expressions: expressions}}) do
+    if impl_value(expressions, :protocol) == Inspect, do: impl_value(expressions, :for)
+  end
+
   # Only props whose value is known without running anything are judged. The comparison needs no
   # type guard: nothing casts a prop to its declared type, so a text value stays the string it was
   # written as, and the renderers compare it against values: exactly the same way.
@@ -4458,6 +4749,24 @@ defmodule Hologram.Compiler do
     |> Enum.map(&Path.expand(&1, cwd))
     |> Enum.reject(fn path -> Enum.any?(left_out_dirs, &(Path.relative_to(path, &1) != path)) end)
     |> fingerprint_js_inputs(started_at)
+  end
+
+  # See hidden_values/2. The grant type is left out for the reason hide_server_only_defaults/2 gives.
+  defp list_hidden_values(RoleGrant), do: %{}
+
+  defp list_hidden_values(module) do
+    if Reflection.entity?(module) do
+      sentinels = server_only_sentinels(module)
+
+      for {name, _type, opts} <- module.__attributes__(),
+          sentinel = sentinels[name],
+          into: %{} do
+        default_ir = IR.for_term!(opts[:default])
+        {name, {sort_map_pairs(default_ir), sentinel}}
+      end
+    else
+      %{}
+    end
   end
 
   # Hologram's own modules that the module info PLT holds, with their digests, sorted: the modules of
@@ -4844,6 +5153,46 @@ defmodule Hologram.Compiler do
     |> Enum.reject(fn {name, _value} -> String.starts_with?(name, "$") end)
   end
 
+  # The given map literal pairs with the sentinels in place of the hidden defaults.
+  defp put_hidden_values(data, hidden_values) do
+    Enum.map(data, fn {key, value} -> {key, hidden_value(key, value, hidden_values)} end)
+  end
+
+  # Puts the sentinels in the defaults found in the given IR of an Inspect implementation. A derived
+  # implementation looks a default up with `case %{name: default} do %{^field => default} -> ...`, so
+  # only a literal map that a case matches with a pinned key is changed, where it holds the default a
+  # sentinel stands in for (see hidden_values/2).
+  defp put_inspect_defaults(
+         %IR.Case{
+           condition: %IR.MapType{data: data},
+           clauses: [
+             %IR.Clause{match: %IR.MapType{data: [{%IR.PinOperator{}, _value}]}} | _clauses
+           ]
+         } = ir_case,
+         hidden_values
+       ) do
+    new_data = put_hidden_values(data, hidden_values)
+
+    %{ir_case | condition: %IR.MapType{data: new_data}}
+  end
+
+  defp put_inspect_defaults(list, hidden_values) when is_list(list) do
+    Enum.map(list, &put_inspect_defaults(&1, hidden_values))
+  end
+
+  defp put_inspect_defaults(map, hidden_values) when is_map(map) do
+    :maps.map(fn _key, value -> put_inspect_defaults(value, hidden_values) end, map)
+  end
+
+  defp put_inspect_defaults(tuple, hidden_values) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> put_inspect_defaults(hidden_values)
+    |> List.to_tuple()
+  end
+
+  defp put_inspect_defaults(ir, _hidden_values), do: ir
+
   defp put_recursion_loop(ref, usages, loop) do
     if Enum.any?(usages, &render_together?(&1, ref)), do: put_ref_loop(ref, loop), else: ref
   end
@@ -4852,6 +5201,39 @@ defmodule Hologram.Compiler do
   defp put_ref_loop(%{loop: nil} = occurrence, loop), do: %{occurrence | loop: loop}
 
   defp put_ref_loop(occurrence, _loop), do: occurrence
+
+  # Puts the given values, as IR by field name, in every literal of the given module's struct found
+  # in the given IR. Where the literal sits in a generated function depends on the Elixir version, so
+  # lists, maps (structs included) and tuples are walked, but not the values of a literal found.
+  defp put_struct_values(%IR.MapType{data: data} = map_type, module, values) do
+    struct_pair = {%IR.AtomType{value: :__struct__}, %IR.AtomType{value: module}}
+
+    new_data =
+      if struct_pair in data do
+        Enum.map(data, fn {key, value} -> {key, struct_value(key, value, values)} end)
+      else
+        put_struct_values(data, module, values)
+      end
+
+    %{map_type | data: new_data}
+  end
+
+  defp put_struct_values(list, module, values) when is_list(list) do
+    Enum.map(list, &put_struct_values(&1, module, values))
+  end
+
+  defp put_struct_values(map, module, values) when is_map(map) do
+    :maps.map(fn _key, value -> put_struct_values(value, module, values) end, map)
+  end
+
+  defp put_struct_values(tuple, module, values) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> put_struct_values(module, values)
+    |> List.to_tuple()
+  end
+
+  defp put_struct_values(ir, _module, _values), do: ir
 
   defp ref_loop_text({:for, module}),
     do: "for each item of a {%for} in the template of #{inspect(module)}"
@@ -4950,6 +5332,14 @@ defmodule Hologram.Compiler do
     end
   end
 
+  # The placeholder each server-only attribute of the given entity type holds in the browser, as IR by
+  # attribute name.
+  defp server_only_sentinels(entity_type) do
+    entity_type
+    |> Entity.server_only_attribute_names()
+    |> Map.new(&{&1, IR.for_term!(%ServerOnly{__meta__: %{field: &1}})})
+  end
+
   # Mirrors evaluate_prop_value/1 in the renderer: a lone expression yields its term as it is, and
   # anything else is rendered to a string. So a value is known here only when the expression is a
   # literal, or when the value is text with nothing interpolated into it.
@@ -4959,6 +5349,23 @@ defmodule Hologram.Compiler do
   end
 
   defp shared_prefix_length(_first, _second), do: 0
+
+  # The given literal's IR with the pairs of each map in it sorted. The order a literal of a map or a
+  # struct (like a date) lists its pairs in differs between the beam and the IR of the same term.
+  defp sort_map_pairs(%IR.MapType{data: data}) do
+    sorted_data =
+      data
+      |> Enum.map(fn {key, value} -> {sort_map_pairs(key), sort_map_pairs(value)} end)
+      |> Enum.sort()
+
+    %IR.MapType{data: sorted_data}
+  end
+
+  defp sort_map_pairs(%{data: data} = ir) when is_list(data) do
+    %{ir | data: Enum.map(data, &sort_map_pairs/1)}
+  end
+
+  defp sort_map_pairs(ir), do: ir
 
   defp static_prop_value([
          %IR.TupleType{data: [%IR.AtomType{value: :expression}, %IR.TupleType{data: [expr]}]}
@@ -4981,6 +5388,19 @@ defmodule Hologram.Compiler do
   end
 
   defp static_prop_value(_value_dom), do: :unknown
+
+  # The type of the struct the given map literal pairs spell, whole or not, and what is hidden of it (see
+  # hidden_values/2). Nil and nothing for any other map.
+  defp struct_hidden_values(data, plt) do
+    case List.keyfind(data, @struct_key_ir, 0) do
+      {_key, %IR.AtomType{value: module}} -> {module, hidden_values(module, plt)}
+      _fallback -> {nil, %{}}
+    end
+  end
+
+  defp struct_value(%IR.AtomType{value: name}, value, values), do: Map.get(values, name, value)
+
+  defp struct_value(_key, value, _values), do: value
 
   # The entity types sync sends rows of (see build_sync_constants/2), for the build or one page: the
   # reached ones, and where permissions are checked on the client, the types their rules read rows of through
@@ -5233,7 +5653,8 @@ defmodule Hologram.Compiler do
 
   # What the client judges a written value by, so that a browser answers what the server answers.
   # Only the attributes declaring at least one of these options are named, and each carries only
-  # the options its declaration wrote.
+  # the options its declaration wrote. A server-only attribute is left out whatever it declares: the
+  # client is sent no value of it to judge.
   #
   # The inner keys are the option names as Elixir spells them (min_length, not minLength) rather
   # than in the camelCase of their neighbours, because they are also the words a violation is
@@ -5243,11 +5664,13 @@ defmodule Hologram.Compiler do
   # JavaScript for the data model bundle, and serialized for a sync frame, which carries JSON.
   defp render_constraints(entity_type, encode_term) do
     max_bytes = Validator.unique_string_max_bytes(entity_type)
+    server_only_names = Entity.server_only_attribute_names(entity_type)
 
     entity_type.__attributes__()
     |> Enum.filter(fn {name, _type, opts} ->
-      Map.has_key?(max_bytes, name) or
-        Enum.any?(@baked_constraint_opts, &Keyword.has_key?(opts, &1))
+      name not in server_only_names and
+        (Map.has_key?(max_bytes, name) or
+           Enum.any?(@baked_constraint_opts, &Keyword.has_key?(opts, &1)))
     end)
     |> Enum.map(fn {name, _type, opts} ->
       {Atom.to_string(name),
@@ -5354,10 +5777,16 @@ defmodule Hologram.Compiler do
   # encoder keeps apart, and a struct built on the client has to hold the one that was declared.
   #
   # Only the attributes declaring one are named - an attribute with no default has nothing to
-  # apply, and the reader fills its field the way an absent value is filled anyway.
+  # apply, and the reader fills its field the way an absent value is filled anyway. A server-only
+  # attribute is left out whatever it declares: its default is one of its values, and the client is
+  # sent none of them.
   defp render_defaults(entity_type, encode_term) do
+    server_only_names = Entity.server_only_attribute_names(entity_type)
+
     entity_type.__attributes__()
-    |> Enum.filter(fn {_name, _type, opts} -> Keyword.has_key?(opts, :default) end)
+    |> Enum.filter(fn {name, _type, opts} ->
+      Keyword.has_key?(opts, :default) and name not in server_only_names
+    end)
     |> Enum.map(fn {name, _type, opts} ->
       default =
         opts
@@ -5395,7 +5824,7 @@ defmodule Hologram.Compiler do
 
   defp render_derived_clause({quantifier, {source, clauses}}, types)
        when quantifier in [:all, :any, :none] do
-    related_type = quantified_type(source, types)
+    related_type = Policy.quantified_type(source, types)
 
     quantifier_js =
       quantifier
@@ -5574,7 +6003,7 @@ defmodule Hologram.Compiler do
   # from the value itself - a date, an enum, an id and a uuid all arrive as strings - so reading
   # one back means knowing the attribute it belongs to, which is what this says. Building one means
   # knowing what the declaration fills in for an attribute nobody set, which is what the defaults
-  # say.
+  # say, but for a server-only attribute, whose default stays on the server.
   #
   # It rides with the bundle rather than with the entity modules, for two reasons. A module says
   # this through functions nothing calls statically, so nothing keeps them: the caller names them
@@ -5582,7 +6011,7 @@ defmodule Hologram.Compiler do
   # bundle, while the database holds every type the app syncs - a row of a type the current page
   # never mentions still has to be read.
   #
-  # Server-only attributes are named here, values and all: what the client holds of one is the
+  # Server-only attributes are named here, without their values: what the client holds of one is the
   # knowledge that it exists and is not for it, which is what lets a read of that field say so
   # rather than answer nil.
   #
@@ -5860,7 +6289,11 @@ defmodule Hologram.Compiler do
     render_json_object(
       render_policy_exact(entity_type, rule) ++
         [
-          {"predicates", render_policy_predicates([entity_type], rule.predicates)},
+          {"predicates",
+           render_policy_predicates(
+             [entity_type],
+             Policy.masked_predicates([entity_type], rule.predicates)
+           )},
           {"to", render_policy_references(entity_type, rule.to, verdict_context)},
           {"via", render_policy_delegation(rule.via, verdict_context)}
         ]
@@ -5870,7 +6303,9 @@ defmodule Hologram.Compiler do
   # The clauses a rule reading the row after the change holds as written, which only a check of one
   # specific change reads. They're read with that row one level above the rule's own.
   defp render_policy_exact(entity_type, %{exact: %{predicates: predicates}}) do
-    predicates_js = render_policy_predicates([entity_type, entity_type], predicates)
+    types = [entity_type, entity_type]
+
+    predicates_js = render_policy_predicates(types, Policy.masked_predicates(types, predicates))
 
     [{"new", render_json_object([{"predicates", predicates_js}])}]
   end
@@ -5879,7 +6314,9 @@ defmodule Hologram.Compiler do
 
   # Triples, the same shape the client's query filters take - name, operator, value - so one
   # reader spells both. The types are those of the rows the clauses are read on, nearest first: the
-  # rule's own row alone outside any quantifier.
+  # rule's own row alone outside any quantifier. The predicates come masked (see
+  # Policy.masked_predicates/2): what a browser may not see stands as :server_only, the marker a
+  # client answers as unknown, so the bundle and the public hashes hide the same parts.
   defp render_policy_predicates(types, predicates) do
     predicates
     |> Enum.map_join(",", &render_policy_clause(types, &1))
@@ -5897,33 +6334,32 @@ defmodule Hologram.Compiler do
     render_json_object([{"or", alternatives_js}])
   end
 
+  # A part a client may not see - a predicate reading a server-only attribute, whose value no
+  # client holds, or a quantifier over a derived set, whose rows it never holds - is a marker the
+  # client answers as unknown, and what it compares stays off the bundle.
+  defp render_policy_clause(_types, :server_only), do: render_json_object([{"server", "true"}])
+
   # A quantifier is an object too, in the shape the kernel's filters take it: the set its source
   # leads to, read on the row it is about or on one above it, and the condition each of the set's
   # rows is matched with, read on that row with the rows above it. A deciding one renders the same,
-  # its predicates reading a server-only attribute each the marker (see the triple head): the rows
-  # the client holds of its set decide what one row can and leave the rest unknown. Over a derived
-  # set they decide nothing, so the whole quantifier is the marker a client answers as unknown, and
-  # what its condition compares stays off the bundle.
+  # its predicates reading a server-only attribute each the marker: the rows the client holds of its
+  # set decide what one row can and leave the rest unknown.
   defp render_policy_clause(types, {quantifier, {source, clauses}})
        when quantifier in [:all, :any, :none] do
-    if quantified_through_derived_set?(source, types) do
-      render_json_object([{"server", "true"}])
-    else
-      related_type = quantified_type(source, types)
+    related_type = Policy.quantified_type(source, types)
 
-      quantifier_js =
-        quantifier
-        |> Atom.to_string()
-        |> Jason.encode!()
+    quantifier_js =
+      quantifier
+      |> Atom.to_string()
+      |> Jason.encode!()
 
-      members = [
-        {"filter", render_policy_predicates([related_type | types], clauses)},
-        {"quantifier", quantifier_js},
-        {"source", render_derived_name(source)}
-      ]
+    members = [
+      {"filter", render_policy_predicates([related_type | types], clauses)},
+      {"quantifier", quantifier_js},
+      {"source", render_derived_name(source)}
+    ]
 
-      render_json_object(members)
-    end
+    render_json_object(members)
   end
 
   # A role asked of the row after the change: the chain to the row it's held on, that row's type and
@@ -5948,18 +6384,10 @@ defmodule Hologram.Compiler do
     render_json_object([{"can", "[#{operation_js},#{render_policy_name(chain)}]"}])
   end
 
-  # A predicate reading a server-only attribute, whose value no client holds, is a marker the client
-  # answers as unknown - its compared value stays off the bundle - wherever it stands: in a rule's
-  # predicates, in a quantifier's condition or in a nested one. Every other predicate is its triple:
-  # one reading a row of a type no client holds reads it as unknown unless an empty reference on its
-  # path reads no row.
-  defp render_policy_clause(types, {_name, _operator, _value} = clause) do
-    if reads_server_only?(types, clause) do
-      render_json_object([{"server", "true"}])
-    else
-      render_policy_triple(types, clause)
-    end
-  end
+  # A predicate is its triple: one reading a row of a type no client holds reads it as unknown
+  # unless an empty reference on its path reads no row.
+  defp render_policy_clause(types, {_name, _operator, _value} = clause),
+    do: render_policy_triple(types, clause)
 
   defp render_policy_triple(types, {name, operator, value}) do
     name_js = render_derived_name(name)
@@ -6266,31 +6694,6 @@ defmodule Hologram.Compiler do
       {_name, type, _opts} when is_atom(type) -> type
       _other -> :id
     end
-  end
-
-  # Whether the given predicate, read on the rows of the given types nearest first, reads a
-  # server-only attribute - of the row it is read on, of one a path leads to, or of a row above
-  # inside a quantifier - by its name or by an attribute operand. A predicate this renders as the
-  # marker has its client answer wait for the operation's verdict, so Policy.reads_server_only?/2
-  # must find it too, or the operation gets no verdict and the client never grants it.
-  defp reads_server_only?(types, {name, _operator, {:attribute, other}}) do
-    server_only_name?(name, types) or server_only_name?(other, types)
-  end
-
-  defp reads_server_only?(types, {name, _operator, _value}), do: server_only_name?(name, types)
-
-  defp server_only_name?({:outer, levels, name}, types) do
-    server_only_name?(name, [Enum.at(types, levels)])
-  end
-
-  defp server_only_name?(path, [entity_type | _types_above]) when is_list(path) do
-    {relationship_names, [name]} = Enum.split(path, -1)
-
-    server_only_name?(name, [Entity.path_target(entity_type, relationship_names)])
-  end
-
-  defp server_only_name?(name, [entity_type | _types_above]) do
-    name in Entity.server_only_attribute_names(entity_type)
   end
 
   # The components among the given modules, as the module info PLT records them: a module it does
@@ -6925,5 +7328,15 @@ defmodule Hologram.Compiler do
       validate_ref_part_counts(name, occurrences, root_label)
       validate_atom_ref(name, Enum.filter(occurrences, &(&1.part_count == 0)), root_label)
     end)
+  end
+
+  # Whether the given map literal pairs spell all the fields of the given module's struct and nothing
+  # else.
+  defp whole_struct?(data, module) do
+    keys = Enum.map(data, fn {key, _value} -> key end)
+    fields = Map.keys(module.__struct__())
+    field_keys = Enum.map(fields, &%IR.AtomType{value: &1})
+
+    Enum.sort(keys) == Enum.sort(field_keys)
   end
 end
