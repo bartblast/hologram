@@ -1635,6 +1635,7 @@ export default class Hologram {
       subReceiptDrops: Deserializer.deserialize(bootData.subReceiptDrops),
       syncCountTypes: bootData.syncCountTypes,
       syncCounts: bootData.syncCounts,
+      syncLogId: bootData.syncLogId,
       syncPoint: bootData.syncPoint,
       syncRows: bootData.syncRows,
     };
@@ -2927,11 +2928,11 @@ export default class Hologram {
 
   // The data layer's part of the mount data, for a document whose first mount restores a snapshot
   // and so reads no mount data. It belongs to the document rather than to the state: who the
-  // document was rendered for, the rows its render read and the point it read them at. A new
-  // document's database starts with none of them, so without them the restored page would act as
-  // nobody - its queries and checks answered for an anonymous session, its writes made by nobody,
-  // and its stored rows cleared as somebody else's - and read none of the rows the server just
-  // sent.
+  // document was rendered for, the rows its render read, and the point it read them at with the log
+  // the point is of. A new document's database starts with none of them, so without them the
+  // restored page would act as nobody - its queries and checks answered for an anonymous session,
+  // its writes made by nobody, and its stored rows cleared as somebody else's - and read none of
+  // the rows the server just sent.
   static #ingestBootData() {
     Hologram.dataLayer?.ingestMountData({
       actorEntityId: $.#bootData.actorEntityId,
@@ -2939,6 +2940,7 @@ export default class Hologram {
       identityPeriod: IdentityTracker.documentPeriod,
       syncCountTypes: $.#bootData.syncCountTypes,
       syncCounts: $.#bootData.syncCounts,
+      syncLogId: $.#bootData.syncLogId,
       syncPoint: $.#bootData.syncPoint,
       syncRows: $.#bootData.syncRows,
     });
@@ -3187,9 +3189,9 @@ export default class Hologram {
 
       // After the mount, so that the rows the page itself carried are already in. Of a row both
       // hold, the stored record stays, unless the tab leads from the stored place and that place
-      // isn't past the point the page's render read at (see LocalDatabase.restore). Before the
-      // connect, so the stream is greeted with the place this browser had already been brought up
-      // to rather than with nothing.
+      // isn't past the point the page's render read at, in the same log (see
+      // LocalDatabase.restore). Before the connect, so the stream is greeted with the place this
+      // browser had already been brought up to rather than with nothing.
       Hologram.dataLayer?.restore();
 
       // SSE must open AFTER `#mountPage()` because the handshake payload
@@ -3450,6 +3452,7 @@ export default class Hologram {
       subReceiptDrops: Deserializer.deserialize(payload.subReceiptDrops),
       syncCountTypes: payload.syncCountTypes,
       syncCounts: payload.syncCounts,
+      syncLogId: payload.syncLogId,
       syncPoint: payload.syncPoint,
       syncRows: payload.syncRows,
     };

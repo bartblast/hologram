@@ -34,7 +34,8 @@ export default class Mutations {
   // Answers what the server said about a batch, in one of three shapes:
   //
   //   {status: "confirmed", dropped, kept} - applied; dropped names the values that LOST and
-  //                                          kept the ones standing in their place
+  //                                          kept the ones standing in their place, with the log
+  //                                          their numbers come from as log_id, when it is known
   //   {status: "rejected", write, reason}  - refused; reason is a serialized term
   //   {status: "failed", httpStatus}       - no verdict at all, so the batch is still pending
   //

@@ -1292,6 +1292,83 @@ describe("Overlay", () => {
       });
     });
 
+    describe("the numbers of a create's kept row", () => {
+      const kept = {
+        0: {
+          created_at: "2026-02-02T00:00:00.000000Z",
+          done: true,
+          id: "t1",
+          project_id: "p9",
+          server_created_seq: 70,
+          server_updated_seq: 170,
+          title: "Theirs",
+          updated_at: "2026-02-02T00:00:00.000000Z",
+          votes: 9,
+          $revisions: {done: 4, project_id: 4, title: 4, votes: 4},
+        },
+      };
+
+      const numbers = () => {
+        const row = LocalDatabase.baseRow(TODO, "t1");
+
+        return [row.server_created_seq, row.server_updated_seq];
+      };
+
+      it("lands final ones and holds back the others when the answer names the log held", () => {
+        LocalDatabase.enterLog("log-1");
+        LocalDatabase.raiseFinal(100);
+
+        Overlay.promote(pushed(createWrite()), kept, {logId: "log-1"});
+
+        assert.deepStrictEqual(numbers(), [70, null]);
+
+        LocalDatabase.raiseFinal(200);
+
+        assert.deepStrictEqual(numbers(), [70, 170]);
+      });
+
+      it("drops them when the answer names another log", () => {
+        LocalDatabase.enterLog("log-1");
+        LocalDatabase.raiseFinal(100);
+
+        Overlay.promote(pushed(createWrite()), kept, {logId: "log-2"});
+
+        assert.equal(LocalDatabase.baseRow(TODO, "t1").title, "Theirs");
+        assert.deepStrictEqual(numbers(), [null, null]);
+
+        LocalDatabase.raiseFinal(200);
+
+        assert.deepStrictEqual(numbers(), [null, null]);
+      });
+
+      it("drops them when the answer names no log", () => {
+        LocalDatabase.enterLog("log-1");
+        LocalDatabase.raiseFinal(200);
+
+        Overlay.promote(pushed(createWrite()), kept);
+
+        assert.equal(LocalDatabase.baseRow(TODO, "t1").title, "Theirs");
+        assert.deepStrictEqual(numbers(), [null, null]);
+      });
+
+      it("drops them when the answer names a log and none is held", () => {
+        LocalDatabase.raiseFinal(200);
+
+        Overlay.promote(pushed(createWrite()), kept, {logId: "log-1"});
+
+        assert.equal(LocalDatabase.baseRow(TODO, "t1").title, "Theirs");
+        assert.deepStrictEqual(numbers(), [null, null]);
+      });
+
+      it("lands them when the answer names no log and none is held", () => {
+        LocalDatabase.raiseFinal(200);
+
+        Overlay.promote(pushed(createWrite()), kept);
+
+        assert.deepStrictEqual(numbers(), [70, 170]);
+      });
+    });
+
     // The frame-first order: the row is already in the base, and the answer's whole row goes
     // through the same per-column absorb any kept does.
     it("still absorbs a create's kept columns into a base row that exists", () => {
