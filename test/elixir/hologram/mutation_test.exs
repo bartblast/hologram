@@ -431,6 +431,61 @@ defmodule Hologram.MutationTest do
              ]
     end
 
+    test "records the rules as the authority of a user's grant and revocation" do
+      member = create_user("rules-authority-member@example.com")
+      granted = create_user("rules-authority-granted@example.com")
+      revoked = create_user("rules-authority-revoked@example.com")
+      resource = create_shared()
+      replica_id = Entity.generate_id()
+
+      Auth.grant_role(member, :member, resource)
+      Auth.grant_role(revoked, :member, resource)
+
+      row = EntityOperations.get(RoleGrant, grant_id(revoked.id, resource, :member))
+
+      writes = [
+        grant_write(granted.id, resource, :member),
+        revocation_write(revoked.id, resource, :member,
+          based_on: based_on(row),
+          stamp: stamp_above(row)
+        )
+      ]
+
+      assert {:ok, %{"status" => "confirmed", "dropped" => dropped}} =
+               run(envelope(writes, replica_id: replica_id), server(member.id))
+
+      assert dropped == %{}
+
+      rows = oplog_rows(replica_id)
+
+      assert Enum.map(rows, &{&1.op, &1.entity_id, &1.authority, &1.actor_id}) == [
+               {"put_entity", grant_id(granted.id, resource, :member), "rules", member.id},
+               {"del_entity", row.id, "rules", member.id}
+             ]
+    end
+
+    test "records the creator's grant as the authority of a grant beside its create" do
+      user = create_user("creator-authority@example.com")
+      entity_id = Entity.generate_id()
+      replica_id = Entity.generate_id()
+
+      writes = [
+        create_write(MutationModule1, entity_id, %{"author_id" => user.id}),
+        grant_write(user.id, %MutationModule1{id: entity_id}, :maintainer)
+      ]
+
+      assert {:ok, %{"status" => "confirmed"}} =
+               run(envelope(writes, replica_id: replica_id), server(user.id))
+
+      grants =
+        replica_id
+        |> oplog_rows()
+        |> Enum.filter(&(&1.type == "Hologram.Auth.RoleGrant"))
+
+      assert grants != []
+      assert Enum.all?(grants, &(&1.authority == "creator_grant" and &1.actor_id == user.id))
+    end
+
     test "records the rules as the authority of a visitor's create" do
       id = Entity.generate_id()
       replica_id = Entity.generate_id()
