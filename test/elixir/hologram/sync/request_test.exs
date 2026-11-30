@@ -11,7 +11,7 @@ defmodule Hologram.Sync.RequestTest do
   describe "decode/1" do
     test "the ops, in order" do
       {:ok, request} =
-        encode([
+        encode(1, [], [
           ["release", "key_1"],
           ["subscribe", "key_2", "MyApp.Page", "products", [4, "sa"]],
           ["release", "key_3"]
@@ -27,14 +27,14 @@ defmodule Hologram.Sync.RequestTest do
     end
 
     test "no ops" do
-      {:ok, request} = encode([])
+      {:ok, request} = encode(1, [], [])
 
       assert decode(request) == []
     end
 
     test "shares no memory with the request" do
       key = String.duplicate("a", 100)
-      {:ok, request} = encode([["release", key], ["release", key]])
+      {:ok, request} = encode(1, [], [["release", key], ["release", key]])
 
       assert [{:release, key_1}, {:release, key_2}] = decode(request)
       assert :binary.referenced_byte_size(key_1) == 100
@@ -45,7 +45,9 @@ defmodule Hologram.Sync.RequestTest do
   describe "decode_args/1" do
     # The encoded arguments of a subscribe whose arguments a body spells the given way.
     defp encode_args(spelling) do
-      {:ok, request} = encode([["subscribe", "my_key", "MyApp.Page", "products", spelling]])
+      {:ok, request} =
+        encode(1, [], [["subscribe", "my_key", "MyApp.Page", "products", spelling]])
+
       [{:subscribe, _key, _module, _field, encoded_args}] = decode(request)
 
       encoded_args
@@ -101,11 +103,11 @@ defmodule Hologram.Sync.RequestTest do
     end
   end
 
-  describe "encode/1" do
+  describe "encode/3" do
     test "a hold, with numbers past 2^53 and without one" do
       rows = [[@id_1, "9007199254740993"], [@id_2, nil]]
 
-      {:ok, request} = encode([["hold", %{"MyApp.Task" => rows}]])
+      {:ok, request} = encode(1, [], [["hold", %{"MyApp.Task" => rows}]])
 
       assert decode(request) == [
                {:hold, [{"MyApp.Task", [{@id_1, 9_007_199_254_740_993}, {@id_2, nil}]}]}
@@ -113,60 +115,101 @@ defmodule Hologram.Sync.RequestTest do
     end
 
     test "a hold of no rows" do
-      {:ok, request} = encode([["hold", %{}], ["hold", %{"MyApp.Task" => []}]])
+      {:ok, request} = encode(1, [], [["hold", %{}], ["hold", %{"MyApp.Task" => []}]])
 
       assert decode(request) == [{:hold, []}, {:hold, [{"MyApp.Task", []}]}]
     end
 
     test "refuses a hold that isn't rows by label" do
-      assert encode([["hold", []]]) == :error
-      assert encode([["hold", "MyApp.Task", []]]) == :error
-      assert encode([["hold", %{"MyApp.Task" => %{}}]]) == :error
-      assert encode([["hold", %{"MyApp.Task" => [@id_1]}]]) == :error
-      assert encode([["hold", %{"MyApp.Task" => [[@id_1]]}]]) == :error
+      assert encode(1, [], [["hold", []]]) == :error
+      assert encode(1, [], [["hold", "MyApp.Task", []]]) == :error
+      assert encode(1, [], [["hold", %{"MyApp.Task" => %{}}]]) == :error
+      assert encode(1, [], [["hold", %{"MyApp.Task" => [@id_1]}]]) == :error
+      assert encode(1, [], [["hold", %{"MyApp.Task" => [[@id_1]]}]]) == :error
     end
 
     test "refuses a hold naming an id this app doesn't generate" do
-      assert encode([["hold", %{"MyApp.Task" => [["my_id", "1"]]}]]) == :error
-      assert encode([["hold", %{"MyApp.Task" => [[1, "1"]]}]]) == :error
-      assert encode([["hold", %{"MyApp.Task" => [[nil, "1"]]}]]) == :error
+      assert encode(1, [], [["hold", %{"MyApp.Task" => [["my_id", "1"]]}]]) == :error
+      assert encode(1, [], [["hold", %{"MyApp.Task" => [[1, "1"]]}]]) == :error
+      assert encode(1, [], [["hold", %{"MyApp.Task" => [[nil, "1"]]}]]) == :error
     end
 
     test "refuses a hold with a number that isn't a string of digits" do
       too_long = String.duplicate("1", 20)
 
       Enum.each([1, "", "-1", "1.5", "1\n", "a", too_long, []], fn seq ->
-        assert encode([["hold", %{"MyApp.Task" => [[@id_1, seq]]}]]) == :error
+        assert encode(1, [], [["hold", %{"MyApp.Task" => [[@id_1, seq]]}]]) == :error
       end)
     end
 
     test "refuses all ops when one is unknown" do
-      assert encode([["release", "my_key"], ["my_op", "my_key"]]) == :error
+      assert encode(1, [], [["release", "my_key"], ["my_op", "my_key"]]) == :error
     end
 
     test "refuses an op with the wrong number of parts" do
-      assert encode([["release"]]) == :error
-      assert encode([["release", "my_key", "other_key"]]) == :error
-      assert encode([["subscribe", "my_key", "MyApp.Page", "products"]]) == :error
+      assert encode(1, [], [["release"]]) == :error
+      assert encode(1, [], [["release", "my_key", "other_key"]]) == :error
+      assert encode(1, [], [["subscribe", "my_key", "MyApp.Page", "products"]]) == :error
     end
 
     test "refuses an op whose key, module or field isn't a string" do
-      assert encode([["release", 1]]) == :error
-      assert encode([["subscribe", nil, "MyApp.Page", "products", []]]) == :error
-      assert encode([["subscribe", "my_key", %{}, "products", []]]) == :error
-      assert encode([["subscribe", "my_key", "MyApp.Page", ["products"], []]]) == :error
+      assert encode(1, [], [["release", 1]]) == :error
+      assert encode(1, [], [["subscribe", nil, "MyApp.Page", "products", []]]) == :error
+      assert encode(1, [], [["subscribe", "my_key", %{}, "products", []]]) == :error
+      assert encode(1, [], [["subscribe", "my_key", "MyApp.Page", ["products"], []]]) == :error
     end
 
     test "refuses an op that isn't a list" do
-      assert encode(["release"]) == :error
-      assert encode([%{"release" => "my_key"}]) == :error
-      assert encode([nil]) == :error
+      assert encode(1, [], ["release"]) == :error
+      assert encode(1, [], [%{"release" => "my_key"}]) == :error
+      assert encode(1, [], [nil]) == :error
     end
 
     test "refuses ops that aren't a list" do
-      assert encode(nil) == :error
-      assert encode(%{}) == :error
-      assert encode("release") == :error
+      assert encode(1, [], nil) == :error
+      assert encode(1, [], %{}) == :error
+      assert encode(1, [], "release") == :error
+    end
+
+    test "refuses a number out of range, or that isn't an integer" do
+      assert {:ok, _request} = encode(18_446_744_073_709_551_615, [], [])
+
+      Enum.each([18_446_744_073_709_551_616, -1, 1.0, "1", nil], fn number ->
+        assert encode(number, [], []) == :error
+        assert encode(1, [2, number], []) == :error
+      end)
+    end
+
+    test "refuses replaced numbers that are too many, or aren't a list" do
+      assert {:ok, _request} = encode(1, Enum.to_list(1..100), [])
+
+      assert encode(1, Enum.to_list(1..101), []) == :error
+      assert encode(1, nil, []) == :error
+      assert encode(1, 2, []) == :error
+    end
+  end
+
+  describe "number/1" do
+    test "the number the request was encoded with" do
+      {:ok, request} = encode(300, [298, 299], [["release", "my_key"]])
+
+      assert number(request) == 300
+      assert decode(request) == [{:release, "my_key"}]
+    end
+  end
+
+  describe "replaced/1" do
+    test "the numbers the request was encoded with, in order" do
+      numbers = [299, 18_446_744_073_709_551_615, 0]
+      {:ok, request} = encode(300, numbers, [["release", "my_key"]])
+
+      assert replaced(request) == numbers
+    end
+
+    test "none" do
+      {:ok, request} = encode(300, [], [["release", "my_key"]])
+
+      assert replaced(request) == []
     end
   end
 

@@ -4834,7 +4834,9 @@ defmodule Hologram.ControllerTest do
       Map.merge(
         %{
           "instance_id" => "test-instance-id",
+          "number" => 3,
           "ops" => [["release", "my_key"]],
+          "replaces" => [1, 2],
           "token" => "my_token"
         },
         overrides
@@ -4856,7 +4858,7 @@ defmodule Hologram.ControllerTest do
       assert conn.status == 204
       assert conn.resp_body == ""
 
-      {:ok, request} = SyncRequest.encode(ops)
+      {:ok, request} = SyncRequest.encode(3, [1, 2], ops)
       assert_received {:sync_request, "my_token", ^request}
     end
 
@@ -4954,7 +4956,11 @@ defmodule Hologram.ControllerTest do
         sync_body(%{"instance_id" => nil}),
         sync_body(%{"token" => 1}),
         sync_body(%{"token" => String.duplicate("a", 65)}),
-        Map.delete(sync_body(), "ops")
+        sync_body(%{"number" => "3"}),
+        Map.delete(sync_body(), "number"),
+        sync_body(%{"replaces" => ["1"]}),
+        Map.delete(sync_body(), "ops"),
+        Map.delete(sync_body(), "replaces")
       ]
 
       Enum.each(bodies, fn body -> assert post_sync(body).status == 400 end)

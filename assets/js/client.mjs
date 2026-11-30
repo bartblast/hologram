@@ -362,8 +362,10 @@ export default class Client {
   }
 
   // Asks the sync session with the given token to run the given ops (see LazyQueries), which it
-  // answers over the stream. Answers the status of the reply, or null when none came.
-  static async sendSyncOps(token, ops) {
+  // answers over the stream, unless it took one replacing it: `number` is the request's own, and
+  // `replaces` the numbers of the ones it replaces. Answers the status of the reply, or null when
+  // none came.
+  static async sendSyncOps(token, {number, replaces}, ops) {
     const controller = new AbortController();
 
     const opts = {
@@ -374,7 +376,9 @@ export default class Client {
       },
       body: Utils.stringifyWellFormed({
         instance_id: App.instanceId,
+        number,
         ops,
+        replaces,
         token,
       }),
       signal: controller.signal,

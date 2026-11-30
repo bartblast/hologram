@@ -59,7 +59,7 @@ describe("LazyQueries", () => {
 
   const settle = () => clock.tickAsync(0);
 
-  const posted = () => posting.args.map(([_token, ops]) => ops);
+  const posted = () => posting.args.map(([_token, _numbers, ops]) => ops);
 
   const putTasks = (count) => {
     for (let index = 0; index < count; index += 1) {
@@ -99,7 +99,12 @@ describe("LazyQueries", () => {
       LazyQueries.show(shown("a"));
       await settle();
 
-      sinon.assert.calledOnceWithExactly(posting, "token_1", [subscribe("a")]);
+      sinon.assert.calledOnceWithExactly(
+        posting,
+        "token_1",
+        {number: 1, replaces: []},
+        [subscribe("a")],
+      );
     });
 
     it("asks the session to close a query the next page doesn't show, and forgets its answer", async () => {
@@ -661,19 +666,24 @@ describe("LazyQueries", () => {
       LazyQueries.started("token_1");
       await settle();
 
-      sinon.assert.calledOnceWithExactly(posting, "token_1", [
+      sinon.assert.calledOnceWithExactly(
+        posting,
+        "token_1",
+        {number: 1, replaces: []},
         [
-          "hold",
-          {
-            [TASK]: [
-              ["t0", "0"],
-              ["t1", "1"],
-            ],
-          },
+          [
+            "hold",
+            {
+              [TASK]: [
+                ["t0", "0"],
+                ["t1", "1"],
+              ],
+            },
+          ],
+          subscribe("a"),
+          subscribe("b"),
         ],
-        subscribe("a"),
-        subscribe("b"),
-      ]);
+      );
     });
 
     it("leaves an answer a page carried, before its render", () => {
@@ -694,8 +704,8 @@ describe("LazyQueries", () => {
       await settle();
 
       assert.deepStrictEqual(posting.args, [
-        ["token_1", [subscribe("a")]],
-        ["token_2", [subscribe("a")]],
+        ["token_1", {number: 1, replaces: []}, [subscribe("a")]],
+        ["token_2", {number: 1, replaces: []}, [subscribe("a")]],
       ]);
     });
 
@@ -854,6 +864,112 @@ describe("LazyQueries", () => {
         assert.deepStrictEqual(posted()[1], posted()[0]);
       });
     }
+
+    const numbers = () =>
+      posting.args.map(([_token, {number, replaces}]) => [number, replaces]);
+
+    it("is named by the ones made in its place until the session takes one", async () => {
+      posting.onFirstCall().resolves(null);
+      posting.onSecondCall().resolves(503);
+
+      LazyQueries.started("token_1");
+      LazyQueries.show(shown("a"));
+      await clock.tickAsync(LazyQueries.RETRY_DELAY_MS * 2);
+
+      LazyQueries.show(shown("a", "b"));
+      await settle();
+
+      assert.deepStrictEqual(numbers(), [
+        [1, []],
+        [2, [1]],
+        [3, [1, 2]],
+        [4, []],
+      ]);
+
+      assert.deepStrictEqual(posted(), [
+        [subscribe("a")],
+        [subscribe("a")],
+        [subscribe("a")],
+        [subscribe("b")],
+      ]);
+    });
+
+    it("is named again after the server refused the one made in its place", async () => {
+      posting.onFirstCall().resolves(null);
+      posting.onSecondCall().resolves(403);
+
+      LazyQueries.started("token_1");
+      LazyQueries.show(shown("a"));
+      await clock.tickAsync(LazyQueries.RETRY_DELAY_MS);
+
+      LazyQueries.show(shown("a", "b"));
+      await settle();
+
+      assert.deepStrictEqual(numbers(), [
+        [1, []],
+        [2, [1]],
+        [3, [1]],
+      ]);
+    });
+
+    it("isn't named when the server refused it", async () => {
+      posting.onFirstCall().resolves(403);
+
+      LazyQueries.started("token_1");
+      LazyQueries.show(shown("a"));
+      await settle();
+
+      LazyQueries.show(shown("a", "b"));
+      await settle();
+
+      assert.deepStrictEqual(numbers(), [
+        [1, []],
+        [2, []],
+      ]);
+    });
+
+    it("is named with the last ones that failed, up to a limit", async () => {
+      posting.resolves(null);
+
+      LazyQueries.started("token_1");
+      LazyQueries.show(shown("a"));
+
+      await clock.tickAsync(
+        LazyQueries.RETRY_DELAY_MS * (LazyQueries.MAX_REPLACED + 1),
+      );
+
+      const [number, replaces] = numbers().at(-1);
+
+      assert.equal(number, LazyQueries.MAX_REPLACED + 2);
+      assert.equal(replaces.length, LazyQueries.MAX_REPLACED);
+      assert.equal(replaces[0], 2);
+      assert.equal(replaces.at(-1), LazyQueries.MAX_REPLACED + 1);
+    });
+
+    it("isn't named to the next session, whose numbers start over", async () => {
+      posting.onFirstCall().resolves(null);
+      posting.onSecondCall().resolves(null);
+
+      LazyQueries.show(shown("a"));
+      LazyQueries.started("token_1");
+      await clock.tickAsync(LazyQueries.RETRY_DELAY_MS);
+
+      LazyQueries.started("token_2");
+      await settle();
+
+      assert.deepStrictEqual(
+        posting.args.map(([token, {number, replaces}]) => [
+          token,
+          number,
+          replaces,
+        ]),
+        [
+          ["token_1", 1, []],
+          ["token_1", 2, [1]],
+          ["token_2", 1, []],
+        ],
+      );
+    });
 
     it("holds what is asked meanwhile until then", async () => {
       posting.onFirstCall().resolves(null);

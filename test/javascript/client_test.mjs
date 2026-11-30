@@ -832,6 +832,7 @@ describe("Client", () => {
 
   describe("sendSyncOps()", () => {
     const OPS = [["release", "my_key"]];
+    const REQUEST = {number: 3, replaces: [1, 2]};
 
     let fetching, originalDataLayer, originalHologram, originalInstanceId;
 
@@ -858,8 +859,8 @@ describe("Client", () => {
       App.instanceId = originalInstanceId;
     });
 
-    it("posts the ops under the token, and answers the reply's status", async () => {
-      const status = await Client.sendSyncOps("my_token", OPS);
+    it("posts the ops under the token with its number and the ones it replaces, and answers the reply's status", async () => {
+      const status = await Client.sendSyncOps("my_token", REQUEST, OPS);
 
       assert.equal(status, 204);
 
@@ -875,13 +876,15 @@ describe("Client", () => {
 
       assert.deepStrictEqual(JSON.parse(opts.body), {
         instance_id: "test-instance-id",
+        number: 3,
         ops: OPS,
+        replaces: [1, 2],
         token: "my_token",
       });
     });
 
     it("spells half of a surrogate pair as its bytes are", async () => {
-      await Client.sendSyncOps("my_token", [["release", "\ud800"]]);
+      await Client.sendSyncOps("my_token", REQUEST, [["release", "\ud800"]]);
 
       assert.deepStrictEqual(JSON.parse(fetching.firstCall.args[1].body).ops, [
         ["release", "\ufffd"],
@@ -891,13 +894,13 @@ describe("Client", () => {
     it("answers the status of a reply that refused it", async () => {
       fetching.resolves(new Response(null, {status: 403}));
 
-      assert.equal(await Client.sendSyncOps("my_token", OPS), 403);
+      assert.equal(await Client.sendSyncOps("my_token", REQUEST, OPS), 403);
     });
 
     it("answers null when no reply came", async () => {
       fetching.rejects(new TypeError("offline"));
 
-      assert.isNull(await Client.sendSyncOps("my_token", OPS));
+      assert.isNull(await Client.sendSyncOps("my_token", REQUEST, OPS));
       sinon.assert.notCalled(Hologram.dataLayer.catchUpIdentity);
     });
 
@@ -911,7 +914,7 @@ describe("Client", () => {
           }),
       );
 
-      const answering = Client.sendSyncOps("my_token", OPS);
+      const answering = Client.sendSyncOps("my_token", REQUEST, OPS);
 
       await clock.tickAsync(Config.mutationTimeoutMs);
       assert.isNull(await answering);
@@ -927,7 +930,7 @@ describe("Client", () => {
         }),
       );
 
-      await Client.sendSyncOps("my_token", OPS);
+      await Client.sendSyncOps("my_token", REQUEST, OPS);
 
       assert.equal(IdentityTracker.tag, "2.tag-2");
       sinon.assert.calledOnce(Hologram.dataLayer.catchUpIdentity);

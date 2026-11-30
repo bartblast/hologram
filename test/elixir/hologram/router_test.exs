@@ -359,7 +359,9 @@ defmodule Hologram.RouterTest do
         )
         |> Map.put(:body_params, %{
           "instance_id" => "my_instance_id",
+          "number" => 1,
           "ops" => [["release", "my_key"]],
+          "replaces" => [],
           "token" => "my_token"
         })
         |> call([])

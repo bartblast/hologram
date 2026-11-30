@@ -13,6 +13,17 @@ defmodule Hologram.Sync.Request do
   alias Hologram.Auth
   alias Hologram.Runtime.Deserializer
 
+  # The bits a number takes in front of a request's ops, and the ones the count of the numbers it
+  # replaces does.
+  @number_bits 64
+  @count_bits 8
+
+  # The highest number a request can have.
+  @max_number Bitwise.bsl(1, @number_bits) - 1
+
+  # The most requests one can replace. A browser names no more, see MAX_REPLACED in LazyQueries.
+  @max_replaced 100
+
   # The browser's own requests stay far below it: a page of the rows it holds is the biggest.
   @max_size 1_000_000
 
@@ -31,14 +42,18 @@ defmodule Hologram.Sync.Request do
           | {:subscribe, String.t(), String.t(), String.t(), binary}
 
   @doc """
-  Returns the ops of the given encoded request (see `encode/1`), in order. The arguments of a
+  Returns the ops of the given encoded request (see `encode/3`), in order. The arguments of a
   subscribe are still encoded (see `decode_args/1`).
 
   The ops share no memory with the request.
   """
   @spec decode(binary) :: list(op)
   # sobelow_skip ["Misc.BinToTerm"]
-  def decode(request), do: :erlang.binary_to_term(request, [:safe])
+  def decode(request) do
+    {_number, _replaced, ops} = split(request)
+
+    :erlang.binary_to_term(ops, [:safe])
+  end
 
   @doc """
   Returns the given encoded arguments of a subscribe, or nil for ones this build can't read, like
@@ -55,8 +70,9 @@ defmodule Hologram.Sync.Request do
   end
 
   @doc """
-  Returns the encoded request for the ops spelled by the given list, or `:error` when any of them is
-  one the session doesn't know:
+  Returns the encoded request with the given number (see `number/1`), replacing the requests with the
+  given numbers (see `replaced/1`), for the ops spelled by the given list, or `:error` when a number
+  can't be one, there are too many of them, or any of the ops is one the session doesn't know:
 
     * `["hold", rows_by_label]` - rows of lazy types, per entity type label, each as `[id, seq]`:
       the number the client holds of the row as a string of its digits, or nil
@@ -71,14 +87,34 @@ defmodule Hologram.Sync.Request do
   The request shares no memory with the spellings. A string parsed out of a body can be a slice of
   it, and would keep all of it for as long as the request waits.
   """
-  @spec encode(any) :: {:ok, binary} | :error
-  def encode(spellings) when is_list(spellings) do
+  @spec encode(any, any, any) :: {:ok, binary} | :error
+  def encode(number, replaced, spellings) when is_list(replaced) and is_list(spellings) do
     ops = Enum.map(spellings, &parse_op/1)
 
-    if :error in ops, do: :error, else: {:ok, :erlang.term_to_binary(ops)}
+    if Enum.all?([number | replaced], &number?/1) and length(replaced) <= @max_replaced and
+         :error not in ops do
+      numbers = for replaced_number <- replaced, into: <<>>, do: pack_number(replaced_number)
+
+      {:ok,
+       <<pack_number(number)::binary, length(replaced)::size(@count_bits), numbers::binary,
+         :erlang.term_to_binary(ops)::binary>>}
+    else
+      :error
+    end
   end
 
-  def encode(_spellings), do: :error
+  def encode(_number, _replaced, _spellings), do: :error
+
+  @doc """
+  Returns the number of the given encoded request, which no other request a client makes of one
+  session has.
+  """
+  @spec number(binary) :: non_neg_integer
+  def number(request) do
+    {number, _replaced, _ops} = split(request)
+
+    number
+  end
 
   @doc """
   Returns the given token of a session, sharing no memory with the body it was parsed from, or
@@ -90,6 +126,18 @@ defmodule Hologram.Sync.Request do
   end
 
   def parse_token(_token), do: :error
+
+  @doc """
+  Returns the numbers of the requests the given encoded one was made in place of: the client gave up
+  on them, having got no answer, or one saying they couldn't be taken, and they can reach the session
+  yet.
+  """
+  @spec replaced(binary) :: list(non_neg_integer)
+  def replaced(request) do
+    {_number, replaced, _ops} = split(request)
+
+    for <<number::size(@number_bits) <- replaced>>, do: number
+  end
 
   @doc """
   Returns the number of bytes the given encoded request counts for while it waits to be run.
@@ -106,6 +154,10 @@ defmodule Hologram.Sync.Request do
   """
   @spec too_big?(any) :: boolean
   def too_big?(body_params), do: :erlang.external_size(body_params) > @max_size
+
+  defp number?(term), do: is_integer(term) and term in 0..@max_number
+
+  defp pack_number(number), do: <<number::size(@number_bits)>>
 
   # The rows a browser holds of the type with the given label.
   defp parse_held({label, rows}) when is_list(rows) do
@@ -161,4 +213,12 @@ defmodule Hologram.Sync.Request do
   end
 
   defp read_args(_spelling), do: nil
+
+  # The number of the given encoded request, the packed numbers it replaces, and its encoded ops.
+  defp split(
+         <<number::size(@number_bits), count::size(@count_bits),
+           replaced::binary-size(count * div(@number_bits, 8)), ops::binary>>
+       ) do
+    {number, replaced, ops}
+  end
 end

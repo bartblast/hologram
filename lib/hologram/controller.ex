@@ -1233,10 +1233,16 @@ defmodule Hologram.Controller do
   end
 
   defp route_sync_request(conn) do
-    with %{"instance_id" => instance_id, "ops" => spellings, "token" => spelled_token}
+    with %{
+           "instance_id" => instance_id,
+           "number" => number,
+           "ops" => spellings,
+           "replaces" => replaced,
+           "token" => spelled_token
+         }
          when is_binary(instance_id) <- conn.body_params,
          {:ok, token} <- SyncRequest.parse_token(spelled_token),
-         {:ok, request} <- SyncRequest.encode(spellings) do
+         {:ok, request} <- SyncRequest.encode(number, replaced, spellings) do
       topic = Realtime.instance_announce_topic(instance_id)
 
       Phoenix.PubSub.broadcast(Hologram.PubSub, topic, {:sync_request, token, request})

@@ -3743,7 +3743,7 @@ describe("Tabs", () => {
       }
     };
 
-    const posted = () => posting.args.map(([_token, ops]) => ops);
+    const posted = () => posting.args.map(([_token, _numbers, ops]) => ops);
 
     const shown = (...keys) =>
       new Map(

@@ -41,6 +41,10 @@ export default class LazyQueries {
   // times the characters of a spelling and has the page of rows beside it. A longer one goes alone.
   static MAX_LENGTH = 200_000;
 
+  // The most failed POSTs the next one names. The ones that failed first are left out: they were made
+  // minutes before. The server takes no more (see Hologram.Sync.Request).
+  static MAX_REPLACED = 100;
+
   // The most queries a tab keeps open that its page no longer shows. Each is read again by the
   // session as its rows change, and a few filters or sort orders are what a person flips between.
   static RECENT_LIMIT = 10;
@@ -60,6 +64,14 @@ export default class LazyQueries {
 
   // Whether a session serves the group this tab follows.
   static #groupServed = false;
+
+  // The POSTs that failed since the last one the session took, by their numbers, up to MAX_REPLACED.
+  // Each may reach the session yet, later than the one made in its place, so that one names them all
+  // and the session drops those.
+  static #failed = [];
+
+  // The number of the next POST, which no other POST to the session has.
+  static #number = 1;
 
   // Whether the page that showed what is on screen was left, and the next page's render hasn't
   // finished yet.
@@ -604,7 +616,9 @@ export default class LazyQueries {
 
   // Forgets what a session was asked and answered.
   static #forget() {
+    $.#failed = [];
     $.#limited = new Set();
+    $.#number = 1;
     $.#refused = new Map();
     $.#releases = 0;
     $.#sent = new Map();
@@ -714,11 +728,17 @@ export default class LazyQueries {
       return;
     }
 
+    const number = $.#number;
     const token = $.#token;
 
+    $.#number += 1;
     $.#sending = true;
 
-    const status = await Client.sendSyncOps(token, request.ops);
+    const status = await Client.sendSyncOps(
+      token,
+      {number, replaces: $.#failed},
+      request.ops,
+    );
 
     // Another session serves this tab, or none does: it is asked for everything when it starts.
     if (token !== $.#token) {
@@ -730,6 +750,8 @@ export default class LazyQueries {
     if (status === null || status >= 500 || BUSY_STATUSES.has(status)) {
       $.#takeBack(request);
 
+      $.#failed = [...$.#failed, number].slice(-$.MAX_REPLACED);
+
       $.#retryTimer = setTimeout(() => {
         $.#retryTimer = null;
         $.#send();
@@ -739,11 +761,16 @@ export default class LazyQueries {
     }
 
     if (status >= 400) {
-      // Asked again it would be refused again, and nothing will answer the page it presented.
+      // Asked again it would be refused again, and nothing will answer the page it presented. The
+      // session heard nothing of it, so the next one names the failed ones again.
       $.#awaited = request.page === null ? $.#awaited : null;
-    } else if (request.released.length > 0) {
-      $.#releases += 1;
-      $.#retryLimited();
+    } else {
+      $.#failed = [];
+
+      if (request.released.length > 0) {
+        $.#releases += 1;
+        $.#retryLimited();
+      }
     }
 
     $.#send();

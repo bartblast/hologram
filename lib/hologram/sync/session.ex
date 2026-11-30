@@ -79,6 +79,11 @@ defmodule Hologram.Sync.Session do
   # holds for as long as its client stays.
   @max_queries 256
 
+  # How many of the client's requests that others replaced a session remembers. A browser names at
+  # most 100 in a request (see `Hologram.Sync.Request`), and one replaced long ago has no way to come
+  # any more.
+  @max_replaced_requests 256
+
   @token_bytes 16
 
   @doc """
@@ -254,6 +259,9 @@ defmodule Hologram.Sync.Session do
       read_part: Keyword.get(opts, :read_part, &Live.part/6),
       read_query: Keyword.get(opts, :read_query, &Subscription.read/3),
       replica_id: Keyword.get(opts, :replica_id),
+      # The numbers of the client's requests that others it made were taken in place of, the highest
+      # ones first, up to a limit (see `Hologram.Sync.Request.replaced/1`).
+      replaced_requests: [],
       resuming: resuming,
       synced_types: synced_types,
       # What the client's requests to this session carry, so one made to the session before it, which
@@ -431,10 +439,21 @@ defmodule Hologram.Sync.Session do
     {:noreply, state}
   end
 
+  # A request the client gave up on can come after the one made in its place, which asks for what the
+  # client wants by then: run late, it would open a query closed since, or close one opened since. So
+  # one that another taken replaced is dropped. Any other is run however late it comes: the client
+  # got it answered, and doesn't make it again.
   def handle_info({:sync_request, _token, request}, state) do
-    %{state | client_ops: [request | state.client_ops]}
-    |> run_client_ops()
-    |> noreply_sleeping_when_idle()
+    if Request.number(request) in state.replaced_requests do
+      tell_requests_run(state, [request])
+
+      {:noreply, state}
+    else
+      %{state | client_ops: [request | state.client_ops]}
+      |> note_replaced_requests(Request.replaced(request))
+      |> run_client_ops()
+      |> noreply_sleeping_when_idle()
+    end
   end
 
   # The stream serving this client replaced it on a change of identity. It asks rather than stops
@@ -447,6 +466,18 @@ defmodule Hologram.Sync.Session do
   # The stream wrote a chunk while nothing here was waiting to hear it.
   def handle_info(:sync_written, state) do
     {:noreply, %{state | outbox: Outbox.written(state.outbox)}}
+  end
+
+  # The session is to drop the requests with the given numbers from here on. A client numbers its
+  # requests upwards, so the highest are the ones most likely to come yet.
+  defp note_replaced_requests(state, numbers) do
+    replaced_requests =
+      (numbers ++ state.replaced_requests)
+      |> Enum.uniq()
+      |> Enum.sort(:desc)
+      |> Enum.take(@max_replaced_requests)
+
+    %{state | replaced_requests: replaced_requests}
   end
 
   # A part's packed ids are shared with every session it went to, and a session holds onto them

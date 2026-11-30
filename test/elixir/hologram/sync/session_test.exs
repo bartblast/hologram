@@ -3125,16 +3125,14 @@ defmodule Hologram.Sync.SessionTest do
       |> Stage.take(2)
     end
 
-    defp ask(session, ops) do
-      send(session, {:sync_request, :sys.get_state(session).token, encode(ops)})
+    defp ask(session, ops, number \\ 1, replaced \\ []) do
+      request = encode(ops, number, replaced)
+      send(session, {:sync_request, :sys.get_state(session).token, request})
     end
 
     # The request a browser asking for the given ops has its session handed.
-    defp encode(ops) do
-      {:ok, request} =
-        ops
-        |> Enum.map(&spell/1)
-        |> Request.encode()
+    defp encode(ops, number \\ 1, replaced \\ []) do
+      {:ok, request} = Request.encode(number, replaced, Enum.map(ops, &spell/1))
 
       request
     end
@@ -3536,11 +3534,88 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_requests_run, ^session, ^size}
     end
 
+    test "drops a request another it took replaces, and tells the stream its size" do
+      session = start_lazy_session!(read_query: spied_read())
+      late = [subscribe(named("a"), "named", ["a"])]
+
+      ask(session, [{:release, key(named("a"))}], 2, [1])
+      assert_receive {:sync_requests_run, ^session, _size}
+
+      ask(session, late, 1)
+
+      size = size(late)
+      assert_receive {:sync_requests_run, ^session, ^size}
+      assert :sys.get_state(session).queries == %{}
+      refute_received {:read_query, _read_term}
+    end
+
+    test "drops every request that one made after several replaces" do
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(named("c"), "named", ["c"])], 3, [1, 2])
+      ask(session, [subscribe(named("b"), "named", ["b"])], 2, [1])
+      ask(session, [subscribe(named("a"), "named", ["a"])], 1)
+
+      assert Map.keys(:sys.get_state(session).queries) == [key(named("c"))]
+    end
+
+    test "drops a request another that waits replaces" do
+      {:ok, edge} = Agent.start_link(fn -> nil end)
+
+      session =
+        start_session!(
+          read_edge: fn -> Agent.get(edge, & &1) end,
+          read_query: spied_read(),
+          synced_types: [LazyModule, Module2]
+        )
+
+      ask(session, [subscribe(named("b"), "named", ["b"])], 2, [1])
+      ask(session, [subscribe(named("a"), "named", ["a"])], 1)
+
+      Agent.update(edge, fn _edge -> {at_seq(0), @log_id} end)
+      await_fill()
+
+      assert Map.keys(:sys.get_state(session).queries) == [key(named("b"))]
+    end
+
+    test "runs a request none it took replaces, however late it comes" do
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(named("c"), "named", ["c"])], 3, [2])
+      ask(session, [subscribe(named("a"), "named", ["a"])], 1)
+
+      assert map_size(:sys.get_state(session).queries) == 2
+    end
+
+    test "runs a request made in place of one it ran" do
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(named("a"), "named", ["a"])], 1)
+      ask(session, [subscribe(named("b"), "named", ["b"])], 2, [1])
+
+      assert map_size(:sys.get_state(session).queries) == 2
+    end
+
+    test "remembers the highest numbers replaced, up to a limit" do
+      session = start_lazy_session!()
+
+      ask(session, [], 1_000, [500, 1])
+      ask(session, [], 1_001, Enum.to_list(901..1_000))
+      ask(session, [], 1_002, Enum.to_list(801..900))
+      ask(session, [], 1_003, Enum.to_list(700..756))
+
+      assert :sys.get_state(session).replaced_requests ==
+               Enum.to_list(1_000..801//-1) ++ Enum.to_list(756..701//-1)
+    end
+
     test "refuses arguments that can't be read" do
       session = start_lazy_session!(read_query: spied_read())
 
       key = key(named("a"))
-      {:ok, request} = Request.encode([["subscribe", key, inspect(Catalog), "named", "my_args"]])
+
+      {:ok, request} =
+        Request.encode(1, [], [["subscribe", key, inspect(Catalog), "named", "my_args"]])
+
       send(session, {:sync_request, :sys.get_state(session).token, request})
 
       assert_receive {:sync_query, {:refused, ^key, :stale}}
