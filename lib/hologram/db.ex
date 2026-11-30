@@ -134,8 +134,15 @@ defmodule Hologram.DB do
   Inside a caller's transaction the deadlock error propagates instead, and the caller's
   transaction is the one to retry.
 
+  A server-only attribute holding `%Hologram.Entity.ServerOnly{}`, which stands for a server-only
+  value in an entity sent to the browser, counts as not set: the server writes it as its declared
+  default, or as nil with none, and the policies and the checks above see that value there, as does
+  the returned entity. In the browser, which doesn't know the default, the returned entity keeps the
+  placeholder.
+
   Misuse raises rather than returning - a role grant, which is written only through
-  grant_role/revoke_role, and a job, which is created through Job.create/2 - as does a
+  grant_role/revoke_role, a job, which is created through Job.create/2, and
+  `%Hologram.Entity.ServerOnly{}` in any other declared attribute or to-one reference field - as does a
   constraint violation the mapping does not explain.
   """
   @spec create(Entity.t()) :: {:ok, Entity.t()} | {:error, %{atom => list(atom | {atom, any})}}
@@ -161,11 +168,12 @@ defmodule Hologram.DB do
 
       {:error, violations} ->
         entity_type = entity.__struct__
+        filled = Entity.fill_server_only(entity)
 
         raise WriteError,
           message:
             "cannot create #{inspect(entity_type)}:\n" <>
-              refusal_lines(entity_type, violations, Map.from_struct(entity)),
+              refusal_lines(entity_type, violations, Map.from_struct(filled)),
           reason: violations
     end
   end
@@ -578,8 +586,9 @@ defmodule Hologram.DB do
   reference fields
   (`<relationship name>_id`) - a to-one reference is set, reassigned, or cleared (nil) through
   its reference field. Changing any other name, system attributes and the attributes the framework
-  sets on a job included, raises Hologram.MisuseError - as do empty changes and an id that names no
-  entity.
+  sets on a job included, raises Hologram.MisuseError - as do empty changes, an id that names no
+  entity and a change to `%Hologram.Entity.ServerOnly{}`, which stands for a server-only value and
+  isn't one.
 
   Returns :ok, or {:error, violations} - the map Entity.validate/2 returns, naming each
   field the changes leave breaking a declaration: the declared constraints a changed value
@@ -633,8 +642,10 @@ defmodule Hologram.DB do
   add_relationship and delete_relationship - in one transaction, and returns :ok.
 
   Only recorded changes are written: a field set directly on the struct is not among them, and a
-  struct carrying nothing recorded raises Hologram.MisuseError, as do an id that names no entity
-  and a change to an attribute the framework sets on a job, whatever the claim.
+  struct carrying nothing recorded raises Hologram.MisuseError, as do an id that names no entity,
+  a change to an attribute the framework sets on a job and a put of
+  `%Hologram.Entity.ServerOnly{}`, which stands for a server-only value and isn't one, whatever the
+  claim. One the entity holds in a field the update doesn't change is left alone.
   The attribute changes go first and the edges follow, so a refused value leaves the edges unapplied
   and an edge that raises takes the values with it.
 

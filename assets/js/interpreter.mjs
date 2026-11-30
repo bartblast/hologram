@@ -1873,10 +1873,14 @@ export default class Interpreter {
     return Type.tuple([Type.list(params), Type.list(guards)]);
   }
 
-  // Returns null when the clause heads carry no rendered sources, which is
-  // how they arrive with client stacktraces disabled.
+  // Returns null unless every clause head carries its rendered sources. None
+  // does with client stacktraces disabled, and one whose sources would spell
+  // a server-only default never does.
   static #blameClauseHeads(clauseHeads, args) {
-    if (clauseHeads.length === 0 || !clauseHeads[0].blame) {
+    if (
+      clauseHeads.length === 0 ||
+      clauseHeads.some((clauseHead) => !clauseHead.blame)
+    ) {
       return null;
     }
 
