@@ -1474,8 +1474,8 @@ describe("Client", () => {
         sinon.assert.notCalled(warning);
       });
 
-      // It names nobody, so there is nothing to tell apart from the identity held now.
-      it("keeps what a superseded reply that names none pushes", async () => {
+      // Neither the command nor the reply names an identity, so there is nothing to compare.
+      it("keeps what a superseded reply that names none pushes when the command named none", async () => {
         IdentityTracker.observe("3.tag-3");
 
         stubReply();
@@ -1493,7 +1493,7 @@ describe("Client", () => {
 
           sinon.assert.calledOnceWithExactly(
             warning,
-            "Hologram: dropped the actions of a command's reply that names another identity than the latest one:",
+            "Hologram: dropped the actions of a command's reply that was made for another identity than the latest one:",
             ":my_command",
           );
 
@@ -1562,6 +1562,97 @@ describe("Client", () => {
 
           sinon.assert.notCalled(following);
           sinon.assert.notCalled(warning);
+        });
+
+        describe("when the reply names none", () => {
+          beforeEach(() => {
+            Hologram.dataLayer.commandIdentity = () => ({
+              identityTag: "1.tag-1",
+              modelHash: "model-1",
+            });
+          });
+
+          const stubUnnamedReply = ({moved, ...fields}) => {
+            const response = {
+              headers: new Headers({"hologram-identity-tag": "1.tag-1"}),
+              ok: true,
+              json: sinon.stub().resolves({
+                action: serialized(nextAction),
+                selfEchoes: serialized(Type.list([selfEcho])),
+                status: 1,
+                subReceiptAdds: serialized(Type.list([receipt])),
+                subReceiptDrops: serialized(Type.list()),
+                ...fields,
+              }),
+            };
+
+            // The tab moves after the command is sent, as the stream can move it.
+            sinon.stub(globalThis, "fetch").callsFake(async () => {
+              if (moved) {
+                IdentityTracker.observe("2.tag-2");
+
+                Hologram.dataLayer.commandIdentity = () => ({
+                  identityTag: "2.tag-2",
+                  modelHash: "model-1",
+                });
+              }
+
+              return response;
+            });
+          };
+
+          it("drops what it pushes, keeping its receipts", async () => {
+            stubUnnamedReply({moved: true});
+
+            await Client.sendCommand(command);
+            await waitForEventLoop();
+
+            assertDropped();
+            sinon.assert.calledOnceWithExactly(settling, "1.tag-1");
+            sinon.assert.calledOnce(catchingUp);
+          });
+
+          it("drops self echoes with no next action", async () => {
+            stubUnnamedReply({moved: true, action: serialized(Type.nil())});
+
+            await Client.sendCommand(command);
+
+            assertDropped();
+          });
+
+          it("drops the next action with no self echoes", async () => {
+            stubUnnamedReply({
+              moved: true,
+              selfEchoes: serialized(Type.list()),
+            });
+
+            await Client.sendCommand(command);
+
+            assertDropped();
+          });
+
+          it("warns of nothing when the reply pushes nothing", async () => {
+            stubUnnamedReply({
+              moved: true,
+              action: serialized(Type.nil()),
+              selfEchoes: serialized(Type.list()),
+            });
+
+            await Client.sendCommand(command);
+
+            sinon.assert.notCalled(schedulePushedActionStub);
+            sinon.assert.notCalled(warning);
+          });
+
+          it("keeps what it pushes when the tab didn't move", async () => {
+            stubUnnamedReply({moved: false});
+
+            await Client.sendCommand(command);
+
+            sinon.assert.calledTwice(schedulePushedActionStub);
+            sinon.assert.notCalled(following);
+            sinon.assert.notCalled(warning);
+          });
         });
       });
     });

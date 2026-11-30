@@ -323,6 +323,7 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     ann =
       session
       |> log_in_as_ann()
+      |> await_local_fill()
       |> await_durable_writes()
 
     first = tab_handle(ann)

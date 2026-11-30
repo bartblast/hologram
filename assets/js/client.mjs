@@ -25,8 +25,12 @@ export default class Client {
   // The tag the last reply that joined a settlement under way named (see settleIdentity).
   static #namedWhileSettling = null;
 
+  // The identity is the one the payload names (see DataLayer.commandIdentity).
   // Deps: [:maps.get/2]
-  static buildCommandPayload(command) {
+  static buildCommandPayload(
+    command,
+    identity = Hologram.dataLayer?.commandIdentity(),
+  ) {
     const target = Erlang_Maps["get/2"](Type.atom("target"), command);
 
     if (!ComponentRegistry.isCidRegistered(target)) {
@@ -54,8 +58,6 @@ export default class Client {
 
     // Sent so the reply can name the identity the session is left with, when the tab follows another
     // one.
-    const identity = Hologram.dataLayer?.commandIdentity();
-
     if (identity) {
       entries.push(
         [Type.atom("identity_tag"), Type.bitstring(identity.identityTag)],
@@ -301,13 +303,19 @@ export default class Client {
   // never when the reply arrives. The reply's self echoes are not stamped with it: see below.
   // Deps: [:maps.get/2]
   static async sendCommand(command, epoch = Hologram.registryEpoch) {
+    // Read once, so that the reply is compared with the identity its own payload named.
+    const sentIdentity = Hologram.dataLayer?.commandIdentity() ?? null;
+
     const opts = {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Csrf-Token": globalThis.Hologram.csrfToken,
       },
-      body: Serializer.serialize($.buildCommandPayload(command), "server"),
+      body: Serializer.serialize(
+        $.buildCommandPayload(command, sentIdentity),
+        "server",
+      ),
     };
 
     // Checked once the reply is taken in, whatever came of it: the new stream's handshake presents
@@ -352,23 +360,28 @@ export default class Client {
       const nextAction = Deserializer.deserialize(action);
       const selfEchoes = Deserializer.deserialize(serializedSelfEchoes);
 
-      if (replyIdentity) {
-        // Another identity than the latest one the tab knows, say because it changed again while
-        // the reply was on its way. What the reply pushes was made for a user the tab doesn't
-        // follow, and would write as the one it holds.
-        if (replyIdentity.identityTag !== IdentityTracker.tag) {
-          if (!Type.isNil(nextAction) || selfEchoes.data.length > 0) {
-            console.warn(
-              "Hologram: dropped the actions of a command's reply that names another identity than the latest one:",
-              Interpreter.inspect(
-                Erlang_Maps["get/2"](Type.atom("name"), command),
-              ),
-            );
-          }
+      // A reply that names no identity was made for the one the command was sent under. Null when
+      // the command named none, and then there is nothing to compare.
+      const replyTag =
+        replyIdentity?.identityTag ?? sentIdentity?.identityTag ?? null;
 
-          return;
+      // Another identity than the latest one the tab knows, say because it changed while the reply
+      // was on its way. What the reply pushes was made for a user the tab doesn't follow, and would
+      // write as the one it holds.
+      if (replyTag !== null && replyTag !== IdentityTracker.tag) {
+        if (!Type.isNil(nextAction) || selfEchoes.data.length > 0) {
+          console.warn(
+            "Hologram: dropped the actions of a command's reply that was made for another identity than the latest one:",
+            Interpreter.inspect(
+              Erlang_Maps["get/2"](Type.atom("name"), command),
+            ),
+          );
         }
 
+        return;
+      }
+
+      if (replyIdentity) {
         // So that the tab holds the new user when what the reply pushes is scheduled.
         Hologram.dataLayer?.followReplyIdentity(replyIdentity);
       }

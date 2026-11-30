@@ -3441,12 +3441,13 @@ export default class Hologram {
   //
   // A render that raises doesn't stop the action, which may be the one that leaves a page that can't
   // render for the new user, say after a logout (see #processActionResult). The render the move
-  // scheduled raises the same error itself.
+  // scheduled raises the same error, unless it stands down for a navigation, and only once the tab
+  // is shown when it's hidden.
   static #renderForNewUser() {
     try {
       Hologram.render();
     } catch {
-      // Raised by the scheduled render.
+      // Left to the renders that follow.
     }
   }
 
