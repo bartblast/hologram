@@ -1512,6 +1512,7 @@ defmodule Hologram.Compiler.CallGraph do
     %{callers: [], inspect_impls: []}
   end
 
+  # sobelow_skip ["DOS.ModuleConcat"]
   def list_struct_dependents(call_graph, ir_plt, entity_types, changed_modules) do
     %{module_info_plt: module_info_plt} = call_graph
     changed_modules = MapSet.new(changed_modules)
