@@ -16,6 +16,7 @@ defmodule Hologram.MutationTest do
   alias Hologram.Mutation.Record
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
+  alias Hologram.Sync.FinalSeq
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module15
@@ -2837,6 +2838,52 @@ defmodule Hologram.MutationTest do
                rejected(0, :clock)
 
       assert Record.find(replica_id, 1) == nil
+    end
+
+    test "names the log the answer is sent under" do
+      batch = envelope([public_write(Entity.generate_id())])
+
+      assert {:ok, %{"status" => "confirmed", "log_id" => "log-1"}} =
+               FinalSeq.with_pinned(4_216, "log-1", fn -> run(batch, server()) end)
+    end
+
+    test "names the log a replay is sent under, not the one the batch landed under" do
+      %{holder: holder, write: write} = repeated_grant()
+      batch = envelope([write])
+
+      assert {:ok, %{"log_id" => "log-1", "kept" => kept}} =
+               FinalSeq.with_pinned(4_216, "log-1", fn -> run(batch, server(holder.id)) end)
+
+      assert {:ok, %{"log_id" => "log-2", "kept" => ^kept}} =
+               FinalSeq.with_pinned(4_216, "log-2", fn -> run(batch, server(holder.id)) end)
+    end
+
+    test "names no log in an answer sent while none is known, whatever log the batch landed under" do
+      batch = envelope([public_write(Entity.generate_id())])
+
+      FinalSeq.with_pinned(4_216, "log-1", fn -> run(batch, server()) end)
+
+      assert run(batch, server()) ==
+               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+    end
+
+    test "names no log in a refusal" do
+      raw = %{envelope([public_write(Entity.generate_id())]) | "model_hash" => "stale"}
+
+      assert {:ok, %{"status" => "rejected"} = answer} =
+               FinalSeq.with_pinned(4_216, "log-1", fn -> run(raw, server()) end)
+
+      refute Map.has_key?(answer, "log_id")
+    end
+
+    test "records no log id" do
+      replica_id = Entity.generate_id()
+      batch = envelope([public_write(Entity.generate_id())], replica_id: replica_id)
+
+      FinalSeq.with_pinned(4_216, "log-1", fn -> run(batch, server()) end)
+
+      assert Record.find(replica_id, 1).result ==
+               %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
     end
 
     test "keeps no envelope of a batch that landed" do

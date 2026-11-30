@@ -429,13 +429,7 @@ export default class LocalDatabase {
     }
 
     if (logId !== null && logId !== LocalDatabase.#logId) {
-      for (const field of SEQUENCE_FIELDS) {
-        if (Object.hasOwn(row, field)) {
-          filed[field] = null;
-        }
-      }
-
-      return filed;
+      return LocalDatabase.#withoutNumbers(filed);
     }
 
     for (const field of SEQUENCE_FIELDS) {
@@ -546,6 +540,17 @@ export default class LocalDatabase {
         }
       }
     }
+  }
+
+  // The given row an answer to a batch carried as the base files it (see holdNumbers), with its
+  // numbers only where the answer named the log held here, `logId`, or neither is known. The numbers
+  // of another log say nothing here, and a reading of them as this log's could call one final. A row
+  // the stream sends comes with its own.
+  static holdAnsweredNumbers(type, row, logId) {
+    return LocalDatabase.holdNumbers(
+      type,
+      logId === LocalDatabase.#logId ? row : LocalDatabase.#withoutNumbers(row),
+    );
   }
 
   // The given row or patch as the base files it, a copy with every number above the final point
@@ -1760,5 +1765,18 @@ export default class LocalDatabase {
     }
 
     return targets;
+  }
+
+  // A copy of the given row with its numbers replaced by null.
+  static #withoutNumbers(row) {
+    const numberless = Object.assign({}, row);
+
+    for (const field of SEQUENCE_FIELDS) {
+      if (Object.hasOwn(row, field)) {
+        numberless[field] = null;
+      }
+    }
+
+    return numberless;
   }
 }
