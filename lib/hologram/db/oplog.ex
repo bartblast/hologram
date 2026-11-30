@@ -98,8 +98,9 @@ defmodule Hologram.DB.Oplog do
   for good, and what an attribute is allowed to show is a fact about the model NOW, which the wire
   applies when a row reaches it. Nothing reads a value from here to send it - the readers below
   take the KEYS, to know what moved, and the old references, to know which rows to look at again.
-  The acting user is read from the ambient context, so writes made by the framework itself, which
-  have no actor, record none, and neither do writes under a user id no user entity can have.
+  The acting user is read from the ambient context. A write without one records none: a visitor's,
+  one server code makes outside a session, the framework's own. A write under a user id no user
+  entity can have records none either.
 
   How the write got through access control is read from the ambient context too, and every effect
   of the append records it (see `Hologram.DB.Authority`).

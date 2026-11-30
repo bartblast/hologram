@@ -19,9 +19,9 @@ defmodule Hologram.DB.Authority do
   @key {__MODULE__, :authority}
 
   @doc """
-  Returns the authority set for the calling process, or :framework when none is. Only Hologram's own
-  writes set none, so a path that forgets to set one is recorded as Hologram's own, never as judged
-  by the rules.
+  Returns the authority set for the calling process, or :framework when none is. A job's progress
+  writes set none, so a path that forgets to set one is recorded as Hologram's own write, never as
+  judged by the rules.
   """
   @spec get() :: t
   def get do

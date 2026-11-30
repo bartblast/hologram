@@ -464,14 +464,20 @@ defmodule Hologram.MutationTest do
              ]
     end
 
+    # The create makes the creator's grant itself, so only once it's revoked does the batch's own
+    # grant write a row. The revocation's stamp is ahead of the clock the create's grant is stamped
+    # from, so the revocation wins.
     test "records the creator's grant as the authority of a grant beside its create" do
       user = create_user("creator-authority@example.com")
-      entity_id = Entity.generate_id()
+      entity = %MutationModule1{id: Entity.generate_id()}
+      grant_id = grant_id(user.id, entity, :maintainer)
       replica_id = Entity.generate_id()
+      a_minute_ahead = (System.os_time(:millisecond) + 60_000) * 1024
 
       writes = [
-        create_write(MutationModule1, entity_id, %{"author_id" => user.id}),
-        grant_write(user.id, %MutationModule1{id: entity_id}, :maintainer)
+        create_write(MutationModule1, entity.id, %{"author_id" => user.id}),
+        revocation_write(user.id, entity, :maintainer, stamp: a_minute_ahead),
+        grant_write(user.id, entity, :maintainer)
       ]
 
       assert {:ok, %{"status" => "confirmed"}} =
@@ -482,8 +488,11 @@ defmodule Hologram.MutationTest do
         |> oplog_rows()
         |> Enum.filter(&(&1.type == "Hologram.Auth.RoleGrant"))
 
-      assert grants != []
-      assert Enum.all?(grants, &(&1.authority == "creator_grant" and &1.actor_id == user.id))
+      assert Enum.map(grants, &{&1.op, &1.entity_id, &1.authority, &1.actor_id}) == [
+               {"put_entity", grant_id, "creator_grant", user.id},
+               {"del_entity", grant_id, "rules", user.id},
+               {"put_entity", grant_id, "creator_grant", user.id}
+             ]
     end
 
     test "records the rules as the authority of a visitor's create" do

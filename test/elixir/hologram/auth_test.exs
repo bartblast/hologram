@@ -149,8 +149,7 @@ defmodule Hologram.AuthTest do
     statement = """
     SELECT "op", "authority", "actor_id"
     FROM "hologram_system"."oplog"
-    WHERE "type" = 'Hologram.Auth.RoleGrant'
-      AND COALESCE("data"->>'user_id', "old"->>'user_id') = $1
+    WHERE "type" = 'Hologram.Auth.RoleGrant' AND "data"->>'user_id' = $1
     ORDER BY "seq"
     """
 

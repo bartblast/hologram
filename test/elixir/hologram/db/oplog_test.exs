@@ -931,9 +931,12 @@ defmodule Hologram.DB.OplogTest do
           %{op: :patch_entity, entity_type: Module2, entity_id: @entity_id, data: %{b: index}}
         end)
 
-      assert append(effects) == :ok
+      assert Authority.with_authority(:trust, fn -> append(effects) end) == :ok
 
-      assert Enum.map(rows(), & &1.data["b"]) == Enum.to_list(1..7_300)
+      rows = rows()
+
+      assert Enum.map(rows, & &1.data["b"]) == Enum.to_list(1..7_300)
+      assert Enum.all?(rows, &(&1.authority == "trust"))
     end
 
     test "records an entity's attributes under the type's declared name" do
