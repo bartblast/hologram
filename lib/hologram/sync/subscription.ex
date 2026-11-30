@@ -17,12 +17,36 @@ defmodule Hologram.Sync.Subscription do
   alias Hologram.DB.QueryRunner
   alias Hologram.Mutation.Record
   alias Hologram.Query
+  alias Hologram.Query.Stage
   alias Hologram.Query.Window
   alias Hologram.Reflection
   alias Hologram.Sync.Carry
 
   # How Postgres codes an error in the values a statement was given.
   @data_exception_class "22"
+
+  @doc """
+  Returns whether the given read term (see `read_term/1`) answers with a set of rows, each judged and
+  placed by its own columns alone, so a change to other rows can neither make a row answer it nor
+  stop it: a term with no window, reading no rows beside the ones answering it, filtered by columns
+  and sorted by declared attributes and the id.
+  """
+  @spec own_columns?(Query.t()) :: boolean
+  def own_columns?(%Query{cardinality: :set, include: include, skip: nil, take: nil} = term)
+      when include == %{} do
+    attributes = names(term.entity.__attributes__())
+    system_attributes = names(term.entity.__system_attributes__())
+    columns = attributes ++ system_attributes ++ reference_names(term.entity)
+    references = Stage.predicate_references(term.filter)
+
+    Stage.relationship_chains(term.filter) == [] and
+      Enum.all?(references, fn {relationships, name} ->
+        relationships == [] and name in columns
+      end) and
+      Enum.all?(term.sort, fn {name, _direction} -> name == :id or name in attributes end)
+  end
+
+  def own_columns?(_term), do: false
 
   @doc """
   Reads the given read term (see `read_term/1`) as the given user may read it, with the highest
@@ -98,6 +122,16 @@ defmodule Hologram.Sync.Subscription do
     end
   end
 
+  @doc """
+  Returns the given read term asked only about the rows with the given ids.
+  """
+  @spec restrict(Query.t(), list(String.t())) :: Query.t()
+  def restrict(read_term, ids) do
+    read_term
+    |> Stage.filter(id: {:in, ids})
+    |> Stage.normalize()
+  end
+
   # What a field's function raises, throws or exits with is the app's own: it runs on what a client
   # sent, and mustn't take the session down with it.
   defp build_term(entry, module, args, actor_user_id) do
@@ -148,6 +182,14 @@ defmodule Hologram.Sync.Subscription do
   end
 
   defp find_module(_module_name), do: {:refused, :stale}
+
+  defp names(definitions), do: Enum.map(definitions, fn {name, _type, _opts} -> name end)
+
+  defp reference_names(entity_type) do
+    for {name, type, _opts} <- entity_type.__relationships__(), not is_list(type) do
+      String.to_existing_atom("#{name}_id")
+    end
+  end
 
   # A statement refused for the values it was given, which came from the client. Any other error is
   # the database's, which the session ends with as it does when a fill's read fails.

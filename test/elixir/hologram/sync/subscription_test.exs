@@ -79,6 +79,66 @@ defmodule Hologram.Sync.SubscriptionTest do
     end)
   end
 
+  describe "own_columns?/1" do
+    defp own_columns_of?(query) do
+      query
+      |> Stage.normalize()
+      |> read_term()
+      |> own_columns?()
+    end
+
+    defmodule Listing do
+      use Hologram.Entity, sync_mode: :lazy
+
+      attribute :name, :string
+
+      relationship :shop, Module2, optional: true
+
+      allow :read
+    end
+
+    test "holds for a set filtered and sorted by columns" do
+      query =
+        LazyModule
+        |> Stage.filter(name: {:in, ["a", "b"]})
+        |> Stage.sort(name: :desc)
+
+      assert own_columns_of?(query)
+    end
+
+    test "holds for a set filtered by a reference" do
+      query = Stage.filter(Listing, shop_id: "01JAAAAAAAAAAAAAAAAAAA")
+
+      assert own_columns_of?(query)
+    end
+
+    test "doesn't hold for a filter through a path" do
+      refute own_columns_of?(Stage.filter(Listing, [{[:shop, :a], true}]))
+    end
+
+    test "doesn't hold for a filter over a set" do
+      refute own_columns_of?(Stage.filter(Project, any: {[:labels], []}))
+    end
+
+    test "doesn't hold for a set with rows read beside it" do
+      refute own_columns_of?(Stage.include(Listing, [:shop]))
+    end
+
+    test "doesn't hold for a set sorted by a time the writes move on their own" do
+      refute own_columns_of?(Stage.sort(LazyModule, updated_at: :desc))
+    end
+
+    test "doesn't hold for a window" do
+      refute own_columns_of?(Stage.take(LazyModule, 2))
+      refute own_columns_of?(Stage.skip(LazyModule, 2))
+    end
+
+    test "doesn't hold for one row or a count" do
+      refute own_columns_of?(Stage.one(LazyModule))
+      refute own_columns_of?(Stage.count(LazyModule))
+    end
+  end
+
   describe "read/3" do
     test "reads the rows the user may read, with the replica's highest confirmed number" do
       readable =
@@ -255,6 +315,28 @@ defmodule Hologram.Sync.SubscriptionTest do
       assert_error Hologram.StaleModelError, "held", fn ->
         rebuild(all_key(), @module, "held", [], @opts)
       end
+    end
+  end
+
+  describe "restrict/2" do
+    test "asks only about the rows with the given ids" do
+      [asked, other, unmatched] =
+        for name <- ["a", "a", "b"] do
+          %{name: name}
+          |> LazyModule.new()
+          |> DB.create!()
+        end
+
+      query = named("a")
+
+      term =
+        query
+        |> Stage.normalize()
+        |> restrict([asked.id, unmatched.id])
+
+      assert {:ok, [%LazyModule{id: id}], nil} = read_now(term, nil, nil)
+      assert id == asked.id
+      refute id == other.id
     end
   end
 end
