@@ -7,6 +7,7 @@ import Batches from "../../assets/js/batches.mjs";
 import Client from "../../assets/js/client.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
 import Deltas from "../../assets/js/deltas.mjs";
+import Deserializer from "../../assets/js/deserializer.mjs";
 import Durability from "../../assets/js/durability.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import LazyQueries from "../../assets/js/lazy_queries.mjs";
@@ -23,6 +24,7 @@ import QueryKernel from "../../assets/js/query_kernel.mjs";
 import QuerySpelling from "../../assets/js/query_spelling.mjs";
 import ReloadNotice from "../../assets/js/reload_notice.mjs";
 import Replica from "../../assets/js/replica.mjs";
+import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
 import Tabs from "../../assets/js/tabs.mjs";
@@ -1154,7 +1156,7 @@ describe("DataLayer", () => {
 
           for (const [mount, leave] of [
             ["a page mount", () => DataLayer.ingestMountData({})],
-            ["a restore", () => DataLayer.leavePage()],
+            ["a restore", () => DataLayer.mountRestoredPage()],
           ]) {
             it(`isn't ready when it is shown again after ${mount}`, () => {
               leave();
@@ -1272,6 +1274,238 @@ describe("DataLayer", () => {
         assert.deepStrictEqual(answer(CID, doneTasks(true)), {
           ready: false,
           value: Type.list(),
+        });
+      });
+
+      describe("in a page restored from its snapshot", () => {
+        const KEY = QuerySpelling.spell;
+        const OTHER_CID = Type.bitstring("other_component");
+
+        // What a snapshot holds is what comes back from its serialization.
+        const restored = (entries) =>
+          Deserializer.deserialize(Serializer.serialize(entries, "client"));
+
+        const save = () => restored(DataLayer.pageAnswers());
+
+        const restore = (entries) => {
+          DataLayer.restoreAnswers(entries);
+          DataLayer.mountRestoredPage();
+        };
+
+        // The page is left for one that shows another component, whose queries are closed.
+        const leave = () => {
+          DataLayer.ingestMountData({});
+          DataLayer.markRendered();
+          DataLayer.rendered();
+          LocalDatabase.dropQuery(KEY(doneTasks(false)));
+          LocalDatabase.dropQuery(KEY(notDoneCount()));
+        };
+
+        beforeEach(() => {
+          DataLayer.leavePage();
+        });
+
+        it("answers with the rows it showed, not ready", () => {
+          carry(sortedByTitle(), ["t2", "t1"]);
+          answer(CID, sortedByTitle());
+
+          const entries = save();
+          leave();
+          LocalDatabase.dropQuery(KEY(sortedByTitle()));
+          restore(entries);
+
+          const result = answer(CID, sortedByTitle());
+
+          assert.isFalse(result.ready);
+
+          assert.deepStrictEqual(titles(result.value), [
+            "Call Ann",
+            "Buy milk",
+          ]);
+        });
+
+        it("leaves out a row gone since", () => {
+          carry(sortedByTitle(), ["t2", "t1"]);
+          answer(CID, sortedByTitle());
+
+          const entries = save();
+          leave();
+          LocalDatabase.dropQuery(KEY(sortedByTitle()));
+          LocalDatabase.deleteRow(TASK, "t2");
+          restore(entries);
+
+          assert.deepStrictEqual(titles(answer(CID, sortedByTitle()).value), [
+            "Buy milk",
+          ]);
+        });
+
+        it("answers with the number it showed for a count, not ready", () => {
+          const term = notDoneCount();
+
+          LocalDatabase.carryQueries({[KEY(term)]: null});
+          LocalDatabase.putLiveCount(KEY(term), 7);
+          answer(CID, term);
+
+          const entries = save();
+          leave();
+          restore(entries);
+
+          assert.deepStrictEqual(answer(CID, term), {
+            ready: false,
+            value: Type.integer(7),
+          });
+        });
+
+        it("is ready once the query is answered", () => {
+          carry(doneTasks(false), ["t1"]);
+          answer(CID, doneTasks(false));
+
+          const entries = save();
+          leave();
+          restore(entries);
+
+          assert.isFalse(answer(CID, doneTasks(false)).ready);
+
+          LocalDatabase.readyQuery(KEY(doneTasks(false)), [], null);
+
+          assert.deepStrictEqual(answer(CID, doneTasks(false)), {
+            ready: true,
+            value: Type.list(),
+          });
+        });
+
+        it("asks for the query after its first render", () => {
+          carry(doneTasks(false), ["t1"]);
+          answer(CID, doneTasks(false));
+
+          const entries = save();
+          leave();
+          restore(entries);
+
+          const showing = sinon.spy(LazyQueries, "show");
+
+          DataLayer.markRendered();
+          answer(CID, doneTasks(false));
+          DataLayer.rendered();
+
+          assert.deepStrictEqual(
+            [...showing.firstCall.args[0].keys()],
+            [KEY(doneTasks(false))],
+          );
+        });
+
+        it("doesn't hold the last answers of the page left", () => {
+          carry(doneTasks(false), ["t1"]);
+          answer(OTHER_CID, doneTasks(false));
+
+          restore([]);
+
+          assert.deepStrictEqual(answer(OTHER_CID, doneTasks(true)), {
+            ready: false,
+            value: Type.list(),
+          });
+        });
+
+        it("holds none for a snapshot an earlier build took", () => {
+          carry(doneTasks(false), ["t1"]);
+          answer(CID, doneTasks(false));
+
+          restore(undefined);
+
+          assert.deepStrictEqual(DataLayer.pageAnswers(), []);
+        });
+
+        it("leaves the last answers of the page being left until the mount", () => {
+          carry(doneTasks(false), ["t1"]);
+          answer(CID, doneTasks(false));
+
+          DataLayer.restoreAnswers([]);
+
+          const result = answer(CID, doneTasks(true));
+
+          assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
+        });
+
+        it("saves the answers it arrived with before its mount", () => {
+          carry(doneTasks(false), ["t1"]);
+          answer(CID, doneTasks(false));
+
+          const entries = save();
+          leave();
+          answer(OTHER_CID, doneTasks(true));
+          DataLayer.restoreAnswers(entries);
+
+          assert.deepStrictEqual(DataLayer.pageAnswers(), entries);
+        });
+
+        it("holds none when another page mounted in its place", () => {
+          carry(doneTasks(false), ["t1"]);
+          answer(CID, doneTasks(false));
+
+          DataLayer.restoreAnswers(save());
+          DataLayer.ingestMountData({});
+
+          assert.deepStrictEqual(DataLayer.pageAnswers(), []);
+        });
+
+        // They can be the new user's, and the snapshot is stamped with the period.
+        it("saves none in a period the stream ended", () => {
+          carry(doneTasks(false), ["t1"]);
+          answer(CID, doneTasks(false));
+
+          sinon.stub(IdentityTracker, "period").value("period_1");
+          LocalDatabase.identityEndedPeriod = "period_1";
+
+          try {
+            assert.deepStrictEqual(DataLayer.pageAnswers(), []);
+          } finally {
+            LocalDatabase.identityEndedPeriod = null;
+          }
+
+          assert.lengthOf(DataLayer.pageAnswers(), 1);
+        });
+
+        it("holds none in a period the stream ended", () => {
+          carry(doneTasks(false), ["t1"]);
+          answer(CID, doneTasks(false));
+
+          const entries = save();
+          sinon.stub(IdentityTracker, "period").value("period_1");
+          LocalDatabase.identityEndedPeriod = "period_1";
+
+          try {
+            restore(entries);
+          } finally {
+            LocalDatabase.identityEndedPeriod = null;
+          }
+
+          assert.deepStrictEqual(DataLayer.pageAnswers(), []);
+        });
+
+        // Marked carried, the count Back brought was ready in the first render and dropped by a
+        // session that started before it.
+        it("holds the number of a count when a session starts before its first render", () => {
+          const term = notDoneCount();
+          const countKey = `MyApp.Lazy/tasks/${KEY(term)}`;
+
+          LocalDatabase.carryCounts({[countKey]: 7}, {[countKey]: [TASK]});
+          answer(CID, term);
+
+          const entries = save();
+          const counts = DataLayer.pageCounts();
+
+          leave();
+          DataLayer.restoreAnswers(entries);
+          DataLayer.restoreCounts(counts);
+          LazyQueries.started("my_token");
+          DataLayer.mountRestoredPage();
+
+          assert.deepStrictEqual(counts, []);
+
+          assert.deepStrictEqual(answer(CID, term), {
+            ready: false,
+            value: Type.integer(7),
+          });
         });
       });
 

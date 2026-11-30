@@ -57,8 +57,9 @@ export default class DataLayer {
     syncedTypes: null,
   };
 
-  // The keys of the carried counts of the page on screen, which its snapshot saves. Those it arrived
-  // with, so that a save before its first render keeps them, and those its renders answered with.
+  // The keys of the carried counts of the page on screen, which its snapshot saves, except for those
+  // reading a lazy type (see pageAnswers). Those it arrived with, so that a save before its first
+  // render keeps them, and those its renders answered with.
   static #shownCounts = new Set();
 
   // The slots of the derived fields answered by a lazy query since the last render began (see
@@ -1135,13 +1136,13 @@ export default class DataLayer {
     $.#reconnectsAfterMount = Sse.isStarted;
   }
 
-  // Called by every page mount: the page that showed what is on screen was left. Its last ready
-  // answers go (see answerDerivedQuery), since a mounted page never shows what the page before it
-  // did, and so do the lazy queries it kept open, with the mounted page's first render.
+  // Called by every page mount but a restored page's (see mountRestoredPage): the page that showed
+  // what is on screen was left. Its last ready answers go (see answerDerivedQuery), since a mounted
+  // page never shows what the page before it did, and so do the lazy queries it kept open, with the
+  // mounted page's first render.
   static leavePage() {
-    $.#renderedSlots = null;
+    $.#leaveScreen();
 
-    LazyQueries.pageLeft();
     LocalDatabase.dropAnswers();
   }
 
@@ -1156,6 +1157,15 @@ export default class DataLayer {
         Sse.askForReplica();
       }
     });
+  }
+
+  // Called by the mount of a page restored from its snapshot, which no mount data comes with. The
+  // page starts with the last ready answers its snapshot saved, in place of the left page's, so each
+  // field shows what the page showed, not ready until its query is answered again.
+  static mountRestoredPage() {
+    $.#leaveScreen();
+
+    LocalDatabase.mountAnswers();
   }
 
   // Called by every render: the rows the derived fields read are now the ones it computed them
@@ -1190,6 +1200,13 @@ export default class DataLayer {
   // runs.
   static openBatch(target) {
     Batches.open(target);
+  }
+
+  // The last ready answers of the page on screen, for its snapshot to keep (see restoreAnswers).
+  // None in a period the stream ended by saying somebody else signed in: the snapshot is stamped
+  // with the period, and the answers can be the new user's.
+  static pageAnswers() {
+    return $.#isIdentityEnded() ? [] : LocalDatabase.answerEntries();
   }
 
   // The carried counts the page on screen is showing, for its snapshot to keep (see restoreCounts).
@@ -1390,6 +1407,13 @@ export default class DataLayer {
     Batches.flush();
   }
 
+  // A page is about to be mounted from its snapshot, with the last ready answers the snapshot saved,
+  // which the mount puts in place (see mountRestoredPage) and a save before then keeps. None come
+  // back in a period the stream ended by saying somebody else signed in.
+  static restoreAnswers(entries) {
+    LocalDatabase.restoreAnswers($.#isIdentityEnded() ? [] : (entries ?? []));
+  }
+
   // A page is back on screen from its snapshot, with the counts the snapshot saved. They are the
   // page's until its first render, so a save before then keeps them. Filing them brings back the
   // number of a page whose document has gone, and one this document let go of.
@@ -1416,13 +1440,24 @@ export default class DataLayer {
   }
 
   static #fileCounts(entries) {
-    const isIdentityEnded =
-      LocalDatabase.identityEndedPeriod !== null &&
-      LocalDatabase.identityEndedPeriod === IdentityTracker.period;
-
-    if (SyncStream.syncCursor === null && !isIdentityEnded) {
+    if (SyncStream.syncCursor === null && !$.#isIdentityEnded()) {
       LocalDatabase.restoreCountEntries(entries);
     }
+  }
+
+  // Whether the stream ended the period that lasts now, saying somebody else signed in.
+  static #isIdentityEnded() {
+    return (
+      LocalDatabase.identityEndedPeriod !== null &&
+      LocalDatabase.identityEndedPeriod === IdentityTracker.period
+    );
+  }
+
+  // Another page mounts, and what the render before it showed is the left page's.
+  static #leaveScreen() {
+    $.#renderedSlots = null;
+
+    LazyQueries.pageLeft();
   }
 
   // Whether rows changed since the last render, which computed the derived fields from the rows it

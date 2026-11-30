@@ -1148,6 +1148,38 @@ describe("LocalDatabase", () => {
       assert.deepStrictEqual(LocalDatabase.countEntries(["a/count/"]), []);
     });
 
+    describe("in a bundle that declares a lazy type", () => {
+      let originalSync;
+
+      beforeEach(() => {
+        originalSync = globalThis.Hologram.sync;
+        globalThis.Hologram.sync = {...originalSync, lazyTypes: [TASK]};
+      });
+
+      afterEach(() => {
+        globalThis.Hologram.sync = originalSync;
+      });
+
+      // It comes back as its field's last answer, which is never ready.
+      it("leaves out a count reading it", () => {
+        LocalDatabase.carryCounts(
+          {"a/count/": 3, "b/count/": 4},
+          {"a/count/": [TASK], "b/count/": ["MyApp.Project"]},
+        );
+
+        assert.deepStrictEqual(
+          LocalDatabase.countEntries(["a/count/", "b/count/"]),
+          [["b/count/", 4, ["MyApp.Project"]]],
+        );
+      });
+
+      it("leaves out a count with no types, which may read it", () => {
+        LocalDatabase.carryCounts({"a/count/": 3}, {});
+
+        assert.deepStrictEqual(LocalDatabase.countEntries(["a/count/"]), []);
+      });
+    });
+
     it("stops before the keys hold too much text for a snapshot", () => {
       const first = `a/${"x".repeat(200_000)}`;
       const second = `b/${"x".repeat(200_000)}`;

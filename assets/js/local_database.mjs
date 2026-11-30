@@ -446,7 +446,9 @@ export default class LocalDatabase {
   }
 
   // The given carried counts that are still held and that the client can't count yet, as
-  // [key, number, types or null], the form a page snapshot stores them in.
+  // [key, number, types or null], the form a page snapshot stores them in. Not the ones that read a
+  // lazy type, which come back as the last ready answers of their fields (see answerEntries): one
+  // brought back as carried would pass for an answer to the query as it stands.
   static countEntries(keys) {
     const entries = [];
     let length = 0;
@@ -454,6 +456,7 @@ export default class LocalDatabase {
     for (const key of keys) {
       if (
         !Object.hasOwn(LocalDatabase.syncCounts, key) ||
+        LocalDatabase.#readsLazyType(LocalDatabase.syncCountTypes[key]) ||
         LocalDatabase.countsLocally(key)
       ) {
         continue;
