@@ -3005,6 +3005,88 @@ describe("Durability", () => {
       });
     });
 
+    // The stored place tells whether the store is past the page's rows (see LocalDatabase.restore).
+    it("hands the stored place to the database with the rows", async () => {
+      await seedPreviousLoad();
+      await Durability.open();
+      await Durability.load();
+
+      const restoring = sinon.spy(LocalDatabase, "restore");
+
+      Durability.restore(true);
+
+      sinon.assert.calledOnce(restoring);
+      assert.equal(restoring.firstCall.args[2], "place-1");
+    });
+
+    // Which copy of a row stays rests on the place the tab resumes from, not on who leads now.
+    for (const [leader, leadsFromStore] of [
+      [true, true],
+      [true, false],
+      [false, false],
+    ]) {
+      it(`tells the database whether the tab leads from the store (leader: ${leader}, from the store: ${leadsFromStore})`, async () => {
+        await seedPreviousLoad();
+        await Durability.open();
+        await Durability.load();
+
+        const restoring = sinon.spy(LocalDatabase, "restore");
+
+        Durability.restore(leader, leadsFromStore);
+
+        sinon.assert.calledOnce(restoring);
+        assert.strictEqual(restoring.firstCall.args[3], leadsFromStore);
+      });
+    }
+
+    it("refuses rows as the leader when it leads, though not from the store", async () => {
+      await seedPreviousLoad({cursor: undefined});
+      await Durability.open();
+      await Durability.load();
+
+      const restoring = sinon.spy(LocalDatabase, "restore");
+
+      Durability.restore(true, false);
+
+      sinon.assert.notCalled(restoring);
+    });
+
+    it("answers that it took the rows", async () => {
+      await seedPreviousLoad();
+      await Durability.open();
+      await Durability.load();
+
+      assert.isTrue(Durability.restore(true).tookRows);
+    });
+
+    // The leader is filling right now, so the place can't tell.
+    it("answers that it took the rows as a follower, though no place is stored", async () => {
+      await seedPreviousLoad({cursor: undefined});
+      await Durability.open();
+      await Durability.load();
+
+      const resumed = Durability.restore(false);
+
+      assert.isTrue(resumed.tookRows);
+      assert.isNotOk(resumed.cursor);
+    });
+
+    it("answers that it took no rows when it refuses them", async () => {
+      await seedPreviousLoad({cursor: undefined});
+      await Durability.open();
+      await Durability.load();
+
+      assert.isFalse(Durability.restore(true).tookRows);
+    });
+
+    it("answers that it took no rows as a follower of another user's store", async () => {
+      await seedPreviousLoad({actorUserId: "u9"});
+      await Durability.open();
+      await Durability.load();
+
+      assert.isFalse(Durability.restore(false).tookRows);
+    });
+
     it("takes up no final point with rows it refuses", async () => {
       await seedPreviousLoad({cursor: undefined, finalSeq: 10});
       await Durability.open();

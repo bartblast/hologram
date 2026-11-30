@@ -919,7 +919,8 @@ describe("Deltas", () => {
       });
     });
 
-    // A page's set is the fresher, so restoring leaves it, and the pair stays in the stored copy.
+    // A page's set is kept by a restore whose place isn't past the page's render, and the pair
+    // stays in the stored copy.
     describe("a pair only the stored copy of a set names", () => {
       const storedProject = {
         facts: {tasks: ["t1", "t2", "t3"]},
@@ -929,7 +930,13 @@ describe("Deltas", () => {
       };
 
       beforeEach(() => {
-        LocalDatabase.restore([storedProject]);
+        LocalDatabase.noteCarriedPoint("100");
+        LocalDatabase.restore(
+          [storedProject],
+          null,
+          "100.7.1700000000000000",
+          true,
+        );
       });
 
       it("takes the pair out of the stored set", () => {
@@ -1138,15 +1145,21 @@ describe("Deltas", () => {
 
       it("takes a pair only the stored set names when the list leaves its row out", () => {
         LocalDatabase.deleteFact(PROJECT, "tasks", "p1", "t3");
+        LocalDatabase.noteCarriedPoint("100");
 
-        LocalDatabase.restore([
-          {
-            facts: {tasks: ["t1", "t2", "t3"]},
-            id: "p1",
-            row: {id: "p1", name: "Website"},
-            type: PROJECT,
-          },
-        ]);
+        LocalDatabase.restore(
+          [
+            {
+              facts: {tasks: ["t1", "t2", "t3"]},
+              id: "p1",
+              row: {id: "p1", name: "Website"},
+              type: PROJECT,
+            },
+          ],
+          null,
+          "100.7.1700000000000000",
+          true,
+        );
 
         Deltas.apply(keepList(TASK, ["t1", "t2"]));
 
