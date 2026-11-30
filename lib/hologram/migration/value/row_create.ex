@@ -47,11 +47,15 @@ defmodule Hologram.Migration.Value.RowCreate do
   empty database needs no temporary table. A tightening's source table is locked first, with or
   without rows to make.
 
+  A `:before_write` function is called once the rows to make are known, before their keys are
+  checked and anything is written, with a query giving the rows and the parameters it binds.
+
   Raises before writing anything on a required field or to-one left nil, a value its unique index
-  can't carry, an id no row of its target holds and a key that would repeat.
+  can't carry, an id no row of its target holds and a key that would repeat. Raises as it writes on
+  a key that repeats after another session changed the data meanwhile.
   """
-  @spec run!(%{atom => any}) :: non_neg_integer
-  def run!(op) do
+  @spec run!(%{atom => any}, keyword) :: non_neg_integer
+  def run!(op, opts \\ []) do
     lock_source!(op)
 
     if qualifying?(op) do
@@ -59,7 +63,7 @@ defmodule Hologram.Migration.Value.RowCreate do
 
       nil
       |> put_ids!(0)
-      |> make_rows!(op)
+      |> make_rows!(op, opts[:before_write])
     else
       0
     end
@@ -102,6 +106,23 @@ defmodule Hologram.Migration.Value.RowCreate do
        ~s|JOIN #{@created} AS "$c" ON "$c"."source_id" = "$r0"."id" #{joins}|, params}
   end
 
+  # The keys were free when they were asked about, but another session can take one, or change what
+  # the op reads through a path or an aggregate. The target isn't locked: a request saving a row of
+  # it and then a source row in one transaction would deadlock with that. An index that wasn't
+  # asked about, like one over an expression, says nothing about another session.
+  defp insert_rows!(op, checked_indexes, insert, params) do
+    case Connection.query(insert, params) do
+      {:ok, _result} ->
+        :ok
+
+      {:error, %{postgres: %{code: :unique_violation, constraint: index}} = error} ->
+        if index in checked_indexes, do: raise_taken_key!(op, index), else: raise(error)
+
+      {:error, error} ->
+        raise error
+    end
+  end
+
   # The source table is locked by now, so the statements after this one read the same rows.
   # sobelow_skip ["SQL.Query"]
   defp keep_source_ids!(op) do
@@ -137,16 +158,19 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   # What an op skipping nils reads through a path or an aggregate isn't locked, so a row that
   # qualified may no longer do.
-  defp make_rows!(0, _op) do
+  defp make_rows!(0, _op, _before_write) do
     drop_created!()
 
     0
   end
 
-  defp make_rows!(count, op) do
+  defp make_rows!(count, op, before_write) do
+    rows = created_rows(op)
+
     check_values!(op)
-    Preflight.check_created_keys!(op, created_rows(op))
-    write!(op)
+    if before_write, do: before_write.(rows)
+    checked_indexes = Preflight.check_created_keys!(op, rows)
+    write!(op, checked_indexes)
 
     count
   end
@@ -205,6 +229,16 @@ defmodule Hologram.Migration.Value.RowCreate do
     exists?
   end
 
+  @spec raise_taken_key!(%{atom => any}, String.t()) :: no_return
+  defp raise_taken_key!(op, index) do
+    refuse!(
+      op,
+      ~s(creates rows in "#{op.entry.table}" repeating a key of the unique index "#{index}" ) <>
+        "after another session changed the data meanwhile - nothing was changed by this file - " <>
+        "fix the data or the backfill, or drop the unique declaration before the op"
+    )
+  end
+
   @spec refuse!(%{atom => any}, String.t()) :: no_return
   defp refuse!(column, message) do
     raise ~s|the backfill of column "#{column.column}" on table "#{column.table}" | <> message
@@ -257,7 +291,7 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   # The source row keeps its updated_at, as under any fill.
   # sobelow_skip ["SQL.Query"]
-  defp write!(op) do
+  defp write!(op, checked_indexes) do
     # A migration can run before the node has made its clock.
     Clock.init()
 
@@ -270,7 +304,7 @@ defmodule Hologram.Migration.Value.RowCreate do
         written_at: written_at
       })
 
-    {:ok, _result} = Connection.query(insert, params)
+    insert_rows!(op, checked_indexes, insert, params)
 
     {:ok, _result} =
       Connection.query(

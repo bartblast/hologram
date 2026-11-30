@@ -665,9 +665,15 @@ defmodule Hologram.Migrator do
   end
 
   # The rows are asked about before any is written. What they hold is read back after, as for any
-  # computed fill, with their sort and search keys written in the same pass.
-  defp apply_op(%{op: :create_rows} = op, _later_ops) do
-    if RowCreate.run!(op) > 0 do
+  # computed fill, with their sort and search keys written in the same pass. Both tables are
+  # written, the source table only in its rows without a reference - see drop_removed_indexes/3.
+  defp apply_op(%{op: :create_rows} = op, later_ops) do
+    before_write = fn rows ->
+      drop_removed_indexes(op.table, {:fill, op.column}, later_ops)
+      drop_removed_indexes(op.entry.table, {:insert, op, rows}, later_ops)
+    end
+
+    if RowCreate.run!(op, before_write: before_write) > 0 do
       FillCheck.create_filled_ids!()
       RowCreate.keep_filled_ids!()
 
@@ -848,8 +854,9 @@ defmodule Hologram.Migrator do
     # names the added columns as the file leaves them, so a rename after the add is followed.
     # It writes only the rows whose source holds a value. A companion comes with a text
     # attribute, so its source either arrives with this file, holding values only when an add
-    # filled them, or turns text with a type change - both of which asked about the invalid
-    # unique indexes on the table already, against these same rows (see apply_op/2).
+    # filled them or a create made the rows, or turns text with a type change - all of which
+    # asked about the invalid unique indexes on the table already, against these same rows (see
+    # apply_op/2).
     SchemaReconciler.backfill_companions!(render.added_columns, mapping)
 
     # The tail's checks run here, against the schema the statements above just produced and
@@ -1156,7 +1163,8 @@ defmodule Hologram.Migrator do
   # A type change rebuilds every index on its table, and a fill writes through every index
   # that takes writes, so either fails on an invalid unique index over rows repeating its key -
   # the one the build before the pending files leaves over such rows (create_applied_indexes/4),
-  # or a tail's build that a running node's write failed. When the index stays, the change is
+  # or a tail's build that a running node's write failed. Making rows fails on one that takes
+  # writes when a new row repeats its key. When the index stays, the change is
   # refused, naming the rows (Preflight.check_invalid_unique_indexes!/3). When an op after
   # this one takes the index away (removed_later?/4), the rows are about to stop mattering,
   # so the index is dropped here and the change goes on.
@@ -1166,7 +1174,9 @@ defmodule Hologram.Migrator do
   # the next boot builds again before its pending files - invalid over the same rows, taking
   # no writes - and meets the same way. A plain drop, which locks the table against reads
   # until the commit. A type change, an enum rebuild and an add take that lock themselves; a
-  # fill takes it only at its tightening, so here it comes ahead of the fill's UPDATE.
+  # fill takes it only at its tightening, so here it comes ahead of the fill's UPDATE. Making
+  # rows comes under it on the source table alone, so a drop takes it on the target's, where the
+  # foreign key of an added to-one holds a weaker one.
   #
   # Logged as it runs, like any step of a file, so a refusal later in the file follows a line
   # about a drop the transaction took back.
@@ -1362,6 +1372,15 @@ defmodule Hologram.Migrator do
 
   defp follow_index(%{op: :create_index, table: table, unique: true}, %{table: table} = walked) do
     {:cont, %{walked | unique?: true}}
+  end
+
+  # Writes both the target's new rows and the source rows pointing at them.
+  defp follow_index(
+         %{op: :create_rows, entry: %{table: target}, table: source},
+         %{removed?: false, table: table} = walked
+       )
+       when table in [source, target] do
+    {:cont, %{walked | written?: true}}
   end
 
   defp follow_index(%{op: :drop_index, index: index}, %{index: index, removed?: false} = walked) do
@@ -1574,8 +1593,9 @@ defmodule Hologram.Migrator do
   # cast turns into one cannot be told apart again. That loss is harmless while no unique
   # index comes back to the table. So when the pending ops also create one there, the index
   # has to be one no change could have asked: not covering a column the change at hand
-  # converts or fills, and with no type change, fill or enum rebuild on its table before its
-  # removal. Any unique index on the table and any such change count, whatever their columns -
+  # converts or fills, and with no type change, fill, created rows or enum rebuild on its table
+  # before its removal. Creating rows counts as covering the index, which is asked about only when
+  # a new row repeats its key. Any unique index on the table and any such change count, whatever their columns -
   # following columns through the renames would buy a release that swaps one unique key for
   # another while converting one of them, which can update its rows instead.
   defp removed_later?(index, table, covered?, later_ops) do

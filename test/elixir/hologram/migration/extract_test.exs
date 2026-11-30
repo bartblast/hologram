@@ -672,6 +672,236 @@ defmodule Hologram.Migration.ExtractTest do
         assert pointed(["nick"], "my_app_user", "owner_id") == [{"a", ["Main"]}]
       end)
     end
+
+    # The row is written before the check, which can't see it yet, and saved after it, as the
+    # insert waits to learn whether its key is taken.
+    test "refuses a key another session takes between the check and the insert",
+         %{create: create, first_model: first_model, scratch: scratch, scratch_opts: scratch_opts} do
+      unique =
+        migration("20260813100000", [change_attribute(MyApp.User, :nick, unique: true)])
+
+      tighten =
+        migration("20260813142237", [
+          %{
+            op: :change_relationship,
+            entity: MyApp.Trip,
+            name: :owner,
+            changes: [optional: false, backfill: create(nick: field(:street))],
+            line: 7
+          }
+        ])
+
+      unique_model = Model.fold(first_model, unique.ops)
+      post_model = Model.fold(unique_model, tighten.ops)
+
+      {schema, trips} =
+        route(scratch, fn ->
+          assert run([create, unique], unique_model, @context) == :ok
+          insert_trip("a", street: "Main")
+
+          {schema_rows(), trip_rows()}
+        end)
+
+      holder = start_supervised!({Postgrex, scratch_opts}, id: :holder)
+
+      Postgrex.query!(holder, "BEGIN", [])
+
+      Postgrex.query!(
+        holder,
+        ~s|INSERT INTO "hologram_data"."my_app_user" ("id", "nick", "created_at", | <>
+          ~s|"server_created_at", "server_created_seq", "server_updated_at", | <>
+          ~s|"server_updated_seq", "updated_at", "$revisions") | <>
+          ~s|VALUES (gen_random_uuid(), 'Main', now(), now(), 0, now(), 0, now(), '{}')|,
+        []
+      )
+
+      # The refusal is kept as a value, since a raise would take the linked test down with it.
+      migration =
+        Task.async(fn ->
+          route(scratch, fn ->
+            assert_raise RuntimeError, fn ->
+              run([create, unique, tighten], post_model, @context)
+            end
+          end)
+        end)
+
+      wait_for_blocked_sessions(scratch_opts, 1)
+
+      Postgrex.query!(holder, "COMMIT", [])
+
+      assert Task.await(migration).message ==
+               ~s(the backfill of column "owner_id" on table "my_app_trip" creates rows in ) <>
+                 ~s("my_app_user" repeating a key of the unique index "my_app_user_nick_$uidx" ) <>
+                 "after another session changed the data meanwhile - nothing was changed by " <>
+                 "this file - fix the data or the backfill, or drop the unique declaration " <>
+                 "before the op"
+
+      route(scratch, fn ->
+        assert schema_rows() == schema
+        assert trip_rows() == trips
+        assert rows("my_app_user", ["nick"], "nick") == [["Main"]]
+      end)
+    end
+
+    # The insert waits for the target while the team is renamed. The check only reads the target, so
+    # it's through by then.
+    test "refuses a key repeating after another session changes a row the backfill reads",
+         %{create: create, first_model: first_model, scratch: scratch, scratch_opts: scratch_opts} do
+      teams =
+        migration("20260813100000", [
+          %{op: :create_entity, entity: MyApp.Team, line: 2},
+          attribute(MyApp.Team, :name, :string, optional: true),
+          to_one(MyApp.Trip, :team, MyApp.Team, optional: true),
+          change_attribute(MyApp.User, :nick, unique: true)
+        ])
+
+      tighten =
+        migration("20260813142237", [
+          %{
+            op: :change_relationship,
+            entity: MyApp.Trip,
+            name: :owner,
+            changes: [optional: false, backfill: create(nick: {:name, [:team, :name]})],
+            line: 7
+          }
+        ])
+
+      teams_model = Model.fold(first_model, teams.ops)
+      post_model = Model.fold(teams_model, tighten.ops)
+
+      {schema, trips} =
+        route(scratch, fn ->
+          assert run([create, teams], teams_model, @context) == :ok
+
+          for name <- ["Blue", "Red"] do
+            insert_trip(name, team_id: insert_row("my_app_team", name: name))
+          end
+
+          {schema_rows(), trip_rows()}
+        end)
+
+      holder = start_supervised!({Postgrex, scratch_opts}, id: :holder)
+
+      Postgrex.query!(holder, "BEGIN", [])
+      Postgrex.query!(holder, ~s|LOCK TABLE "hologram_data"."my_app_user" IN SHARE MODE|, [])
+      Postgrex.query!(holder, ~s|UPDATE "hologram_data"."my_app_team" SET "name" = 'Red'|, [])
+
+      # The refusal is kept as a value, since a raise would take the linked test down with it.
+      migration =
+        Task.async(fn ->
+          route(scratch, fn ->
+            assert_raise RuntimeError, fn ->
+              run([create, teams, tighten], post_model, @context)
+            end
+          end)
+        end)
+
+      wait_for_blocked_sessions(scratch_opts, 1)
+
+      Postgrex.query!(holder, "COMMIT", [])
+
+      assert Task.await(migration).message ==
+               ~s(the backfill of column "owner_id" on table "my_app_trip" creates rows in ) <>
+                 ~s("my_app_user" repeating a key of the unique index "my_app_user_nick_$uidx" ) <>
+                 "after another session changed the data meanwhile - nothing was changed by " <>
+                 "this file - fix the data or the backfill, or drop the unique declaration " <>
+                 "before the op"
+
+      route(scratch, fn ->
+        assert schema_rows() == schema
+        assert trip_rows() == trips
+        assert rows("my_app_user", ["nick"], "nick") == []
+      end)
+    end
+
+    # No check asks about an index over an expression, so nothing says another session changed the
+    # data.
+    test "leaves a key repeated under an index no check asks about to PostgreSQL's error",
+         %{scratch: scratch} = context do
+      ops = [
+        %{
+          op: :change_relationship,
+          entity: MyApp.Trip,
+          name: :owner,
+          changes: [optional: false, backfill: create(nick: field(:street))],
+          line: 7
+        }
+      ]
+
+      route(scratch, fn ->
+        {:ok, _result} =
+          Connection.query(
+            ~s|CREATE UNIQUE INDEX "by_hand" ON "hologram_data"."my_app_user" (lower("nick"))|
+          )
+
+        insert_row("my_app_user", nick: "main")
+        insert_trip("a", street: "Main")
+
+        error = assert_raise Postgrex.Error, fn -> apply_file(context, ops) end
+
+        assert error.postgres.constraint == "by_hand"
+      end)
+    end
+
+    # Read as NULL, the ids would repeat each other under an index not keeping nulls distinct.
+    # The file applies, and the check for drift after it reports the index.
+    test "makes rows differing only in a column the framework fills",
+         %{scratch: scratch} = context do
+      ops = [
+        %{
+          op: :change_relationship,
+          entity: MyApp.Trip,
+          name: :owner,
+          changes: [optional: false, backfill: create(nick: field(:street))],
+          line: 7
+        }
+      ]
+
+      route(scratch, fn ->
+        {:ok, _result} =
+          Connection.query(
+            ~s|CREATE UNIQUE INDEX "by_hand" ON "hologram_data"."my_app_user" ("nick", "id") | <>
+              "NULLS NOT DISTINCT"
+          )
+
+        insert_trip("a", street: "Main")
+        insert_trip("b", street: "Main")
+
+        assert_raise RuntimeError, ~r/index "by_hand" is not derived from the model/, fn ->
+          apply_file(context, ops)
+        end
+
+        assert rows("my_app_user", ["nick"], "nick") == [["Main"], ["Main"]]
+      end)
+    end
+
+    # The backfill gives no value for the column, and stamps the same one on every row it makes.
+    test "leaves rows repeating each other in a column the backfill doesn't give to PostgreSQL's error",
+         %{scratch: scratch} = context do
+      ops = [
+        %{
+          op: :change_relationship,
+          entity: MyApp.Trip,
+          name: :owner,
+          changes: [optional: false, backfill: create(nick: field(:street))],
+          line: 7
+        }
+      ]
+
+      route(scratch, fn ->
+        {:ok, _result} =
+          Connection.query(
+            ~s|CREATE UNIQUE INDEX "by_hand" ON "hologram_data"."my_app_user" ("created_at")|
+          )
+
+        insert_trip("a", street: "Main")
+        insert_trip("b", street: "Side")
+
+        error = assert_raise Postgrex.Error, fn -> apply_file(context, ops) end
+
+        assert error.postgres.constraint == "by_hand"
+      end)
+    end
   end
 
   describe "RowCreate.run!/1" do
