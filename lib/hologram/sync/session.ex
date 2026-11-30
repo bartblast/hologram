@@ -473,8 +473,9 @@ defmodule Hologram.Sync.Session do
 
   # A request the client gave up on can come after the one made in its place, which asks for what the
   # client wants by then: run late, it would open a query closed since, or close one opened since. So
-  # one that another taken replaced is dropped. Any other is run however late it comes: the client
-  # got it answered, and doesn't make it again. It closes nothing a later one opened (see `run_op/3`).
+  # one that another taken replaced is dropped, also when it waits here to be run (see
+  # `run_client_ops/1`). Any other is run however late it comes: the client got it answered, and
+  # doesn't make it again. It closes nothing a later one opened (see `run_op/3`).
   def handle_info({:sync_request, _token, request}, state) do
     if Request.number(request) in state.replaced_requests do
       tell_requests_run(state, [request])
@@ -1012,7 +1013,11 @@ defmodule Hologram.Sync.Session do
 
   defp run_client_ops(state) do
     if MapSet.member?(state.announced, :all) do
-      requests = Enum.reverse(state.client_ops)
+      # One replaced while it waited is dropped, like one that comes after (see `handle_info/2`).
+      requests =
+        state.client_ops
+        |> Enum.reject(&(Request.number(&1) in state.replaced_requests))
+        |> Enum.reverse()
 
       ran = Pool.run(fn -> run_requests(requests, %{state | client_ops: []}) end)
 

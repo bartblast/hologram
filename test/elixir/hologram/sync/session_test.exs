@@ -4359,10 +4359,47 @@ defmodule Hologram.Sync.SessionTest do
       ask(session, [subscribe(named("b"), "named", ["b"])], 2, [1])
       ask(session, [subscribe(named("a"), "named", ["a"])], 1)
 
+      # Both are taken before the fill can end.
+      assert length(:sys.get_state(session).client_ops) == 1
+
       Agent.update(edge, fn _edge -> {at_seq(0), @log_id} end)
       await_fill()
 
       assert Map.keys(:sys.get_state(session).queries) == [key(named("b"))]
+    end
+
+    test "drops a request that waits when one that replaces it comes" do
+      {:ok, edge} = Agent.start_link(fn -> nil end)
+
+      session =
+        start_session!(
+          read_edge: fn -> Agent.get(edge, & &1) end,
+          read_query: spied_read(),
+          synced_types: [LazyModule, Module2]
+        )
+
+      first = [subscribe(named("a"), "named", ["a"])]
+      second = [subscribe(named("b"), "named", ["b"])]
+
+      total_size =
+        Enum.sum([Request.size(encode(first, 1)), Request.size(encode(second, 2, [1]))])
+
+      ask(session, first, 1)
+      ask(session, second, 2, [1])
+
+      # Both are taken before the fill can end.
+      assert length(:sys.get_state(session).client_ops) == 2
+
+      Agent.update(edge, fn _edge -> {at_seq(0), @log_id} end)
+      await_fill()
+
+      assert Map.keys(:sys.get_state(session).queries) == [key(named("b"))]
+
+      replaced_term = read_term(named("a"))
+      refute_received {:read_query, ^replaced_term}
+
+      # The stream counted the dropped one too.
+      assert_receive {:sync_requests_run, ^session, ^total_size}
     end
 
     test "runs a request none it took replaces, however late it comes" do
