@@ -40,14 +40,24 @@ import SyncStream from "./sync_stream.mjs";
 const HELD_UNTIL_READY = new Set([
   "answered",
   "frame",
+  "held",
   "joined",
+  "query",
   "sealed",
+  "session",
+  "shown",
   "state",
 ]);
 
 // What only the tab that leads posts, so what a tab that leads hears of it is the tab before it
 // still speaking - see `#deliver`.
-const SPOKEN_BY_THE_LEADER = new Set(["frame", "state"]);
+const SPOKEN_BY_THE_LEADER = new Set([
+  "frame",
+  "held",
+  "query",
+  "session",
+  "state",
+]);
 
 // The server starting over because somebody else signed in - the one start-over it says only once,
 // to the stream it happened on, and the one that drops rows rather than leaving them readable until
@@ -417,6 +427,48 @@ export default class Tabs {
 
         return;
 
+      // The rows the session of the tab that leads found this browser may read, what it answered
+      // about a lazy query, and whether it serves the group: what the leader's own stream told it,
+      // and only a tab that follows takes. One handed the lead while it started can hold them, and
+      // its own session will say.
+      case "held":
+        if (!Tabs.leader) {
+          SyncStream.receiveGroupHeld(message.ids, message.records);
+        }
+
+        return;
+
+      case "query":
+        if (!Tabs.leader) {
+          SyncStream.receiveQuery(message.frame);
+        }
+
+        return;
+
+      case "session":
+        if (!Tabs.leader) {
+          LazyQueries.groupSession(message.served);
+        }
+
+        return;
+
+      // What another tab shows, for the tab that asks for it. The state a tab taking the lead posts
+      // has it said again (see #takeState), so one heard before the lead is passed over.
+      case "shown":
+        if (
+          Tabs.leader &&
+          LazyQueries.takeTab(
+            message.tab,
+            message.queries,
+            message.rows,
+            message.anew,
+          )
+        ) {
+          Tabs.#watch(message.tab);
+        }
+
+        return;
+
       // A tab that has finished starting up, asking for what the store could not tell it: what is
       // complete, which nothing writes down, and the place and the identity as they stand now.
       // Answered by the tab that has them - and not while it is still settling where its lead
@@ -678,7 +730,7 @@ export default class Tabs {
   // which go in just after it. Held the same way while a tab that follows reads the store again
   // (see #takeStore).
   //
-  // FIVE KINDS WAIT, each because it lands on something that is not there yet, or asks for it:
+  // These kinds wait, each because it lands on something that is not there yet, or asks for it:
   //
   // A FRAME is the server's word about rows the page and the store have not put in yet.
   //
@@ -702,18 +754,21 @@ export default class Tabs {
   // A tab ASKING for the group's state is asking for an identity and a place, which this tab holds
   // only once its restore has handed it the ones the store had. It is answered then (see ready()).
   //
+  // What the group says of LAZY QUERIES is about the rows of the frames around it, and what another
+  // tab shows comes with rows to file beside this tab's own, so both wait with them.
+  //
   // What does not wait is a storage failure, the one message a tab should act on before it has
   // finished anything else.
   //
-  // And TWO KINDS A TAB THAT LEADS PASSES OVER: a frame and the group's state. Only the tab that
-  // leads posts either, so one that reaches the tab leading now was posted by the tab that led
-  // before it, and arrived after the lead did - a message and the lock's grant are separate
-  // tasks, in no set order. Taken, a frame would move the place this tab greets the server from
-  // past the store its lead brought into step with its memory (see #lead), and the server would
-  // never send those rows for the store to hold; a state would hand back a place this tab gave up
-  // to start over. Passed over, the server sends the rows again from the place this tab holds, and
-  // the rules and any stop with them. (A tab that leads while starting - handed the lead, or the
-  // first of its group - holds them instead, and ready() decides which it takes.)
+  // And a tab that leads PASSES OVER what only the tab that leads posts: a frame, the group's state
+  // and what a session answered about lazy queries. One that reaches the tab leading now was
+  // posted by the tab that led before it, and arrived after the lead did - a message and the lock's
+  // grant are separate tasks, in no set order. Taken, a frame would move the place this tab greets
+  // the server from past the store its lead brought into step with its memory (see #lead), and the
+  // server would never send those rows for the store to hold; a state would hand back a place this
+  // tab gave up to start over. Passed over, the server sends the rows again from the place this tab
+  // holds, and the rules and any stop with them. (A tab that leads while starting - handed the
+  // lead, or the first of its group - holds them instead, and ready() decides which it takes.)
   //
   // Except a frame starting over because somebody else signed in, which the server does not send
   // again: it is said once, to the stream it happened on. (Any other start-over the server says
@@ -746,8 +801,8 @@ export default class Tabs {
 
   // What this tab knows that a tab joining cannot read out of the store: the identity in use, the
   // place the stream has reached, what the server has declared complete, the rules the stream
-  // syncs under, for a tab whose bundle answers by others, and why the server stopped serving the
-  // group, if it did.
+  // syncs under, for a tab whose bundle answers by others, why the server stopped serving the
+  // group, if it did, and which tab leads, for the others to tell what they show (see LazyQueries).
   //
   // What is complete travels twice: as `completeness`, the types and the whole pot, and as
   // `synced`, the list of scopes a tab of an earlier build iterates. Builds of one model and one
@@ -776,6 +831,7 @@ export default class Tabs {
         cursor: SyncStream.syncCursor,
         finalSeq: LocalDatabase.finalSeq(),
         kind: "state",
+        lazy: {served: LazyQueries.isServed(), tab: Tabs.#tab},
         replica: Replica.current(),
         rules: SyncStream.rulesForGroup(),
         servedModelHash: SyncStream.servedModelHash,
@@ -943,6 +999,11 @@ export default class Tabs {
       if (!Tabs.leader) {
         Durability.noteStoredReplica(message.replica);
       }
+    }
+
+    // Which tab leads, and so is to know what this one shows. A tab of an earlier build says none.
+    if (!Tabs.leader && message.lazy) {
+      LazyQueries.follow(message.lazy);
     }
 
     // And what model the server runs: the group syncs one, so a tab joining it goes to its next
@@ -1214,6 +1275,20 @@ export default class Tabs {
 
   static #presenceLock(tab) {
     return `${Tabs.name}.tab.${tab}`;
+  }
+
+  // Waits for the given tab to be gone: granted its lock, the browser has ended it or it left. A
+  // message of its own that arrives later has it watched again, and gone again at once.
+  static #watch(tab) {
+    const token = Tabs.#token;
+
+    navigator.locks
+      .request(Tabs.#presenceLock(tab), () => {
+        if (Tabs.#token === token) {
+          LazyQueries.tabGone(tab);
+        }
+      })
+      .catch(() => {});
   }
 
   // Asks for the group's lock and does not give up. The browser grants waiting requests in the

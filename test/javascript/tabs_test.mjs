@@ -9,8 +9,10 @@ import {
 } from "./support/helpers.mjs";
 
 import Batches from "../../assets/js/batches.mjs";
+import Client from "../../assets/js/client.mjs";
 import Clock from "../../assets/js/clock.mjs";
 import Durability from "../../assets/js/durability.mjs";
+import LazyQueries from "../../assets/js/lazy_queries.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Logger from "../../assets/js/logger.mjs";
 import Model from "../../assets/js/model.mjs";
@@ -1694,12 +1696,29 @@ describe("Tabs", () => {
         cursor: "place-1",
         finalSeq: 12,
         kind: "state",
+        lazy: {served: false, tab: null},
         replica: {id: "r-group", token: "statement-group"},
         rules: null,
         servedModelHash: "b7e1d4",
         stopReason: "model_hash",
         synced: [],
       });
+    });
+
+    it("says which tab leads, and that a session serves the group", async () => {
+      const posting = sinon.stub(Tabs, "post");
+
+      await Tabs.join(nextGroup(), stubs());
+      Tabs.ready();
+      LazyQueries.started("token_1");
+
+      Tabs.postState();
+      const {lazy} = posting.lastCall.args[0];
+
+      assert.isTrue(lazy.served);
+      assert.isString(lazy.tab);
+
+      LazyQueries.reset();
     });
 
     // A first tab takes the store's identity over the one a held state names, so a state must
@@ -3706,6 +3725,924 @@ describe("Tabs", () => {
 
       assert.isFalse(led.called);
       assert.isFalse(Tabs.leader);
+    });
+  });
+
+  // This tab's side is the module, and the other tab of the group is a channel and a lock.
+  describe("lazy queries", () => {
+    const TASK = "MyApp.Task";
+
+    const SPEC = {args: [1], field: "tasks", module: "MyApp.Board", size: 0};
+    const SUBSCRIBE = ["subscribe", "a", "MyApp.Board", "tasks", [1]];
+
+    let posting;
+
+    const settle = async () => {
+      for (let round = 0; round < 5; round += 1) {
+        await waitForEventLoop();
+      }
+    };
+
+    const posted = () => posting.args.map(([_token, ops]) => ops);
+
+    const shown = (...keys) =>
+      new Map(
+        keys.map((key) => [
+          key,
+          {args: [Type.integer(1)], field: "tasks", module: "MyApp.Board"},
+        ]),
+      );
+
+    // What the other tab hears of the given kinds.
+    const listen = (channel, ...kinds) => {
+      const heard = [];
+
+      channel.onmessage = (event) => {
+        if (kinds.includes(event.data.kind)) {
+          heard.push(event.data);
+        }
+      };
+
+      return heard;
+    };
+
+    // The other tab's presence, which it holds until it goes.
+    const holdPresence = async (group, tab) => {
+      let release;
+
+      const held = new Promise((resolve) => {
+        release = resolve;
+      });
+
+      await new Promise((granted) => {
+        navigator.locks.request(`${group}.tab.${tab}`, () => {
+          granted();
+
+          return held;
+        });
+      });
+
+      releases.push(release);
+
+      return release;
+    };
+
+    const lead = async () => {
+      const group = nextGroup();
+
+      await Tabs.join(group, {onLead: () => {}, onMessage: Tabs.receive});
+      Tabs.ready();
+
+      return {channel: sibling(group), group};
+    };
+
+    const follow = async () => {
+      const group = nextGroup();
+
+      await holdLeaderLock(group);
+      await Tabs.join(group, {onLead: () => {}, onMessage: Tabs.receive});
+      Tabs.ready();
+
+      return {channel: sibling(group), group};
+    };
+
+    const say = async (channel, message) => {
+      channel.postMessage(message);
+
+      await settle();
+    };
+
+    const state = (tab, served) => ({
+      completeness: {all: false, types: []},
+      cursor: null,
+      kind: "state",
+      lazy: {served, tab},
+      replica: null,
+      rules: null,
+      servedModelHash: null,
+      stopReason: null,
+      synced: [],
+    });
+
+    beforeEach(() => {
+      globalThis.Hologram.sync.lazyTypes = [TASK];
+
+      globalThis.Hologram.sync.model = {
+        [TASK]: {attributes: {id: "id"}, relationships: {}, serverOnly: []},
+      };
+
+      Model.reset();
+      LazyQueries.reset();
+      LocalDatabase.reset();
+
+      posting = sinon.stub(Client, "sendSyncOps").resolves(204);
+      sinon.stub(SyncStream, "scheduleRender");
+    });
+
+    afterEach(async () => {
+      await Tabs.leave();
+
+      LazyQueries.reset();
+      LocalDatabase.reset();
+      Model.reset();
+
+      SyncStream.refusedReason = null;
+      SyncStream.syncCursor = null;
+    });
+
+    describe("in a tab that leads", () => {
+      it("asks the session for what another tab shows, once for the group", async () => {
+        const {channel, group} = await lead();
+        await holdPresence(group, "tab_2");
+
+        LazyQueries.started("token_1");
+        LazyQueries.show(shown("b"));
+
+        await say(channel, {
+          kind: "shown",
+          queries: [
+            ["a", SPEC],
+            ["b", SPEC],
+          ],
+          rows: [],
+          tab: "tab_2",
+        });
+
+        assert.deepStrictEqual(
+          posted()
+            .flat()
+            .map(([op, key]) => [op, key]),
+          [
+            ["subscribe", "b"],
+            ["subscribe", "a"],
+          ],
+        );
+      });
+
+      it("asks for what another tab showed before a session served the group", async () => {
+        const {channel, group} = await lead();
+        await holdPresence(group, "tab_2");
+
+        await say(channel, {
+          kind: "shown",
+          queries: [["a", SPEC]],
+          rows: [],
+          tab: "tab_2",
+        });
+
+        sinon.assert.notCalled(posting);
+
+        LazyQueries.started("token_1");
+        await settle();
+
+        assert.deepStrictEqual(posted(), [[SUBSCRIBE]]);
+      });
+
+      it("closes a query only once no tab shows it", async () => {
+        const {channel, group} = await lead();
+        await holdPresence(group, "tab_2");
+
+        LazyQueries.started("token_1");
+        LazyQueries.show(shown("a"));
+
+        await say(channel, {
+          kind: "shown",
+          queries: [["a", SPEC]],
+          rows: [],
+          tab: "tab_2",
+        });
+
+        LocalDatabase.readyQuery("a", [], null);
+        LazyQueries.show(shown());
+        await settle();
+
+        sinon.assert.calledOnce(posting);
+        assert.equal(LocalDatabase.queryState("a"), "ready");
+
+        await say(channel, {
+          kind: "shown",
+          queries: [],
+          rows: [],
+          tab: "tab_2",
+        });
+
+        assert.deepStrictEqual(posted()[1], [["release", "a"]]);
+        assert.isNull(LocalDatabase.queryState("a"));
+      });
+
+      it("closes the queries of a tab that closed", async () => {
+        const {channel, group} = await lead();
+        const close = await holdPresence(group, "tab_2");
+
+        LazyQueries.started("token_1");
+
+        await say(channel, {
+          kind: "shown",
+          queries: [["a", SPEC]],
+          rows: [],
+          tab: "tab_2",
+        });
+
+        sinon.assert.calledOnce(posting);
+
+        close();
+        await settle();
+
+        assert.deepStrictEqual(posted()[1], [["release", "a"]]);
+      });
+
+      it("drops the queries of the other tabs when it leaves the group", async () => {
+        const {channel, group} = await lead();
+        await holdPresence(group, "tab_2");
+
+        LazyQueries.started("token_1");
+
+        await say(channel, {
+          kind: "shown",
+          queries: [["a", SPEC]],
+          rows: [],
+          tab: "tab_2",
+        });
+
+        await Tabs.leave();
+
+        assert.isFalse(LazyQueries.isOpen("a"));
+      });
+
+      it("answers a tab that shows a query it has the answer to", async () => {
+        const {channel, group} = await lead();
+        await holdPresence(group, "tab_2");
+
+        LazyQueries.started("token_1");
+        LazyQueries.show(shown("a", "n"));
+
+        SyncStream.receiveQuery({
+          applied_seq: 4,
+          ids: ["t1"],
+          key: "a",
+          scope: "ready",
+        });
+
+        SyncStream.receiveQuery({key: "n", n: 7, scope: "count"});
+
+        const heard = listen(channel, "query");
+
+        await say(channel, {
+          kind: "shown",
+          queries: [
+            ["a", SPEC],
+            ["n", SPEC],
+          ],
+          rows: [],
+          tab: "tab_2",
+        });
+
+        assert.deepStrictEqual(
+          heard.map(({frame}) => frame),
+          [
+            {applied_seq: 4, ids: ["t1"], key: "a", scope: "ready"},
+            {key: "n", n: 7, scope: "count"},
+          ],
+        );
+      });
+
+      it("answers a query again to a tab that asks anew", async () => {
+        const {channel, group} = await lead();
+        await holdPresence(group, "tab_2");
+
+        LazyQueries.started("token_1");
+        LazyQueries.show(shown("a"));
+
+        SyncStream.receiveQuery({
+          applied_seq: 4,
+          ids: [],
+          key: "a",
+          scope: "ready",
+        });
+
+        const heard = listen(channel, "query");
+
+        for (const anew of [false, false, true]) {
+          await say(channel, {
+            anew,
+            kind: "shown",
+            queries: [["a", SPEC]],
+            rows: [],
+            tab: "tab_2",
+          });
+        }
+
+        assert.equal(heard.length, 2);
+      });
+
+      it("answers no query an earlier session answered", async () => {
+        const {channel, group} = await follow();
+        await holdPresence(group, "tab_2");
+
+        LazyQueries.show(shown("a"));
+
+        await say(channel, {
+          frame: {applied_seq: 4, ids: [], key: "a", scope: "ready"},
+          kind: "query",
+        });
+
+        // It takes the lead, and has no session yet.
+        Tabs.leader = true;
+
+        const heard = listen(channel, "query");
+
+        await say(channel, {
+          kind: "shown",
+          queries: [["a", SPEC]],
+          rows: [],
+          tab: "tab_2",
+        });
+
+        // Leaving waits for the lock of a tab that leads, and this one holds none.
+        Tabs.leader = false;
+
+        assert.deepStrictEqual(heard, []);
+      });
+
+      it("answers no query the session hasn't", async () => {
+        const {channel, group} = await lead();
+        await holdPresence(group, "tab_2");
+
+        LazyQueries.show(shown("a"));
+        LocalDatabase.readyQuery("a", [], null);
+
+        const heard = listen(channel, "query");
+
+        await say(channel, {
+          kind: "shown",
+          queries: [["a", SPEC]],
+          rows: [],
+          tab: "tab_2",
+        });
+
+        assert.deepStrictEqual(heard, []);
+      });
+
+      it("presents the rows another tab's pages carried", async () => {
+        const {channel, group} = await lead();
+        await holdPresence(group, "tab_2");
+
+        LazyQueries.started("token_1");
+
+        await say(channel, {
+          kind: "shown",
+          queries: [["a", SPEC]],
+          rows: [
+            {
+              facts: {},
+              id: "t1",
+              refilled: false,
+              row: {id: "t1", server_created_seq: 5},
+              type: TASK,
+              waiting: null,
+            },
+            {
+              facts: {},
+              id: "t2",
+              refilled: true,
+              row: {id: "t2", server_created_seq: 6},
+              type: TASK,
+              waiting: null,
+            },
+          ],
+          tab: "tab_2",
+        });
+
+        assert.deepStrictEqual(posted(), [
+          [
+            [
+              "hold",
+              {
+                [TASK]: [
+                  ["t1", "5"],
+                  ["t2", null],
+                ],
+              },
+            ],
+            SUBSCRIBE,
+          ],
+        ]);
+
+        assert.isTrue(LocalDatabase.isCarried(TASK, "t1"));
+      });
+
+      it("hands back a carried row the session keeps current", async () => {
+        const {channel, group} = await lead();
+        await holdPresence(group, "tab_2");
+
+        LazyQueries.started("token_1");
+        LocalDatabase.putRow(TASK, {
+          id: "t1",
+          server_created_seq: 5,
+          title: "new",
+        });
+
+        const heard = listen(channel, "held");
+
+        await say(channel, {
+          kind: "shown",
+          queries: [],
+          rows: [
+            {
+              facts: {},
+              id: "t1",
+              refilled: false,
+              row: {id: "t1", server_created_seq: 5, title: "old"},
+              type: TASK,
+              waiting: null,
+            },
+          ],
+          tab: "tab_2",
+        });
+
+        assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "new");
+        assert.equal(heard.length, 1);
+        assert.deepStrictEqual(heard[0].ids, {});
+        assert.equal(heard[0].records[0].row.title, "new");
+        sinon.assert.notCalled(posting);
+      });
+
+      it("hands a carried row back only once the session vouched for the one held", async () => {
+        const {channel, group} = await lead();
+        await holdPresence(group, "tab_2");
+
+        LocalDatabase.putRow(TASK, {
+          id: "t1",
+          server_created_seq: 5,
+          title: "stored",
+        });
+
+        LazyQueries.started("token_1");
+
+        const heard = listen(channel, "held");
+
+        const shownWith = (rows) => ({
+          kind: "shown",
+          queries: [],
+          rows,
+          tab: "tab_2",
+        });
+
+        const row = {
+          facts: {},
+          id: "t1",
+          refilled: false,
+          row: {id: "t1", server_created_seq: 5, title: "theirs"},
+          type: TASK,
+          waiting: null,
+        };
+
+        await say(channel, shownWith([row]));
+
+        assert.deepStrictEqual(heard, []);
+        assert.isTrue(LazyQueries.isOwed(TASK, "t1"));
+
+        LazyQueries.held({[TASK]: ["t1"]});
+
+        assert.isFalse(LazyQueries.isOwed(TASK, "t1"));
+
+        await say(channel, shownWith([row]));
+
+        assert.equal(heard[0].records[0].row.title, "stored");
+      });
+
+      it("keeps the answer of a page being mounted when the tab showing it closes", async () => {
+        const {channel, group} = await lead();
+        const close = await holdPresence(group, "tab_2");
+
+        LazyQueries.started("token_1");
+
+        await say(channel, {
+          kind: "shown",
+          queries: [["a", SPEC]],
+          rows: [],
+          tab: "tab_2",
+        });
+
+        LocalDatabase.carryQueries({a: ["t1"]});
+        LazyQueries.pageCarried(["a"]);
+
+        close();
+        await settle();
+
+        assert.equal(LocalDatabase.queryState("a"), "carried");
+
+        LazyQueries.show(shown());
+
+        assert.isNull(LocalDatabase.queryState("a"));
+      });
+
+      it("leaves a row it holds as carried too as it is", async () => {
+        const {channel, group} = await lead();
+        await holdPresence(group, "tab_2");
+
+        LocalDatabase.putRow(TASK, {id: "t1", title: "mine"});
+        LocalDatabase.markCarried(TASK, "t1");
+
+        const heard = listen(channel, "held");
+
+        await say(channel, {
+          kind: "shown",
+          queries: [],
+          rows: [
+            {
+              facts: {},
+              id: "t1",
+              refilled: false,
+              row: {id: "t1", title: "theirs"},
+              type: TASK,
+              waiting: null,
+            },
+          ],
+          tab: "tab_2",
+        });
+
+        assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "mine");
+        assert.deepStrictEqual(heard, []);
+      });
+
+      it("says when a session starts and ends serving the group", async () => {
+        const {channel} = await lead();
+        const heard = listen(channel, "session");
+
+        LazyQueries.started("token_1");
+        LazyQueries.disconnected();
+        await settle();
+
+        assert.deepStrictEqual(
+          heard.map(({served}) => served),
+          [true, false],
+        );
+      });
+
+      it("takes no answer another tab speaks of, held from its start either", async () => {
+        const group = nextGroup();
+
+        await Tabs.join(group, {onLead: () => {}, onMessage: Tabs.receive});
+
+        LazyQueries.show(shown("a"));
+
+        const channel = sibling(group);
+
+        await say(channel, {
+          frame: {applied_seq: null, ids: [], key: "a", scope: "ready"},
+          kind: "query",
+        });
+
+        await say(channel, {kind: "session", served: true});
+
+        await say(channel, {
+          ids: {},
+          kind: "held",
+          records: [
+            {facts: {}, id: "t1", row: {id: "t1"}, type: TASK, waiting: null},
+          ],
+        });
+
+        SyncStream.syncCursor = "place-1";
+        LazyQueries.show(shown("a", "b"));
+        LazyQueries.started("token_1");
+        LazyQueries.answered("b");
+        LocalDatabase.readyQuery("b", [], null);
+
+        Tabs.ready();
+
+        assert.isNull(LocalDatabase.queryState("a"));
+        assert.isTrue(LazyQueries.keepsCurrent("b"));
+        assert.isNull(LocalDatabase.baseRow(TASK, "t1"));
+      });
+
+      it("takes no answer another tab speaks of", async () => {
+        const {channel} = await lead();
+
+        LazyQueries.show(shown("a"));
+
+        await say(channel, {
+          frame: {applied_seq: null, ids: [], key: "a", scope: "ready"},
+          kind: "query",
+        });
+
+        await say(channel, {kind: "session", served: true});
+
+        assert.isNull(LocalDatabase.queryState("a"));
+        assert.isFalse(LazyQueries.isServed());
+      });
+    });
+
+    describe("in a tab that follows", () => {
+      it("tells the group what it shows, and asks no session", async () => {
+        const {channel, group} = await follow();
+        const heard = listen(channel, "shown");
+
+        LazyQueries.show(shown("a"));
+        LazyQueries.show(shown("a"));
+        await settle();
+
+        assert.equal(heard.length, 1);
+
+        assert.deepStrictEqual(
+          heard[0].queries.map(([key, {field}]) => [key, field]),
+          [["a", "tasks"]],
+        );
+
+        LazyQueries.show(shown());
+        await settle();
+
+        assert.deepStrictEqual(heard[1].queries, []);
+        sinon.assert.notCalled(posting);
+
+        // Its presence is held by the time the group hears of it, and until it leaves.
+        const isPresenceFree = () =>
+          navigator.locks.request(
+            `${group}.tab.${heard[0].tab}`,
+            {ifAvailable: true},
+            (lock) => lock !== null,
+          );
+
+        assert.isFalse(await isPresenceFree());
+
+        await Tabs.leave();
+        await settle();
+
+        assert.isTrue(await isPresenceFree());
+      });
+
+      it("hands over the rows a page carried", async () => {
+        const {channel} = await follow();
+        const heard = listen(channel, "shown");
+
+        LocalDatabase.putRow(TASK, {id: "t1"});
+        LocalDatabase.putRow(TASK, {id: "t2"});
+        LocalDatabase.putRow(TASK, {id: "t3"});
+        LocalDatabase.markCarried(TASK, "t1");
+        LocalDatabase.markCarried(TASK, "t2");
+        LocalDatabase.markRefilled(TASK, "t2");
+
+        LazyQueries.pageCarried([]);
+        LazyQueries.show(shown());
+        await settle();
+
+        assert.deepStrictEqual(
+          heard[0].rows.map(({id, refilled, row}) => [id, refilled, row.id]),
+          [
+            ["t1", false, "t1"],
+            ["t2", true, "t2"],
+          ],
+        );
+      });
+
+      it("tells a tab that just took the lead, once", async () => {
+        const {channel} = await follow();
+
+        LocalDatabase.putRow(TASK, {id: "t1"});
+        LocalDatabase.markCarried(TASK, "t1");
+        LazyQueries.show(shown("a"));
+        await settle();
+
+        const heard = listen(channel, "shown");
+
+        await say(channel, state("tab_2", false));
+        await say(channel, state("tab_2", false));
+
+        assert.equal(heard.length, 1);
+        assert.equal(heard[0].queries[0][0], "a");
+        assert.equal(heard[0].rows[0].id, "t1");
+
+        await say(channel, state("tab_3", false));
+
+        assert.equal(heard.length, 2);
+      });
+
+      it("takes the answers the group passes on to what it shows", async () => {
+        const {channel} = await follow();
+
+        LazyQueries.show(shown("a"));
+
+        await say(channel, {
+          frame: {applied_seq: 4, ids: ["t1"], key: "a", scope: "ready"},
+          kind: "query",
+        });
+
+        await say(channel, {
+          frame: {applied_seq: 4, ids: [], key: "other", scope: "ready"},
+          kind: "query",
+        });
+
+        assert.deepStrictEqual(LocalDatabase.queryRootIds("a"), ["t1"]);
+        assert.isTrue(LazyQueries.keepsCurrent("a"));
+        assert.isNull(LocalDatabase.queryState("other"));
+      });
+
+      it("asks a tab that just took the lead for its answers", async () => {
+        const {channel} = await follow();
+
+        LazyQueries.show(shown("a"));
+
+        await say(channel, {
+          frame: {applied_seq: 4, ids: [], key: "a", scope: "ready"},
+          kind: "query",
+        });
+
+        const heard = listen(channel, "shown");
+
+        await say(channel, state("tab_2", true));
+
+        assert.isFalse(LazyQueries.keepsCurrent("a"));
+        assert.isTrue(heard[0].anew);
+
+        LazyQueries.show(shown("a", "b"));
+        await settle();
+
+        assert.isFalse(heard[1].anew);
+      });
+
+      it("counts on no answer once the group's session ended, or another started", async () => {
+        const {channel} = await follow();
+
+        for (const served of [false, true]) {
+          LazyQueries.show(shown("a"));
+
+          await say(channel, {
+            frame: {applied_seq: 4, ids: [], key: "a", scope: "ready"},
+            kind: "query",
+          });
+
+          assert.isTrue(LazyQueries.keepsCurrent("a"));
+
+          await say(channel, {kind: "session", served});
+
+          assert.isFalse(LazyQueries.keepsCurrent("a"));
+          assert.equal(LazyQueries.isServed(), served);
+        }
+      });
+
+      it("counts on the group's answers when its own stream closes", async () => {
+        const {channel} = await follow();
+
+        LazyQueries.show(shown("a"));
+
+        await say(channel, {
+          frame: {applied_seq: 4, ids: [], key: "a", scope: "ready"},
+          kind: "query",
+        });
+
+        LazyQueries.disconnected();
+
+        assert.isTrue(LazyQueries.keepsCurrent("a"));
+      });
+
+      it("counts on no answer once it left the group", async () => {
+        const {channel} = await follow();
+
+        LazyQueries.show(shown("a"));
+
+        await say(channel, {
+          frame: {applied_seq: 4, ids: [], key: "a", scope: "ready"},
+          kind: "query",
+        });
+
+        await Tabs.leave();
+
+        // Following again, it goes by what the group it joined passes on.
+        Tabs.leader = false;
+
+        assert.isFalse(LazyQueries.keepsCurrent("a"));
+
+        Tabs.leader = true;
+      });
+
+      it("takes a refusal of the way it asks a query in, and only that", async () => {
+        const {channel} = await follow();
+
+        LazyQueries.show(shown("a"));
+
+        const heard = listen(channel, "shown");
+        await say(channel, state("tab_2", true));
+
+        const [[_key, {args, field, module}]] = heard[0].queries;
+
+        const refusal = (askedAs) => ({
+          frame: {
+            ways: [askedAs],
+            key: "a",
+            reason: "stale",
+            scope: "refused",
+          },
+          kind: "query",
+        });
+
+        await say(channel, refusal('["MyApp.Old","tasks",[]]'));
+
+        assert.isNull(LocalDatabase.queryState("a"));
+        assert.isFalse(SyncStream.isStopped());
+
+        await say(channel, refusal(JSON.stringify([module, field, args])));
+
+        assert.equal(LocalDatabase.queryState("a"), "stale");
+        assert.isTrue(SyncStream.isStopped());
+      });
+
+      it("takes the rows the session found readable", async () => {
+        const {channel} = await follow();
+
+        LocalDatabase.putRow(TASK, {id: "t1", title: "carried"});
+        LocalDatabase.markCarried(TASK, "t1");
+        LocalDatabase.putRow(TASK, {id: "t2", title: "current"});
+
+        const record = (id) => ({
+          facts: {},
+          id,
+          row: {id, title: "held"},
+          type: TASK,
+          waiting: null,
+        });
+
+        await say(channel, {
+          ids: {[TASK]: ["t1", "t2", "t3"]},
+          kind: "held",
+          records: [record("t1"), record("t2"), record("t3")],
+        });
+
+        assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "held");
+        assert.isFalse(LocalDatabase.isCarried(TASK, "t1"));
+        assert.equal(LocalDatabase.baseRow(TASK, "t2").title, "current");
+        assert.equal(LocalDatabase.baseRow(TASK, "t3").title, "held");
+      });
+
+      it("acts on nothing another tab that follows shows", async () => {
+        const {channel} = await follow();
+
+        await say(channel, {
+          kind: "shown",
+          queries: [["a", SPEC]],
+          rows: [],
+          tab: "tab_2",
+        });
+
+        assert.isFalse(LazyQueries.isOpen("a"));
+      });
+    });
+
+    it("are held until this tab has started up", async () => {
+      const group = nextGroup();
+
+      await holdLeaderLock(group);
+      await Tabs.join(group, {onLead: () => {}, onMessage: Tabs.receive});
+
+      LazyQueries.show(shown("a"));
+
+      const channel = sibling(group);
+
+      await say(channel, {kind: "session", served: true});
+
+      await say(channel, {
+        frame: {applied_seq: null, ids: [], key: "a", scope: "ready"},
+        kind: "query",
+      });
+
+      await say(channel, {
+        ids: {},
+        kind: "held",
+        records: [
+          {facts: {}, id: "t1", row: {id: "t1"}, type: TASK, waiting: null},
+        ],
+      });
+
+      assert.isFalse(LazyQueries.isServed());
+      assert.isNull(LocalDatabase.queryState("a"));
+      assert.isNull(LocalDatabase.baseRow(TASK, "t1"));
+
+      Tabs.ready();
+
+      assert.isTrue(LazyQueries.isServed());
+      assert.equal(LocalDatabase.queryState("a"), "ready");
+      assert.isNotNull(LocalDatabase.baseRow(TASK, "t1"));
+    });
+
+    it("of another tab are held until a tab that leads has started up", async () => {
+      const group = nextGroup();
+
+      await Tabs.join(group, {onLead: () => {}, onMessage: Tabs.receive});
+      await holdPresence(group, "tab_2");
+
+      await say(sibling(group), {
+        kind: "shown",
+        queries: [["a", SPEC]],
+        rows: [],
+        tab: "tab_2",
+      });
+
+      assert.isFalse(LazyQueries.isOpen("a"));
+
+      SyncStream.syncCursor = "place-1";
+      Tabs.ready();
+
+      assert.isTrue(LazyQueries.isOpen("a"));
     });
   });
 
