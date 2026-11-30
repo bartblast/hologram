@@ -2,6 +2,7 @@
 
 import {
   assert,
+  assertBatchLimit,
   assertBoxedError,
   defineRuntimeGlobals,
   sinon,
@@ -246,6 +247,12 @@ describe("Elixir_Hologram_Job", () => {
         ":status of MyApp.Jobs.Notify is set by the framework - a job is enqueued as queued, and the worker records the rest",
       );
     });
+
+    it("raises when the write takes the batch over its size limit", () => {
+      assertBatchLimit(() =>
+        create(notify, values([["reason", Type.bitstring("x")]])),
+      );
+    });
   });
 
   describe("create!/2 and create!/3", () => {
@@ -260,6 +267,12 @@ describe("Elixir_Hologram_Job", () => {
         () => createBang(notify, values([["reason", Type.nil()]])),
         "Hologram.WriteError",
         "cannot create MyApp.Jobs.Notify:\n  * attribute :reason is required",
+      );
+    });
+
+    it("raises when the write takes the batch over its size limit", () => {
+      assertBatchLimit(() =>
+        createBang(notify, values([["reason", Type.bitstring("x")]])),
       );
     });
   });

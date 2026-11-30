@@ -2,6 +2,7 @@
 
 import {
   assert,
+  assertBatchLimit,
   assertBoxedError,
   contextFixture,
   defineRuntimeGlobals,
@@ -9,9 +10,11 @@ import {
 } from "../../support/helpers.mjs";
 
 import Batches from "../../../../assets/js/batches.mjs";
+import HologramBoxedError from "../../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
 import Bitstring from "../../../../assets/js/bitstring.mjs";
 import Clock from "../../../../assets/js/clock.mjs";
+import Config from "../../../../assets/js/config.mjs";
 import Deltas from "../../../../assets/js/deltas.mjs";
 import Elixir_Hologram_DB from "../../../../assets/js/elixir/hologram/db.mjs";
 import Elixir_Hologram_Query_Stage from "../../../../assets/js/elixir/hologram/query/stage.mjs";
@@ -2834,6 +2837,218 @@ describe("Elixir_Hologram_DB", () => {
         () => rollback(Type.atom("locked")),
         "Hologram.MisuseError",
         "cannot rollback - not inside a transaction",
+      );
+    });
+  });
+
+  describe("a write that takes the batch over its size limit", () => {
+    const ACTOR = "02wLIRxqmq3AUo6vl2OW3G";
+
+    const maxBatchSize = Config.maxBatchSize;
+
+    const creating = (id, title) =>
+      create(Model.box(TASK, {done: false, id, title}));
+
+    const held = () => Model.box(TASK, LocalDatabase.getRow(TASK, ID_2));
+
+    const fun = (body) =>
+      Type.anonymousFunction(
+        0,
+        [{params: (_context) => [], guards: [], body}],
+        contextFixture(),
+      );
+
+    beforeEach(() => {
+      LocalDatabase.actorUserId = ACTOR;
+      LocalDatabase.actorEntityId = ACTOR;
+      LocalDatabase.putRow(
+        TASK,
+        row(ID_2, {$revisions: {done: 10, title: 11}}),
+      );
+
+      Batches.open("todos");
+      creating(ID_1, "before");
+    });
+
+    afterEach(() => {
+      Config.maxBatchSize = maxBatchSize;
+    });
+
+    // Leaves room for half of the long title.
+    const limitToShortWrites = () => {
+      Config.maxBatchSize =
+        Buffer.byteLength(JSON.stringify(Batches.current().writes)) + 500;
+    };
+
+    const longTitle = "x".repeat(1_000);
+
+    it("refuses a create", () => {
+      assertBatchLimit(() => creating(TAG_1, "alpha"));
+    });
+
+    it("refuses a create together with the grants its creator takes", () => {
+      const before = Batches.current().writes.length;
+
+      assertBatchLimit(() =>
+        create(Model.box(NOTE, {id: TAG_1, title: "alpha"})),
+      );
+
+      assert.equal(Batches.current().writes.length, before + 2);
+    });
+
+    it("refuses an update together with its edges", () => {
+      const before = Batches.current().writes.length;
+
+      assertBatchLimit(() =>
+        update(
+          addRelationship(
+            putAttribute(
+              held(),
+              predicates([["title", Type.bitstring("alpha")]]),
+            ),
+            Type.atom("tags"),
+            Type.bitstring(TAG_1),
+          ),
+        ),
+      );
+
+      assert.equal(Batches.current().writes.length, before + 2);
+    });
+
+    // More edges than the engine can spread into one call.
+    it("raises the error for an update of any number of edges", () => {
+      const entity = addRelationship(
+        held(),
+        Type.atom("tags"),
+        Type.bitstring(TAG_1),
+      );
+
+      const ops = field(field(entity, "__meta__"), "relationship_ops");
+
+      // Filled directly, since each stage call copies the struct.
+      for (let index = 0; index < 150_000; index += 1) {
+        const id = Type.bitstring(`02w${String(index).padStart(19, "0")}`);
+        const key = Type.tuple([Type.atom("tags"), id]);
+
+        ops.data[Type.encodeMapKey(key)] = [key, Type.atom("add")];
+      }
+
+      const before = [...Batches.current().writes];
+
+      assert.throws(
+        () => update(entity),
+        HologramBoxedError,
+        /too big to send/,
+      );
+      assert.deepStrictEqual(Batches.current().writes, before);
+    });
+
+    it("refuses an update by id", () => {
+      assertBatchLimit(() =>
+        updateById(
+          task,
+          Type.bitstring(ID_2),
+          predicates([["title", Type.bitstring("alpha")]]),
+        ),
+      );
+    });
+
+    it("refuses a delete", () => {
+      assertBatchLimit(() => deleteById(task, Type.bitstring(ID_2)));
+    });
+
+    it("refuses a delete of a struct", () => {
+      const entity = held();
+
+      assertBatchLimit(() => deleteEntity(entity));
+    });
+
+    it("raises the same error from the bangs", () => {
+      assertBatchLimit(() =>
+        createBang(Model.box(TASK, {done: false, id: TAG_1, title: "alpha"})),
+      );
+
+      assertBatchLimit(() =>
+        updateBang(
+          putAttribute(
+            held(),
+            predicates([["title", Type.bitstring("alpha")]]),
+          ),
+        ),
+      );
+
+      assertBatchLimit(() =>
+        updateByIdBang(
+          task,
+          Type.bitstring(ID_2),
+          predicates([["title", Type.bitstring("alpha")]]),
+        ),
+      );
+
+      assertBatchLimit(() => deleteBang(task, Type.bitstring(ID_2)));
+    });
+
+    it("leaves no trace of the refused write in the database", () => {
+      limitToShortWrites();
+
+      assert.throws(() => creating(TAG_1, longTitle));
+
+      assert.isNull(LocalDatabase.getRow(TASK, TAG_1));
+      assert.isNotNull(LocalDatabase.getRow(TASK, ID_1));
+    });
+
+    it("lets a smaller write through once the error is rescued", () => {
+      limitToShortWrites();
+
+      assert.throws(() => creating(TAG_1, longTitle));
+      creating(TAG_2, "short");
+
+      assert.deepStrictEqual(
+        Batches.current().writes.map((write) => write.id),
+        [ID_1, TAG_2],
+      );
+    });
+
+    it("rolls back the transaction it raises out of", () => {
+      limitToShortWrites();
+
+      assert.throws(() =>
+        transaction(
+          fun(() => {
+            creating(TAG_1, "short");
+            creating(TAG_2, longTitle);
+
+            return Type.atom("ok");
+          }),
+          Type.list([]),
+        ),
+      );
+
+      assert.deepStrictEqual(
+        Batches.current().writes.map((write) => write.id),
+        [ID_1],
+      );
+    });
+
+    it("has the room back after a rollback", () => {
+      limitToShortWrites();
+
+      const title = "x".repeat(300);
+
+      transaction(
+        fun(() => {
+          creating(TAG_1, title);
+
+          return rollback(Type.atom("locked"));
+        }),
+        Type.list([]),
+      );
+
+      creating(TAG_2, title);
+
+      assert.deepStrictEqual(
+        Batches.current().writes.map((write) => write.id),
+        [ID_1, TAG_2],
       );
     });
   });
