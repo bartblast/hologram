@@ -153,6 +153,7 @@ describe("Tabs", () => {
     await Tabs.leave();
 
     Durability.noteStoredReplica({id: null});
+    Durability.writeId = null;
 
     globalThis.Hologram.sync = originalSync;
 
@@ -853,6 +854,33 @@ describe("Tabs", () => {
       );
 
       assert.isFalse(clearing.called);
+    });
+
+    // What sends a follower that holds other rows at the same place back to the store.
+    it("names the write its repair made in the state it posts", async () => {
+      const posting = sinon.stub(Tabs, "post");
+
+      Tabs.postState.restore();
+
+      repairing.callsFake(async () => {
+        Durability.writeId = "write-2";
+
+        return false;
+      });
+
+      Durability.writeId = "write-1";
+      SyncStream.syncCursor = "place-1";
+
+      await succeed(nextGroup());
+
+      const states = posting.args
+        .map(([message]) => message)
+        .filter((message) => message.kind === "state");
+
+      assert.deepStrictEqual(
+        states.map(({cursor, writeId}) => ({cursor, writeId})),
+        [{cursor: "place-1", writeId: "write-2"}],
+      );
     });
 
     // The store goes, because it is dated by a place this tab does not have - but what is on the
@@ -1851,6 +1879,7 @@ describe("Tabs", () => {
       SyncStream.servedModelHash = "b7e1d4";
       SyncStream.stopReason = "model_hash";
       SyncStream.syncCursor = "place-1";
+      Durability.writeId = "write-1";
       LocalDatabase.raiseFinal(12);
 
       Tabs.postState();
@@ -1865,6 +1894,7 @@ describe("Tabs", () => {
         servedModelHash: "b7e1d4",
         stopReason: "model_hash",
         synced: [],
+        writeId: "write-1",
       });
     });
 
@@ -1990,6 +2020,31 @@ describe("Tabs", () => {
       assert.isTrue(
         SyncStream.receiveFrame.calledOnceWithExactly("sync_deltas", frame),
       );
+    });
+
+    it("takes the write a frame names", () => {
+      Durability.writeId = "write-1";
+
+      Tabs.receive({
+        event: "sync_deltas",
+        frame: {applied_seq: null, cursor: null, deltas: {}},
+        kind: "frame",
+        writeId: "write-2",
+      });
+
+      assert.equal(Durability.writeId, "write-2");
+    });
+
+    it("keeps the write it holds for a frame naming none", () => {
+      Durability.writeId = "write-1";
+
+      Tabs.receive({
+        event: "sync_deltas",
+        frame: {applied_seq: null, cursor: null, deltas: {}},
+        kind: "frame",
+      });
+
+      assert.equal(Durability.writeId, "write-1");
     });
 
     // A leader of an earlier build names the page its stream was greeted with, and the tab hands
@@ -2574,7 +2629,7 @@ describe("Tabs", () => {
         Tabs.receive(state("place-3"));
         await waitForEventLoop();
 
-        sinon.assert.calledOnceWithExactly(reading, "place-1");
+        sinon.assert.calledOnceWithExactly(reading, "place-1", null);
 
         // What the stream vouched for goes, and the store's rows come in as the store holds them -
         // over what the page carried too, since the place taken up is the store's.
@@ -2602,6 +2657,40 @@ describe("Tabs", () => {
         assert.isTrue(rendering.calledOnce);
         sinon.assert.calledOnce(LocalDatabase.markAllSynced);
       });
+
+      // The leader can have repaired the store over a frame naming no place that nobody was told of,
+      // which leaves the place standing. A leader whose store has no write names null.
+      for (const named of ["write-2", null]) {
+        it(`takes up the store when the group's state names another write at its own place (named: ${named})`, async () => {
+          const reading = sinon.stub(Durability, "readBase").resolves({
+            cursor: "place-1",
+            owner: null,
+            records: [record("t-stored", "stored")],
+            writeId: "write-3",
+          });
+
+          Durability.writeId = "write-1";
+
+          await follow();
+
+          Tabs.receive(state("place-1", {writeId: named}));
+          await waitForEventLoop();
+
+          sinon.assert.calledOnceWithExactly(reading, "place-1", "write-1");
+
+          assert.isNull(LocalDatabase.baseRow("MyApp.Task", "t-vouched"));
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseRow("MyApp.Task", "t-stored"),
+            {id: "t-stored", title: "stored"},
+          );
+
+          assert.equal(SyncStream.syncCursor, "place-1");
+
+          // The store's, which can be ahead of the state's.
+          assert.equal(Durability.writeId, "write-3");
+        });
+      }
 
       // The store's rows were written with its point, which can be behind the one this tab heard.
       it("takes up the store's final point and the numbers its rows wait for", async () => {
@@ -2685,7 +2774,7 @@ describe("Tabs", () => {
         Tabs.receive(state("place-2"));
         await waitForEventLoop();
 
-        sinon.assert.calledOnceWithExactly(reading, null);
+        sinon.assert.calledOnceWithExactly(reading, null, null);
         assert.equal(SyncStream.syncCursor, "place-2");
 
         assert.deepStrictEqual(
@@ -3586,13 +3675,40 @@ describe("Tabs", () => {
         sinon.assert.calledOnce(LocalDatabase.markAllSynced);
       });
 
+      it("takes a state naming its own place and write without reading the store", async () => {
+        const reading = sinon.stub(Durability, "readBase");
+
+        Durability.writeId = "write-1";
+
+        await follow();
+
+        Tabs.receive(state("place-1", {writeId: "write-1"}));
+
+        assert.isFalse(reading.called);
+        sinon.assert.calledOnce(LocalDatabase.markAllSynced);
+      });
+
+      // From a tab of an earlier build, which knows of no writes.
+      it("judges a state naming no write by its place alone", async () => {
+        const reading = sinon.stub(Durability, "readBase");
+
+        Durability.writeId = "write-1";
+
+        await follow();
+
+        Tabs.receive(state("place-1"));
+
+        assert.isFalse(reading.called);
+        assert.equal(Durability.writeId, "write-1");
+      });
+
       // The leader is starting over, and the start-over that follows says so.
       it("takes a state naming no place without reading the store", async () => {
         const reading = sinon.stub(Durability, "readBase");
 
         await follow();
 
-        Tabs.receive(state(null));
+        Tabs.receive(state(null, {writeId: "write-2"}));
 
         assert.isFalse(reading.called);
         assert.equal(SyncStream.syncCursor, "place-1");
@@ -3782,6 +3898,57 @@ describe("Tabs", () => {
       sibling(group).postMessage({kind: "barrier"});
 
       assert.deepStrictEqual(await hasReceived, {kind: "barrier"});
+    });
+  });
+
+  describe("leadsFromStore()", () => {
+    it("is true in a tab that led from its join", async () => {
+      await Tabs.join(nextGroup(), stubs());
+
+      assert.isTrue(Tabs.leadsFromStore());
+    });
+
+    it("is true in a tab in no group", () => {
+      assert.isTrue(Tabs.leadsFromStore());
+    });
+
+    it("is false in a tab that follows", async () => {
+      const group = nextGroup();
+
+      await holdLeaderLock(group);
+      await Tabs.join(group, stubs());
+
+      assert.isFalse(Tabs.leadsFromStore());
+    });
+
+    // It replays what it held before it takes the lead, which moves its place past the store's.
+    it("is false in a tab handed the lead while starting", async () => {
+      const group = nextGroup();
+      const release = await holdLeaderLock(group);
+
+      await Tabs.join(group, stubs());
+
+      release();
+
+      await waitForEventLoop();
+
+      assert.isTrue(Tabs.leader);
+      assert.isFalse(Tabs.leadsFromStore());
+    });
+
+    it("is false in a tab handed the lead while moving", async () => {
+      const group = nextGroup();
+      const release = await holdLeaderLock(group);
+
+      await Tabs.join(nextGroup(), stubs());
+      await Tabs.move(group);
+
+      release();
+
+      await waitForEventLoop();
+
+      assert.isTrue(Tabs.leader);
+      assert.isFalse(Tabs.leadsFromStore());
     });
   });
 
@@ -4015,6 +4182,46 @@ describe("Tabs", () => {
       Tabs.ready();
 
       assert.deepStrictEqual(seen, [barrier, frame(1), frame(2)]);
+    });
+
+    // What a starting tab reads from the store can be newer than the frames it held meanwhile.
+    it("keeps the write of a newer store when it replays older frames", async () => {
+      sinon.stub(SyncStream, "receiveFrame");
+
+      const group = nextGroup();
+
+      await holdLeaderLock(group);
+
+      let arrived;
+
+      const hasArrived = new Promise((resolve) => {
+        arrived = resolve;
+      });
+
+      await Tabs.join(group, {
+        onLead: () => {},
+        onMessage: (message) => {
+          if (message.kind === "barrier") {
+            arrived();
+          } else {
+            Tabs.receive(message);
+          }
+        },
+      });
+
+      const other = sibling(Tabs.name);
+
+      other.postMessage({...frame(1), writeId: "write-1"});
+      other.postMessage({...frame(2), writeId: "write-2"});
+      other.postMessage(barrier);
+
+      await hasArrived;
+
+      Durability.writeId = "write-3";
+      Tabs.ready();
+
+      sinon.assert.calledTwice(SyncStream.receiveFrame);
+      assert.equal(Durability.writeId, "write-3");
     });
 
     // A follower's: the tab that leads passes the frames it hears over.

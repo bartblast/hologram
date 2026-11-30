@@ -18,6 +18,7 @@ import GlobalRegistry from "./global_registry.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
 import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
+import IdentityBroadcast from "./identity_broadcast.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import Interpreter from "./interpreter.mjs";
 import JsInterop from "./js_interop.mjs";
@@ -252,8 +253,13 @@ export default class Hologram {
   static async checkIdentity() {
     const period = IdentityTracker.period;
     const identityTag = await Client.fetchIdentityTag();
+    const heldTag = IdentityTracker.tag;
+    const currentPeriod = IdentityTracker.observe(identityTag);
 
-    if (IdentityTracker.observe(identityTag) !== period) {
+    // The channel opens again without a post (see IdentityBroadcast.resume).
+    IdentityBroadcast.confirm(identityTag, {moved: identityTag !== heldTag});
+
+    if (currentPeriod !== period) {
       Hologram.reloadBrowserLocation();
     }
   }
@@ -1493,6 +1499,7 @@ export default class Hologram {
       subReceiptDrops: Deserializer.deserialize(bootData.subReceiptDrops),
       syncCountTypes: bootData.syncCountTypes,
       syncCounts: bootData.syncCounts,
+      syncPoint: bootData.syncPoint,
       syncRows: bootData.syncRows,
     };
   }
@@ -2026,6 +2033,25 @@ export default class Hologram {
   }
 
   // Made public to make tests easier
+  static handlePageshowEvent(event) {
+    // A page the browser brings back from its back/forward cache.
+    if (event.persisted) {
+      // Before the check and the stream's handshake go out: a login whose tag was posted with its
+      // cookie in before the channel opened has that cookie in their requests, and a post that comes
+      // later is heard.
+      IdentityBroadcast.resume();
+
+      Hologram.checkIdentity();
+      Sse.resume();
+    }
+
+    // Reconnect when page is restored from bfcache OR when navigating back from external page
+    if (event.persisted || !Client.isConnected()) {
+      Client.connect(true);
+    }
+  }
+
+  // Made public to make tests easier
   static async handlePopstateEvent(event) {
     // The browser has gone back or forward, which takes over from a page still on its way, waiting
     // for its frame or a redirect's hop. Counted before the early returns below too: a Back between
@@ -2382,20 +2408,12 @@ export default class Hologram {
     }
 
     // The page is being left, for good or into the browser's back/forward cache.
-    window.addEventListener("pagehide", () => Sse.suspend());
-
-    window.addEventListener("pageshow", (event) => {
-      // A page the browser brings back from its back/forward cache.
-      if (event.persisted) {
-        Hologram.checkIdentity();
-        Sse.resume();
-      }
-
-      // Reconnect when page is restored from bfcache OR when navigating back from external page
-      if (event.persisted || !Client.isConnected()) {
-        Client.connect(true);
-      }
+    window.addEventListener("pagehide", () => {
+      Sse.suspend();
+      IdentityBroadcast.suspend();
     });
+
+    window.addEventListener("pageshow", Hologram.handlePageshowEvent);
 
     // Losing focus definitively ends any burst of events from an element, so its pending
     // debounced dispatches fire now instead of waiting out the rest of their windows.
@@ -2461,6 +2479,15 @@ export default class Hologram {
         token: globalThis.Hologram.replicaToken,
       },
     });
+
+    // Only with a data layer, whose catch-up is what a tag another tab posts leads to: without
+    // one there is nothing to catch up. And only after its boot, which copies the tracker's tag
+    // into the tag the stream follows: a tag taken in before that would have the first handshake
+    // name it as followed over the previous user's rows, while one taken in after makes the
+    // handshake name another tag than the followed one, which the stream then follows.
+    if (Hologram.dataLayer) {
+      IdentityBroadcast.start();
+    }
 
     App.maybeLoadInstanceId();
     Client.connect(false);
@@ -2730,10 +2757,11 @@ export default class Hologram {
 
   // The data layer's part of the mount data, for a document whose first mount restores a snapshot
   // and so reads no mount data. It belongs to the document rather than to the state: who the
-  // document was rendered for and the rows its render read. A new document's database starts with
-  // neither, so without them the restored page would act as nobody - its queries and checks
-  // answered for an anonymous session, its writes made by nobody, and its stored rows cleared as
-  // somebody else's - and read none of the rows the server just sent.
+  // document was rendered for, the rows its render read and the point it read them at. A new
+  // document's database starts with none of them, so without them the restored page would act as
+  // nobody - its queries and checks answered for an anonymous session, its writes made by nobody,
+  // and its stored rows cleared as somebody else's - and read none of the rows the server just
+  // sent.
   static #ingestBootData() {
     Hologram.dataLayer?.ingestMountData({
       actorEntityId: $.#bootData.actorEntityId,
@@ -2741,6 +2769,7 @@ export default class Hologram {
       identityPeriod: IdentityTracker.documentPeriod,
       syncCountTypes: $.#bootData.syncCountTypes,
       syncCounts: $.#bootData.syncCounts,
+      syncPoint: $.#bootData.syncPoint,
       syncRows: $.#bootData.syncRows,
     });
 
@@ -2978,10 +3007,11 @@ export default class Hologram {
         throw error;
       }
 
-      // After the mount, so that the rows the page itself carried are already in - they are the
-      // freshest thing this client has, and a stored row fills only what the page said nothing
-      // about. Before the connect, so the stream is greeted with the place this browser had
-      // already been brought up to rather than with nothing.
+      // After the mount, so that the rows the page itself carried are already in. Of a row both
+      // hold, the stored record stays, unless the tab leads from the stored place and that place
+      // isn't past the point the page's render read at (see LocalDatabase.restore). Before the
+      // connect, so the stream is greeted with the place this browser had already been brought up
+      // to rather than with nothing.
       Hologram.dataLayer?.restore();
 
       // SSE must open AFTER `#mountPage()` because the handshake payload
@@ -3184,6 +3214,7 @@ export default class Hologram {
       subReceiptDrops: Deserializer.deserialize(payload.subReceiptDrops),
       syncCountTypes: payload.syncCountTypes,
       syncCounts: payload.syncCounts,
+      syncPoint: payload.syncPoint,
       syncRows: payload.syncRows,
     };
 

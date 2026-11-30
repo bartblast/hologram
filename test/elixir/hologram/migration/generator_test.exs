@@ -45,7 +45,7 @@ defmodule Hologram.Migration.GeneratorTest do
         {entity_type, entry}
       end)
 
-    %{entities: entries, roles: %{}, user_entity: nil}
+    %{Model.empty() | entities: entries}
   end
 
   defp module_text(module, body) do

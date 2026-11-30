@@ -111,6 +111,14 @@ describe("Batches", () => {
       assert.deepStrictEqual(Batches.pending[0].record().landed, [0, 1]);
     });
 
+    it("takes a record stored without marks as having none", () => {
+      Batches.adopt([held(7, [1])]);
+
+      Batches.takeLanded([{seq: 7}]);
+
+      assert.deepStrictEqual(Batches.pending[0].record().landed, [1]);
+    });
+
     it("passes over a batch this tab does not hold", () => {
       Batches.adopt([held(7)]);
 

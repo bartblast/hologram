@@ -103,6 +103,12 @@ export default class Durability {
   // hold can have numbers recorded under it (see Batches.#numbered).
   static hadStore = false;
 
+  // The id of the last write of the stored rows that this tab's own rows take in, or null when it
+  // knows of none. Every frame written down gives the stored rows a fresh id, in the frame's own
+  // transaction, also one naming no place, which changes the rows and leaves the place standing.
+  // Two sides hold the same rows when both the place and the id match.
+  static writeId = null;
+
   static #db = null;
 
   // What load() read, held until restore() consumes it. Read before the mount so that restore has
@@ -725,6 +731,12 @@ export default class Durability {
   // The marks go down even when the rows are refused (see #whileOwned), since the queue stays
   // writable per user: they say what the server's rows hold, and a later fill brings those rows.
   // Whenever the rows do go down, the marks go down with them.
+  //
+  // The rows go down under a fresh write id (see writeId), whether or not the frame names a place: a
+  // tab that closes before telling the group of the frame leaves a store whose place can be the one
+  // every other tab holds, and only the id says its rows are others (see repair). This tab's id moves
+  // before the transaction is even created, so a message made in the same turn names this frame's
+  // (see SyncStream.tell).
   static persistFrame(
     records,
     cursor,
@@ -741,6 +753,9 @@ export default class Durability {
       : null;
 
     const stores = marks === null ? [ENTITIES, META] : [ENTITIES, META, QUEUE];
+    const writeId = Utils.uuidv7();
+
+    Durability.writeId = writeId;
 
     return Durability.#write(stores, (transaction) => {
       const entities = transaction.objectStore(ENTITIES);
@@ -760,6 +775,8 @@ export default class Durability {
         }
 
         Durability.#removeStoredFacts(entities, factRemovals);
+
+        meta.put(writeId, "write");
 
         // A frame sent mid-fill names no place, because a client holding part of a pot could not
         // honour the claim one makes. The place already stored still describes the rows that were
@@ -876,6 +893,16 @@ export default class Durability {
     return Durability.#replicaWrite;
   }
 
+  // The write of the stored rows that a frame another tab told of went down with (see
+  // SyncStream.tell). Only forward: a starting tab replays frames it held, which can be older than
+  // the rows it read from the store (see Tabs.ready), and it still holds everything the store's last
+  // write left. The ids sort by the time they were made, as Utils.uuidv7 spells them.
+  static noteWrite(id) {
+    if (Durability.writeId === null || id > Durability.writeId) {
+      Durability.writeId = id;
+    }
+  }
+
   // The identity the store holds, for a tab that learned it from its group rather than reading or
   // writing it itself. A tab's state names an identity only once it's written down (see
   // Tabs.postState).
@@ -900,19 +927,21 @@ export default class Durability {
   }
 
   // The rows the store holds and the place they stand at, read again after the load - for a tab
-  // that follows and hears the group name a place it does not hold. The tab that led can have
-  // brought the store somewhere this tab never followed it to (see repair), and the store is the
-  // one record of where that is, and of the rows that stand there.
+  // that follows and hears the group name a place or a write it does not hold. The tab that led can
+  // have brought the store somewhere this tab never followed it to (see repair), and the store is
+  // the one record of where that is, and of the rows that stand there.
   //
-  // Given the place the tab holds, so the rows are read only when they can be other than the ones
-  // it has. A place is only ever written with its rows, in one transaction, and the rows under a
-  // place that stands change only through frames every tab of the group hears in order - so the
-  // same place is taken for the same rows, which is the equality repair rests on too. A store
-  // holding no place has no rows to take up: they are a fill that never finished, which is why a
-  // restore refuses them. Answers the stored place, with every stored record, or with
-  // `records: null` when the place is the given one or there is none - and the user the store
-  // belongs to, since one store serves every user of the browser, each in a group of their own.
-  // The records come with how far the numbers they hold are final, which is written with the place.
+  // Given the place and the write id the tab holds, so the rows are read only when they can be other
+  // than the ones it has. A place is only ever written with its rows, in one transaction, and the
+  // rows under a place that stands change only with the id - so the same place and the same id are
+  // the same rows, which is the equality repair rests on too. The place alone is not: a frame naming
+  // none changes the rows under it, and the tab that stored one can have closed before telling
+  // anyone. A store holding no place has no rows to take up: they are a fill that never finished,
+  // which is why a restore refuses them. Answers the stored place and write id, with every stored
+  // record, or with `records: null` when both are the given ones or there is no place - and the user
+  // the store belongs to, since one store serves every user of the browser, each in a group of their
+  // own. The records come with how far the numbers they hold are final, which is written with the
+  // place.
   //
   // With the rows comes what the queue records as landed, batch by batch: a stored frame can
   // have landed a batch this tab holds unlanded, and promoted again over rows that already hold
@@ -924,7 +953,7 @@ export default class Durability {
   // A READ, like queuedBatches: not counted as work in flight, and one that fails answers null
   // rather than tearing the storage down. So does memory mode, where there is nothing to read.
   // Whatever goes wrong, it answers: a tab waits on it before it hears its group again.
-  static async readBase(cursor) {
+  static async readBase(cursor, writeId = null) {
     if (Durability.mode === "memory") {
       return null;
     }
@@ -940,22 +969,25 @@ export default class Durability {
 
         const meta = transaction.objectStore(META);
 
-        // Requests on one transaction answer in the order they were made, so the owner is in by the
+        // Requests on one transaction answer in the order they were made, so the rest is in by the
         // time the place's callback runs.
         const owned = meta.get("actorUserId");
         const final = meta.get("finalSeq");
+        const written = meta.get("write");
         const stored = meta.get("cursor");
 
         owned.onerror = () => reject(owned.error);
         final.onerror = () => reject(final.error);
+        written.onerror = () => reject(written.error);
         stored.onerror = () => reject(stored.error);
 
         stored.onsuccess = () => {
           const owner = owned.result ?? null;
           const place = stored.result ?? null;
+          const write = written.result ?? null;
 
-          if (place === cursor || place === null) {
-            resolve({cursor: place, owner, records: null});
+          if (place === null || (place === cursor && write === writeId)) {
+            resolve({cursor: place, owner, records: null, writeId: write});
 
             return;
           }
@@ -976,6 +1008,7 @@ export default class Durability {
                   })),
                   owner,
                   records: records ?? [],
+                  writeId: write,
                 }),
               reject,
             );
@@ -989,8 +1022,8 @@ export default class Durability {
     }
   }
 
-  // The store brought to what this tab holds in memory, where the two name different places - what
-  // a tab does on taking the lead of its group.
+  // The store brought to what this tab holds in memory, where the two name different places or
+  // different writes - what a tab does on taking the lead of its group.
   //
   // Why they can differ: the tab that led before wrote things down before telling the group of
   // them, so a tab closed between the two leaves the store ahead of what every other tab heard. A
@@ -999,8 +1032,17 @@ export default class Durability {
   // leads after another tab's repair. Either way the rows memory holds are written whole, with the
   // place they stand at, in one transaction, and the server sends what follows that place again.
   //
-  // Only where they differ. A place is a string, so equal places mean the store already holds
-  // exactly what the memory does, and nothing is written - which is the usual case.
+  // Only where they differ. Places and write ids are strings, so a place and an id both equal mean
+  // the store already holds exactly what the memory does, and nothing is written - which is the
+  // usual case. Equal places alone don't: a frame naming no place that the tab that led before told
+  // nobody of left the place standing. The server sends what follows that place with no word of a
+  // row this tab doesn't hold, so a row such a frame stored would stay in the store for good.
+  //
+  // A rewrite goes down under a fresh id rather than this tab's own: a tab that read a store ahead
+  // of the messages it then replayed holds an id that names fewer rows than it has. And with a
+  // fresh id every tab that holds other rows at the same place takes up the store (see
+  // Tabs.#takeState). The id is made at the call, ahead of the id of any frame stored while this
+  // runs, whose write lands after it and whose id this tab keeps.
   //
   // And never over a store naming NO place, which this tab cannot tell from a clear ahead: a
   // start-over the tab that led wrote down and closed before telling anyone of (see Tabs.post).
@@ -1024,6 +1066,9 @@ export default class Durability {
   // Over this user's store it takes up the current claim, since it leaves the store matching this
   // tab, or starts over from it.
   static async repair(records, cursor, finalSeq = null) {
+    const held = Durability.writeId;
+    const writeId = Utils.uuidv7();
+
     let placeless = false;
 
     await Durability.#write([ENTITIES, META], (transaction) => {
@@ -1033,6 +1078,8 @@ export default class Durability {
       Durability.#whileOwned(
         transaction,
         () => {
+          // Asked for first, so it is in by the time the place's callback runs.
+          const written = meta.get("write");
           const stored = meta.get("cursor");
 
           stored.onsuccess = () => {
@@ -1044,7 +1091,7 @@ export default class Durability {
               return;
             }
 
-            if (place === cursor) {
+            if (place === cursor && (written.result ?? null) === held) {
               return;
             }
 
@@ -1055,8 +1102,13 @@ export default class Durability {
             }
 
             meta.put(cursor, "cursor");
+            meta.put(writeId, "write");
             Durability.#putFinal(meta, finalSeq);
             Durability.#putClock(meta);
+
+            if (Durability.writeId === held) {
+              Durability.writeId = writeId;
+            }
           };
         },
         {settlesStore: true},
@@ -1079,7 +1131,8 @@ export default class Durability {
 
   // Takes up what the previous page load left, and answers the three things the runtime resumes
   // from: the place to greet the stream with, the number to count batches on from, and the batches
-  // this page may send.
+  // this page may send. Also whether the stored rows were taken up, since the writes those batches
+  // say have landed are in them.
   //
   // `leader` says whether this tab is the one that speaks to the store for the group of tabs
   // sharing it. A FOLLOWER ASKS ONE THING OF THE STORE: whose it is. One store serves every user of
@@ -1087,6 +1140,10 @@ export default class Durability {
   // has judged them: a query answered from them in that gap would show one person another's data.
   // The follower takes no rows and no place then, and what its own leader stores from here reaches
   // it as frames.
+  //
+  // `leadsFromStore` says whether it also greets the server from the stored place, which a tab
+  // handed the lead while starting doesn't (see Tabs.leadsFromStore). It settles only which copy of
+  // a row stays (see LocalDatabase.restore).
   //
   // Beyond that it refuses no rows, clears nothing, writes no identity and records no owner. The
   // leader makes those calls once for everyone, and tells the group to start over when it refuses
@@ -1097,10 +1154,10 @@ export default class Durability {
   // are about to complete - refused, nothing would bring that half back.
   //
   // SYNCHRONOUS, and called after the page has mounted rather than before. After, because the rows
-  // the page itself carried are the freshest thing this client has - the server rendered them for
-  // this request - so they go in first and a stored row fills only what the page said nothing
-  // about. Synchronous, because everything the mount leads to runs in one continuation, which is
-  // what puts this ahead of the first local write without anything having to race.
+  // the page itself carried go in first, and whether the tab leads from the stored place and where
+  // that place is settle which copy of a row both hold stays (see LocalDatabase.restore).
+  // Synchronous, because everything the mount leads to runs in one continuation, which is what puts
+  // this ahead of the first local write without anything having to race.
   //
   // Answers NOTHING when there is nothing to take up - a browser with no durable storage, and
   // every call after the first. The second matters: the runtime's page-script listener runs again
@@ -1133,7 +1190,7 @@ export default class Durability {
   // normally the same. They part in a store an earlier build failed on, which dropped the counter
   // and kept the queue. Counting from nothing would then hand a new batch a number a stored one
   // already holds, and its record would be overwritten by a batch that is not it.
-  static restore(leader) {
+  static restore(leader, leadsFromStore = false) {
     const loaded = Durability.#loaded;
 
     Durability.#loaded = null;
@@ -1155,8 +1212,15 @@ export default class Durability {
     const owner = LocalDatabase.actorUserId ?? null;
     const storedPair = loaded.replicas[Durability.#ownerKey(owner)] ?? null;
 
+    Durability.writeId = takesRows ? loaded.writeId : null;
+
     if (takesRows) {
-      LocalDatabase.restore(loaded.records, loaded.finalSeq);
+      LocalDatabase.restore(
+        loaded.records,
+        loaded.finalSeq,
+        loaded.cursor,
+        leadsFromStore,
+      );
     }
 
     // A page load offers a fresh pair and a browser already holding one for this user ignores it -
@@ -1217,6 +1281,7 @@ export default class Durability {
       cursor: takesRows ? loaded.cursor : null,
       readForeign: !leader && ownerChanged,
       seq,
+      tookRows: takesRows,
     };
   }
 
@@ -1236,6 +1301,7 @@ export default class Durability {
     Durability.inFlight = 0;
     Durability.persisted = null;
     Durability.storedBatches = 0;
+    Durability.writeId = null;
 
     Durability.#loaded = null;
     Durability.#lastFiling = null;
@@ -1439,6 +1505,7 @@ export default class Durability {
       storedPairKeys,
       storedPairs,
       seq,
+      writeId,
     ] = await Promise.all([
       Durability.#request(meta.get("actorUserId")),
       Durability.#request(meta.get("claim")),
@@ -1450,6 +1517,7 @@ export default class Durability {
       Durability.#request(meta.getAllKeys(pairKeys)),
       Durability.#request(meta.getAll(pairKeys)),
       Durability.#request(meta.get("seq")),
+      Durability.#request(meta.get("write")),
     ]);
 
     return {
@@ -1467,6 +1535,7 @@ export default class Durability {
         ]),
       ),
       seq: seq ?? 0,
+      writeId: writeId ?? null,
     };
   }
 
@@ -1649,8 +1718,9 @@ export default class Durability {
     };
   }
 
-  // What is stored ON BEHALF OF THE SERVER, gone: the rows and the place they are dated at. Shared
-  // by the resync path, which means it deliberately, and by the failure path, which has no choice.
+  // What is stored ON BEHALF OF THE SERVER, gone: the rows, the place they are dated at and the id
+  // of their last write. Shared by the resync path, which means it deliberately, and by the failure
+  // path, which has no choice.
   //
   // The queue is deliberately not touched by either. A batch waiting to go out is this browser's
   // own work rather than a copy of the server's, so neither the server replacing what it says nor
@@ -1659,6 +1729,7 @@ export default class Durability {
     transaction.objectStore(ENTITIES).clear();
     transaction.objectStore(META).delete("cursor");
     transaction.objectStore(META).delete("finalSeq");
+    transaction.objectStore(META).delete("write");
   }
 
   // A place told with no final point - a server of a build from before it, or a point forgotten

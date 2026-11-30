@@ -215,11 +215,12 @@ export default class DataLayer {
     return Batches.carryAcrossSuspension(promise);
   }
 
-  // Opens a new stream when a command's or a save's reply names an identity this tab doesn't
-  // follow, and its handshake follows it (see takeHandshake). The server tells every stream of the
-  // session of a change, but a stream whose request left with the previous cookie, and which
-  // started listening just after the change was told, never hears of it and goes on serving the
-  // previous user. When the stream told this tab first, the tags match and nothing is done.
+  // Opens a new stream when a command's or a save's reply, or a tag another tab posted (see
+  // IdentityBroadcast), names an identity this tab doesn't follow, and its handshake follows it
+  // (see takeHandshake). The server tells every stream of the session of a change, but a stream
+  // whose request left with the previous cookie, and which started listening just after the change
+  // was told, never hears of it and goes on serving the previous user. When the stream told this
+  // tab first, the tags match and nothing is done.
   //
   // The reply and the stream's word on the change race each other, and the reply usually wins, so
   // the stream gets a moment to tell the tab before it's given up on. A new stream throws away the
@@ -702,6 +703,10 @@ export default class DataLayer {
       LocalDatabase.syncCountsPeriod = period;
       LocalDatabase.actorUserId = mountData.actorUserId;
       LocalDatabase.actorEntityId = mountData.actorEntityId ?? null;
+
+      // After the follow above, whose reset would clear it: the store read judges the page's rows
+      // by the point its render read at (see LocalDatabase.restore).
+      LocalDatabase.noteCarriedPoint(mountData.syncPoint ?? null);
       Deltas.apply(mountData.syncRows, {insertOnly: true});
 
       // A count has no rows behind it, so the rows cannot carry one - the numbers this render
@@ -777,15 +782,14 @@ export default class DataLayer {
     if (!isSameUser) {
       LocalDatabase.reset();
 
-      if (identityTag !== null && identityTag !== undefined) {
-        LocalDatabase.identityEndedPeriod = null;
-      }
-
       LocalDatabase.actorUserId = owner;
       LocalDatabase.actorEntityId = actorEntityId ?? null;
 
+      // The user row is read outside any render, so no page's point vouches for it, a page's that
+      // mounts before the store is read included (see LocalDatabase.restore).
       if (userRow) {
         Deltas.apply(userRow, {insertOnly: true});
+        LocalDatabase.noteCarriedPoint(null);
       }
 
       SyncStream.syncCursor = null;
@@ -1008,7 +1012,7 @@ export default class DataLayer {
       return;
     }
 
-    const resumed = Durability.restore(Tabs.leader);
+    const resumed = Durability.restore(Tabs.leader, Tabs.leadsFromStore());
 
     SyncStream.syncCursor = resumed.cursor;
     SyncStream.scheduleRender();
@@ -1153,7 +1157,7 @@ export default class DataLayer {
     }
   }
 
-  // Whether the tab holds a reply's identity no stream has told it of, nor is about to (see
+  // Whether the tab holds an identity no stream has told it of, nor is about to (see
   // catchUpIdentity).
   static #needsCatchUp() {
     const tag = IdentityTracker.tag;
@@ -1203,7 +1207,9 @@ export default class DataLayer {
   // reads itself (see #moveGroup), which a later visit landing between that read and its use
   // must not take instead.
   static restore() {
-    const resumed = $.isStoreRestored ? null : Durability.restore(Tabs.leader);
+    const resumed = $.isStoreRestored
+      ? null
+      : Durability.restore(Tabs.leader, Tabs.leadsFromStore());
 
     $.isStoreRestored = true;
 
@@ -1231,6 +1237,12 @@ export default class DataLayer {
     Batches.resumeFrom(resumed.seq);
     Batches.adopt(resumed.batches);
 
+    // The rows just taken up can hold writes of a batch this tab holds unlanded, filed before the
+    // move to another user's group, which promoted again would count a move twice.
+    if (resumed.tookRows) {
+      Batches.takeLanded(resumed.batches);
+    }
+
     // Everything this tab starts with is in place, so what the group has said since may land on it
     // - and whatever arrived while it was starting up is applied now, in the order it arrived.
     Tabs.ready(resumed.readForeign);
@@ -1252,9 +1264,8 @@ export default class DataLayer {
   //
   // Before this document has read its store, it can't tell whether it holds a place, so they wait
   // unfiled. A client holding a place finished a fill, so its own count beats a number from before
-  // it, however old the snapshot is. And nothing comes back in a period the stream ended by saying
-  // somebody else signed in. A count the client has counted for itself isn't filed either (see
-  // LocalDatabase.restoreCountEntries).
+  // it, however old the snapshot is. A count the client has counted for itself isn't filed either
+  // (see LocalDatabase.restoreCountEntries).
   static restoreCounts(entries) {
     $.#shownCounts = new Set((entries ?? []).map(([key]) => key));
     $.#unfiledCounts = [];
@@ -1272,11 +1283,7 @@ export default class DataLayer {
   }
 
   static #fileCounts(entries) {
-    const isIdentityEnded =
-      LocalDatabase.identityEndedPeriod !== null &&
-      LocalDatabase.identityEndedPeriod === IdentityTracker.period;
-
-    if (SyncStream.syncCursor === null && !isIdentityEnded) {
+    if (SyncStream.syncCursor === null) {
       LocalDatabase.restoreCountEntries(entries);
     }
   }

@@ -32,6 +32,7 @@ import GlobalRegistry from "../../assets/js/global_registry.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
+import IdentityBroadcast from "../../assets/js/identity_broadcast.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
@@ -68,10 +69,11 @@ const clearIdentityTracker = () => {
 
 describe("Hologram", () => {
   describe("checkIdentity()", () => {
-    let fetchIdentityTagStub, reloadStub;
+    let confirmStub, fetchIdentityTagStub, reloadStub;
 
     beforeEach(() => {
       IdentityTracker.init("1.tag-1");
+      confirmStub = sinon.stub(IdentityBroadcast, "confirm");
       fetchIdentityTagStub = sinon.stub(Client, "fetchIdentityTag");
       reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
     });
@@ -79,6 +81,7 @@ describe("Hologram", () => {
     afterEach(() => {
       reloadStub.restore();
       fetchIdentityTagStub.restore();
+      confirmStub.restore();
       clearIdentityTracker();
     });
 
@@ -111,6 +114,39 @@ describe("Hologram", () => {
       await Hologram.checkIdentity();
 
       sinon.assert.notCalled(reloadStub);
+    });
+
+    it("has the other tabs told of the tag the answer named", async () => {
+      fetchIdentityTagStub.resolves("1.tag-1");
+
+      await Hologram.checkIdentity();
+
+      sinon.assert.calledOnceWithExactly(confirmStub, "1.tag-1", {
+        moved: false,
+      });
+    });
+
+    it("says so when the answer moved the tracker, which posted the tag", async () => {
+      fetchIdentityTagStub.resolves("2.tag-2");
+
+      await Hologram.checkIdentity();
+
+      sinon.assert.calledOnceWithExactly(confirmStub, "2.tag-2", {
+        moved: true,
+      });
+    });
+
+    it("tells the other tabs of the tag when another response moved the tracker to it first", async () => {
+      fetchIdentityTagStub.callsFake(async () => {
+        IdentityTracker.observe("2.tag-2");
+        return "2.tag-2";
+      });
+
+      await Hologram.checkIdentity();
+
+      sinon.assert.calledOnceWithExactly(confirmStub, "2.tag-2", {
+        moved: false,
+      });
     });
 
     // Offline, say.
@@ -5375,6 +5411,38 @@ describe("Hologram", () => {
           });
         });
 
+        // A page whose point is lost on the way still mounts, its rows giving way to the stored
+        // ones, so only a test notices it gone.
+        it("mounts a page of the same user with the point its render read at", async () => {
+          dataLayer.holdsOtherUser.returns(false);
+
+          await Hologram.loadNewPage("/target", {
+            ...payloadFor("pointed-1"),
+            actorUserId: "u1",
+            identityPeriod: IdentityTracker.period,
+            syncPoint: "9007199254740993",
+            syncRows: {},
+          });
+
+          frames.splice(0).forEach((frame) => frame());
+
+          // Stopped right after the ingest, before the page is registered for the tests after.
+          dataLayer.ingestMountData = sinon
+            .stub()
+            .throws(new Error("mount failed"));
+
+          try {
+            assert.throws(() => bundleArrives("pointed-1"), "mount failed");
+          } finally {
+            Hologram.isMounting = false;
+          }
+
+          sinon.assert.calledOnceWithMatch(dataLayer.ingestMountData, {
+            pageDigest: "pointed-1",
+            syncPoint: "9007199254740993",
+          });
+        });
+
         it("replaces the stream of a mount that raises", async () => {
           dataLayer.holdsOtherUser.returns(false);
 
@@ -6124,6 +6192,43 @@ describe("Hologram", () => {
     });
   });
 
+  describe("handlePageshowEvent()", () => {
+    let calls;
+
+    beforeEach(() => {
+      calls = {
+        check: sinon.stub(Hologram, "checkIdentity").resolves(),
+        connect: sinon.stub(Client, "connect"),
+        isConnected: sinon.stub(Client, "isConnected").returns(true),
+        resumeBroadcast: sinon.stub(IdentityBroadcast, "resume"),
+        resumeStream: sinon.stub(Sse, "resume"),
+      };
+    });
+
+    afterEach(() => {
+      Object.values(calls).forEach((stub) => stub.restore());
+    });
+
+    // A login another tab posts must be either heard or in the cookie the two requests carry.
+    it("opens the identity channel before it asks who is logged in and reopens the stream", () => {
+      Hologram.handlePageshowEvent({persisted: true});
+
+      sinon.assert.calledOnce(calls.resumeBroadcast);
+      sinon.assert.callOrder(calls.resumeBroadcast, calls.check);
+      sinon.assert.callOrder(calls.resumeBroadcast, calls.resumeStream);
+      sinon.assert.calledOnceWithExactly(calls.connect, true);
+    });
+
+    it("leaves a connected page that was not in the cache as it is", () => {
+      Hologram.handlePageshowEvent({persisted: false});
+
+      sinon.assert.notCalled(calls.resumeBroadcast);
+      sinon.assert.notCalled(calls.check);
+      sinon.assert.notCalled(calls.resumeStream);
+      sinon.assert.notCalled(calls.connect);
+    });
+  });
+
   describe("handlePopstateEvent()", () => {
     // A snapshot is restored only for the identity it was taken for, so the tests that restore one
     // seed it with the current period.
@@ -6504,6 +6609,7 @@ describe("Hologram", () => {
           actorUserId: "u02x9QDX4pOzriCIlt0xKjn",
           syncCountTypes: {},
           syncCounts: {},
+          syncPoint: "9007199254740993",
           syncRows,
         });
 
@@ -6575,6 +6681,7 @@ describe("Hologram", () => {
           identityPeriod: IdentityTracker.documentPeriod,
           syncCountTypes: {},
           syncCounts: {},
+          syncPoint: "9007199254740993",
           syncRows,
         });
       });
@@ -9037,6 +9144,72 @@ describe("Hologram", () => {
       sinon.assert.calledOnce(mountStub);
     });
 
+    // A page whose point is lost on the way still mounts, its rows giving way to the stored ones,
+    // so only a test notices it gone.
+    it("mounts the first page with the point its render read at", async () => {
+      const serialized = (term) =>
+        JSON.parse(Serializer.serialize(term, "server"));
+
+      const pageModule = Type.atom("Elixir.Hologram.Test.Fixtures.FirstPage");
+
+      const block = document.createElement("script");
+      block.type = "application/json";
+      block.id = "hologram-boot-data";
+
+      block.textContent = JSON.stringify({
+        actorEntityId: null,
+        actorUserId: null,
+        componentRegistry: serialized(Type.map()),
+        pageDigest: "first-page",
+        pageModule: serialized(pageModule),
+        pageParams: serialized(Type.map()),
+        selfEchoes: serialized(Type.list()),
+        subReceiptAdds: serialized(Type.list()),
+        subReceiptDrops: serialized(Type.list()),
+        syncCountTypes: {},
+        syncCounts: {},
+        syncPoint: "9007199254740993",
+        syncRows: {},
+      });
+
+      document.body.appendChild(block);
+      Hologram.readBootData();
+
+      // Stopped right after the ingest, before the page is registered for the tests after.
+      const ingestMountData = sinon.stub().throws(new Error("mount failed"));
+
+      Hologram.dataLayer = {
+        ingestMountData,
+        reconnectIfFollowed: sinon.spy(),
+      };
+
+      try {
+        await Hologram.mountDocument(null, 0);
+
+        const mount = mountStub.firstCall.args[0];
+
+        // A snapshot an earlier test restored leaves one mount reading no mount data, used up by
+        // this first try when it's there.
+        assert.throws(mount);
+
+        if (ingestMountData.notCalled) {
+          assert.throws(mount, "mount failed");
+        }
+
+        sinon.assert.calledOnceWithMatch(ingestMountData, {
+          pageModule,
+          syncPoint: "9007199254740993",
+        });
+      } finally {
+        Hologram.isMounting = false;
+        Hologram.dataLayer = null;
+        block.remove();
+        Hologram.readBootData();
+        ComponentRegistry.clear();
+        LiveReload.pageBundleDigests.delete(pageModule.value);
+      }
+    });
+
     it("mounts with no snapshot to restore", async () => {
       await Hologram.mountDocument(null, 0);
 
@@ -10257,6 +10430,7 @@ describe("Hologram", () => {
         actorUserId: "02x9QDX4pOzriCIlt0xKjn",
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
+        syncPoint: "9007199254740993",
         syncRows: syncRows,
       });
 
@@ -10297,8 +10471,8 @@ describe("Hologram", () => {
     });
 
     // The mount after a restore reads no mount data, and a new document's database holds neither
-    // who the document was rendered for nor the rows its render read.
-    it("hands the data layer the document's own actor and rows", () => {
+    // who the document was rendered for, the rows its render read nor the point it read them at.
+    it("hands the data layer the document's own actor, rows and point", () => {
       Hologram.restoreDocumentSnapshot(pageSnapshot);
 
       sinon.assert.calledOnceWithExactly(ingestMountDataSpy, {
@@ -10307,6 +10481,7 @@ describe("Hologram", () => {
         identityPeriod: IdentityTracker.documentPeriod,
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
+        syncPoint: "9007199254740993",
         syncRows: syncRows,
       });
     });

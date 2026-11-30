@@ -264,7 +264,7 @@ defmodule Hologram.DB.Oplog do
   """
   @spec log_id() :: String.t() | nil
   def log_id do
-    {:ok, %Postgrex.Result{rows: [[log_id]]}} = Connection.query("SELECT #{log_id_sql()}")
+    %Postgrex.Result{rows: [[log_id]]} = Connection.query!("SELECT #{log_id_sql()}")
 
     log_id
   end
@@ -316,11 +316,11 @@ defmodule Hologram.DB.Oplog do
     WHERE "seq" = $1
     """
 
-    case Connection.query(statement, [seq]) do
-      {:ok, %Postgrex.Result{rows: [[^seq, tx, inserted_at]]}} ->
+    case Connection.query!(statement, [seq]) do
+      %Postgrex.Result{rows: [[^seq, tx, inserted_at]]} ->
         place(%{inserted_at: inserted_at, seq: seq, tx: tx}) == place
 
-      {:ok, %Postgrex.Result{rows: []}} ->
+      %Postgrex.Result{rows: []} ->
         false
     end
   end
@@ -436,8 +436,8 @@ defmodule Hologram.DB.Oplog do
     ) AS "gap"
     """
 
-    {:ok, %Postgrex.Result{rows: [[count, other_model?]]}} =
-      Connection.query(statement, [seq, limit, model_hash])
+    %Postgrex.Result{rows: [[count, other_model?]]} =
+      Connection.query!(statement, [seq, limit, model_hash])
 
     {count, other_model?}
   end

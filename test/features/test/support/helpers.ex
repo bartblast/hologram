@@ -80,6 +80,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Jobs.UpdateMemo
   alias HologramFeatureTestsWeb.Endpoint
   alias HologramFeatureTestsWeb.Plugs.SlowPageBundle
+  alias HologramFeatureTestsWeb.Plugs.SlowRuntime
   alias Wallaby.Browser
   alias Wallaby.Element
   alias Wallaby.Query
@@ -348,6 +349,29 @@ defmodule HologramFeatureTests.Helpers do
   @spec await_held_all_marker(Wallaby.Session.t()) :: Wallaby.Session.t()
   def await_held_all_marker(session) do
     await_held(session, ~s|event.type === "synced" && JSON.parse(event.data).scope === "all"|)
+  end
+
+  @doc """
+  Blocks until the tab the session shows leads its group of tabs, then returns the `session`.
+
+  A tab takes the lead when the browser grants it the lock the tab before it was holding, which
+  happens whenever that tab goes, so this is polled rather than read.
+  """
+  @spec await_leader(Wallaby.Session.t(), non_neg_integer) :: Wallaby.Session.t()
+  def await_leader(session, attempts_left \\ 100)
+
+  def await_leader(session, 0) do
+    raise Wallaby.ExpectationNotMetError,
+          "Timed out waiting for the tab to take the lead, it reads #{inspect(leader?(session))}"
+  end
+
+  def await_leader(session, attempts_left) do
+    if leader?(session) do
+      session
+    else
+      Process.sleep(50)
+      await_leader(session, attempts_left - 1)
+    end
   end
 
   @doc """
@@ -716,6 +740,24 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Blocks until the tab `open_tab_behind/2` last opened from this tab holds the server's HTML of
+  its page, then returns the `session`. Run in the tab it was opened from.
+
+  The server renders a page whole before it sends any of it, so from then on the page's rows are
+  what that render read. The driver isn't pointed at the tab, so it doesn't wait for the tab's
+  runtime, which a test may be holding.
+  """
+  @spec await_tab_behind_rendered(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def await_tab_behind_rendered(session) do
+    await_script(session, """
+    const tab = globalThis.__hologramTabBehind;
+
+    // The tab starts on about:blank, whose pathname is "blank".
+    return tab.location.pathname !== "blank" && tab.document.body !== null;
+    """)
+  end
+
+  @doc """
   Holds every read and write of this browser's local store that touches its rows or its place, in
   every tab, until `unblock_store/1`, then returns the `session`. Armed again while it holds, it
   holds on as it is.
@@ -1054,6 +1096,14 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Returns whether the tab the session shows leads its group of tabs.
+  """
+  @spec leader?(Wallaby.Session.t()) :: boolean
+  def leader?(session) do
+    script_result(session, "return globalThis.Hologram.durability.leader();")
+  end
+
+  @doc """
   Marks the document the `session` shows, so that `wait_for_unmarked_document/2` can tell when
   the browser has replaced it with a new one.
   """
@@ -1186,9 +1236,15 @@ defmodule HologramFeatureTests.Helpers do
       |> Browser.window_handles()
       |> MapSet.new()
 
-    Browser.execute_script(session, "window.open(arguments[0]);", [
-      RouterHelpers.page_path(page_module)
-    ])
+    # Kept, so that `await_tab_behind_rendered/1` can look into the tab without the driver
+    # waiting for it to load.
+    Browser.execute_script(
+      session,
+      "globalThis.__hologramTabBehind = window.open(arguments[0]);",
+      [
+        RouterHelpers.page_path(page_module)
+      ]
+    )
 
     await_new_tab(session, known)
   end
@@ -1364,6 +1420,24 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Arms a delay on every fetch of the runtime this browser makes from now on, then returns the
+  `session` so the helper can be piped.
+
+  A tab reads the local store once its runtime has loaded, which over a local loop is milliseconds
+  after the server rendered its page. This widens the gap to `delay_ms`, so a test can change what
+  the store holds after a page was rendered and before its tab reads the store.
+
+  While it's armed the browser doesn't keep the runtime, which it otherwise keeps for good. So it's
+  armed before the browser first fetches the runtime, with 0 when the first tab isn't to wait, and
+  raised once that tab is up. Sets the cookie on the document the session shows, so the session is
+  on a page of the app, and a tab already on one is left where it is.
+  """
+  @spec simulate_slow_runtime(Wallaby.Session.t(), non_neg_integer) :: Wallaby.Session.t()
+  def simulate_slow_runtime(session, delay_ms) do
+    Browser.set_cookie(session, SlowRuntime.cookie(), to_string(delay_ms))
+  end
+
+  @doc """
   Arms a delay on this browser's next SSE attach, then returns the `session` so
   the helper can be piped.
 
@@ -1422,6 +1496,18 @@ defmodule HologramFeatureTests.Helpers do
   def sleep(session, duration) do
     :timer.sleep(duration)
     session
+  end
+
+  @doc """
+  Answers whether the runtime of the tab `open_tab_behind/2` last opened from this tab has started,
+  which it has before it reads the local store. Run in the tab it was opened from.
+  """
+  @spec tab_behind_started?(Wallaby.Session.t()) :: boolean
+  def tab_behind_started?(session) do
+    script_result(
+      session,
+      "return globalThis.__hologramTabBehind.Hologram?.durability !== undefined;"
+    )
   end
 
   @doc """
