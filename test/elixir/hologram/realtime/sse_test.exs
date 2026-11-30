@@ -16,6 +16,7 @@ defmodule Hologram.Realtime.SSETest do
   alias Hologram.Runtime.ReplicaIdentity
   alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Frame
+  alias Hologram.Sync.Request
   alias Hologram.Test.Fixtures.Entity.Module15
   alias Hologram.Test.Fixtures.Realtime.SSE.Module1
 
@@ -750,6 +751,98 @@ defmodule Hologram.Realtime.SSETest do
 
       assert updated_conn.resp_body =~ "event: sync_reload\nid: "
       assert updated_conn.resp_body =~ ~s["reason":"model_hash"]
+    end
+  end
+
+  describe "process_message/4 on {:sync_request, token, request}" do
+    # This process stands in for the session, so what is forwarded arrives here, where the next
+    # message is read from too. Each test takes it out before that.
+    defp ask(conn, request) do
+      send(self(), {:sync_request, "my_token", request})
+
+      process_message(conn, nil, nil, sync_session: self())
+    end
+
+    defp run(conn, session, request) do
+      send(self(), {:sync_requests_run, session, Request.size(request)})
+
+      process_message(conn, nil, nil, sync_session: self())
+    end
+
+    defp big_request, do: String.duplicate("a", 6_000_000)
+
+    test "hands the request to the stream's sync session, writing nothing" do
+      assert {:cont, conn} = ask(prepared_test_conn(), "my_request")
+
+      assert conn.resp_body == ""
+      assert_received {:sync_request, "my_token", "my_request"}
+    end
+
+    test "drops it while the stream has no sync session" do
+      conn = prepared_test_conn()
+      send(self(), {:sync_request, "my_token", "my_request"})
+
+      assert {:cont, ^conn} = process_message(conn, nil, nil, sync_session: nil)
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "drops it while the stream waits for a held data model" do
+      conn = prepared_test_conn()
+      send(self(), {:sync_request, "my_token", "my_request"})
+
+      assert {:cont, ^conn} = process_message(conn, nil, nil, sync_session: {:held, true})
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "ends the stream when its session has too much to run" do
+      {:cont, conn_1} = ask(prepared_test_conn(), big_request())
+      assert_received {:sync_request, _token, _request}
+
+      {:cont, conn_2} = ask(conn_1, big_request())
+      assert_received {:sync_request, _token, _request}
+
+      assert {:halt, ^conn_2} = ask(conn_2, big_request())
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "takes more once the session ran what it had" do
+      {:cont, conn_1} = ask(prepared_test_conn(), big_request())
+      assert_received {:sync_request, _token, _request}
+
+      {:cont, conn_2} = ask(conn_1, big_request())
+      assert_received {:sync_request, _token, _request}
+
+      {:cont, conn_3} = run(conn_2, self(), big_request())
+
+      assert {:cont, _conn} = ask(conn_3, big_request())
+      assert_received {:sync_request, _token, _request}
+    end
+
+    test "takes no account of what a session it replaced ran" do
+      replaced = spawn(fn -> :ok end)
+
+      {:cont, conn_1} = ask(prepared_test_conn(), big_request())
+      assert_received {:sync_request, _token, _request}
+
+      {:cont, conn_2} = ask(conn_1, big_request())
+      assert_received {:sync_request, _token, _request}
+
+      {:cont, conn_3} = run(conn_2, replaced, big_request())
+
+      assert {:halt, ^conn_3} = ask(conn_3, big_request())
+    end
+
+    test "counts from nothing for a session that replaced another" do
+      replaced = sync_session_stub()
+      conn = prepared_test_conn()
+
+      send(self(), {:sync_request, "my_token", big_request()})
+      {:cont, conn_1} = process_message(conn, nil, nil, sync_session: replaced)
+
+      {:cont, conn_2} = ask(conn_1, big_request())
+      assert_received {:sync_request, _token, _request}
+
+      assert {:cont, _conn} = ask(conn_2, big_request())
     end
   end
 
