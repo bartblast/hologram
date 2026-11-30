@@ -456,6 +456,511 @@ defmodule Hologram.Migration.DiffTest do
              }
     end
 
+    test "asks whether attributes a new optional to-one's created target declares moved to it" do
+      replayed =
+        model(%{
+          MyApp.Trip => %{
+            attributes: [{:city, :string, []}, {:code, :string, []}, {:street, :string, []}]
+          }
+        })
+
+      current =
+        model(%{
+          MyApp.Address => %{attributes: [{:city, :string, []}, {:street, :string, []}]},
+          MyApp.Trip => %{
+            attributes: [{:code, :string, []}],
+            relationships: [{:address, MyApp.Address, [optional: true]}]
+          }
+        })
+
+      link = %{
+        op: :add_relationship,
+        entity: MyApp.Trip,
+        name: :address,
+        type: MyApp.Address,
+        opts: [optional: true]
+      }
+
+      assert %{ops: ops, questions: questions} = diff(replayed, current)
+
+      assert questions == [
+               %{
+                 kind: :move,
+                 entity: MyApp.Trip,
+                 target: MyApp.Address,
+                 attributes: [:city, :street],
+                 moves: [
+                   %{
+                     op: link,
+                     value: {:create, [city: :city, street: :street]},
+                     target: MyApp.Address,
+                     attributes: [:city, :street],
+                     later_ops: [],
+                     notes: []
+                   }
+                 ],
+                 withheld_ops: [],
+                 freeing_ops: []
+               }
+             ]
+
+      # Deleting the resolve! line alone drops the values.
+      assert link in ops
+      assert %{op: :delete_attribute, entity: MyApp.Trip, name: :city} in ops
+      assert %{op: :delete_attribute, entity: MyApp.Trip, name: :street} in ops
+    end
+
+    test "asks the same with a target the history already holds, of the matching attributes alone" do
+      address = %{
+        attributes: [
+          {:city, :string, [optional: true]},
+          {:kind, :enum, [values: [:home, :work]]},
+          {:rank, :integer, []},
+          {:street, :string, [optional: true]},
+          {:tier, :enum, [values: [:gold]]}
+        ]
+      }
+
+      replayed =
+        model(%{
+          MyApp.Address => address,
+          MyApp.Trip => %{
+            attributes: [
+              {:code, :string, []},
+              {:kind, :enum, [values: [:home]]},
+              {:rank, :float, []},
+              {:street, :string, []},
+              {:tier, :enum, [values: [:gold, :silver]]}
+            ]
+          }
+        })
+
+      current =
+        model(%{
+          MyApp.Address => address,
+          MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
+        })
+
+      assert %{questions: [%{kind: :move, attributes: [:kind, :street], moves: [move]}]} =
+               diff(replayed, current)
+
+      assert move.value == {:create, [kind: :kind, street: :street]}
+    end
+
+    test "asks about the values in the fill question of a required to-one" do
+      replayed = model(%{MyApp.Trip => %{attributes: [{:street, :string, []}]}})
+
+      current =
+        model(%{
+          MyApp.Address => %{attributes: [{:street, :string, []}]},
+          MyApp.Trip => %{relationships: [{:address, MyApp.Address, []}]}
+        })
+
+      assert %{questions: [%{kind: :fill, attributes: [:address], moves: [move]}]} =
+               diff(replayed, current)
+
+      assert %{op: %{name: :address}, value: {:create, [street: :street]}} = move
+    end
+
+    test "asks about the values in the fill question of a to-one turning required" do
+      address = %{attributes: [{:street, :string, []}]}
+
+      replayed =
+        model(%{
+          MyApp.Address => address,
+          MyApp.Trip => %{
+            attributes: [{:street, :string, []}],
+            relationships: [{:address, MyApp.Address, [optional: true]}]
+          }
+        })
+
+      current =
+        model(%{
+          MyApp.Address => address,
+          MyApp.Trip => %{relationships: [{:address, MyApp.Address, []}]}
+        })
+
+      assert %{questions: [%{kind: :fill, moves: [move]}]} = diff(replayed, current)
+
+      assert %{op: %{op: :change_relationship}, value: {:create, [street: :street]}} = move
+    end
+
+    test "asks about the values in the question about a to-one that could be a rename" do
+      replayed =
+        model(%{
+          MyApp.Place => %{},
+          MyApp.Trip => %{
+            attributes: [{:street, :string, []}],
+            relationships: [{:place, MyApp.Place, [optional: true]}]
+          }
+        })
+
+      current =
+        model(%{
+          MyApp.Address => %{attributes: [{:street, :string, []}]},
+          MyApp.Place => %{},
+          MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
+        })
+
+      assert %{questions: [%{kind: :relationships, moves: [move]}]} = diff(replayed, current)
+      assert %{op: %{name: :address}, value: {:create, [street: :street]}} = move
+    end
+
+    test "asks once for two to-ones to one target" do
+      replayed = model(%{MyApp.Trip => %{attributes: [{:street, :string, []}]}})
+
+      current =
+        model(%{
+          MyApp.Address => %{attributes: [{:street, :string, []}]},
+          MyApp.Trip => %{
+            relationships: [
+              {:home, MyApp.Address, [optional: true]},
+              {:work, MyApp.Address, [optional: true]}
+            ]
+          }
+        })
+
+      assert %{questions: [%{kind: :move, moves: [home, work]}]} = diff(replayed, current)
+      assert home.op.name == :home
+      assert work.op.name == :work
+    end
+
+    test "asks about a target gaining the to-one, with a temporary one for its rows" do
+      replayed =
+        model(%{
+          MyApp.Trip => %{
+            attributes: [
+              {:street, :string, []},
+              {:tmp_address, :string, []},
+              {:tmp_address_2_id, :string, []}
+            ]
+          }
+        })
+
+      current =
+        model(%{
+          MyApp.Address => %{
+            attributes: [{:street, :string, []}],
+            relationships: [{:trip, MyApp.Trip, []}]
+          },
+          MyApp.Trip => %{
+            attributes: [{:tmp_address, :string, []}, {:tmp_address_2_id, :string, []}]
+          }
+        })
+
+      assert %{ops: ops, questions: [question]} = diff(replayed, current)
+
+      assert %{kind: :move, entity: MyApp.Trip, target: MyApp.Address, attributes: [:street]} =
+               question
+
+      assert question.moves == [
+               %{
+                 op: %{
+                   op: :add_relationship,
+                   entity: MyApp.Trip,
+                   name: :tmp_address_3,
+                   type: MyApp.Address,
+                   opts: [optional: true]
+                 },
+                 value: {:create, [street: :street, trip: :id]},
+                 target: MyApp.Address,
+                 attributes: [:street],
+                 later_ops: [
+                   %{op: :delete_relationship, entity: MyApp.Trip, name: :tmp_address_3}
+                 ],
+                 notes: []
+               }
+             ]
+
+      refute Enum.any?(ops, &(&1.entity == MyApp.Trip and &1.op == :add_relationship))
+    end
+
+    test "asks about links both ways once, pointing the created rows back" do
+      replayed = model(%{MyApp.Trip => %{attributes: [{:street, :string, []}]}})
+
+      current =
+        model(%{
+          MyApp.Address => %{
+            attributes: [{:street, :string, []}],
+            relationships: [{:trip, MyApp.Trip, []}]
+          },
+          MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
+        })
+
+      assert %{questions: [%{kind: :move, moves: [move]}]} = diff(replayed, current)
+      assert move.op.name == :address
+      assert move.value == {:create, [street: :street, trip: :id]}
+    end
+
+    test "asks nothing about a to-one either type already had" do
+      address = %{
+        attributes: [{:street, :string, []}],
+        relationships: [{:trip, MyApp.Trip, []}]
+      }
+
+      link = {:address, MyApp.Address, [optional: true]}
+
+      replayed =
+        model(%{
+          MyApp.Address => address,
+          MyApp.Trip => %{attributes: [{:street, :string, []}], relationships: [link]}
+        })
+
+      current = model(%{MyApp.Address => address, MyApp.Trip => %{relationships: [link]}})
+
+      assert %{
+               ops: [%{op: :delete_attribute, entity: MyApp.Trip, name: :street}],
+               questions: []
+             } = diff(replayed, current)
+    end
+
+    test "asks nothing about an attribute the target declares under another type" do
+      replayed = model(%{MyApp.Trip => %{attributes: [{:rank, :integer, []}]}})
+
+      current =
+        model(%{
+          MyApp.Address => %{attributes: [{:rank, :float, []}]},
+          MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
+        })
+
+      assert %{questions: []} = diff(replayed, current)
+    end
+
+    test "points the created rows back through a required to-one the target already had" do
+      address = %{
+        attributes: [{:street, :string, []}],
+        relationships: [
+          {:other_trip, MyApp.Trip, [optional: true]},
+          {:trip, MyApp.Trip, []}
+        ]
+      }
+
+      replayed =
+        model(%{
+          MyApp.Address => address,
+          MyApp.Trip => %{attributes: [{:street, :string, []}]}
+        })
+
+      current =
+        model(%{
+          MyApp.Address => address,
+          MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
+        })
+
+      assert %{questions: [%{kind: :move, moves: [move]}]} = diff(replayed, current)
+      assert move.value == {:create, [street: :street, trip: :id]}
+      assert move.notes == []
+    end
+
+    test "notes the required members of the target the suggested create doesn't give" do
+      replayed = model(%{MyApp.Trip => %{attributes: [{:street, :string, []}]}})
+
+      current =
+        model(%{
+          MyApp.Address => %{
+            attributes: [
+              {:note, :string, [optional: true]},
+              {:rank, :integer, [default: 0]},
+              {:street, :string, []},
+              {:zip, :string, []}
+            ],
+            relationships: [
+              {:areas, [MyApp.Area], []},
+              {:city, MyApp.City, []},
+              {:region, MyApp.Region, [optional: true]}
+            ]
+          },
+          MyApp.Area => %{},
+          MyApp.City => %{},
+          MyApp.Region => %{},
+          MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
+        })
+
+      assert %{questions: [%{kind: :move, moves: [move]}]} = diff(replayed, current)
+      assert move.notes == [gives: [:zip, :city]]
+    end
+
+    test "notes the enums of the target gaining values the suggested create writes" do
+      replayed =
+        model(%{
+          MyApp.Address => %{attributes: [{:kind, :enum, [values: [:home]]}]},
+          MyApp.Trip => %{attributes: [{:kind, :enum, [values: [:home, :work]]}]}
+        })
+
+      current =
+        model(%{
+          MyApp.Address => %{attributes: [{:kind, :enum, [values: [:home, :work]]}]},
+          MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
+        })
+
+      assert %{questions: [%{kind: :move, moves: [move]}]} = diff(replayed, current)
+      assert move.notes == [values_first: [:kind]]
+    end
+
+    test "leaves out the attributes a backfill can't name" do
+      attributes = [{:end, :date, []}, {nil, :date, []}, {:start, :date, []}]
+
+      replayed = model(%{MyApp.Trip => %{attributes: attributes}})
+
+      current =
+        model(%{
+          MyApp.Period => %{attributes: attributes},
+          MyApp.Trip => %{relationships: [{:period, MyApp.Period, [optional: true]}]}
+        })
+
+      assert %{questions: [%{kind: :move, attributes: [:start]}]} = diff(replayed, current)
+    end
+
+    test "leaves an optional to-one out when a required one to the same target takes the values" do
+      replayed = model(%{MyApp.Trip => %{attributes: [{:street, :string, []}]}})
+
+      current =
+        model(%{
+          MyApp.Address => %{attributes: [{:street, :string, []}]},
+          MyApp.Trip => %{
+            relationships: [{:home, MyApp.Address, []}, {:work, MyApp.Address, [optional: true]}]
+          }
+        })
+
+      assert %{questions: [%{kind: :fill, moves: [%{op: %{name: :home}}]}]} =
+               diff(replayed, current)
+    end
+
+    test "asks about an optional to-one beside one to the same target turning required" do
+      address = %{attributes: [{:street, :string, []}]}
+
+      replayed =
+        model(%{
+          MyApp.Address => address,
+          MyApp.Trip => %{
+            attributes: [{:street, :string, []}],
+            relationships: [{:home, MyApp.Address, [optional: true]}]
+          }
+        })
+
+      current =
+        model(%{
+          MyApp.Address => address,
+          MyApp.Trip => %{
+            relationships: [{:home, MyApp.Address, []}, {:work, MyApp.Address, [optional: true]}]
+          }
+        })
+
+      assert %{questions: [fill, move]} = diff(replayed, current)
+      assert %{kind: :fill, moves: [%{op: %{name: :home}}]} = fill
+      assert %{kind: :move, moves: [%{op: %{name: :work}}]} = move
+    end
+
+    test "notes a to-one read through whose name a new attribute takes" do
+      replayed =
+        model(%{
+          MyApp.Address => %{attributes: [{:street, :string, []}]},
+          MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
+        })
+
+      current =
+        model(%{
+          MyApp.Trip => %{
+            attributes: [
+              {:address, :string, [optional: true]},
+              {:street, :string, [optional: true]}
+            ]
+          }
+        })
+
+      assert %{questions: [%{kind: :fill, moves: [move]}]} = diff(replayed, current)
+      assert move.notes == [name_taken: :address]
+    end
+
+    test "names the ops freeing the column a move's to-one takes" do
+      replayed =
+        model(%{
+          MyApp.Trip => %{attributes: [{:address_id, :string, []}, {:street, :string, []}]}
+        })
+
+      current =
+        model(%{
+          MyApp.Address => %{attributes: [{:street, :string, []}]},
+          MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
+        })
+
+      assert %{questions: [%{kind: :move, freeing_ops: freeing_ops}]} = diff(replayed, current)
+
+      assert freeing_ops == [
+               %{op: :delete_attribute, entity: MyApp.Trip, name: :address_id}
+             ]
+    end
+
+    test "asks about attributes a deleted to-one's target declares, optional and required ones" do
+      replayed =
+        model(%{
+          MyApp.Address => %{
+            attributes: [
+              {:city, :string, [optional: true]},
+              {:rank, :integer, []},
+              {:street, :string, []},
+              {:zip, :string, []}
+            ]
+          },
+          MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
+        })
+
+      current =
+        model(%{
+          MyApp.Trip => %{
+            attributes: [
+              {:city, :string, [optional: true]},
+              {:note, :string, [optional: true]},
+              {:rank, :float, [optional: true]},
+              {:street, :string, []},
+              {:zip, :string, [default: ""]}
+            ]
+          }
+        })
+
+      assert %{ops: ops, questions: [required, optional]} = diff(replayed, current)
+
+      assert %{kind: :fill, attributes: [:street], moves: [street]} = required
+      assert %{kind: :fill, attributes: [:city, :zip], moves: [city, zip]} = optional
+
+      assert street == %{
+               op: hd(required.withheld_ops),
+               value: {:path, [:address, :street]},
+               target: MyApp.Address,
+               attributes: [:street],
+               later_ops: [],
+               notes: []
+             }
+
+      assert city.value == {:path, [:address, :city]}
+      assert zip.value == {:path, [:address, :zip]}
+
+      assert Enum.map(optional.withheld_ops, & &1.name) == [:city, :zip]
+
+      assert Enum.map(ops, &{&1.op, &1[:name]}) == [
+               {:delete_entity, nil},
+               {:add_attribute, :note},
+               {:add_attribute, :rank},
+               {:delete_relationship, :address}
+             ]
+    end
+
+    test "asks about the values in the question about an attribute that could be a rename" do
+      replayed =
+        model(%{
+          MyApp.Address => %{attributes: [{:street, :string, []}]},
+          MyApp.Trip => %{
+            attributes: [{:code, :string, []}],
+            relationships: [{:address, MyApp.Address, [optional: true]}]
+          }
+        })
+
+      current = model(%{MyApp.Trip => %{attributes: [{:street, :string, []}]}})
+
+      assert %{questions: [%{kind: :attributes, moves: [move]}]} = diff(replayed, current)
+      assert %{op: %{name: :street}, value: {:path, [:address, :street]}} = move
+    end
+
     # A backfill applies apart from the ops around it, so the added member couldn't take the
     # column while the deleted one still holds it.
     test "names in every fill question of an entity type the ops freeing a column one takes" do
