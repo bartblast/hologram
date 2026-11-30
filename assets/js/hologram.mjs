@@ -92,8 +92,9 @@ export default class Hologram {
   static domEpoch = 0;
 
   // Made public to make tests easier
-  // The id of the history entry the tab answers for, under which the page on screen is saved when
-  // it is left. Every entry Hologram makes carries one as its history state.
+  // The id of the history entry the tab answers for, under which, with the page's URL (see
+  // pageUrl), the page on screen is saved when it is left. Every entry Hologram makes carries one
+  // as its history state.
   static historyId = null;
 
   // Made public to make tests easier
@@ -103,12 +104,23 @@ export default class Hologram {
   static isMounting = false;
 
   // Made public to make tests easier
+  // Whether the address bar shows the URL the page on screen stands under. It doesn't from the
+  // start of a popstate until the entry's page is shown, or stays: the browser has moved to the
+  // entry and the page has not followed yet.
+  static isPageAtLocation = false;
+
+  // Made public to make tests easier
   // Whether the destination of the navigation in progress is on screen already, put there by the
   // interim patch in #showNewPage. That patch is where the page appears, so it is where focus is
   // settled, and the mount's render then has nothing of the kind to do. A history restore has no
   // interim patch - the left page stays up until the mount's render - so there the mount's render
   // is where the page appears. Cleared when a navigation starts and when a mount's render is done.
   static isPageShown = false;
+
+  // Made public to make tests easier
+  // Whether the browser has gone back or forward and the popstate that says so has not come yet.
+  // Only a browser with the Navigation API tells (see listenForEntryChange).
+  static isPopstateComing = false;
 
   // Made public to make tests easier
   // Whether a render is on the stack - its patch walking the live DOM, or its event bindings
@@ -135,6 +147,11 @@ export default class Hologram {
   // handlePopstateEvent). Read from the browser rather than built from the route, so that the
   // two compare whatever the path's encoding.
   static pagePath = null;
+
+  // Made public to make tests easier
+  // The path and query string the page on screen stands under, with no fragment. The page is saved
+  // under it when the address bar shows another entry's already (see isPageAtLocation).
+  static pageUrl = null;
 
   // Made public to make tests easier
   static prefetchedPages = new Map();
@@ -233,11 +250,11 @@ export default class Hologram {
   // Numbers the snapshots saved, in the order they were made (see #writePageSnapshot).
   static #snapshotSaveCount = 0;
 
-  // For each history entry whose snapshot is on its way to OPFS, the write in flight. The entry's
-  // next write waits for it (see #savePageSnapshot).
+  // For each snapshot key whose snapshot is on its way to OPFS, the write in flight. The key's next
+  // write waits for it (see #savePageSnapshot).
   static #snapshotWrites = new Map();
 
-  // For each history entry whose copy in session storage a save on beforeunload wrote, that save's
+  // For each snapshot key whose copy in session storage a save on beforeunload wrote, that save's
   // number (see #writePageSnapshot).
   static #unloadSnapshotSaves = new Map();
 
@@ -799,7 +816,9 @@ export default class Hologram {
   // it: only when the document was loaded by Back or Forward; only for the identity the server
   // has just rendered the document for, since a snapshot taken for another can hold another
   // user's state; and only into the code it was taken with, as a snapshot that does not fit
-  // mounts from the state the server has just rendered instead.
+  // mounts from the state the server has just rendered instead. The snapshot is the one found under
+  // the URL the document was loaded under (see #getPageSnapshot), so a load the server redirected
+  // has none to restore.
   //
   // Any other load that finds the entry's id renders what the server has just sent: a reload, or
   // a link or location.assign() to the URL the tab already shows, which Chrome makes a load of the
@@ -877,8 +896,13 @@ export default class Hologram {
 
     // A page going into an entry the browser went to saves nothing here: the page being left was
     // saved when the browser left its entry.
+    let savedUrl = null;
+
     if (historyEntryId === null) {
-      await $.#savePageSnapshot();
+      const saving = $.#savePageSnapshot();
+      savedUrl = $.pageUrl;
+
+      await saving;
     }
 
     window.requestAnimationFrame(() => {
@@ -909,6 +933,18 @@ export default class Hologram {
         return;
       }
 
+      // App code can have changed the left page's URL since it was saved, and Back looks for its
+      // snapshot under the URL its entry has. Waiting for this save would hold the new page back. When
+      // the document is left right after, the write to OPFS can be lost, and a Back to the entry from
+      // another document renders its page fresh.
+      if (
+        historyEntryId === null &&
+        $.isPageAtLocation &&
+        $.#entryUrl() !== savedUrl
+      ) {
+        $.#savePageSnapshot();
+      }
+
       // The entry's id is taken in the frame that shows the page. Until then the page being left
       // is on screen, and a popstate meanwhile saves it under its own entry's id, or takes an
       // entry the browser makes for a jump to a #fragment for it (see handlePopstateEvent).
@@ -928,6 +964,7 @@ export default class Hologram {
       }
 
       $.pagePath = window.location.pathname;
+      $.#markPageAtLocation();
     });
   }
 
@@ -944,6 +981,14 @@ export default class Hologram {
   // The module of the page this tab shows, as the last mount or restore set it.
   static pageModule() {
     return Hologram.#pageModule;
+  }
+
+  // Made public to make tests easier
+  //
+  // What a snapshot is kept under, in memory and in storage. The URL goes in as a hash, since the
+  // name of an OPFS file can't hold a slash and its length is limited.
+  static pageSnapshotKey(historyId, url) {
+    return `${$.#PAGE_SNAPSHOT_KEY_PREFIX}${historyId}_${$.#hash(url)}`;
   }
 
   // Made public to make tests easier
@@ -1268,6 +1313,32 @@ export default class Hologram {
     $.#documentSnapshot = null;
 
     await $.mountDocument(pageSnapshot, epoch);
+  }
+
+  // Made public to make tests easier
+  //
+  // Keeps the page's URL current when app code changes the address bar's without a popstate. A
+  // save sees such a change by itself, but the first save after it can be the one a Back makes, when
+  // the address bar shows the other entry's URL already. A browser without the Navigation API
+  // doesn't tell, and there that save goes under the URL the page had before the change. A later
+  // Back or Forward to the entry then finds nothing under its URL, or, where the entry had that URL
+  // before or gets it again, a snapshot of another state of the page.
+  //
+  // A Back or Forward is told here before its popstate. A popstate listener of the app's that runs
+  // before Hologram's can change the URL of the entry the browser went to, which is not the page's.
+  // One that stops the event keeps Hologram from hearing of it, and then changes of the URL are
+  // missed until the next popstate that comes or the next page shown.
+  static listenForEntryChange() {
+    globalThis.navigation?.addEventListener("currententrychange", (event) => {
+      if (event.navigationType === "traverse") {
+        $.isPopstateComing = true;
+      } else if (
+        event.navigationType === "push" ||
+        event.navigationType === "replace"
+      ) {
+        $.#refreshPageUrl();
+      }
+    });
   }
 
   // Made public to make tests easier
@@ -1936,73 +2007,16 @@ export default class Hologram {
     }
   }
 
-  static async #getPageSnapshot(historyId) {
-    const snapshotKey = $.#pageSnapshotKey(historyId);
+  // The snapshot saved for the given history entry under the given URL, or null when there is none.
+  // An entry's id alone doesn't name its page: app code can push entries of its own with the id of
+  // the page's, and a server redirect keeps the entry's id under another URL. The URL stored in the
+  // snapshot is checked too, since the key holds only a hash of it.
+  static async #getPageSnapshot(historyId, url) {
+    const pageSnapshot = await $.#readPageSnapshot(
+      $.pageSnapshotKey(historyId, url),
+    );
 
-    // Try in-memory cache first (fastest) - returns deserialized object
-    if ($.#pageSnapshots.has(snapshotKey)) {
-      return $.#pageSnapshots.get(snapshotKey);
-    }
-
-    // Session storage second. A copy there is written on beforeunload, or when a write to OPFS
-    // fails, both times with the page as it is then, and the next write to OPFS that succeeds
-    // removes it. So it is never older than the one in OPFS, unless the document died between a
-    // write to OPFS and the removal that follows it. An entry left through a client-side
-    // navigation and later by a full page load has both, and the one in OPFS is the older.
-    let serializedSnapshot = null;
-
-    // A browser that denies the page storage access throws on any use of session storage. The
-    // copy in OPFS is then tried.
-    try {
-      serializedSnapshot = sessionStorage.getItem(snapshotKey);
-    } catch (error) {
-      console.error(
-        "Failed to read page snapshot from session storage:",
-        error,
-      );
-    }
-
-    if (serializedSnapshot) {
-      let deserializedSnapshot;
-
-      // A stored snapshot that can't be read back counts as none, rather than Back failing for
-      // good: the entry's page is then loaded afresh. The copy in OPFS is not tried, as it is the
-      // older one.
-      try {
-        deserializedSnapshot = Deserializer.deserialize(serializedSnapshot);
-      } catch (error) {
-        console.error(
-          "Failed to restore page snapshot from session storage:",
-          error,
-        );
-
-        return null;
-      }
-
-      // Cache the deserialized snapshot in memory for faster subsequent access
-      $.#pageSnapshots.set(snapshotKey, deserializedSnapshot);
-
-      return deserializedSnapshot;
-    }
-
-    // OPFS last. A copy there that can't be read back counts as none too.
-    try {
-      const root = await navigator.storage.getDirectory();
-      const fileHandle = await root.getFileHandle(snapshotKey, {create: false});
-      const file = await fileHandle.getFile();
-      const serializedOpfsSnapshot = await file.text();
-
-      const deserializedSnapshot = Deserializer.deserialize(
-        serializedOpfsSnapshot,
-      );
-
-      // Cache the deserialized snapshot in memory for faster subsequent access
-      $.#pageSnapshots.set(snapshotKey, deserializedSnapshot);
-
-      return deserializedSnapshot;
-    } catch {
-      return null;
-    }
+    return pageSnapshot?.url === url ? pageSnapshot : null;
   }
 
   // Deps: [:maps.get/2]
@@ -2027,6 +2041,17 @@ export default class Hologram {
 
   // Made public to make tests easier
   static async handlePopstateEvent(event) {
+    const wasPageAtLocation = $.isPageAtLocation;
+
+    // Before anything else: the browser is on the entry already, and the page on screen is the one
+    // being left until this decides otherwise.
+    $.isPageAtLocation = false;
+    $.isPopstateComing = false;
+
+    // The URL of the entry the browser went to. Read before anything is awaited, after which the
+    // address bar can show another one.
+    const entryUrl = $.#entryUrl();
+
     // The browser has gone back or forward, which takes over from a page still on its way, waiting
     // for its frame or a redirect's hop. Counted before the early returns below too: a Back between
     // #fragments of the page on screen is still what the visitor did last.
@@ -2041,11 +2066,16 @@ export default class Hologram {
     // App code can push entries with no state too, for a query string of the page's own (a tab, a
     // filter) and with handling of its own, so an entry with no state under the page's path is left
     // to it the same way. One under another path is another page's, and takes the path below,
-    // where it is reloaded, since nothing was saved for it.
+    // where it is reloaded, since nothing was saved for it. So does one made while the page on screen
+    // had not followed the browser to another page's entry, a navigation having taken over from that
+    // popstate: the entry is under that other page's URL, even where the two share a path.
     if (!$.#isNavigationUnderWay()) {
-      const staysOnPage =
-        (event.state === null && window.location.pathname === $.pagePath) ||
-        event.state === $.historyId;
+      const takesPageId =
+        event.state === null &&
+        wasPageAtLocation &&
+        window.location.pathname === $.pagePath;
+
+      const staysOnPage = takesPageId || event.state === $.historyId;
 
       // Those entries can differ in their query string, which the page's first render can depend
       // on. Before that render nothing has handled the change, so the server renders the entry.
@@ -2054,18 +2084,20 @@ export default class Hologram {
         staysOnPage &&
         Hologram.virtualDocument === null &&
         $.documentUrl !== null &&
-        $.#entryUrl() !== $.documentUrl
+        entryUrl !== $.documentUrl
       ) {
         Hologram.reloadBrowserLocation();
         return;
       }
 
-      if (event.state === null && window.location.pathname === $.pagePath) {
+      if (takesPageId) {
         history.replaceState($.historyId, null);
+        $.#markPageAtLocation();
         return;
       }
 
       if (event.state === $.historyId) {
+        $.#markPageAtLocation();
         return;
       }
     }
@@ -2095,7 +2127,9 @@ export default class Hologram {
 
       // An entry with no id is not one Hologram saved a page under.
       pageSnapshot =
-        event.state === null ? null : await $.#getPageSnapshot(event.state);
+        event.state === null
+          ? null
+          : await $.#getPageSnapshot(event.state, entryUrl);
 
       // A snapshot is not restored when it was taken for another identity, where it can hold
       // another user's state, or with code other than the page's current one. Asked before
@@ -2149,7 +2183,7 @@ export default class Hologram {
 
     // The history id stays the page being left's until the registry holds the page of the entry
     // the browser went to: a snapshot saved meanwhile is of the page still on screen, and belongs
-    // under that page's entry.
+    // under that page's entry. So does the page's URL (see isPageAtLocation).
     const historyEntryId = event.state;
 
     // A snapshot that cannot be restored gives way to the entry's page, asked for the way a fresh
@@ -2165,7 +2199,8 @@ export default class Hologram {
 
     // Every entry the tab has left has a snapshot, saved as it was left, in memory or, for an entry
     // a document before a reload left, in storage. So one with none is an entry whose snapshot
-    // could not be read back. Nothing else describes its page, and the state the document was
+    // could not be read back, or one that app code made or put under another URL, for which the
+    // page was not saved. Nothing else describes its page, and the state the document was
     // loaded with belongs to whichever page and user the tab started out with, so the browser
     // loads the entry afresh.
     if (pageSnapshot === null) {
@@ -2199,6 +2234,13 @@ export default class Hologram {
         return $.#loadAfresh(navigation, null);
       }
 
+      // App code can have changed the entry's URL meanwhile. The snapshot is of the page under the
+      // URL the entry had, and shown now it would stand under another, so the entry is reloaded. An
+      // app whose own popstate listener rewrites the URL on every Back gets a fresh page each time.
+      if ($.#entryUrl() !== entryUrl) {
+        return $.#loadAfresh(navigation, null);
+      }
+
       // The identity can have changed while the chunks loaded: a command's reply that was in
       // flight.
       if (!loaded || !$.#isSnapshotOfCurrentIdentity(pageSnapshot)) {
@@ -2212,6 +2254,8 @@ export default class Hologram {
 
       $.historyId = historyEntryId;
       $.pagePath = window.location.pathname;
+      $.#markPageAtLocation();
+
       // The snapshot was just found to be of the identity that lasts now, so the page belongs to
       // the period that lasts now, whichever document took it.
       $.#restorePageSnapshot(pageSnapshot, IdentityTracker.period);
@@ -2309,6 +2353,27 @@ export default class Hologram {
   // An empty fragment counts: the browser treats a URL ending in # as a jump too.
   static #hasFragment(url) {
     return new URL(url, window.location.href).href.includes("#");
+  }
+
+  // A 53-bit hash of the given string (cyrb53) in base 36.
+  static #hash(string) {
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+
+    for (let i = 0; i < string.length; ++i) {
+      const code = string.charCodeAt(i);
+      h1 = Math.imul(h1 ^ code, 2654435761);
+      h2 = Math.imul(h2 ^ code, 1597334677);
+    }
+
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
+    h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
+    h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+
+    const hash = 4294967296 * (2097151 & h2) + (h1 >>> 0);
+
+    return hash.toString(36);
   }
 
   // A page bundle or a chunk could not be fetched. When the mount waits for it, the mount is never
@@ -2421,6 +2486,8 @@ export default class Hologram {
     // branch below changes the URL, and a snapshot restored at boot is of the page the document was
     // loaded for, under that URL.
     $.pagePath = window.location.pathname;
+    $.#markPageAtLocation();
+    $.listenForEntryChange();
 
     // The entry carries an id when the tab has been on it before: gone back or forward to,
     // reloaded, or, in Chrome, loaded again under the same URL. Its snapshot is restored only for
@@ -2430,7 +2497,10 @@ export default class Hologram {
 
     if (history.state) {
       $.historyId = history.state;
-      const pageSnapshot = await $.#getPageSnapshot(history.state);
+      const pageSnapshot = await $.#getPageSnapshot(
+        history.state,
+        $.#entryUrl(),
+      );
 
       if (
         $.isDocumentSnapshotRestorable(
@@ -2941,6 +3011,14 @@ export default class Hologram {
     }
   }
 
+  // The page on screen stands under the URL the address bar shows. A popstate still to come by then
+  // is one that app code stopped.
+  static #markPageAtLocation() {
+    $.isPageAtLocation = true;
+    $.isPopstateComing = false;
+    $.pageUrl = $.#entryUrl();
+  }
+
   // Mounts the page once the scripts it requires are loaded (see MountGate): at once when they
   // are, and otherwise when the last of them announces itself.
   //
@@ -3008,10 +3086,6 @@ export default class Hologram {
   // Mirrors Hologram.Router.Helpers.page_bundle_path/2
   static #pageBundlePath(pageModule, pageDigest) {
     return `/hologram/page-${Interpreter.moduleExName(pageModule)}-${pageDigest}.js`;
-  }
-
-  static #pageSnapshotKey(historyId) {
-    return `${$.#PAGE_SNAPSHOT_KEY_PREFIX}${historyId}`;
   }
 
   // Goes where a page's middleware said to go instead, by asking for the page it named.
@@ -3350,8 +3424,83 @@ export default class Hologram {
     }
   }
 
+  // Takes the address bar's URL as the page's, unless the browser has moved to another page's entry,
+  // whose URL the address bar shows then.
+  static #refreshPageUrl() {
+    if ($.isPageAtLocation && !$.isPopstateComing) {
+      $.pageUrl = $.#entryUrl();
+    }
+  }
+
   static #registerPageModule(pageModule) {
     $.#registeredPageModules.add(pageModule.value);
+  }
+
+  static async #readPageSnapshot(snapshotKey) {
+    // Try in-memory cache first (fastest) - returns deserialized object
+    if ($.#pageSnapshots.has(snapshotKey)) {
+      return $.#pageSnapshots.get(snapshotKey);
+    }
+
+    // Session storage second. A copy there is written on beforeunload, or when a write to OPFS
+    // fails, both times with the page as it is then, and the next write to OPFS that succeeds
+    // removes it. So it is never older than the one in OPFS, unless the document died between a
+    // write to OPFS and the removal that follows it. An entry left through a client-side
+    // navigation and later by a full page load has both, and the one in OPFS is the older.
+    let serializedSnapshot = null;
+
+    // A browser that denies the page storage access throws on any use of session storage. The
+    // copy in OPFS is then tried.
+    try {
+      serializedSnapshot = sessionStorage.getItem(snapshotKey);
+    } catch (error) {
+      console.error(
+        "Failed to read page snapshot from session storage:",
+        error,
+      );
+    }
+
+    if (serializedSnapshot) {
+      let deserializedSnapshot;
+
+      // A stored snapshot that can't be read back counts as none, rather than Back failing for
+      // good: the entry's page is then loaded afresh. The copy in OPFS is not tried, as it is the
+      // older one.
+      try {
+        deserializedSnapshot = Deserializer.deserialize(serializedSnapshot);
+      } catch (error) {
+        console.error(
+          "Failed to restore page snapshot from session storage:",
+          error,
+        );
+
+        return null;
+      }
+
+      // Cache the deserialized snapshot in memory for faster subsequent access
+      $.#pageSnapshots.set(snapshotKey, deserializedSnapshot);
+
+      return deserializedSnapshot;
+    }
+
+    // OPFS last. A copy there that can't be read back counts as none too.
+    try {
+      const root = await navigator.storage.getDirectory();
+      const fileHandle = await root.getFileHandle(snapshotKey, {create: false});
+      const file = await fileHandle.getFile();
+      const serializedOpfsSnapshot = await file.text();
+
+      const deserializedSnapshot = Deserializer.deserialize(
+        serializedOpfsSnapshot,
+      );
+
+      // Cache the deserialized snapshot in memory for faster subsequent access
+      $.#pageSnapshots.set(snapshotKey, deserializedSnapshot);
+
+      return deserializedSnapshot;
+    } catch {
+      return null;
+    }
   }
 
   static async #readStoredEts() {
@@ -3540,6 +3689,10 @@ export default class Hologram {
     return $.#bundleDigest("hologram/runtime.js");
   }
 
+  // Saves the page on screen under its history entry's id and the URL it stands under. That is the
+  // address bar's URL while the page is at it, which app code can have changed without a popstate.
+  // Otherwise the address bar shows the URL of the entry the browser went to, which is another
+  // page's, and the page is saved under its own (see pageUrl).
   static async #savePageSnapshot(forceSync = false) {
     const pageModule = $.pageModule();
 
@@ -3549,6 +3702,8 @@ export default class Hologram {
     if (pageModule === null) {
       return;
     }
+
+    $.#refreshPageUrl();
 
     const pageSnapshot = {
       // The server's numbers the page is showing, which a document loaded later has no other way
@@ -3577,9 +3732,10 @@ export default class Hologram {
       subscriptionReceipts: Array.from(
         App.subscriptionReceiptRegistry.entries.entries(),
       ),
+      url: $.pageUrl,
     };
 
-    const snapshotKey = $.#pageSnapshotKey($.historyId);
+    const snapshotKey = $.pageSnapshotKey($.historyId, $.pageUrl);
     const saveNumber = ++$.#snapshotSaveCount;
 
     // Always save deserialized object to in-memory cache first (fastest)
@@ -3602,8 +3758,8 @@ export default class Hologram {
       return;
     }
 
-    // One write to OPFS of an entry at a time, in the order the saves were made. Saves of an entry
-    // can overlap, since its id stays the history id until the next page is shown, and two writes
+    // One write to OPFS under a key at a time, in the order the saves were made. Saves under a key
+    // can overlap, since the history id stays the same until the next page is shown, and two writes
     // at once can land in either order, so the earlier state could land last.
     const previousWrite =
       $.#snapshotWrites.get(snapshotKey) ?? Promise.resolve();
@@ -3622,7 +3778,7 @@ export default class Hologram {
   }
 
   // Writes a snapshot to OPFS, with session storage as the fallback. Never rejects, since the
-  // entry's next write waits for it.
+  // key's next write waits for it.
   static async #writePageSnapshot(
     snapshotKey,
     serializedPageSnapshot,
