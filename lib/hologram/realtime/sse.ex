@@ -1461,40 +1461,15 @@ defmodule Hologram.Realtime.SSE do
   defp tell_identity(conn, user_id, identity_tag) do
     id = System.unique_integer([:positive, :monotonic])
 
-    chunk_data =
-      Frame.encode_identity_envelope(id, user_id, identity_tag, read_user_rows(conn, user_id))
+    user_rows =
+      Renderer.try_session_user_rows(user_id, fn -> of_current_model?(conn) end)
+
+    chunk_data = Frame.encode_identity_envelope(id, user_id, identity_tag, user_rows)
 
     case Plug.Conn.chunk(conn, chunk_data) do
       {:ok, conn} -> {:cont, conn}
       {:error, _reason} -> {:halt, conn}
     end
-  end
-
-  # The new user's row, which the tab's pages read as `{Hologram, :user}`. A failed read sends the
-  # event without it, since a raise would end the stream and the tab would never hear of the
-  # change. The tab then holds the row once its stream fills it or its next page carries it.
-  #
-  # Nor is it sent to a tab of another model: the row is spelled the way the current model names
-  # it, and that tab reads the old names, which only its sync translates to.
-  defp read_user_rows(conn, user_id) do
-    if of_current_model?(conn), do: Renderer.session_user_rows(user_id)
-  rescue
-    # A live reload holds the data model, which is no failure.
-    StaleModelError ->
-      nil
-
-    exception ->
-      Logger.warning(
-        "Hologram: reading the session user's row failed: " <> Exception.message(exception)
-      )
-
-      nil
-  catch
-    # A database pool that's down exits rather than raises.
-    :exit, reason ->
-      Logger.warning("Hologram: reading the session user's row failed: " <> inspect(reason))
-
-      nil
   end
 
   # A client that greets with no model reads no rows.

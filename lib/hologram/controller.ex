@@ -10,6 +10,7 @@ defmodule Hologram.Controller do
   alias Hologram.Auth
   alias Hologram.Auth.Context
   alias Hologram.Component.Action
+  alias Hologram.Entity.Model
   alias Hologram.LiveReload
   alias Hologram.Mutation
   alias Hologram.Page
@@ -299,6 +300,13 @@ defmodule Hologram.Controller do
         target: target
       } = payload
 
+      # The identity the tab follows and the model its bundle is of, which a tab with no data layer
+      # doesn't send.
+      client_identity = %{
+        identity_tag: Map.get(payload, :identity_tag),
+        model_hash: Map.get(payload, :model_hash)
+      }
+
       if caller_owns_instance_id?(conn, instance_id) do
         handle_validated_command_request(
           conn,
@@ -307,7 +315,8 @@ defmodule Hologram.Controller do
           name,
           params,
           sub_receipts,
-          target
+          target,
+          client_identity
         )
       else
         Logger.warning("instance_id cross-check failed")
@@ -390,7 +399,8 @@ defmodule Hologram.Controller do
          name,
          params,
          sub_receipts,
-         target
+         target,
+         client_identity
        ) do
     {validated_bindings, _refreshed_receipts} =
       verify_and_refresh_receipts(
@@ -474,9 +484,9 @@ defmodule Hologram.Controller do
           {:error, message} -> {message, 0}
         end
 
-      announced_conn
-      |> decorate_conn(server_struct, flushed_server_struct)
-      |> send_json(%{
+      decorated_conn = decorate_conn(announced_conn, server_struct, flushed_server_struct)
+
+      reply = %{
         action: action,
         # The chunks the struct types in the action and in the self echoes need, which the client
         # loads before it runs them.
@@ -485,7 +495,18 @@ defmodule Hologram.Controller do
         status: command_status,
         subReceiptAdds: serialize_to_fragment(sub_receipt_adds),
         subReceiptDrops: serialize_to_fragment(sub_receipt_drops)
-      })
+      }
+
+      reply_with_identity =
+        maybe_put_identity(
+          reply,
+          client_identity,
+          Session.identity_tag(decorated_conn),
+          flushed_server_struct.user_id
+        )
+
+      decorated_conn
+      |> send_json(reply_with_identity)
       |> Plug.Conn.halt()
     end
   end
@@ -1091,6 +1112,32 @@ defmodule Hologram.Controller do
 
       stamped_conn
     end
+  end
+
+  # Names the identity the reply leaves behind to a tab that follows another one, so the tab takes it
+  # before it runs what the reply pushes. The tags are compared rather than the users before and
+  # after the command, so a tab that missed an earlier change hears of it too. The plain JSON
+  # spelling is a page's (see page_fields/1).
+  defp maybe_put_identity(reply, %{identity_tag: nil}, _identity_tag, _user_id), do: reply
+
+  defp maybe_put_identity(reply, %{identity_tag: identity_tag}, identity_tag, _user_id), do: reply
+
+  defp maybe_put_identity(reply, client_identity, identity_tag, user_id) do
+    identity = %{
+      actorEntityId: Auth.canonical_id(user_id),
+      actorUserId: Auth.owner_key(user_id),
+      identityTag: identity_tag
+    }
+
+    user_rows =
+      Renderer.try_session_user_rows(user_id, fn ->
+        client_identity.model_hash == Model.hash()
+      end)
+
+    identity_with_row =
+      if user_rows, do: Map.put(identity, :userRow, user_rows), else: identity
+
+    Map.put(reply, :identity, identity_with_row)
   end
 
   # Persists a handler-driven `server.user_id` change into the Phoenix session
