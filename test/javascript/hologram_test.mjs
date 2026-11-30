@@ -32,6 +32,7 @@ import GlobalRegistry from "../../assets/js/global_registry.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
+import IdentityBroadcast from "../../assets/js/identity_broadcast.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
@@ -68,10 +69,11 @@ const clearIdentityTracker = () => {
 
 describe("Hologram", () => {
   describe("checkIdentity()", () => {
-    let fetchIdentityTagStub, reloadStub;
+    let confirmStub, fetchIdentityTagStub, reloadStub;
 
     beforeEach(() => {
       IdentityTracker.init("1.tag-1");
+      confirmStub = sinon.stub(IdentityBroadcast, "confirm");
       fetchIdentityTagStub = sinon.stub(Client, "fetchIdentityTag");
       reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
     });
@@ -79,6 +81,7 @@ describe("Hologram", () => {
     afterEach(() => {
       reloadStub.restore();
       fetchIdentityTagStub.restore();
+      confirmStub.restore();
       clearIdentityTracker();
     });
 
@@ -111,6 +114,39 @@ describe("Hologram", () => {
       await Hologram.checkIdentity();
 
       sinon.assert.notCalled(reloadStub);
+    });
+
+    it("has the other tabs told of the tag the answer named", async () => {
+      fetchIdentityTagStub.resolves("1.tag-1");
+
+      await Hologram.checkIdentity();
+
+      sinon.assert.calledOnceWithExactly(confirmStub, "1.tag-1", {
+        moved: false,
+      });
+    });
+
+    it("says so when the answer moved the tracker, which posted the tag", async () => {
+      fetchIdentityTagStub.resolves("2.tag-2");
+
+      await Hologram.checkIdentity();
+
+      sinon.assert.calledOnceWithExactly(confirmStub, "2.tag-2", {
+        moved: true,
+      });
+    });
+
+    it("tells the other tabs of the tag when another response moved the tracker to it first", async () => {
+      fetchIdentityTagStub.callsFake(async () => {
+        IdentityTracker.observe("2.tag-2");
+        return "2.tag-2";
+      });
+
+      await Hologram.checkIdentity();
+
+      sinon.assert.calledOnceWithExactly(confirmStub, "2.tag-2", {
+        moved: false,
+      });
     });
 
     // Offline, say.
@@ -6121,6 +6157,43 @@ describe("Hologram", () => {
       });
 
       sinon.assert.notCalled(loadNewPageStub);
+    });
+  });
+
+  describe("handlePageshowEvent()", () => {
+    let calls;
+
+    beforeEach(() => {
+      calls = {
+        check: sinon.stub(Hologram, "checkIdentity").resolves(),
+        connect: sinon.stub(Client, "connect"),
+        isConnected: sinon.stub(Client, "isConnected").returns(true),
+        resumeBroadcast: sinon.stub(IdentityBroadcast, "resume"),
+        resumeStream: sinon.stub(Sse, "resume"),
+      };
+    });
+
+    afterEach(() => {
+      Object.values(calls).forEach((stub) => stub.restore());
+    });
+
+    // A login another tab posts must be either heard or in the cookie the two requests carry.
+    it("opens the identity channel before it asks who is logged in and reopens the stream", () => {
+      Hologram.handlePageshowEvent({persisted: true});
+
+      sinon.assert.calledOnce(calls.resumeBroadcast);
+      sinon.assert.callOrder(calls.resumeBroadcast, calls.check);
+      sinon.assert.callOrder(calls.resumeBroadcast, calls.resumeStream);
+      sinon.assert.calledOnceWithExactly(calls.connect, true);
+    });
+
+    it("leaves a connected page that was not in the cache as it is", () => {
+      Hologram.handlePageshowEvent({persisted: false});
+
+      sinon.assert.notCalled(calls.resumeBroadcast);
+      sinon.assert.notCalled(calls.check);
+      sinon.assert.notCalled(calls.resumeStream);
+      sinon.assert.notCalled(calls.connect);
     });
   });
 
