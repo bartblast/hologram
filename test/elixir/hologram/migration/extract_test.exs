@@ -1445,6 +1445,296 @@ defmodule Hologram.Migration.ExtractTest do
     end
   end
 
+  # The migrations are written as source, since the recipes are.
+  describe "run/3, merging a type back into the one it was extracted from" do
+    defp add_fields(opts) do
+      """
+      change_entity MyApp.Trip do
+        add_attribute :street, :string, #{opts}
+      end
+      """
+    end
+
+    # Runs the extract, then the merge, with rows inserted before each, expecting the merge's
+    # refusal, and checks that the schema and the rows came back as they were before it.
+    defp assert_merge_refused(%{scratch: scratch} = context, inserts, files, message) do
+      {before_extract, after_extract} = inserts
+      {extract, merge} = files
+      {extracted, extracted_model} = compiled(context, [extract])
+      {merged, merged_model} = compiled(context, [extract, merge])
+
+      route(scratch, fn ->
+        before_extract.()
+
+        assert run(extracted, extracted_model, @context) == :ok
+
+        after_extract.()
+
+        schema = schema_rows()
+        trips = trip_rows()
+        addresses = rows("my_app_address", ["id", "street", "city"], "id")
+
+        error = assert_raise RuntimeError, fn -> run(merged, merged_model, @context) end
+
+        assert error.message == message
+        assert schema_rows() == schema
+        assert trip_rows() == trips
+        assert rows("my_app_address", ["id", "street", "city"], "id") == addresses
+      end)
+    end
+
+    # Each address with the code of the trip it stores.
+    defp address_owners do
+      {:ok, %{rows: rows}} =
+        Connection.query(
+          ~s|SELECT t."code", a."street", a."city" FROM "hologram_data"."my_app_address" a | <>
+            ~s|JOIN "hologram_data"."my_app_trip" t ON t."id" = a."trip_id" ORDER BY t."code"|
+        )
+
+      rows
+    end
+
+    defp columns(table) do
+      {columns, _indexes} = schema_rows()
+
+      for [^table, column, _nullable] <- columns, do: column
+    end
+
+    # The migrations after the first one, with the model the last of them leaves.
+    defp compiled(%{create: create, first_model: first_model}, bodies) do
+      files =
+        for {body, index} <- Enum.with_index(bodies) do
+          version = Integer.to_string(20_260_813_142_237 + index)
+
+          migration(version, compile_migration(version, body).__hologram_migration__().ops)
+        end
+
+      {[create | files], Enum.reduce(files, first_model, &Model.fold(&2, &1.ops))}
+    end
+
+    defp delete_address, do: "delete_entity MyApp.Address\n"
+
+    defp delete_link do
+      """
+      change_entity MyApp.Trip do
+        delete_relationship :address
+      end
+      """
+    end
+
+    defp extract_to_link(opts) do
+      """
+      create_entity MyApp.Address do
+        add_attribute :street, :string, optional: true
+        add_attribute :city, :string, optional: true
+      end
+
+      change_entity MyApp.Trip do
+        add_relationship :address, MyApp.Address, #{opts}backfill: create(street: street, city: city)
+
+        delete_attribute :street
+        delete_attribute :city
+      end
+      """
+    end
+
+    # Address stores the trip, so the rows are made through a to-one of Trip the file deletes.
+    defp extract_to_owner do
+      """
+      create_entity MyApp.Address do
+        add_attribute :street, :string, optional: true
+        add_attribute :city, :string, optional: true
+        add_relationship :trip, MyApp.Trip
+      end
+
+      change_entity MyApp.Trip do
+        add_relationship :tmp_address, MyApp.Address,
+          optional: true,
+          backfill: create(street: street, city: city, trip: id)
+
+        delete_relationship :tmp_address
+        delete_attribute :street
+        delete_attribute :city
+      end
+      """
+    end
+
+    defp merge_from_owner(opts) do
+      add_fields(
+        opts <>
+          "backfill: fn id -> MyApp.Address |> filter(trip_id == ^id) |> most_common(street) end"
+      ) <> delete_address()
+    end
+
+    defp not_null?(table, column) do
+      {columns, _indexes} = schema_rows()
+
+      [table, column, "NO"] in columns
+    end
+
+    test "takes the fields back through the to-one, in required fields too",
+         %{scratch: scratch} = context do
+      merge =
+        """
+        change_entity MyApp.Trip do
+          add_attribute :street, :string, backfill: address.street
+          add_attribute :city, :string, optional: true, backfill: address.city
+        end
+        """ <> delete_link() <> delete_address()
+
+      {files, model} = compiled(context, [extract_to_link(""), merge])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main", city: "Oslo")
+        insert_trip("b", street: "Main", city: "Rome")
+        insert_trip("c", street: "Side")
+
+        assert run(files, model, @context) == :ok
+
+        assert rows("my_app_trip", ["code", "street", "city"], "code") == [
+                 ["a", "Main", "Oslo"],
+                 ["b", "Main", "Rome"],
+                 ["c", "Side", nil]
+               ]
+
+        assert not_null?("my_app_trip", "street")
+        refute not_null?("my_app_trip", "city")
+        refute "address_id" in columns("my_app_trip")
+        assert columns("my_app_address") == []
+      end)
+    end
+
+    test "leaves an optional field nil for a row pointing at none",
+         %{scratch: scratch} = context do
+      merge =
+        add_fields("optional: true, backfill: address.street") <>
+          delete_link() <> delete_address()
+
+      {files, model} = compiled(context, [extract_to_link("optional: true, "), merge])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+        insert_trip("b")
+
+        assert run(files, model, @context) == :ok
+
+        assert rows("my_app_trip", ["code", "street"], "code") == [["a", "Main"], ["b", nil]]
+        refute "address_id" in columns("my_app_trip")
+        assert columns("my_app_address") == []
+      end)
+    end
+
+    test "fills a required field for a row pointing at none from a fallback",
+         %{scratch: scratch} = context do
+      merge =
+        add_fields(~s|backfill: coalesce(address.street, "none")|) <>
+          delete_link() <> delete_address()
+
+      {files, model} = compiled(context, [extract_to_link("optional: true, "), merge])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+        insert_trip("b")
+
+        assert run(files, model, @context) == :ok
+
+        assert rows("my_app_trip", ["code", "street"], "code") == [["a", "Main"], ["b", "none"]]
+        assert not_null?("my_app_trip", "street")
+      end)
+    end
+
+    test "refuses a required field for rows pointing at none, counting them", context do
+      assert_merge_refused(
+        context,
+        {fn ->
+           insert_trip("a", street: "Main")
+           insert_trip("b")
+           insert_trip("c")
+         end, fn -> :ok end},
+        {extract_to_link("optional: true, "),
+         add_fields("backfill: address.street") <> delete_link() <> delete_address()},
+        ~s(the backfill of column "street" on table "my_app_trip" leaves 2 rows without a ) <>
+          "value - give the expression a value for them, like coalesce(..., <value>), or make " <>
+          "the attribute optional: true"
+      )
+    end
+
+    test "takes a field back from the rows pointing at this one, in a required field too",
+         %{scratch: scratch} = context do
+      {files, model} = compiled(context, [extract_to_owner(), merge_from_owner("")])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+        insert_trip("b", street: "Side")
+
+        assert run(files, model, @context) == :ok
+
+        assert rows("my_app_trip", ["code", "street"], "code") == [["a", "Main"], ["b", "Side"]]
+        assert not_null?("my_app_trip", "street")
+        assert columns("my_app_address") == []
+      end)
+    end
+
+    test "takes the most common value of several rows, leaving an optional field nil for none",
+         %{scratch: scratch} = context do
+      {extracted, extracted_model} = compiled(context, [extract_to_owner()])
+
+      {merged, merged_model} =
+        compiled(context, [extract_to_owner(), merge_from_owner("optional: true, ")])
+
+      route(scratch, fn ->
+        trip_id = insert_trip("a", street: "Main")
+
+        assert run(extracted, extracted_model, @context) == :ok
+
+        insert_row("my_app_address", street: "Side", trip_id: trip_id)
+        insert_row("my_app_address", street: "Side", trip_id: trip_id)
+        insert_trip("b")
+
+        assert run(merged, merged_model, @context) == :ok
+
+        assert rows("my_app_trip", ["code", "street"], "code") == [["a", "Side"], ["b", nil]]
+        assert columns("my_app_address") == []
+      end)
+    end
+
+    test "refuses a required field for a row no row points at, counting them", context do
+      assert_merge_refused(
+        context,
+        {fn -> insert_trip("a", street: "Main") end, fn -> insert_trip("b") end},
+        {extract_to_owner(), merge_from_owner("")},
+        ~s(the backfill of column "street" on table "my_app_trip" leaves 1 row without a ) <>
+          "value - give the expression a value for them, like coalesce(..., <value>), or make " <>
+          "the attribute optional: true"
+      )
+    end
+
+    test "makes one row storing each source row through a to-one the file deletes",
+         %{scratch: scratch} = context do
+      {files, model} = compiled(context, [extract_to_owner()])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main", city: "Oslo")
+        insert_trip("b", street: "Main", city: "Oslo")
+        insert_trip("c")
+
+        assert run(files, model, @context) == :ok
+
+        assert address_owners() == [
+                 ["a", "Main", "Oslo"],
+                 ["b", "Main", "Oslo"],
+                 ["c", nil, nil]
+               ]
+
+        assert length(rows("my_app_address", ["id"], "id")) == 3
+        assert not_null?("my_app_address", "trip_id")
+        refute "tmp_address_id" in columns("my_app_trip")
+        refute "street" in columns("my_app_trip")
+        refute "city" in columns("my_app_trip")
+      end)
+    end
+  end
+
   describe "RowCreate.run!/1" do
     test "locks the source of a tightening with no row to make a row for", %{scratch: scratch} do
       assert locked_after_run(scratch, true) == {0, true}
