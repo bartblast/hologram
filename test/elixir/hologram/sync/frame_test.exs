@@ -612,6 +612,14 @@ defmodule Hologram.Sync.FrameTest do
              }
     end
 
+    test "says which presented rows are held" do
+      assert query_payload({:held, %{"MyApp.Task" => ["id_1"], "MyApp.Tag" => []}}) == %{
+               "ids" => %{"MyApp.Tag" => [], "MyApp.Task" => ["id_1"]},
+               "protocol_version" => 3,
+               "scope" => "held"
+             }
+    end
+
     test "says why a query is refused" do
       assert query_payload({:refused, "my_key", :stale}) == %{
                "key" => "my_key",

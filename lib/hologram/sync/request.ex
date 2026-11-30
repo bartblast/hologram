@@ -10,10 +10,14 @@ defmodule Hologram.Sync.Request do
   # its encoding does, and nothing tells how much: a regex is compiled, and a list of empty strings
   # is many small terms.
 
+  alias Hologram.Auth
   alias Hologram.Runtime.Deserializer
 
   # The browser's own requests stay far below it: a page of the rows it holds is the biggest.
   @max_size 1_000_000
+
+  # The digits of the highest number a row can carry, which Postgres stores in 64 bits.
+  @max_seq_digits 19
 
   # A session's own token is far shorter (see `Hologram.Sync.Session`).
   @max_token_size 64
@@ -21,7 +25,10 @@ defmodule Hologram.Sync.Request do
   # What a request takes beside its encoded ops while it waits, however few they are.
   @overhead 250
 
-  @type op :: {:release, String.t()} | {:subscribe, String.t(), String.t(), String.t(), binary}
+  @type op ::
+          {:hold, list({String.t(), list({String.t(), non_neg_integer | nil})})}
+          | {:release, String.t()}
+          | {:subscribe, String.t(), String.t(), String.t(), binary}
 
   @doc """
   Returns the ops of the given encoded request (see `encode/1`), in order. The arguments of a
@@ -50,6 +57,9 @@ defmodule Hologram.Sync.Request do
   @doc """
   Returns the encoded request for the ops spelled by the given list, or `:error` when any of them is
   one the session doesn't know:
+
+    * `["hold", rows_by_label]` - rows of lazy types, per entity type label, each as `[id, seq]`:
+      the number the client holds of the row as a string of its digits, or nil
 
     * `["release", key]`
 
@@ -97,6 +107,34 @@ defmodule Hologram.Sync.Request do
   @spec too_big?(any) :: boolean
   def too_big?(body_params), do: :erlang.external_size(body_params) > @max_size
 
+  # The rows a browser holds of the type with the given label.
+  defp parse_held({label, rows}) when is_list(rows) do
+    parsed = Enum.map(rows, &parse_held_row/1)
+
+    if :error in parsed, do: :error, else: {label, parsed}
+  end
+
+  defp parse_held(_spelling), do: :error
+
+  # Only an id this app generates packs into the bytes a session keeps it as (see
+  # `Hologram.Sync.PackedIds`).
+  defp parse_held_row([id, spelled_seq]) do
+    with id when id != nil <- Auth.canonical_id(id),
+         {:ok, seq} <- parse_seq(spelled_seq) do
+      {id, seq}
+    else
+      _not_a_row -> :error
+    end
+  end
+
+  defp parse_held_row(_spelling), do: :error
+
+  defp parse_op(["hold", rows_by_label]) when is_map(rows_by_label) do
+    held = Enum.map(rows_by_label, &parse_held/1)
+
+    if :error in held, do: :error, else: {:hold, held}
+  end
+
   defp parse_op(["release", key]) when is_binary(key), do: {:release, key}
 
   defp parse_op(["subscribe", key, module, field, args])
@@ -105,6 +143,15 @@ defmodule Hologram.Sync.Request do
   end
 
   defp parse_op(_spelling), do: :error
+
+  # A number past 2^53 doesn't fit a JavaScript number, so every one is spelled as its digits.
+  defp parse_seq(nil), do: {:ok, nil}
+
+  defp parse_seq(spelling) when is_binary(spelling) and byte_size(spelling) <= @max_seq_digits do
+    if spelling =~ ~r/\A[0-9]+\z/, do: {:ok, String.to_integer(spelling)}, else: :error
+  end
+
+  defp parse_seq(_spelling), do: :error
 
   defp read_args([_version, _data] = spelling) do
     case Deserializer.deserialize(spelling) do

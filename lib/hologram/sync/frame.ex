@@ -23,6 +23,7 @@ defmodule Hologram.Sync.Frame do
 
   @type query_scope ::
           {:count, String.t(), non_neg_integer, non_neg_integer | nil}
+          | {:held, %{String.t() => [String.t()]}}
           | {:ready, String.t(), [String.t()], non_neg_integer | nil}
           | {:refused, String.t(), :limit | :raised | :stale}
 
@@ -235,7 +236,8 @@ defmodule Hologram.Sync.Frame do
 
   @doc """
   Builds the SSE event-stream chunk telling a client where one of the lazy queries it subscribed to
-  stands, named by its key (see `Hologram.Sync.Carry.spell_query/1`).
+  stands, named by its key (see `Hologram.Sync.Carry.spell_query/1`), or which of the rows of lazy
+  types it presented it holds from here on.
 
   `{:ready, key, ids, applied_seq}` says the client holds every row answering the query when it was
   read, with the client's own batches up to the number in that answer - nil when none of them is or
@@ -247,6 +249,13 @@ defmodule Hologram.Sync.Frame do
 
   `{:count, key, n, applied_seq}` is the answer to a counting query, read with the batches up to the
   number in it.
+
+  `{:held, ids_by_label}` answers the rows a client presented, per entity type as the client spelled
+  its label: the ids of the ones its user may read, which get changes and drops from here on. It is
+  sent before the deltas telling what changed of those rows and of the ones the user may not read,
+  and the deltas state the sets of every row it names, and the pairs naming it under the other rows
+  the client holds - so the client first takes the pairs naming those ids out of its other rows,
+  which can be ones removed while it wasn't told.
 
   `{:refused, key, reason}` says the query isn't subscribed to: `:stale` for one this build doesn't
   run as the client asked it, `:raised` for one that raised, and `:limit` for one past the number of
@@ -539,6 +548,8 @@ defmodule Hologram.Sync.Frame do
   defp query_payload({:count, key, n, applied_seq}) do
     %{applied_seq: applied_seq, key: key, n: n, scope: :count}
   end
+
+  defp query_payload({:held, ids_by_label}), do: %{ids: ids_by_label, scope: :held}
 
   defp query_payload({:ready, key, ids, applied_seq}) do
     %{applied_seq: applied_seq, ids: ids, key: key, scope: :ready}

@@ -5,6 +5,9 @@ defmodule Hologram.Sync.RequestTest do
 
   alias Hologram.Runtime.Serializer
 
+  @id_1 "02y1zRviSAYGVwSyzxs4pt"
+  @id_2 "02y1zRviSAYGVwSyzxs4pu"
+
   describe "decode/1" do
     test "the ops, in order" do
       {:ok, request} =
@@ -99,8 +102,42 @@ defmodule Hologram.Sync.RequestTest do
   end
 
   describe "encode/1" do
-    test "refuses a hold" do
+    test "a hold, with numbers past 2^53 and without one" do
+      rows = [[@id_1, "9007199254740993"], [@id_2, nil]]
+
+      {:ok, request} = encode([["hold", %{"MyApp.Task" => rows}]])
+
+      assert decode(request) == [
+               {:hold, [{"MyApp.Task", [{@id_1, 9_007_199_254_740_993}, {@id_2, nil}]}]}
+             ]
+    end
+
+    test "a hold of no rows" do
+      {:ok, request} = encode([["hold", %{}], ["hold", %{"MyApp.Task" => []}]])
+
+      assert decode(request) == [{:hold, []}, {:hold, [{"MyApp.Task", []}]}]
+    end
+
+    test "refuses a hold that isn't rows by label" do
+      assert encode([["hold", []]]) == :error
       assert encode([["hold", "MyApp.Task", []]]) == :error
+      assert encode([["hold", %{"MyApp.Task" => %{}}]]) == :error
+      assert encode([["hold", %{"MyApp.Task" => [@id_1]}]]) == :error
+      assert encode([["hold", %{"MyApp.Task" => [[@id_1]]}]]) == :error
+    end
+
+    test "refuses a hold naming an id this app doesn't generate" do
+      assert encode([["hold", %{"MyApp.Task" => [["my_id", "1"]]}]]) == :error
+      assert encode([["hold", %{"MyApp.Task" => [[1, "1"]]}]]) == :error
+      assert encode([["hold", %{"MyApp.Task" => [[nil, "1"]]}]]) == :error
+    end
+
+    test "refuses a hold with a number that isn't a string of digits" do
+      too_long = String.duplicate("1", 20)
+
+      Enum.each([1, "", "-1", "1.5", "1\n", "a", too_long, []], fn seq ->
+        assert encode([["hold", %{"MyApp.Task" => [[@id_1, seq]]}]]) == :error
+      end)
     end
 
     test "refuses all ops when one is unknown" do
