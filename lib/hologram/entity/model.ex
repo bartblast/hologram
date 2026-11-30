@@ -48,6 +48,20 @@ defmodule Hologram.Entity.Model do
   end
 
   @doc """
+  Returns the term of the project's compiled data model, the one `hash/0` is the hash of.
+
+  Derived and cached with the hash (see `identified/0`), so the two describe the same model as long
+  as no compile replaces it between the two calls. Raises while the model is under a hold (see
+  `ensure_released!/0`).
+  """
+  @spec current() :: %{atom => any}
+  def current do
+    {_model_hash, model} = identified()
+
+    model
+  end
+
+  @doc """
   Returns the id of the hold the data model is under, or nil when there is none (see `hold/0`).
   """
   @spec current_hold() :: pos_integer | nil
@@ -179,32 +193,14 @@ defmodule Hologram.Entity.Model do
   @doc """
   Returns the hash identifying the project's compiled data model.
 
-  Derived from the cached entity types and global roles (see `entity_types/0` and `roles/0`) on
-  the first call, which reads what every one of them declares and costs far more than the writes
-  that stamp it, so the answer is cached beside them. Filling or resetting the cache drops it, so
-  a recompiled data model is picked up. Raises while the model is under a hold (see
-  `ensure_released!/0`).
+  Derived and cached with the term it is the hash of (see `identified/0`). Raises while the model is
+  under a hold (see `ensure_released!/0`).
   """
   @spec hash() :: String.t()
   def hash do
-    ensure_released!()
+    {model_hash, _model} = identified()
 
-    case :persistent_term.get(@hash_key, nil) do
-      nil ->
-        %{entity_types: entity_types, roles: role_modules} = facts()
-
-        model_hash =
-          entity_types
-          |> from_modules(role_modules)
-          |> hash()
-
-        :persistent_term.put(@hash_key, model_hash)
-
-        model_hash
-
-      model_hash ->
-        model_hash
-    end
+    model_hash
   end
 
   @doc """
@@ -250,6 +246,36 @@ defmodule Hologram.Entity.Model do
   end
 
   @doc """
+  Returns the hash of the project's compiled data model together with the term it is the hash of, in
+  one read, so that the two describe the same model whatever a compile replaces meanwhile.
+
+  Derived from the cached entity types and global roles (see `entity_types/0` and `roles/0`) on
+  the first call, which reads what every one of them declares and costs far more than the writes
+  the hash stamps, so the answer is cached beside them. Filling or resetting the cache drops it, so
+  a recompiled data model is picked up. Raises while the model is under a hold (see
+  `ensure_released!/0`).
+  """
+  @spec identified() :: {String.t(), %{atom => any}}
+  def identified do
+    ensure_released!()
+
+    case :persistent_term.get(@hash_key, nil) do
+      nil ->
+        %{entity_types: entity_types, roles: role_modules} = facts()
+
+        model = from_modules(entity_types, role_modules)
+        identified = {hash(model), model}
+
+        :persistent_term.put(@hash_key, identified)
+
+        identified
+
+      identified ->
+        identified
+    end
+  end
+
+  @doc """
   Returns the neutral value of the given option - the value whose meaning equals the
   option's absence: false for flag options, nil for value options.
 
@@ -264,7 +290,7 @@ defmodule Hologram.Entity.Model do
   @doc """
   Fills the cache of the project's compiled data model with the given entity type modules, global
   role modules and user entity type (nil when none is designated), replacing what it held, and
-  drops the hash derived from the previous ones.
+  drops the term and the hash derived from the previous ones.
   """
   @spec put_facts(list(module), list(module), module | nil) :: :ok
   def put_facts(entity_types, role_modules, user_entity) do
