@@ -2782,7 +2782,9 @@ defmodule Hologram.Sync.SessionTest do
 
       send(session, {:live, hand_built_part(part)})
 
-      refute_receive {:sync_deltas, _cursor, [_delta], _applied_seq, _final_seq}, 100
+      await_live(session)
+
+      assert flush_deltas() == []
     end
 
     # Its verdicts are read after it was, in one recheck of all the rows.
@@ -2816,7 +2818,9 @@ defmodule Hologram.Sync.SessionTest do
       part = hand_built_part(synced_types: [LazyChild], whole_types: [LazyChild])
       send(session, {:live, part})
 
-      refute_receive {:sync_deltas, _cursor, [_delta], _applied_seq, _final_seq}, 100
+      await_live(session)
+
+      assert flush_deltas() == []
     end
 
     # The client's batch 8 commits after the batch holding its batch 7 was read, and before the
@@ -3676,7 +3680,7 @@ defmodule Hologram.Sync.SessionTest do
         )
 
       ask(session, [subscribe(named("a"), "named", ["a"])])
-      ask(session, [subscribe(named("b"), "named", ["b"]), {:release, key(named("a"))}])
+      ask(session, [subscribe(named("b"), "named", ["b"]), {:release, key(named("a"))}], 2)
 
       :sys.get_state(session)
       refute_received {:read_query, _read_term}
@@ -3738,7 +3742,7 @@ defmodule Hologram.Sync.SessionTest do
       ops_2 = [{:release, key(named("a"))}]
 
       ask(session, ops_1)
-      ask(session, ops_2)
+      ask(session, ops_2, 2)
 
       :sys.get_state(session)
       refute_received {:sync_requests_run, _session, _size}
@@ -4273,14 +4277,16 @@ defmodule Hologram.Sync.SessionTest do
         )
 
       ask(session, [subscribe(LazyModule, "all")])
-      ask(session, [{:hold, %{LazyModule => [{row.id, presented_seq(row)}]}}])
+      ask(session, [{:hold, %{LazyModule => [{row.id, presented_seq(row)}]}}], 2)
       :sys.get_state(session)
 
       Agent.update(edge, fn _edge -> {at_seq(0), @log_id} end)
 
       id = row.id
-      assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
-      assert_received {:sync_query, {:held, _ids, _links}}
+      assert_receive {:sync_query, first}, 1_000
+      assert_receive {:sync_query, second}, 1_000
+      assert {:held, _ids, _links} = first
+      assert {:ready, _key, [^id], nil} = second
       refute Enum.any?(flush_deltas(), &(&1.op == :put_entity))
     end
 
@@ -5623,6 +5629,7 @@ defmodule Hologram.Sync.SessionTest do
 
       ask(session, [subscribe(query, field, args)])
       assert_receive {:sync_requests_run, ^session, _size}, 1_000
+      assert is_map_key(:sys.get_state(session).queries, key(query))
       flush_messages()
 
       session
@@ -6183,9 +6190,7 @@ defmodule Hologram.Sync.SessionTest do
           synced_types: [LazyUser]
         )
 
-      assert_receive {:sync_deltas, nil, [%{id: id, op: :put_entity}], nil, nil}, 1_000
-      refute_received {:sync_synced, :all, _cursor, _final_seq}
-      assert_receive {:sync_synced, :all, _cursor, _final_seq}, 1_000
+      assert [%{id: id, op: :put_entity}] = await_fill()
       assert id == user.id
       assert Held.ids(:sys.get_state(session).pot.held, LazyUser) == [user.id]
     end
