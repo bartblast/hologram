@@ -995,12 +995,15 @@ defmodule Hologram.Policy do
   A related row counts as held when every session may read every row of its type - a read rule
   with no condition, role reference or delegation - or when every read rule of the row before it
   admits only readers of it - delegating the read to it, or naming only roles held on it that a
-  read rule of its type with no condition or delegation admits - hop by hop along the chain.
+  read rule of its type with no condition or delegation admits - hop by hop along the chain. A row
+  of a lazy type (`sync_mode: :lazy`) never counts as held, whoever may read it: a client holds only
+  the ones its queries brought.
 
   A create check asks about a struct no row stores yet, which no verdict answers, so `:create`
   counts by its deciding items alone. A named create line counts under its name like any other
   key. So a rule delegating `:create` to a row the client holds, whose create rules read a row
-  the client doesn't, answers no on the client while the server may answer yes.
+  the client doesn't, answers no on the client while the server may answer yes, and so does one
+  reading a row of a lazy type none of the client's queries brought.
 
   A field of an update counts by the items of the limited lines covering it, deciding ones and ones
   reading a related row a reader may not hold, though its verdict answers those lines and the ones
