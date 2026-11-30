@@ -634,17 +634,18 @@ defmodule Hologram.Sync.FrameTest do
     end
   end
 
-  describe "encode_identity_envelope/4" do
+  describe "encode_identity_envelope/5" do
     test "wraps who the session is now in a sync_identity SSE event envelope" do
       user_id = "3rrX7lDxWDEFgiyP0LHGP9"
 
       assert "event: sync_identity\nid: 42\ndata: " <> data =
-               encode_identity_envelope(42, user_id, "1.tag", nil)
+               encode_identity_envelope(42, user_id, "1.tag", nil, nil)
 
       assert Jason.decode!(data) == %{
                "actor_entity_id" => user_id,
                "actor_user_id" => Auth.owner_key(user_id),
                "identity_tag" => "1.tag",
+               "log_id" => nil,
                "protocol_version" => 2
              }
     end
@@ -653,14 +654,14 @@ defmodule Hologram.Sync.FrameTest do
     # digits as a string stay different users.
     test "names an integer user by its owner key, with no entity id" do
       "event: sync_identity\nid: 42\ndata: " <> data =
-        encode_identity_envelope(42, 7, "1.tag", nil)
+        encode_identity_envelope(42, 7, "1.tag", nil, nil)
 
       assert %{"actor_entity_id" => nil, "actor_user_id" => "i7"} = Jason.decode!(data)
     end
 
     test "names nobody for a session with no user" do
       "event: sync_identity\nid: 42\ndata: " <> data =
-        encode_identity_envelope(42, nil, "1.tag", nil)
+        encode_identity_envelope(42, nil, "1.tag", nil, nil)
 
       assert %{"actor_entity_id" => nil, "actor_user_id" => nil} = Jason.decode!(data)
     end
@@ -671,16 +672,27 @@ defmodule Hologram.Sync.FrameTest do
       user_rows = %{put_entity: %{"MyApp.User" => [%{id: user_id, email: "a@example.com"}]}}
 
       "event: sync_identity\nid: 42\ndata: " <> data =
-        encode_identity_envelope(42, user_id, "1.tag", user_rows)
+        encode_identity_envelope(42, user_id, "1.tag", user_rows, nil)
 
       assert Jason.decode!(data)["user_row"] == %{
                "put_entity" => %{"MyApp.User" => [%{"id" => user_id, "email" => "a@example.com"}]}
              }
     end
 
+    test "names the log the row's numbers belong to" do
+      user_id = "3rrX7lDxWDEFgiyP0LHGP9"
+      user_rows = %{put_entity: %{"MyApp.User" => [%{id: user_id}]}}
+      log_id = "0123456789abcdef0123456789abcdef"
+
+      "event: sync_identity\nid: 42\ndata: " <> data =
+        encode_identity_envelope(42, user_id, "1.tag", user_rows, log_id)
+
+      assert Jason.decode!(data)["log_id"] == log_id
+    end
+
     test "names no row when there's none to carry" do
       "event: sync_identity\nid: 42\ndata: " <> data =
-        encode_identity_envelope(42, 7, "1.tag", nil)
+        encode_identity_envelope(42, 7, "1.tag", nil, nil)
 
       payload = Jason.decode!(data)
 

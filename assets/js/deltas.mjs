@@ -37,7 +37,8 @@ export default class Deltas {
   // the stream delivers it, and its numbers past the final point are kept beside the row as shown
   // rather than in it (see LocalDatabase.carryNumbers). The numbers its render hid are held back
   // like a stream row's. A row held already takes none of them. `logId` beside it is the log the
-  // page named, which says which of its numbers count here.
+  // page named, which says which of its numbers count here. The user row a follow files goes in the
+  // same way, under the log its message named.
   //
   // Left alone because what a page carries can be OLDER than what the client holds - a page
   // rendered at one moment lands after the stream delivered a later change to the same row - and

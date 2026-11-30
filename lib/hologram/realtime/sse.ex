@@ -22,6 +22,7 @@ defmodule Hologram.Realtime.SSE do
   alias Hologram.StaleModelError
   alias Hologram.Sync.Catchup
   alias Hologram.Sync.Cursor
+  alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Handshake, as: SyncHandshake
   alias Hologram.Sync.Rules
@@ -1461,8 +1462,8 @@ defmodule Hologram.Realtime.SSE do
   defp tell_identity(conn, user_id, identity_tag) do
     id = System.unique_integer([:positive, :monotonic])
 
-    chunk_data =
-      Frame.encode_identity_envelope(id, user_id, identity_tag, read_user_rows(conn, user_id))
+    {user_rows, log_id} = read_user_rows(conn, user_id)
+    chunk_data = Frame.encode_identity_envelope(id, user_id, identity_tag, user_rows, log_id)
 
     case Plug.Conn.chunk(conn, chunk_data) do
       {:ok, conn} -> {:cont, conn}
@@ -1470,31 +1471,41 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
-  # The new user's row, which the tab's pages read as `{Hologram, :user}`. A failed read sends the
-  # event without it, since a raise would end the stream and the tab would never hear of the
-  # change. The tab then holds the row once its stream fills it or its next page carries it.
+  # The new user's row, which the tab's pages read as `{Hologram, :user}`, with the id of the log
+  # its numbers belong to. Both are read under one pin, so the id belongs to the limit the row was
+  # read under. With no row there's no id either. A failed read sends the event without them, since
+  # a raise would end the stream and the tab would never hear of the change. The tab then holds the
+  # row once its stream fills it or its next page carries it.
   #
   # Nor is it sent to a tab of another model: the row is spelled the way the current model names
   # it, and that tab reads the old names, which only its sync translates to.
   defp read_user_rows(conn, user_id) do
-    if of_current_model?(conn), do: Renderer.session_user_rows(user_id)
+    if of_current_model?(conn) do
+      FinalSeq.with_pinned(fn ->
+        user_rows = Renderer.session_user_rows(user_id)
+
+        {user_rows, user_rows && FinalSeq.log_id()}
+      end)
+    else
+      {nil, nil}
+    end
   rescue
     # A live reload holds the data model, which is no failure.
     StaleModelError ->
-      nil
+      {nil, nil}
 
     exception ->
       Logger.warning(
         "Hologram: reading the session user's row failed: " <> Exception.message(exception)
       )
 
-      nil
+      {nil, nil}
   catch
     # A database pool that's down exits rather than raises.
     :exit, reason ->
       Logger.warning("Hologram: reading the session user's row failed: " <> inspect(reason))
 
-      nil
+      {nil, nil}
   end
 
   # A client that greets with no model reads no rows.

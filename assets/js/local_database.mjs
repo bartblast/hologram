@@ -407,10 +407,11 @@ export default class LocalDatabase {
   // version, a number of which filed under them would pass comparisons their own fails, and the
   // stream brings their own.
   //
-  // The log id is the one the page named. The numbers of another log than the one held say nothing
-  // here, so the row keeps neither kind, and a row the stream sends comes with its own. Nor do the
-  // hidden numbers of a page naming no log, while one is held. Its shown ones stay, since a page
-  // naming no log shows numbers only in a test sandbox, where every number is final.
+  // The log id is the one the page named, or the message a user row came with (see
+  // DataLayer.followIdentity). The numbers of another log than the one held say nothing here, so
+  // the row keeps neither kind, and a row the stream sends comes with its own. Nor do the hidden
+  // numbers of a page naming no log, while one is held. Its shown ones stay, since a page naming no
+  // log shows numbers only in a test sandbox, where every number is final.
   static carryNumbers(type, row, logId = null) {
     const filed = Object.assign({}, row);
 
@@ -460,7 +461,7 @@ export default class LocalDatabase {
   // flags with them: they came from a log not known, so a point of this one can't say whether they
   // are final. The numbers held as shown stay, whatever brought them. Keeping a page's is safe,
   // since a page naming no log shows numbers only in a test sandbox, where every number is final.
-  // That doesn't vouch for the ones of a user row or of a stored record.
+  // The same goes for a user row. That doesn't vouch for the ones of a stored record.
   //
   // Null or undefined names no log, so it enters nothing.
   static enterLog(logId) {

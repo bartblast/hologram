@@ -1615,6 +1615,7 @@ describe("SyncStream", () => {
       actor_entity_id: "entity-2",
       actor_user_id: "u2",
       identity_tag: "2.tag-2",
+      log_id: "log-1",
       user_row: {put_entity: {"MyApp.User": [{id: "entity-2"}]}},
     };
 
@@ -1648,6 +1649,7 @@ describe("SyncStream", () => {
         actorEntityId: "entity-2",
         actorUserId: "u2",
         identityTag: "2.tag-2",
+        logId: "log-1",
         userRow: frame.user_row,
       });
     });

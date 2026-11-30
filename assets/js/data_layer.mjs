@@ -752,12 +752,14 @@ export default class DataLayer {
   // since two groups of one user on builds that differ only in protocol version or storage layout
   // would each send under it from their own counter.
   //
+  // `logId` is the log the numbers of `userRow` belong to, or null when they come from no log.
+  //
   // `heldSync` is whether the stream the tab is leaving held a sync session, which a tab that ends
   // up following has to close (see #moveGroup).
   //
   // Answers whether the tab moved to another user.
   static followIdentity(
-    {actorEntityId, actorUserId, identityTag, userRow},
+    {actorEntityId, actorUserId, identityTag, logId = null, userRow},
     {heldSync = SyncStream.heldSync} = {},
   ) {
     // This stream's server side has moved to an identity this tab can't take for the latest, so
@@ -796,9 +798,12 @@ export default class DataLayer {
       LocalDatabase.actorEntityId = actorEntityId ?? null;
 
       // The user row is read outside any render, so no page's point vouches for it, a page's that
-      // mounts before the store is read included (see LocalDatabase.restore).
+      // mounts before the store is read included (see LocalDatabase.restore). Its numbers are read
+      // by the log its message named, as a page's are (see ingestMountData), and the reset above
+      // left no log known.
       if (userRow) {
-        Deltas.apply(userRow, {insertOnly: true});
+        LocalDatabase.enterLog(logId);
+        Deltas.apply(userRow, {insertOnly: true, logId});
         LocalDatabase.noteCarriedPoint(null);
       }
 

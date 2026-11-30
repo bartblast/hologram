@@ -1919,10 +1919,11 @@ describe("DataLayer", () => {
 
         sinon.assert.calledOnceWithExactly(applying, userRow, {
           insertOnly: true,
+          logId: null,
         });
       });
 
-      it("loses the hidden numbers of a user row of no known log once one is entered", () => {
+      describe("the log the user row's message names", () => {
         const userRow = {
           put_entity: {
             [TASK]: [
@@ -1936,13 +1937,58 @@ describe("DataLayer", () => {
           },
         };
 
-        followToSecondUser({userRow});
-        LocalDatabase.enterLog("log-1");
-
-        assert.deepStrictEqual(LocalDatabase.waitingNumbers(TASK, "entity-2"), {
-          numbers: {},
+        const numbers = (hidden) => ({
+          numbers: hidden,
           own: false,
           shown: {server_created_seq: 60},
+        });
+
+        it("is entered, and the row keeps its hidden numbers under it", () => {
+          followToSecondUser({logId: "log-1", userRow});
+
+          assert.equal(LocalDatabase.logId(), "log-1");
+
+          // A page naming the same log.
+          LocalDatabase.enterLog("log-1");
+
+          assert.deepStrictEqual(
+            LocalDatabase.waitingNumbers(TASK, "entity-2"),
+            numbers({server_updated_seq: 70}),
+          );
+        });
+
+        it("is entered in place of the log held for the previous user", () => {
+          LocalDatabase.enterLog("log-1");
+          LocalDatabase.raiseFinal(100);
+
+          followToSecondUser({logId: "log-2", userRow});
+
+          assert.equal(LocalDatabase.logId(), "log-2");
+          assert.isNull(LocalDatabase.finalSeq());
+
+          assert.deepStrictEqual(
+            LocalDatabase.waitingNumbers(TASK, "entity-2"),
+            numbers({server_updated_seq: 70}),
+          );
+        });
+
+        it("is not entered without a row", () => {
+          followToSecondUser({logId: "log-1"});
+
+          assert.isNull(LocalDatabase.logId());
+        });
+
+        it("is read as a page's naming no log when it is null", () => {
+          followToSecondUser({logId: null, userRow});
+
+          assert.isNull(LocalDatabase.logId());
+
+          LocalDatabase.enterLog("log-1");
+
+          assert.deepStrictEqual(
+            LocalDatabase.waitingNumbers(TASK, "entity-2"),
+            numbers({}),
+          );
         });
       });
 
