@@ -125,6 +125,10 @@ defmodule HologramFeatureTests.HistoryUrlTest do
     |> assert_page(CounterPage)
     |> assert_count(1)
     |> assert_script_result(
+      ~s/return sessionStorage.getItem("history_url_back_before_runtime_found");/,
+      "true"
+    )
+    |> assert_script_result(
       ~s/return sessionStorage.getItem("history_url_back_before_runtime_mounted");/,
       "false"
     )
