@@ -11,6 +11,7 @@ defmodule HologramFeatureTests.LazySearchPage do
 
   layout HologramFeatureTests.Components.DefaultLayout
 
+  state :ready_in_action, :string, default: ""
   state :term, :string
 
   derived :shoes, [Shoe], fn term ->
@@ -30,6 +31,14 @@ defmodule HologramFeatureTests.LazySearchPage do
       <button $click={:search, term: "runner"}>Search runner</button>
       <button $click={:search, term: "sandal"}>Search sandal</button>
     </p>
+    <p>
+      <button $click="ask_ready">Ask now</button>
+      <button $click={:ask_ready_around_search, term: "boot"}>Ask around boot search</button>
+      <button $click={:ask_ready_around_search, term: "runner"}>Ask around runner search</button>
+    </p>
+    <p>
+      Ready in action: <strong id="ready_in_action"><code>{@ready_in_action}</code></strong>
+    </p>
     <div id="search">
       <p>
         Term: <strong id="term"><code>{@term}</code></strong>
@@ -46,6 +55,20 @@ defmodule HologramFeatureTests.LazySearchPage do
       <CheapShoes cid="cheap_shoes" shoes={@shoes} />
     </div>
     """
+  end
+
+  def action(:ask_ready, _params, component) do
+    put_state(component, :ready_in_action, "#{ready?(component, :shoes)}")
+  end
+
+  def action(:ask_ready_around_search, params, component) do
+    searched_component = put_state(component, :term, params.term)
+
+    put_state(
+      searched_component,
+      :ready_in_action,
+      "#{ready?(component, :shoes)},#{ready?(searched_component, :shoes)}"
+    )
   end
 
   def action(:search, params, component) do

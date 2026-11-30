@@ -16,6 +16,19 @@ defmodule HologramFeatureTests.LazySearchTest do
     |> DB.create!()
   end
 
+  defp ask_ready(session, answer) do
+    session
+    |> click(button("Ask now"))
+    |> assert_text(css("#ready_in_action"), answer)
+  end
+
+  defp ask_ready_around_search(session, term, answers) do
+    session
+    |> click(button("Ask around #{term} search"))
+    |> assert_text(css("#term"), ~r/^#{term}$/)
+    |> assert_text(css("#ready_in_action"), answers)
+  end
+
   # Opens the page and waits until it asked for its query and stored the rows found, then holds the
   # sync requests, so only a later search is held. A search that finds no rows stores none, so the
   # request itself is waited for too: the browser lists it once it was answered.
@@ -131,5 +144,34 @@ defmodule HologramFeatureTests.LazySearchTest do
              ["Term: boot", "Shoes: road runner", "Searching", "Cheap:"],
              ["Term: boot", "Shoes: hiking boot", "Cheap: hiking boot"]
            ]
+  end
+
+  feature "tells an action whether the field is ready", %{session: session} do
+    create_shoe("hiking boot", 40)
+    runner = create_shoe("road runner", 30)
+
+    session
+    |> visit_search("runner", [runner])
+    |> ask_ready(~r/^true$/)
+    |> search("boot")
+    |> ask_ready(~r/^false$/)
+    |> release_and_await("#shoes", ~r/^hiking boot$/)
+    |> ask_ready(~r/^true$/)
+  end
+
+  # The runner search is answered already, so going back to it makes the field ready at once, but
+  # only for the next action.
+  feature "keeps what it tells an action until the action ends", %{session: session} do
+    create_shoe("hiking boot", 40)
+    runner = create_shoe("road runner", 30)
+
+    session
+    |> visit_search("runner", [runner])
+    |> ask_ready_around_search("boot", ~r/^true,true$/)
+    |> await_held_sync_request()
+    |> ask_ready(~r/^false$/)
+    |> ask_ready_around_search("runner", ~r/^false,false$/)
+    |> ask_ready(~r/^true$/)
+    |> assert_same_page_load()
   end
 end
