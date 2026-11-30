@@ -887,8 +887,9 @@ defmodule Hologram.DB do
 
   @doc """
   Returns the context for a schema reconciliation run: the cached mapping, the index plan
-  over it (see `Hologram.DB.IndexPlan.plan/2`), the guard facts (otp_app and env as strings),
-  and the marker diagnostics (the Hologram version and the current UTC timestamp).
+  over it (see `Hologram.DB.IndexPlan.plan/2`), the term of the data model (see
+  `Hologram.Entity.Model.current/0`), the guard facts (otp_app and env as strings), and the marker
+  diagnostics (the Hologram version and the current UTC timestamp).
   """
   @spec reconciliation_context() :: %{atom => any}
   def reconciliation_context do
@@ -897,6 +898,7 @@ defmodule Hologram.DB do
     %{
       mapping: mapping,
       plan: IndexPlan.plan(mapping),
+      model: Model.current(),
       otp_app: Atom.to_string(Reflection.otp_app()),
       env: Atom.to_string(Hologram.env()),
       hologram_version: to_string(Application.spec(:hologram, :vsn)),

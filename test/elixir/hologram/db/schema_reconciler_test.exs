@@ -13,8 +13,10 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   alias Hologram.DB.IndexPlan
   alias Hologram.DB.Introspection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.Schema
   alias Hologram.DB.SortKey
+  alias Hologram.Entity.Model
   alias Hologram.Reflection
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module14
@@ -283,6 +285,13 @@ defmodule Hologram.DB.SchemaReconcilerTest do
     Map.put(@context, :mapping, Mapper.derive!(entity_types, Reflection.list_roles()))
   end
 
+  defp recorded_model_count do
+    {:ok, %{rows: [[count]]}} =
+      Connection.query(~s|SELECT count(*) FROM "hologram_system"."model"|)
+
+    count
+  end
+
   # Module2's mapping gaining a column "z" with the given default and nullability, and a key
   # over ("c", "z").
   defp key_over_added_column_context(default, null) do
@@ -493,7 +502,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   end
 
   describe "create_system_tables/0" do
-    test "creates the marker, registry, migration, and oplog tables" do
+    test "creates the marker, registry, migration, model, mutation, and oplog tables" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -515,6 +524,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert rows == [
                ["database"],
                ["migration"],
+               ["model"],
                ["mutation"],
                ["oplog"],
                ["schema_object"],
@@ -599,6 +609,32 @@ defmodule Hologram.DB.SchemaReconcilerTest do
              ]
     end
 
+    test "gives the model table a row per hash, with its term and the version that shaped it" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, a.attnum = ANY(i.indkey)
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      JOIN pg_catalog.pg_index i ON i.indrelid = c.oid AND i.indisprimary
+      WHERE n.nspname = 'hologram_system' AND c.relname = 'model' AND a.attnum > 0
+      ORDER BY a.attname
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [
+               ["hash", "text", true, true],
+               ["hologram_version", "text", true, false],
+               ["recorded_at", "timestamp with time zone", true, false],
+               ["term", "jsonb", true, false]
+             ]
+    end
+
     test "gives the mutation table the columns dedup and a refused batch need" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
@@ -621,6 +657,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert rows == [
                ["actor_id", "uuid", false],
                ["answered_at", "timestamp with time zone", true],
+               ["batch_id", "uuid", true],
                ["envelope", "jsonb", false],
                ["model_hash", "text", true],
                ["replica_id", "text", true],
@@ -629,7 +666,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
              ]
     end
 
-    test "keys the mutation table by the replica and its sequence number" do
+    test "keys the mutation table by the replica and its sequence number, and by the batch id" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -647,9 +684,10 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       {:ok, %{rows: rows}} = Connection.query(statement)
 
-      # The key IS the dedup: the second arrival of a batch cannot insert its own row, so it
+      # The keys ARE the dedup: the second arrival of a batch cannot insert its own row, so it
       # blocks on the first and then answers from what the first recorded.
       assert rows == [
+               ["mutation_batch_id_key", "btree", "batch_id"],
                ["mutation_pkey", "btree", "replica_id"],
                ["mutation_pkey", "btree", "seq"]
              ]
@@ -1070,6 +1108,71 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert result.status == :managed
       assert result.ops == []
+    end
+
+    test "records the model the context carries, with the context's Hologram version" do
+      model = Model.from_modules([Module1])
+      model_hash = Model.hash(model)
+
+      [Module1]
+      |> reconcile_context()
+      |> Map.put(:model, model)
+      |> reconcile()
+
+      assert ModelHistory.fetch_model(model_hash) ==
+               {:ok, %{hologram_version: "0.5.0", model: model}}
+
+      assert recorded_model_count() == 1
+    end
+
+    test "records the model on a run that changes no schema" do
+      context = reconcile_context([Module1])
+      reconcile(context)
+
+      model = Model.from_modules([Module1])
+      model_hash = Model.hash(model)
+
+      result =
+        context
+        |> Map.put(:model, model)
+        |> reconcile()
+
+      assert result.ops == []
+      assert {:ok, %{model: ^model}} = ModelHistory.fetch_model(model_hash)
+    end
+
+    test "records nothing more on a run with the model recorded already" do
+      context =
+        [Module1]
+        |> reconcile_context()
+        |> Map.put(:model, Model.from_modules([Module1]))
+
+      reconcile(context)
+      reconcile(context)
+
+      assert recorded_model_count() == 1
+    end
+
+    test "records no model for a context that carries none" do
+      reconcile(reconcile_context([Module1]))
+
+      assert recorded_model_count() == 0
+    end
+
+    test "keeps the run's schema when the model can't be recorded" do
+      context = reconcile_context([Module1])
+      reconcile(context)
+
+      # A pid in the term, which encoding it refuses.
+      unstorable_context =
+        [Module1, Module2]
+        |> reconcile_context()
+        |> Map.put(:model, %{Model.from_modules([Module1, Module2]) | user_entity: self()})
+
+      assert_raise ArgumentError, fn -> reconcile(unstorable_context) end
+
+      assert recorded_model_count() == 0
+      assert Introspection.schema() == expected_schema(unstorable_context)
     end
 
     test "converges relationships, join tables, and indexes" do

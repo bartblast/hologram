@@ -28,6 +28,7 @@ defmodule Hologram.Auth.RoleGrantTest do
                {:entity_id, :id, [optional: true]},
                {:entity_type, :enum,
                 [
+                  optional: true,
                   values: [
                     ImplReach.Entity1,
                     ImplReach.Entity10,
@@ -210,8 +211,7 @@ defmodule Hologram.Auth.RoleGrantTest do
                     Policy.Readers.Module7,
                     Policy.Readers.Module8,
                     Policy.Readers.Module9
-                  ],
-                  optional: true
+                  ]
                 ]},
                {:role, :enum,
                 [
@@ -288,6 +288,29 @@ defmodule Hologram.Auth.RoleGrantTest do
                user: %NotIncluded{__meta__: %{field: :user}},
                user_id: nil
              }
+    end
+
+    # The fixed shape is what the model term carries and the model hash covers, so a field the
+    # struct gains without it would be a store column no hash change announces.
+    test "defines, beyond the metadata and the system attributes, exactly the fixed shape's fields" do
+      %{attributes: attributes, relationships: relationships} = RoleGrant.fixed_shape()
+
+      system_fields =
+        Enum.map(RoleGrant.__system_attributes__(), fn {name, _type, _opts} -> name end)
+
+      shape_fields =
+        Enum.map(attributes, fn {name, _type, _opts} -> name end) ++
+          Enum.flat_map(relationships, fn {name, _target, _opts} ->
+            [name, String.to_existing_atom("#{name}_id")]
+          end)
+
+      struct_fields =
+        %RoleGrant{}
+        |> Map.from_struct()
+        |> Map.keys()
+        |> Kernel.--([:__meta__ | system_fields])
+
+      assert Enum.sort(struct_fields) == Enum.sort(shape_fields)
     end
 
     # The hardcoded map above states the fields but cannot notice one the macro GAINS - it kept
@@ -436,7 +459,67 @@ defmodule Hologram.Auth.RoleGrantTest do
     end
   end
 
+  describe "fill_shape/4" do
+    test "fills the placeholders in with the given values and user entity type" do
+      assert RoleGrant.fill_shape(
+               RoleGrant.fixed_shape(),
+               [Module1, Module14],
+               [:editor],
+               Module14
+             ) ==
+               %{
+                 attributes: [
+                   {:entity_id, :id, [optional: true]},
+                   {:entity_type, :enum, [optional: true, values: [Module1, Module14]]},
+                   {:role, :enum, [values: [:editor]]}
+                 ],
+                 identity_columns: ["user_id", "entity_type", "entity_id", "role"],
+                 relationships: [
+                   {:granted_by, Module14, [optional: true]},
+                   {:user, Module14, []}
+                 ]
+               }
+    end
+
+    test "raises on an enum values placeholder it doesn't know" do
+      shape = %{RoleGrant.fixed_shape() | attributes: [{:role, :enum, [values: :scopes]}]}
+
+      assert_raise ArgumentError, "unknown enum values placeholder :scopes", fn ->
+        RoleGrant.fill_shape(shape, [], [], Module14)
+      end
+    end
+
+    test "raises on a relationship target placeholder it doesn't know" do
+      shape = %{RoleGrant.fixed_shape() | relationships: [{:user, :account_entity, []}]}
+
+      assert_raise ArgumentError, "unknown relationship target placeholder :account_entity", fn ->
+        RoleGrant.fill_shape(shape, [], [], Module14)
+      end
+    end
+  end
+
+  describe "fixed_shape/0" do
+    test "states the store's fields and identity, with placeholders for what the model supplies" do
+      assert RoleGrant.fixed_shape() == %{
+               attributes: [
+                 {:entity_id, :id, [optional: true]},
+                 {:entity_type, :enum, [optional: true, values: :entity_types]},
+                 {:role, :enum, [values: :roles]}
+               ],
+               identity: [:user, :entity_type, :entity_id, :role],
+               relationships: [
+                 {:granted_by, :user_entity, [optional: true]},
+                 {:user, :user_entity, []}
+               ]
+             }
+    end
+  end
+
   describe "identity_columns/0" do
+    test "spells the fixed shape's identity as columns, in index order" do
+      assert RoleGrant.identity_columns() == ["user_id", "entity_type", "entity_id", "role"]
+    end
+
     # Read from the derived mapping rather than from the mapper's source, so this binds what the
     # database is actually given: the store's unique index is over the identity and nothing else.
     # The applier reads a present grant back by the id these columns derive, which is right only

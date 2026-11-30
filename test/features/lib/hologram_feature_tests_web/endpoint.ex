@@ -14,8 +14,11 @@ defmodule HologramFeatureTestsWeb.Endpoint do
     store: :cookie
   ]
 
-  # Before Hologram.Router, which is what serves the page bundles this delays.
+  # Before Hologram.Router, which is what serves the page bundles and the runtime these delay.
   plug HologramFeatureTestsWeb.Plugs.SlowPageBundle
+  plug HologramFeatureTestsWeb.Plugs.SlowRuntime
+
+  plug HologramFeatureTestsWeb.Plugs.SlowHeadScript
 
   plug HologramFeatureTestsWeb.Plugs.PhoenixReloadFrame
 

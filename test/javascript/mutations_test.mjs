@@ -17,6 +17,7 @@ describe("Mutations", () => {
 
     const batch = {
       actorUserId: "i42",
+      id: "4fXPgrMlrHtYA9xPEmAuCe",
       seq: 7,
       writes: [
         {
@@ -84,6 +85,7 @@ describe("Mutations", () => {
 
       assert.deepStrictEqual(JSON.parse(fetchStub.firstCall.args[1].body), {
         actor_user_id: "i42",
+        batch_id: "4fXPgrMlrHtYA9xPEmAuCe",
         instance_id: "test-instance-id",
         model_hash: "test-model-hash",
         replica_id: "test-replica-id",

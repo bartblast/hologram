@@ -2,11 +2,12 @@ defmodule Hologram.Mutation.DedupTest do
   # Two arrivals of ONE batch, at the same moment, on two sessions - a client that retried before
   # the first answer came back, or two nodes handed the same request.
   #
-  # What makes the answer a single one is the record's primary key: the first arrival claims it
-  # inside its transaction, and the second BLOCKS on that key until the first commits, then finds
-  # the row there and answers from it. Neither half of that can be seen under the sandboxed case,
-  # where every test is one never-committed transaction on one connection - so this test lives in
-  # the scratch tier, with a database of its own and a real session per actor.
+  # What makes the answer a single one is the record's two keys, the replica's number and the batch's
+  # id: the first arrival claims them inside its transaction, and a second sharing either BLOCKS on
+  # it until the first commits, then finds the row there and answers from it. Neither half of that
+  # can be seen under the sandboxed case, where every test is one never-committed transaction on one
+  # connection - so this test lives in the scratch tier, with a database of its own and a real
+  # session per actor.
   #
   # async: false - the tier's modules run one at a time, since each opens raw sessions beside its
   # scratch connection.
@@ -18,6 +19,7 @@ defmodule Hologram.Mutation.DedupTest do
   alias Hologram.Entity.Model
   alias Hologram.Mutation
   alias Hologram.Mutation.Record
+  alias Hologram.Runtime.Serializer
   alias Hologram.Server
   alias Hologram.Test.Fixtures.Mutation.Module8
 
@@ -30,20 +32,41 @@ defmodule Hologram.Mutation.DedupTest do
 
   @confirmed %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}
 
-  defp claim_holder(replica_id, actor_id, test_pid) do
-    fn -> Connection.transaction(fn -> hold_claim(replica_id, actor_id, test_pid) end) end
+  defp batch(opts \\ []) do
+    %{
+      "batch_id" => Keyword.get(opts, :batch_id, Entity.generate_id()),
+      "instance_id" => "i1",
+      "replica_id" => Keyword.get(opts, :replica_id, Entity.generate_id()),
+      "model_hash" => Model.hash(),
+      "seq" => Keyword.get(opts, :seq, 1),
+      # A batch of no writes: what is under test is the claim rather than anything the writes do, so
+      # nothing here needs an entity table.
+      "writes" => Keyword.get(opts, :writes, [])
+    }
   end
 
-  defp hold_claim(replica_id, actor_id, test_pid) do
-    Record.claim!(replica_id, 1, actor_id, Model.hash())
+  defp claim_holder(batch, actor_id, test_pid) do
+    fn -> Connection.transaction(fn -> hold_claim(batch, actor_id, test_pid) end) end
+  end
+
+  # A virgin database claims itself: both schemas, every system table and the marker.
+  defp claim_database(scratch) do
+    route(scratch, fn ->
+      Connection.transaction(fn -> SchemaReconciler.ensure_managed!(@context) end)
+    end)
+  end
+
+  defp find(batch), do: Record.find(batch["replica_id"], batch["seq"], batch["batch_id"])
+
+  defp hold_claim(batch, actor_id, test_pid) do
+    Record.claim!(batch["replica_id"], batch["seq"], batch["batch_id"], actor_id, Model.hash())
 
     send(test_pid, :claimed)
 
     receive do
-      :go -> :ok
+      :go -> Record.complete!(batch["replica_id"], batch["seq"], @confirmed)
+      :roll_back -> Connection.rollback(:gave_up)
     end
-
-    Record.complete!(replica_id, 1, @confirmed)
   end
 
   defp on_own_session(scratch_opts, fun) do
@@ -59,52 +82,34 @@ defmodule Hologram.Mutation.DedupTest do
     count
   end
 
+  defp rejected(index, reason) do
+    %{"reason" => Serializer.serialize!(reason), "status" => "rejected", "write" => index}
+  end
+
+  defp start_arrival(batch, scratch_opts, user_id \\ nil) do
+    Task.async(fn ->
+      on_own_session(scratch_opts, fn -> Mutation.run(batch, %Server{user_id: user_id}) end)
+    end)
+  end
+
   # The first arrival, holding its claim open until the test lets it finish - so the second really
   # does meet a claim in flight rather than one already committed.
-  defp start_first_arrival(replica_id, scratch_opts, test_pid, actor_id \\ nil) do
+  defp start_first_arrival(batch, scratch_opts, test_pid, actor_id \\ nil) do
     Task.async(fn ->
-      on_own_session(scratch_opts, claim_holder(replica_id, actor_id, test_pid))
+      on_own_session(scratch_opts, claim_holder(batch, actor_id, test_pid))
     end)
   end
 
-  # Refused while being read, so it never takes a claim of its own and goes straight to keeping the
-  # refusal, which is where it meets the first arrival's claim.
-  defp start_refused_arrival(replica_id, scratch_opts, user_id) do
-    envelope = %{
-      "instance_id" => "i1",
-      "replica_id" => replica_id,
-      "model_hash" => Model.hash(),
-      "seq" => 1,
-      "writes" => [
-        %{
-          "op" => "create",
-          "type" => inspect(Module8),
-          "id" => "not-an-entity-id",
-          "data" => %{"title" => "x"},
-          "stamp" => System.os_time(:millisecond) * 1024
-        }
-      ]
+  # Refused while being read, so a batch of it never takes a claim of its own and goes straight to
+  # keeping the refusal, which is where it meets the first arrival's claim.
+  defp unread_write do
+    %{
+      "op" => "create",
+      "type" => inspect(Module8),
+      "id" => "not-an-entity-id",
+      "data" => %{"title" => "x"},
+      "stamp" => System.os_time(:millisecond) * 1024
     }
-
-    Task.async(fn ->
-      on_own_session(scratch_opts, fn -> Mutation.run(envelope, %Server{user_id: user_id}) end)
-    end)
-  end
-
-  # A batch of no writes: nothing here needs an entity table, and what is under test is the claim
-  # rather than anything the writes do.
-  defp start_second_arrival(replica_id, scratch_opts) do
-    envelope = %{
-      "instance_id" => "i1",
-      "replica_id" => replica_id,
-      "model_hash" => Model.hash(),
-      "seq" => 1,
-      "writes" => []
-    }
-
-    Task.async(fn ->
-      on_own_session(scratch_opts, fn -> Mutation.run(envelope, %Server{}) end)
-    end)
   end
 
   # A poller and a session parked on a lock look the same to a task that has not returned, so the
@@ -131,21 +136,22 @@ defmodule Hologram.Mutation.DedupTest do
     end)
   end
 
+  setup %{scratch: scratch} do
+    claim_database(scratch)
+
+    :ok
+  end
+
   test "a concurrent duplicate waits for the first arrival and answers from its record", %{
     scratch: scratch,
     scratch_opts: scratch_opts
   } do
-    # A virgin database claims itself: both schemas, every system table and the marker.
-    route(scratch, fn ->
-      Connection.transaction(fn -> SchemaReconciler.ensure_managed!(@context) end)
-    end)
+    batch = batch()
 
-    replica_id = Entity.generate_id()
-
-    first = start_first_arrival(replica_id, scratch_opts, self())
+    first = start_first_arrival(batch, scratch_opts, self())
     assert_receive :claimed, 5_000
 
-    second = start_second_arrival(replica_id, scratch_opts)
+    second = start_arrival(batch, scratch_opts)
 
     wait_for_blocked_claim(scratch_opts)
 
@@ -155,11 +161,102 @@ defmodule Hologram.Mutation.DedupTest do
 
     assert Task.await(second) == {:ok, @confirmed}
 
-    assert route(scratch, fn -> Record.find(replica_id, 1) end) == %{
+    assert route(scratch, fn -> find(batch) end) == %{
              actor_id: nil,
+             matched_by: :batch_id,
+             replica_id: batch["replica_id"],
              result: @confirmed
            }
 
+    assert route(scratch, fn -> record_row_count() end) == 1
+  end
+
+  test "a resend under another replica waits for the first arrival and answers from its record",
+       %{
+         scratch: scratch,
+         scratch_opts: scratch_opts
+       } do
+    batch = batch()
+    resent = batch(batch_id: batch["batch_id"], seq: 7)
+
+    first = start_first_arrival(batch, scratch_opts, self())
+    assert_receive :claimed, 5_000
+
+    second = start_arrival(resent, scratch_opts)
+
+    wait_for_blocked_claim(scratch_opts)
+
+    send(first.pid, :go)
+
+    assert Task.await(first) == {:ok, :ok}
+    assert Task.await(second) == {:ok, Map.put(@confirmed, "other_replica", true)}
+
+    assert route(scratch, fn -> find(resent) end).replica_id == batch["replica_id"]
+    assert route(scratch, fn -> record_row_count() end) == 1
+  end
+
+  test "a resend under another replica is applied when the first arrival rolls back", %{
+    scratch: scratch,
+    scratch_opts: scratch_opts
+  } do
+    batch = batch()
+    resent = batch(batch_id: batch["batch_id"], seq: 7)
+
+    first = start_first_arrival(batch, scratch_opts, self())
+    assert_receive :claimed, 5_000
+
+    second = start_arrival(resent, scratch_opts)
+
+    wait_for_blocked_claim(scratch_opts)
+
+    send(first.pid, :roll_back)
+
+    assert Task.await(first) == {:error, :gave_up}
+    assert Task.await(second) == {:ok, @confirmed}
+
+    assert route(scratch, fn -> find(resent) end).replica_id == resent["replica_id"]
+    assert route(scratch, fn -> record_row_count() end) == 1
+  end
+
+  test "another actor's resend waits for the first arrival and is refused", %{
+    scratch_opts: scratch_opts
+  } do
+    batch = batch()
+    resent = batch(batch_id: batch["batch_id"], seq: 7)
+
+    first = start_first_arrival(batch, scratch_opts, self(), Entity.generate_id())
+    assert_receive :claimed, 5_000
+
+    second = start_arrival(resent, scratch_opts)
+
+    wait_for_blocked_claim(scratch_opts)
+
+    send(first.pid, :go)
+
+    assert Task.await(first) == {:ok, :ok}
+    assert Task.await(second) == {:ok, rejected(nil, :forged_client)}
+  end
+
+  test "another batch under the same number waits for the first arrival and is refused", %{
+    scratch: scratch,
+    scratch_opts: scratch_opts
+  } do
+    batch = batch()
+    other = batch(replica_id: batch["replica_id"])
+
+    first = start_first_arrival(batch, scratch_opts, self())
+    assert_receive :claimed, 5_000
+
+    second = start_arrival(other, scratch_opts)
+
+    wait_for_blocked_claim(scratch_opts)
+
+    send(first.pid, :go)
+
+    assert Task.await(first) == {:ok, :ok}
+    assert Task.await(second) == {:ok, rejected(nil, :number_taken)}
+
+    assert route(scratch, fn -> find(batch) end).result == @confirmed
     assert route(scratch, fn -> record_row_count() end) == 1
   end
 
@@ -167,17 +264,13 @@ defmodule Hologram.Mutation.DedupTest do
     scratch: scratch,
     scratch_opts: scratch_opts
   } do
-    route(scratch, fn ->
-      Connection.transaction(fn -> SchemaReconciler.ensure_managed!(@context) end)
-    end)
-
-    replica_id = Entity.generate_id()
     user_id = Entity.generate_id()
+    batch = batch(writes: [unread_write()])
 
-    landing = start_first_arrival(replica_id, scratch_opts, self(), user_id)
+    landing = start_first_arrival(batch, scratch_opts, self(), user_id)
     assert_receive :claimed, 5_000
 
-    refused = start_refused_arrival(replica_id, scratch_opts, user_id)
+    refused = start_arrival(batch, scratch_opts, user_id)
 
     wait_for_blocked_claim(scratch_opts)
 
@@ -186,11 +279,58 @@ defmodule Hologram.Mutation.DedupTest do
     assert Task.await(landing) == {:ok, :ok}
     assert Task.await(refused) == {:ok, @confirmed}
 
-    assert route(scratch, fn -> Record.find(replica_id, 1) end) == %{
+    assert route(scratch, fn -> find(batch) end) == %{
              actor_id: user_id,
+             matched_by: :batch_id,
+             replica_id: batch["replica_id"],
              result: @confirmed
            }
 
+    assert route(scratch, fn -> record_row_count() end) == 1
+  end
+
+  test "a refused arrival under another replica answers what the record holds when the batch landed",
+       %{scratch: scratch, scratch_opts: scratch_opts} do
+    user_id = Entity.generate_id()
+    batch = batch()
+    resent = batch(batch_id: batch["batch_id"], seq: 7, writes: [unread_write()])
+
+    landing = start_first_arrival(batch, scratch_opts, self(), user_id)
+    assert_receive :claimed, 5_000
+
+    refused = start_arrival(resent, scratch_opts, user_id)
+
+    wait_for_blocked_claim(scratch_opts)
+
+    send(landing.pid, :go)
+
+    assert Task.await(landing) == {:ok, :ok}
+    assert Task.await(refused) == {:ok, Map.put(@confirmed, "other_replica", true)}
+
+    assert route(scratch, fn -> record_row_count() end) == 1
+  end
+
+  test "a refused arrival of another batch under the same number is told the number is taken", %{
+    scratch: scratch,
+    scratch_opts: scratch_opts
+  } do
+    user_id = Entity.generate_id()
+    batch = batch()
+    other = batch(replica_id: batch["replica_id"], writes: [unread_write()])
+
+    landing = start_first_arrival(batch, scratch_opts, self(), user_id)
+    assert_receive :claimed, 5_000
+
+    refused = start_arrival(other, scratch_opts, user_id)
+
+    wait_for_blocked_claim(scratch_opts)
+
+    send(landing.pid, :go)
+
+    assert Task.await(landing) == {:ok, :ok}
+    assert Task.await(refused) == {:ok, rejected(nil, :number_taken)}
+
+    assert route(scratch, fn -> find(batch) end).result == @confirmed
     assert route(scratch, fn -> record_row_count() end) == 1
   end
 end

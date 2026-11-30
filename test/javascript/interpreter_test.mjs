@@ -11180,6 +11180,41 @@ describe("Interpreter", () => {
     );
   });
 
+  it("raiseServerOnlyCallError()", () => {
+    let caught;
+
+    try {
+      Interpreter.raiseServerOnlyCallError(
+        Type.alias("Hologram.DB"),
+        "sql!",
+        [Type.bitstring("select $1"), Type.list([Type.integer(1)])],
+        "String.Chars.Aaa.Bbb.to_string/1",
+      );
+    } catch (e) {
+      caught = e;
+    }
+
+    const message =
+      "String.Chars.Aaa.Bbb.to_string/1 calls Hologram.DB.sql!/2, which runs only on the server, so the browser can't run it. Call it from a command or a job instead, and send the client what it needs through an action.";
+
+    assert.deepStrictEqual(
+      caught.value,
+      Type.struct("UndefinedFunctionError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+        [Type.atom("arity"), Type.integer(2)],
+        [Type.atom("function"), Type.atom("sql!")],
+        [Type.atom("message"), Type.bitstring(message)],
+        [Type.atom("module"), Type.alias("Hologram.DB")],
+        [Type.atom("reason"), Type.atom("function not exported")],
+      ]),
+    );
+
+    assert.equal(
+      boxedErrorMessage(caught),
+      `(UndefinedFunctionError) ${message}`,
+    );
+  });
+
   it("raiseTryClauseError()", () => {
     const term = Type.atom("abc");
 

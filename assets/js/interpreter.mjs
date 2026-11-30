@@ -1335,6 +1335,24 @@ export default class Interpreter {
     Interpreter.raiseError("Hologram.MisuseError", message);
   }
 
+  // Raises in place of a call to a function that runs only on the server, which
+  // no bundle defines (see Hologram.Compiler.CallGraph.server_only_mfas/0). The
+  // caller is the Module.function/arity text of the function making the call,
+  // named in the message because client stacktraces may be off.
+  static raiseServerOnlyCallError(module, functionName, args, caller) {
+    const arity = args.length;
+    const callee = `${Interpreter.inspect(module)}.${functionName}/${arity}`;
+    const message = `${caller} calls ${callee}, which runs only on the server, so the browser can't run it. Call it from a command or a job instead, and send the client what it needs through an action.`;
+
+    Interpreter.#raiseFieldBearingError("UndefinedFunctionError", [
+      [Type.atom("arity"), Type.integer(arity)],
+      [Type.atom("function"), Type.atom(functionName)],
+      [Type.atom("message"), Type.bitstring(message)],
+      [Type.atom("module"), module],
+      [Type.atom("reason"), Type.atom("function not exported")],
+    ]);
+  }
+
   static raiseTryClauseError(term) {
     Interpreter.#raiseFieldBearingError("TryClauseError", [
       [Type.atom("term"), term],

@@ -6,6 +6,7 @@ defmodule Hologram.DB.OplogTest do
   alias Hologram.Auth.Context
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
+  alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
   alias Hologram.Mutation.Ref
   alias Hologram.Test.Fixtures.Entity.Module14
@@ -21,6 +22,11 @@ defmodule Hologram.DB.OplogTest do
       Connection.query(~s|SELECT "hologram_system"."next_seq"()|)
 
     seq
+  end
+
+  defp delete_model_row do
+    {:ok, %Postgrex.Result{num_rows: 1}} =
+      Connection.query(~s|DELETE FROM "hologram_system"."model" WHERE "hash" = $1|, [Model.hash()])
   end
 
   # Whether this connection holds the serial lock, shared. An advisory key of 64 bits shows in
@@ -225,6 +231,12 @@ defmodule Hologram.DB.OplogTest do
 
       assert log_id() == nil
     end
+
+    test "raises the error of a pool that turns the read away" do
+      assert_raise DBConnection.ConnectionError, fn ->
+        run_on_refusing_pool(fn -> log_id() end)
+      end
+    end
   end
 
   describe "entry_at/1" do
@@ -364,6 +376,12 @@ defmodule Hologram.DB.OplogTest do
 
       refute holds_place?({seq, tx + 1, inserted_at})
       refute holds_place?({seq, tx, inserted_at + 1})
+    end
+
+    test "raises the error of a pool that turns the read away" do
+      assert_raise DBConnection.ConnectionError, fn ->
+        run_on_refusing_pool(fn -> holds_place?({1, 1, 1}) end)
+      end
     end
   end
 
@@ -591,6 +609,12 @@ defmodule Hologram.DB.OplogTest do
       seq = seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       assert count_after(seq, 10, "seeded") == {0, false}
+    end
+
+    test "raises the error of a pool that turns the read away" do
+      assert_raise DBConnection.ConnectionError, fn ->
+        run_on_refusing_pool(fn -> count_after(0, 10, "seeded") end)
+      end
     end
   end
 
@@ -977,6 +1001,66 @@ defmodule Hologram.DB.OplogTest do
 
       assert [%{model_hash: model_hash}] = rows()
       assert model_hash == Model.hash()
+    end
+
+    test "records the model the values were written under when it isn't recorded" do
+      delete_model_row()
+
+      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+
+      assert append([effect]) == :ok
+
+      assert [%{model_hash: model_hash}] = rows()
+
+      assert ModelHistory.fetch_model(model_hash) ==
+               {:ok,
+                %{
+                  hologram_version: to_string(Application.spec(:hologram, :vsn)),
+                  model: Model.current()
+                }}
+    end
+
+    test "records the model in the caller's transaction" do
+      delete_model_row()
+
+      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+
+      assert {:error, :undo} =
+               Connection.transaction(fn ->
+                 append([effect])
+                 assert {:ok, _fetched} = ModelHistory.fetch_model(Model.hash())
+
+                 Connection.rollback(:undo)
+               end)
+
+      assert ModelHistory.fetch_model(Model.hash()) == :error
+      assert rows() == []
+
+      # The rollback took the row with it, and the next write puts it back.
+      assert append([effect]) == :ok
+      assert {:ok, _fetched} = ModelHistory.fetch_model(Model.hash())
+    end
+
+    test "leaves a recorded model as it is" do
+      {:ok, _result} =
+        Connection.query(
+          ~s|UPDATE "hologram_system"."model" SET "hologram_version" = '0.0.1' WHERE "hash" = $1|,
+          [Model.hash()]
+        )
+
+      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+
+      assert append([effect]) == :ok
+
+      assert {:ok, %{hologram_version: "0.0.1"}} = ModelHistory.fetch_model(Model.hash())
+    end
+
+    test "records no model for no effects" do
+      delete_model_row()
+
+      assert append([]) == :ok
+
+      assert ModelHistory.fetch_model(Model.hash()) == :error
     end
 
     test "records the acting user" do
