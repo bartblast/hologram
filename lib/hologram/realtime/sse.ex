@@ -640,8 +640,13 @@ defmodule Hologram.Realtime.SSE do
 
     resumes = resume? and cursor != nil
 
+    # Read once, so the door and the places name the same number.
+    rebuild_seq = Rebuild.seq()
+
     {check_refused?, resync_reason} =
-      if resumes, do: check_place(cursor, cursor_hash, types_hash), else: {false, nil}
+      if resumes,
+        do: check_place(cursor, cursor_hash, types_hash, rebuild_seq),
+        else: {false, nil}
 
     resumed_cursor = if resumes and resync_reason == nil, do: cursor
 
@@ -652,7 +657,7 @@ defmodule Hologram.Realtime.SSE do
       cursor: resumed_cursor,
       cursor_hash: cursor_hash,
       lens: serving.lens,
-      rebuild_seq: start_rebuild_seq(resumed_cursor, Rebuild.seq()),
+      rebuild_seq: start_rebuild_seq(resumed_cursor, rebuild_seq),
       resync_reason: resync_reason,
       rules: rules,
       synced_types: serving.types,
@@ -708,7 +713,13 @@ defmodule Hologram.Realtime.SSE do
     cursor = start.cursor
     cursor_hash = start.cursor_hash
     types_hash = start.types_hash
-    read_gap = cursor && fn -> Catchup.gap(cursor, user_id, cursor_hash, types_hash) end
+
+    # The higher of the cursor's number and the node's (see `read_sync_start/6`), which a cursor is
+    # below only when it's below the node's.
+    rebuild_seq = start.rebuild_seq
+
+    read_gap =
+      cursor && fn -> Catchup.gap(cursor, user_id, cursor_hash, types_hash, rebuild_seq) end
 
     [
       actor_user_id: user_id,
@@ -718,7 +729,7 @@ defmodule Hologram.Realtime.SSE do
       page: page,
       policy_hash: cursor_hash,
       read_gap: read_gap,
-      rebuild_seq: start.rebuild_seq,
+      rebuild_seq: rebuild_seq,
       replica_id: connection.replica_id,
       synced_types: start[:synced_types],
       types_hash: types_hash
@@ -1247,7 +1258,7 @@ defmodule Hologram.Realtime.SSE do
   # way a first arrival is. Deciding it here rather than in the session puts the answer beside the
   # reload notice it stands next to, both sent before the session's first frame.
   #
-  # Asked without reading what the client missed (see `Hologram.Sync.Catchup.check/3`): a wave of
+  # Asked without reading what the client missed (see `Hologram.Sync.Catchup.check/4`): a wave of
   # clients coming back after a deploy asks this once each, all at once, before any of them waits
   # its turn to be caught up. A few indexed statements, so on the app's own pool rather than
   # queued behind the fills and catch-ups on sync's.
@@ -1260,8 +1271,8 @@ defmodule Hologram.Realtime.SSE do
   # answers the same doors, and has the stream fill it again from nothing when it can't be caught up.
   # A pool that's down exits rather than raises, and stays a crash: it is the supervisor's to
   # restart, where an overloaded pool is a moment to wait out.
-  defp check_place(cursor, cursor_hash, types_hash) do
-    case Catchup.check(cursor, cursor_hash, types_hash) do
+  defp check_place(cursor, cursor_hash, types_hash, rebuild_seq) do
+    case Catchup.check(cursor, cursor_hash, types_hash, rebuild_seq) do
       :ok -> {false, nil}
       {:full_resync, reason} -> {false, reason}
     end

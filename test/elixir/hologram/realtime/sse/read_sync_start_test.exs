@@ -75,11 +75,11 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   # The session reads the gap again for itself, and that read has to answer at the same doors the
   # start read did, under the same rules and types.
   describe "sync_session_opts/4" do
-    defp gap_reader(cursor) do
+    defp gap_reader(cursor, rebuild_seq \\ 0) do
       start = %{
         cursor: cursor,
         cursor_hash: @cursor_hash,
-        rebuild_seq: 0,
+        rebuild_seq: rebuild_seq,
         rules: nil,
         types_hash: types_hash()
       }
@@ -133,6 +133,18 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
         Cursor.encode(place, Oplog.log_id(), "fedcba9876543210fedcba9876543210", types_hash(), 0)
 
       assert gap_reader(cursor).() == {:full_resync, :policy_hash}
+    end
+
+    test "hands the session a gap reader that refuses a place from before the start's rebuild" do
+      cursor = Cursor.encode(seed(), Oplog.log_id(), @cursor_hash, types_hash(), 2)
+
+      assert gap_reader(cursor, 3).() == {:full_resync, :rebuild}
+    end
+
+    test "hands the session a gap reader that reads past a place of the start's rebuild" do
+      cursor = Cursor.encode(seed(), Oplog.log_id(), @cursor_hash, types_hash(), 3)
+
+      assert gap_reader(cursor, 3).() == {:ok, []}
     end
   end
 
@@ -387,16 +399,24 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
                read_sync_start(cursor, nil, @policy_hash, false, true)
     end
 
-    test "is the node's for a client resuming with a lower one" do
+    test "is the node's for a client with a lower one, which is sent everything again" do
       cursor = Cursor.encode(seed(), Oplog.log_id(), @cursor_hash, types_hash(), 2)
 
-      assert {:ok, %{rebuild_seq: 3}} = read_sync_start(cursor, nil, @policy_hash, false, true)
+      assert {:ok, %{cursor: nil, rebuild_seq: 3, resync_reason: :rebuild}} =
+               read_sync_start(cursor, nil, @policy_hash, false, true)
+    end
+
+    test "is the node's for a client resuming with the same one" do
+      cursor = Cursor.encode(seed(), Oplog.log_id(), @cursor_hash, types_hash(), 3)
+
+      assert {:ok, %{cursor: ^cursor, rebuild_seq: 3, resync_reason: nil}} =
+               read_sync_start(cursor, nil, @policy_hash, false, true)
     end
 
     test "is the client's own for one resuming with a higher one" do
       cursor = Cursor.encode(seed(), Oplog.log_id(), @cursor_hash, types_hash(), 5)
 
-      assert {:ok, %{cursor: ^cursor, rebuild_seq: 5}} =
+      assert {:ok, %{cursor: ^cursor, rebuild_seq: 5, resync_reason: nil}} =
                read_sync_start(cursor, nil, @policy_hash, false, true)
     end
   end
@@ -432,6 +452,21 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
 
       assert [line] = log_lines(log)
       assert line =~ "connection not available and request was dropped from queue"
+    end
+
+    # The rebuild a place names is compared before anything is read.
+    test "still tells a client behind the node's rebuild to resync" do
+      seq = Rebuild.seq()
+      on_exit(fn -> Rebuild.put_seq(seq) end)
+
+      Rebuild.put_seq(3)
+
+      cursor = Cursor.encode(seed(), Oplog.log_id(), @cursor_hash, types_hash(), 2)
+
+      assert {:ok, %{check_refused?: false, cursor: nil, resync_reason: :rebuild}} =
+               run_on_refusing_pool(fn ->
+                 read_sync_start(cursor, nil, @policy_hash, false, true)
+               end)
     end
 
     # The rules and types a place names are compared before anything is read.

@@ -136,7 +136,7 @@ defmodule Hologram.Sync.Session do
   passed over: the fill holds it, and its rows can be older than the fill's.
 
   `:read_gap` reads what a returning client missed - absent for one arriving with nothing, in which
-  case every row it may see is sent. It answers what `Hologram.Sync.Catchup.gap/4` answers: the
+  case every row it may see is sent. It answers what `Hologram.Sync.Catchup.gap/5` answers: the
   effects since the client's place, or why it has to be sent everything again. Given the effects,
   the client keeps what it already holds and is told what the gap changed of it. Given a reason,
   the client is sent `{:sync_refill, session, reason}`, the session tells nothing more, and it

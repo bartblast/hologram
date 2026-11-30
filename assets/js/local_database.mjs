@@ -496,8 +496,9 @@ export default class LocalDatabase {
   // the numbers the rows hold: the log they came from is gone, and a log claimed again numbers its
   // saves from the start, so none of them says anything about the numbers that follow. A row kept
   // its number in place of one that waits, and a stored waiting number is taken up only over an
-  // older one, so a number of the lost log left in a row would stay there past the refill. Each row
-  // goes on a copy, since readers hold the rows they were handed.
+  // older one, so a number of the lost log left in a row would stay there past the refill. A wrong
+  // number or point would stay the same way, so a rebuild forgets them too. Each row goes on a copy,
+  // since readers hold the rows they were handed.
   static forgetFinal() {
     LocalDatabase.#finalSeq = null;
     LocalDatabase.#logId = null;
@@ -523,9 +524,9 @@ export default class LocalDatabase {
     }
   }
 
-  // Forgets the verdicts every held row carries: they were worked out under rules the server no
-  // longer enforces, and rules that differ only in what the browser never sees name their
-  // verdicts by the same keys. A row the fill sends again brings the new ones with it, and until
+  // Forgets the verdicts every held row carries: they were, or can have been, worked out under rules
+  // the server no longer enforces, and rules that differ only in what the browser never sees name
+  // their verdicts by the same keys. Or they can be among what a rebuild repairs. A row the fill sends again brings the new ones with it, and until
   // then its operations answer as for a row that came with none. Each row goes on a copy, since
   // readers hold the rows they were handed.
   static forgetVerdicts() {
