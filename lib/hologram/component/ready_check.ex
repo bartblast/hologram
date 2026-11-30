@@ -50,19 +50,17 @@ defmodule Hologram.Component.ReadyCheck do
     :ok
   end
 
-  # A name that is no derived field, like a prop's, is left alone.
-  defp always_ready?(field, entries, props) do
-    case entries do
-      %{^field => entry} ->
-        not may_read_lazy?(entry.type) and
-          Enum.all?(entry.args, fn arg ->
-            arg not in props and
-              (not is_map_key(entries, arg) or always_ready?(arg, entries, props))
-          end)
+  # The names of the derived fields that are always ready. The fields come in the order they can be
+  # computed, so each is told from the ones it reads in a single pass, however many share them.
+  defp always_ready_fields(entries, props) do
+    maybe_unready =
+      Enum.reduce(entries, MapSet.new(props), fn entry, acc ->
+        if may_read_lazy?(entry.type) or Enum.any?(entry.args, &(&1 in acc)),
+          do: MapSet.put(acc, entry.name),
+          else: acc
+      end)
 
-      _no_field ->
-        false
-    end
+    for entry <- entries, entry.name not in maybe_unready, do: entry.name
   end
 
   # The types a row of the given type leads to, directly.
@@ -100,15 +98,15 @@ defmodule Hologram.Component.ReadyCheck do
   end
 
   defp warn_always_ready(module) do
-    entries = Map.new(module.__derived__(), &{&1.name, &1})
-    props = prop_names(module)
+    # A name that is no derived field, like a prop's, is left alone.
+    always_ready = always_ready_fields(module.__derived__(), prop_names(module))
 
     :attributes
     |> module.__info__()
     |> Keyword.get_values(@attribute)
     |> Enum.concat()
     |> Enum.uniq()
-    |> Enum.filter(fn {field, _file} -> always_ready?(field, entries, props) end)
+    |> Enum.filter(fn {field, _file} -> field in always_ready end)
     |> Enum.each(fn {field, file} ->
       IO.warn(
         "ready?(#{inspect(field)}) is always true, because derived field #{inspect(field)} in #{inspect(module)} reads no lazy entity type (sync_mode: :lazy)",

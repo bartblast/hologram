@@ -173,6 +173,24 @@ defmodule Hologram.Component.ReadyCheckTest do
       )
     end
 
+    # Following each field's reads anew would take over a trillion steps.
+    @tag timeout: 20_000
+    test "warns about a field computed from fields that share the ones they read" do
+      declarations =
+        Enum.map_join(3..60, "\n", fn n ->
+          "derived :f#{n}, :string, fn f#{n - 1}, f#{n - 2} -> max(f#{n - 1}, f#{n - 2}) end"
+        end)
+
+      assert_warned(
+        """
+        derived :f1, :string, fn -> "a" end
+        derived :f2, :string, fn -> "b" end
+        #{declarations}
+        """,
+        "f60"
+      )
+    end
+
     test "warns about a field asked about twice once, at the file" do
       {_name, stderr} =
         warnings(
