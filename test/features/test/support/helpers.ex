@@ -58,6 +58,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Entities.Review
   alias HologramFeatureTests.Entities.Shelf
   alias HologramFeatureTests.Entities.Ship
+  alias HologramFeatureTests.Entities.Shoe
   alias HologramFeatureTests.Entities.Shop
   alias HologramFeatureTests.Entities.Slip
   alias HologramFeatureTests.Entities.Squad
@@ -682,6 +683,43 @@ defmodule HologramFeatureTests.Helpers do
     Browser.execute_script(session, script)
 
     await_script(session, "return globalThis.__hologramStoreBlock.readWaiting === true;")
+  end
+
+  @doc """
+  Blocks until the rows of the given entity type in this browser's stored database are exactly the
+  given ones, then returns the `session`. A row a page render carried is stored only once the sync
+  session vouched for it.
+
+  Raises if they aren't after `@max_wait_time`.
+  """
+  @spec await_stored_rows(Wallaby.Session.t(), module, [struct], integer | nil) ::
+          Wallaby.Session.t()
+  def await_stored_rows(session, entity_type, rows, start_time \\ nil) do
+    start_time = start_time || current_time()
+
+    expected_ids =
+      rows
+      |> Enum.map(& &1.id)
+      |> Enum.sort()
+
+    stored_ids =
+      session
+      |> await_durable_writes()
+      |> stored_row_ids(entity_type)
+
+    cond do
+      stored_ids == expected_ids ->
+        session
+
+      timed_out?(start_time) ->
+        raise Wallaby.ExpectationNotMetError,
+              "Timed out waiting for the browser to store the #{inspect(entity_type)} rows " <>
+                "#{inspect(expected_ids)}, it stores #{inspect(stored_ids)}"
+
+      true ->
+        :timer.sleep(50)
+        await_stored_rows(session, entity_type, rows, start_time)
+    end
   end
 
   @doc """
@@ -1446,6 +1484,7 @@ defmodule HologramFeatureTests.Helpers do
         RoleGrant,
         Shelf,
         Ship,
+        Shoe,
         Shop,
         Slip,
         SlowRun,
@@ -1918,6 +1957,44 @@ defmodule HologramFeatureTests.Helpers do
       [{^instance_id, entry}] -> entry
       [] -> nil
     end
+  end
+
+  # The sorted ids of the rows of the given entity type in this browser's stored database.
+  defp stored_row_ids(session, entity_type) do
+    script = """
+    return indexedDB.databases().then((databases) => new Promise((resolve, reject) => {
+      const name = databases
+        .map((database) => database.name)
+        .find((name) => name.startsWith("hologram."));
+
+      const opening = indexedDB.open(name);
+
+      opening.onerror = () => reject(opening.error);
+
+      opening.onsuccess = () => {
+        const db = opening.result;
+
+        const reading = db
+          .transaction("entities")
+          .objectStore("entities")
+          .getAllKeys();
+
+        reading.onerror = () => reject(reading.error);
+
+        reading.onsuccess = () => {
+          db.close();
+
+          const ids = reading.result
+            .filter(([type]) => type === "#{inspect(entity_type)}")
+            .map(([_type, id]) => id);
+
+          resolve(ids.sort());
+        };
+      };
+    }));
+    """
+
+    script_result(session, script)
   end
 
   defp subscription_count(channel, cid) do
