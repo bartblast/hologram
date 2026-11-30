@@ -613,10 +613,38 @@ defmodule Hologram.Sync.FrameTest do
     end
 
     test "says which presented rows are held" do
-      assert query_payload({:held, %{"MyApp.Task" => ["id_1"], "MyApp.Tag" => []}}) == %{
-               "ids" => %{"MyApp.Tag" => [], "MyApp.Task" => ["id_1"]},
+      ids_by_label = %{"MyApp.Task" => ["id_1"], "MyApp.Tag" => []}
+
+      assert query_payload({:held, ids_by_label, []}) == %{
+               "ids" => ids_by_label,
+               "links" => %{},
                "protocol_version" => 3,
                "scope" => "held"
+             }
+    end
+
+    test "says which links stand among the held rows, by type, relationship and id" do
+      links =
+        for {type, relationship, id, target_id} <- [
+              {"MyApp.Tag", "tasks", "id_2", "id_1"},
+              {"MyApp.Task", "blocked_by", "id_1", "id_4"},
+              {"MyApp.Task", "tags", "id_1", "id_2"},
+              {"MyApp.Task", "tags", "id_1", "id_3"}
+            ] do
+          %{
+            data: %{relationship: relationship, target_id: target_id},
+            id: id,
+            op: :add_relationship,
+            type: type
+          }
+        end
+
+      assert query_payload({:held, %{}, links})["links"] == %{
+               "MyApp.Tag" => %{"tasks" => %{"id_2" => ["id_1"]}},
+               "MyApp.Task" => %{
+                 "blocked_by" => %{"id_1" => ["id_4"]},
+                 "tags" => %{"id_1" => ["id_2", "id_3"]}
+               }
              }
     end
 

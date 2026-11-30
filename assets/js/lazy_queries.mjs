@@ -913,6 +913,7 @@ export default class LazyQueries {
       Tabs.post({
         ids: {},
         kind: "held",
+        links: {},
         records: LocalDatabase.records(current),
       });
     }

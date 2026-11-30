@@ -23,7 +23,7 @@ defmodule Hologram.Sync.Frame do
 
   @type query_scope ::
           {:count, String.t(), non_neg_integer, non_neg_integer | nil}
-          | {:held, %{String.t() => [String.t()]}}
+          | {:held, %{String.t() => [String.t()]}, [map]}
           | {:ready, String.t(), [String.t()], non_neg_integer | nil}
           | {:refused, String.t(), :limit | :raised | :stale}
 
@@ -250,12 +250,13 @@ defmodule Hologram.Sync.Frame do
   `{:count, key, n, applied_seq}` is the answer to a counting query, read with the batches up to the
   number in it.
 
-  `{:held, ids_by_label}` answers the rows a client presented, per entity type as the client spelled
-  its label: the ids of the ones its user may read, which get changes and drops from here on. It is
-  sent before the deltas telling what changed of those rows and of the ones the user may not read,
-  and the deltas state the sets of every row it names, and the pairs naming it under the other rows
-  the client holds - so the client first takes the pairs naming those ids out of its other rows,
-  which can be ones removed while it wasn't told.
+  `{:held, ids_by_label, links}` answers the rows a client presented, per entity type as the client
+  spelled its label: the ids of the ones its user may read, which get changes and drops from here on.
+  The links are the deltas adding each pair under or naming one of those rows, whose both ends the
+  session knows the client to hold. Any other pair naming one of those rows can be one removed while
+  the client wasn't told, so the client takes those out of its rows as it takes the links. It is sent
+  before the deltas telling what changed of those rows and of the ones the user may not read, which
+  state the sets of every row it names, and the links again under a number.
 
   `{:refused, key, reason}` says the query isn't subscribed to: `:stale` for one this build doesn't
   run as the client asked it, `:raised` for one that raised, and `:limit` for one past the number of
@@ -491,6 +492,22 @@ defmodule Hologram.Sync.Frame do
     |> Map.new(fn {type, grouped} -> {type, Enum.map(grouped, &payload(op, &1))} end)
   end
 
+  # The type, the relationship and the row are spelled once for all the rows linked by them.
+  defp group_links(links) do
+    links
+    |> Enum.group_by(& &1.type)
+    |> Map.new(fn {type, of_type} ->
+      by_relationship =
+        of_type
+        |> Enum.group_by(& &1.data.relationship)
+        |> Map.new(fn {relationship, deltas} ->
+          {relationship, Enum.group_by(deltas, & &1.id, & &1.data.target_id)}
+        end)
+
+      {type, by_relationship}
+    end)
+  end
+
   # A tag is named only when there is one: a client reads a missing one as a server that says
   # nothing of whom it serves.
   defp maybe_put_identity_tag(payload, nil), do: payload
@@ -549,7 +566,9 @@ defmodule Hologram.Sync.Frame do
     %{applied_seq: applied_seq, key: key, n: n, scope: :count}
   end
 
-  defp query_payload({:held, ids_by_label}), do: %{ids: ids_by_label, scope: :held}
+  defp query_payload({:held, ids_by_label, links}) do
+    %{ids: ids_by_label, links: group_links(links), scope: :held}
+  end
 
   defp query_payload({:ready, key, ids, applied_seq}) do
     %{applied_seq: applied_seq, ids: ids, key: key, scope: :ready}

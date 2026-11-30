@@ -942,9 +942,11 @@ defmodule Hologram.Sync.Session do
 
   # What the client is told of the rows it presents (see `Hologram.Sync.Pot.verify/5`). It is told
   # first which of them it holds from here on, and always, however few: it can wait for that before
-  # it presents more (see `Hologram.Sync.Frame.encode_query_envelope/2`). A label of no lazy type the
-  # client is sent rows of is passed over. The held ones are added to what the session knows, which
-  # a catch-up's read of what the client holds replaced before this runs.
+  # it presents more (see `Hologram.Sync.Frame.encode_query_envelope/2`). The links that stand at
+  # them go with that, and are told again after it, since that names no number and so claims none of
+  # the client's own batches. A label of no lazy type the client is sent rows of is passed over. The
+  # held ones are added to what the session knows, which a catch-up's read of what the client holds
+  # replaced before this runs.
   #
   # A read can hold batches of this client's the session hasn't told, so the rows handed over claim
   # the number it found, and the session keeps its own (see `reread_type/6`). Each type is read on
@@ -969,10 +971,24 @@ defmodule Hologram.Sync.Session do
     reads = Enum.map(presented, &read_presented(state, &1))
     rows = Enum.flat_map(reads, fn {_presented, rows, _read_seq} -> rows end)
 
-    told = tell_client(state, {:sync_query, {:held, held_ids(labeled, rows)}})
+    read_pairs = &Live.pairs_touching(&1, state.synced_types)
 
-    # Nothing a cut session reads would reach the client.
-    if told.cut, do: told, else: verify_rows(told, presented, reads, rows)
+    {news, links, pot} = Pot.verify(state.pot, rows, presented, read_pairs, state.synced_types)
+
+    link_deltas =
+      Frame.deltas(
+        %{appeared: [], edges: links, patched: [], unsynced: []},
+        state.actor_user_id
+      )
+
+    told =
+      tell_client(
+        %{state | pot: pot},
+        {:sync_query, {:held, held_ids(labeled, rows), link_deltas}}
+      )
+
+    # A cut client hears nothing more.
+    if told.cut, do: told, else: send_presented(told, reads, news)
   end
 
   # The lazy types the client is sent rows of, by the label it names each by, among the given ones.
@@ -1006,13 +1022,11 @@ defmodule Hologram.Sync.Session do
     {presented, rows, read_seq}
   end
 
-  defp verify_rows(state, presented, reads, rows) do
-    read_pairs = &Live.pairs_touching(&1, state.synced_types)
-    {news, pot} = Pot.verify(state.pot, rows, presented, read_pairs, state.synced_types)
+  defp send_presented(state, reads, news) do
     edges_news = %{appeared: [], edges: news.edges, patched: [], unsynced: []}
 
     reads
-    |> Enum.reduce(%{state | pot: pot}, &send_read_rows(&1, news, &2))
+    |> Enum.reduce(state, &send_read_rows(&1, news, &2))
     |> send_frames(edges_news, %{}, state.applied_seq)
     |> send_presented_patches(news.patched)
     |> send_unsent(nil, nil)

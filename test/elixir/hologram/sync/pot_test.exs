@@ -1009,7 +1009,7 @@ defmodule Hologram.Sync.PotTest do
     test "holds a row with the number the client holds, and puts nothing of it" do
       row = %Catalog{id: @id_1, server_created_seq: 3}
 
-      {news, told} = verify_rows(Pot.new(), [row], %{Catalog => %{@id_1 => 3}})
+      {news, _links, told} = verify_rows(Pot.new(), [row], %{Catalog => %{@id_1 => 3}})
 
       assert %{appeared: [], edges: [], hidden: [], unsynced: []} = news
       assert [{%Catalog{id: @id_1}, changes}] = news.patched
@@ -1026,7 +1026,7 @@ defmodule Hologram.Sync.PotTest do
 
       presented = %{Catalog => %{@id_1 => 3, @id_2 => nil, @id_3 => 4}}
 
-      {news, told} = verify_rows(Pot.new(), rows, presented)
+      {news, _links, told} = verify_rows(Pot.new(), rows, presented)
 
       assert Enum.map(news.appeared, & &1.id) == [@id_1, @id_2, @id_3]
       assert news.patched == []
@@ -1034,7 +1034,7 @@ defmodule Hologram.Sync.PotTest do
     end
 
     test "hands over a row with no number though the client has none of it" do
-      {news, _told} =
+      {news, _links, _told} =
         verify_rows(Pot.new(), [%Catalog{id: @id_1}], %{Catalog => %{@id_1 => nil}})
 
       assert [%Catalog{id: @id_1}] = news.appeared
@@ -1049,7 +1049,7 @@ defmodule Hologram.Sync.PotTest do
         pack_pairs(%{})
       end
 
-      {news, told} =
+      {news, _links, told} =
         verify(Pot.new(), [], %{Catalog => %{@id_1 => 3}}, read_pairs, [Catalog])
 
       assert news.unsynced == [{@id_1, Catalog}]
@@ -1063,7 +1063,7 @@ defmodule Hologram.Sync.PotTest do
       pairs = %{@markers => [{@id_1, @id_2}, {@id_1, @id_3}]}
       presented = %{Marker => %{@id_2 => 3, @id_3 => 3}}
 
-      {news, told} =
+      {news, _links, told} =
         verify_rows(pot(%{Marker => [@id_2], Note => [@id_1]}), [], presented, pairs)
 
       assert news.edges == [edge(:del_relationship, Note, @id_1, "markers", @id_2)]
@@ -1081,7 +1081,7 @@ defmodule Hologram.Sync.PotTest do
       presented = %{Marker => %{@id_1 => 3, @id_2 => 5}}
       pairs = %{@near => [{@id_1, @id_2}, {@id_2, @id_1}, {@id_1, @id_3}]}
 
-      {news, _told} = verify_rows(Pot.new(), rows, presented, pairs)
+      {news, _links, _told} = verify_rows(Pot.new(), rows, presented, pairs)
 
       assert [{%Marker{id: @id_1}, changes}] = news.patched
       assert changes == %{near: [%Marker{id: @id_2}], notes: []}
@@ -1092,12 +1092,61 @@ defmodule Hologram.Sync.PotTest do
     test "tells the pairs naming a row, filed under the rows the client holds" do
       rows = [%Marker{id: @id_2, server_created_seq: 3}]
 
-      {news, _told} =
+      {news, _links, _told} =
         verify_rows(pot(%{Note => [@id_1]}), rows, %{Marker => %{@id_2 => 3}}, %{
           @markers => [{@id_1, @id_2}]
         })
 
       assert news.edges == [edge(:add_relationship, Note, @id_1, "markers", @id_2)]
+    end
+
+    test "links the rows presented with each other, whatever number the client holds of them" do
+      rows = [
+        %Marker{id: @id_1, server_created_seq: 3},
+        %Marker{id: @id_2, server_created_seq: 8}
+      ]
+
+      presented = %{Marker => %{@id_1 => 3, @id_2 => 5}}
+      pairs = %{@near => [{@id_1, @id_2}, {@id_2, @id_1}, {@id_1, @id_3}]}
+
+      {_news, links, _told} = verify_rows(Pot.new(), rows, presented, pairs)
+
+      assert links == [
+               edge(:add_relationship, Marker, @id_1, "near", @id_2),
+               edge(:add_relationship, Marker, @id_2, "near", @id_1)
+             ]
+    end
+
+    test "links a row presented with the ones presented before it, both ways" do
+      pairs = %{@near => [{@id_1, @id_2}, {@id_2, @id_1}]}
+      first = [%Marker{id: @id_1, server_created_seq: 3}]
+      second = [%Marker{id: @id_2, server_created_seq: 3}]
+
+      {_news, first_links, told} =
+        verify_rows(Pot.new(), first, %{Marker => %{@id_1 => 3}}, pairs)
+
+      assert first_links == []
+
+      {_news, second_links, _told} = verify_rows(told, second, %{Marker => %{@id_2 => 3}}, pairs)
+
+      assert second_links == [
+               edge(:add_relationship, Marker, @id_1, "near", @id_2),
+               edge(:add_relationship, Marker, @id_2, "near", @id_1)
+             ]
+    end
+
+    test "links a row under the rows the client holds, and no row to drop" do
+      rows = [%Marker{id: @id_2, server_created_seq: 3}]
+      presented = %{Marker => %{@id_2 => 3, @id_3 => 3}}
+      pairs = %{@markers => [{@id_1, @id_2}, {@id_1, @id_3}]}
+
+      {_news, links, _told} =
+        verify_rows(pot(%{Marker => [@id_3], Note => [@id_1]}), rows, presented, pairs)
+
+      assert links == [
+               edge(:add_relationship, Note, @id_1, "markers", @id_2),
+               edge(:add_relationship, Marker, @id_2, "notes", @id_1)
+             ]
     end
 
     test "no longer takes a row it holds as dropped, and keeps the other held rows" do
@@ -1107,17 +1156,18 @@ defmodule Hologram.Sync.PotTest do
         |> Pot.drop(Catalog, [@id_1])
 
       row = %Catalog{id: @id_1, server_created_seq: 3}
-      {_news, told} = verify_rows(pot, [row], %{Catalog => %{@id_1 => 3}})
+      {_news, _links, told} = verify_rows(pot, [row], %{Catalog => %{@id_1 => 3}})
 
       assert Held.ids(told.dropped, Catalog) == []
       assert Held.ids(told.held, Catalog) == [@id_1, @id_2]
     end
 
     test "reads no pairs when nothing is presented" do
-      {news, told} =
+      {news, links, told} =
         verify(Pot.new(), [], %{}, fn _ids -> flunk("read pairs") end, [Catalog])
 
       assert news == %{appeared: [], edges: [], hidden: [], patched: [], unsynced: []}
+      assert links == []
       assert told == Pot.new()
     end
   end

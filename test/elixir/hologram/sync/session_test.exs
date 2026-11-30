@@ -3670,7 +3670,7 @@ defmodule Hologram.Sync.SessionTest do
       ask(session, [{:hold, rows_by_type}])
       assert_receive {:sync_requests_run, ^session, _size}, 1_000
 
-      assert_received {:sync_query, {:held, ids_by_label}}
+      assert_received {:sync_query, {:held, ids_by_label, _links}}
 
       {ids_by_label, flush_deltas()}
     end
@@ -3737,10 +3737,61 @@ defmodule Hologram.Sync.SessionTest do
 
       assert {:messages,
               [
-                {:sync_query, {:held, _ids}},
+                {:sync_query, {:held, _ids, _links}},
                 {:sync_deltas, nil, [%{op: :put_entity}], nil, nil},
                 {:sync_requests_run, ^session, _size}
               ]} = Process.info(self(), :messages)
+    end
+
+    test "says with them which links stand among them, whatever number the client holds" do
+      holder = DB.create!(LazyHolder.new())
+      item = DB.create!(LazyItem.new())
+      :ok = EntityOperations.add_relationship(LazyHolder, holder.id, :items, item.id)
+
+      session = start_lazy_session!(synced_types: [LazyHolder, LazyItem])
+      flush_messages()
+
+      ask(session, [
+        {:hold,
+         %{
+           LazyHolder => [{holder.id, presented_seq(stored(holder))}],
+           LazyItem => [{item.id, nil}]
+         }}
+      ])
+
+      assert_receive {:sync_query, {:held, _ids, links}}
+
+      assert links == [
+               %{
+                 data: %{relationship: "items", target_id: item.id},
+                 id: holder.id,
+                 op: :add_relationship,
+                 type: Codec.encode_enum_value(LazyHolder)
+               },
+               %{
+                 data: %{relationship: "holders", target_id: holder.id},
+                 id: item.id,
+                 op: :add_relationship,
+                 type: Codec.encode_enum_value(LazyItem)
+               }
+             ]
+    end
+
+    test "says with a row its links with the rows it took the client to hold before" do
+      holder = DB.create!(LazyHolder.new())
+      item = DB.create!(LazyItem.new())
+      :ok = EntityOperations.add_relationship(LazyHolder, holder.id, :items, item.id)
+
+      session = start_lazy_session!(synced_types: [LazyHolder, LazyItem])
+      present(session, %{LazyHolder => [{holder.id, nil}]})
+      ask(session, [{:hold, %{LazyItem => [{item.id, nil}]}}])
+
+      assert_receive {:sync_query, {:held, _ids, links}}
+
+      assert Enum.map(links, &{&1.id, &1.data.relationship, &1.data.target_id}) == [
+               {holder.id, "items", item.id},
+               {item.id, "holders", holder.id}
+             ]
     end
 
     test "takes a number past 2^53 by its every digit" do
@@ -3808,7 +3859,7 @@ defmodule Hologram.Sync.SessionTest do
 
       id = row.id
       assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
-      assert_received {:sync_query, {:held, _ids}}
+      assert_received {:sync_query, {:held, _ids, _links}}
       refute Enum.any?(flush_deltas(), &(&1.op == :put_entity))
     end
 

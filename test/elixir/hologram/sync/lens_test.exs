@@ -537,6 +537,28 @@ defmodule Hologram.Sync.LensTest do
              ]
     end
 
+    test "the links among held rows go under the old names of their types and relationships" do
+      lens =
+        resolved!([%{op: :rename_relationship, entity: Module30, from: :likes, to: :follows}])
+
+      links = edge_deltas(:add_relationship, ["follows", "followers"])
+      old_links = edge_deltas(:add_relationship, ["likes", "followers"])
+
+      assert message(lens, {:sync_query, {:held, %{"MyApp.Old" => [@id_1]}, links}}) ==
+               {:sync_query, {:held, %{"MyApp.Old" => [@id_1]}, old_links}}
+    end
+
+    test "leaves out the links of a to-many new since" do
+      lens =
+        resolved!([
+          %{op: :add_relationship, entity: Module30, name: :follows, type: [Module30], opts: []}
+        ])
+
+      links = edge_deltas(:add_relationship, ["follows", "followers"])
+
+      assert message(lens, {:sync_query, {:held, %{}, links}}) == {:sync_query, {:held, %{}, []}}
+    end
+
     test "a to-many new since leaves out its set, its inverse's set and the edges of both" do
       lens =
         resolved!([

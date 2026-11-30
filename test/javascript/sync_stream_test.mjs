@@ -1750,7 +1750,7 @@ describe("SyncStream", () => {
       });
 
       it("stores them as rows the stream vouched for", () => {
-        query({ids: {[TASK]: ["t1", "t3"]}, scope: "held"});
+        query({ids: {[TASK]: ["t1", "t3"]}, links: {}, scope: "held"});
 
         assert.deepStrictEqual(LocalDatabase.carriedEntries(), []);
 
@@ -1765,7 +1765,7 @@ describe("SyncStream", () => {
       });
 
       it("drops the pairs naming them, here and in the store", () => {
-        query({ids: {[TASK]: ["t1"]}, scope: "held"});
+        query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
 
         assert.deepStrictEqual(
           LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
@@ -1779,13 +1779,116 @@ describe("SyncStream", () => {
         assert.equal(animationFrames.length, 1);
       });
 
+      it("keeps the pairs that stand, here and in the store, and adds the ones not here yet", () => {
+        LocalDatabase.replaceFacts(PROJECT, "tasks", "p1", ["t1", "t2", "t4"]);
+
+        query({
+          ids: {[TASK]: ["t1", "t3", "t4"]},
+          links: {[PROJECT]: {tasks: {p1: ["t1", "t3"]}}},
+          scope: "held",
+        });
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
+          new Set(["t1", "t2", "t3"]),
+        );
+
+        assert.deepStrictEqual(persisting.firstCall.args[2], [
+          {id: "p1", relationship: "tasks", targetIds: ["t4"], type: PROJECT},
+        ]);
+      });
+
+      it("stores the links filed under them", () => {
+        LocalDatabase.putRow(PROJECT, {id: "p2"});
+
+        query({
+          ids: {[PROJECT]: ["p2"], [TASK]: ["t1"]},
+          links: {[PROJECT]: {tasks: {p2: ["t1"]}}},
+          scope: "held",
+        });
+
+        const record = persisting.firstCall.args[0].find(({id}) => id === "p2");
+
+        assert.deepStrictEqual(record.facts, {tasks: ["t1"]});
+      });
+
+      it("keeps the pairs that stand both ways among rows of two types", () => {
+        globalThis.Hologram.sync.model[TASK].relationships = {
+          projects: {toMany: true, type: PROJECT},
+        };
+
+        Model.reset();
+
+        LocalDatabase.replaceFacts(TASK, "projects", "t1", ["p1", "p2"]);
+
+        query({
+          ids: {[PROJECT]: ["p1", "p2"], [TASK]: ["t1", "t2"]},
+          links: {
+            [PROJECT]: {tasks: {p1: ["t1"]}},
+            [TASK]: {projects: {t1: ["p1"]}},
+          },
+          scope: "held",
+        });
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
+          new Set(["t1"]),
+        );
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(TASK, "projects", "t1"),
+          new Set(["p1"]),
+        );
+
+        assert.sameDeepMembers(persisting.firstCall.args[2], [
+          {id: "p1", relationship: "tasks", targetIds: ["t2"], type: PROJECT},
+          {id: "t1", relationship: "projects", targetIds: ["p2"], type: TASK},
+        ]);
+      });
+
+      it("keeps a standing pair only the stored copy of a set names", () => {
+        LocalDatabase.restore([
+          {
+            facts: {tasks: ["t1", "t2", "t3", "t4"]},
+            id: "p1",
+            row: {id: "p1"},
+            type: PROJECT,
+            waiting: null,
+          },
+        ]);
+
+        query({
+          ids: {[TASK]: ["t3", "t4"]},
+          links: {[PROJECT]: {tasks: {p1: ["t3"]}}},
+          scope: "held",
+        });
+
+        assert.deepStrictEqual(persisting.firstCall.args[2], [
+          {id: "p1", relationship: "tasks", targetIds: ["t4"], type: PROJECT},
+        ]);
+      });
+
+      it("keeps and adds the links the group tells of", () => {
+        SyncStream.receiveGroupHeld(
+          {[TASK]: ["t1", "t2", "t3"]},
+          {[PROJECT]: {tasks: {p1: ["t1", "t3"]}}},
+          [],
+        );
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
+          new Set(["t1", "t3"]),
+        );
+      });
+
       it("tells the group of them once they are written down, with the rows a page carried", () => {
         const telling = sinon.stub(Tabs, "post");
 
         LocalDatabase.putRow(TASK, {id: "t4"});
 
         const ids = {[TASK]: ["t1", "t3", "t4"]};
-        query({ids, scope: "held"});
+        const links = {[PROJECT]: {tasks: {p1: ["t1"]}}};
+        query({ids, links, scope: "held"});
 
         sinon.assert.calledOnce(telling);
 
@@ -1793,6 +1896,7 @@ describe("SyncStream", () => {
 
         assert.equal(message.kind, "held");
         assert.deepStrictEqual(message.ids, ids);
+        assert.deepStrictEqual(message.links, links);
 
         assert.deepStrictEqual(
           message.records.map(({id, row}) => [id, row]),
@@ -1828,7 +1932,7 @@ describe("SyncStream", () => {
 
         assert.deepStrictEqual(held(), []);
 
-        query({ids: {[TASK]: ["t1", "t4"]}, scope: "held"});
+        query({ids: {[TASK]: ["t1", "t4"]}, links: {}, scope: "held"});
 
         assert.deepStrictEqual(
           held().map(({records}) => records.map(({row}) => row)),
@@ -1866,7 +1970,7 @@ describe("SyncStream", () => {
       });
 
       it("drops the pairs naming the ones the group tells of, and stores nothing", () => {
-        SyncStream.receiveGroupHeld({[TASK]: ["t1"]}, []);
+        SyncStream.receiveGroupHeld({[TASK]: ["t1"]}, {}, []);
 
         assert.deepStrictEqual(
           LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
@@ -1881,7 +1985,7 @@ describe("SyncStream", () => {
       it("tells the next page of rows can go out", () => {
         const answering = sinon.stub(LazyQueries, "held");
 
-        query({ids: {[TASK]: ["t1"]}, scope: "held"});
+        query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
 
         sinon.assert.calledOnceWithExactly(answering, {[TASK]: ["t1"]});
       });
@@ -1889,7 +1993,7 @@ describe("SyncStream", () => {
       it("stores nothing when none is held, and still lets the next page go out", () => {
         const answering = sinon.stub(LazyQueries, "held");
 
-        query({ids: {}, scope: "held"});
+        query({ids: {}, links: {}, scope: "held"});
 
         sinon.assert.notCalled(persisting);
         sinon.assert.calledOnceWithExactly(answering, {});

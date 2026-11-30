@@ -433,7 +433,11 @@ export default class Tabs {
       // its own session will say.
       case "held":
         if (!Tabs.leader) {
-          SyncStream.receiveGroupHeld(message.ids, message.records);
+          SyncStream.receiveGroupHeld(
+            message.ids,
+            message.links,
+            message.records,
+          );
         }
 
         return;

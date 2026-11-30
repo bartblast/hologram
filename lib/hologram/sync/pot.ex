@@ -362,9 +362,10 @@ defmodule Hologram.Sync.Pot do
 
   @doc """
   Returns what a client presenting rows of lazy types it kept is told of them, given what the session
-  knows of it, and what the session knows once the client is told. The rows presented are given as
-  the number the client holds of each (see `row_seq/1`), nil for none, by id, per entity type. The
-  given rows are the ones of them the user may read, read by their ids without sets.
+  knows of it, with the links that stand at them, and what the session knows once the client is told.
+  The rows presented are given as the number the client holds of each (see `row_seq/1`), nil
+  for none, by id, per entity type. The given rows are the ones of them the user may read, read by
+  their ids without sets.
 
   Every row the user may read is held from here on. One whose number is the one the client holds
   is the row as the client holds it, so it is patched with its sets alone, which move without the
@@ -376,6 +377,9 @@ defmodule Hologram.Sync.Pot do
   told to drop alone, and isn't kept among the dropped: the client named its id, and telling the
   pairs naming it would answer a guess. The pairs are read with the given function (see
   `reread/5`), for the rows the user may read and the held ones to drop.
+
+  The links are the pairs filed under or naming a row the user may read whose both ends the client
+  holds, each as an addition. The news states them too, some in the sets of the rows.
   """
   @spec verify(
           t,
@@ -383,7 +387,7 @@ defmodule Hologram.Sync.Pot do
           %{module => %{String.t() => non_neg_integer | nil}},
           (%{module => list(String.t())} -> %{{module, atom, module} => binary}),
           list(module)
-        ) :: {news, t}
+        ) :: {news, list(map), t}
   def verify(pot, rows, presented, read_pairs, synced_types) do
     readable = Enum.sort_by(rows, &{&1.__struct__, &1.id})
     readable_keys = MapSet.new(readable, &{&1.__struct__, &1.id})
@@ -407,18 +411,18 @@ defmodule Hologram.Sync.Pot do
     pairs = if moved == %{}, do: %{}, else: read_pairs.(moved)
     lookup = lookup(pairs, [], moved)
 
+    arrivals = arrival_edges(readable, lookup, told.held, readable_keys)
+
     edges =
-      readable
-      |> arrival_edges(lookup, told.held, readable_keys)
+      arrivals
       |> Enum.concat(departure_edges(dropped, lookup, told.held, readable_keys))
       |> Enum.uniq()
       |> Enum.sort()
 
     synced = MapSet.new(synced_types)
 
-    {same, moved_on} =
-      readable
-      |> Enum.map(fn row ->
+    told_rows =
+      Enum.map(readable, fn row ->
         names = Fill.synced_set_names(row.__struct__, synced)
 
         told_row =
@@ -428,11 +432,20 @@ defmodule Hologram.Sync.Pot do
 
         {told_row, names}
       end)
-      |> Enum.split_with(fn {row, _names} ->
+
+    {same, moved_on} =
+      Enum.split_with(told_rows, fn {row, _names} ->
         seq = presented[row.__struct__][row.id]
 
         seq != nil and seq == row_seq(row)
       end)
+
+    links =
+      told_rows
+      |> Enum.flat_map(&set_edges/1)
+      |> Enum.concat(arrivals)
+      |> Enum.uniq()
+      |> Enum.sort()
 
     news = %{
       appeared: Enum.map(moved_on, fn {row, _names} -> row end),
@@ -442,7 +455,7 @@ defmodule Hologram.Sync.Pot do
       unsynced: unsynced
     }
 
-    {news, told}
+    {news, links, told}
   end
 
   # The pairs filed under the rows the client holds that name a row it is handed: none was told
@@ -690,6 +703,16 @@ defmodule Hologram.Sync.Pot do
         packed = Map.get(lookup.pairs, {entity_type, name, target_type}, "")
 
         {target_type, PackedIds.rights_of(packed, id)}
+    end
+  end
+
+  # The pairs the given sets of a row state.
+  defp set_edges({row, set_names}) do
+    for name <- set_names, member <- Map.fetch!(row, name) do
+      fact =
+        {row.__struct__, row.id, Atom.to_string(name), member.__struct__, member.id}
+
+      edge(fact, :add_relationship)
     end
   end
 

@@ -561,7 +561,10 @@ export default class LocalDatabase {
   // none and queues each pair to be taken out of the stored set alone (see
   // `takeStoredFactRemovals`). The holder held here can come from a page older than its stored
   // record, and such a pair is no reason to write it over that record.
-  static deleteFactsNaming(type, ids, {writeHolders = true} = {}) {
+  //
+  // The pairs of `kept`, as holder type -> relationship -> holder id -> a list of target ids, stay,
+  // in the stored sets too.
+  static deleteFactsNaming(type, ids, {kept = {}, writeHolders = true} = {}) {
     if (ids.size === 0) {
       return [];
     }
@@ -575,9 +578,14 @@ export default class LocalDatabase {
         // Read through the set rather than through the dropped ids, which can be many more than
         // a set holds.
         for (const name of names) {
+          const keptIds = new Set(kept[holderType]?.[name]?.[holderId]);
+
+          const isDropped = (targetId) =>
+            ids.has(targetId) && !keptIds.has(targetId);
+
           const named = Array.from(
             LocalDatabase.baseTargetIds(holderType, name, holderId),
-          ).filter((targetId) => ids.has(targetId));
+          ).filter(isDropped);
 
           for (const targetId of named) {
             LocalDatabase.deleteFact(holderType, name, holderId, targetId);
@@ -588,7 +596,7 @@ export default class LocalDatabase {
             holderType,
             name,
             holderId,
-            ids,
+            isDropped,
             writeHolders ? [] : named,
           );
         }
@@ -1625,15 +1633,19 @@ export default class LocalDatabase {
     );
   }
 
-  // Queues the given ids taken out of a set here, and those of the given ids only its stored copy
-  // names, to be taken out of the stored set when the frame is stored.
-  static #queueStoredRemoval(type, relationship, sourceId, ids, removedIds) {
+  // Queues the given ids taken out of a set here, and the dropped ones only its stored copy names, to
+  // be taken out of the stored set when the frame is stored.
+  static #queueStoredRemoval(
+    type,
+    relationship,
+    sourceId,
+    isDropped,
+    removedIds,
+  ) {
     const storedOnly =
       LocalDatabase.#storedOnlyFacts[type]?.[relationship]?.[sourceId];
 
-    const storedOnlyIds = Array.from(storedOnly ?? []).filter((id) =>
-      ids.has(id),
-    );
+    const storedOnlyIds = Array.from(storedOnly ?? []).filter(isDropped);
 
     for (const id of storedOnlyIds) {
       storedOnly.delete(id);

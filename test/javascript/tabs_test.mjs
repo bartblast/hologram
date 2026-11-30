@@ -4178,6 +4178,7 @@ describe("Tabs", () => {
         assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "new");
         assert.equal(heard.length, 1);
         assert.deepStrictEqual(heard[0].ids, {});
+        assert.deepStrictEqual(heard[0].links, {});
         assert.equal(heard[0].records[0].row.title, "new");
         sinon.assert.notCalled(posting);
       });
@@ -4314,6 +4315,7 @@ describe("Tabs", () => {
         await say(channel, {
           ids: {},
           kind: "held",
+          links: {},
           records: [
             {facts: {}, id: "t1", row: {id: "t1"}, type: TASK, waiting: null},
           ],
@@ -4643,6 +4645,7 @@ describe("Tabs", () => {
         await say(channel, {
           ids: {[TASK]: ["t1", "t2", "t3"]},
           kind: "held",
+          links: {},
           records: [record("t1"), record("t2"), record("t3")],
         });
 
@@ -4686,6 +4689,7 @@ describe("Tabs", () => {
       await say(channel, {
         ids: {},
         kind: "held",
+        links: {},
         records: [
           {facts: {}, id: "t1", row: {id: "t1"}, type: TASK, waiting: null},
         ],
