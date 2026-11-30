@@ -103,6 +103,64 @@ describe("Client", () => {
       );
     });
 
+    describe("with a data layer", () => {
+      let originalDataLayer;
+
+      beforeEach(() => {
+        originalDataLayer = Hologram.dataLayer;
+
+        ComponentRegistry.putEntry(
+          target,
+          componentRegistryEntryFixture({module: module}),
+        );
+      });
+
+      afterEach(() => {
+        Hologram.dataLayer = originalDataLayer;
+      });
+
+      it("names the identity the tab follows and its model", () => {
+        Hologram.dataLayer = {
+          commandIdentity: () => ({
+            identityTag: "1.tag-1",
+            modelHash: "model-1",
+          }),
+        };
+
+        const result = Client.buildCommandPayload(command);
+
+        const expected = Type.map([
+          [Type.atom("identity_tag"), Type.bitstring("1.tag-1")],
+          [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+          [Type.atom("model_hash"), Type.bitstring("model-1")],
+          [Type.atom("module"), module],
+          [Type.atom("name"), name],
+          [Type.atom("params"), params],
+          [Type.atom("sub_receipts"), Type.list([])],
+          [Type.atom("target"), target],
+        ]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("names neither when the tab follows no identity", () => {
+        Hologram.dataLayer = {commandIdentity: () => null};
+
+        const result = Client.buildCommandPayload(command);
+
+        const expected = Type.map([
+          [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+          [Type.atom("module"), module],
+          [Type.atom("name"), name],
+          [Type.atom("params"), params],
+          [Type.atom("sub_receipts"), Type.list([])],
+          [Type.atom("target"), target],
+        ]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+    });
+
     it("throws error when target component is not registered", () => {
       // Don't register the component, so it will not be found
 
@@ -1135,7 +1193,10 @@ describe("Client", () => {
         originalDataLayer = Hologram.dataLayer;
         catchingUp = sinon.spy();
 
-        Hologram.dataLayer = {catchUpIdentity: catchingUp};
+        Hologram.dataLayer = {
+          catchUpIdentity: catchingUp,
+          commandIdentity: () => null,
+        };
       });
 
       afterEach(() => {
@@ -1147,6 +1208,7 @@ describe("Client", () => {
 
         Hologram.dataLayer = {
           catchUpIdentity: () => (tagSeen = IdentityTracker.tag),
+          commandIdentity: () => null,
         };
 
         sinon.stub(globalThis, "fetch").resolves(reply());
@@ -1169,6 +1231,7 @@ describe("Client", () => {
         Hologram.dataLayer = {
           catchUpIdentity: () =>
             (receiptsSeen = App.subscriptionReceiptRegistry.entries.size),
+          commandIdentity: () => null,
         };
 
         sinon.stub(globalThis, "fetch").resolves(

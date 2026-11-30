@@ -740,6 +740,35 @@ describe("DataLayer", () => {
     });
   });
 
+  describe("commandIdentity()", () => {
+    let wasFollowed;
+
+    beforeEach(() => {
+      wasFollowed = SyncStream.followedTag;
+      globalThis.Hologram.sync = {modelHash: "model-1"};
+    });
+
+    afterEach(() => {
+      SyncStream.followedTag = wasFollowed;
+      delete globalThis.Hologram.sync;
+    });
+
+    it("names the identity the tab follows and its model", () => {
+      SyncStream.followedTag = "1.tag-1";
+
+      assert.deepStrictEqual(DataLayer.commandIdentity(), {
+        identityTag: "1.tag-1",
+        modelHash: "model-1",
+      });
+    });
+
+    it("is null when the tab follows none", () => {
+      SyncStream.followedTag = null;
+
+      assert.isNull(DataLayer.commandIdentity());
+    });
+  });
+
   describe("defineManuallyPortedFunctions()", () => {
     // Global module proxies, so each is put back the way it was found: a proxy left behind here
     // would answer for its module in every file that runs after this one.

@@ -43,14 +43,27 @@ export default class Client {
       App.subscriptionReceiptRegistry.entries.values(),
     ).map((triple) => triple.data[2]);
 
-    return Type.map([
+    const entries = [
       [Type.atom("instance_id"), Type.bitstring(App.instanceId)],
       [Type.atom("module"), module],
       [Type.atom("name"), Erlang_Maps["get/2"](Type.atom("name"), command)],
       [Type.atom("params"), Erlang_Maps["get/2"](Type.atom("params"), command)],
       [Type.atom("sub_receipts"), Type.list(subReceipts)],
       [Type.atom("target"), target],
-    ]);
+    ];
+
+    // Sent so the reply can name the identity the session is left with, when the tab follows another
+    // one.
+    const identity = Hologram.dataLayer?.commandIdentity();
+
+    if (identity) {
+      entries.push(
+        [Type.atom("identity_tag"), Type.bitstring(identity.identityTag)],
+        [Type.atom("model_hash"), Type.bitstring(identity.modelHash)],
+      );
+    }
+
+    return Type.map(entries);
   }
 
   static buildPageQueryString(params) {
