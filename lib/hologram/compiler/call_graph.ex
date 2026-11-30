@@ -2961,7 +2961,16 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp remove_module_vertices(%{pid: pid} = call_graph, module) do
     remove_vertices(call_graph, module_vertices(call_graph, module))
-    Agent.cast(pid, fn state -> %{state | modules: MapSet.delete(state.modules, module)} end)
+
+    # A call, not a cast: it returns once the agent has handled it and the cast above, which the same
+    # process sent before it. patch/3 runs this in tasks, and the messages of different processes have
+    # no guaranteed order, so a cast could reach the agent after what a later step of the patch sends.
+    Agent.update(
+      pid,
+      fn state -> %{state | modules: MapSet.delete(state.modules, module)} end,
+      :infinity
+    )
+
     call_graph
   end
 

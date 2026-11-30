@@ -4855,9 +4855,14 @@ defmodule Hologram.Compiler.CallGraphTest do
       graph_before = get_graph(call_graph)
 
       diff = %{added_modules: [], removed_modules: [], edited_modules: modules}
-      patch(call_graph, ir_plt, diff)
 
-      assert get_graph(call_graph) == graph_before
+      # Removing and building each module in one task loses the edges only when the tasks interleave,
+      # so a single patch can pass by chance. Over this many patches, some will interleave.
+      for _index <- 1..100 do
+        patch(call_graph, ir_plt, diff)
+
+        assert get_graph(call_graph) == graph_before
+      end
     end
 
     test "drops an edge between edited modules that the edit takes out", %{
