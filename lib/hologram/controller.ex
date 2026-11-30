@@ -841,8 +841,8 @@ defmodule Hologram.Controller do
   # A batch applies as the session's user, and a tab that hasn't heard of a login yet can still send
   # what the previous user wrote. A visitor's replica token keeps verifying after they sign in, so
   # the token can't catch this. This and a stream that hasn't recorded the login answer 409 rather
-  # than 403, since a 403 makes the client replace its pair, and a batch resent under a new pair
-  # has no record on the server to be answered from.
+  # than 403, since a 403 makes the client replace its replica id and token, and neither of these
+  # two is about them.
   defp batch_of_session_user?(conn) do
     session_owner =
       conn
