@@ -398,6 +398,8 @@ defmodule Hologram.Mutation do
   # cannot vouch for refuses the batch and names the write that carried it. The batch's record is
   # asked first: a resend can meet a server whose clock is behind that of the one that applied it,
   # and refusing it there would tell the browser that a change already saved was lost.
+  # Not covered: a resend that comes while the first send still runs on another server finds no
+  # record yet, so it can be refused for its clock though the first send lands.
   defp check_clocks(writes) do
     writes
     |> Enum.with_index()
