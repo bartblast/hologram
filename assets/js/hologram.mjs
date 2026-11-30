@@ -3011,9 +3011,9 @@ export default class Hologram {
 
       // After the mount, so that the rows the page itself carried are already in. Of a row both
       // hold, the stored record stays, unless the tab leads from the stored place and that place
-      // isn't past the point the page's render read at (see LocalDatabase.restore). Before the
-      // connect, so the stream is greeted with the place this browser had already been brought up
-      // to rather than with nothing.
+      // isn't past the point the page's render read at, in the same log (see
+      // LocalDatabase.restore). Before the connect, so the stream is greeted with the place this
+      // browser had already been brought up to rather than with nothing.
       Hologram.dataLayer?.restore();
 
       // SSE must open AFTER `#mountPage()` because the handshake payload

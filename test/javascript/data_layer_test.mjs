@@ -1047,25 +1047,26 @@ describe("DataLayer", () => {
       });
     });
 
-    it("notes the point the page's render read at", () => {
+    it("notes the point the page's render read at, with the log it is in", () => {
       const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
 
       DataLayer.ingestMountData({
         actorUserId: null,
+        syncLogId: "log-1",
         syncPoint: "42",
         syncRows: {},
       });
 
-      sinon.assert.calledOnceWithExactly(noting, "42");
+      sinon.assert.calledOnceWithExactly(noting, "42", "log-1");
       sinon.assert.callOrder(noting, applying);
     });
 
-    it("notes no point for a page that carried none", () => {
+    it("notes no point and no log for a page that carried none", () => {
       const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
 
       DataLayer.ingestMountData({actorUserId: null, syncRows: {}});
 
-      sinon.assert.calledOnceWithExactly(noting, null);
+      sinon.assert.calledOnceWithExactly(noting, null, null);
     });
 
     describe("the log the page names", () => {
@@ -2004,13 +2005,14 @@ describe("DataLayer", () => {
           );
 
         followToSecondUser({userRow});
-        LocalDatabase.noteCarriedPoint("100");
+        LocalDatabase.noteCarriedPoint("100", "log-1");
 
         LocalDatabase.restore(
           [{facts: {}, id: "entity-2", row: stored, type: "MyApp.User"}],
           null,
-          "50.7.1700000000000000",
+          "50.7.1700000000000000.log-1.p0.t0",
           true,
+          "log-1",
         );
 
         assert.deepStrictEqual(
@@ -2704,11 +2706,12 @@ describe("DataLayer", () => {
         DataLayer.ingestMountData({
           actorUserId: "u2",
           identityPeriod: IdentityTracker.period,
+          syncLogId: "log-1",
           syncPoint: "42",
           syncRows: {},
         });
 
-        sinon.assert.calledOnceWithExactly(noting, "42");
+        sinon.assert.calledOnceWithExactly(noting, "42", "log-1");
         sinon.assert.callOrder(resetting, noting);
       });
 
@@ -4241,7 +4244,8 @@ describe("DataLayer", () => {
         putMeta(transaction, {
           actorUserId: "u1",
           clock: 0,
-          cursor: "12.7.1700000000000000",
+          cursor: "12.7.1700000000000000.log-1.p0.t0",
+          logId: "log-1",
           "replica:u1": {id: "replica-1", token: "token-1"},
           seq: 0,
         });
@@ -4269,6 +4273,7 @@ describe("DataLayer", () => {
       DataLayer.ingestMountData({
         actorUserId: "u1",
         identityPeriod: IdentityTracker.period,
+        syncLogId: "log-1",
         syncPoint: "20",
         syncRows: {put_entity: {[TASK]: [{id: "t1", title: "the page's"}]}},
       });
@@ -4280,6 +4285,52 @@ describe("DataLayer", () => {
       assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "stored");
     });
 
+    // The stored place isn't past the page's point either way, and compares with it only in its own
+    // log.
+    for (const [kept, logId] of [
+      ["the page's", "log-1"],
+      ["the stored", "log-2"],
+    ]) {
+      it(`keeps ${kept} copy over a store of ${logId}, leading from it with a page of log-1`, async () => {
+        await writeStore((transaction) => {
+          putMeta(transaction, {
+            actorUserId: "u1",
+            clock: 0,
+            cursor: `12.7.1700000000000000.${logId}.p0.t0`,
+            logId,
+            "replica:u1": {id: "replica-1", token: "token-1"},
+            seq: 0,
+          });
+
+          transaction.objectStore("entities").put({
+            facts: {},
+            id: "t1",
+            row: {id: "t1", title: "the stored"},
+            type: TASK,
+          });
+        });
+
+        await DataLayer.boot({
+          readActorUserId: () => "u1",
+          replica: {id: "replica-2", token: "token-2"},
+        });
+
+        assert.isTrue(Tabs.leadsFromStore());
+
+        DataLayer.ingestMountData({
+          actorUserId: "u1",
+          identityPeriod: IdentityTracker.period,
+          syncLogId: "log-1",
+          syncPoint: "20",
+          syncRows: {put_entity: {[TASK]: [{id: "t1", title: "the page's"}]}},
+        });
+
+        DataLayer.restore();
+
+        assert.equal(LocalDatabase.baseRow(TASK, "t1").title, kept);
+      });
+    }
+
     // The tab files a move between its follow and its join. The tab leading the new user's group
     // sends it, and stores the frame and the landed mark before this tab reads, but the answer
     // reaches this tab only after its restore.
@@ -4288,7 +4339,7 @@ describe("DataLayer", () => {
         putMeta(transaction, {
           actorUserId: "u2",
           clock: 0,
-          cursor: "10.7.1700000000000000",
+          cursor: "10.7.1700000000000000.log-1.p0.t0",
           "replica:u2": {id: "replica-2", token: "token-2"},
           seq: 6,
         }),
@@ -4313,7 +4364,7 @@ describe("DataLayer", () => {
         const [filed] = Batches.pending;
 
         await writeStore((transaction) => {
-          putMeta(transaction, {cursor: "12.7.1700000000000000"});
+          putMeta(transaction, {cursor: "12.7.1700000000000000.log-1.p0.t0"});
 
           transaction
             .objectStore("queue")

@@ -1094,8 +1094,9 @@ export default class Durability {
   // are about to complete - refused, nothing would bring that half back.
   //
   // SYNCHRONOUS, and called after the page has mounted rather than before. After, because the rows
-  // the page itself carried go in first, and whether the tab leads from the stored place and where
-  // that place is settle which copy of a row both hold stays (see LocalDatabase.restore).
+  // the page itself carried go in first, and whether the tab leads from the stored place, where that
+  // place is and in which log settle which copy of a row both hold stays (see
+  // LocalDatabase.restore).
   // Synchronous, because everything the mount leads to runs in one continuation, which is what puts
   // this ahead of the first local write without anything having to race.
   //

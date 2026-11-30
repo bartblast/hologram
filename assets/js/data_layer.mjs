@@ -704,11 +704,11 @@ export default class DataLayer {
       LocalDatabase.actorUserId = mountData.actorUserId;
       LocalDatabase.actorEntityId = mountData.actorEntityId ?? null;
 
-      // After the follow above, whose reset would clear it: the store read judges the page's rows
-      // by the point its render read at (see LocalDatabase.restore).
-      LocalDatabase.noteCarriedPoint(mountData.syncPoint ?? null);
-
       const logId = mountData.syncLogId ?? null;
+
+      // After the follow above, whose reset would clear it: the store read judges the page's rows
+      // by the point its render read at and the log it is in (see LocalDatabase.restore).
+      LocalDatabase.noteCarriedPoint(mountData.syncPoint ?? null, logId);
 
       // Only while no log is known. A page can be of an older log than the one the tab holds, so a
       // known log is never left on its word: its rows go in without their numbers. With no log
@@ -804,7 +804,7 @@ export default class DataLayer {
       if (userRow) {
         LocalDatabase.enterLog(logId);
         Deltas.apply(userRow, {insertOnly: true, logId});
-        LocalDatabase.noteCarriedPoint(null);
+        LocalDatabase.noteCarriedPoint(null, null);
       }
 
       SyncStream.syncCursor = null;

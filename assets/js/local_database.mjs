@@ -41,7 +41,8 @@ const WAITING = "$waiting";
 // The numbers that place a row in the server's order, which a row holds only once they are final.
 const SEQUENCE_FIELDS = ["server_created_seq", "server_updated_seq"];
 
-// What the point the carried rows were rendered at is once a page came without a readable one.
+// What the point the carried rows were rendered at is once no single one can be told, because a page
+// came without a readable one or without its log, or pages came from different logs.
 const UNKNOWN = Symbol("unknown");
 
 export default class LocalDatabase {
@@ -86,10 +87,15 @@ export default class LocalDatabase {
   // type -> relationship -> source id -> Set of target ids
   static #actorUserId = null;
 
+  // The id of the log the point below is in. It can be another than the log held (see #logId), which
+  // a page of another log doesn't move (see DataLayer.ingestMountData).
+  static #carriedLogId = null;
+
   // The lowest point the pages filed since the last restore or reset were rendered at, as a BigInt:
   // the final limit their renders read under (see Hologram.Template.Renderer). UNKNOWN once any of
-  // them came without a readable one, and null while none was noted. The lowest, since `restore`
-  // judges every held row by one comparison and the oldest render is the one that can be behind.
+  // them came without a readable one or named no log, or two of them named different logs, and null
+  // while none was noted. The lowest, since `restore` judges every held row by one comparison and
+  // the oldest render is the one that can be behind. Points of different logs have no order.
   static #carriedPoint = null;
 
   static #facts = {};
@@ -961,24 +967,30 @@ export default class LocalDatabase {
   }
 
   // Notes the point a page's render read at, as the server sent it: a string of digits, which can
-  // be past what a JavaScript Number holds. Anything else, a page with no point included, leaves
-  // the point unknown until the next restore or reset.
-  static noteCarriedPoint(point) {
+  // be past what a JavaScript Number holds, and the id of the log it is in. Anything else, a page
+  // with no point or no log included, leaves the point unknown until the next restore or reset, and
+  // so does a page of another log than one noted before it.
+  static noteCarriedPoint(point, logId) {
     if (LocalDatabase.#carriedPoint === UNKNOWN) {
       return;
     }
 
-    if (typeof point !== "string" || !/^\d+$/.test(point)) {
+    const isFirst = LocalDatabase.#carriedPoint === null;
+
+    if (
+      typeof point !== "string" ||
+      !/^\d+$/.test(point) ||
+      typeof logId !== "string" ||
+      (!isFirst && logId !== LocalDatabase.#carriedLogId)
+    ) {
       LocalDatabase.#carriedPoint = UNKNOWN;
       return;
     }
 
     const noted = BigInt(point);
 
-    if (
-      LocalDatabase.#carriedPoint === null ||
-      noted < LocalDatabase.#carriedPoint
-    ) {
+    if (isFirst || noted < LocalDatabase.#carriedPoint) {
+      LocalDatabase.#carriedLogId = logId;
       LocalDatabase.#carriedPoint = noted;
     }
   }
@@ -1011,12 +1023,17 @@ export default class LocalDatabase {
   // So a tab that leads from the stored place takes the stored record of a held row whole - values,
   // numbers and every stored set - when the store is past the page: the place's seq, which leads
   // the cursor (see Hologram.Sync.Cursor), is above the lowest noted point, either side can't be
-  // read, or nothing was noted. Any other tab always does. A set the page stated and the store has
-  // none for stays. The user row a follow files is read outside any render, so the follow notes it
-  // as unknown (see DataLayer.followIdentity). Keeping the store is always safe, keeping the page
-  // isn't. The stored copy can be older than the page's when the render also saw saves the store
-  // doesn't hold yet, and the screen shows its values until the stream or the leader's frames bring
-  // them.
+  // read, nothing was noted, or the two aren't known to be of the same log. Any other tab always
+  // does. A set the page stated and the store has none for stays. The user row a follow files is
+  // read outside any render, so the follow notes it as unknown (see DataLayer.followIdentity).
+  // Keeping the store is always safe, keeping the page isn't. The stored copy can be older than the
+  // page's when the render also saw saves the store doesn't hold yet, and the screen shows its
+  // values until the stream or the leader's frames bring them.
+  //
+  // Seqs of different logs have no order, and nothing here says which of the two logs is newer. If
+  // it's the store's, the server takes the stored place and sends only what moved after it, so a
+  // page's copy would stay as it is. If it's the page's, the server refuses the place and the
+  // refill replaces the rows.
   //
   // Otherwise the page's row wins on its values, and a stored set fills only a relationship the
   // page filed none for: a page's row states the target sets of the relationships its query
@@ -1042,8 +1059,9 @@ export default class LocalDatabase {
     leadsFromStore = false,
     logId = null,
   ) {
-    const ahead = !leadsFromStore || LocalDatabase.#isStoreAhead(cursor);
+    const ahead = !leadsFromStore || LocalDatabase.#isStoreAhead(cursor, logId);
 
+    LocalDatabase.#carriedLogId = null;
     LocalDatabase.#carriedPoint = null;
     LocalDatabase.enterLog(logId);
     LocalDatabase.raiseFinal(finalSeq);
@@ -1200,6 +1218,7 @@ export default class LocalDatabase {
     LocalDatabase.#everSyncedAll = false;
     LocalDatabase.#everSyncedTypes = new Set();
     LocalDatabase.#carried = new Set();
+    LocalDatabase.#carriedLogId = null;
     LocalDatabase.#carriedPoint = null;
     LocalDatabase.#facts = {};
     LocalDatabase.#finalSeq = null;
@@ -1214,13 +1233,18 @@ export default class LocalDatabase {
     LocalDatabase.#waiting = {};
   }
 
-  // Whether the given stored place can be past the point the held rows were rendered at, which it
-  // is unless both read and its seq is at or below the point. A seq that isn't all digits, an
-  // empty one included, reads as unknown rather than as a number.
-  static #isStoreAhead(cursor) {
+  // Whether the given stored place, in the log with the given id, can be past the point the held
+  // rows were rendered at, which it is unless both read, both are in one log and the place's seq is
+  // at or below the point. A seq that isn't all digits, an empty one included, reads as unknown
+  // rather than as a number, and a store naming no log matches none.
+  static #isStoreAhead(cursor, logId) {
     const point = LocalDatabase.#carriedPoint;
 
-    if (typeof point !== "bigint" || typeof cursor !== "string") {
+    if (
+      typeof point !== "bigint" ||
+      typeof cursor !== "string" ||
+      logId !== LocalDatabase.#carriedLogId
+    ) {
       return true;
     }
 
