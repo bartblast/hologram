@@ -86,6 +86,8 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module193
   alias Hologram.Test.Fixtures.Template.Renderer.Module194
   alias Hologram.Test.Fixtures.Template.Renderer.Module195
+  alias Hologram.Test.Fixtures.Template.Renderer.Module196
+  alias Hologram.Test.Fixtures.Template.Renderer.Module197
 
   use_module_stub :asset_manifest_cache
   use_module_stub :asset_path_registry
@@ -552,6 +554,81 @@ defmodule Hologram.Template.RendererDerivedTest do
                ~s|#{inspect(Module151)}/ripe_total/{"cardinality":"count","entity":"#{inspect(Entity2)}","filter":[["id","in",[#{spelled_ids}]]],"include":{},"skip":null,"sort":[],"take":null}| =>
                  2
              }
+    end
+  end
+
+  describe "printed struct whose String.Chars implementation reads the database" do
+    setup do
+      {:ok, entity} =
+        %{label: "Report", token: "tok_R4mQ"}
+        |> Module15.new()
+        |> create()
+
+      [value: %Module196{id: entity.id}]
+    end
+
+    test "reads the row as stored outside of a render", %{value: value} do
+      assert to_string(value) == "tok_R4mQ"
+    end
+
+    test "reads the row with its server-only attributes as placeholders in an expression", %{
+      value: value
+    } do
+      node = {:element, "div", [], [expression: {value}]}
+
+      assert render_dom(node, @env, @server) == {"<div>hidden</div>", %{}, @server}
+    end
+
+    test "reads the row with its server-only attributes as placeholders in a script", %{
+      value: value
+    } do
+      node = {:element, "script", [], [expression: {value}]}
+
+      assert render_dom(node, @env, @server) == {"<script>hidden</script>", %{}, @server}
+    end
+
+    test "reads the row with its server-only attributes as placeholders in a style", %{
+      value: value
+    } do
+      node = {:element, "style", [], [expression: {value}]}
+
+      assert render_dom(node, @env, @server) == {"<style>hidden</style>", %{}, @server}
+    end
+
+    test "reads the row with its server-only attributes as placeholders in an attribute", %{
+      value: value
+    } do
+      node = {:element, "div", [{"class", [text: "a-", expression: {value}]}], []}
+
+      assert render_dom(node, @env, @server) == {~s(<div class="a-hidden"></div>), %{}, @server}
+    end
+
+    test "reads the row with its server-only attributes as placeholders in an attribute with a single part",
+         %{value: value} do
+      node = {:element, "div", [{"class", [expression: {value}]}], []}
+
+      assert render_dom(node, @env, @server) == {~s(<div class="hidden"></div>), %{}, @server}
+    end
+
+    test "reads the row with its server-only attributes as placeholders in an element spread key",
+         %{value: value} do
+      node = {:element, "div", [{:spread, {%{value => "abc"}}}], []}
+
+      assert render_dom(node, @env, @server) == {~s(<div hidden="abc"></div>), %{}, @server}
+    end
+
+    test "reads the row with its server-only attributes as placeholders in a component spread key",
+         %{value: value} do
+      node = {:component, Module197, [{:spread, {%{value => "abc"}}}], []}
+
+      assert render_dom(node, @env, @server) == {"hidden = abc", %{}, @server}
+    end
+
+    test "leaves reads after the print as they were", %{value: value} do
+      node = {:element, "div", [], [expression: {value}]}
+      render_dom(node, @env, @server)
+
+      assert to_string(value) == "tok_R4mQ"
     end
   end
 

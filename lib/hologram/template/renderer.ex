@@ -814,7 +814,7 @@ defmodule Hologram.Template.Renderer do
   end
 
   def render_tree({:expression, {value}}, _env, server_struct) do
-    {{:text, to_string(value)}, %{}, server_struct}
+    {{:text, stringify(value)}, %{}, server_struct}
   end
 
   # A loop's iteration renders into the children list the loop sits in, so the nodes it places
@@ -902,7 +902,7 @@ defmodule Hologram.Template.Renderer do
   @spec stringify_for_script_interpolation(any) :: String.t()
   def stringify_for_script_interpolation(value) do
     value
-    |> to_string()
+    |> stringify()
     |> String.replace(@script_text_escapable_chars, &Map.fetch!(@script_text_escapes, &1))
   end
 
@@ -930,7 +930,7 @@ defmodule Hologram.Template.Renderer do
   @spec stringify_for_style_interpolation(any) :: String.t()
   def stringify_for_style_interpolation(value) do
     value
-    |> to_string()
+    |> stringify()
     |> String.replace(@style_text_escapable_chars, &Map.fetch!(@style_text_escapes, &1))
   end
 
@@ -1014,7 +1014,7 @@ defmodule Hologram.Template.Renderer do
   defp compose_attribute_name(key, name_prefix) do
     segment =
       key
-      |> to_string()
+      |> stringify()
       |> validate_spread_key()
       |> String.replace("_", "-")
 
@@ -1147,7 +1147,7 @@ defmodule Hologram.Template.Renderer do
         raise_phoenix_safe_tuple()
 
       {:expression, {value}} ->
-        to_string(value)
+        stringify(value)
     end)
   end
 
@@ -1314,7 +1314,7 @@ defmodule Hologram.Template.Renderer do
     |> Enum.map(fn {key, entry_value} ->
       name =
         key
-        |> to_string()
+        |> stringify()
         |> validate_spread_key()
 
       {name, [expression: {entry_value}]}
@@ -2294,6 +2294,14 @@ defmodule Hologram.Template.Renderer do
       end
     end)
   end
+
+  # The text of a value a template prints. A struct's String.Chars implementation is app code the
+  # render runs, so what it reads holds its server-only values as placeholders, as in the template.
+  defp stringify(%_struct{} = value) do
+    Context.in_render(fn -> to_string(value) end)
+  end
+
+  defp stringify(value), do: to_string(value)
 
   defp struct_key_part(%{__struct__: module}) when is_atom(module) do
     "#m" <> escape_key_text(Atom.to_string(module))
