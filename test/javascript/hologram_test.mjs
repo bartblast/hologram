@@ -8861,9 +8861,13 @@ describe("Hologram", () => {
         const opfs = installOpfs({holdCommits: true});
         Hologram.historyId = "history-opfs-left-7";
 
+        App.instanceId = "first-save";
+
         const firstPopstate = Hologram.handlePopstateEvent({
           state: "history-opfs-7",
         });
+
+        App.instanceId = "second-save";
 
         const secondPopstate = Hologram.handlePopstateEvent({
           state: "history-opfs-8",
@@ -8872,7 +8876,17 @@ describe("Hologram", () => {
         await settleCommitsNewestFirst(opfs);
         await Promise.all([firstPopstate, secondPopstate]);
 
+        assert.lengthOf(opfs.commits, 2);
         assert.deepStrictEqual(opfs.commits, opfs.writables);
+
+        const storedSnapshot = opfs.files.get(
+          snapshotKeyOf("history-opfs-left-7"),
+        );
+
+        assert.equal(
+          Deserializer.deserialize(storedSnapshot).instanceId,
+          "second-save",
+        );
       });
 
       describe("moved there from session storage", () => {
