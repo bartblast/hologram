@@ -1230,8 +1230,8 @@ defmodule Hologram.Sync.SessionTest do
     # its user's away - an entry of the gap naming it, at its place.
     defp logged_grant_delete(grant) do
       statement = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data", "model_hash")
-      VALUES ('del_entity', 'Hologram.Auth.RoleGrant', $1, $2, 'h')
+      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "data", "model_hash", "authority")
+      VALUES ('del_entity', 'Hologram.Auth.RoleGrant', $1, $2, 'h', 'framework')
       RETURNING "seq"
       """
 
@@ -4350,8 +4350,8 @@ defmodule Hologram.Sync.SessionTest do
   # it can stand where the test needs it among the effects the test makes up.
   defp overtake(row, log_seq, batch_seq) do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "model_hash", "mutation_ref")
-    VALUES ($1, 'patch_entity', $2, $3, 'h', $4)
+    INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "model_hash", "authority", "mutation_ref")
+    VALUES ($1, 'patch_entity', $2, $3, 'h', 'framework', $4)
     """
 
     params = [
