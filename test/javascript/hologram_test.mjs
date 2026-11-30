@@ -9434,6 +9434,7 @@ describe("Hologram", () => {
       addStub.restore();
 
       delete globalThis.Hologram._documentState;
+      delete globalThis.Hologram._entryMismatch;
       delete globalThis.Hologram._missedPopstate;
       delete globalThis.Hologram._popstateShim;
       Hologram.documentUrl = null;
@@ -9560,6 +9561,156 @@ describe("Hologram", () => {
 
         sinon.assert.calledOnce(reloadStub);
         assert.isFalse(Hologram.wasReloadedForHistoryEntry());
+      });
+    });
+
+    // The tab is on another entry than the one the document was loaded into, and the inline script
+    // heard no popstate that says why.
+    describe("with an entry mismatch", () => {
+      const markerKey = "hologram_mismatch_reload";
+      const now = 1_700_000_000_000;
+
+      let clock, originalNavigation, originalState, originalUrl;
+
+      // Answers a function that turns it back on.
+      const turnStorageOff = () => {
+        const stubs = ["getItem", "removeItem", "setItem"].map((method) =>
+          sinon
+            .stub(Object.getPrototypeOf(sessionStorage), method)
+            .throws(new Error("storage is off")),
+        );
+
+        return () => stubs.forEach((stub) => stub.restore());
+      };
+
+      beforeEach(() => {
+        clock = sinon.useFakeTimers({now, toFake: ["Date"]});
+        originalNavigation = globalThis.navigation;
+        originalState = history.state;
+        originalUrl = window.location.href;
+        sessionStorage.clear();
+        globalThis.Hologram._entryMismatch = true;
+        globalThis.Hologram._missedPopstate = true;
+        history.replaceState("entry-moved-to", null, "/search?tab=2");
+      });
+
+      afterEach(() => {
+        clock.restore();
+        history.replaceState(originalState, null, originalUrl);
+        sessionStorage.clear();
+
+        if (originalNavigation === undefined) {
+          delete globalThis.navigation;
+        } else {
+          globalThis.navigation = originalNavigation;
+        }
+      });
+
+      // Back leaves the entry it came from to go forward to.
+      describe("and an entry to go forward to", () => {
+        beforeEach(() => {
+          globalThis.navigation = {canGoForward: true};
+        });
+
+        it("reloads the history entry, noting no mismatch", () => {
+          assert.isFalse(Hologram.listenForPopstate());
+
+          sinon.assert.calledOnce(reloadStub);
+          assert.isTrue(Hologram.wasReloadedForHistoryEntry());
+          assert.isNull(sessionStorage.getItem(markerKey));
+        });
+
+        it("reloads it right after a reload for a mismatch too", () => {
+          sessionStorage.setItem(markerKey, String(now - 1));
+
+          assert.isFalse(Hologram.listenForPopstate());
+
+          sinon.assert.calledOnce(reloadStub);
+          assert.isTrue(Hologram.wasReloadedForHistoryEntry());
+          assert.isNull(sessionStorage.getItem(markerKey));
+        });
+
+        it("reloads without session storage", () => {
+          const restoreStorage = turnStorageOff();
+
+          try {
+            assert.isFalse(Hologram.listenForPopstate());
+          } finally {
+            restoreStorage();
+          }
+
+          sinon.assert.calledOnce(reloadStub);
+        });
+      });
+
+      describe("and no entry to go forward to", () => {
+        beforeEach(() => {
+          globalThis.navigation = {canGoForward: false};
+        });
+
+        it("reloads the history entry and notes the mismatch", () => {
+          assert.isFalse(Hologram.listenForPopstate());
+
+          sinon.assert.calledOnce(reloadStub);
+          assert.isTrue(Hologram.wasReloadedForHistoryEntry());
+          assert.equal(sessionStorage.getItem(markerKey), String(now));
+        });
+
+        it("boots right after a reload for a mismatch, and removes both notes", () => {
+          // Leaves the note of a reload into the entry.
+          Hologram.reloadHistoryEntry();
+          reloadStub.resetHistory();
+
+          sessionStorage.setItem(markerKey, String(now - 9_999));
+
+          assert.isTrue(Hologram.listenForPopstate());
+
+          sinon.assert.notCalled(reloadStub);
+          assert.isNull(sessionStorage.getItem(markerKey));
+          assert.isFalse(Hologram.wasReloadedForHistoryEntry());
+        });
+
+        it("reloads when the note of the mismatch is too old", () => {
+          sessionStorage.setItem(markerKey, String(now - 10_000));
+
+          assert.isFalse(Hologram.listenForPopstate());
+
+          sinon.assert.calledOnce(reloadStub);
+          assert.equal(sessionStorage.getItem(markerKey), String(now));
+        });
+
+        // A popstate the inline script heard clears the mismatch.
+        it("reloads right after a reload for a mismatch when the inline script heard a popstate", () => {
+          globalThis.Hologram._entryMismatch = false;
+          sessionStorage.setItem(markerKey, String(now - 1));
+
+          assert.isFalse(Hologram.listenForPopstate());
+
+          sinon.assert.calledOnce(reloadStub);
+          assert.isNull(sessionStorage.getItem(markerKey));
+        });
+
+        it("removes the note of the mismatch in a document that missed nothing", () => {
+          globalThis.Hologram._entryMismatch = false;
+          globalThis.Hologram._missedPopstate = false;
+          sessionStorage.setItem(markerKey, String(now - 1));
+
+          assert.isTrue(Hologram.listenForPopstate());
+
+          assert.isNull(sessionStorage.getItem(markerKey));
+        });
+
+        it("boots without session storage", () => {
+          const restoreStorage = turnStorageOff();
+
+          try {
+            assert.isTrue(Hologram.listenForPopstate());
+          } finally {
+            restoreStorage();
+          }
+
+          sinon.assert.notCalled(reloadStub);
+        });
       });
     });
 

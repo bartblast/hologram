@@ -77,6 +77,13 @@ export default class Hologram {
   // limit. Browsers stop at 20; this is lower because these hops are page renders, not lookups.
   static #MAX_REDIRECT_HOPS = 10;
 
+  // How long the note of a reload for an entry mismatch counts (see listenForPopstate). Long enough
+  // for the reloaded document to arrive, and short enough for a note left behind by a reload that
+  // went elsewhere not to meet a later mismatch.
+  static #MISMATCH_RELOAD_MAX_AGE_MS = 10_000;
+
+  static #MISMATCH_RELOAD_STORAGE_KEY = "hologram_mismatch_reload";
+
   static #PAGE_SNAPSHOT_KEY_PREFIX = "hologram_page_snapshot_";
 
   // The data layer's class (see data_layer.mjs), set by the runtime entry file of an app with a data
@@ -1347,6 +1354,14 @@ export default class Hologram {
   // time before this code has loaded. If the browser moved to another entry in that time, this
   // document is the wrong one for the URL, so it is reloaded instead of booted. Answers whether the
   // boot goes on.
+  //
+  // A Back that came before the inline script is known only by the tab being on another entry than
+  // the one the document was loaded into. A script in the head that pushes an entry on each load
+  // looks the same after every reload. So when the document before this one has just reloaded for
+  // such a mismatch, this one boots, but only with no entry to go forward to: a push leaves none,
+  // while a Back leaves the one it came from. What is missed is a Forward onto the newest entry, a
+  // Back that cancels its reload and a Forward again, all within that time: the document boots under
+  // the newest entry.
   static listenForPopstate() {
     const shim = globalThis.Hologram._popstateShim;
 
@@ -1355,7 +1370,23 @@ export default class Hologram {
       delete globalThis.Hologram._popstateShim;
     }
 
-    if (globalThis.Hologram._missedPopstate) {
+    // Read even when nothing was missed, as the note is only for the document right after the
+    // reload.
+    const wasReloadedForMismatch = $.#wasReloadedForMismatch();
+
+    const isMaybePush =
+      globalThis.Hologram._entryMismatch &&
+      !globalThis.navigation?.canGoForward;
+
+    // Without storage, or with no room in it, nothing would stop the reloads, so a document that
+    // can't note its own boots.
+    const bootsDespiteMismatch =
+      isMaybePush && (wasReloadedForMismatch || !$.#noteMismatchReload());
+
+    if (bootsDespiteMismatch) {
+      // The reload was for no Back or Forward, so this document renders the page afresh.
+      $.wasReloadedForHistoryEntry();
+    } else if (globalThis.Hologram._missedPopstate) {
       // This document never boots, so a further Back only has to reload into its own entry. So
       // does a return from the back/forward cache, when another navigation cancelled the reload.
       window.addEventListener("popstate", () => $.reloadHistoryEntry());
@@ -3055,6 +3086,18 @@ export default class Hologram {
     });
   }
 
+  // Notes for the next document that this one reloads for an entry mismatch. Answers whether it
+  // could.
+  static #noteMismatchReload() {
+    try {
+      sessionStorage.setItem($.#MISMATCH_RELOAD_STORAGE_KEY, Date.now());
+
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   static #onReady(callback) {
     if (
       document.readyState === "interactive" ||
@@ -3760,6 +3803,20 @@ export default class Hologram {
 
     if ($.#snapshotWrites.get(snapshotKey) === write) {
       $.#snapshotWrites.delete(snapshotKey);
+    }
+  }
+
+  // Whether the document before this one has just reloaded for an entry mismatch (see
+  // listenForPopstate). Answers once.
+  static #wasReloadedForMismatch() {
+    try {
+      const reloadedAt = sessionStorage.getItem($.#MISMATCH_RELOAD_STORAGE_KEY);
+
+      sessionStorage.removeItem($.#MISMATCH_RELOAD_STORAGE_KEY);
+
+      return Date.now() - Number(reloadedAt) < $.#MISMATCH_RELOAD_MAX_AGE_MS;
+    } catch {
+      return false;
     }
   }
 
