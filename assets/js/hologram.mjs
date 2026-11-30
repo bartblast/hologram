@@ -2272,6 +2272,12 @@ export default class Hologram {
     // A snapshot that cannot be restored gives way to the entry's page, asked for the way a fresh
     // visit asks for it: its middleware runs, so a page that requires a login redirects.
     if (isSnapshotUnusable) {
+      // App code can have changed the entry's URL since the snapshot was found, and the page asked
+      // for would be the one of the old URL.
+      if ($.#entryUrl() !== entryUrl) {
+        return $.#loadAfresh(navigation, null);
+      }
+
       return $.#loadHistoryEntryPage(
         historyEntryId,
         pageSnapshot,

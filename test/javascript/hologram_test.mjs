@@ -8231,6 +8231,50 @@ describe("Hologram", () => {
         assert.equal(Hologram.pageUrl, "/left?tab=1");
       });
 
+      it("reloads the entry when app code changes its URL before the server is asked for its page", async () => {
+        const fetchPageStub = sinon.stub(Client, "fetchPage");
+        const originalLiveReload = globalThis.Hologram.config.liveReload;
+
+        // Where live reload runs, the server is asked whether the snapshot is outdated.
+        const fitsStub = sinon.stub(LiveReload, "snapshotFits").returns(false);
+
+        fetchPageDigestStub.callsFake(async () => {
+          moveTo("/restored?tab=2", "history-url-restored-13");
+          return "restored-under-url-2";
+        });
+
+        globalThis.Hologram.config.liveReload = true;
+        Hologram.historyId = "history-url-13";
+        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
+
+        seedSnapshot(
+          Hologram.pageSnapshotKey(
+            "history-url-restored-13",
+            "/restored?tab=1",
+          ),
+          "/restored?tab=1",
+        );
+
+        moveTo("/restored?tab=1", "history-url-restored-13");
+
+        try {
+          await Hologram.handlePopstateEvent({
+            state: "history-url-restored-13",
+          });
+
+          await waitForEventLoop();
+
+          sinon.assert.calledOnce(fitsStub);
+          sinon.assert.calledOnce(reloadStub);
+          sinon.assert.notCalled(fetchPageStub);
+        } finally {
+          fitsStub.restore();
+          fetchPageStub.restore();
+          globalThis.Hologram.config.liveReload = originalLiveReload;
+          Hologram.virtualDocument = null;
+        }
+      });
+
       // A popstate listener of the app's that runs before Hologram's, or an unload before popstate.
       it("is the page's while the popstate of a Back or Forward is still to come", () => {
         Hologram.historyId = "history-url-12";
