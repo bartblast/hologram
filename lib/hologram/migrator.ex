@@ -19,6 +19,7 @@ defmodule Hologram.Migrator do
   alias Hologram.DB.TermCodec
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Migration.HistoryCheck
   alias Hologram.Migration.Loader
   alias Hologram.Migration.Renderer
   alias Hologram.Migration.Value.FillCheck
@@ -455,7 +456,11 @@ defmodule Hologram.Migrator do
   Applies the given migrations' pending suffix to the connected database as the given
   model's history.
 
-  The not-covered check runs first, before any database access - then the guard claims
+  First, on a database that is managed and at the running system table layout, each applied
+  migration whose file changed since or is gone is logged as a warning (see
+  `Hologram.Migration.HistoryCheck`). That only reads, and the boot goes on whatever it finds.
+
+  The not-covered check runs next, before any change to the database - then the guard claims
   or verifies the database and brings its system tables to the running layout (one info
   line per step, see Hologram.DB.SchemaReconciler.upgrade_system_tables!/1), objects
   standing under names the current naming rule no longer derives are renamed (one info
@@ -943,6 +948,17 @@ defmodule Hologram.Migrator do
     fun.()
   catch
     :exit, _reason -> :ok
+  end
+
+  defp changed_file_message({:edited, version, path}, row) do
+    "migration #{version} (#{path}) no longer matches what this database ran on " <>
+      "#{DateTime.to_date(row.applied_at)} - restore the file as it was then, and make the " <>
+      "change in a new migration"
+  end
+
+  defp changed_file_message({:missing, version, _path}, row) do
+    "migration #{version}, which this database ran on #{DateTime.to_date(row.applied_at)}, has " <>
+      "no file anymore - restore the file as it was then, and make the change in a new migration"
   end
 
   defp changes_phrase([_one]), do: "change has"
@@ -1459,6 +1475,24 @@ defmodule Hologram.Migrator do
     Enum.all?(applied, &MapSet.member?(known_versions, &1))
   end
 
+  defp log_changed_files(migrations, context) do
+    recorded = ModelHistory.fetch_migrations()
+    rows_by_version = Map.new(recorded, &{&1.version, &1})
+
+    recorded
+    |> HistoryCheck.changed(migrations, context.hologram_version)
+    |> Enum.each(fn {_kind, version, _path} = change ->
+      message = changed_file_message(change, Map.fetch!(rows_by_version, version))
+      Logger.warning("Hologram: " <> message)
+    end)
+  rescue
+    error ->
+      Logger.warning(
+        "Hologram: could not check the applied migrations against their files: " <>
+          Exception.message(error)
+      )
+  end
+
   defp log_rename(op) do
     kind =
       case op.op do
@@ -1471,6 +1505,16 @@ defmodule Hologram.Migrator do
     Logger.info(
       ~s(Hologram: renamed #{kind} "#{op.from}" to "#{op.to}" to follow the current naming rule)
     )
+  end
+
+  # Whether the database is claimed for this app and env and has its system tables at the running
+  # layout. False for a database it can't read that of, like a virgin one.
+  defp managed_at_running_layout?(context) do
+    hologram_schemas() == Enum.sort([Mapper.data_schema(), Mapper.system_schema()]) and
+      check_marker!(context) == :managed and
+      SchemaReconciler.pending_system_upgrades(context) == []
+  rescue
+    _error -> false
   end
 
   defp put_grant_id_page_size(%{op: :rederive_grant_ids} = op, page_size) do
@@ -1594,6 +1638,14 @@ defmodule Hologram.Migrator do
     walked.removed? and not (walked.written? and walked.unique?)
   end
 
+  # Only logs: the database ran those migrations and won't run them again, so the boot has nothing
+  # to refuse. A database the procedure is yet to claim, refuse or upgrade is left to it, since what
+  # it holds may be nobody's history or lack the columns read here. Past that, a failure here is
+  # logged rather than skipped, so a report that stopped working is noticed.
+  defp report_changed_files(migrations, context) do
+    if managed_at_running_layout?(context), do: log_changed_files(migrations, context)
+  end
+
   defp run_context do
     %{
       otp_app: Atom.to_string(Reflection.otp_app()),
@@ -1605,9 +1657,12 @@ defmodule Hologram.Migrator do
 
   # The not-covered check is pure, so it runs BEFORE the lock is taken: a deploy whose model
   # never became migrations refuses without first making the fleet queue for the privilege.
+  # The changed files are reported ahead of it, since an edited file can be why it refuses.
   # Everything after it that touches the schema runs on the locked session - unless a read-only
   # look finds nothing to do (see up_to_date?/3), which is every boot of a deploy but the first.
   defp run_migrations(migrations, current_model, context) do
+    report_changed_files(migrations, context)
+
     check_covered!(migrations, current_model)
 
     mapping = Mapper.derive_from_model!(current_model)
@@ -1660,21 +1715,20 @@ defmodule Hologram.Migrator do
     end
   end
 
-  # Whether the database is claimed for this app and env, has its system tables at the running
-  # layout, has every migration of the chain applied, no model index missing or invalid, and no
-  # drift - what the locked procedure would end with, so the boot skips it, and a node never waits
-  # for the lock behind another node's index builds (see Hologram.DB.IndexBuilder). Read-only, so
-  # taking no lock is safe: a node seeing a state another node is changing at that moment finds
-  # something to do, or finds it already done. Anything it can't read - a virgin database, another
-  # app's, a newer layout - is something to do, which the locked procedure claims or refuses.
+  # Whether the database is claimed for this app and env with its system tables at the running layout
+  # (see managed_at_running_layout?/1), has every migration of the chain applied, no model index
+  # missing or invalid, and no drift - what the locked procedure would end with, so the boot skips
+  # it, and a node never waits for the lock behind another node's index builds (see
+  # Hologram.DB.IndexBuilder). Read-only, so taking no lock is safe: a node seeing a state another
+  # node is changing at that moment finds something to do, or finds it already done. Anything it
+  # can't read - a virgin database, another app's, a newer layout - is something to do, which the
+  # locked procedure claims or refuses.
   #
   # The invalid indexes are read last: a build in flight lists its index as present, invalid, from
   # its first moment, and an index only goes from invalid to valid, so one the reads before found
   # standing is either still invalid then, or built.
   defp up_to_date?(migrations, mapping, context) do
-    hologram_schemas() == Enum.sort([Mapper.data_schema(), Mapper.system_schema()]) and
-      check_marker!(context) == :managed and
-      SchemaReconciler.pending_system_upgrades(context) == [] and
+    managed_at_running_layout?(context) and
       pending(migrations, applied_versions()) == [] and
       missing_indexes(mapping) == [] and drift_ops(mapping) == [] and invalid_indexes() == []
   rescue

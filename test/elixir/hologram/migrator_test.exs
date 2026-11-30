@@ -1311,7 +1311,7 @@ defmodule Hologram.MigratorTest do
   end
 
   describe "run/3" do
-    test "refuses an uncovered model before touching the database" do
+    test "refuses an uncovered model before changing the database" do
       migrations = []
 
       model = %{

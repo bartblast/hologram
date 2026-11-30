@@ -26,6 +26,11 @@ defmodule Hologram.Migration do
   fully-qualified module name as spelled at that point in history - the name stays a valid
   reference after the module is renamed or deleted.
 
+  Once a database has run a migration, its file stays as it is: that database never runs it
+  again, so an edit would reach only the databases that haven't run it yet. The database keeps
+  the ops and the file's text, and each boot warns of an applied migration whose file no longer
+  matches them or is gone. Comments, formatting and docs may change.
+
   Ops are declarations, recorded where they are written: aliases in an op resolve at that
   line, and an op inside an `if`, a comprehension or other module-body code is recorded
   regardless of it, and cannot read the module body's variables - a field is named by its atom,
