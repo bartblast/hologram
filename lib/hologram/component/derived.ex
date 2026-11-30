@@ -108,6 +108,20 @@ defmodule Hologram.Component.Derived do
   end
 
   @doc """
+  Returns the normalized query term the given derived field entry of the given component or page
+  module is defined by, given the values of its function's arguments, checked as `compute/6` checks
+  it, or nil when the function's result isn't a query.
+
+  Raises what `compute/6` raises for a query.
+  """
+  @spec query_term!(map, module, [any]) :: Query.t() | nil
+  def query_term!(entry, module, args) do
+    value = apply(entry.function, args)
+
+    if query?(value, entry.type), do: checked_term!(value, entry, module)
+  end
+
+  @doc """
   Returns the AST of the given component or page module's derived field reflection: a public
   function per field holding its body, named `__derived_<name>__`, and `__derived__/0` listing the
   fields in the order they can be computed - each after every field it reads, the declaration order
@@ -269,16 +283,22 @@ defmodule Hologram.Component.Derived do
     end
   end
 
+  defp checked_term!(value, entry, module) do
+    term = Stage.normalize(value)
+
+    validate_query_type!(term, entry, module)
+    validate_query!(term, entry, module)
+
+    term
+  end
+
   defp compile_error!(message, env, line) do
     raise Hologram.CompileError, message: message, file: env.file, line: line
   end
 
   defp computed_value!(value, entry, module, args, opts) do
     if query?(value, entry.type) do
-      term = Stage.normalize(value)
-
-      validate_query_type!(term, entry, module)
-      validate_query!(term, entry, module)
+      term = checked_term!(value, entry, module)
 
       opts
       |> Keyword.fetch!(:run_query)

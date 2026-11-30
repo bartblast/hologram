@@ -355,6 +355,46 @@ defmodule Hologram.Component.DerivedTest do
     end
   end
 
+  describe "query_term!/3" do
+    test "returns the normalized query the function returns, given the arguments" do
+      entry = entry(:entities, [Entity2], [:a], fn a -> filter(Entity2, a == ^a) end)
+
+      term =
+        Entity2
+        |> filter(a == true)
+        |> Stage.normalize()
+
+      assert query_term!(entry, Module37, [true]) == term
+    end
+
+    test "returns the query of every row for an entity type" do
+      entry = entry(:entities, [Entity2], [], fn -> Entity2 end)
+
+      assert query_term!(entry, Module37, []) == Stage.normalize(Entity2)
+    end
+
+    test "returns nil for another result" do
+      assert query_term!(entry(:double, :integer, [:count], &(&1 * 2)), Module37, [3]) == nil
+    end
+
+    test "raises on a query of another type than the field's" do
+      entry = entry(:entities, [Entity2], [], fn -> one(Entity2) end)
+
+      expected_msg =
+        "derived field :entities in Hologram.Test.Fixtures.Component.Module37 is declared [Hologram.Test.Fixtures.Entity.Module2], but its query is one Hologram.Test.Fixtures.Entity.Module2 row"
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        query_term!(entry, Module37, [])
+      end
+    end
+
+    test "raises on a query a derived field can't run" do
+      entry = entry(:entities, [Entity2], [], fn -> trust(Entity2) end)
+
+      assert_raise Hologram.MisuseError, fn -> query_term!(entry, Module37, []) end
+    end
+  end
+
   describe "split_by_init/1" do
     test "splits the fields reading only props from the ones reading state" do
       props_only = entry(:double, :integer, [:count], &(&1 * 2))
