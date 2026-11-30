@@ -152,6 +152,15 @@ export default class LocalDatabase {
   // since leaves it. Wiped by a reset with the rows and by a page mount, kept by a refill.
   static #answers = new Map();
 
+  // The numbers the server counted for the lazy count queries this tab subscribes to, by key. Each
+  // is kept current over the stream, so it comes before one a page's render carried (syncCounts).
+  static #liveCounts = new Map();
+
+  // The rows of lazy types held since before a refill (see #carried), which are presented to the
+  // session with no number. The log their numbers come from can be another one by now, and an equal
+  // number there would have the session take an old row for the current one.
+  static #refilled = new Set();
+
   // type -> relationship -> source id -> Set of the ids its stored set names and the set held here
   // doesn't: a set a page filed is the fresher, so restoring leaves it and the stored one stays as
   // it was. A pair a cut stream left there would come back on a later page load, so a drop naming
@@ -241,6 +250,10 @@ export default class LocalDatabase {
     for (const [type, table] of Object.entries(LocalDatabase.#tables)) {
       for (const id of Object.keys(table)) {
         LocalDatabase.markCarried(type, id);
+
+        if (LocalDatabase.isLazyType(type)) {
+          LocalDatabase.#refilled.add(`${type}${SEPARATOR}${id}`);
+        }
       }
     }
 
@@ -271,9 +284,12 @@ export default class LocalDatabase {
   }
 
   // Marks the given lazy queries carried, the ones a page's render answered in full, given as
-  // key -> the ids of the rows the render answered it with, in order, or null for a count.
+  // key -> the ids of the rows the render answered it with, in order, or null for a count. A live
+  // count from before goes, since the render's is the newer.
   static carryQueries(queries) {
     for (const [key, rootIds] of Object.entries(queries)) {
+      LocalDatabase.#liveCounts.delete(key);
+
       LocalDatabase.#queries.set(key, {
         appliedSeq: null,
         own: LocalDatabase.#queries.get(key)?.own ?? new Map(),
@@ -281,6 +297,35 @@ export default class LocalDatabase {
         state: "carried",
       });
     }
+  }
+
+  // Forgets the lazy query under the given key and its answer.
+  static dropQuery(key) {
+    LocalDatabase.#dropCounts(key);
+    LocalDatabase.#queries.delete(key);
+  }
+
+  // The live count of the lazy query under the given key, or null when there is none.
+  static liveCount(key) {
+    return LocalDatabase.#liveCounts.get(key) ?? null;
+  }
+
+  // Takes the number the server counted for the lazy query under the given key.
+  static putLiveCount(key, count) {
+    LocalDatabase.#liveCounts.set(key, count);
+  }
+
+  // Marks the given lazy query stale: the server no longer answers it, so its answer isn't kept
+  // current from here on.
+  static staleQuery(key) {
+    LocalDatabase.#dropCounts(key);
+
+    LocalDatabase.#queries.set(key, {
+      appliedSeq: null,
+      own: LocalDatabase.#queries.get(key)?.own ?? new Map(),
+      rootIds: LocalDatabase.queryRootIds(key),
+      state: "stale",
+    });
   }
 
   // Notes the rows whose places in the answer to the lazy query under the given key this client's own
@@ -828,6 +873,51 @@ export default class LocalDatabase {
     );
   }
 
+  // The held rows of lazy types, as a list of [type, id].
+  static lazyRows() {
+    return [...LocalDatabase.#lazyTypes()].flatMap((type) =>
+      Object.keys(LocalDatabase.baseTable(type)).map((id) => [type, id]),
+    );
+  }
+
+  // Those of them held on an earlier word of the server's than its session's (see #carried).
+  static carriedLazyRows() {
+    return LocalDatabase.carriedEntries().filter(
+      ([type, id]) =>
+        LocalDatabase.isLazyType(type) &&
+        LocalDatabase.baseRow(type, id) !== null,
+    );
+  }
+
+  // The number of the version of the given row this client holds, as its digits, for the session to
+  // compare with the current one, or null when it isn't known. It's the number its last update was
+  // given, or its creation for a row never updated: the highest one known, which can still be
+  // waiting beside the row (see #waiting).
+  static presentedSeq(type, id) {
+    if (LocalDatabase.#refilled.has(`${type}${SEPARATOR}${id}`)) {
+      return null;
+    }
+
+    const row = LocalDatabase.baseRow(type, id);
+    const entry = LocalDatabase.#waiting[type]?.[id];
+
+    for (const field of ["server_updated_seq", "server_created_seq"]) {
+      const numbers = [
+        row?.[field],
+        entry?.numbers[field],
+        entry?.shown?.[field],
+      ]
+        .filter((number) => number !== null && number !== undefined)
+        .map((number) => BigInt(number));
+
+      if (numbers.length > 0) {
+        return String(numbers.reduce((a, b) => (a > b ? a : b)));
+      }
+    }
+
+    return null;
+  }
+
   static markCarried(type, id) {
     LocalDatabase.#carried.add(`${type}${SEPARATOR}${id}`);
   }
@@ -843,6 +933,7 @@ export default class LocalDatabase {
 
   static unmarkCarried(type, id) {
     LocalDatabase.#carried.delete(`${type}${SEPARATOR}${id}`);
+    LocalDatabase.#refilled.delete(`${type}${SEPARATOR}${id}`);
   }
 
   // The whole-pot marker is what makes a carried row's absence mean something: the fill is
@@ -1264,8 +1355,10 @@ export default class LocalDatabase {
     LocalDatabase.#answers = new Map();
     LocalDatabase.#facts = {};
     LocalDatabase.#finalSeq = null;
+    LocalDatabase.#liveCounts = new Map();
     LocalDatabase.#promotedSeqs = new Map();
     LocalDatabase.#queries = new Map();
+    LocalDatabase.#refilled = new Set();
     LocalDatabase.#storedFactRemovals = [];
     LocalDatabase.#storedOnlyFacts = {};
     LocalDatabase.#syncedAll = false;
@@ -1382,6 +1475,19 @@ export default class LocalDatabase {
     }
 
     return types.some((type) => LocalDatabase.isLazyType(type));
+  }
+
+  // The numbers of the lazy count query under the given key, its live one and the ones pages carried,
+  // which answer in its place. They are spelled after the module and the field (see
+  // DataLayer.#carriedCount).
+  static #dropCounts(key) {
+    LocalDatabase.#liveCounts.delete(key);
+
+    for (const carriedKey of Object.keys(LocalDatabase.syncCounts)) {
+      if (carriedKey.endsWith(`/${key}`)) {
+        LocalDatabase.#forgetCount(carriedKey);
+      }
+    }
   }
 
   // Oldest first, which is the order the keys are in. The kept ones were filed last, so the walk

@@ -333,6 +333,153 @@ describe("LocalDatabase", () => {
     });
   });
 
+  describe("lazy queries and rows", () => {
+    const PROJECT = "MyApp.Project";
+    const TASK = "MyApp.Task";
+
+    let originalSync;
+
+    beforeEach(() => {
+      originalSync = globalThis.Hologram.sync;
+      globalThis.Hologram.sync = {...originalSync, lazyTypes: [TASK]};
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.sync = originalSync;
+    });
+
+    it("forgets a query with its live count", () => {
+      LocalDatabase.readyQuery("my_key", ["t1"], null);
+      LocalDatabase.putLiveCount("my_key", 3);
+
+      LocalDatabase.dropQuery("my_key");
+
+      assert.isNull(LocalDatabase.queryState("my_key"));
+      assert.isNull(LocalDatabase.liveCount("my_key"));
+    });
+
+    it("keeps the ids of a query that went stale, and no live count", () => {
+      LocalDatabase.readyQuery("my_key", ["t1"], 4);
+      LocalDatabase.putLiveCount("my_key", 3);
+
+      LocalDatabase.staleQuery("my_key");
+
+      assert.equal(LocalDatabase.queryState("my_key"), "stale");
+      assert.deepStrictEqual(LocalDatabase.queryRootIds("my_key"), ["t1"]);
+      assert.isNull(LocalDatabase.liveCount("my_key"));
+    });
+
+    for (const forget of ["dropQuery", "staleQuery"]) {
+      it(`drops the numbers pages carried for a count, and no other's (${forget})`, () => {
+        LocalDatabase.syncCounts = {
+          'MyApp.Board/total/{"a":1}': 3,
+          'MyApp.Board/total/{"a":2}': 4,
+          'MyApp.Other/count/{"a":1}': 3,
+        };
+
+        LocalDatabase[forget]('{"a":1}');
+
+        assert.deepStrictEqual(LocalDatabase.syncCounts, {
+          'MyApp.Board/total/{"a":2}': 4,
+        });
+      });
+    }
+
+    it("drops the live count of a query a page carries again", () => {
+      LocalDatabase.putLiveCount("my_key", 3);
+
+      LocalDatabase.carryQueries({my_key: null});
+
+      assert.isNull(LocalDatabase.liveCount("my_key"));
+    });
+
+    it("drops the live counts on a reset", () => {
+      LocalDatabase.putLiveCount("my_key", 3);
+
+      LocalDatabase.reset();
+
+      assert.isNull(LocalDatabase.liveCount("my_key"));
+    });
+
+    it("answers the rows of lazy types, and the carried ones of them", () => {
+      LocalDatabase.putRow(PROJECT, {id: "p1"});
+      LocalDatabase.markCarried(PROJECT, "p1");
+      LocalDatabase.putRow(TASK, {id: "t1"});
+      LocalDatabase.putRow(TASK, {id: "t2"});
+      LocalDatabase.markCarried(TASK, "t2");
+      LocalDatabase.markCarried(TASK, "t3");
+
+      assert.deepStrictEqual(LocalDatabase.lazyRows(), [
+        [TASK, "t1"],
+        [TASK, "t2"],
+      ]);
+      assert.deepStrictEqual(LocalDatabase.carriedLazyRows(), [[TASK, "t2"]]);
+    });
+
+    describe("presentedSeq()", () => {
+      const put = (row) =>
+        LocalDatabase.putRow(TASK, LocalDatabase.holdNumbers(TASK, row));
+
+      const seq = () => LocalDatabase.presentedSeq(TASK, "t1");
+
+      it("is the row's updated number", () => {
+        put({id: "t1", server_created_seq: 3, server_updated_seq: 5});
+
+        assert.equal(seq(), "5");
+      });
+
+      it("is the created number of a row never updated", () => {
+        put({id: "t1", server_created_seq: 3, server_updated_seq: null});
+
+        assert.equal(seq(), "3");
+      });
+
+      it("is the number waiting beside the row, when it has one", () => {
+        LocalDatabase.raiseFinal(4);
+
+        put({id: "t1", server_created_seq: 3, server_updated_seq: 4});
+        put({id: "t1", server_created_seq: 3, server_updated_seq: 9});
+
+        assert.equal(seq(), "9");
+      });
+
+      it("is the number a page showed, when it is above the final point", () => {
+        LocalDatabase.raiseFinal(4);
+
+        const row = {id: "t1", server_created_seq: 3, server_updated_seq: 9};
+        LocalDatabase.putRow(TASK, LocalDatabase.carryNumbers(TASK, row));
+
+        assert.equal(seq(), "9");
+      });
+
+      it("keeps the digits of a number past 2^53", () => {
+        LocalDatabase.putRow(TASK, {
+          id: "t1",
+          server_updated_seq: "9007199254740993",
+        });
+
+        assert.equal(seq(), "9007199254740993");
+      });
+
+      it("is null for a row with no number, or none held", () => {
+        LocalDatabase.putRow(TASK, {id: "t1", server_created_seq: null});
+
+        assert.isNull(seq());
+        assert.isNull(LocalDatabase.presentedSeq(TASK, "t2"));
+      });
+
+      it("is null for a row kept from before a refill, until the stream vouches for it", () => {
+        LocalDatabase.putRow(TASK, {id: "t1", server_updated_seq: 5});
+
+        LocalDatabase.beginRefill();
+        assert.isNull(seq());
+
+        LocalDatabase.unmarkCarried(TASK, "t1");
+        assert.equal(seq(), "5");
+      });
+    });
+  });
+
   describe("carryQueries()", () => {
     it("marks each of the given lazy queries carried", () => {
       LocalDatabase.carryQueries({'{"a":1}': [], '{"b":2}': []});
@@ -967,6 +1114,14 @@ describe("LocalDatabase", () => {
       assert.deepStrictEqual(LocalDatabase.syncCountTypes, {});
       assert.isFalse(LocalDatabase.isAllSynced());
       assert.isFalse(LocalDatabase.isTypeSynced(TASK));
+    });
+
+    it("keeps the live counts", () => {
+      LocalDatabase.putLiveCount("my_key", 3);
+
+      LocalDatabase.beginRefill();
+
+      assert.equal(LocalDatabase.liveCount("my_key"), 3);
     });
 
     // The rows the render carried stay held, so they still answer its queries.
