@@ -128,9 +128,9 @@ defmodule Hologram.DB.Reset do
   schemas and nothing else, so tables of an Ecto repo sharing it stay. Refuses, changing
   nothing, while another client is connected to the database, when its marker says it belongs
   to another app, another env, or the migrator - the given app and env are the current ones -
-  or when it has more than one row, when something outside the two schemas depends on them,
-  which the drop would take along, or when the database name is longer than PostgreSQL's 63
-  bytes.
+  or when it has more than one row, when its encoding isn't UTF8, since the boot after the reset
+  would refuse to claim it, when something outside the two schemas depends on them, which the drop
+  would take along, or when the database name is longer than PostgreSQL's 63 bytes.
 
   Runs in the dev and test envs only.
   """
@@ -157,6 +157,18 @@ defmodule Hologram.DB.Reset do
           :created
       end
     end)
+  end
+
+  # The boot after the reset would refuse to claim the database, so it's refused before anything is
+  # dropped.
+  defp check_encoding!(pid, database) do
+    [[encoding]] = Connection.query!(pid, "SHOW server_encoding").rows
+
+    if encoding != "UTF8" do
+      raise ~s(database "#{database}" has the #{encoding} encoding - Hologram needs a UTF8 ) <>
+              "database, and a database's encoding can't change after it's created - point the " <>
+              "config at another database, which the reset creates as UTF8 when it's missing"
+    end
   end
 
   defp check_marker!(pid, database, otp_app, env) do
@@ -258,11 +270,14 @@ defmodule Hologram.DB.Reset do
 
     if hologram_schemas?(pid) do
       check_marker!(pid, database, Atom.to_string(otp_app), Atom.to_string(env))
+      check_encoding!(pid, database)
       check_no_outside_dependents!(pid, database)
       drop_hologram_schemas!(pid)
 
       :dropped
     else
+      check_encoding!(pid, database)
+
       :empty
     end
   rescue
