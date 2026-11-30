@@ -227,6 +227,8 @@ defmodule HologramFeatureTests.MutationsTest do
   # The batch is built and sent IN THE BROWSER, from the identity and the model hash the runtime
   # already holds - so what this exercises is the endpoint a client will really reach, headers
   # included, rather than a request assembled in the test process.
+  #
+  # A number posted again from the same document is the same batch sent again, so it keeps its id.
   defp post_batch(session, seq, writes, identity \\ nil) do
     {replica_id_js, replica_token_js} =
       case identity do
@@ -238,8 +240,12 @@ defmodule HologramFeatureTests.MutationsTest do
       end
 
     script = """
+    globalThis.__batchIds ??= {};
+    globalThis.__batchIds[#{seq}] ??= #{Jason.encode!(Entity.generate_id())};
+
     const payload = {
       actor_user_id: #{Jason.encode!(session_owner())},
+      batch_id: globalThis.__batchIds[#{seq}],
       instance_id: globalThis.Hologram.instanceId,
       replica_id: #{replica_id_js},
       replica_token: #{replica_token_js},

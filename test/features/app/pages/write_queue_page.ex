@@ -34,6 +34,7 @@ defmodule HologramFeatureTests.WriteQueuePage do
       <button $click={command: :log_in_as_alice}> Log in as Alice </button>
       <button $click={command: :log_in_as_bob}> Log in as Bob </button>
       <button $click={action: :rename_alpha}> Rename alpha </button>
+      <button $click={action: :vote}> Vote </button>
     </p>
     <Todos cid="todos" />
     <p>
@@ -89,6 +90,18 @@ defmodule HologramFeatureTests.WriteQueuePage do
 
   def action(:show_result, params, component) do
     put_state(component, :result, params.result)
+  end
+
+  # A move rather than a put, so a batch applied twice can be told from one applied once.
+  def action(:vote, _params, component) do
+    Todo
+    |> filter(title: "alpha")
+    |> one()
+    |> DB.read()
+    |> increment(:votes, 1)
+    |> DB.update!()
+
+    put_state(component, :result, "voted")
   end
 
   def command(:log_in_as_alice, _params, server) do
