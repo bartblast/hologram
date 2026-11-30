@@ -26,7 +26,8 @@ defmodule Hologram.Sync.BoundedRead do
   @doc """
   Runs the given function in a process of its own and returns `{:ok, result}`, or why it was stopped:
 
-    * `{:error, :memory}` - it took more memory than it may.
+    * `{:error, :memory}` - it took more memory than it may, or else its process was killed from
+      outside, which looks the same.
 
     * `{:error, :time}` - it took longer than it may.
 
@@ -176,7 +177,8 @@ defmodule Hologram.Sync.BoundedRead do
     end)
   end
 
-  # The heap limit, or else a process linked to it was killed, which looks the same.
+  # The heap limit, or else it was killed from outside, as by one linked to it that was killed, which
+  # looks the same.
   defp stopped(:killed), do: {:error, :memory}
 
   defp stopped(_reason), do: {:error, :exit}
