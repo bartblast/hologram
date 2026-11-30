@@ -24,7 +24,9 @@ defmodule Hologram.Sync.Session do
   # says the query is ready, and reads it again for every batch touching a type it reads (see
   # `rerun_queries/2`). Two kinds of rows of a lazy type are sent without a query: the user's own row
   # (see `admit_user_row/1`) and the rows the client's own batches created (see
-  # `Hologram.Sync.Pot.decide/3`).
+  # `Hologram.Sync.Pot.decide/3`). A client coming back kept the rows of lazy types its queries
+  # brought it. It presents them to the new session, which tells it what changed of them, and holds
+  # the ones its user may read (see `present_rows/2`).
   #
   # The fill, the catch-up and what a client asks go through sync's own pool (see
   # `Hologram.Sync.Pool`), so a wave of them leaves the app's own requests alone.
@@ -33,6 +35,7 @@ defmodule Hologram.Sync.Session do
 
   alias Hologram.Auth
   alias Hologram.Auth.RoleGrant
+  alias Hologram.DB.Codec
   alias Hologram.DB.Oplog
   alias Hologram.DB.QueryCache
   alias Hologram.Entity
@@ -163,7 +166,7 @@ defmodule Hologram.Sync.Session do
 
   `:read_held_rows` reads the rows of the given ids of one entity type, answering what
   `Hologram.Sync.Fill.read_held_rows/5` answers, which it defaults to - a reader for the same
-  reason.
+  reason. The rows a client presents are read with it too.
 
   `:read_query` reads a lazy query the client subscribes to, answering what
   `Hologram.Sync.Subscription.read/3` answers, which it defaults to - a reader for the same reason.
@@ -851,6 +854,8 @@ defmodule Hologram.Sync.Session do
   # What the client asked runs only once the fill or the catch-up ended: before that the client holds
   # no whole pot for a query to be answered over, and a catch-up starts by replacing what the session
   # knows of what it holds. Until then it waits here.
+  #
+  # The rows it presents run first: a query then hands over only the rows the client lacks.
   defp run_client_ops(%{client_ops: []} = state), do: state
 
   defp run_client_ops(%{cut: cut} = state) when cut != nil, do: state
@@ -859,7 +864,8 @@ defmodule Hologram.Sync.Session do
     if MapSet.member?(state.announced, :all) do
       requests = Enum.reverse(state.client_ops)
 
-      ran = Pool.run(fn -> Enum.reduce(requests, %{state | client_ops: []}, &run_request/2) end)
+      ran = Pool.run(fn -> run_requests(requests, %{state | client_ops: []}) end)
+
       tell_requests_run(state, state.client_ops)
 
       ran
@@ -872,6 +878,10 @@ defmodule Hologram.Sync.Session do
 
   # One of the things a client asks:
   #
+  #   * `{:hold, rows_by_label}` - to be told of the given rows of lazy types, and have the ones its
+  #     user may read held: per entity type label as the client spells it, each row's id with the
+  #     number the client holds of it, or nil (see `present_rows/2`).
+  #
   #   * `{:subscribe, key, module, field, encoded_args}` - to be answered the lazy query with the
   #     given key, which the given derived field of the given component or page module runs given
   #     the values of its arguments (see `Hologram.Sync.Subscription.rebuild/5`). The module and the
@@ -880,6 +890,8 @@ defmodule Hologram.Sync.Session do
   #   * `{:release, key}` - to have the query with the given key closed. The rows it brought stay
   #     held.
   defp run_op(_op, %{cut: cut} = state) when cut != nil, do: state
+
+  defp run_op({:hold, rows_by_label}, state), do: present_rows(state, rows_by_label)
 
   defp run_op({:release, key}, state) do
     %{state | queries: Map.delete(state.queries, key)}
@@ -913,10 +925,145 @@ defmodule Hologram.Sync.Session do
   end
 
   # Decoded only now, since a request takes more memory decoded (see `Hologram.Sync.Request`).
-  defp run_request(request, state) do
-    request
-    |> Request.decode()
-    |> Enum.reduce(state, &run_op/2)
+  defp run_requests(requests, state) do
+    ran = run_requests(requests, state, &match?({:hold, _rows_by_label}, &1))
+
+    run_requests(requests, ran, &(not match?({:hold, _rows_by_label}, &1)))
+  end
+
+  defp run_requests(requests, state, runs?) do
+    Enum.reduce(requests, state, fn request, acc ->
+      request
+      |> Request.decode()
+      |> Enum.filter(runs?)
+      |> Enum.reduce(acc, &run_op/2)
+    end)
+  end
+
+  # What the client is told of the rows it presents (see `Hologram.Sync.Pot.verify/5`). It is told
+  # first which of them it holds from here on, and always, however few: it can wait for that before
+  # it presents more (see `Hologram.Sync.Frame.encode_query_envelope/2`). A label of no lazy type the
+  # client is sent rows of is passed over. The held ones are added to what the session knows, which
+  # a catch-up's read of what the client holds replaced before this runs.
+  #
+  # A read can hold batches of this client's the session hasn't told, so the rows handed over claim
+  # the number it found, and the session keeps its own (see `reread_type/6`). Each type is read on
+  # its own, and the number one read found says nothing about another's rows, so each type's rows go
+  # under their own. They are verified together all the same: a set stated before the rows of another
+  # type count as held would lack them. The patches of the rows the client holds as they are name
+  # sets and verdicts only, which the client takes as a write to the row, so they go under the
+  # session's number, as the pairs do (see `send_news/5`).
+  defp present_rows(state, rows_by_label) do
+    lazy_types = lazy_types(state, Enum.map(rows_by_label, &elem(&1, 0)))
+
+    labeled =
+      for {label, rows} <- rows_by_label,
+          entity_type = lazy_types[label],
+          do: {label, entity_type, Map.new(rows)}
+
+    presented =
+      Enum.reduce(labeled, %{}, fn {_label, entity_type, seqs_by_id}, acc ->
+        Map.update(acc, entity_type, seqs_by_id, &Map.merge(&1, seqs_by_id))
+      end)
+
+    reads = Enum.map(presented, &read_presented(state, &1))
+    rows = Enum.flat_map(reads, fn {_presented, rows, _read_seq} -> rows end)
+
+    told = tell_client(state, {:sync_query, {:held, held_ids(labeled, rows)}})
+
+    # Nothing a cut session reads would reach the client.
+    if told.cut, do: told, else: verify_rows(told, presented, reads, rows)
+  end
+
+  # The lazy types the client is sent rows of, by the label it names each by, among the given ones.
+  # Without a lens the labels are this build's.
+  defp lazy_types(%{lens: nil} = state, _labels) do
+    for entity_type <- state.synced_types,
+        Reflection.lazy_entity?(entity_type),
+        into: %{},
+        do: {Codec.encode_enum_value(entity_type), entity_type}
+  end
+
+  defp lazy_types(state, labels) do
+    for label <- labels,
+        entity_type = Lens.current_type(state.lens, label),
+        entity_type in state.synced_types and Reflection.lazy_entity?(entity_type),
+        into: %{},
+        do: {label, entity_type}
+  end
+
+  defp read_presented(state, {entity_type, seqs_by_id} = presented) do
+    {rows, read_seq} =
+      entity_type
+      |> state.read_held_rows.(
+        Map.keys(seqs_by_id),
+        state.actor_user_id,
+        state.replica_id,
+        []
+      )
+      |> servable_rows(state.lens)
+
+    {presented, rows, read_seq}
+  end
+
+  defp verify_rows(state, presented, reads, rows) do
+    read_pairs = &Live.pairs_touching(&1, state.synced_types)
+    {news, pot} = Pot.verify(state.pot, rows, presented, read_pairs, state.synced_types)
+    edges_news = %{appeared: [], edges: news.edges, patched: [], unsynced: []}
+
+    reads
+    |> Enum.reduce(%{state | pot: pot}, &send_read_rows(&1, news, &2))
+    |> send_frames(edges_news, %{}, state.applied_seq)
+    |> send_presented_patches(news.patched)
+    |> send_unsent(nil, nil)
+  end
+
+  defp send_read_rows({{entity_type, _seqs_by_id}, _rows, read_seq}, news, state) do
+    type_news = %{
+      appeared: Enum.filter(news.appeared, &(&1.__struct__ == entity_type)),
+      edges: [],
+      patched: [],
+      unsynced: Enum.filter(news.unsynced, fn {_id, type} -> type == entity_type end)
+    }
+
+    send_frames(state, type_news, %{}, higher_seq(state.applied_seq, read_seq))
+  end
+
+  # The ids the client presented of the rows its user may read, by the label it spelled.
+  defp held_ids(labeled, rows) do
+    readable = MapSet.new(rows, &{&1.__struct__, &1.id})
+
+    Map.new(labeled, fn {label, entity_type, seqs_by_id} ->
+      ids =
+        seqs_by_id
+        |> Map.keys()
+        |> Enum.filter(&MapSet.member?(readable, {entity_type, &1}))
+        |> Enum.sort()
+
+      {label, ids}
+    end)
+  end
+
+  # The verdicts of a row can move while the client isn't told, with the row's number unchanged, so
+  # they go out whatever the client holds.
+  defp send_presented_patches(state, patched) do
+    patched
+    |> Enum.map(fn {row, changes} ->
+      {row, changes, presented_verdicts(row, state.actor_user_id)}
+    end)
+    |> Enum.reject(fn {_row, changes, verdicts} -> changes == %{} and verdicts == nil end)
+    |> Enum.chunk_every(Catchup.rows_per_frame())
+    |> Enum.reduce(state, fn chunk, acc ->
+      news = %{appeared: [], edges: [], patched: chunk, unsynced: []}
+
+      send_frames(acc, news, %{}, acc.applied_seq)
+    end)
+  end
+
+  defp presented_verdicts(row, actor_user_id) do
+    verdicts = Frame.row_verdicts(actor_user_id, row)
+
+    if verdicts != %{}, do: verdicts
   end
 
   # A client built against an older model spells its queries in that model's names, so no key of its

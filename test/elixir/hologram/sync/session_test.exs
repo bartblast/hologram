@@ -48,6 +48,8 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Test.Fixtures.Entity.Module39
   alias Hologram.Test.Fixtures.Entity.Module40
   alias Hologram.Test.Fixtures.Entity.Module59, as: LazyModule
+  alias Hologram.Test.Fixtures.Entity.Module60, as: LazyHolder
+  alias Hologram.Test.Fixtures.Entity.Module61, as: LazyItem
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module17, as: PolicyProject
   alias Hologram.Test.Fixtures.Policy.Module19, as: PolicyLabel
@@ -3144,6 +3146,15 @@ defmodule Hologram.Sync.SessionTest do
       |> Request.size()
     end
 
+    defp spell({:hold, rows_by_type}) do
+      rows_by_label =
+        Map.new(rows_by_type, fn {type, rows} ->
+          {label(type), Enum.map(rows, &Tuple.to_list/1)}
+        end)
+
+      ["hold", rows_by_label]
+    end
+
     defp spell({:release, key}), do: ["release", key]
 
     defp spell({:subscribe, key, module, field, args}) do
@@ -3153,6 +3164,15 @@ defmodule Hologram.Sync.SessionTest do
         |> Jason.decode!()
 
       ["subscribe", key, module, field, spelled_args]
+    end
+
+    defp label(type) when is_atom(type), do: Codec.encode_enum_value(type)
+
+    defp label(label), do: label
+
+    # The number of the row's last write, spelled as a browser presents it.
+    defp presented_seq(row) do
+      Integer.to_string(row.server_updated_seq || row.server_created_seq)
     end
 
     # Reads nothing, and tells the test of each read.
@@ -3612,6 +3632,294 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}
       refute_received {:sync_query, _scope}
+    end
+  end
+
+  describe "handle :sync_request presenting rows" do
+    alias Hologram.Sync.SessionTest.Listing
+    alias Hologram.Sync.SessionTest.Stock
+
+    # Its delete rule reads a row a reader may not hold, so the server answers it.
+    defmodule Judged do
+      use Hologram.Entity, sync_mode: :lazy
+
+      relationship :project, PolicyProject, optional: true
+
+      allow :read
+      allow :delete, when: project.public == true
+    end
+
+    setup do
+      page_types(%{})
+
+      :ok
+    end
+
+    defp lazy_label, do: Codec.encode_enum_value(LazyModule)
+
+    # The row as a session reads it, with its numbers.
+    defp stored(%entity_type{id: id}) do
+      {[row], _read_seq} = Fill.read_held_rows_now(entity_type, [id], nil, nil, [])
+
+      row
+    end
+
+    # The session's answer to the given rows presented, and what it sent after it.
+    defp present(session, rows_by_type) do
+      flush_messages()
+      ask(session, [{:hold, rows_by_type}])
+      assert_receive {:sync_requests_run, ^session, _size}, 1_000
+
+      assert_received {:sync_query, {:held, ids_by_label}}
+
+      {ids_by_label, flush_deltas()}
+    end
+
+    test "holds a row whose number the client holds, and sends nothing of it" do
+      row = stored(catalog("shoes"))
+      session = start_lazy_session!()
+
+      {held, deltas} = present(session, %{LazyModule => [{row.id, presented_seq(row)}]})
+
+      assert held == %{lazy_label() => [row.id]}
+      assert deltas == []
+      assert Held.ids(:sys.get_state(session).pot.held, LazyModule) == [row.id]
+    end
+
+    test "hands over a row updated since, whole" do
+      row = stored(catalog("shoes"))
+      DB.update!(LazyModule, row.id, name: "boots")
+      session = start_lazy_session!()
+
+      {held, deltas} = present(session, %{LazyModule => [{row.id, presented_seq(row)}]})
+
+      assert held == %{lazy_label() => [row.id]}
+      assert [%{data: %{name: "boots"}, op: :put_entity}] = deltas
+      assert Held.ids(:sys.get_state(session).pot.held, LazyModule) == [row.id]
+    end
+
+    test "hands over a row presented with no number" do
+      row = catalog("shoes")
+      session = start_lazy_session!()
+
+      {held, deltas} = present(session, %{LazyModule => [{row.id, nil}]})
+
+      assert held == %{lazy_label() => [row.id]}
+      assert [%{data: %{name: "shoes"}, op: :put_entity}] = deltas
+    end
+
+    test "tells to drop a row the user may not read, or that is gone" do
+      row =
+        %{public: false}
+        |> LazyPolicy.new()
+        |> DB.create!()
+
+      gone = Entity.generate_id()
+      session = start_lazy_session!(synced_types: [LazyPolicy])
+
+      {held, deltas} = present(session, %{LazyPolicy => [{row.id, "1"}, {gone, nil}]})
+
+      assert held == %{Codec.encode_enum_value(LazyPolicy) => []}
+
+      told = Enum.map(deltas, &{&1.id, &1.op})
+      assert told == Enum.sort([{gone, :unsync_entity}, {row.id, :unsync_entity}])
+
+      assert Held.ids(:sys.get_state(session).pot.held, LazyPolicy) == []
+    end
+
+    test "says which rows are held before what changed of them" do
+      row = catalog("shoes")
+      session = start_lazy_session!()
+      flush_messages()
+
+      ask(session, [{:hold, %{LazyModule => [{row.id, nil}]}}])
+      :sys.get_state(session)
+
+      assert {:messages,
+              [
+                {:sync_query, {:held, _ids}},
+                {:sync_deltas, nil, [%{op: :put_entity}], nil, nil},
+                {:sync_requests_run, ^session, _size}
+              ]} = Process.info(self(), :messages)
+    end
+
+    test "takes a number past 2^53 by its every digit" do
+      row = catalog("shoes")
+
+      read = %{row | server_created_seq: 9_007_199_254_740_993}
+      read_held_rows = fn _type, _ids, _user_id, _replica_id, _types -> {[read], nil} end
+      session = start_lazy_session!(read_held_rows: read_held_rows)
+
+      {_held, same_deltas} = present(session, %{LazyModule => [{row.id, "9007199254740993"}]})
+      assert same_deltas == []
+
+      {_held, other_deltas} = present(session, %{LazyModule => [{row.id, "9007199254740992"}]})
+      assert [%{op: :put_entity}] = other_deltas
+    end
+
+    test "patches a held row a batch changes after" do
+      :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
+        permission_checking?: true,
+        synced_types: [LazyModule, Module2]
+      })
+
+      row = stored(catalog("shoes"))
+      session = start_lazy_session!()
+      present(session, %{LazyModule => [{row.id, presented_seq(row)}]})
+
+      DB.update!(LazyModule, row.id, name: "boots")
+      route([live_effect(:patch_entity, LazyModule, row.id, %{"name" => "boots"})])
+
+      id = row.id
+
+      assert_receive {:sync_deltas, _cursor,
+                      [%{data: %{name: "boots"}, id: ^id, op: :patch_entity}], _seq, _final_seq},
+                     1_000
+    end
+
+    test "adds to the rows a catch-up took the client to hold" do
+      eager = create("held")
+      row = stored(catalog("shoes"))
+      session = start_session!(gap: [], synced_types: [LazyModule, Module2])
+      await_fill()
+
+      present(session, %{LazyModule => [{row.id, presented_seq(row)}]})
+
+      %{pot: pot} = :sys.get_state(session)
+      assert Held.ids(pot.held, LazyModule) == [row.id]
+      assert Held.ids(pot.held, Module2) == [eager.id]
+    end
+
+    test "runs before the other requests that waited, whatever their order" do
+      row = stored(catalog("shoes"))
+      {:ok, edge} = Agent.start_link(fn -> nil end)
+
+      session =
+        start_session!(
+          read_edge: fn -> Agent.get(edge, & &1) end,
+          synced_types: [LazyModule, Module2]
+        )
+
+      ask(session, [subscribe(LazyModule, "all")])
+      ask(session, [{:hold, %{LazyModule => [{row.id, presented_seq(row)}]}}])
+      :sys.get_state(session)
+
+      Agent.update(edge, fn _edge -> {at_seq(0), @log_id} end)
+
+      id = row.id
+      assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
+      assert_received {:sync_query, {:held, _ids}}
+      refute Enum.any?(flush_deltas(), &(&1.op == :put_entity))
+    end
+
+    test "passes over labels of no lazy type the client is sent, and answers all the same" do
+      eager = create("eager")
+      listing = Entity.generate_id()
+      session = start_lazy_session!()
+
+      assert {%{} = held, []} =
+               present(session, %{
+                 Listing => [{listing, nil}],
+                 Module2 => [{eager.id, nil}],
+                 "MyApp.Unknown" => [{listing, nil}],
+                 String.duplicate("a", 300) => [{listing, nil}]
+               })
+
+      assert held == %{}
+    end
+
+    test "names the number the read found on the rows handed over" do
+      row = catalog("shoes")
+      read_held_rows = fn _type, _ids, _user_id, _replica_id, _types -> {[row], 9} end
+
+      session = start_lazy_session!(read_held_rows: read_held_rows, replica_id: @replica_id)
+      flush_messages()
+      ask(session, [{:hold, %{LazyModule => [{row.id, nil}]}}])
+
+      assert_receive {:sync_deltas, nil, [%{op: :put_entity}], 9, nil}
+      assert :sys.get_state(session).applied_seq == nil
+    end
+
+    test "names on each type's rows the number its own read found" do
+      row = catalog("shoes")
+      judged = %Judged{id: Entity.generate_id(), server_created_seq: 3}
+
+      read_held_rows = fn
+        LazyModule, _ids, _user_id, _replica_id, _types -> {[row], 5}
+        Judged, _ids, _user_id, _replica_id, _types -> {[judged], 6}
+      end
+
+      session =
+        start_lazy_session!(
+          read_held_rows: read_held_rows,
+          replica_id: @replica_id,
+          synced_types: [Judged, LazyModule]
+        )
+
+      flush_messages()
+      ask(session, [{:hold, %{Judged => [{judged.id, nil}], LazyModule => [{row.id, nil}]}}])
+
+      row_id = row.id
+      judged_id = judged.id
+      assert_receive {:sync_deltas, nil, [%{id: ^row_id, op: :put_entity}], 5, nil}
+      assert_receive {:sync_deltas, nil, [%{id: ^judged_id, op: :put_entity}], 6, nil}
+    end
+
+    # Each type has a set of the other, so one verified before the other lacks a row of it.
+    test "states the sets of linked rows of two types with each other, at once" do
+      holder = DB.create!(LazyHolder.new())
+      item = DB.create!(LazyItem.new())
+      :ok = EntityOperations.add_relationship(LazyHolder, holder.id, :items, item.id)
+
+      session = start_lazy_session!(synced_types: [LazyHolder, LazyItem])
+
+      {_held, deltas} =
+        present(session, %{
+          LazyHolder => [{holder.id, presented_seq(stored(holder))}],
+          LazyItem => [{item.id, presented_seq(stored(item))}]
+        })
+
+      assert Enum.map(deltas, & &1.op) == [:patch_entity, :patch_entity]
+
+      data_by_id = Map.new(deltas, &{&1.id, &1.data})
+      assert data_by_id[holder.id].items == [item.id]
+      assert data_by_id[item.id].holders == [holder.id]
+    end
+
+    test "sends the verdicts of a row the client holds as it is, under the session's number" do
+      row = %Judged{id: Entity.generate_id(), server_created_seq: 3}
+      read_held_rows = fn _type, _ids, _user_id, _replica_id, _types -> {[row], 9} end
+
+      session =
+        start_lazy_session!(
+          read_held_rows: read_held_rows,
+          replica_id: @replica_id,
+          synced_types: [Judged, Module2]
+        )
+
+      flush_messages()
+      ask(session, [{:hold, %{Judged => [{row.id, "3"}]}}])
+
+      assert_receive {:sync_deltas, nil, [%{data: data, op: :patch_entity}], nil, nil}
+      assert data == %{"$revisions": %{}, "$verdicts": Frame.row_verdicts(nil, row)}
+      assert map_size(data[:"$verdicts"]) > 0
+    end
+
+    test "answers a client served through a lens under the labels it spelled" do
+      row = stored(catalog("shoes"))
+      {:ok, lens} = Lens.build(Model.empty(), [])
+      resolved = %{Lens.resolve(lens, [LazyModule, Module2]) | model_hash: Model.hash()}
+      session = start_lazy_session!(lens: resolved)
+
+      {held, deltas} =
+        present(session, %{
+          LazyModule => [{row.id, nil}],
+          Stock => [{row.id, nil}],
+          String.duplicate("a", 300) => [{row.id, nil}]
+        })
+
+      assert held == %{lazy_label() => [row.id]}
+      assert [%{op: :put_entity}] = deltas
     end
   end
 

@@ -510,7 +510,8 @@ defmodule Hologram.Sync.Lens do
   defp existing_module(label) do
     String.to_existing_atom("Elixir." <> label)
   rescue
-    ArgumentError -> nil
+    # No atom spells the label, or it is longer than any atom.
+    _error in [ArgumentError, SystemLimitError] -> nil
   end
 
   defp grant_role(resolved, nil, role), do: Map.get(resolved.grant_global_roles, role, role)
