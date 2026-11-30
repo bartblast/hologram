@@ -857,6 +857,34 @@ export default class DataLayer {
     return !isSameUser;
   }
 
+  // Follows the identity a command's reply names, before what the reply pushes runs: an action that
+  // ran first would write as the previous user. The caller has made sure the tag is the latest one
+  // the tab knows (see Client.sendCommand).
+  //
+  // Does nothing once the stream has told this tab of the change, nor for a user the tab already
+  // holds under another tag, nor before the store is read. The catch-up that ends the reply sees to
+  // the last two (see catchUpIdentity).
+  //
+  // The stream in front can be one that missed the change, so its frames wait for a new one, in a
+  // group too. The handshake presents the receipts the reply added, so they go in first. The new
+  // stream closes any sync session the old one held.
+  static followReplyIdentity(identity) {
+    if (!$.holdsOtherUser(identity.actorUserId)) {
+      return;
+    }
+
+    const run = Sse.runId;
+
+    $.followIdentity(identity, {heldSync: false});
+
+    SyncStream.awaitingIdentity = true;
+
+    // A tab whose store stopped has opened its own already (see #moveGroup).
+    if (Sse.isStarted && Sse.runId === run) {
+      Sse.reconnect();
+    }
+  }
+
   // Takes in what a stream's handshake says of the session, before the stream is greeted, and
   // answers whether the stream may open.
   //

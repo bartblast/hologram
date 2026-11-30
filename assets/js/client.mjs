@@ -330,6 +330,7 @@ export default class Client {
       const {
         action,
         chunks = [],
+        identity: replyIdentity,
         selfEchoes: serializedSelfEchoes,
         status,
         subReceiptAdds: serializedSubReceiptAdds,
@@ -349,12 +350,32 @@ export default class Client {
       App.subscriptionReceiptRegistry.merge(subReceiptAdds, subReceiptDrops);
 
       const nextAction = Deserializer.deserialize(action);
+      const selfEchoes = Deserializer.deserialize(serializedSelfEchoes);
+
+      if (replyIdentity) {
+        // Another identity than the latest one the tab knows, say because it changed again while
+        // the reply was on its way. What the reply pushes was made for a user the tab doesn't
+        // follow, and would write as the one it holds.
+        if (replyIdentity.identityTag !== IdentityTracker.tag) {
+          if (!Type.isNil(nextAction) || selfEchoes.data.length > 0) {
+            console.warn(
+              "Hologram: dropped the actions of a command's reply that names another identity than the latest one:",
+              Interpreter.inspect(
+                Erlang_Maps["get/2"](Type.atom("name"), command),
+              ),
+            );
+          }
+
+          return;
+        }
+
+        // So that the tab holds the new user when what the reply pushes is scheduled.
+        Hologram.dataLayer?.followReplyIdentity(replyIdentity);
+      }
 
       if (!Type.isNil(nextAction)) {
         Hologram.schedulePushedAction(nextAction, chunks, epoch);
       }
-
-      const selfEchoes = Deserializer.deserialize(serializedSelfEchoes);
 
       // A self echo is the sender's own copy of a broadcast, so it goes where a broadcast from
       // another tab goes: to the page on screen when it arrives, since the subscription it answers

@@ -593,8 +593,8 @@ defmodule Hologram.Template.Renderer do
 
   Read the way a page reads the row it hands its components as `{Hologram, :user}`, for a stream or
   a command's reply telling a tab that its session changed user, so the tab holds the new user's row
-  before its stream fills it. Called outside a render: it clears the rows the process gathered before it reads,
-  and takes the ones its read gathers.
+  before its stream fills it. Called outside a render: it clears the rows the process gathered before
+  it reads, and takes the ones its read gathers.
   """
   @spec session_user_rows(Server.identity_id() | nil) :: map | nil
   def session_user_rows(user_id) do

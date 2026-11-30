@@ -6,18 +6,22 @@ import FDBKeyRange from "../../assets/node_modules/fake-indexeddb/build/esm/FDBK
 
 import {
   assert,
+  componentRegistryEntryFixture,
   defineRuntimeGlobals,
   registerWebApis,
   sinon,
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
+import App from "../../assets/js/app.mjs";
 import Batch from "../../assets/js/batch.mjs";
 import Batches from "../../assets/js/batches.mjs";
 import Client from "../../assets/js/client.mjs";
+import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
 import Deltas from "../../assets/js/deltas.mjs";
 import Durability from "../../assets/js/durability.mjs";
+import Hologram from "../../assets/js/hologram.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import ManuallyPortedElixirHologramAuth from "../../assets/js/elixir/hologram/auth.mjs";
@@ -31,6 +35,7 @@ import QueryCheck from "../../assets/js/query_check.mjs";
 import QuerySpelling from "../../assets/js/query_spelling.mjs";
 import ReloadNotice from "../../assets/js/reload_notice.mjs";
 import Replica from "../../assets/js/replica.mjs";
+import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
 import Tabs from "../../assets/js/tabs.mjs";
@@ -2558,6 +2563,306 @@ describe("DataLayer", () => {
         assert.equal(LocalDatabase.actorUserId, "u2");
         assert.isNotNull(LocalDatabase.getRow(TASK, "t1"));
         assert.isFalse(SyncStream.awaitingIdentity);
+      });
+    });
+  });
+
+  describe("followReplyIdentity()", () => {
+    const TASK = "MyApp.Task";
+
+    const identity = {
+      actorEntityId: "entity-2",
+      actorUserId: "u2",
+      identityTag: "2.tag-2",
+      userRow: {put_entity: {"MyApp.User": [{id: "entity-2"}]}},
+    };
+
+    let applying, originalTracker, reconnecting, wasMode, wasStarted;
+
+    beforeEach(() => {
+      originalTracker = {
+        documentPeriod: IdentityTracker.documentPeriod,
+        period: IdentityTracker.period,
+        periods: IdentityTracker.periods,
+        tag: IdentityTracker.tag,
+      };
+
+      globalThis.Hologram.sync = {
+        model: {
+          [TASK]: {
+            attributes: {id: "id", title: "string"},
+            relationships: {},
+            serverOnly: [],
+          },
+        },
+        modelHash: "model-1",
+      };
+
+      wasMode = Durability.mode;
+      wasStarted = Sse.isStarted;
+      Sse.isStarted = true;
+
+      Model.reset();
+      Batches.reset();
+      Replica.reset();
+      LocalDatabase.reset();
+
+      // Stands for the reply whose header named the new identity.
+      IdentityTracker.init("1.tag-1");
+      IdentityTracker.observe("2.tag-2");
+
+      DataLayer.isStoreRestored = true;
+      LocalDatabase.actorUserId = "u1";
+      LocalDatabase.actorEntityId = "entity-1";
+      LocalDatabase.putRow(TASK, {id: "t1", title: "the first user's"});
+      SyncStream.followedTag = "1.tag-1";
+
+      applying = sinon.stub(Deltas, "apply");
+      reconnecting = sinon.stub(Sse, "reconnect");
+      sinon.stub(SyncStream, "scheduleRender");
+    });
+
+    afterEach(() => {
+      Object.assign(IdentityTracker, originalTracker);
+
+      Batches.reset();
+      Replica.reset();
+      LocalDatabase.reset();
+
+      DataLayer.isStoreRestored = false;
+      Durability.mode = wasMode;
+      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorEntityId = null;
+      Sse.isStarted = wasStarted;
+      SyncStream.awaitingIdentity = false;
+      SyncStream.awaitingPair = false;
+      SyncStream.followedTag = null;
+      SyncStream.heldSync = false;
+      SyncStream.rowsChangedSinceRender = false;
+      SyncStream.syncCursor = null;
+      Tabs.leader = true;
+      Tabs.name = null;
+
+      delete globalThis.Hologram.sync;
+    });
+
+    it("moves the tab to the user it names", () => {
+      DataLayer.followReplyIdentity(identity);
+
+      assert.equal(LocalDatabase.actorUserId, "u2");
+      assert.equal(LocalDatabase.actorEntityId, "entity-2");
+      assert.equal(SyncStream.followedTag, "2.tag-2");
+      assert.isNull(LocalDatabase.getRow(TASK, "t1"));
+    });
+
+    it("takes in the new user's own row", () => {
+      DataLayer.followReplyIdentity(identity);
+
+      sinon.assert.calledOnceWithExactly(applying, identity.userRow, {
+        insertOnly: true,
+      });
+    });
+
+    it("takes a sign-out as nobody", () => {
+      DataLayer.followReplyIdentity({
+        actorEntityId: null,
+        actorUserId: null,
+        identityTag: "2.tag-2",
+      });
+
+      assert.isNull(LocalDatabase.actorUserId);
+      assert.isNull(LocalDatabase.actorEntityId);
+      sinon.assert.notCalled(applying);
+    });
+
+    // The stream in front can be one that missed the change.
+    it("drops the frames of the stream it had and opens a new one", () => {
+      DataLayer.followReplyIdentity(identity);
+
+      assert.isTrue(SyncStream.awaitingIdentity);
+      sinon.assert.calledOnce(reconnecting);
+    });
+
+    it("leaves nothing for the catch-up that ends the reply", () => {
+      DataLayer.followReplyIdentity(identity);
+      DataLayer.catchUpIdentity();
+
+      assert.isNull(DataLayer.catchUpTimer);
+    });
+
+    it("opens no stream before the page has", () => {
+      Sse.isStarted = false;
+
+      DataLayer.followReplyIdentity(identity);
+
+      assert.equal(LocalDatabase.actorUserId, "u2");
+      assert.isTrue(SyncStream.awaitingIdentity);
+      sinon.assert.notCalled(reconnecting);
+    });
+
+    it("does nothing for the user the tab holds", () => {
+      DataLayer.followReplyIdentity({...identity, actorUserId: "u1"});
+
+      assert.equal(SyncStream.followedTag, "1.tag-1");
+      assert.isNotNull(LocalDatabase.getRow(TASK, "t1"));
+      assert.isFalse(SyncStream.awaitingIdentity);
+      sinon.assert.notCalled(reconnecting);
+    });
+
+    it("does nothing when the stream has told the tab already", () => {
+      DataLayer.followIdentity(identity);
+      applying.resetHistory();
+
+      DataLayer.followReplyIdentity(identity);
+
+      assert.isFalse(SyncStream.awaitingIdentity);
+      sinon.assert.notCalled(applying);
+      sinon.assert.notCalled(reconnecting);
+    });
+
+    it("does nothing before this document has read its store", () => {
+      DataLayer.isStoreRestored = false;
+
+      DataLayer.followReplyIdentity(identity);
+
+      assert.equal(LocalDatabase.actorUserId, "u1");
+      assert.equal(SyncStream.followedTag, "1.tag-1");
+      assert.isFalse(SyncStream.awaitingIdentity);
+      sinon.assert.notCalled(reconnecting);
+    });
+
+    describe("in a group", () => {
+      beforeEach(() => {
+        Durability.mode = "indexeddb";
+        Tabs.name = "hologram.1.model.u1";
+      });
+
+      it("moves to the new user's group and opens a new stream at once", () => {
+        const moving = sinon.stub(Tabs, "move").returns(new Promise(() => {}));
+
+        DataLayer.followReplyIdentity(identity);
+
+        sinon.assert.calledOnceWithExactly(moving, Durability.groupName("u2"));
+        assert.isTrue(SyncStream.awaitingIdentity);
+        sinon.assert.calledOnce(reconnecting);
+      });
+
+      // The new stream closed the sync session the old one held.
+      it("opens no other stream for a tab that ends up following", async () => {
+        const visit = {};
+
+        sinon.stub(Batches, "adopt");
+        sinon.stub(Batches, "flush");
+        sinon.stub(Batches, "resumeFrom");
+        sinon.stub(Durability, "load").resolves();
+        sinon.stub(Durability, "restore").returns({
+          batches: [],
+          cursor: null,
+          readForeign: false,
+          seq: 1,
+        });
+        sinon.stub(Tabs, "isVisit").callsFake((given) => given === visit);
+        sinon.stub(Tabs, "move").callsFake(async () => {
+          Tabs.leader = false;
+
+          return visit;
+        });
+        sinon.stub(Tabs, "post");
+        sinon.stub(Tabs, "ready");
+
+        SyncStream.heldSync = true;
+
+        DataLayer.followReplyIdentity(identity);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        sinon.assert.calledOnce(Tabs.ready);
+        sinon.assert.calledOnce(reconnecting);
+      });
+
+      // The move opens a tab's own stream at once when its store has stopped.
+      it("opens one stream when the store already stopped", () => {
+        const wasRun = Sse.runId;
+
+        Durability.mode = "memory";
+        sinon.stub(Tabs, "leave");
+        reconnecting.callsFake(() => Sse.runId++);
+
+        try {
+          DataLayer.followReplyIdentity(identity);
+
+          sinon.assert.calledOnce(reconnecting);
+          assert.isTrue(SyncStream.awaitingIdentity);
+        } finally {
+          Sse.runId = wasRun;
+        }
+      });
+    });
+
+    describe("from the reply of a command", () => {
+      const serialized = (term) =>
+        JSON.parse(Serializer.serialize(term, "server"));
+
+      const target = Type.bitstring("my_target");
+
+      const command = Type.commandStruct({
+        name: Type.atom("log_in"),
+        params: Type.map(),
+        target,
+      });
+
+      let originalDataLayer, originalInstanceId;
+
+      beforeEach(() => {
+        originalDataLayer = Hologram.dataLayer;
+        originalInstanceId = App.instanceId;
+
+        App.instanceId = "test-instance-id";
+        Hologram.dataLayer = DataLayer;
+        IdentityTracker.init("1.tag-1");
+
+        ComponentRegistry.clear();
+        ComponentRegistry.putEntry(
+          target,
+          componentRegistryEntryFixture({module: Type.alias("MyComponent")}),
+        );
+      });
+
+      afterEach(() => {
+        clearTimeout(DataLayer.catchUpTimer);
+        DataLayer.catchUpTimer = null;
+
+        App.instanceId = originalInstanceId;
+        ComponentRegistry.clear();
+        Hologram.dataLayer = originalDataLayer;
+      });
+
+      it("makes the batch of an action it pushes the new user's", async () => {
+        sinon.stub(globalThis, "fetch").resolves({
+          headers: new Headers({"hologram-identity-tag": "2.tag-2"}),
+          ok: true,
+          json: sinon.stub().resolves({
+            action: serialized(
+              Type.actionStruct({name: Type.atom("logged_in")}),
+            ),
+            identity,
+            selfEchoes: serialized(Type.list()),
+            status: 1,
+            subReceiptAdds: serialized(Type.list()),
+            subReceiptDrops: serialized(Type.list()),
+          }),
+        });
+
+        let batchUserId;
+
+        sinon.stub(Hologram, "schedulePushedAction").callsFake(() => {
+          Batches.open("page");
+          batchUserId = Batches.current().actorUserId;
+          Batches.discard();
+        });
+
+        await Client.sendCommand(command);
+
+        assert.equal(batchUserId, "u2");
       });
     });
   });
