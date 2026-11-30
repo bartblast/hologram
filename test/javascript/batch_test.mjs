@@ -24,9 +24,19 @@ describe("Batch", () => {
     });
   });
 
+  describe("constructor()", () => {
+    it("gives each batch an id of its own", () => {
+      const batch = new Batch("notes");
+
+      assert.match(batch.id, /^[0-9A-Za-z]{22}$/);
+      assert.notEqual(batch.id, new Batch("notes").id);
+    });
+  });
+
   describe("fromRecord()", () => {
     const record = {
       actorUserId: "u1",
+      id: "4fXPgrMlrHtYA9xPEmAuCe",
       landed: [1],
       seq: 4,
       writes: [create("n1"), create("n2")],
@@ -36,6 +46,7 @@ describe("Batch", () => {
       const batch = Batch.fromRecord(record);
 
       assert.equal(batch.actorUserId, "u1");
+      assert.equal(batch.id, "4fXPgrMlrHtYA9xPEmAuCe");
       assert.equal(batch.seq, 4);
       assert.equal(batch.state, "pending");
       assert.deepStrictEqual(batch.writes, [create("n1"), create("n2")]);
@@ -160,10 +171,20 @@ describe("Batch", () => {
 
       assert.deepStrictEqual(Object.keys(batch.record()), [
         "actorUserId",
+        "id",
         "landed",
         "seq",
         "writes",
       ]);
+    });
+
+    it("keeps the id", () => {
+      const batch = new Batch("notes");
+
+      batch.id = "4fXPgrMlrHtYA9xPEmAuCe";
+      batch.seal(4);
+
+      assert.equal(batch.record().id, "4fXPgrMlrHtYA9xPEmAuCe");
     });
 
     it("lists the landed indices in order", () => {

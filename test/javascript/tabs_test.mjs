@@ -1856,7 +1856,13 @@ describe("Tabs", () => {
 
     it("takes up a batch another tab has filed", () => {
       const adopting = sinon.stub(Batches, "adopt");
-      const record = {actorUserId: null, landed: [], seq: 3, writes: []};
+      const record = {
+        actorUserId: null,
+        id: "4fXPgrMlrHtYA9xPEmAuCe",
+        landed: [],
+        seq: 3,
+        writes: [],
+      };
 
       Tabs.receive({kind: "sealed", record});
 
@@ -1872,7 +1878,13 @@ describe("Tabs", () => {
 
       Tabs.receive({
         kind: "sealed",
-        record: {actorUserId: null, landed: [], seq: 3, writes: []},
+        record: {
+          actorUserId: null,
+          id: "4fXPgrMlrHtYA9xPEmAuCe",
+          landed: [],
+          seq: 3,
+          writes: [],
+        },
       });
 
       assert.isTrue(flushing.calledOnce);
@@ -1890,7 +1902,13 @@ describe("Tabs", () => {
 
       Tabs.receive({
         kind: "sealed",
-        record: {actorUserId: null, landed: [], seq: 3, writes: []},
+        record: {
+          actorUserId: null,
+          id: "4fXPgrMlrHtYA9xPEmAuCe",
+          landed: [],
+          seq: 3,
+          writes: [],
+        },
       });
 
       assert.isFalse(flushing.called);

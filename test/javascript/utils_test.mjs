@@ -351,6 +351,28 @@ describe("Utils", () => {
     });
   });
 
+  describe("randomId()", () => {
+    it("returns an entity id spelling", () => {
+      assert.isTrue(Utils.isEntityId(Utils.randomId()));
+    });
+
+    it("returns a different id on each call", () => {
+      assert.notEqual(Utils.randomId(), Utils.randomId());
+    });
+
+    it("spells 16 bytes of crypto.getRandomValues, every bit of them random", () => {
+      const filling = sinon
+        .stub(crypto, "getRandomValues")
+        .callsFake((bytes) => bytes.fill(255));
+
+      try {
+        assert.equal(Utils.randomId(), "7n42DGM5Tflk9n8mt7Fhc7");
+      } finally {
+        filling.restore();
+      }
+    });
+  });
+
   describe("uuidv7()", () => {
     it("returns a version 7 UUID string", () => {
       assert.match(

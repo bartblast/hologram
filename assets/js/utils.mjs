@@ -104,6 +104,14 @@ export default class Utils {
     }
   }
 
+  // 128 random bits in an entity id's spelling, for an id nobody may guess. Nothing in it is the
+  // time, unlike in entityId/0, so it sorts nowhere in particular.
+  //
+  // Not crypto.randomUUID, which a page served over plain HTTP doesn't have.
+  static randomId() {
+    return Utils.entityIdFromBytes(crypto.getRandomValues(new Uint8Array(16)));
+  }
+
   static randomUint32() {
     return (Math.random() * 0x100000000) >>> 0;
   }
