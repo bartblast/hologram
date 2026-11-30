@@ -11,6 +11,7 @@ defmodule Hologram.Query.Stage do
   alias Hologram.Entity
   alias Hologram.Entity.Derived
   alias Hologram.Entity.Metadata
+  alias Hologram.Entity.ServerOnly
   alias Hologram.Entity.Validator
   alias Hologram.MisuseError
   alias Hologram.Query
@@ -1078,6 +1079,11 @@ defmodule Hologram.Query.Stage do
         raise MisuseError,
           message:
             "#{inspect(name)} in #{inspect(entity_type)} holds nil - a counter always holds a number, so there is nothing for #{stage} to move - read the row first, or give the attribute a default"
+
+      %ServerOnly{} ->
+        raise MisuseError,
+          message:
+            "#{inspect(name)} in #{inspect(entity_type)} holds %Hologram.Entity.ServerOnly{}, not a number - read the row first"
     end
   end
 

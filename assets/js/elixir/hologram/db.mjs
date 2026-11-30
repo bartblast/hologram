@@ -183,6 +183,25 @@ function refuseServerOnlyNames(entityType, names) {
   }
 }
 
+// The sentinel in any other field is refused in both places, in the same words: nothing holds it
+// there by itself, and it's not a value to write.
+function refuseServerOnlySentinel(entityType, values) {
+  const {serverOnly} = Model.entry(entityType);
+
+  const name = settableFieldNames(entityType).find(
+    (field) =>
+      !serverOnly.has(field) &&
+      Object.hasOwn(values, field) &&
+      isServerOnlySentinel(values[field]),
+  );
+
+  if (name !== undefined) {
+    Interpreter.raiseMisuseError(
+      `:${name} of ${entityType} holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out`,
+    );
+  }
+}
+
 // What a row the client HOLDS shows for a server-only attribute - it stands for a value this
 // client was never given, so it is not a value being written.
 function isServerOnlySentinel(value) {
@@ -350,6 +369,7 @@ export function createEntity(entity, entityType) {
   }
 
   refuseServerOnlyValues(entity, entityType);
+  refuseServerOnlySentinel(entityType, structValues(entity));
 
   const batch = currentBatch("create");
   const validation = Elixir_Hologram_Entity["validate/1"](entity);
@@ -918,6 +938,8 @@ const Elixir_Hologram_DB = {
       ...Object.keys(changes),
       ...Object.keys(deltas),
     ]);
+
+    refuseServerOnlySentinel(entityType, changes);
 
     const batch = currentBatch("update");
 

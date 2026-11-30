@@ -489,8 +489,8 @@ defmodule Hologram.Query do
   Raises Hologram.MisuseError when the entity is not an entity struct, when the amount is not an
   integer, when the name is an optional integer attribute, a non-integer attribute, a
   relationship, a system attribute, or unknown, when the put value the amount would fold into
-  is not an integer, or when the struct's field holds nil - a counter always holds a number,
-  and a struct that has none has nothing to move.
+  is not an integer, or when the struct's field holds nil or `%Hologram.Entity.ServerOnly{}` - a
+  counter always holds a number, and a struct that has none has nothing to move.
   """
   @spec increment(Entity.t(), atom, integer) :: Entity.t()
   defdelegate increment(entity, name, amount), to: Stage

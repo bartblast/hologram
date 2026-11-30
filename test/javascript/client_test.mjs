@@ -1637,4 +1637,17 @@ describe("Client", () => {
       assert.equal(stored.data[2].text, "token-b");
     });
   });
+
+  describe("whenConnected()", () => {
+    it("passes the timeout to the connection and answers its result", async () => {
+      const stub = sinon.stub(Connection, "whenConnected").resolves(true);
+
+      try {
+        assert.isTrue(await Client.whenConnected(123));
+        sinon.assert.calledOnceWithExactly(stub, 123);
+      } finally {
+        stub.restore();
+      }
+    });
+  });
 });

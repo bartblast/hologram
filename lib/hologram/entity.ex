@@ -94,6 +94,7 @@ defmodule Hologram.Entity do
         @doc """
         Builds a new entity struct of this entity type from the given values (a map or a keyword list).
         The id is generated unless provided, declared attribute defaults are applied to absent attributes, and system timestamps are nil.
+        In the browser, an absent server-only attribute holds `%Hologram.Entity.ServerOnly{}` whether it declares a default or not, and the server fills in the default when it creates the row.
         To-one references are set via their `<name>_id` fields - relationship values themselves cannot be assigned at construction.
         """
         @spec new(%{optional(atom) => any} | keyword) :: t
@@ -469,6 +470,20 @@ defmodule Hologram.Entity do
     expand_role_names(MapSet.new([role_name]), extends_by_name)
   end
 
+  # The server-only placeholder in a server-only attribute of an entity being created means nobody
+  # set the attribute, so it takes its declared default, or nil with none.
+  @doc false
+  @spec fill_server_only(t) :: t
+  def fill_server_only(entity) do
+    Enum.reduce(entity.__struct__.__attributes__(), entity, fn {name, _type, opts}, filled ->
+      if opts[:server_only] == true and server_only?(Map.get(filled, name)) do
+        %{filled | name => opts[:default]}
+      else
+        filled
+      end
+    end)
+  end
+
   @doc """
   Generates a new entity id - the bits of a UUIDv7, the number of milliseconds since the Unix epoch (1970-01-01 UTC, 48 bits) followed by random bits (74 bits), written in 22 base62 characters.
   Ids of different milliseconds sort as strings in the order they were made.
@@ -513,6 +528,7 @@ defmodule Hologram.Entity do
   @doc """
   Builds a new entity struct of the given entity type from the given values (a map or a keyword list).
   The id is generated unless provided, declared attribute defaults are applied to absent attributes, and system timestamps are nil.
+  In the browser, an absent server-only attribute holds `%Hologram.Entity.ServerOnly{}` whether it declares a default or not, and the server fills in the default when it creates the row.
   To-one references are set via their `<name>_id` fields - relationship values themselves cannot be assigned at construction.
   This is the form for an entity type held in a variable - a type written by name has its own generated new/1, which delegates here.
   """
@@ -1015,6 +1031,17 @@ defmodule Hologram.Entity do
 
   def strip_server_only_deep(term), do: term
 
+  # The declared attribute or to-one reference field holding the server-only placeholder in the
+  # given values, or nil when none does - the first one, attributes before references, when several
+  # do. A struct's values can be given as the struct itself.
+  @doc false
+  @spec server_only_placeholder_field(module, %{atom => any}) :: atom | nil
+  def server_only_placeholder_field(entity_type, values) do
+    entity_type
+    |> validated_field_names()
+    |> Enum.find(&server_only?(Map.get(values, &1)))
+  end
+
   @doc """
   Returns the attributes every entity type has beside the ones it declares, in the shape
   `__attributes__/0` returns.
@@ -1073,11 +1100,16 @@ defmodule Hologram.Entity do
   @doc """
   Validates the given entity struct against its entity type's declarations - attribute types, enum values, required presence, the declared constraint options, and to-one references (required presence, canonical entity id format).
   Returns :ok, or {:error, violations} where violations maps each violating field name to the list of its violation reasons, all violations accumulated.
+  On the server, a server-only attribute holding `%Hologram.Entity.ServerOnly{}` is judged as its declared default, or as nil with none - the value `Hologram.DB.create/1` writes for it. In the browser, which never gets a server-only value, a server-only attribute isn't judged at all.
   """
   @spec validate(t) :: :ok | {:error, %{atom => list(atom | {atom, any})}}
   def validate(entity) when is_struct(entity) do
     entity_type = entity.__struct__
-    data = Map.take(entity, validated_field_names(entity_type))
+
+    data =
+      entity
+      |> fill_server_only()
+      |> Map.take(validated_field_names(entity_type))
 
     entity_type
     |> Validator.validate(data)

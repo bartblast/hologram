@@ -8,6 +8,8 @@ defmodule Hologram.Compiler.QueryExtractorTest do
   alias Hologram.Query
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module142
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module146
+  alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module147
+  alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module148
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module53
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module54
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module55
@@ -19,6 +21,7 @@ defmodule Hologram.Compiler.QueryExtractorTest do
   alias Hologram.Test.Fixtures.Entity.Module33, as: Entity33
   alias Hologram.Test.Fixtures.Entity.Module36, as: Entity36
   alias Hologram.Test.Fixtures.Entity.Module43, as: Entity43
+  alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersReport
 
   # A frame opens with the application it came from, which carries the framework's version - the
   # one part of an expected message that cannot be spelled out and stay true across a release.
@@ -146,6 +149,29 @@ defmodule Hologram.Compiler.QueryExtractorTest do
                 }}
 
       assert read_modules == [Module74, Module75]
+    end
+
+    test "gives a query builder a struct with its server-only defaults", %{ir_plt: ir_plt} do
+      for name <- [:attribute_struct, :literal_struct] do
+        {definition, read_modules} = derived_definition(Module148, name, ir_plt)
+
+        assert definition ==
+                 {:query,
+                  %Query{
+                    entity: Entity33,
+                    sort: [position: :asc, id: :asc],
+                    source: {Entity36, [:channel, :messages]},
+                    take: 2
+                  }}
+
+        assert read_modules == [Module147, ReadersReport]
+      end
+    end
+
+    test "refuses a struct built of a field of the row", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r"derived field :row_struct in .+Module148 passes a field of the row to Enum.reduce/3",
+                   fn -> derived_definition(Module148, :row_struct, ir_plt) end
     end
 
     test "reports a module whose function a closure inside a query builder runs", %{

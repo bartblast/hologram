@@ -555,7 +555,7 @@ defmodule Hologram.Compiler.QueryExtractor do
       target_module == Derived ->
         {apply_derived!(function, arg_values, context), state_after_args}
 
-      derived_level?(context) ->
+      derived_level?(context) and not known_struct_call?(function, arg_values) ->
         builder_call!(target_module, function, arg_values, state_after_args, context)
 
       stand_in?(arg_values) ->
@@ -932,6 +932,13 @@ defmodule Hologram.Compiler.QueryExtractor do
         :erlang.raise(kind, reason, stacktrace)
       end
   end
+
+  # Whether a call builds a struct of values the build knows, as a struct literal does - also the one a
+  # module attribute holds, which the IR may spell as such a call (see
+  # Hologram.Compiler.hide_server_only_defaults/2).
+  defp known_struct_call?(:__struct__, [values]), do: not stand_in?(values)
+
+  defp known_struct_call?(_function, _arg_values), do: false
 
   defp known_values(values), do: Enum.map(values, fn {:known, value} -> value end)
 
