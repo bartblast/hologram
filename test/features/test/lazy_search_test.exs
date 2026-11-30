@@ -29,7 +29,7 @@ defmodule HologramFeatureTests.LazySearchTest do
     |> await_stored_rows(Shoe, found_shoes)
     |> mark_this_page_load()
     |> hold_sync_requests()
-    |> watch_shown()
+    |> watch_shown("#search")
   end
 
   defp search(session, term) do
@@ -37,39 +37,6 @@ defmodule HologramFeatureTests.LazySearchTest do
     |> click(button("Search #{term}"))
     |> assert_text(css("#term"), ~r/^#{term}$/)
     |> await_held_sync_request()
-  end
-
-  # Records what the search shows each time it changes, as the lines of text on screen. A render
-  # patches the page in one go, so what is recorded is what each render left.
-  defp watch_shown(session) do
-    script = """
-    const readShown = () => [...document.querySelectorAll("#search p")].map(
-      (line) => line.textContent.replace(/\\s+/g, " ").trim()
-    );
-
-    const shown = [readShown()];
-    globalThis.__shown = shown;
-
-    const record = () => {
-      const now = readShown();
-
-      if (JSON.stringify(now) !== JSON.stringify(shown.at(-1))) {
-        shown.push(now);
-      }
-    };
-
-    new MutationObserver(record).observe(document.querySelector("#search"), {
-      characterData: true,
-      childList: true,
-      subtree: true,
-    });
-    """
-
-    execute_script(session, script)
-  end
-
-  defp shown(session) do
-    script_result(session, "return globalThis.__shown;")
   end
 
   # Waits for the line of text the new answer brings, which a held search must not show before.

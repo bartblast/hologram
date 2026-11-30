@@ -1218,6 +1218,38 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Records every row the sync frames send this page from here on, for `sent_row_ids/2`, then returns
+  the `session`. A row already held that only changed is not one sent.
+
+  Wraps how an event's data is read, so it works on a stream that is already open. Only the tab
+  leading its group has a stream of its own.
+  """
+  @spec record_sent_rows(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def record_sent_rows(session) do
+    script = """
+    const frames = new Map();
+    const data = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data");
+
+    globalThis.__sentFrames = frames;
+
+    Object.defineProperty(MessageEvent.prototype, "data", {
+      ...data,
+      get() {
+        const value = data.get.call(this);
+
+        if (this.type === "sync_deltas") {
+          frames.set(this, value);
+        }
+
+        return value;
+      },
+    });
+    """
+
+    Browser.execute_script(session, script)
+  end
+
+  @doc """
   Sends the sync requests `hold_sync_requests/1` holds, and holds none from here on, then returns
   the `session`.
   """
@@ -1334,6 +1366,31 @@ defmodule HologramFeatureTests.Helpers do
   def send_keys(session, keys) do
     # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
     Browser.send_keys(session, List.wrap(keys) ++ [:null])
+  end
+
+  @doc """
+  Returns the sorted ids of the rows of the given entity type sent since `record_sent_rows/1`. A row
+  sent twice is listed twice.
+  """
+  @spec sent_row_ids(Wallaby.Session.t(), module) :: list(String.t())
+  def sent_row_ids(session, entity_type) do
+    script = """
+    return [...globalThis.__sentFrames.values()]
+      .flatMap((frame) => JSON.parse(frame).deltas.put_entity?.["#{inspect(entity_type)}"] ?? [])
+      .map((row) => row.id);
+    """
+
+    session
+    |> script_result(script)
+    |> Enum.sort()
+  end
+
+  @doc """
+  Returns what `watch_shown/2` recorded: the lines shown at first, then after each change.
+  """
+  @spec shown(Wallaby.Session.t()) :: list(list(String.t()))
+  def shown(session) do
+    script_result(session, "return globalThis.__shown;")
   end
 
   @doc """
@@ -1809,6 +1866,41 @@ defmodule HologramFeatureTests.Helpers do
         :timer.sleep(100)
         wait_for_user_id(session, user_id, start_time)
     end
+  end
+
+  @doc """
+  Records what the element the given CSS selector picks shows, now and each time it changes, as the
+  text of its paragraphs, then returns the `session`. A render patches the page in one go, so what
+  is recorded is what each render left.
+  """
+  @spec watch_shown(Wallaby.Session.t(), String.t()) :: Wallaby.Session.t()
+  def watch_shown(session, css_selector) do
+    script = """
+    const root = document.querySelector(arguments[0]);
+
+    const readShown = () => [...root.querySelectorAll("p")].map(
+      (line) => line.textContent.replace(/\\s+/g, " ").trim()
+    );
+
+    const shown = [readShown()];
+    globalThis.__shown = shown;
+
+    const record = () => {
+      const now = readShown();
+
+      if (JSON.stringify(now) !== JSON.stringify(shown.at(-1))) {
+        shown.push(now);
+      }
+    };
+
+    new MutationObserver(record).observe(root, {
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    """
+
+    Browser.execute_script(session, script, [css_selector])
   end
 
   defp apply_at(query, elements) do
