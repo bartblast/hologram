@@ -8,7 +8,9 @@ defmodule HologramFeatureTests.IdentityChangeTest do
   alias HologramFeatureTests.Entities.Memo
   alias HologramFeatureTests.Entities.Note
   alias HologramFeatureTests.Entities.User
+  alias HologramFeatureTests.IdentityChangeDestinationPage
   alias HologramFeatureTests.IdentityChangePage
+  alias HologramFeatureTests.IdentityChangeUserPage
   alias HologramFeatureTestsWeb.Plugs.SlowPageBundle
 
   @stream_connected_script "return globalThis.Hologram?.['sseConnected?'];"
@@ -110,55 +112,64 @@ defmodule HologramFeatureTests.IdentityChangeTest do
   # A stream held before it subscribes to the announcements has joined the live reload topic but
   # isn't in the subscription registry yet, which it joins only after it subscribes. The killed
   # stream it replaces can stay on the topic for a moment after it's down, since the registry drops
-  # it asynchronously, so it's left out by its pid and by being dead.
-  defp await_held_stream(session, killed_pid, attempts_left \\ 200)
+  # it asynchronously, so it's left out by being dead and, with every stream an earlier test left
+  # behind, by being one of those that were there before it was killed.
+  defp await_held_stream(session, earlier_pids, attempts_left \\ 200)
 
-  defp await_held_stream(_session, _killed_pid, 0) do
+  defp await_held_stream(_session, _earlier_pids, 0) do
     raise Wallaby.ExpectationNotMetError,
           "Timed out waiting for a stream held before it subscribes"
   end
 
-  defp await_held_stream(session, killed_pid, attempts_left) do
+  defp await_held_stream(session, earlier_pids, attempts_left) do
     attached =
       SubscriptionRegistry.ets_table_name()
       |> :ets.tab2list()
       |> MapSet.new(fn {_instance_id, entry} -> entry.sse_pid end)
 
     held? =
-      Hologram.PubSub
-      |> Registry.lookup("hologram_live_reload")
-      |> Enum.any?(fn {pid, _value} ->
-        pid != killed_pid and Process.alive?(pid) and not MapSet.member?(attached, pid)
+      Enum.any?(live_stream_pids(), fn pid ->
+        pid not in earlier_pids and Process.alive?(pid) and not MapSet.member?(attached, pid)
       end)
 
     if held? do
       session
     else
       Process.sleep(50)
-      await_held_stream(session, killed_pid, attempts_left - 1)
+      await_held_stream(session, earlier_pids, attempts_left - 1)
     end
   end
 
-  # The live stream the tab's instance is attached by, the one simulate_sse_disconnect kills.
-  defp attached_stream(instance_id, attempts_left \\ 100) do
-    sse_pid =
-      case :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id) do
-        [{^instance_id, entry}] -> entry.sse_pid
-        [] -> nil
-      end
+  # Every stream the server runs, the held ones included, as far as it knows.
+  defp live_stream_pids do
+    for {pid, _value} <- Registry.lookup(Hologram.PubSub, "hologram_live_reload"), do: pid
+  end
 
-    cond do
-      sse_pid && Process.alive?(sse_pid) ->
-        sse_pid
+  # The driver raises on an error the page logs, whichever step it happens to come up in. The page
+  # doesn't log the uncaught ones past this.
+  defp keep_js_errors_from_the_driver(session) do
+    execute_script(session, """
+    for (const type of ["error", "unhandledrejection"]) {
+      addEventListener(type, (event) => event.preventDefault());
+    }
+    """)
+  end
 
-      attempts_left > 0 ->
-        Process.sleep(50)
-        attached_stream(instance_id, attempts_left - 1)
+  # Cuts the tab's stream, and holds its reconnect after its request has carried the tab's cookie
+  # but before it listens for changes of user. Until the hold ends, so for the whole of a test, the
+  # tab hears of a change made in the meantime from no stream.
+  defp hold_stream(session) do
+    instance_id =
+      session
+      |> set_cookie(SSE.subscribe_delay_cookie(), "8000")
+      |> current_instance_id()
 
-      true ->
-        raise Wallaby.ExpectationNotMetError,
-              "Timed out waiting for the stream of instance #{inspect(instance_id)}"
-    end
+    await_live_sse_pid(instance_id)
+
+    earlier_pids = live_stream_pids()
+    simulate_sse_disconnect(instance_id)
+
+    await_held_stream(session, earlier_pids)
   end
 
   defp assert_serves_bob(session) do
@@ -171,6 +182,17 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     session
     |> assert_text(css("#session_user"), "anonymous")
     |> assert_text(css("#memos"), ~r/\A\z/)
+  end
+
+  # The pushed action ran once, as the given user: it read them as the session user, and the note it
+  # wrote as them, which the server takes only from its author, landed.
+  defp assert_pushed_action_ran_as(session, user) do
+    assert_text(session, css("#recorded_user"), user.email)
+
+    assert [%Note{author_id: author_id, body: "pushed_note"}] = await_server_notes()
+    assert author_id == user.id
+
+    session
   end
 
   # The server takes the note only from its author, so it lands only if the tab and the server
@@ -254,6 +276,7 @@ defmodule HologramFeatureTests.IdentityChangeTest do
   } do
     session
     |> log_in_as_ann()
+    |> await_local_fill()
     |> await_durable_writes()
     |> click(button("Put marker"))
     |> assert_text(css("#result"), "marked")
@@ -397,17 +420,9 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     ann = log_in_as_ann(session)
     first = tab_handle(ann)
 
-    instance_id =
-      ann
-      |> set_cookie(SSE.subscribe_delay_cookie(), "8000")
-      |> current_instance_id()
-
-    killed_pid = attached_stream(instance_id)
-    simulate_sse_disconnect(instance_id)
-
     logging_in =
       ann
-      |> await_held_stream(killed_pid)
+      |> hold_stream()
       |> open_tab_unmounted(IdentityChangePage)
       |> await_page_mount(IdentityChangePage)
 
@@ -423,5 +438,125 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     |> assert_serves_bob()
     |> assert_same_page_load()
     |> assert_wrote_as(bob)
+  end
+
+  # In the tests below, up to the guard, the tab's stream is held, so the reply is the first the tab
+  # hears of the change. The action it pushes must run as the user it names.
+  feature "runs an action a reply pushes as the user the command changes to", %{
+    session: session,
+    bob: bob
+  } do
+    session
+    |> log_in_as_ann()
+    |> await_local_fill()
+    |> hold_stream()
+    |> assert_script_result(@stream_connected_script, false)
+    |> click(button("Become Bob and push"))
+    |> assert_pushed_action_ran_as(bob)
+    |> assert_serves_bob()
+    |> assert_same_page_load()
+  end
+
+  feature "runs an action a reply pushes as the user the command logs in", %{
+    session: session,
+    bob: bob
+  } do
+    session
+    |> visit(IdentityChangePage)
+    |> assert_serves_nobody()
+    |> await_local_fill()
+    |> mark_this_page_load()
+    |> hold_stream()
+    |> assert_script_result(@stream_connected_script, false)
+    |> click(button("Become Bob and push"))
+    |> assert_pushed_action_ran_as(bob)
+    |> assert_serves_bob()
+    |> assert_same_page_load()
+  end
+
+  feature "runs an action a reply pushes as nobody once the command logs out", %{
+    session: session
+  } do
+    session
+    |> log_in_as_ann()
+    |> await_local_fill()
+    |> hold_stream()
+    |> assert_script_result(@stream_connected_script, false)
+    |> click(button("Become nobody and push"))
+    |> assert_text(css("#recorded_user"), "anonymous")
+    |> assert_serves_nobody()
+    |> assert_same_page_load()
+
+    assert DB.read(Note) == []
+  end
+
+  # The login is made in another browser that holds the tab's cookie, since another tab of this one
+  # would tell the tab of it. The cookie it leaves is then put in the tab's browser, so the tab
+  # learns of the login from the reply to a command that doesn't change the user itself.
+  @sessions 2
+  feature "runs an action a reply pushes as the user of a login the tab missed", %{
+    sessions: [session, other_session],
+    bob: bob
+  } do
+    ann =
+      session
+      |> log_in_as_ann()
+      |> await_local_fill()
+      |> hold_stream()
+
+    bob_cookie =
+      other_session
+      |> visit_as_sibling(ann, IdentityChangePage)
+      |> assert_text(css("#session_user"), "ann@example.com")
+      |> click(button("Log in as Bob"))
+      |> assert_text(css("#result"), "logged_in_as_bob")
+      |> session_cookie()
+
+    ann
+    |> assert_text(css("#session_user"), "ann@example.com")
+    |> assert_script_result(@stream_connected_script, false)
+    |> set_cookie("phoenix_session", bob_cookie)
+    |> click(button("Only push"))
+    |> assert_pushed_action_ran_as(bob)
+    |> assert_serves_bob()
+    |> assert_same_page_load()
+  end
+
+  # The stream isn't held here. Can pass without the fix: the stream can tell the tab of the login
+  # before the reply lands.
+  feature "runs an action a reply pushes as the new user with its stream up", %{
+    session: session,
+    bob: bob
+  } do
+    session
+    |> log_in_as_ann()
+    |> await_local_fill()
+    |> click(button("Become Bob and push"))
+    |> assert_pushed_action_ran_as(bob)
+    |> assert_serves_bob()
+    |> assert_same_page_load()
+  end
+
+  # The page can't render once nobody is signed in, and the tab moves to nobody before the action
+  # that leaves the page runs, so the renders around the action raise.
+  #
+  # Passes before #1888 too, where the action ran before the tab moved. It guards that a render that
+  # raises doesn't keep the action from leaving the page.
+  feature "leaves a page that needs a user with the action a logout's reply pushes", %{
+    session: session
+  } do
+    session
+    |> log_in_as_ann()
+    |> visit(IdentityChangeUserPage)
+    |> assert_text(css("#session_user"), "ann@example.com")
+    |> await_local_fill()
+    |> mark_this_page_load()
+    |> keep_js_errors_from_the_driver()
+    |> hold_stream()
+    |> assert_script_result(@stream_connected_script, false)
+    |> click(button("Log out"))
+    |> assert_page(IdentityChangeDestinationPage)
+    |> assert_has(css("#destination_title"))
+    |> assert_same_page_load()
   end
 end

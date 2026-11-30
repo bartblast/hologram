@@ -8,7 +8,13 @@ defmodule HologramFeatureTests.Components.IdentityChange.Component1 do
 
   prop :current_user, User, from_context: {Hologram, :user}
 
+  state :recorded_user, :string
+
   derived :memos, [Memo], &memos_query/0
+
+  def init(_props, component, _server) do
+    put_state(component, :recorded_user, "none")
+  end
 
   def template do
     ~HOLO"""
@@ -19,9 +25,26 @@ defmodule HologramFeatureTests.Components.IdentityChange.Component1 do
       Session user: <strong id="session_user"><code>{session_user_email(@current_user)}</code></strong>
     </p>
     <p>
+      Recorded user: <strong id="recorded_user"><code>{@recorded_user}</code></strong>
+    </p>
+    <p>
       Memos: <strong id="memos"><code>{Enum.map_join(@memos, ",", & &1.body)}</code></strong>
     </p>
     """
+  end
+
+  # Pushed by a command's reply. Keeps who the tab takes the session user to be as it runs, and
+  # writes as them, so what it recorded stays after the tab has moved on to another user.
+  def action(:record_session_user, _params, component) do
+    user = component.props.current_user
+
+    if user do
+      %{author_id: user.id, body: "pushed_note"}
+      |> Note.new()
+      |> DB.create!()
+    end
+
+    put_state(component, :recorded_user, session_user_email(user))
   end
 
   # Runs in the BROWSER, as whoever the tab takes the session user to be, and the server checks
