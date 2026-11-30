@@ -4181,6 +4181,43 @@ defmodule Hologram.Compiler.EncoderTest do
                ~s'Interpreter.raiseServerOnlyCallError(Type.atom("Elixir.Hologram.DB"), "sql", [Type.bitstring("select 1")], "Aaa.Bbb.my_fun/1")'
     end
 
+    test ":erlang.apply/3 call with non-variable args raises too", %{context: context} do
+      # :erlang.apply(DB, :sql, ["select 1", my_fun(x)])
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :apply,
+        args: [
+          %IR.AtomType{value: DB},
+          %IR.AtomType{value: :sql},
+          %IR.ListType{
+            data: [
+              %IR.StringType{value: "select 1"},
+              %IR.LocalFunctionCall{function: :my_fun, args: [%IR.Variable{name: :x}]}
+            ]
+          }
+        ]
+      }
+
+      assert encode_ir(ir, context) ==
+               ~s'Interpreter.raiseServerOnlyCallError(Type.atom("Elixir.Hologram.DB"), "sql", [Type.bitstring("select 1"), Elixir_String_Chars_Aaa_Bbb["my_fun/1"](context.vars.x)], "String.Chars.Aaa.Bbb.to_string/1")'
+    end
+
+    test ":erlang.apply/3 call with variable args stays a dynamic call", %{context: context} do
+      # :erlang.apply(DB, :sql, args)
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :apply,
+        args: [
+          %IR.AtomType{value: DB},
+          %IR.AtomType{value: :sql},
+          %IR.Variable{name: :args}
+        ]
+      }
+
+      assert encode_ir(ir, context) ==
+               ~s'Interpreter.callNamedFunction(Type.atom("Elixir.Hologram.DB"), Type.atom("sql"), context.vars.args, context)'
+    end
+
     test "function of another arity stays an ordinary call", %{context: context, ir: ir} do
       assert encode_ir(%{ir | args: []}, context) == ~s'Elixir_Hologram_DB["sql/0"]()'
     end

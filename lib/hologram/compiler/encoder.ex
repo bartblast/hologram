@@ -1316,21 +1316,28 @@ defmodule Hologram.Compiler.Encoder do
 
   # Encoded as Interpreter.callNamedFunction() instead of Erlang["apply/3"]()
   # because we can't pass the runtime context to the ported function.
+  # A call spelled out in full to a server-only function raises, like a direct call to it does.
   defp encode_named_function_call(
          %IR.AtomType{value: :erlang},
          :apply,
          [module, function, args],
          context
        ) do
-    encode_dynamic_named_function_call(module, function, args, context)
+    with %IR.AtomType{value: module_value} <- module,
+         %IR.AtomType{value: function_value} <- function,
+         %IR.ListType{data: args_data} <- args,
+         true <- server_only_call?({module_value, function_value, length(args_data)}, context) do
+      encode_server_only_call(module, function_value, args_data, context)
+    else
+      _ordinary_call -> encode_dynamic_named_function_call(module, function, args, context)
+    end
   end
 
   defp encode_named_function_call(%IR.AtomType{} = module, function, args, context) do
     arity = Enum.count(args)
     mfa = {module.value, function, arity}
 
-    # Code encoded outside a function definition has no caller to name.
-    if context.function && mfa in CallGraph.server_only_mfas() do
+    if server_only_call?(mfa, context) do
       encode_server_only_call(module, function, args, context)
     else
       class = encode_as_class_name(module.value)
@@ -1633,6 +1640,11 @@ defmodule Hologram.Compiler.Encoder do
 
     "s#{index}"
   end
+
+  # Code encoded outside a function definition has no caller to name.
+  defp server_only_call?(_mfa, %Context{function: nil}), do: false
+
+  defp server_only_call?(mfa, _context), do: mfa in CallGraph.server_only_mfas()
 
   defp short_circuit_operator(:andalso), do: " && "
   defp short_circuit_operator(:orelse), do: " || "
