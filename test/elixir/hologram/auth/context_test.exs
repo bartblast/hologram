@@ -43,6 +43,91 @@ defmodule Hologram.Auth.ContextTest do
     )
   end
 
+  # Starts a Task that waits for :go, then sends the function's result to the test.
+  defp start_waiting_task(fun, {test_pid, ref}) do
+    Task.start(fn ->
+      # Sent by the Task, since it sets its own callers, which a test may read.
+      send(test_pid, {:waiting_task, self()})
+
+      receive do
+        :go -> send(test_pid, {ref, fun.()})
+      end
+    end)
+  end
+
+  # Starts a supervised task that runs the function and stays alive until told to end.
+  defp start_supervised_task(supervisor, fun) do
+    {:ok, task} =
+      Task.Supervisor.start_child(supervisor, fn ->
+        fun.()
+
+        receive do
+          :end -> :ok
+        end
+      end)
+
+    task
+  end
+
+  # Starts a process with no session that starts such a supervised task and stays alive until told
+  # to end.
+  defp start_server_code(supervisor, fun) do
+    test_pid = self()
+
+    server =
+      spawn(fn ->
+        send(test_pid, {:supervised_task, start_supervised_task(supervisor, fun)})
+
+        receive do
+          :end -> :ok
+        end
+      end)
+
+    assert_receive {:supervised_task, task}, @receive_timeout
+
+    {server, task}
+  end
+
+  # Runs a stream in a Task, which ends with it.
+  defp start_streamer(report_to) do
+    {:ok, _streamer} = Task.start(fn -> stream_waiting_task(report_to) end)
+  end
+
+  # Runs a stream in the worker of another, so the process that ran the inner one ends with the
+  # outer one.
+  defp nest_stream(report_to) do
+    [1]
+    |> Task.async_stream(fn _elem -> stream_waiting_task(report_to) end)
+    |> Stream.run()
+  end
+
+  # The process that ran the stream is the second of the waiting Task's callers.
+  defp await_streamer_down(waiting_task) do
+    {:dictionary, dictionary} = Process.info(waiting_task, :dictionary)
+    [_worker, streamer | _callers] = dictionary[:"$callers"]
+
+    await_down(streamer)
+  end
+
+  # Runs a stream whose worker starts a waiting Task, which looks once the worker and the stream's
+  # monitor, its first two ancestors, have ended.
+  defp stream_waiting_task(report_to) do
+    [1]
+    |> Task.async_stream(fn _elem ->
+      start_waiting_task(
+        fn ->
+          [worker, monitor] = Process.get(:"$ancestors")
+          await_down(worker)
+          await_down(monitor)
+
+          started_by_request?()
+        end,
+        report_to
+      )
+    end)
+    |> Stream.run()
+  end
+
   # Starts a process that waits for :go, then sends the function's result to report_to.
   defp spawn_waiting(fun, report_to) do
     ref = make_ref()
@@ -589,6 +674,363 @@ defmodule Hologram.Auth.ContextTest do
       send(inner, :go)
 
       assert_receive {^ref, false}, @receive_timeout
+    end
+
+    test "is true for a Task.start from a supervised task of a session that has ended" do
+      supervisor = start_supervised!(Task.Supervisor)
+      test_pid = self()
+      ref = make_ref()
+
+      {:ok, outer} =
+        with_actor("user_id_69", fn ->
+          Task.Supervisor.start_child(supervisor, fn ->
+            start_waiting_task(fn -> started_by_request?() end, {test_pid, ref})
+          end)
+        end)
+
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      await_down(outer)
+      send(inner, :go)
+
+      assert_receive {^ref, true}, @receive_timeout
+    end
+
+    test "is true through two levels of Task.start below a supervised task, both ended" do
+      supervisor = start_supervised!(Task.Supervisor)
+      test_pid = self()
+      ref = make_ref()
+
+      {:ok, outer} =
+        with_actor("user_id_70", fn ->
+          Task.Supervisor.start_child(supervisor, fn ->
+            {:ok, middle} =
+              Task.start(fn ->
+                start_waiting_task(fn -> started_by_request?() end, {test_pid, ref})
+              end)
+
+            send(test_pid, {:middle, middle})
+          end)
+        end)
+
+      assert_receive {:middle, middle}, @receive_timeout
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      await_down(outer)
+      await_down(middle)
+      send(inner, :go)
+
+      assert_receive {^ref, true}, @receive_timeout
+    end
+
+    test "is true for a Task.start from an ended Agent of a registered supervised task of a session" do
+      supervisor = start_supervised!(Task.Supervisor)
+      test_pid = self()
+      ref = make_ref()
+
+      with_actor("user_id_71", fn ->
+        Task.Supervisor.start_child(supervisor, fn ->
+          Process.register(self(), __MODULE__.RegisteredTask)
+
+          {:ok, agent} =
+            Agent.start(fn ->
+              start_waiting_task(fn -> started_by_request?() end, {test_pid, ref})
+            end)
+
+          Agent.stop(agent)
+          send(test_pid, {:agent, agent})
+
+          # Stays alive, so the name the Agent inherited still leads to it.
+          Process.sleep(:infinity)
+        end)
+      end)
+
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      assert_receive {:agent, agent}, @receive_timeout
+      await_down(agent)
+      send(inner, :go)
+
+      assert_receive {^ref, true}, @receive_timeout
+    end
+
+    test "is true for a Task.start from a supervised task when it and its caller, with no session, have ended" do
+      supervisor = start_supervised!(Task.Supervisor)
+      test_pid = self()
+      ref = make_ref()
+
+      caller =
+        spawn(fn ->
+          {:ok, outer} =
+            Task.Supervisor.start_child(supervisor, fn ->
+              start_waiting_task(fn -> started_by_request?() end, {test_pid, ref})
+            end)
+
+          send(test_pid, {:outer, outer})
+        end)
+
+      assert_receive {:outer, outer}, @receive_timeout
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      await_down(caller)
+      await_down(outer)
+      send(inner, :go)
+
+      assert_receive {^ref, true}, @receive_timeout
+    end
+
+    test "is false for a nested Task when both its starters, with no session, have ended" do
+      test_pid = self()
+      ref = make_ref()
+
+      starter =
+        spawn(fn ->
+          {:ok, outer} =
+            Task.start(fn ->
+              start_waiting_task(fn -> started_by_request?() end, {test_pid, ref})
+            end)
+
+          send(test_pid, {:outer, outer})
+        end)
+
+      assert_receive {:outer, outer}, @receive_timeout
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      await_down(starter)
+      await_down(outer)
+      send(inner, :go)
+
+      assert_receive {^ref, false}, @receive_timeout
+    end
+
+    test "is false for a Task.start from an ended supervised task of a live caller with no session" do
+      supervisor = start_supervised!(Task.Supervisor)
+      test_pid = self()
+      ref = make_ref()
+
+      {:ok, outer} =
+        Task.Supervisor.start_child(supervisor, fn ->
+          start_waiting_task(fn -> started_by_request?() end, {test_pid, ref})
+        end)
+
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      await_down(outer)
+      send(inner, :go)
+
+      assert_receive {^ref, false}, @receive_timeout
+    end
+
+    test "is false for a Task.start from a stream worker of an ended process with no session" do
+      test_pid = self()
+      ref = make_ref()
+
+      streamer = spawn(fn -> stream_waiting_task({test_pid, ref}) end)
+
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      await_down(streamer)
+      send(inner, :go)
+
+      assert_receive {^ref, false}, @receive_timeout
+    end
+
+    test "is false for a Task.start from a stream worker of a process that served a session earlier" do
+      ref = make_ref()
+      with_actor("user_id_72", fn -> :ok end)
+
+      stream_waiting_task({self(), ref})
+
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      send(inner, :go)
+
+      assert_receive {^ref, false}, @receive_timeout
+    end
+
+    test "is true for a Task.start from a stream worker of a live supervised task of a session" do
+      supervisor = start_supervised!(Task.Supervisor)
+      test_pid = self()
+      ref = make_ref()
+
+      with_actor("user_id_73", fn ->
+        Task.Supervisor.start_child(supervisor, fn ->
+          stream_waiting_task({test_pid, ref})
+          Process.sleep(:infinity)
+        end)
+      end)
+
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      send(inner, :go)
+
+      assert_receive {^ref, true}, @receive_timeout
+    end
+
+    test "is true for a Task.start from an ended spawned process that names a live supervised task of a session as its caller" do
+      supervisor = start_supervised!(Task.Supervisor)
+      test_pid = self()
+      ref = make_ref()
+
+      with_actor("user_id_74", fn ->
+        Task.Supervisor.start_child(supervisor, fn ->
+          task = self()
+
+          spawned =
+            spawn(fn ->
+              Process.put(:"$callers", [task])
+              start_waiting_task(fn -> started_by_request?() end, {test_pid, ref})
+            end)
+
+          send(test_pid, {:spawned, spawned})
+          Process.sleep(:infinity)
+        end)
+      end)
+
+      assert_receive {:spawned, spawned}, @receive_timeout
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      await_down(spawned)
+      send(inner, :go)
+
+      assert_receive {^ref, true}, @receive_timeout
+    end
+
+    test "is false for a Task.start from an ended spawned process that names an ended caller with no session" do
+      test_pid = self()
+      ref = make_ref()
+
+      caller =
+        spawn(fn ->
+          caller = self()
+
+          spawned =
+            spawn(fn ->
+              Process.put(:"$callers", [caller])
+              start_waiting_task(fn -> started_by_request?() end, {test_pid, ref})
+            end)
+
+          send(test_pid, {:spawned, spawned})
+        end)
+
+      assert_receive {:spawned, spawned}, @receive_timeout
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      await_down(caller)
+      await_down(spawned)
+      send(inner, :go)
+
+      assert_receive {^ref, false}, @receive_timeout
+    end
+
+    test "is true for a Task.start from a stream run by an ended Task of a live supervised task of a session" do
+      supervisor = start_supervised!(Task.Supervisor)
+      report_to = {self(), make_ref()}
+      {_test_pid, ref} = report_to
+
+      with_actor("user_id_75", fn ->
+        start_supervised_task(supervisor, fn -> start_streamer(report_to) end)
+      end)
+
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      await_streamer_down(inner)
+      send(inner, :go)
+
+      assert_receive {^ref, true}, @receive_timeout
+    end
+
+    test "is false for a Task.start from a stream run by an ended Task of a live supervised task of live server code" do
+      supervisor = start_supervised!(Task.Supervisor)
+      report_to = {self(), make_ref()}
+      {_test_pid, ref} = report_to
+
+      start_server_code(supervisor, fn -> start_streamer(report_to) end)
+
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      await_streamer_down(inner)
+      send(inner, :go)
+
+      assert_receive {^ref, false}, @receive_timeout
+    end
+
+    test "is false for a Task.start from a stream run by an ended Task of an ended supervised task of ended server code" do
+      supervisor = start_supervised!(Task.Supervisor)
+      report_to = {self(), make_ref()}
+      {_test_pid, ref} = report_to
+
+      {server, task} = start_server_code(supervisor, fn -> start_streamer(report_to) end)
+
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      await_streamer_down(inner)
+      send(task, :end)
+      await_down(task)
+      send(server, :end)
+      await_down(server)
+      send(inner, :go)
+
+      assert_receive {^ref, false}, @receive_timeout
+    end
+
+    test "is true for a Task.start from a nested stream of a live supervised task of a session" do
+      supervisor = start_supervised!(Task.Supervisor)
+      report_to = {self(), make_ref()}
+      {_test_pid, ref} = report_to
+
+      with_actor("user_id_76", fn ->
+        start_supervised_task(supervisor, fn -> nest_stream(report_to) end)
+      end)
+
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      await_streamer_down(inner)
+      send(inner, :go)
+
+      assert_receive {^ref, true}, @receive_timeout
+    end
+
+    test "is false for a Task.start from a nested stream of a live supervised task of live server code" do
+      supervisor = start_supervised!(Task.Supervisor)
+      report_to = {self(), make_ref()}
+      {_test_pid, ref} = report_to
+
+      start_server_code(supervisor, fn -> nest_stream(report_to) end)
+
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      await_streamer_down(inner)
+      send(inner, :go)
+
+      assert_receive {^ref, false}, @receive_timeout
+    end
+
+    test "is false for a Task.start from a nested stream of an ended supervised task of ended server code" do
+      supervisor = start_supervised!(Task.Supervisor)
+      report_to = {self(), make_ref()}
+      {_test_pid, ref} = report_to
+
+      {server, task} = start_server_code(supervisor, fn -> nest_stream(report_to) end)
+
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      await_streamer_down(inner)
+      send(task, :end)
+      await_down(task)
+      send(server, :end)
+      await_down(server)
+      send(inner, :go)
+
+      assert_receive {^ref, false}, @receive_timeout
+    end
+
+    test "is false for a Task.start from a stream run by an ended process with malformed callers" do
+      test_pid = self()
+      ref = make_ref()
+
+      {:ok, streamer} =
+        Task.start(fn ->
+          Process.put(:"$callers", [test_pid, :not_a_pid | nil])
+          stream_waiting_task({test_pid, ref})
+        end)
+
+      assert_receive {:waiting_task, inner}, @receive_timeout
+      await_down(streamer)
+      send(inner, :go)
+
+      assert_receive {^ref, false}, @receive_timeout
+    end
+
+    test "is false for a process whose first caller isn't a pid" do
+      refute in_spawned(fn ->
+               Process.put(:"$callers", [:not_a_pid])
+
+               started_by_request?()
+             end)
     end
 
     test "is true for a supervised task of a process a session spawned" do
