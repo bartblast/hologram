@@ -2983,8 +2983,10 @@ defmodule Hologram.Sync.SessionTest do
       derived :all, [LazyModule], fn -> LazyModule end
       derived :count, :integer, fn -> count(LazyModule) end
       derived :held, [LazyModule], fn -> raise(Hologram.StaleModelError, message: "held") end
+      derived :latest, LazyModule, fn -> one(sort(LazyModule, name: :desc)) end
       derived :listings, [Listing], fn -> Listing end
       derived :named, [LazyModule], fn nickname -> filter(LazyModule, name == ^nickname) end
+      derived :page, [LazyModule], fn -> take(sort(LazyModule, name: :desc), 2) end
 
       @impl Component
       def template do
@@ -3021,7 +3023,19 @@ defmodule Hologram.Sync.SessionTest do
       |> Carry.spell_query()
     end
 
+    defp latest do
+      LazyModule
+      |> Stage.sort(name: :desc)
+      |> Stage.one()
+    end
+
     defp named(name), do: Stage.filter(LazyModule, name: name)
+
+    defp sorted_page do
+      LazyModule
+      |> Stage.sort(name: :desc)
+      |> Stage.take(2)
+    end
 
     defp ask(session, ops) do
       send(session, {:sync_request, :sys.get_state(session).token, ops})
@@ -3046,7 +3060,7 @@ defmodule Hologram.Sync.SessionTest do
 
       key = key(named("shoes"))
 
-      assert_receive {:sync_query, {:ready, ^key, nil}}
+      assert_receive {:sync_query, {:ready, ^key, _ids, nil}}
       assert_received {:sync_deltas, nil, [%{id: id, op: :put_entity}], nil, nil}
       assert id == row.id
       assert Held.ids(:sys.get_state(session).pot.held, LazyModule) == [row.id]
@@ -3083,8 +3097,50 @@ defmodule Hologram.Sync.SessionTest do
       ask(session, [subscribe(LazyModule, "all")])
 
       key = key(LazyModule)
-      assert_receive {:sync_query, {:ready, ^key, nil}}
+      assert_receive {:sync_query, {:ready, ^key, _ids, nil}}
       refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
+    end
+
+    test "says a query is ready with the ids of the rows answering it, in its order" do
+      catalog("a")
+      second = catalog("b")
+      third = catalog("c")
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(sorted_page(), "page")])
+
+      assert_receive {:sync_query, {:ready, _key, ids, nil}}
+      assert ids == [third.id, second.id]
+    end
+
+    test "says a query no row answers is ready with no ids" do
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(LazyModule, "all")])
+
+      assert_receive {:sync_query, {:ready, _key, [], nil}}
+    end
+
+    test "says a query of one row is ready with its id" do
+      catalog("a")
+      last = catalog("b")
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(latest(), "latest")])
+
+      assert_receive {:sync_query, {:ready, _key, [id], nil}}
+      assert id == last.id
+    end
+
+    test "keeps the ids of the rows answering a query with it" do
+      row = catalog("shoes")
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(LazyModule, "all")])
+
+      key = key(LazyModule)
+      id = row.id
+      assert %{^key => %{root_ids: [^id]}} = :sys.get_state(session).queries
     end
 
     test "claims the higher of the number read and the session's own, and keeps its own" do
@@ -3095,7 +3151,7 @@ defmodule Hologram.Sync.SessionTest do
       ask(session, [subscribe(LazyModule, "all")])
 
       assert_receive {:sync_deltas, nil, [_put], 9, nil}
-      assert_receive {:sync_query, {:ready, _key, 9}}
+      assert_receive {:sync_query, {:ready, _key, _ids, 9}}
       assert :sys.get_state(session).applied_seq == 7
     end
 
@@ -3195,8 +3251,8 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_receive {:read_query, _first}
       assert_receive {:read_query, _second}
-      assert_receive {:sync_query, {:ready, _key, nil}}
-      assert_receive {:sync_query, {:ready, _key, nil}}
+      assert_receive {:sync_query, {:ready, _key, _ids, nil}}
+      assert_receive {:sync_query, {:ready, _key, _ids, nil}}
       assert map_size(:sys.get_state(session).queries) == 1
     end
 
@@ -3249,7 +3305,7 @@ defmodule Hologram.Sync.SessionTest do
 
       send(session, :release_read)
 
-      assert_receive {:sync_query, {:ready, _key, nil}}
+      assert_receive {:sync_query, {:ready, _key, _ids, nil}}
     end
 
     test "keeps what is asked before the dispatcher has an edge, and runs it in order after" do
@@ -3298,7 +3354,7 @@ defmodule Hologram.Sync.SessionTest do
       send(session, :release_read)
 
       assert_receive {:sync_synced, :all, _cursor, _final_seq}
-      assert_receive {:sync_query, {:ready, _key, nil}}
+      assert_receive {:sync_query, {:ready, _key, _ids, nil}}
     end
 
     test "refuses a query the field doesn't build" do
@@ -3351,7 +3407,7 @@ defmodule Hologram.Sync.SessionTest do
       refute_received {:sync_query, {:refused, _key, _reason}}
 
       ask(session, [{:release, key(named("1"))}, subscribe(LazyModule, "all")])
-      assert_receive {:sync_query, {:ready, ^key, nil}}
+      assert_receive {:sync_query, {:ready, ^key, _ids, nil}}
     end
 
     test "refuses every query of a client served through a lens" do
@@ -3372,7 +3428,7 @@ defmodule Hologram.Sync.SessionTest do
 
       ask(session, [subscribe(LazyModule, "all")])
 
-      assert_receive {:sync_query, {:ready, _key, nil}}
+      assert_receive {:sync_query, {:ready, _key, _ids, nil}}
       refute_received {:sync_deltas, _cursor, [_put], _applied_seq, _final_seq}
     end
 

@@ -610,6 +610,27 @@ defmodule Hologram.Sync.CarryTest do
     end
   end
 
+  describe "root_ids/1" do
+    test "returns the ids of a set's rows in its order, not of the rows embedded under them" do
+      embedded = %Module30{id: "r3"}
+      rows = [%Module30{id: "r2", replies: [embedded]}, %Module30{id: "r1"}]
+
+      assert root_ids(rows) == ["r2", "r1"]
+    end
+
+    test "returns the id of the one row of a query of one" do
+      assert root_ids(%Module30{id: "r1"}) == ["r1"]
+    end
+
+    test "returns no ids of no row" do
+      assert root_ids(nil) == []
+    end
+
+    test "returns nil for a count" do
+      assert root_ids(3) == nil
+    end
+  end
+
   # Each spelling here built through the stages is asserted letter for letter in the client's suite
   # too (test/javascript/query_spelling_test.mjs), over the same query built by the client's stages:
   # the two tiers agreeing is what lets a page's carried answer be found by its query. The terms

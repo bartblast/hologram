@@ -874,6 +874,7 @@ defmodule Hologram.Sync.Session do
       query = %{
         count: nil,
         read_term: read_term,
+        root_ids: Carry.root_ids(result),
         term: term,
         types: Window.entity_types(read_term)
       }
@@ -902,9 +903,9 @@ defmodule Hologram.Sync.Session do
     )
   end
 
-  # The rows of the query the client lacks, then that it holds all of it. The read can hold batches of
-  # this client's the session hasn't told, so both claim the number the read found, and the session
-  # keeps its own (see `reread_type/6`).
+  # The rows of the query the client lacks, then that it holds all of it, with the ids answering it.
+  # The read can hold batches of this client's the session hasn't told, so both claim the number the
+  # read found, and the session keeps its own (see `reread_type/6`).
   defp tell_query(state, key, %{term: %{cardinality: :count}} = query, count, read_seq) do
     claim = higher_seq(state.applied_seq, read_seq)
     queries = Map.put(state.queries, key, %{query | count: count})
@@ -927,7 +928,7 @@ defmodule Hologram.Sync.Session do
     %{state | pot: pot, queries: Map.put(state.queries, key, query)}
     |> send_news(news, %{}, claim, %{})
     |> send_unsent(nil, nil)
-    |> tell_client({:sync_query, {:ready, key, claim}})
+    |> tell_client({:sync_query, {:ready, key, query.root_ids, claim}})
   end
 
   # The session ends once what is already queued ahead of the message has been read, so every

@@ -23,7 +23,7 @@ defmodule Hologram.Sync.Frame do
 
   @type query_scope ::
           {:count, String.t(), non_neg_integer, non_neg_integer | nil}
-          | {:ready, String.t(), non_neg_integer | nil}
+          | {:ready, String.t(), [String.t()], non_neg_integer | nil}
           | {:refused, String.t(), :limit | :raised | :stale}
 
   @doc """
@@ -237,10 +237,13 @@ defmodule Hologram.Sync.Frame do
   Builds the SSE event-stream chunk telling a client where one of the lazy queries it subscribed to
   stands, named by its key (see `Hologram.Sync.Carry.spell_query/1`).
 
-  `{:ready, key, applied_seq}` says the client holds every row answering the query when it was read,
-  with the client's own batches up to the number in that answer - nil when none of them is or the
-  client has no replica. The rows it lacked are in the deltas frames just before. The number doesn't
-  cover a row it already held: a batch up to it may not have reached that row yet.
+  `{:ready, key, ids, applied_seq}` says the client holds every row answering the query when it was
+  read, with the client's own batches up to the number in that answer - nil when none of them is or
+  the client has no replica. The rows it lacked are in the deltas frames just before. The ids are the
+  answer's rows, in its order: other rows the client holds can match the query too, and it doesn't
+  hold the ones a window skips, so it can't work the answer out from the rows it holds. The number
+  covers the ids, but not a row the client already held: a batch up to it may not have reached that
+  row yet.
 
   `{:count, key, n, applied_seq}` is the answer to a counting query, read with the batches up to the
   number in it.
@@ -537,8 +540,8 @@ defmodule Hologram.Sync.Frame do
     %{applied_seq: applied_seq, key: key, n: n, scope: :count}
   end
 
-  defp query_payload({:ready, key, applied_seq}) do
-    %{applied_seq: applied_seq, key: key, scope: :ready}
+  defp query_payload({:ready, key, ids, applied_seq}) do
+    %{applied_seq: applied_seq, ids: ids, key: key, scope: :ready}
   end
 
   defp query_payload({:refused, key, reason}) do

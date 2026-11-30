@@ -301,6 +301,18 @@ defmodule Hologram.Sync.Carry do
 
   def entities(_count), do: []
 
+  # The ids of the rows a query's result holds at its top level, in its order: a set's rows, the
+  # one row, or none. A count holds no rows.
+  @doc false
+  @spec root_ids([struct] | struct | integer | nil) :: [any] | nil
+  def root_ids(result) when is_integer(result), do: nil
+
+  def root_ids(nil), do: []
+
+  def root_ids(results) when is_list(results), do: Enum.map(results, & &1.id)
+
+  def root_ids(%{id: id}), do: [id]
+
   # Spells the given normalized query term as text, the way the client spells its own normalized
   # term of the same query (QuerySpelling.spell in query_spelling.mjs), so an answer the server
   # carries can be looked up by the query that gave it. The query holds every value it reads, so a
@@ -366,16 +378,6 @@ defmodule Hologram.Sync.Carry do
   # One row can be reached from several props, and the same row twice is the same row - what
   # tells two apart is the pair of what they are and which one they are.
   defp key(%entity_type{id: id}), do: {entity_type, id}
-
-  # The ids of the rows a query's result holds at its top level, in its order: a set's rows, the
-  # one row, or none. A count holds no rows.
-  defp root_ids(result) when is_integer(result), do: nil
-
-  defp root_ids(nil), do: []
-
-  defp root_ids(results) when is_list(results), do: Enum.map(results, & &1.id)
-
-  defp root_ids(%{id: id}), do: [id]
 
   defp spell_alternatives(alternatives) do
     spelled_alternatives =
