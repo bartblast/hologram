@@ -2491,6 +2491,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       %{data_layer: data_layer} = cache_state()
 
       chain = %{
+        bare?: false,
         final_sort?: false,
         line: 1,
         mfa: {PageModule18, :template, 0},
@@ -2631,6 +2632,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       {page_module, reach} = Enum.min(data_layer.pages)
 
       refused_chain = %{
+        bare?: false,
         final_sort?: false,
         line: 1,
         mfa: {page_module, :template, 0},
