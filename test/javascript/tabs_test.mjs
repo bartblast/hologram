@@ -368,6 +368,171 @@ describe("Tabs", () => {
     });
   });
 
+  // A tab that can no longer read the store it leads the group of.
+  describe("stepDown()", () => {
+    let disowning, reconnecting, rendering, wasStarted;
+
+    beforeEach(() => {
+      disowning = sinon.stub(Batches, "disown");
+      reconnecting = sinon.stub(Sse, "reconnect");
+      rendering = sinon.stub(SyncStream, "scheduleRender");
+
+      wasStarted = Sse.isStarted;
+      Sse.isStarted = true;
+
+      Replica.offer({id: "r-fresh", token: "statement-fresh"});
+    });
+
+    afterEach(() => {
+      Sse.isStarted = wasStarted;
+      Replica.reset();
+    });
+
+    // A tab leads its group's sends only once it's ready.
+    const lead = async (group = nextGroup()) => {
+      await Tabs.join(group, stubs());
+
+      Tabs.ready();
+    };
+
+    it("leaves the group and lets its lock go", async () => {
+      const group = nextGroup();
+
+      await lead(group);
+      await Tabs.stepDown();
+
+      assert.isNull(Tabs.name);
+      assert.isTrue(await isLockFree(group));
+    });
+
+    // The next leader sends under the group's identity, and sends the stored batches.
+    it("leaves the identity and the queue to the next leader", async () => {
+      await lead();
+
+      Replica.adopt({id: "r-group", token: "statement-group"});
+
+      Tabs.stepDown();
+
+      assert.isTrue(Replica.awaitingMint);
+      assert.isTrue(disowning.calledOnce);
+    });
+
+    it("opens a stream of its own", async () => {
+      const asking = sinon.spy(Replica, "requestMint");
+
+      await lead();
+
+      Tabs.stepDown();
+
+      assert.isTrue(reconnecting.calledOnce);
+      assert.isTrue(asking.calledBefore(reconnecting));
+    });
+
+    it("opens no stream in a tab that has not started one", async () => {
+      await lead();
+
+      Sse.isStarted = false;
+
+      Tabs.stepDown();
+
+      assert.isFalse(reconnecting.called);
+    });
+
+    it("keeps its place, for the stream it opens to start from", async () => {
+      await lead();
+
+      SyncStream.syncCursor = "place-1";
+
+      try {
+        Tabs.stepDown();
+
+        assert.equal(SyncStream.syncCursor, "place-1");
+      } finally {
+        SyncStream.syncCursor = null;
+      }
+    });
+
+    it("renders without the batches it let go of", async () => {
+      await lead();
+
+      Tabs.stepDown();
+
+      assert.isTrue(rendering.calledOnce);
+      assert.isTrue(rendering.calledAfter(disowning));
+    });
+
+    // The store is still true for the other tabs.
+    it("tells nobody", async () => {
+      await lead();
+
+      const posting = sinon.spy(BroadcastChannel.prototype, "postMessage");
+
+      await Tabs.stepDown();
+
+      assert.isFalse(posting.called);
+    });
+  });
+
+  describe("someoneWaitsToLead()", () => {
+    const waitForLead = async (group) => {
+      navigator.locks.request(`${group}.leader`, () => {});
+
+      await waitForEventLoop();
+    };
+
+    it("is true while another tab waits for the group's lock", async () => {
+      const group = nextGroup();
+
+      await Tabs.join(group, stubs());
+      await waitForLead(group);
+
+      assert.isTrue(await Tabs.someoneWaitsToLead());
+    });
+
+    it("is false with no tab waiting", async () => {
+      await Tabs.join(nextGroup(), stubs());
+
+      assert.isFalse(await Tabs.someoneWaitsToLead());
+    });
+
+    it("is false while a tab waits for another group's lock", async () => {
+      const other = nextGroup();
+
+      await holdLeaderLock(other);
+      await waitForLead(other);
+
+      await Tabs.join(nextGroup(), stubs());
+
+      assert.isFalse(await Tabs.someoneWaitsToLead());
+    });
+
+    it("is false outside a group", async () => {
+      assert.isFalse(await Tabs.someoneWaitsToLead());
+    });
+
+    it("is false when the browser can't say", async () => {
+      const group = nextGroup();
+
+      await Tabs.join(group, stubs());
+      await waitForLead(group);
+
+      sinon.stub(navigator.locks, "query").rejects(new Error("query"));
+
+      assert.isFalse(await Tabs.someoneWaitsToLead());
+    });
+
+    it("is false in a browser that can't be asked", async () => {
+      const group = nextGroup();
+
+      await Tabs.join(group, stubs());
+      await waitForLead(group);
+
+      sinon.stub(navigator.locks, "query").value(undefined);
+
+      assert.isFalse(await Tabs.someoneWaitsToLead());
+    });
+  });
+
   // A tab whose own write failed.
   describe("storeLost()", () => {
     const heardBy = (channel) =>
@@ -3928,6 +4093,26 @@ describe("Tabs", () => {
       assert.isNull(Tabs.name);
     });
 
+    // Left standing, the tab that leads would take it for a tab it can hand the lead to. Asked of
+    // the signal, as Node lists a request called off as pending until the lock is next let go.
+    it("calls off the request it waits for the lock with", async () => {
+      const group = nextGroup();
+
+      await holdLeaderLock(group);
+
+      const requesting = sinon.spy(navigator.locks, "request");
+
+      await Tabs.join(group, stubs());
+
+      const {signal} = requesting.lastCall.args[1];
+
+      assert.isFalse(signal.aborted);
+
+      await Tabs.leave();
+
+      assert.isTrue(signal.aborted);
+    });
+
     // A tab that leaves while waiting is granted the lock eventually anyway, and what it does with
     // that grant has to be nothing - it belongs to a group this tab is no longer in.
     it("does not take the lead of the group it joined next", async () => {
@@ -4971,6 +5156,35 @@ describe("Tabs", () => {
         await waitForEventLoop();
 
         sinon.assert.notCalled(posting);
+      });
+
+      it("says whether a message waits", async () => {
+        await Tabs.join(nextGroup(), stubs());
+
+        assert.isFalse(Tabs.hasQueued());
+
+        Tabs.post({kind: "state"});
+
+        assert.isFalse(Tabs.hasQueued());
+
+        Tabs.post({kind: "frame"}, write);
+
+        assert.isTrue(Tabs.hasQueued());
+
+        finishWrite();
+        await waitForEventLoop();
+
+        assert.isFalse(Tabs.hasQueued());
+      });
+
+      it("says no message waits in a group it has left", async () => {
+        await Tabs.join(nextGroup(), stubs());
+
+        Tabs.post({kind: "frame"}, write);
+
+        await Tabs.leave();
+
+        assert.isFalse(Tabs.hasQueued());
       });
 
       // A write that fails still lets its message go, and the ones behind it.

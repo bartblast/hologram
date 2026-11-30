@@ -82,8 +82,8 @@ const REPLICA_PREFIX = "replica:";
 const VERSION = 1;
 
 export default class Durability {
-  // Transactions started and not yet complete. A test waits on it, and a devtools panel reads it -
-  // nothing in the framework does.
+  // Transactions started and not yet complete. A test waits on it, a devtools panel reads it, and a
+  // tab that can't read the queue hands its group's lead over only once it's 0 (see Batches.flush).
   static inFlight = 0;
 
   // "indexeddb" once a database is open, "memory" before that and after anything goes wrong.
@@ -164,8 +164,8 @@ export default class Durability {
   //
   // A READ, so it is deliberately not `#write`: it starts no read-write transaction, and it is not
   // counted as work in flight, which is what a test waits on to know a WRITE has landed. A read
-  // that fails answers nothing rather than tearing the storage down - nothing has been lost, and
-  // the next send asks again.
+  // that fails doesn't tear the storage down, since nothing has been lost. It answers null, so the
+  // sender can tell it from an empty queue (see Batches.flush).
   static async queuedBatches(below = null) {
     if (Durability.mode === "memory") {
       return [];
@@ -183,8 +183,31 @@ export default class Durability {
 
       return records ?? [];
     } catch {
-      return [];
+      return null;
     }
+  }
+
+  // This tab leads its group and can't read the queue, so it can't tell which batch goes first. It
+  // lets go of the store and hands the group to a tab that waits to lead it, which reads the queue
+  // before every send of its own.
+  //
+  // Unlike a write that failed (see #fail), a read that failed leaves the rows, the place and the
+  // queue as true as they were, so nothing is wiped and the other tabs keep the store.
+  //
+  // Does nothing in memory mode: the store went another way, and that way takes the tab out of its
+  // group.
+  static readLost(reason) {
+    if (Durability.mode === "memory") {
+      return;
+    }
+
+    Logger.debug(
+      `Hologram: durable storage stopped (${reason}), the database lives in memory for this page`,
+    );
+
+    Durability.detach();
+
+    Tabs.stepDown();
   }
 
   // Drops what the SERVER said and keeps what this browser did: the rows go, the place they were
@@ -277,13 +300,15 @@ export default class Durability {
 
   // Lets go of the database without touching what it holds. For a tab told that the tab leading its
   // group could not write: that tab wiped the rows and the place and closed, and this one has to
-  // stop using the store too. And for a tab another one needs a new database version from.
+  // stop using the store too. For a tab another one needs a new database version from. And for a
+  // tab that leads and can't read the queue (see readLost).
   //
-  // What load() read goes too, when this comes before the restore. The group ends with this (see
-  // Tabs.dissolve): a follower asks for an identity of its own and lets go of the batches the store
-  // holds, and taking up the stored identity and queue afterwards would make it a second sender
-  // under the group's replica. The leader keeps what it already holds, and a queue it never took up
-  // stays in the store for the next page load rather than going out twice.
+  // What load() read goes too, when this comes before the restore. This tab leaves its group with
+  // this (see Tabs.dissolve): a follower asks for an identity of its own and lets go of the batches
+  // the store holds, and taking up the stored identity and queue afterwards would make it a second
+  // sender under the group's replica. The leader keeps what it already holds, unless it hands its
+  // lead over (see Tabs.stepDown), and a queue it never took up stays in the store for the next
+  // leader or page load rather than going out twice.
   static detach() {
     Durability.#loaded = null;
 
@@ -925,7 +950,7 @@ export default class Durability {
   // ONE read-only transaction, the rows read in the callback of the place's own request: a write
   // landing between two transactions could leave the rows of one place beside another.
   //
-  // A READ, like queuedBatches: not counted as work in flight, and one that fails answers nothing
+  // A READ, like queuedBatches: not counted as work in flight, and one that fails answers null
   // rather than tearing the storage down. So does memory mode, where there is nothing to read.
   // Whatever goes wrong, it answers: a tab waits on it before it hears its group again.
   static async readBase(cursor, writeId = null) {

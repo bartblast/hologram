@@ -100,12 +100,14 @@ export default class Tabs {
 
   static #release = null;
 
-  // Which visit to a group a waiting lock request belongs to. A tab that leaves while waiting is
-  // granted the lock eventually anyway, and taking the lead of whatever group it has joined SINCE
-  // on the strength of a request it made for one it has left is exactly wrong. Checked when the
-  // request fires rather than called off with a signal, because the check also covers the grant
-  // that arrives in the same turn as the leaving.
+  // Which visit to a group a waiting lock request belongs to. A tab that leaves while waiting calls
+  // the request off (see leave), but can have been granted the lock in the same turn, and taking
+  // the lead of whatever group it has joined SINCE on the strength of a request it made for one it
+  // has left is exactly wrong. So it's checked when the request fires too.
   static #token = null;
+
+  // What calls off the request this tab waits for the group's lock with (see #wait).
+  static #waiting = null;
 
   // Whether the group became this tab's to lead and the identity it sends under is not written
   // down yet (see #lead), so it sends nothing.
@@ -115,9 +117,9 @@ export default class Tabs {
   // nowhere to file a batch and nothing to share, so it goes back to being a replica of its own -
   // which is exactly what a tab is in a browser that never had storage at all.
   //
-  // A tab that was LEADING keeps the identity and the queue. Those batches were numbered under that
-  // identity, and a tab that leads after it sends the same ones under the same numbers, which the
-  // server answers from its record.
+  // A tab that was LEADING keeps the identity and the queue, unless it steps down. Those batches
+  // were numbered under that identity, and a tab that leads after it sends the same ones under the
+  // same numbers, which the server answers from its record.
   //
   // A tab that followed asks the server for an identity of its own, lets go of the batches the store
   // holds, keeps the ones it doesn't (see Batches.disown), and opens a stream of its own - which it
@@ -138,14 +140,17 @@ export default class Tabs {
   // dropped as it leaves, and a tab reading the store again was doing so because its place was in
   // doubt. So it greets from nowhere, and is filled again.
   //
+  // `asFollower` is for a tab that led and leaves the identity and the queue to the next one (see
+  // stepDown).
+  //
   // Answers once the lock is really gone, the way leaving does - which is what lets anything
   // waiting on this tab's place in the group wait for it rather than for a moment.
-  static dissolve() {
+  static dissolve({asFollower = false} = {}) {
     if (Tabs.name === null) {
       return Promise.resolve();
     }
 
-    const followed = !Tabs.leader;
+    const followed = !Tabs.leader || asFollower;
     const untaken = Tabs.#leadWhenReady || Tabs.takingLead;
 
     if (!Tabs.#ready) {
@@ -191,6 +196,43 @@ export default class Tabs {
     }
 
     return Tabs.dissolve();
+  }
+
+  // Whether another tab waits to lead this tab's group, so there's one to hand it to. The browser
+  // is asked rather than the tabs: a waiting request for the group's lock is a tab that takes the
+  // lead the moment it's let go. A tab that left calls its request off (see leave).
+  //
+  // A browser that can't say counts as nobody waiting.
+  static async someoneWaitsToLead() {
+    if (Tabs.name === null) {
+      return false;
+    }
+
+    const name = `${Tabs.name}.leader`;
+
+    try {
+      const {pending} = await navigator.locks.query();
+
+      return pending.some((request) => request.name === name);
+    } catch {
+      return false;
+    }
+  }
+
+  // This tab leads and can no longer read the store it shares, so it hands its group to another tab
+  // (see Durability.readLost).
+  //
+  // The next leader sends under the group's identity and takes the stored batches from the queue,
+  // so this tab leaves both to it and goes the way a tab that followed does (see dissolve). Kept,
+  // two tabs would send under one identity. The rows those batches wrote go off the screen.
+  //
+  // Nothing is posted: the store is still true for the other tabs, which go on using it.
+  static stepDown() {
+    const released = Tabs.dissolve({asFollower: true});
+
+    SyncStream.scheduleRender();
+
+    return released;
   }
 
   // Joins the group, answering whether this tab leads it.
@@ -284,13 +326,20 @@ export default class Tabs {
     return Tabs.leader;
   }
 
+  // Whether a message waits behind a store write (see post).
+  static hasQueued() {
+    return Tabs.#queued > 0;
+  }
+
   // Gives up the group: the lock goes, so the tab that has waited longest takes the lead, and the
   // channel goes with it. Answers once the lock has really been released, which a follower's
-  // leaving does not have to wait for - it holds none.
+  // leaving does not have to wait for - it holds none. Its waiting request is called off, so the
+  // tab that leads doesn't take it for a tab it can hand the lead to (see someoneWaitsToLead).
   static leave() {
     const released = Tabs.leader ? (Tabs.#holding ?? Promise.resolve()) : null;
 
     Tabs.#release?.();
+    Tabs.#waiting?.abort();
     Tabs.#channel?.close();
 
     Tabs.#channel = null;
@@ -306,6 +355,7 @@ export default class Tabs {
     Tabs.#release = null;
     Tabs.#token = null;
     Tabs.#unrecorded = false;
+    Tabs.#waiting = null;
 
     Tabs.leader = true;
     Tabs.name = null;
@@ -1221,7 +1271,11 @@ export default class Tabs {
   // place it read, so the fill those tabs wait for would never come and the store would claim rows
   // it no longer holds.
   static #wait(name, token) {
-    Tabs.#holding = navigator.locks.request(`${name}.leader`, () => {
+    const waiting = new AbortController();
+
+    Tabs.#waiting = waiting;
+
+    const lead = () => {
       if (Tabs.#token !== token) {
         return;
       }
@@ -1247,6 +1301,15 @@ export default class Tabs {
       }
 
       return held;
-    });
+    };
+
+    Tabs.#holding = navigator.locks
+      .request(`${name}.leader`, {signal: waiting.signal}, lead)
+      .catch((error) => {
+        // Called off as the tab left, which is no failure.
+        if (error?.name !== "AbortError") {
+          throw error;
+        }
+      });
   }
 }

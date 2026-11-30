@@ -493,6 +493,52 @@ defmodule HologramFeatureTests.MultiTabTest do
     assert [%Todo{title: "alpha"}] = await_server_todos(1)
   end
 
+  # The leading tab can't tell that a write nobody announced waits below the one it hears of, so it
+  # hands its group to a tab that can read the queue. Sent by the leading tab, the rename would reach
+  # the server before the row it renames.
+  feature "sends writes in order when the leading tab can't read the queue", %{session: session} do
+    leading =
+      session
+      |> simulate_fast_sse_heartbeat(60_000)
+      |> visit(WriteQueuePage)
+      |> await_leader()
+      |> await_local_fill()
+
+    first = tab_handle(leading)
+
+    # The last tab finds alpha in the store as it starts, and announces only the rename.
+    renaming =
+      leading
+      |> open_tab(WriteQueuePage)
+      |> drop_sealed_messages()
+      |> click(button("Create alpha"))
+      |> assert_text(css("#todos"), "alpha 0")
+      |> await_durable_writes()
+      |> focus_tab(first)
+      |> fail_queue_reads()
+      |> open_tab(WriteQueuePage)
+      |> assert_text(css("#todos"), "alpha 0")
+      |> click(button("Rename alpha"))
+      |> assert_text(css("#todos"), "beta 0")
+
+    assert await_server_todo_title("beta")
+    assert [%Todo{title: "beta"}] = DB.read(Todo)
+
+    last = tab_handle(renaming)
+
+    # A leading tab whose store broke ends in memory mode too, but takes the other tabs with it. One
+    # that stepped down leaves them their store.
+    renaming
+    |> assert_text(css("#todos"), "beta 0")
+    |> focus_tab(first)
+    |> await_memory_mode()
+    |> focus_tab(last)
+    |> assert_script_result(
+      "return globalThis.Hologram.durability.mode();",
+      "indexeddb"
+    )
+  end
+
   # A starting tab learns what the group holds two ways: from the store it reads, and from the
   # frames the leading tab posts once it is listening. A frame stored after its read and posted
   # before it listened would reach it neither way, so it joins the group before it reads.
