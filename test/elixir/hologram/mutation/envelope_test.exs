@@ -203,6 +203,28 @@ defmodule Hologram.Mutation.EnvelopeTest do
       assert write.deltas == %{count: -1}
     end
 
+    test "reads an update's previous targets and leaves them out of the write" do
+      entry = update(Module3, %{"b_id" => nil, "c_id" => @target_id})
+
+      with_was = Map.put(entry, "was", %{"b_id" => @user_id, "c_id" => nil})
+
+      assert {:ok, %Envelope{writes: [write]}} = parse(raw([with_was]))
+
+      assert {:ok, %Envelope{writes: [^write]}} = parse(raw([entry]))
+    end
+
+    test "reads missing previous targets as none" do
+      for was <- [nil, %{}] do
+        entry =
+          Module3
+          |> update(%{"c_id" => @target_id})
+          |> Map.put("was", was)
+
+        assert {:ok, %Envelope{writes: [%Write{data: %{c_id: @target_id}}]}} =
+                 parse(raw([entry]))
+      end
+    end
+
     test "parses an added edge into a write" do
       entry = edge("add_relationship", Module16, "secrets")
 
@@ -790,6 +812,89 @@ defmodule Hologram.Mutation.EnvelopeTest do
         |> Map.put("deltas", %{"count" => 1})
 
       assert parse(raw([entry])) == {:error, "write 0: only an update carries deltas"}
+    end
+
+    test "refuses previous targets that are not an object" do
+      entry =
+        Module3
+        |> update(%{"c_id" => @target_id})
+        |> Map.put("was", [@target_id])
+
+      assert parse(raw([entry])) == {:error, "write 0: was must be an object"}
+    end
+
+    test "refuses the previous target of a reference the update doesn't set" do
+      entry =
+        Module3
+        |> update(%{"c_id" => @target_id})
+        |> Map.put("was", %{"b_id" => @target_id})
+
+      assert parse(raw([entry])) ==
+               {:error, ~s[write 0: was."b_id" is not a to-one reference the update sets]}
+    end
+
+    test "refuses the previous target of a field that is no to-one reference" do
+      attribute_entry =
+        Module2
+        |> update(%{"c" => "x"})
+        |> Map.put("was", %{"c" => @target_id})
+
+      assert parse(raw([attribute_entry])) ==
+               {:error, ~s[write 0: was."c" is not a to-one reference the update sets]}
+
+      to_many_entry =
+        Module3
+        |> update(%{"c_id" => @target_id})
+        |> Map.put("was", %{"a" => @target_id})
+
+      assert parse(raw([to_many_entry])) ==
+               {:error, ~s[write 0: was."a" is not a to-one reference the update sets]}
+    end
+
+    test "refuses a previous target that isn't text or null" do
+      entry =
+        Module3
+        |> update(%{"c_id" => @target_id})
+        |> Map.put("was", %{"c_id" => 7})
+
+      assert parse(raw([entry])) ==
+               {:error, ~s[write 0: was."c_id" must be an entity id or null]}
+    end
+
+    test "answers a previous target that is text but no entity id as a refused value" do
+      entry =
+        Module3
+        |> update(%{"c_id" => @target_id})
+        |> Map.put("was", %{"c_id" => "nope"})
+
+      assert {:refused, %Envelope{writes: []}, 0, %{c_id: [{:type, :id}]}} = parse(raw([entry]))
+    end
+
+    test "refuses previous targets on a create" do
+      entry =
+        Module3
+        |> create(%{"c_id" => @target_id})
+        |> Map.put("was", %{"c_id" => nil})
+
+      assert parse(raw([entry])) == {:error, "write 0: only an update carries was"}
+    end
+
+    test "refuses previous targets on a delete" do
+      entry =
+        Module3
+        |> delete()
+        |> Map.put("was", %{"c_id" => @target_id})
+
+      assert parse(raw([entry])) == {:error, "write 0: only an update carries was"}
+    end
+
+    test "refuses previous targets on an edge" do
+      entry =
+        "add_relationship"
+        |> edge(Module16, "secrets")
+        |> Map.put("was", %{"c_id" => @target_id})
+
+      assert parse(raw([entry])) == {:error, "write 0: only an update carries was"}
     end
 
     test "refuses a delete carrying data" do

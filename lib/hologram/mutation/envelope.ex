@@ -13,9 +13,9 @@ defmodule Hologram.Mutation.Envelope do
   # client, so it says which write and which field rather than which guard.
   #
   # Two kinds of value are answered differently: a date or datetime spelled as text that this
-  # server can't read, and an id or edge target that is text but no entity id. A browser could queue
-  # one before its own checks refused it, and a bad request would hold that browser's queue for
-  # good, so it's refused as a value of the write instead.
+  # server can't read, and an id, an edge target or a reference's previous target that is text but
+  # no entity id. A browser could queue one before its own checks refused it, and a bad request
+  # would hold that browser's queue for good, so it's refused as a value of the write instead.
 
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB
@@ -63,10 +63,10 @@ defmodule Hologram.Mutation.Envelope do
   Parses the given decoded JSON object into an envelope, or returns the first thing wrong with it
   as a message whoever is building a client can act on.
 
-  A date or datetime spelled as text this server can't read, or an id or edge target that is text
-  but no entity id, answers `{:refused, envelope, index, violations}` instead: the envelope with its
-  identity and no writes, the position of the write holding the value, and the violation naming its
-  field.
+  A date or datetime spelled as text this server can't read, or an id, an edge target or a
+  reference's previous target that is text but no entity id, answers
+  `{:refused, envelope, index, violations}` instead: the envelope with its identity and no writes,
+  the position of the write holding the value, and the violation naming its field.
   """
   @spec parse(map) ::
           {:ok, t}
@@ -452,6 +452,15 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
+  # Only an update replaces a target: a create has none before it, and a delete sets no reference.
+  defp no_was(entry) do
+    case Map.get(entry, "was") do
+      nil -> :ok
+      targets when targets == %{} -> :ok
+      _other -> {:error, "only an update carries was"}
+    end
+  end
+
   defp non_negative_integer(raw, key) do
     case Map.get(raw, key) do
       value when is_integer(value) and value >= 0 -> {:ok, value}
@@ -464,6 +473,7 @@ defmodule Hologram.Mutation.Envelope do
          {:ok, id} <- id(entry),
          {:ok, data} <- data(entry, entity_type),
          :ok <- no_deltas(entry),
+         :ok <- no_was(entry),
          :ok <- no_claim(entry),
          {:ok, stamp} <- stamp(entry) do
       {:ok,
@@ -482,6 +492,7 @@ defmodule Hologram.Mutation.Envelope do
          {:ok, id} <- id(entry),
          {:ok, data} <- delete_data(entry, entity_type),
          :ok <- no_deltas(entry),
+         :ok <- no_was(entry),
          {:ok, based_on} <- based_on(entry, entity_type),
          :ok <- no_claim(entry),
          {:ok, stamp} <- stamp(entry) do
@@ -505,6 +516,7 @@ defmodule Hologram.Mutation.Envelope do
          :ok <- some_change(data, deltas),
          :ok <- no_overlap(data, deltas),
          {:ok, based_on} <- based_on(entry, entity_type),
+         :ok <- was(entry, entity_type, data),
          :ok <- no_claim(entry),
          {:ok, stamp} <- stamp(entry) do
       {:ok,
@@ -527,6 +539,7 @@ defmodule Hologram.Mutation.Envelope do
          {:ok, target_id} <- target_id(entry, relationship),
          :ok <- no_stamp(entry),
          :ok <- no_deltas(entry),
+         :ok <- no_was(entry),
          :ok <- no_claim(entry) do
       {:ok,
        %Write{
@@ -581,6 +594,18 @@ defmodule Hologram.Mutation.Envelope do
       {:refused, index, violations} -> {:refused, index, violations}
       {:error, message} -> {:error, message}
     end
+  end
+
+  # The reference field's atom already exists - the entity macro puts it on the struct - so this
+  # asks for it rather than creating one, the way every other reader of a reference field does.
+  defp reference_fields(entity_type) do
+    entity_type.__relationships__()
+    |> Enum.reject(fn {_name, type, _opts} -> is_list(type) end)
+    |> Map.new(fn {name, _type, _opts} ->
+      field = "#{name}_id"
+
+      {field, {String.to_existing_atom(field), :id}}
+    end)
   end
 
   defp relationship(entry, entity_type) do
@@ -648,18 +673,7 @@ defmodule Hologram.Mutation.Envelope do
       |> Enum.reject(fn {name, _type, _opts} -> name in withheld end)
       |> Map.new(fn {name, type, _opts} -> {Atom.to_string(name), {name, type}} end)
 
-    # The reference field's atom already exists - the entity macro puts it on the struct - so this
-    # asks for it rather than creating one, the way every other reader of a reference field does.
-    references =
-      entity_type.__relationships__()
-      |> Enum.reject(fn {_name, type, _opts} -> is_list(type) end)
-      |> Map.new(fn {name, _type, _opts} ->
-        field = "#{name}_id"
-
-        {field, {String.to_existing_atom(field), :id}}
-      end)
-
-    Map.merge(attributes, references)
+    Map.merge(attributes, reference_fields(entity_type))
   end
 
   defp stamp(entry) do
@@ -724,6 +738,42 @@ defmodule Hologram.Mutation.Envelope do
   end
 
   defp validate_grant_write(write), do: {:ok, write}
+
+  # The target each to-one reference the update sets had in the row its writer held. Only checked:
+  # setting a reference replaces the target it had, so a write that still sets one has no use for
+  # this.
+  defp was(entry, entity_type, data) do
+    case Map.get(entry, "was") do
+      nil ->
+        :ok
+
+      targets when is_map(targets) ->
+        fields = reference_fields(entity_type)
+
+        Enum.reduce_while(targets, :ok, &was_target(&1, &2, fields, data))
+
+      _other ->
+        {:error, "was must be an object"}
+    end
+  end
+
+  defp was_target({name, target_id}, :ok, fields, data) do
+    {field, _type} = Map.get(fields, name, {nil, nil})
+
+    cond do
+      not is_map_key(data, field) ->
+        {:halt, {:error, ~s(was."#{name}" is not a to-one reference the update sets)}}
+
+      target_id == nil or Validator.attribute_value_valid?(target_id, :id) ->
+        {:cont, :ok}
+
+      is_binary(target_id) ->
+        {:halt, {:refused, %{field => [{:type, :id}]}}}
+
+      true ->
+        {:halt, {:error, ~s(was."#{name}" must be an entity id or null)}}
+    end
+  end
 
   defp writes(raw) do
     case Map.get(raw, "writes") do
