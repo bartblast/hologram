@@ -3,6 +3,7 @@
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Model from "./model.mjs";
+import Overlay from "./overlay.mjs";
 import SortKey from "./sort_key.mjs";
 import StringOrder from "./string_order.mjs";
 
@@ -64,12 +65,7 @@ export default class QueryKernel {
   // or null for a single-result query, a number for a counting one.
   static run(term) {
     const context = QueryKernel.#newContext();
-    const orders = QueryKernel.#ordersFor(term.entity, term.filter);
-
-    const matched = Object.values(LocalDatabase.getTable(term.entity)).filter(
-      (row) =>
-        QueryKernel.#matches(row, term.filter, context, orders, term.entity),
-    );
+    const matched = QueryKernel.#matchedRows(term, context);
 
     switch (term.cardinality) {
       // A count counts what the query evaluates to, so the bounds apply before it is taken - and
@@ -94,12 +90,22 @@ export default class QueryKernel {
   // Answers the term with the held rows of the given ids, in their order, rather than with the
   // rows it matches: nodes for a set, one node or null for a single-result query. A row not held
   // is left out. What each row includes is the term's, read over what is held now.
-  static runIds(term, ids) {
+  //
+  // The rows of the given own ids are the ones whose places this client's own writes changed, so each
+  // is answered by whether it matches now, and goes where the term's order puts it among the others
+  // (see #placeOwn).
+  static runIds(term, ids, ownIds = new Set()) {
     const context = QueryKernel.#newContext();
 
-    const rows = ids
+    const listed = ids
+      .filter((id) => !ownIds.has(id))
       .map((id) => LocalDatabase.getRow(term.entity, id))
       .filter((row) => row !== null);
+
+    const rows =
+      ownIds.size === 0
+        ? listed
+        : QueryKernel.#placeOwn(listed, term, ids, ownIds, context);
 
     if (term.cardinality === "one") {
       return rows.length > 0 ? QueryKernel.#node(rows[0], term, context) : null;
@@ -141,6 +147,67 @@ export default class QueryKernel {
     const orders = QueryKernel.#ordersFor(entityType, filter);
 
     return QueryKernel.#matches(row, filter, context, orders, entityType);
+  }
+
+  // The rows whose places in the answer to the term the given pending batches' writes change, given
+  // the ids the server answered it with, as id -> the batches that change the row's place, each applied
+  // after the ones before it: a row of the answer that no longer matches or whose place in the order
+  // moved, and a row out of it that matches only with the writes.
+  //
+  // What the writes change is asked, never whether a row matches, since a row the server left out can
+  // match over what is held: it can be outside the term's window, or fail a `none` by a related row
+  // that isn't held. A row of the answer that doesn't match over what is held without the writes is
+  // left as the server has it for the same reason. So a row that matches either way and that the writes
+  // move into the window comes once the server says: why it was out of the answer can't be told.
+  static ownChanges(term, ids, batches) {
+    const listed = new Set(ids);
+
+    // The held rows with the first of the batches, one more each time.
+    const standings = [...batches, null].map((_batch, count) =>
+      Overlay.without(batches.slice(count), () =>
+        QueryKernel.#standing(term, listed),
+      ),
+    );
+
+    const orders = QueryKernel.#orders(
+      term.entity,
+      term.sort.map(([name]) => name),
+    );
+
+    const differs = (id, before, after) => {
+      if (before.matched.has(id) !== after.matched.has(id)) {
+        return true;
+      }
+
+      return (
+        before.views.has(id) &&
+        QueryKernel.#compareRows(
+          before.views.get(id),
+          after.views.get(id),
+          term.sort,
+          orders,
+        ) !== 0
+      );
+    };
+
+    const base = standings[0];
+    const now = standings.at(-1);
+
+    const changed = [
+      ...[...base.views.keys()].filter((id) => differs(id, base, now)),
+      ...[...now.matched].filter(
+        (id) => !listed.has(id) && !base.matched.has(id),
+      ),
+    ];
+
+    return new Map(
+      changed.map((id) => [
+        id,
+        batches.filter((_batch, index) =>
+          differs(id, standings[index], standings[index + 1]),
+        ),
+      ]),
+    );
   }
 
   // Every predicate triple of the filter, in order, the ones inside a disjunction's alternatives
@@ -732,6 +799,30 @@ export default class QueryKernel {
     return QueryKernel.#setRows(row, entityType, name, context);
   }
 
+  static #isSkipping(term) {
+    return Number(term.skip ?? 0) > 0;
+  }
+
+  // How many rows the term answers at most.
+  static #limit(term) {
+    if (term.cardinality === "one") {
+      return 1;
+    }
+
+    return term.take === null || term.take === undefined
+      ? Infinity
+      : Number(term.take);
+  }
+
+  // The held rows matching the term's filter, in no order.
+  static #matchedRows(term, context) {
+    const orders = QueryKernel.#ordersFor(term.entity, term.filter);
+
+    return Object.values(LocalDatabase.getTable(term.entity)).filter((row) =>
+      QueryKernel.#matches(row, term.filter, context, orders, term.entity),
+    );
+  }
+
   // The rows above are those a quantifier's filter can name, nearest first.
   static #matches(row, filter, context, orders, entityType, outer = []) {
     return filter.every((clause) => {
@@ -961,6 +1052,82 @@ export default class QueryKernel {
     return orders;
   }
 
+  // The given rows of an answer, in the order the server gave them, with the rows of the own ids that
+  // match put among them, in the bounds of the term. The server's order stays as it is: an own row goes
+  // ahead of the first row ordered after it.
+  //
+  // Where a row new to the answer would stand at an edge of its window, with more rows past it, can't
+  // be told: the rows past it aren't held, and one of them can be the one standing there. So it's left
+  // out, until the server says. The rows the writes left alone tell where the window starts, since a
+  // row of the answer moved to its front says nothing of the ones skipped. A row the server put in the
+  // window stays in it.
+  static #placeOwn(listed, term, ids, ownIds, context) {
+    const limit = QueryKernel.#limit(term);
+    const isFull = ids.length >= limit;
+    const isSkipping = QueryKernel.#isSkipping(term);
+
+    const orders = QueryKernel.#ordersFor(term.entity, term.filter);
+
+    const matched = [...ownIds]
+      .map((id) => LocalDatabase.getRow(term.entity, id))
+      .filter(
+        (row) =>
+          row !== null &&
+          QueryKernel.#matches(row, term.filter, context, orders, term.entity),
+      );
+
+    const known = new Set(ids);
+    const untouched = new Set(listed);
+    const isNew = (row) => !known.has(row.id);
+
+    const own = QueryKernel.#sort(
+      [
+        ...matched.filter((row) => !isNew(row)),
+        ...QueryKernel.#numberedRows(
+          matched.filter(isNew),
+          term.sort,
+          term.entity,
+        ),
+      ],
+      term.sort,
+      term.entity,
+      context,
+    );
+
+    const placed = QueryKernel.#views(listed, term.sort, term.entity, context);
+    const sortOrders = QueryKernel.#orders(
+      term.entity,
+      term.sort.map(([name]) => name),
+    );
+
+    for (const each of QueryKernel.#views(
+      own,
+      term.sort,
+      term.entity,
+      context,
+    )) {
+      const next = placed.findIndex(
+        ({view}) =>
+          QueryKernel.#compareRows(each.view, view, term.sort, sortOrders) < 0,
+      );
+
+      const index = next === -1 ? placed.length : next;
+
+      if (
+        isNew(each.row) &&
+        ((isSkipping &&
+          !placed.slice(0, index).some(({row}) => untouched.has(row))) ||
+          (isFull && index === placed.length))
+      ) {
+        continue;
+      }
+
+      placed.splice(index, 0, each);
+    }
+
+    return placed.slice(0, limit).map(({row}) => row);
+  }
+
   static #read(row, name, entityType, outer, context) {
     return QueryKernel.#endValue(
       QueryKernel.#endOf(row, name, entityType, outer),
@@ -1023,8 +1190,21 @@ export default class QueryKernel {
   // always the id, so no two rows ever are. A derived key is computed once per row, onto a view of
   // the row the comparison reads.
   static #sort(rows, keys, entityType, context) {
+    const orders = QueryKernel.#orders(
+      entityType,
+      keys.map(([name]) => name),
+    );
+
+    return QueryKernel.#views(rows, keys, entityType, context)
+      .sort((left, right) =>
+        QueryKernel.#compareRows(left.view, right.view, keys, orders),
+      )
+      .map(({row}) => row);
+  }
+
+  // Each of the rows with the view of it the comparison reads, as `{row, view}`.
+  static #views(rows, keys, entityType, context) {
     const names = keys.map(([name]) => name);
-    const orders = QueryKernel.#orders(entityType, names);
 
     const derivedNames = names.filter((name) =>
       Model.derivedField(entityType, name),
@@ -1036,7 +1216,7 @@ export default class QueryKernel {
         !Model.derivedField(entityType, name),
     );
 
-    const views = rows.map((row) => {
+    return rows.map((row) => {
       if (derivedNames.length === 0 && sequenceNames.length === 0) {
         return {row, view: row};
       }
@@ -1056,12 +1236,25 @@ export default class QueryKernel {
 
       return {row, view};
     });
+  }
 
-    return views
-      .sort((left, right) =>
-        QueryKernel.#compareRows(left.view, right.view, keys, orders),
-      )
-      .map(({row}) => row);
+  // Which held rows match the term's filter, and the views its order compares the listed ones of them
+  // by, by id.
+  static #standing(term, listed) {
+    const context = QueryKernel.#newContext();
+    const rows = QueryKernel.#matchedRows(term, context);
+
+    const views = QueryKernel.#views(
+      rows.filter((row) => listed.has(row.id)),
+      term.sort,
+      term.entity,
+      context,
+    );
+
+    return {
+      matched: new Set(rows.map((row) => row.id)),
+      views: new Map(views.map(({row, view}) => [row.id, view])),
+    };
   }
 
   // The rows a derived field's query reads off the owner row, matched to its filter with the owner

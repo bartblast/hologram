@@ -910,6 +910,340 @@ describe("QueryKernel", () => {
     it("answers null for a query of one row with none held", () => {
       assert.isNull(QueryKernel.runIds(term({cardinality: "one"}), ["t9"]));
     });
+
+    describe("with own ids", () => {
+      const sorted = (overrides = {}) =>
+        term({
+          filter: [["title", "!=", "gone"]],
+          sort: [
+            ["title", "asc"],
+            ["id", "asc"],
+          ],
+          take: null,
+          ...overrides,
+        });
+
+      const answer = (queried, rootIds, ...ownIds) =>
+        ids(QueryKernel.runIds(queried, rootIds, new Set(ownIds)));
+
+      beforeEach(() => {
+        LocalDatabase.putRow(TASK, {id: "t3", title: "cleo"});
+        LocalDatabase.putRow(TASK, {id: "t4", title: "dan"});
+        LocalDatabase.putRow(TASK, {id: "t5", title: "gone"});
+      });
+
+      it("puts a matching own row where the order has it", () => {
+        assert.deepEqual(answer(sorted(), ["t1", "t3"], "t2"), [
+          "t1",
+          "t2",
+          "t3",
+        ]);
+      });
+
+      it("puts an own row ordered after every other last", () => {
+        assert.deepEqual(answer(sorted(), ["t1", "t3"], "t4"), [
+          "t1",
+          "t3",
+          "t4",
+        ]);
+      });
+
+      it("moves an own row of the answer to where the order has it now", () => {
+        assert.deepEqual(answer(sorted(), ["t3", "t1", "t2"], "t3"), [
+          "t1",
+          "t2",
+          "t3",
+        ]);
+      });
+
+      it("leaves out an own row that doesn't match", () => {
+        assert.deepEqual(answer(sorted(), ["t1", "t5"], "t5"), ["t1"]);
+      });
+
+      it("leaves out an own row that isn't held", () => {
+        assert.deepEqual(answer(sorted(), ["t1", "t9"], "t9"), ["t1"]);
+      });
+
+      it("keeps a listed row that doesn't match when it isn't an own one", () => {
+        assert.deepEqual(answer(sorted(), ["t1", "t5"], "t2"), [
+          "t1",
+          "t2",
+          "t5",
+        ]);
+      });
+
+      it("lets a new row push the last one out of a full window", () => {
+        const page = sorted({take: 2});
+
+        assert.deepEqual(answer(page, ["t1", "t3"], "t2"), ["t1", "t2"]);
+      });
+
+      it("leaves out a new row past the end of a full window", () => {
+        const page = sorted({take: 2});
+
+        assert.deepEqual(answer(page, ["t1", "t2"], "t4"), ["t1", "t2"]);
+      });
+
+      it("leaves out a new row past the end of a full window one row left", () => {
+        const page = sorted({take: 2});
+
+        assert.deepEqual(answer(page, ["t1", "t5"], "t4", "t5"), ["t1"]);
+      });
+
+      it("takes a new row past the end of a window that isn't full", () => {
+        const page = sorted({take: 3});
+
+        assert.deepEqual(answer(page, ["t1", "t2"], "t4"), ["t1", "t2", "t4"]);
+      });
+
+      it("leaves out a new row ahead of the rows a window skips to", () => {
+        const page = sorted({skip: 1, take: 5});
+
+        assert.deepEqual(answer(page, ["t2", "t3"], "t1"), ["t2", "t3"]);
+      });
+
+      it("leaves out a new row after only a moved one in a window that skips", () => {
+        const page = sorted({skip: 1, take: 5});
+
+        assert.deepEqual(answer(page, ["t1", "t3"], "t1", "t2"), ["t1", "t3"]);
+      });
+
+      it("takes a new row among the rows a window skips to", () => {
+        const page = sorted({skip: 1, take: 5});
+
+        assert.deepEqual(answer(page, ["t2", "t4"], "t3"), ["t2", "t3", "t4"]);
+      });
+
+      it("keeps an own row of the answer at the edges of its window", () => {
+        const page = sorted({skip: 1, take: 2});
+
+        assert.deepEqual(answer(page, ["t2", "t3"], "t2", "t3"), ["t2", "t3"]);
+      });
+
+      it("answers a query of one row with the own row ordered first", () => {
+        const first = sorted({cardinality: "one"});
+        const node = QueryKernel.runIds(first, ["t2"], new Set(["t1"]));
+
+        assert.equal(node.row.id, "t1");
+      });
+
+      it("answers null for a query of one row whose own row doesn't match", () => {
+        const first = sorted({cardinality: "one"});
+
+        assert.isNull(QueryKernel.runIds(first, ["t5"], new Set(["t5"])));
+      });
+    });
+  });
+
+  describe("ownChanges()", () => {
+    const COMMENT = "MyApp.Comment";
+    const TASK = "MyApp.Task";
+
+    const term = (overrides = {}) => ({
+      cardinality: "set",
+      entity: TASK,
+      filter: [["done", "==", false]],
+      include: {},
+      skip: null,
+      sort: [
+        ["title", "asc"],
+        ["id", "asc"],
+      ],
+      take: null,
+      ...overrides,
+    });
+
+    const pushed = (write) => {
+      const batch = new Batch("tasks");
+
+      batch.append({stamp: 1_756_100_000_123 * 1024, type: TASK, ...write});
+      Overlay.push(batch);
+
+      return batch;
+    };
+
+    const update = (id, data) => pushed({data, id, op: "update"});
+
+    const changes = (queried, ids, ...batches) =>
+      [...QueryKernel.ownChanges(queried, ids, batches).keys()].sort();
+
+    beforeEach(() => {
+      const entity = (attributes) => ({
+        attributes,
+        constraints: {},
+        defaults: {},
+        enumValues: {},
+        frameworkAttributes: [],
+        relationships: {},
+        serverOnly: [],
+      });
+
+      globalThis.Hologram.sync = {
+        model: {
+          [COMMENT]: {
+            ...entity({id: "id", hidden: "boolean"}),
+            relationships: {task: {toMany: false, type: TASK}},
+          },
+          [TASK]: {
+            ...entity({done: "boolean", id: "id", title: "string"}),
+            inverses: {
+              comments: {
+                forward: "task",
+                reference: true,
+                sort: [],
+                toMany: true,
+                type: COMMENT,
+              },
+            },
+          },
+        },
+      };
+
+      LocalDatabase.reset();
+      Model.reset();
+      Overlay.reset();
+
+      LocalDatabase.putRow(TASK, {done: false, id: "t1", title: "ada"});
+      LocalDatabase.putRow(TASK, {done: false, id: "t2", title: "bob"});
+      LocalDatabase.putRow(TASK, {done: true, id: "t3", title: "cleo"});
+    });
+
+    afterEach(() => {
+      Overlay.reset();
+    });
+
+    it("answers a row out of the answer the writes make match", () => {
+      const batch = update("t3", {done: false});
+
+      assert.deepEqual(changes(term(), ["t1", "t2"], batch), ["t3"]);
+    });
+
+    it("answers a row the writes create", () => {
+      const batch = pushed({
+        data: {done: false, title: "dan"},
+        id: "t4",
+        op: "create",
+      });
+
+      assert.deepEqual(changes(term(), ["t1", "t2"], batch), ["t4"]);
+    });
+
+    it("answers a row of the answer the writes make match no more", () => {
+      const batch = update("t1", {done: true});
+
+      assert.deepEqual(changes(term(), ["t1", "t2"], batch), ["t1"]);
+    });
+
+    it("answers a row of the answer the writes delete", () => {
+      const batch = pushed({id: "t1", op: "delete"});
+
+      assert.deepEqual(changes(term(), ["t1", "t2"], batch), ["t1"]);
+    });
+
+    it("answers a row of the answer the writes order elsewhere", () => {
+      const batch = update("t1", {title: "zoe"});
+
+      assert.deepEqual(changes(term(), ["t1", "t2"], batch), ["t1"]);
+    });
+
+    it("passes over a row out of the answer that matches without the writes", () => {
+      const batch = update("t2", {title: "bobby"});
+
+      assert.deepEqual(changes(term(), ["t1"], batch), []);
+    });
+
+    it("passes over a row of the answer that doesn't match without the writes", () => {
+      const batch = update("t3", {title: "cleopatra"});
+
+      assert.deepEqual(changes(term(), ["t1", "t3"], batch), []);
+    });
+
+    it("passes over a write that changes no place", () => {
+      const batch = update("t1", {title: "ada"});
+
+      assert.deepEqual(changes(term(), ["t1", "t2"], batch), []);
+    });
+
+    it("compares over the writes of the other batches", () => {
+      update("t3", {done: false});
+      const batch = update("t1", {done: true});
+
+      assert.deepEqual(changes(term(), ["t1", "t2"], batch), ["t1"]);
+    });
+
+    it("passes over a row out of the answer moved into its window", () => {
+      const batch = update("t2", {title: "aa"});
+      const page = term({take: 1});
+
+      assert.deepEqual(changes(page, ["t1"], batch), []);
+    });
+
+    it("answers the batches changing each row", () => {
+      const first = update("t1", {done: true});
+      const second = update("t3", {done: false});
+
+      const changed = QueryKernel.ownChanges(
+        term(),
+        ["t1", "t2"],
+        [first, second],
+      );
+
+      assert.deepEqual(changed.get("t1"), [first]);
+      assert.deepEqual(changed.get("t3"), [second]);
+    });
+
+    it("answers the first of the batches making the same change, and no unrelated one", () => {
+      const first = update("t3", {done: false});
+      const second = update("t3", {done: false});
+      const third = update("t1", {title: "abe"});
+
+      const changed = QueryKernel.ownChanges(
+        term(),
+        ["t1", "t2"],
+        [first, second, third],
+      );
+
+      assert.deepEqual(changed.get("t3"), [first]);
+    });
+
+    it("answers a batch moving a row that a later one moves again", () => {
+      const batches = [
+        update("t1", {title: "yan"}),
+        pushed({
+          data: {title: "zoe"},
+          id: "t1",
+          op: "update",
+          stamp: 1_756_100_000_124 * 1024,
+        }),
+      ];
+
+      const changed = QueryKernel.ownChanges(term(), ["t1", "t2"], batches);
+
+      assert.deepEqual(changed.get("t1"), batches);
+    });
+
+    it("answers a row a write to a related row changes", () => {
+      LocalDatabase.putRow(COMMENT, {hidden: false, id: "c1", task_id: "t1"});
+
+      const batch = pushed({
+        data: {hidden: true},
+        id: "c1",
+        op: "update",
+        type: COMMENT,
+      });
+
+      const queried = term({
+        filter: [
+          {
+            filter: [["hidden", "==", true]],
+            quantifier: "none",
+            source: ["comments"],
+          },
+        ],
+      });
+
+      assert.deepEqual(changes(queried, ["t1"], batch), ["t1"]);
+    });
   });
 
   // Mirrors the interpreter's "run/3 - inverse includes" describe case for case, then the cases only
