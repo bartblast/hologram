@@ -630,12 +630,18 @@ defmodule Hologram.Template.Renderer do
   def render_tree({:component, module, props_dom, children_dom}, env, server_struct) do
     expanded_children_dom = expand_slots(children_dom, env.slots, env.slots_parent_module)
 
-    props =
+    given_props =
       props_dom
       |> cast_props(module)
       |> inject_props_from_context(module, env.context)
+
+    # A default is checked as declared, and its server-only values are replaced by placeholders
+    # only then, since the :values it has to be one of are declared the same way.
+    props =
+      given_props
       |> inject_default_prop_values(module)
       |> validate_props(module, env.parent_module)
+      |> strip_default_prop_values(given_props)
 
     key_scope = component_key_scope(explicit_key(props_dom), props, env.key_scope)
 
@@ -934,8 +940,11 @@ defmodule Hologram.Template.Renderer do
     |> String.replace(@style_text_escapable_chars, &Map.fetch!(@style_text_escapes, &1))
   end
 
+  # The props the layout declaration spells out hold placeholders for their server-only values, like
+  # the page values merged over them.
   defp build_layout_props_dom(page_module, page_values) do
     page_module.__layout_props__()
+    |> Entity.strip_server_only_deep()
     |> Enum.into(%{cid: "layout"})
     |> Map.merge(page_values)
     |> Enum.map(fn {name, value} -> {to_string(name), [expression: {value}]} end)
@@ -2302,6 +2311,16 @@ defmodule Hologram.Template.Renderer do
   end
 
   defp stringify(value), do: to_string(value)
+
+  # A prop the component was not given holds its default. Its server-only values are replaced by
+  # placeholders, like those of a prop a template passes, so neither the template, the derived
+  # functions nor init/3 read them.
+  defp strip_default_prop_values(props, given_props) do
+    props
+    |> Map.drop(Map.keys(given_props))
+    |> Entity.strip_server_only_deep()
+    |> Map.merge(given_props)
+  end
 
   defp struct_key_part(%{__struct__: module}) when is_atom(module) do
     "#m" <> escape_key_text(Atom.to_string(module))
