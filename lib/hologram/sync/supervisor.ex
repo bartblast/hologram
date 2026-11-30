@@ -102,7 +102,7 @@ defmodule Hologram.Sync.Supervisor do
      handler: &Live.route/4,
      notifications: @notifications,
      on_loss: &cut_sessions_on_loss/0,
-     publish: &FinalSeq.publish/1,
+     publish: &FinalSeq.publish/2,
      published: &FinalSeq.published/0,
      read_edge: ReadEdge}
   end

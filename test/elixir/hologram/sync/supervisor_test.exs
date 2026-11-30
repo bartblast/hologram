@@ -5,6 +5,7 @@ defmodule Hologram.Sync.SupervisorTest do
 
   alias Hologram.DB.Listener
   alias Hologram.Sync.Dispatcher
+  alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Gate
   alias Hologram.Sync.Live
   alias Hologram.Sync.ReadEdge
@@ -82,6 +83,14 @@ defmodule Hologram.Sync.SupervisorTest do
       assert {Dispatcher, :start_link, [opts]} = spec.start
       assert opts[:handler] == (&Live.route/4)
       assert opts[:notifications] == notifications()
+    end
+
+    test "publishes the final limit with its log id for the node's queries" do
+      spec = child_spec_of(Dispatcher)
+
+      assert {Dispatcher, :start_link, [opts]} = spec.start
+      assert opts[:publish] == (&FinalSeq.publish/2)
+      assert opts[:published] == (&FinalSeq.published/0)
     end
 
     # Nothing before the dispatcher is restarted when the dispatcher crashes, and sessions are not
