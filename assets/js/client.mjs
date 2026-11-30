@@ -13,6 +13,7 @@ import IdentityTracker from "./identity_tracker.mjs";
 import Interpreter from "./interpreter.mjs";
 import Serializer from "./serializer.mjs";
 import Type from "./type.mjs";
+import Utils from "./utils.mjs";
 
 export default class Client {
   // How long to wait before each question in settleIdentity. They add up to about four seconds,
@@ -354,6 +355,49 @@ export default class Client {
 
       $.#failCommand(error);
     } finally {
+      if (identity !== null) {
+        $.catchUpIdentity(identity);
+      }
+    }
+  }
+
+  // Asks the sync session with the given token to run the given ops (see LazyQueries), which it
+  // answers over the stream. Answers the status of the reply, or null when none came.
+  static async sendSyncOps(token, ops) {
+    const controller = new AbortController();
+
+    const opts = {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Csrf-Token": globalThis.Hologram.csrfToken,
+      },
+      body: Utils.stringifyWellFormed({
+        instance_id: App.instanceId,
+        ops,
+        token,
+      }),
+      signal: controller.signal,
+    };
+
+    const deadline = setTimeout(
+      () => controller.abort(),
+      Config.mutationTimeoutMs,
+    );
+
+    let identity = null;
+
+    try {
+      const response = await fetch("/hologram/sync", opts);
+
+      identity = $.observeIdentity(response);
+
+      return response.status;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(deadline);
+
       if (identity !== null) {
         $.catchUpIdentity(identity);
       }

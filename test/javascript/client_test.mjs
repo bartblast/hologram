@@ -830,6 +830,110 @@ describe("Client", () => {
     });
   });
 
+  describe("sendSyncOps()", () => {
+    const OPS = [["release", "my_key"]];
+
+    let fetching, originalDataLayer, originalHologram, originalInstanceId;
+
+    beforeEach(() => {
+      originalHologram = globalThis.Hologram;
+      globalThis.Hologram = {csrfToken: "test-csrf-token-123"};
+
+      originalDataLayer = Hologram.dataLayer;
+      Hologram.dataLayer = {catchUpIdentity: sinon.spy()};
+
+      originalInstanceId = App.instanceId;
+      App.instanceId = "test-instance-id";
+
+      fetching = sinon
+        .stub(globalThis, "fetch")
+        .resolves(new Response(null, {status: 204}));
+    });
+
+    afterEach(() => {
+      sinon.restore();
+
+      globalThis.Hologram = originalHologram;
+      Hologram.dataLayer = originalDataLayer;
+      App.instanceId = originalInstanceId;
+    });
+
+    it("posts the ops under the token, and answers the reply's status", async () => {
+      const status = await Client.sendSyncOps("my_token", OPS);
+
+      assert.equal(status, 204);
+
+      const [url, opts] = fetching.firstCall.args;
+
+      assert.equal(url, "/hologram/sync");
+      assert.equal(opts.method, "POST");
+
+      assert.deepStrictEqual(opts.headers, {
+        "Content-Type": "application/json",
+        "X-Csrf-Token": "test-csrf-token-123",
+      });
+
+      assert.deepStrictEqual(JSON.parse(opts.body), {
+        instance_id: "test-instance-id",
+        ops: OPS,
+        token: "my_token",
+      });
+    });
+
+    it("spells half of a surrogate pair as its bytes are", async () => {
+      await Client.sendSyncOps("my_token", [["release", "\ud800"]]);
+
+      assert.deepStrictEqual(JSON.parse(fetching.firstCall.args[1].body).ops, [
+        ["release", "\ufffd"],
+      ]);
+    });
+
+    it("answers the status of a reply that refused it", async () => {
+      fetching.resolves(new Response(null, {status: 403}));
+
+      assert.equal(await Client.sendSyncOps("my_token", OPS), 403);
+    });
+
+    it("answers null when no reply came", async () => {
+      fetching.rejects(new TypeError("offline"));
+
+      assert.isNull(await Client.sendSyncOps("my_token", OPS));
+      sinon.assert.notCalled(Hologram.dataLayer.catchUpIdentity);
+    });
+
+    it("gives up on a reply that doesn't come", async () => {
+      const clock = sinon.useFakeTimers();
+
+      fetching.callsFake(
+        (_url, {signal}) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(new Error()));
+          }),
+      );
+
+      const answering = Client.sendSyncOps("my_token", OPS);
+
+      await clock.tickAsync(Config.mutationTimeoutMs);
+      assert.isNull(await answering);
+    });
+
+    it("takes in the identity the reply names, and checks the stream against it", async () => {
+      IdentityTracker.init("1.tag-1");
+
+      fetching.resolves(
+        new Response(null, {
+          headers: {[IdentityTracker.HEADER]: "2.tag-2"},
+          status: 204,
+        }),
+      );
+
+      await Client.sendSyncOps("my_token", OPS);
+
+      assert.equal(IdentityTracker.tag, "2.tag-2");
+      sinon.assert.calledOnce(Hologram.dataLayer.catchUpIdentity);
+    });
+  });
+
   describe("sendCommand()", () => {
     // A reply field holds a term the way the server sends it: serialized, and already parsed along
     // with the rest of the reply.
