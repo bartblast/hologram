@@ -26,6 +26,7 @@ defmodule HologramFeatureTests.IdentityChangePage do
       <button $click={command: :become_bob_and_push}> Become Bob and push </button>
       <button $click={command: :become_nobody_and_push}> Become nobody and push </button>
       <button $click={command: :only_push}> Only push </button>
+      <button $click={command: :push_once_let_go}> Push once let go </button>
       <button $click="put_marker"> Put marker </button>
       <Link to={IdentityChangeDestinationPage}>Destination link</Link>
     </p>
@@ -68,6 +69,23 @@ defmodule HologramFeatureTests.IdentityChangePage do
   end
 
   def command(:only_push, _params, server) do
+    push_record_session_user(server)
+  end
+
+  # Stands for a slow command, held until the test lets it go. Registered, so the test can find it,
+  # and capped, so a test that never lets it go doesn't keep it going for good.
+  def command(:push_once_let_go, _params, server) do
+    :yes = :global.register_name({__MODULE__, :push_once_let_go}, self())
+
+    receive do
+      :go -> :ok
+    after
+      30_000 -> :ok
+    end
+
+    # The process can serve the connection's next request too.
+    :global.unregister_name({__MODULE__, :push_once_let_go})
+
     push_record_session_user(server)
   end
 

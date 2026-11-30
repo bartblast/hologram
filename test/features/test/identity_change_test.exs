@@ -140,6 +140,37 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     end
   end
 
+  # The command registers its process a moment after the click that sends it.
+  defp await_held_command(attempts_left \\ 100) do
+    case :global.whereis_name({IdentityChangePage, :push_once_let_go}) do
+      :undefined when attempts_left > 0 ->
+        Process.sleep(50)
+        await_held_command(attempts_left - 1)
+
+      :undefined ->
+        flunk("the held command never registered")
+
+      pid ->
+        pid
+    end
+  end
+
+  # Counts the warnings of actions the tab dropped because their reply was made for another user.
+  defp record_dropped_actions(session) do
+    execute_script(session, """
+    globalThis.__droppedActions = 0;
+    const warn = console.warn;
+
+    console.warn = (...args) => {
+      if (String(args[0]).startsWith("Hologram: dropped the actions of a command's reply")) {
+        globalThis.__droppedActions += 1;
+      }
+
+      warn(...args);
+    };
+    """)
+  end
+
   # Every stream the server runs, the held ones included, as far as it knows.
   defp live_stream_pids do
     for {pid, _value} <- Registry.lookup(Hologram.PubSub, "hologram_live_reload"), do: pid
@@ -441,8 +472,8 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     |> assert_wrote_as(bob)
   end
 
-  # In the tests below, up to the guard, the tab's stream is held, so the reply is the first the tab
-  # hears of the change. The action it pushes must run as the user it names.
+  # In the tests below, except where one says otherwise, the tab's stream is held, so the reply is
+  # the first the tab hears of the change. The action it pushes must run as the user it names.
   feature "runs an action a reply pushes as the user the command changes to", %{
     session: session,
     bob: bob
@@ -521,6 +552,43 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     |> assert_pushed_action_ran_as(bob)
     |> assert_serves_bob()
     |> assert_same_page_load()
+  end
+
+  # The command is sent and answered as Ann, and the tab has moved to Bob by the time its reply
+  # lands, so nothing the reply pushes may run. The stream isn't held here.
+  feature "drops an action a reply made for the previous user pushes", %{session: session} do
+    ann =
+      session
+      |> log_in_as_ann()
+      |> await_local_fill()
+      |> record_dropped_actions()
+      |> click(button("Push once let go"))
+
+    first = tab_handle(ann)
+    command = await_held_command()
+
+    ann
+    |> open_tab(IdentityChangePage)
+    |> click(button("Log in as Bob"))
+    |> assert_text(css("#result"), "logged_in_as_bob")
+    |> focus_tab(first)
+    |> assert_serves_bob()
+    |> assert_text(css("#recorded_user"), "none")
+
+    send(command, :go)
+
+    # The reply has landed once the tab has either run the action or dropped it.
+    session
+    |> await_script("""
+    return globalThis.__droppedActions > 0 ||
+      document.querySelector("#recorded_user").textContent.trim() !== "none";
+    """)
+    |> assert_text(css("#recorded_user"), "none")
+    |> assert_script_result("return globalThis.__droppedActions;", 1)
+    |> assert_serves_bob()
+    |> assert_same_page_load()
+
+    assert DB.read(Note) == []
   end
 
   # The stream isn't held here. Can pass without the fix: the stream can tell the tab of the login
