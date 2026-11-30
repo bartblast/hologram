@@ -68,10 +68,10 @@ defmodule Hologram.Sync.Session do
   first round. Read once the session has joined the node's sessions and before the fill or the gap,
   its place is the one the first frames claim: every save with an entry at or below it ended before
   the session read anything, so a first arrival's fill holds it, and a returning client's gap
-  covers it. Its log id (see `Hologram.DB.Oplog.log_id/0`) is stamped on every place a frame hands
-  over: the dispatcher stops every session when the server may have lost commits, so a session
-  lives within one id. A session waits to join until there is one. It defaults to reading the
-  node's read edge.
+  covers it. Its log id (see `Hologram.DB.Oplog.log_id/0`) is stamped on every frame, and on every
+  place one hands over: the dispatcher stops every session when the server may have lost commits,
+  so a session lives within one id. A session waits to join until there is one. It defaults to
+  reading the node's read edge.
 
   `:read_final` reads the limit the node's dispatcher last published (see
   `Hologram.Sync.FinalSeq.published/0`), read right after the edge. A round publishes its limit
@@ -265,7 +265,7 @@ defmodule Hologram.Sync.Session do
 
       {edge, log_id} ->
         joined_final = state.read_final.()
-        state = %{state | log_id: log_id, page_types: page_types(state.page)}
+        state = put_log_id(%{state | page_types: page_types(state.page)}, log_id)
 
         {:noreply, Pool.run(fn -> fill(read_applied_seq(state), edge, joined_final) end)}
     end
@@ -564,8 +564,13 @@ defmodule Hologram.Sync.Session do
     state = read_applied_seq(state)
 
     case state.read_edge.() do
-      nil -> cut(state, {:shutdown, :edge_gone})
-      {edge, log_id} -> catch_up_to(%{state | log_id: log_id}, edge, state.read_final.())
+      nil ->
+        cut(state, {:shutdown, :edge_gone})
+
+      {edge, log_id} ->
+        state
+        |> put_log_id(log_id)
+        |> catch_up_to(edge, state.read_final.())
     end
   rescue
     Hologram.StaleModelError -> cut(state, {:shutdown, :model_held})
@@ -883,6 +888,11 @@ defmodule Hologram.Sync.Session do
   defp higher_seq(seq, nil), do: seq
 
   defp higher_seq(left, right), do: max(left, right)
+
+  # The log a session lives within, named by the places it hands over and by every frame.
+  defp put_log_id(state, log_id) do
+    %{state | log_id: log_id, outbox: %{state.outbox | log_id: log_id}}
+  end
 
   # What a frame told of the server's verdicts, kept so a later batch tells only what moved.
   defp remember_verdicts(state, frame_deltas) do

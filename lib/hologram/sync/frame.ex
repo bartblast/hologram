@@ -125,9 +125,12 @@ defmodule Hologram.Sync.Frame do
   every row it may read numbered at or below it, so a number there tells it nothing it holds is
   missing below it, and a number above it may still be passed by a save that hasn't ended. Nil says
   nothing, as on every frame of a batch but its last, which a client cut off among them replays.
-  Each node works out its own, so a client keeps the highest it was told under one log id: a fill
-  under a new one (see `Hologram.Sync.Cursor`) starts it over, since the log's numbers may have
-  been given out again.
+  Each node works out its own, so a client keeps the highest it was told under one log id.
+
+  The log id (see `Hologram.DB.Oplog.log_id/0`) names the log the final sequence number and the
+  rows' numbers belong to, on every frame, whether or not it says how far they are final or names a
+  place. The numbers of another log may have been given out again in this one, so the number a
+  client was told under one log says nothing about the rows of another.
 
   The applied sequence number says how far the receiving replica's own writes are reflected in
   what this frame carries: every batch it sent up to that number has been applied to the rows the
@@ -147,14 +150,16 @@ defmodule Hologram.Sync.Frame do
           String.t() | nil,
           list(map),
           non_neg_integer | nil,
-          non_neg_integer | nil
+          non_neg_integer | nil,
+          String.t() | nil
         ) :: String.t()
-  def encode_deltas_envelope(id, cursor, deltas, applied_seq, final_seq) do
+  def encode_deltas_envelope(id, cursor, deltas, applied_seq, final_seq, log_id) do
     payload = %{
       applied_seq: applied_seq,
       cursor: cursor,
       deltas: group(deltas),
       final_seq: Codec.encode_wire(final_seq, :integer),
+      log_id: log_id,
       model_hash: Model.hash(),
       protocol_version: @protocol_version
     }
@@ -185,13 +190,14 @@ defmodule Hologram.Sync.Frame do
   without this a quiet app would keep everything it was sent and still have nowhere to resume
   from, and would be filled from nothing on its next visit.
 
-  It names the model the server runs, as a deltas frame does (see `encode_deltas_envelope/5`): a
+  It names the model the server runs, as a deltas frame does (see `encode_deltas_envelope/6`): a
   client caught up with nothing to be told receives no deltas frame.
 
   The final sequence number says how far the numbers the rows of the scope carry are final, as a
   deltas frame's does. Past what a JavaScript number holds exactly it travels as its decimal
   text, as the rows' numbers do (see `Hologram.DB.Codec.encode_wire/2`). A fill has one for all of it, read before its first type, so a marker for
   some types says it of those, and the rows a fill sends carry none until their type's marker.
+  The log id names the log it belongs to, as a deltas frame's does.
 
   Whether the marker names a place is about the CLIENT, not the scope. A first arrival holds a
   whole pot only once `:all` has been announced, so its types markers name none - the scope is
@@ -201,15 +207,17 @@ defmodule Hologram.Sync.Frame do
           integer,
           :all | {:types, list(module), non_neg_integer | nil},
           String.t() | nil,
-          non_neg_integer | nil
+          non_neg_integer | nil,
+          String.t() | nil
         ) :: String.t()
-  def encode_synced_envelope(id, scope, cursor, final_seq) do
+  def encode_synced_envelope(id, scope, cursor, final_seq, log_id) do
     payload =
       scope
       |> scope_payload()
       |> Map.merge(%{
         cursor: cursor,
         final_seq: Codec.encode_wire(final_seq, :integer),
+        log_id: log_id,
         model_hash: Model.hash(),
         protocol_version: @protocol_version
       })

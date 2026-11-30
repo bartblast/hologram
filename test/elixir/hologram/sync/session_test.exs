@@ -1613,6 +1613,25 @@ defmodule Hologram.Sync.SessionTest do
       end
     end
 
+    # What the chunks an encoding session sends carry, up to the marker saying the client holds
+    # everything, the deltas frames' apart from the markers', each chunk answered as written.
+    defp told_chunks(deltas \\ [], markers \\ []) do
+      receive do
+        {:sync_frame, session, chunk} ->
+          send(session, :sync_written)
+
+          ["event: " <> event, _id, "data: " <> json | _rest] = String.split(chunk, "\n")
+
+          case {event, Jason.decode!(json)} do
+            {"sync_deltas", data} -> told_chunks([data | deltas], markers)
+            {"synced", %{"scope" => "all"} = data} -> {deltas, [data | markers]}
+            {"synced", data} -> told_chunks(deltas, [data | markers])
+          end
+      after
+        1_000 -> flunk("the session never said the client holds everything")
+      end
+    end
+
     test "joins the node's sessions once there is an edge" do
       page_types(%{})
 
@@ -1641,6 +1660,34 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_receive {:sync_synced, :all, cursor, _final_seq}, 1_000
       assert cursor == Cursor.encode(edge, log_id, @policy_hash, @types_hash)
+    end
+
+    test "names the log the edge is in on every frame a first arrival is sent" do
+      page_types(%{})
+      create("first")
+
+      log_id = "0123456789abcdef0123456789abcdef"
+
+      start_session!(outbox: [], read_edge: fn -> {at_seq(0), log_id} end)
+
+      assert {deltas, markers} = told_chunks()
+      assert deltas != []
+      assert Enum.any?(markers, &(&1["scope"] == "types"))
+
+      for data <- deltas ++ markers, do: assert(data["log_id"] == log_id)
+    end
+
+    test "names the log the edge is in on every frame a returning client is sent" do
+      renamed = create("renamed")
+      log_id = "0123456789abcdef0123456789abcdef"
+      gap = [logged(:patch_entity, Module2, renamed.id, %{"c" => "renamed"}, 301)]
+
+      start_session!(gap: gap, outbox: [], read_edge: fn -> {at_seq(301), log_id} end)
+
+      assert {deltas, markers} = told_chunks()
+      assert deltas != []
+
+      for data <- deltas ++ markers, do: assert(data["log_id"] == log_id)
     end
 
     test "asks for the edge less often the longer there is none" do
