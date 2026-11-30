@@ -131,7 +131,6 @@ defmodule Hologram.UI.RuntimeTest do
                    } catch {}
 
                    globalThis.Hologram._popstateShim = function(event) {
-                     globalThis.Hologram._entryMismatch = false;
                      globalThis.Hologram._missedPopstate = isMissed(event.state);
                    };
                  })(history.state, location.pathname + location.search);
@@ -186,7 +185,6 @@ defmodule Hologram.UI.RuntimeTest do
                    } catch {}
 
                    globalThis.Hologram._popstateShim = function(event) {
-                     globalThis.Hologram._entryMismatch = false;
                      globalThis.Hologram._missedPopstate = isMissed(event.state);
                    };
                  })(history.state, location.pathname + location.search);

@@ -20,8 +20,10 @@ defmodule Hologram.UI.Runtime do
   # API is asked whether the tab is still on the entry the document was loaded into. The entry's key
   # says it, and not its URL, since a script in the head that replaces the URL stays on the entry. A
   # #fragment link clicked by then makes a new entry, with a null state and the same URL, and keeps
-  # the document. The runtime is told when only the entries say the document is the wrong one
-  # (_entryMismatch). The keys judge the later moves too, where the browser has them. When the tab
+  # the document. The runtime is told when the entries say here that the document is the wrong one
+  # (_entryMismatch), as a script in the head that pushes an entry looks the same. No later move
+  # takes that back, since a page that pushes on each load and then jumps to a #fragment would
+  # reload forever. The keys judge the later moves too, where the browser has them. When the tab
   # is on another entry already, the address bar's URL and the state read here are that entry's. So
   # the URL compared is the one the document was loaded for, and any string state counts as another
   # one.
@@ -61,7 +63,6 @@ defmodule Hologram.UI.Runtime do
           \} catch \{\}
 
           globalThis.Hologram._popstateShim = function(event) \{
-            globalThis.Hologram._entryMismatch = false;
             globalThis.Hologram._missedPopstate = isMissed(event.state);
           \};
         \})(history.state, location.pathname + location.search);
