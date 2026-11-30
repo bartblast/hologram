@@ -5267,6 +5267,32 @@ describe("Tabs", () => {
         assert.equal(LocalDatabase.baseRow(TASK, "t3").title, "held");
       });
 
+      it("takes the write the rows found readable went down with", async () => {
+        const {channel} = await follow();
+
+        Durability.writeId = "write-1";
+
+        await say(channel, {
+          ids: {},
+          kind: "held",
+          links: {},
+          records: [],
+          writeId: "write-2",
+        });
+
+        assert.equal(Durability.writeId, "write-2");
+      });
+
+      it("keeps the write it holds when the rows found readable name none", async () => {
+        const {channel} = await follow();
+
+        Durability.writeId = "write-1";
+
+        await say(channel, {ids: {}, kind: "held", links: {}, records: []});
+
+        assert.equal(Durability.writeId, "write-1");
+      });
+
       it("acts on nothing another tab that follows shows", async () => {
         const {channel} = await follow();
 

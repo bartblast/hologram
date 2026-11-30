@@ -1975,6 +1975,30 @@ describe("SyncStream", () => {
         assert.strictEqual(after, persisting.firstCall.returnValue);
       });
 
+      it("tells the group the write they went down with", () => {
+        const telling = sinon.stub(Tabs, "post");
+
+        persisting.callsFake(() => {
+          Durability.writeId = "write-2";
+
+          return Promise.resolve();
+        });
+
+        query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
+
+        assert.equal(telling.firstCall.args[0].writeId, "write-2");
+      });
+
+      it("tells the group of no write when nothing was written down", () => {
+        const telling = sinon.stub(Tabs, "post");
+
+        Durability.writeId = "write-1";
+
+        query({ids: {[TASK]: ["t5"]}, links: {}, scope: "held"});
+
+        assert.notProperty(telling.firstCall.args[0], "writeId");
+      });
+
       it("tells the group of a row another tab holds as a page carried it", () => {
         const telling = sinon.stub(Tabs, "post");
 

@@ -510,6 +510,11 @@ export default class Tabs {
             message.links,
             message.records,
           );
+
+          // As with a frame.
+          if (message.writeId !== undefined) {
+            Durability.noteWrite(message.writeId);
+          }
         }
 
         return;

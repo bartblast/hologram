@@ -906,15 +906,19 @@ export default class SyncStream {
     if (Object.keys(idsByType).length > 0) {
       // The other tabs hold the rows the stream vouched for before, and not the ones a page
       // carried, or hold those as carried, and the session says nothing more of them.
-      Tabs.post(
-        {
-          ids: idsByType,
-          kind: "held",
-          links,
-          records: LocalDatabase.records(told),
-        },
-        stored,
-      );
+      const message = {
+        ids: idsByType,
+        kind: "held",
+        links,
+        records: LocalDatabase.records(told),
+      };
+
+      // As a frame names its write (see tell).
+      if (stored !== null) {
+        message.writeId = Durability.writeId;
+      }
+
+      Tabs.post(message, stored);
 
       $.scheduleRender();
     }
