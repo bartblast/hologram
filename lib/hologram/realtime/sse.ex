@@ -25,6 +25,7 @@ defmodule Hologram.Realtime.SSE do
   alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Handshake, as: SyncHandshake
+  alias Hologram.Sync.Rebuild
   alias Hologram.Sync.Rules
   alias Hologram.Sync.Session, as: SyncSession
   alias Hologram.Template.Renderer
@@ -642,13 +643,16 @@ defmodule Hologram.Realtime.SSE do
     {check_refused?, resync_reason} =
       if resumes, do: check_place(cursor, cursor_hash, types_hash), else: {false, nil}
 
+    resumed_cursor = if resumes and resync_reason == nil, do: cursor
+
     # Only whether the client resumes at all, from where, and whether the pool turned the check away
     # travels on: the session reads the gap for itself, once its turn comes.
     start = %{
       check_refused?: check_refused?,
-      cursor: if(resumes and resync_reason == nil, do: cursor),
+      cursor: resumed_cursor,
       cursor_hash: cursor_hash,
       lens: serving.lens,
+      rebuild_seq: start_rebuild_seq(resumed_cursor, Rebuild.seq()),
       resync_reason: resync_reason,
       rules: rules,
       synced_types: serving.types,
@@ -660,6 +664,20 @@ defmodule Hologram.Realtime.SSE do
       else: :rules_changed
   rescue
     StaleModelError -> :held
+  end
+
+  # The number of the last rebuild the places the session hands over name: the node's, or the one
+  # the client resumes with when it's higher. Two nodes of one deploy can hold different numbers, and
+  # naming the lower one would rebuild a browser each time it moves from one node to the other. A
+  # client that's filled again, or whose cursor can't be read and so will be, has done the node's.
+  defp start_rebuild_seq(resumed_cursor, node_seq) do
+    case Cursor.decode(resumed_cursor) do
+      {:ok, _place, _log_id, _policy_hash, _types_hash, rebuild_seq} ->
+        max(rebuild_seq, node_seq)
+
+      :error ->
+        node_seq
+    end
   end
 
   # Whether the rules are still the ones the start was read under, both by the hash the client
@@ -700,6 +718,7 @@ defmodule Hologram.Realtime.SSE do
       page: page,
       policy_hash: cursor_hash,
       read_gap: read_gap,
+      rebuild_seq: start.rebuild_seq,
       replica_id: connection.replica_id,
       synced_types: start[:synced_types],
       types_hash: types_hash

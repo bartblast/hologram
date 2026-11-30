@@ -103,6 +103,10 @@ defmodule Hologram.Sync.Session do
   client filled with other types holds none of a type added since, and one filled under another
   model holds rows a migration may have changed since.
 
+  `:rebuild_seq` is the number of the last rebuild of its local database the client has done (see
+  `Hologram.Sync.Rebuild.seq/0`), 0 for none, taken where the session is started and stamped on
+  every place beside the types hash.
+
   `:replica_id` is the browser's own copy of the data, when the client presented one this stream
   could vouch for - it is what tells this session's frames which of the effects they carry are
   that browser's own doing. Absent for a client that presented none, and then no frame names a
@@ -229,6 +233,7 @@ defmodule Hologram.Sync.Session do
       read_log_id: Keyword.get(opts, :read_log_id, &Oplog.log_id/0),
       read_applied_seq: Keyword.get(opts, :read_applied_seq, &Record.highest_confirmed_seq/1),
       read_part: Keyword.get(opts, :read_part, &Live.part/6),
+      rebuild_seq: Keyword.fetch!(opts, :rebuild_seq),
       replica_id: Keyword.get(opts, :replica_id),
       resuming: resuming,
       synced_types: Keyword.get(opts, :synced_types) || QueryCache.synced_types(),
@@ -942,7 +947,13 @@ defmodule Hologram.Sync.Session do
   defp cursor(state) do
     case {holds_a_whole_pot?(state), state.place} do
       {true, {_seq, _tx, _at} = place} ->
-        Cursor.encode(place, state.log_id, state.policy_hash, state.types_hash)
+        Cursor.encode(
+          place,
+          state.log_id,
+          state.policy_hash,
+          state.types_hash,
+          state.rebuild_seq
+        )
 
       _no_place ->
         nil

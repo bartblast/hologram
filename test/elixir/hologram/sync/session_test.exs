@@ -135,10 +135,10 @@ defmodule Hologram.Sync.SessionTest do
 
   defp at_seq(seq), do: Oplog.place(%{inserted_at: @logged_at, seq: seq, tx: @logged_tx})
 
-  defp cursor_at(seq) do
+  defp cursor_at(seq, rebuild_seq \\ 0) do
     seq
     |> at_seq()
-    |> Cursor.encode(@log_id, @policy_hash, @types_hash)
+    |> Cursor.encode(@log_id, @policy_hash, @types_hash, rebuild_seq)
   end
 
   # Let into the sandbox, since the session reads the rows and the grant store itself to decide what
@@ -176,6 +176,7 @@ defmodule Hologram.Sync.SessionTest do
       |> Keyword.put_new(:read_final, fn -> 0 end)
       |> Keyword.put_new(:read_log_id, fn -> @log_id end)
       |> Keyword.put_new(:policy_hash, @policy_hash)
+      |> Keyword.put_new(:rebuild_seq, 0)
       |> Keyword.put_new(:types_hash, @types_hash)
       |> Keyword.put(:read_applied_seq, fn replica_id ->
         enter_sandbox.()
@@ -399,6 +400,19 @@ defmodule Hologram.Sync.SessionTest do
         |> Map.get(entity_type, [])
         |> PackedIds.pack()
       end
+    end
+
+    test "names the rebuild it was started with in the places it hands over" do
+      renamed = create("renamed")
+      gap = [logged(:patch_entity, Module2, renamed.id, %{"c" => "renamed"}, 301)]
+
+      start_session!(gap: gap, rebuild_seq: 4)
+
+      assert_receive {:sync_deltas, cursor, [_delta], _seq, _final_seq}
+      assert cursor == cursor_at(301, 4)
+
+      assert_receive {:sync_synced, :all, all_cursor, _final_seq}
+      assert all_cursor == cursor_at(301, 4)
     end
 
     test "hands a row written several times while away over whole, once, as it stands" do
@@ -1662,7 +1676,7 @@ defmodule Hologram.Sync.SessionTest do
       start_session!(read_edge: fn -> {edge, log_id} end, read_log_id: fn -> log_id end)
 
       assert_receive {:sync_synced, :all, cursor, _final_seq}, 1_000
-      assert cursor == Cursor.encode(edge, log_id, @policy_hash, @types_hash)
+      assert cursor == Cursor.encode(edge, log_id, @policy_hash, @types_hash, 0)
     end
 
     test "names the log the edge is in on every frame a first arrival is sent" do
@@ -2260,6 +2274,7 @@ defmodule Hologram.Sync.SessionTest do
            read_edge: fn -> {at_seq(0), @log_id} end,
            read_fill: fn Module3, _actor_user_id, _replica_id, _synced_types -> {rows, nil} end,
            read_log_id: fn -> @log_id end,
+           rebuild_seq: 0,
            types_hash: @types_hash}
         )
 
@@ -2465,6 +2480,15 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_receive {:sync_synced, :all, cursor, _final_seq}
       assert cursor == cursor_at(200)
+    end
+
+    test "names the rebuild it was started with in a first arrival's place" do
+      page_types(%{@page => [Module2]})
+
+      start_session!(edge: 200, rebuild_seq: 4)
+
+      assert_receive {:sync_synced, :all, cursor, _final_seq}
+      assert cursor == cursor_at(200, 4)
     end
 
     # The claim a place makes is "everything up to here is applied", which a client holding some
@@ -3188,6 +3212,7 @@ defmodule Hologram.Sync.SessionTest do
           policy_hash: @policy_hash,
           read_edge: fn -> {at_seq(0), @log_id} end,
           read_fill: read_fill,
+          rebuild_seq: 0,
           types_hash: @types_hash
         )
 
@@ -3913,7 +3938,9 @@ defmodule Hologram.Sync.SessionTest do
       assert final_read_first?
       assert_receive {:sync_synced, {:types, [Module2], _applied_seq}, nil, 209}
       assert_receive {:sync_synced, :all, cursor, 209}
-      assert {:ok, {200, _tx, _at}, _log_id, _policy_hash, _types_hash} = Cursor.decode(cursor)
+
+      assert {:ok, {200, _tx, _at}, _log_id, _policy_hash, _types_hash, _rebuild_seq} =
+               Cursor.decode(cursor)
 
       assert_told_from_edge(200, 209)
     end

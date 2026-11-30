@@ -191,7 +191,7 @@ defmodule Hologram.Sync.Catchup do
 
   defp decode_place(cursor) do
     case Cursor.decode(cursor) do
-      {:ok, place, log_id, policy_hash, types_hash} ->
+      {:ok, place, log_id, policy_hash, types_hash, _rebuild_seq} ->
         {:ok, place, log_id, policy_hash, types_hash}
 
       :error ->

@@ -16,7 +16,7 @@ defmodule Hologram.Sync.CatchupTest do
   @other_log_id "ffeeddccbbaa99887766554433221100"
 
   defp cursor(place, policy_hash \\ @policy_hash, types_hash \\ @types_hash) do
-    Cursor.encode(place, Oplog.log_id(), policy_hash, types_hash)
+    Cursor.encode(place, Oplog.log_id(), policy_hash, types_hash, 0)
   end
 
   defp places(rows) do
@@ -116,7 +116,7 @@ defmodule Hologram.Sync.CatchupTest do
     test "sends everything again to a client placed in another log" do
       place = seed(200)
 
-      cursor = Cursor.encode(place, @other_log_id, @policy_hash, @types_hash)
+      cursor = Cursor.encode(place, @other_log_id, @policy_hash, @types_hash, 0)
 
       assert check(cursor, @policy_hash, @types_hash) == {:full_resync, :retention}
     end
@@ -265,7 +265,7 @@ defmodule Hologram.Sync.CatchupTest do
     test "sends everything again to a client placed in another log" do
       place = seed(200)
 
-      cursor = Cursor.encode(place, @other_log_id, @policy_hash, @types_hash)
+      cursor = Cursor.encode(place, @other_log_id, @policy_hash, @types_hash, 0)
 
       assert gap(cursor, nil, @policy_hash, @types_hash) == {:full_resync, :retention}
     end

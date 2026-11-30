@@ -14,52 +14,57 @@ defmodule Hologram.Sync.CursorTest do
   # What follows a place in a cursor.
   @rest "#{@log_id}.#{@policy_hash}.#{@types_hash}"
 
-  describe "encode/4" do
-    test "names a place in the given log under the given rules and types" do
-      assert encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash) ==
+  describe "encode/5" do
+    test "names a place in the given log under the given rules and types, and no rebuild when there was none" do
+      assert encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 0) ==
                "1234.56.789.#{@log_id}.#{@policy_hash}.#{@types_hash}"
     end
 
     test "names different places differently" do
-      cursor = encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash)
+      cursor = encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 0)
 
-      refute cursor == encode({1_235, 56, 789}, @log_id, @policy_hash, @types_hash)
-      refute cursor == encode({1_234, 57, 789}, @log_id, @policy_hash, @types_hash)
-      refute cursor == encode({1_234, 56, 790}, @log_id, @policy_hash, @types_hash)
+      refute cursor == encode({1_235, 56, 789}, @log_id, @policy_hash, @types_hash, 0)
+      refute cursor == encode({1_234, 57, 789}, @log_id, @policy_hash, @types_hash, 0)
+      refute cursor == encode({1_234, 56, 790}, @log_id, @policy_hash, @types_hash, 0)
     end
 
     test "names one place in another log differently" do
-      refute encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash) ==
-               encode({1_234, 56, 789}, @other_log_id, @policy_hash, @types_hash)
+      refute encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 0) ==
+               encode({1_234, 56, 789}, @other_log_id, @policy_hash, @types_hash, 0)
     end
 
     test "names one place under different rules differently" do
-      refute encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash) ==
-               encode({1_234, 56, 789}, @log_id, "fedcba9876543210", @types_hash)
+      refute encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 0) ==
+               encode({1_234, 56, 789}, @log_id, "fedcba9876543210", @types_hash, 0)
     end
 
     test "names one place with different types differently" do
-      refute encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash) ==
-               encode({1_234, 56, 789}, @log_id, @policy_hash, "0123456789abcdef")
+      refute encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 0) ==
+               encode({1_234, 56, 789}, @log_id, @policy_hash, "0123456789abcdef", 0)
+    end
+
+    test "names the rebuild last, when there was one" do
+      assert encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 12) ==
+               "1234.56.789.#{@rest}.12"
     end
   end
 
   describe "decode/1" do
     test "returns the place a cursor names, its log, the rules it was judged under and its types" do
-      assert decode(encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash)) ==
-               {:ok, {1_234, 56, 789}, @log_id, @policy_hash, @types_hash}
+      assert decode(encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 0)) ==
+               {:ok, {1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 0}
     end
 
     test "returns the place before the first entry" do
-      assert decode(encode({0, 0, 0}, @log_id, @policy_hash, @types_hash)) ==
-               {:ok, {0, 0, 0}, @log_id, @policy_hash, @types_hash}
+      assert decode(encode({0, 0, 0}, @log_id, @policy_hash, @types_hash, 0)) ==
+               {:ok, {0, 0, 0}, @log_id, @policy_hash, @types_hash, 0}
     end
 
     test "returns the place a transaction id far beyond 32 bits names" do
       tx = 9_000_000_000
 
-      assert decode(encode({1, tx, 789}, @log_id, @policy_hash, @types_hash)) ==
-               {:ok, {1, tx, 789}, @log_id, @policy_hash, @types_hash}
+      assert decode(encode({1, tx, 789}, @log_id, @policy_hash, @types_hash, 0)) ==
+               {:ok, {1, tx, 789}, @log_id, @policy_hash, @types_hash, 0}
     end
 
     test "refuses a cursor that is not a place at all" do
@@ -95,7 +100,7 @@ defmodule Hologram.Sync.CursorTest do
       assert decode(topmost) ==
                {:ok,
                 {9_223_372_036_854_775_807, 18_446_744_073_709_551_615,
-                 9_223_372_036_854_775_807}, @log_id, @policy_hash, @types_hash}
+                 9_223_372_036_854_775_807}, @log_id, @policy_hash, @types_hash, 0}
     end
 
     test "refuses a cursor holding a number with something after it" do
@@ -135,8 +140,38 @@ defmodule Hologram.Sync.CursorTest do
       assert decode("1.2.3.#{@log_id}.#{@policy_hash}.ABCDEF") == :error
     end
 
+    test "returns the rebuild a cursor names" do
+      assert decode(encode({1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 12)) ==
+               {:ok, {1_234, 56, 789}, @log_id, @policy_hash, @types_hash, 12}
+    end
+
+    test "returns rebuild 0 for a cursor naming none" do
+      assert decode("1.2.3.#{@rest}") == {:ok, {1, 2, 3}, @log_id, @policy_hash, @types_hash, 0}
+    end
+
+    test "reads a rebuild at the very top of what a bigint holds" do
+      assert decode("1.2.3.#{@rest}.9223372036854775807") ==
+               {:ok, {1, 2, 3}, @log_id, @policy_hash, @types_hash, 9_223_372_036_854_775_807}
+    end
+
+    test "refuses a rebuild beyond what a bigint holds" do
+      assert decode("1.2.3.#{@rest}.9223372036854775808") == :error
+    end
+
+    test "refuses a rebuild that is not digits" do
+      assert decode("1.2.3.#{@rest}.") == :error
+      assert decode("1.2.3.#{@rest}.abc") == :error
+      assert decode("1.2.3.#{@rest}.4x") == :error
+      assert decode("1.2.3.#{@rest}.+4") == :error
+      assert decode("1.2.3.#{@rest}.4\n") == :error
+    end
+
+    test "refuses a negative rebuild" do
+      assert decode("1.2.3.#{@rest}.-1") == :error
+    end
+
     test "refuses a cursor holding more parts than it names" do
-      assert decode("1.2.3.#{@rest}.4") == :error
+      assert decode("1.2.3.#{@rest}.4.5") == :error
     end
 
     test "refuses what is not a string at all" do

@@ -17,6 +17,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Lens
+  alias Hologram.Sync.Rebuild
   alias Hologram.Test.Fixtures.Entity.Module2
 
   @cursor_hash "00112233445566778899aabbccddeeff"
@@ -75,7 +76,14 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   # start read did, under the same rules and types.
   describe "sync_session_opts/4" do
     defp gap_reader(cursor) do
-      start = %{cursor: cursor, cursor_hash: @cursor_hash, rules: nil, types_hash: types_hash()}
+      start = %{
+        cursor: cursor,
+        cursor_hash: @cursor_hash,
+        rebuild_seq: 0,
+        rules: nil,
+        types_hash: types_hash()
+      }
+
       connection = %{applied_seq: nil, replica_id: nil}
 
       sync_session_opts(nil, MyApp.Page, start, connection)[:read_gap]
@@ -85,7 +93,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
       place = seed()
 
       assert {:ok, []} =
-               gap_reader(Cursor.encode(place, Oplog.log_id(), @cursor_hash, types_hash())).()
+               gap_reader(Cursor.encode(place, Oplog.log_id(), @cursor_hash, types_hash(), 0)).()
     end
 
     test "hands the session a gap reader that refuses a place filled with other types" do
@@ -96,7 +104,8 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
           place,
           Oplog.log_id(),
           @cursor_hash,
-          Cursor.types_hash([], false, Model.hash())
+          Cursor.types_hash([], false, Model.hash()),
+          0
         )
 
       assert gap_reader(cursor).() == {:full_resync, :synced_types}
@@ -110,7 +119,8 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
           place,
           Oplog.log_id(),
           @cursor_hash,
-          Cursor.types_hash(@synced_types, false, "0ld")
+          Cursor.types_hash(@synced_types, false, "0ld"),
+          0
         )
 
       assert gap_reader(cursor).() == {:full_resync, :synced_types}
@@ -120,7 +130,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
       place = seed()
 
       cursor =
-        Cursor.encode(place, Oplog.log_id(), "fedcba9876543210fedcba9876543210", types_hash())
+        Cursor.encode(place, Oplog.log_id(), "fedcba9876543210fedcba9876543210", types_hash(), 0)
 
       assert gap_reader(cursor).() == {:full_resync, :policy_hash}
     end
@@ -154,7 +164,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
       seed()
 
       # Named before the hold, which refuses the model hash a place names.
-      cursor = Cursor.encode(place, Oplog.log_id(), @cursor_hash, types_hash())
+      cursor = Cursor.encode(place, Oplog.log_id(), @cursor_hash, types_hash(), 0)
 
       Model.hold()
 
@@ -185,7 +195,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
     test "sends everything again to a client whose place names the policy hash" do
       place = seed()
 
-      cursor = Cursor.encode(place, Oplog.log_id(), @policy_hash, types_hash())
+      cursor = Cursor.encode(place, Oplog.log_id(), @policy_hash, types_hash(), 0)
 
       assert {:ok, %{cursor: nil, resync_reason: :policy_hash}} =
                read_sync_start(cursor, nil, @policy_hash, false, true)
@@ -199,6 +209,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
                   cursor: nil,
                   cursor_hash: @cursor_hash,
                   lens: nil,
+                  rebuild_seq: 0,
                   resync_reason: nil,
                   rules: nil,
                   synced_types: nil,
@@ -211,7 +222,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
       place = seed()
       seed()
 
-      cursor = Cursor.encode(place, Oplog.log_id(), @cursor_hash, types_hash())
+      cursor = Cursor.encode(place, Oplog.log_id(), @cursor_hash, types_hash(), 0)
 
       assert read_sync_start(cursor, nil, @policy_hash, false, true) ==
                {:ok,
@@ -220,6 +231,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
                   cursor: cursor,
                   cursor_hash: @cursor_hash,
                   lens: nil,
+                  rebuild_seq: 0,
                   resync_reason: nil,
                   rules: nil,
                   synced_types: nil,
@@ -233,7 +245,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
       place = seed()
 
       cursor =
-        Cursor.encode(place, Oplog.log_id(), "fedcba9876543210fedcba9876543210", types_hash())
+        Cursor.encode(place, Oplog.log_id(), "fedcba9876543210fedcba9876543210", types_hash(), 0)
 
       assert read_sync_start(cursor, nil, @policy_hash, false, true) ==
                {:ok,
@@ -242,6 +254,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
                   cursor: nil,
                   cursor_hash: @cursor_hash,
                   lens: nil,
+                  rebuild_seq: 0,
                   resync_reason: :policy_hash,
                   rules: nil,
                   synced_types: nil,
@@ -259,7 +272,8 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
           place,
           Oplog.log_id(),
           @cursor_hash,
-          Cursor.types_hash(@synced_types, false, "0ld")
+          Cursor.types_hash(@synced_types, false, "0ld"),
+          0
         )
 
       assert read_sync_start(cursor, nil, @policy_hash, false, true) ==
@@ -269,6 +283,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
                   cursor: nil,
                   cursor_hash: @cursor_hash,
                   lens: nil,
+                  rebuild_seq: 0,
                   resync_reason: :synced_types,
                   rules: nil,
                   synced_types: nil,
@@ -300,7 +315,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
       place = seed()
 
       # Filled with the build's own types, which the old client isn't served.
-      cursor = Cursor.encode(place, Oplog.log_id(), @cursor_hash, types_hash())
+      cursor = Cursor.encode(place, Oplog.log_id(), @cursor_hash, types_hash(), 0)
 
       serving = %{lens: :a_lens, model_hash: Model.hash(), types: []}
 
@@ -318,7 +333,8 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
           place,
           Oplog.log_id(),
           @cursor_hash,
-          Cursor.types_hash([], false, Model.hash())
+          Cursor.types_hash([], false, Model.hash()),
+          0
         )
 
       assert read_sync_start(cursor, nil, @policy_hash, false, true) ==
@@ -328,6 +344,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
                   cursor: nil,
                   cursor_hash: @cursor_hash,
                   lens: nil,
+                  rebuild_seq: 0,
                   resync_reason: :synced_types,
                   rules: nil,
                   synced_types: nil,
@@ -336,12 +353,60 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
     end
   end
 
+  describe "read_sync_start/5, rebuild seq" do
+    setup do
+      seq = Rebuild.seq()
+      on_exit(fn -> Rebuild.put_seq(seq) end)
+
+      Rebuild.put_seq(3)
+    end
+
+    test "is the node's for a client arriving for the first time" do
+      assert {:ok, %{cursor: nil, rebuild_seq: 3}} =
+               read_sync_start(nil, nil, @policy_hash, false, true)
+    end
+
+    test "is the node's for a client that's filled again without its place being asked about" do
+      cursor = Cursor.encode(seed(), Oplog.log_id(), @cursor_hash, types_hash(), 5)
+
+      assert {:ok, %{cursor: nil, rebuild_seq: 3}} =
+               read_sync_start(cursor, nil, @policy_hash, false, false)
+    end
+
+    test "is the node's for a client sent everything again" do
+      cursor =
+        Cursor.encode(
+          seed(),
+          Oplog.log_id(),
+          "fedcba9876543210fedcba9876543210",
+          types_hash(),
+          5
+        )
+
+      assert {:ok, %{cursor: nil, rebuild_seq: 3, resync_reason: :policy_hash}} =
+               read_sync_start(cursor, nil, @policy_hash, false, true)
+    end
+
+    test "is the node's for a client resuming with a lower one" do
+      cursor = Cursor.encode(seed(), Oplog.log_id(), @cursor_hash, types_hash(), 2)
+
+      assert {:ok, %{rebuild_seq: 3}} = read_sync_start(cursor, nil, @policy_hash, false, true)
+    end
+
+    test "is the client's own for one resuming with a higher one" do
+      cursor = Cursor.encode(seed(), Oplog.log_id(), @cursor_hash, types_hash(), 5)
+
+      assert {:ok, %{cursor: ^cursor, rebuild_seq: 5}} =
+               read_sync_start(cursor, nil, @policy_hash, false, true)
+    end
+  end
+
   describe "read_sync_start/6 on a pool that turns its reads away" do
     # The session's own gap read answers the same doors once its turn comes, so the client resumes
     # from its cursor rather than the stream raising.
     test "resumes a returning client from its cursor with no resync reason" do
       place = seed()
-      cursor = Cursor.encode(place, Oplog.log_id(), @cursor_hash, types_hash())
+      cursor = Cursor.encode(place, Oplog.log_id(), @cursor_hash, types_hash(), 0)
 
       log =
         capture_log(fn ->
@@ -358,7 +423,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
     # lines.
     test "says what happened in one line" do
       place = seed()
-      cursor = Cursor.encode(place, Oplog.log_id(), @cursor_hash, types_hash())
+      cursor = Cursor.encode(place, Oplog.log_id(), @cursor_hash, types_hash(), 0)
 
       log =
         capture_log(fn ->
@@ -374,7 +439,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
       place = seed()
 
       cursor =
-        Cursor.encode(place, Oplog.log_id(), "fedcba9876543210fedcba9876543210", types_hash())
+        Cursor.encode(place, Oplog.log_id(), "fedcba9876543210fedcba9876543210", types_hash(), 0)
 
       assert {:ok, %{check_refused?: false, cursor: nil, resync_reason: :policy_hash}} =
                run_on_refusing_pool(fn ->
