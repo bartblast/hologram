@@ -93,6 +93,10 @@ defmodule HologramFeatureTests.Helpers do
 
   @place_script "return globalThis.Hologram.durability.cursor();"
 
+  # How long a reconnect is held from attaching, so that what a test does meanwhile certainly runs
+  # while the stream is down.
+  @reconnect_delay_ms 2_000
+
   # What a GenServer records about the function that started it, which is how a sync session is
   # told apart from every other process the node is running.
   @sync_session_initial_call {Session, :init, 1}
@@ -1901,6 +1905,28 @@ defmodule HologramFeatureTests.Helpers do
     """
 
     Browser.execute_script(session, script, [css_selector])
+  end
+
+  @doc """
+  Cuts the stream, runs the given function once the browser noticed, waits until the stream is back,
+  then returns the `session`. Raises if it came back before the function was done.
+  """
+  @spec while_disconnected(Wallaby.Session.t(), (-> any)) :: Wallaby.Session.t()
+  def while_disconnected(session, fun) do
+    connected_script = "return globalThis.Hologram?.['sseConnected?'];"
+
+    session
+    |> Browser.set_cookie(SSE.attach_delay_cookie(), to_string(@reconnect_delay_ms))
+    |> current_instance_id()
+    |> simulate_sse_disconnect()
+
+    await_script(session, "return globalThis.Hologram?.['sseConnected?'] === false;")
+
+    fun.()
+
+    session
+    |> assert_script_result(connected_script, false)
+    |> await_script(connected_script)
   end
 
   defp apply_at(query, elements) do

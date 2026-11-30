@@ -7,7 +7,6 @@ defmodule HologramFeatureTests.LazyReconnectTest do
   alias Hologram.Auth
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB
-  alias Hologram.Realtime.SSE
   alias HologramFeatureTests.Entities.Memo
   alias HologramFeatureTests.Entities.Note
   alias HologramFeatureTests.Entities.ProjectMember
@@ -15,12 +14,6 @@ defmodule HologramFeatureTests.LazyReconnectTest do
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.LazyListPage
   alias HologramFeatureTests.LazyTotalsPage
-
-  # How long a reconnect is held from attaching, so that what a test changes meanwhile certainly
-  # lands while the stream is down.
-  @attach_delay_ms 2_000
-
-  @stream_connected_script "return globalThis.Hologram?.['sseConnected?'];"
 
   setup do
     truncate_entity_tables([Memo, Note, ProjectMember, RoleGrant, Shoe, User])
@@ -45,22 +38,6 @@ defmodule HologramFeatureTests.LazyReconnectTest do
     |> await_local_fill()
     |> await_stored_rows(Shoe, held_shoes)
     |> mark_this_page_load()
-  end
-
-  # Cuts the stream, runs the changes once the browser noticed, and waits until it is back.
-  defp while_disconnected(session, fun) do
-    session
-    |> set_cookie(SSE.attach_delay_cookie(), to_string(@attach_delay_ms))
-    |> current_instance_id()
-    |> simulate_sse_disconnect()
-
-    await_script(session, "return globalThis.Hologram?.['sseConnected?'] === false;")
-
-    fun.()
-
-    session
-    |> assert_script_result(@stream_connected_script, false)
-    |> await_script(@stream_connected_script)
   end
 
   feature "shows what changed while the stream was down", %{session: session} do

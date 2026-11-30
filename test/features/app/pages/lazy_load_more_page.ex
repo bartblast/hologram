@@ -2,7 +2,9 @@ defmodule HologramFeatureTests.LazyLoadMorePage do
   use Hologram.Page
   use Hologram.DB
 
+  alias Hologram.UI.Link
   alias HologramFeatureTests.Entities.Shoe
+  alias HologramFeatureTests.LazyShoePage
 
   route "/lazy-load-more"
 
@@ -25,6 +27,11 @@ defmodule HologramFeatureTests.LazyLoadMorePage do
     <p>
       <button $click="load_more">Load more</button>
     </p>
+    <div>
+      {%for shoe <- @shoes}
+        <Link to={LazyShoePage, id: shoe.id}>Open {shoe.name}</Link>
+      {/for}
+    </div>
     <div id="list">
       <p>
         Shoes: <strong id="shoes"><code>{Enum.map_join(@shoes, ",", & &1.name)}</code></strong>
