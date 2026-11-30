@@ -276,14 +276,17 @@ export default class Batches {
   // Every batch the store holds, let go: out of the queue, so this tab does not send it, and out
   // of the overlay, so nothing is shown that this tab can no longer learn the fate of.
   //
-  // For a tab whose group has DISSOLVED. Those batches were numbered under the group's identity,
-  // the tab that kept that identity is still sending them, and this one - which is moving to an
-  // identity of its own - would be sending a second copy of each under a number nothing has
-  // recorded against it. The server would apply them twice.
+  // For a tab that leaves the group's identity to another tab: its group DISSOLVED under it, or it
+  // led and stepped down (see Tabs.stepDown). Those batches were numbered under that identity, and
+  // they're the tab's that sends under it: the one already leading, or the next one to take the
+  // lead and read the queue. This tab - which is moving to an identity of its own - would be
+  // sending a second copy of each under a number nothing has recorded against it. The server would
+  // apply them twice.
   //
   // The rows go back to what the server last said, and come back when its answer to those batches
-  // does, through this tab's own stream, as an ordinary frame. That gap is what a store breaking
-  // mid-session costs a tab that was not the one sending.
+  // does, through this tab's own stream, as an ordinary frame. That gap is what leaving the group
+  // mid-session costs a tab that doesn't keep the identity. After a step-down it lasts at least
+  // until the next leader has read the queue, since nobody sends until then.
   //
   // A batch the store doesn't hold stays: it exists nowhere else, so no other tab will send it. One
   // whose filing is still in flight can go either way, so it's decided when the filing settles.

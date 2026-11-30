@@ -546,10 +546,19 @@ defmodule HologramFeatureTests.MultiTabTest do
     assert await_server_todo_title("beta")
     assert [%Todo{title: "beta"}] = DB.read(Todo)
 
+    last = tab_handle(renaming)
+
+    # A leading tab whose store broke ends in memory mode too, but takes the other tabs with it. One
+    # that stepped down leaves them their store.
     renaming
     |> assert_text(css("#todos"), "beta 0")
     |> focus_tab(first)
     |> await_memory_mode()
+    |> focus_tab(last)
+    |> assert_script_result(
+      "return globalThis.Hologram.durability.mode();",
+      "indexeddb"
+    )
   end
 
   # A starting tab learns what the group holds two ways: from the store it reads, and from the
