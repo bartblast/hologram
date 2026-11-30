@@ -215,11 +215,12 @@ export default class DataLayer {
     return Batches.carryAcrossSuspension(promise);
   }
 
-  // Opens a new stream when a command's or a save's reply names an identity this tab doesn't
-  // follow, and its handshake follows it (see takeHandshake). The server tells every stream of the
-  // session of a change, but a stream whose request left with the previous cookie, and which
-  // started listening just after the change was told, never hears of it and goes on serving the
-  // previous user. When the stream told this tab first, the tags match and nothing is done.
+  // Opens a new stream when a command's or a save's reply, or a tag another tab posted (see
+  // IdentityBroadcast), names an identity this tab doesn't follow, and its handshake follows it
+  // (see takeHandshake). The server tells every stream of the session of a change, but a stream
+  // whose request left with the previous cookie, and which started listening just after the change
+  // was told, never hears of it and goes on serving the previous user. When the stream told this
+  // tab first, the tags match and nothing is done.
   //
   // The reply and the stream's word on the change race each other, and the reply usually wins, so
   // the stream gets a moment to tell the tab before it's given up on. A new stream throws away the
@@ -777,10 +778,6 @@ export default class DataLayer {
     if (!isSameUser) {
       LocalDatabase.reset();
 
-      if (identityTag !== null && identityTag !== undefined) {
-        LocalDatabase.identityEndedPeriod = null;
-      }
-
       LocalDatabase.actorUserId = owner;
       LocalDatabase.actorEntityId = actorEntityId ?? null;
 
@@ -1153,7 +1150,7 @@ export default class DataLayer {
     }
   }
 
-  // Whether the tab holds a reply's identity no stream has told it of, nor is about to (see
+  // Whether the tab holds an identity no stream has told it of, nor is about to (see
   // catchUpIdentity).
   static #needsCatchUp() {
     const tag = IdentityTracker.tag;
@@ -1252,9 +1249,8 @@ export default class DataLayer {
   //
   // Before this document has read its store, it can't tell whether it holds a place, so they wait
   // unfiled. A client holding a place finished a fill, so its own count beats a number from before
-  // it, however old the snapshot is. And nothing comes back in a period the stream ended by saying
-  // somebody else signed in. A count the client has counted for itself isn't filed either (see
-  // LocalDatabase.restoreCountEntries).
+  // it, however old the snapshot is. A count the client has counted for itself isn't filed either
+  // (see LocalDatabase.restoreCountEntries).
   static restoreCounts(entries) {
     $.#shownCounts = new Set((entries ?? []).map(([key]) => key));
     $.#unfiledCounts = [];
@@ -1272,11 +1268,7 @@ export default class DataLayer {
   }
 
   static #fileCounts(entries) {
-    const isIdentityEnded =
-      LocalDatabase.identityEndedPeriod !== null &&
-      LocalDatabase.identityEndedPeriod === IdentityTracker.period;
-
-    if (SyncStream.syncCursor === null && !isIdentityEnded) {
+    if (SyncStream.syncCursor === null) {
       LocalDatabase.restoreCountEntries(entries);
     }
   }
