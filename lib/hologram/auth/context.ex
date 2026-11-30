@@ -136,8 +136,9 @@ defmodule Hologram.Auth.Context do
   :erpc.call(node_b, MyApp.Reports, :build_in_background, [id]), where the helper calls Task.start/1
   and returns, leaves a task the search can't trace back. Hologram.Auth.as_current_user/1 covers it.
 
-  without_session/1 clears the mark for what the process spawns inside it, but a supervisor's task
-  has no mark to clear: a task whose caller has served a session or has ended counts, even one
+  without_session/1 clears the mark for what the process spawns inside it, except in a render, where
+  what it spawns stays marked so that it's rendering too. But a supervisor's task has no mark to
+  clear: a task whose caller has served a session or has ended counts, even one
   handed over inside the block, and so does what such a task spawns inside the block. Both can
   claim trust. That includes a run_as_server job's run whose worker has ended, until the next
   worker kills it, and a Task such a run started, when both the run and the worker have ended. No
@@ -216,8 +217,7 @@ defmodule Hologram.Auth.Context do
   server-only values the browser never gets. A process the function starts in a session is rendering
   for its whole life. The rendering state set before the call is restored afterwards, raised
   exceptions included, so nested calls compose. Neither with_actor/2 nor without_session/1 changes
-  it for the calling process, but a process started inside without_session/1 isn't marked as
-  rendering.
+  it, and a process started inside either in a render is rendering too.
   """
   @spec in_render((-> result)) :: result when result: any
   def in_render(fun) do
@@ -280,8 +280,10 @@ defmodule Hologram.Auth.Context do
     Process.put(@actor_key, session)
   end
 
+  # In a render the mark is set rather than cleared, since it's what passes the rendering flag on:
+  # without it, a process started here would be plain server code and read real values.
   defp enter_state(:server) do
-    SpawnMark.put(false)
+    SpawnMark.put(rendering?())
     Process.put(@actor_key, :server)
   end
 
@@ -329,8 +331,9 @@ defmodule Hologram.Auth.Context do
 
   defp put_state(state), do: Process.put(@actor_key, state)
 
+  # Rendering comes first, so a server state entered inside it keeps the mark.
   defp run_captured(state, true, fun) do
-    run_in_state(state, fn -> in_render(fun) end)
+    in_render(fn -> run_in_state(state, fun) end)
   end
 
   defp run_captured(state, false, fun), do: run_in_state(state, fun)

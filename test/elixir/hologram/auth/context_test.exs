@@ -456,6 +456,33 @@ defmodule Hologram.Auth.ContextTest do
       assert in_render(fun)
     end
 
+    test "keeps what a function captured outside a session and a render starts rendering when called in one" do
+      fun = capture(fn -> in_spawned(&rendering?/0) end)
+
+      assert with_actor(nil, fn -> in_render(fun) end)
+    end
+
+    test "keeps what a function captured outside a session in a render starts rendering in another process" do
+      fun = in_render(fn -> capture(fn -> in_spawned(&rendering?/0) end) end)
+
+      assert in_spawned(fun)
+    end
+
+    test "leaves what a function captured outside a session starts unmarked when called outside a render" do
+      fun = capture(fn -> in_spawned(fn -> {rendering?(), started_by_request?()} end) end)
+
+      assert with_actor(nil, fun) == {false, false}
+    end
+
+    test "puts back the running process' mark after a function captured outside a session in a render" do
+      fun = in_render(fn -> capture(fn -> :ok end) end)
+
+      refute in_spawned(fn ->
+               fun.()
+               in_spawned(&rendering?/0)
+             end)
+    end
+
     test "leaves the running process not rendering after a function captured in a render" do
       fun = in_render(fn -> capture(&rendering?/0) end)
 
@@ -1672,6 +1699,12 @@ defmodule Hologram.Auth.ContextTest do
 
     test "returns true inside without_session/1 in a render" do
       assert in_render(fn -> without_session(&rendering?/0) end)
+    end
+
+    test "returns true in a process started inside without_session/1 in a render" do
+      assert with_actor(nil, fn ->
+               in_render(fn -> without_session(fn -> in_spawned(&rendering?/0) end) end)
+             end)
     end
 
     test "returns false inside with_actor/2 and without_session/1 outside a render" do
