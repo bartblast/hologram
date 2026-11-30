@@ -204,6 +204,18 @@ defmodule Hologram.DB.ConnectionTest do
     end
   end
 
+  describe "query!/3" do
+    test "returns the result of the statement with the given params" do
+      assert %Postgrex.Result{rows: [[42]]} = query!("SELECT $1::int8 + 1", [41])
+    end
+
+    test "raises the error the answer carries" do
+      assert_raise DBConnection.ConnectionError, fn ->
+        run_on_refusing_pool(fn -> query!("SELECT 1") end)
+      end
+    end
+  end
+
   describe "record_ecto_call/2" do
     @ecto_call_msg "SomeRepo ran \"INSERT INTO audit\" inside a data layer transaction - Ecto commits on a connection of its own, so anything it wrote may already be committed while this transaction rolls back. Run Ecto calls before or after the transaction."
 

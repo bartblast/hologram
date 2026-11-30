@@ -114,9 +114,11 @@ defmodule Hologram.Realtime.SSETest do
     token
   end
 
-  defp live_reload_subscriber?(pid) do
+  defp live_reload_subscriber?(pid), do: subscriber?("hologram_live_reload", pid)
+
+  defp subscriber?(topic, pid) do
     Hologram.PubSub
-    |> Registry.lookup("hologram_live_reload")
+    |> Registry.lookup(topic)
     |> Enum.any?(fn {subscriber_pid, _value} -> subscriber_pid == pid end)
   end
 
@@ -179,6 +181,22 @@ defmodule Hologram.Realtime.SSETest do
     spawn_link(fn ->
       receive do
         :sync_stop -> :ok
+      end
+    end)
+  end
+
+  # A sync session that tells the test it was asked to stop, then waits for `:go` before it does,
+  # so the test can look at the stream's links while it is still alive.
+  defp held_sync_session_stub do
+    test_pid = self()
+
+    spawn_link(fn ->
+      receive do
+        :sync_stop -> send(test_pid, {:sync_stop_received, self()})
+      end
+
+      receive do
+        :go -> :ok
       end
     end)
   end
@@ -1212,6 +1230,43 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
+  describe "process_message/4 on {:sync_refill, ...}" do
+    # Started as a stream connecting now would be: this greeting names another model, so starting
+    # it tells the client to reload, which is how the test sees it started without a database.
+    test "tells the client to resync and starts a session in place of the one that asked" do
+      conn = prepared_greeting_conn()
+      old_session = held_sync_session_stub()
+      ref = Process.monitor(old_session)
+
+      send(self(), {:sync_refill, old_session, :gap_too_large})
+
+      assert {:cont, _conn, "session-1", 7, nil} =
+               process_message(conn, "session-1", 7, sync_session: old_session)
+
+      assert_received {:sync_resync, :gap_too_large}
+      assert_received {:sync_reload, :model_hash}
+      assert_receive {:sync_stop_received, ^old_session}
+      {:links, links} = Process.info(self(), :links)
+      refute old_session in links
+
+      send(old_session, :go)
+      assert_receive {:DOWN, ^ref, :process, ^old_session, :normal}
+    end
+
+    test "passes over one from a session the stream replaced" do
+      conn = prepared_greeting_conn()
+      replaced_session = spawn(fn -> :ok end)
+      session = sync_session_stub()
+
+      send(self(), {:sync_refill, replaced_session, :gap_too_large})
+
+      assert {:cont, ^conn} = process_message(conn, "session-1", 7, sync_session: session)
+
+      refute_received {:sync_resync, _reason}
+      refute_received {:sync_reload, _reason}
+    end
+  end
+
   describe "process_message/4 on {:compilation_error, ...}" do
     test "pushes a compilation_error SSE event" do
       conn = prepared_test_conn()
@@ -1572,13 +1627,19 @@ defmodule Hologram.Realtime.SSETest do
 
     test "stops the session that was serving the identity it replaced" do
       conn = Plug.Conn.fetch_query_params(prepared_test_conn())
-      old_session = sync_session_stub()
+      old_session = held_sync_session_stub()
       ref = Process.monitor(old_session)
 
       send(self(), {:identity_changed, "session-1", 8, "1.tag"})
 
       process_message(conn, "session-1", 7, sync_session: old_session)
 
+      # Unlinked while it is still alive: whatever it ends with is not this stream's business.
+      assert_receive {:sync_stop_received, ^old_session}
+      {:links, links} = Process.info(self(), :links)
+      refute old_session in links
+
+      send(old_session, :go)
       assert_receive {:DOWN, ^ref, :process, ^old_session, :normal}
     end
 
@@ -2309,6 +2370,58 @@ defmodule Hologram.Realtime.SSETest do
       wait_until(fn ->
         SubscriptionRegistry.bindings_of(instance_id) == %{{:room_a, "page"} => "test-user-id"}
       end)
+    end
+
+    test "holds the announce subscriptions back for the subscribe delay" do
+      Application.put_env(:hologram, :__sse_test_seams_enabled__, true)
+      on_exit(fn -> Application.delete_env(:hologram, :__sse_test_seams_enabled__) end)
+
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      handshake_id = "test-handshake-#{:erlang.unique_integer([:positive])}"
+      expires_at = System.system_time(:millisecond) + Handshake.stash_ttl_ms()
+
+      Handshake.insert(handshake_id, [], {instance_id, session_id, nil}, expires_at)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/?instance_id=#{instance_id}&handshake_id=#{handshake_id}")
+        |> Plug.Test.init_test_session(%{hologram_session_id: session_id})
+        # Long enough for the assertion below to land inside the delay.
+        |> Plug.Test.put_req_cookie(subscribe_delay_cookie(), "1000")
+
+      pid = spawn(fn -> stream(conn, server_wait_ms: 200) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      # The live reload subscription is made just before the delay, so it marks the
+      # stream as past the handshake and inside the window.
+      wait_until(fn -> live_reload_subscriber?(pid) end)
+
+      topic = Realtime.session_announce_topic(session_id)
+      refute subscriber?(topic, pid)
+
+      wait_until(fn -> subscriber?(topic, pid) end, 3_000)
+    end
+
+    test "ignores the subscribe delay when the test seams are off" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      handshake_id = "test-handshake-#{:erlang.unique_integer([:positive])}"
+      expires_at = System.system_time(:millisecond) + Handshake.stash_ttl_ms()
+
+      Handshake.insert(handshake_id, [], {instance_id, session_id, nil}, expires_at)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/?instance_id=#{instance_id}&handshake_id=#{handshake_id}")
+        |> Plug.Test.init_test_session(%{hologram_session_id: session_id})
+        |> Plug.Test.put_req_cookie(subscribe_delay_cookie(), "60000")
+
+      pid = spawn(fn -> stream(conn, server_wait_ms: 200) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      topic = Realtime.session_announce_topic(session_id)
+      wait_until(fn -> subscriber?(topic, pid) end)
     end
 
     test "redeems a handshake whose gossip arrives within the wait budget" do

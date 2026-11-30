@@ -6,6 +6,7 @@ defmodule Hologram.Compiler.EncoderTest do
   alias Hologram.Commons.SystemUtils
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.IR
+  alias Hologram.DB
   alias Hologram.Reflection
   alias Hologram.Test.Fixtures.Entity.Module15
 
@@ -4103,6 +4104,131 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert encode_ir(ir, context) ==
                ~s'(Interpreter.toBoolean((await Elixir_Aaa_Bbb["my_fun/0"]())) ? Type.boolean(true) : (await Elixir_Aaa_Bbb["my_fun/0"]()))'
+    end
+  end
+
+  describe "server-only function call" do
+    setup do
+      # DB.sql("select 1")
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: DB},
+        function: :sql,
+        args: [%IR.StringType{value: "select 1"}]
+      }
+
+      context = %Context{arity: 1, function: :to_string, module: String.Chars.Aaa.Bbb}
+
+      [context: context, ir: ir]
+    end
+
+    test "raises an error naming the caller, with the args evaluated first", %{
+      context: context,
+      ir: ir
+    } do
+      # DB.sql("select 1", my_fun(x))
+      params_ir = %IR.LocalFunctionCall{function: :my_fun, args: [%IR.Variable{name: :x}]}
+      ir_with_params = %{ir | args: [%IR.StringType{value: "select 1"}, params_ir]}
+
+      assert encode_ir(ir_with_params, context) ==
+               ~s'Interpreter.raiseServerOnlyCallError(Type.atom("Elixir.Hologram.DB"), "sql", [Type.bitstring("select 1"), Elixir_String_Chars_Aaa_Bbb["my_fun/1"](context.vars.x)], "String.Chars.Aaa.Bbb.to_string/1")'
+    end
+
+    test "records the line it is called on", %{context: context, ir: ir} do
+      assert encode_ir(%{ir | line: 123}, context) ==
+               ~s'(Interpreter.setFrameLine(123), Interpreter.raiseServerOnlyCallError(Type.atom("Elixir.Hologram.DB"), "sql", [Type.bitstring("select 1")], "String.Chars.Aaa.Bbb.to_string/1"))'
+    end
+
+    test "async - raises without awaiting the raise, args are awaited", %{
+      context: context,
+      ir: ir
+    } do
+      # DB.sql(my_fun())
+      ir_with_async_arg = %{ir | args: [%IR.LocalFunctionCall{function: :my_fun, args: []}]}
+      async_mfas = MapSet.new([{DB, :sql, 1}, {String.Chars.Aaa.Bbb, :my_fun, 0}])
+
+      assert encode_ir(ir_with_async_arg, %{context | async?: true, async_mfas: async_mfas}) ==
+               ~s'Interpreter.raiseServerOnlyCallError(Type.atom("Elixir.Hologram.DB"), "sql", [(await Elixir_String_Chars_Aaa_Bbb["my_fun/0"]())], "String.Chars.Aaa.Bbb.to_string/1")'
+    end
+
+    test "names the function an anonymous function is defined in", %{ir: ir} do
+      clauses = [
+        %IR.FunctionClause{
+          params: [%IR.Variable{name: :x}],
+          guards: [],
+          body: %IR.Block{
+            expressions: [
+              %IR.AnonymousFunctionType{
+                arity: 0,
+                captured_function: nil,
+                captured_module: nil,
+                clauses: [
+                  %IR.FunctionClause{
+                    params: [],
+                    guards: [],
+                    body: %IR.Block{expressions: [ir]}
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+
+      js =
+        encode_elixir_function("Aaa.Bbb", :my_fun, 1, :public, clauses, %Context{module: Aaa.Bbb})
+
+      assert js =~
+               ~s'Interpreter.raiseServerOnlyCallError(Type.atom("Elixir.Hologram.DB"), "sql", [Type.bitstring("select 1")], "Aaa.Bbb.my_fun/1")'
+    end
+
+    test ":erlang.apply/3 call with non-variable args raises too", %{context: context} do
+      # :erlang.apply(DB, :sql, ["select 1", my_fun(x)])
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :apply,
+        args: [
+          %IR.AtomType{value: DB},
+          %IR.AtomType{value: :sql},
+          %IR.ListType{
+            data: [
+              %IR.StringType{value: "select 1"},
+              %IR.LocalFunctionCall{function: :my_fun, args: [%IR.Variable{name: :x}]}
+            ]
+          }
+        ]
+      }
+
+      assert encode_ir(ir, context) ==
+               ~s'Interpreter.raiseServerOnlyCallError(Type.atom("Elixir.Hologram.DB"), "sql", [Type.bitstring("select 1"), Elixir_String_Chars_Aaa_Bbb["my_fun/1"](context.vars.x)], "String.Chars.Aaa.Bbb.to_string/1")'
+    end
+
+    test ":erlang.apply/3 call with variable args stays a dynamic call", %{context: context} do
+      # :erlang.apply(DB, :sql, args)
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :apply,
+        args: [
+          %IR.AtomType{value: DB},
+          %IR.AtomType{value: :sql},
+          %IR.Variable{name: :args}
+        ]
+      }
+
+      assert encode_ir(ir, context) ==
+               ~s'Interpreter.callNamedFunction(Type.atom("Elixir.Hologram.DB"), Type.atom("sql"), context.vars.args, context)'
+    end
+
+    test "function of another arity stays an ordinary call", %{context: context, ir: ir} do
+      assert encode_ir(%{ir | args: []}, context) == ~s'Elixir_Hologram_DB["sql/0"]()'
+    end
+
+    test "another function of the module stays an ordinary call", %{context: context, ir: ir} do
+      assert encode_ir(%{ir | function: :create}, context) ==
+               ~s'Elixir_Hologram_DB["create/1"](Type.bitstring("select 1"))'
+    end
+
+    test "outside a function definition stays an ordinary call", %{ir: ir} do
+      assert encode_ir(ir) == ~s'Elixir_Hologram_DB["sql/1"](Type.bitstring("select 1"))'
     end
   end
 

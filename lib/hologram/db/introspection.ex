@@ -13,9 +13,10 @@ defmodule Hologram.DB.Introspection do
     "r" => :restrict
   }
 
-  # The ways an index can differ from the plain btree over whole columns, with default sort
-  # order, operator classes and collations, that every derived index is - sorted, and in the
-  # order the index query reads their flags.
+  # The ways an index can differ from the plain btree over whole columns, with ascending sort
+  # order, default operator classes and collations, that every derived index is - sorted, and
+  # in the order the index query reads their flags. A non-unique index's NULLS FIRST columns
+  # don't make it non-plain: an index plan index carries them as :nulls_first.
   @non_plain_reasons [
     :collation,
     :constraint,
@@ -40,10 +41,12 @@ defmodule Hologram.DB.Introspection do
   (%{columns:, constraint:}, nil when the table has none), :foreign_keys (owning column
   name to %{references:, on_delete:, constraint:}), and :indexes (index name to
   %{columns:, nulls_distinct:, unique:} in index column order, primary-key-backing
-  indexes excluded - they are implied by the constraint). An index that isn't a plain
-  btree over whole columns with default options - a predicate, an expression, INCLUDE
-  columns, another access method, a non-default sort order, operator class or collation,
-  or an owning constraint - also carries :non_plain, the sorted list of those reasons
+  indexes excluded - they are implied by the constraint). A non-unique index with
+  ASC NULLS FIRST columns also carries :nulls_first, those column names in index column
+  order. An index that isn't a plain btree over whole columns with default options - a
+  predicate, an expression, INCLUDE columns, another access method, a descending column
+  (or, on a unique index, any non-default sort order), a non-default operator class or
+  collation, or an owning constraint - also carries :non_plain, the sorted list of those reasons
   (:collation, :constraint, :expression, :include, :method, :operator_class, :predicate,
   :sort_order), so its definition equals no derived one. :enum_types maps each enum
   type name to its values in enum sort order - a type declared with no values yet
@@ -148,26 +151,34 @@ defmodule Hologram.DB.Introspection do
     end)
   end
 
-  defp index_entry([_table, index, columns, nulls_distinct, unique | reason_flags]) do
+  defp index_entry([_table, index, columns, nulls_first, nulls_distinct, unique | reason_flags]) do
     non_plain =
       @non_plain_reasons
       |> Enum.zip(reason_flags)
       |> Enum.filter(fn {_reason, flag} -> flag end)
       |> Enum.map(fn {reason, _flag} -> reason end)
 
-    definition = %{columns: columns, nulls_distinct: nulls_distinct, unique: unique}
+    definition =
+      %{columns: columns, nulls_distinct: nulls_distinct, unique: unique}
+      |> put_present(:nulls_first, nulls_first)
+      |> put_present(:non_plain, non_plain)
 
-    if non_plain == [],
-      do: {index, definition},
-      else: {index, Map.put(definition, :non_plain, non_plain)}
+    {index, definition}
   end
+
+  defp put_present(map, _key, value) when value in [nil, []], do: map
+
+  defp put_present(map, key, value), do: Map.put(map, key, value)
 
   # Each reason flag is one way an index differs from the plain btree over whole columns the
   # mapper derives. The column list alone can't tell: it reads only the key columns indkey
   # names, so an expression entry is dropped and an INCLUDE column counted as a key. The
   # order of the flags is @non_plain_reasons'. A foreign key also names the index it is
   # checked against in conindid - on its own table too, when it references that table - so
-  # only a unique or exclusion constraint counts as owning one.
+  # only a unique or exclusion constraint counts as owning one. indoption holds one entry per key
+  # column, aligned with indkey by position: bit 1 is DESC, bit 2 NULLS FIRST. The nulls-first
+  # list aligns them before the join drops expression entries. A unique index takes any option as
+  # :sort_order, so preflight never takes a hand-made NULLS FIRST one for the model's.
   defp indexes do
     statement = """
     SELECT c.relname,
@@ -176,6 +187,13 @@ defmodule Hologram.DB.Introspection do
             FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
             JOIN pg_catalog.pg_attribute a
               ON a.attrelid = i.indrelid AND a.attnum = k.attnum),
+           CASE WHEN NOT i.indisunique THEN
+             (SELECT array_agg(a.attname ORDER BY k.ord)
+              FROM unnest(i.indkey::int2[], i.indoption::int2[]) WITH ORDINALITY AS k(attnum, sort_option, ord)
+              JOIN pg_catalog.pg_attribute a
+                ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+              WHERE k.sort_option = 2)
+           END,
            NOT i.indnullsnotdistinct,
            i.indisunique,
            EXISTS (SELECT 1
@@ -195,7 +213,9 @@ defmodule Hologram.DB.Introspection do
                    JOIN pg_catalog.pg_opclass oc ON oc.oid = k.opclass_oid
                    WHERE NOT oc.opcdefault),
            i.indpred IS NOT NULL,
-           EXISTS (SELECT 1 FROM unnest(i.indoption::int2[]) AS k(sort_option) WHERE k.sort_option <> 0)
+           EXISTS (SELECT 1
+                   FROM unnest(i.indoption::int2[]) AS k(sort_option)
+                   WHERE k.sort_option & 1 <> 0 OR (i.indisunique AND k.sort_option <> 0))
     FROM pg_catalog.pg_index i
     JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
     JOIN pg_catalog.pg_am am ON am.oid = ic.relam

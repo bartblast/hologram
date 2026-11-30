@@ -1083,7 +1083,15 @@ defmodule Hologram.DB.SchemaReconcilerTest do
     test "builds the indexes of the plan the context carries, and drops one it no longer names" do
       context = reconcile_context([Module1, Module2, Module3])
       table = "test_fixtures_entity_module3"
-      wide = %{table: table, eq: MapSet.new(["b_id", "c_id"]), range: nil, order: []}
+
+      wide = %{
+        table: table,
+        eq: MapSet.new(["b_id", "c_id"]),
+        range: nil,
+        range_sorted: false,
+        order: [],
+        nulls_first: MapSet.new()
+      }
 
       plan_with_wide =
         context.mapping

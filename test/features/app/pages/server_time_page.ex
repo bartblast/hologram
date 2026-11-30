@@ -36,8 +36,8 @@ defmodule HologramFeatureTests.ServerTimePage do
     component
   end
 
-  # Three reads of the browser's own database: the notices by their writer's time, by the server's,
-  # and the ones the server has not stamped yet.
+  # Four reads of the browser's own database: the notices by their writer's time, by the server's
+  # either way, and the ones the server has not stamped yet.
   def action(:show_order, _params, component) do
     by_writer =
       Notice
@@ -49,6 +49,11 @@ defmodule HologramFeatureTests.ServerTimePage do
       |> sort(server_created_at)
       |> DB.read()
 
+    by_server_desc =
+      Notice
+      |> sort(server_created_at: :desc)
+      |> DB.read()
+
     unstamped =
       Notice
       |> filter(server_created_at == nil)
@@ -57,7 +62,7 @@ defmodule HologramFeatureTests.ServerTimePage do
     put_state(
       component,
       :order,
-      "#{titles(by_writer)} | #{titles(by_server)} | #{titles(unstamped)}"
+      "#{titles(by_writer)} | #{titles(by_server)} | #{titles(by_server_desc)} | #{titles(unstamped)}"
     )
   end
 

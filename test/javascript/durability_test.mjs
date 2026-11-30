@@ -2171,6 +2171,170 @@ describe("Durability", () => {
       assert.equal(Durability.inFlight, 0);
       assert.notInclude(Logger.getLogs() ?? "", "durable storage stopped");
     });
+
+    describe("with a landing", () => {
+      const landing = (appliedSeq) => ({
+        appliedSeq,
+        rowKeys: new Set(["MyApp.Task t1"]),
+      });
+
+      const storedMarks = async () =>
+        (await readAll("queue")).map(({landed, seq}) => ({landed, seq}));
+
+      // The batch's answer came first and the tab let go of it, so no batch in memory carries the
+      // mark: stored apart, it would not go down at all, and a record whose delete is lost would
+      // be folded over rows that already hold it on the next load.
+      it("marks the writes naming the frame's rows on a stored record at or below the number", async () => {
+        await Durability.open();
+        await Durability.load();
+        await storeBatch(7, null);
+
+        await Durability.persistFrame(
+          [taskRecord("t1", "Draft copy")],
+          "place-1",
+          [],
+          12,
+          landing(7),
+        );
+
+        assert.deepStrictEqual(await storedMarks(), [{landed: [0], seq: 7}]);
+        assert.deepStrictEqual(await readAll("entities"), [
+          taskRecord("t1", "Draft copy"),
+        ]);
+      });
+
+      it("leaves a record above the number alone", async () => {
+        await Durability.open();
+        await Durability.load();
+        await storeBatch(7, null);
+        await storeBatch(8, null);
+
+        await Durability.persistFrame([], "place-1", [], null, landing(7));
+
+        assert.deepStrictEqual(await storedMarks(), [
+          {landed: [0], seq: 7},
+          {landed: [], seq: 8},
+        ]);
+      });
+
+      // Another user's batches are not this tab's to take up, so the frame says nothing of them.
+      it("leaves another user's record alone", async () => {
+        await Durability.open();
+        await Durability.load();
+        await storeBatch(7, "u2");
+
+        await Durability.persistFrame([], "place-1", [], null, landing(7));
+
+        assert.deepStrictEqual(await storedMarks(), [{landed: [], seq: 7}]);
+      });
+
+      it("keeps the marks the record already holds", async () => {
+        await Durability.open();
+        await Durability.load();
+
+        const batch = new Batch(null);
+
+        batch.actorUserId = null;
+        batch.append({id: "t2", op: "delete", type: "MyApp.Task"});
+        batch.append({id: "t1", op: "delete", type: "MyApp.Task"});
+        batch.seal(7);
+
+        await writeBatches([{...batch.record(), landed: [0]}]);
+
+        await Durability.persistFrame([], "place-1", [], null, landing(7));
+
+        assert.deepStrictEqual(await storedMarks(), [{landed: [0, 1], seq: 7}]);
+      });
+
+      // The record's shape is frozen: a record an older bundle wrote has no marks at all.
+      it("marks a record that has no marks field", async () => {
+        await Durability.open();
+        await Durability.load();
+
+        const {landed: _landed, ...older} = batchRecord(7, null);
+
+        await writeBatches([older]);
+
+        await Durability.persistFrame([], "place-1", [], null, landing(7));
+
+        assert.deepStrictEqual(await storedMarks(), [{landed: [0], seq: 7}]);
+      });
+
+      // See persistLanded: an earlier batch's number put down would walk the counter backwards.
+      it("leaves the counter where it was", async () => {
+        await Durability.open();
+        await Durability.load();
+        await storeBatch(7, null);
+        await storeBatch(8, null);
+
+        await Durability.persistFrame([], "place-1", [], null, landing(7));
+
+        assert.equal(await readMeta("seq"), 8);
+        assert.deepStrictEqual(await storedMarks(), [
+          {landed: [0], seq: 7},
+          {landed: [], seq: 8},
+        ]);
+      });
+
+      it("marks nothing for a frame naming no number", async () => {
+        await Durability.open();
+        await Durability.load();
+        await storeBatch(7, null);
+
+        await Durability.persistFrame([], "place-1", [], null, landing(null));
+
+        assert.deepStrictEqual(await storedMarks(), [{landed: [], seq: 7}]);
+      });
+
+      it("marks nothing without a landing", async () => {
+        await Durability.open();
+        await Durability.load();
+        await storeBatch(7, null);
+
+        await Durability.persistFrame([], "place-1", [], null);
+
+        assert.deepStrictEqual(await storedMarks(), [{landed: [], seq: 7}]);
+      });
+
+      // The rows stay out, but the queue is kept per user and the marks say what the server's rows
+      // hold, which a later fill brings: left unmarked, the record would be folded over them.
+      it("marks this user's record when the store belongs to another user", async () => {
+        await Durability.open();
+        await Durability.load();
+        await storeBatch(7, null);
+        await writeMeta({actorUserId: "u2"});
+
+        await Durability.persistFrame(
+          [taskRecord("t1", "Draft copy")],
+          "place-1",
+          [],
+          null,
+          landing(7),
+        );
+
+        assert.deepStrictEqual(await storedMarks(), [{landed: [0], seq: 7}]);
+        assert.deepStrictEqual(await readAll("entities"), []);
+      });
+
+      // Taken when the frame is stored: a frame heard later lands its own rows.
+      it("marks the rows as they stood when asked", async () => {
+        await Durability.open();
+        await Durability.load();
+        await storeBatch(7, null);
+
+        const rowKeys = new Set(["MyApp.Task t1"]);
+        const writing = Durability.persistFrame([], "place-1", [], null, {
+          appliedSeq: 7,
+          rowKeys,
+        });
+
+        rowKeys.clear();
+
+        await writing;
+
+        assert.deepStrictEqual(await storedMarks(), [{landed: [0], seq: 7}]);
+      });
+    });
   });
 
   describe("big integers", () => {
@@ -2839,6 +3003,88 @@ describe("Durability", () => {
         numbers: {server_updated_seq: 15},
         own: false,
       });
+    });
+
+    // The stored place tells whether the store is past the page's rows (see LocalDatabase.restore).
+    it("hands the stored place to the database with the rows", async () => {
+      await seedPreviousLoad();
+      await Durability.open();
+      await Durability.load();
+
+      const restoring = sinon.spy(LocalDatabase, "restore");
+
+      Durability.restore(true);
+
+      sinon.assert.calledOnce(restoring);
+      assert.equal(restoring.firstCall.args[2], "place-1");
+    });
+
+    // Which copy of a row stays rests on the place the tab resumes from, not on who leads now.
+    for (const [leader, leadsFromStore] of [
+      [true, true],
+      [true, false],
+      [false, false],
+    ]) {
+      it(`tells the database whether the tab leads from the store (leader: ${leader}, from the store: ${leadsFromStore})`, async () => {
+        await seedPreviousLoad();
+        await Durability.open();
+        await Durability.load();
+
+        const restoring = sinon.spy(LocalDatabase, "restore");
+
+        Durability.restore(leader, leadsFromStore);
+
+        sinon.assert.calledOnce(restoring);
+        assert.strictEqual(restoring.firstCall.args[3], leadsFromStore);
+      });
+    }
+
+    it("refuses rows as the leader when it leads, though not from the store", async () => {
+      await seedPreviousLoad({cursor: undefined});
+      await Durability.open();
+      await Durability.load();
+
+      const restoring = sinon.spy(LocalDatabase, "restore");
+
+      Durability.restore(true, false);
+
+      sinon.assert.notCalled(restoring);
+    });
+
+    it("answers that it took the rows", async () => {
+      await seedPreviousLoad();
+      await Durability.open();
+      await Durability.load();
+
+      assert.isTrue(Durability.restore(true).tookRows);
+    });
+
+    // The leader is filling right now, so the place can't tell.
+    it("answers that it took the rows as a follower, though no place is stored", async () => {
+      await seedPreviousLoad({cursor: undefined});
+      await Durability.open();
+      await Durability.load();
+
+      const resumed = Durability.restore(false);
+
+      assert.isTrue(resumed.tookRows);
+      assert.isNotOk(resumed.cursor);
+    });
+
+    it("answers that it took no rows when it refuses them", async () => {
+      await seedPreviousLoad({cursor: undefined});
+      await Durability.open();
+      await Durability.load();
+
+      assert.isFalse(Durability.restore(true).tookRows);
+    });
+
+    it("answers that it took no rows as a follower of another user's store", async () => {
+      await seedPreviousLoad({actorUserId: "u9"});
+      await Durability.open();
+      await Durability.load();
+
+      assert.isFalse(Durability.restore(false).tookRows);
     });
 
     it("takes up no final point with rows it refuses", async () => {
