@@ -21,7 +21,9 @@ defmodule Hologram.Sync.Session do
   # The rows of a lazy type (`sync_mode: :lazy`) reach the client only through the queries reading
   # it, which the client subscribes to once it knows the session by its token, told in the session's
   # first frame (see `run_op/2`). The session reads each, hands over the rows the client lacks and
-  # says the query is ready.
+  # says the query is ready. Two kinds of rows of a lazy type are sent without a query: the user's own
+  # row (see `admit_user_row/1`) and the rows the client's own batches created (see
+  # `Hologram.Sync.Pot.decide/3`).
   #
   # The fill, the catch-up and the subscriptions read through sync's own pool (see
   # `Hologram.Sync.Pool`), so a wave of them leaves the app's own requests alone.
@@ -195,6 +197,7 @@ defmodule Hologram.Sync.Session do
     read_gap = Keyword.get(opts, :read_gap)
     resuming = read_gap != nil
     client = Keyword.fetch!(opts, :client)
+    synced_types = Keyword.get(opts, :synced_types) || QueryCache.synced_types()
 
     state = %{
       actor_user_id: Keyword.get(opts, :actor_user_id),
@@ -220,6 +223,8 @@ defmodule Hologram.Sync.Session do
       # read before its fill. A returning client's is known once its catch-up is over, and it tells
       # no batch before then.
       held_below: nil,
+      # The user entity type, when the client is sent it lazily (see `admit_user_row/1`).
+      lazy_user_type: lazy_user_type(synced_types),
       lens: Keyword.get(opts, :lens),
       log_id: nil,
       outbox: Outbox.new(client, Keyword.get(opts, :outbox, [])),
@@ -242,7 +247,7 @@ defmodule Hologram.Sync.Session do
       read_query: Keyword.get(opts, :read_query, &Subscription.read/3),
       replica_id: Keyword.get(opts, :replica_id),
       resuming: resuming,
-      synced_types: Keyword.get(opts, :synced_types) || QueryCache.synced_types(),
+      synced_types: synced_types,
       # What the client's requests to this session carry, so one made to the session before it, which
       # knew other things of the client, is dropped.
       token: token(),
@@ -476,7 +481,7 @@ defmodule Hologram.Sync.Session do
   # are kept among the ones it was told to drop, and a later removal of a pair naming one is told.
   #
   # A lazy type (`sync_mode: :lazy`) is never filled, nor declared complete: only the queries
-  # reading it send its rows.
+  # reading it send its rows, bar the user's own row (see `admit_user_row/1`).
   defp fill(state, {edge_seq, _tx, _at} = edge, joined_final) do
     state = %{state | final_seq: max(edge_seq, joined_final), held_below: edge_seq, place: edge}
     synced_types = state.synced_types
@@ -506,13 +511,15 @@ defmodule Hologram.Sync.Session do
         Pot.drop(acc, entity_type, PackedIds.unpack(not_held))
       end)
 
+    told = admit_user_row(%{filled | pot: pot})
+
     # The rows read are garbage now, and a session can sit idle for as long as its client stays,
     # with nothing allocating to collect them.
     :erlang.garbage_collect()
 
     # Read once every type is: what a save with a serial at or below it wrote may be in the rows of
     # some types and not in those read before it committed (see `trusts_held?/2`).
-    announce_all(%{filled | pot: pot, trust_edge: Oplog.last_serial()})
+    announce_all(%{told | trust_edge: Oplog.last_serial()})
   end
 
   # TODO: a client cut off mid-fill comes back with no place and is filled from nothing, though it
@@ -824,11 +831,13 @@ defmodule Hologram.Sync.Session do
   # now - also one starting at or below the gap's edge and ending above it - can be in some of what
   # the catch-up read and not in the rest, so it hands its rows over whole (see `trusts_held?/2`).
   defp caught_up(state, {edge_seq, _tx, _at} = edge, joined_final) do
+    told = admit_user_row(state)
+
     announce_all(%{
-      state
-      | final_seq: higher_seq(state.final_seq, max(edge_seq, joined_final)),
+      told
+      | final_seq: higher_seq(told.final_seq, max(edge_seq, joined_final)),
         held_below: edge_seq,
-        place: max_place(state.place, edge),
+        place: max_place(told.place, edge),
         read_gap: nil,
         trust_edge: Oplog.last_serial()
     })
@@ -931,22 +940,74 @@ defmodule Hologram.Sync.Session do
     tell_client(%{state | queries: queries}, {:sync_query, {:count, key, count, claim}})
   end
 
-  # Only rows of the types the client is sent rows of, as a batch's are (see `narrow/2`).
   defp tell_query(state, key, query, result, read_seq) do
     claim = higher_seq(state.applied_seq, read_seq)
 
-    rows =
-      result
-      |> Carry.entities()
-      |> Enum.filter(&(&1.__struct__ in state.synced_types))
+    %{state | queries: Map.put(state.queries, key, query)}
+    |> admit_rows(Carry.entities(result), claim)
+    |> tell_client({:sync_query, {:ready, key, query.root_ids, claim}})
+  end
 
+  # Hands over the given rows the client doesn't hold. Only rows of the types the client is sent rows
+  # of, as a batch's are (see `narrow/2`).
+  defp admit_rows(state, rows, claim) do
+    synced_rows = Enum.filter(rows, &(&1.__struct__ in state.synced_types))
     read_pairs = &Live.pairs_touching(&1, state.synced_types)
-    {news, pot} = Pot.admit(state.pot, rows, read_pairs, state.synced_types)
+    {news, pot} = Pot.admit(state.pot, synced_rows, read_pairs, state.synced_types)
 
-    %{state | pot: pot, queries: Map.put(state.queries, key, query)}
+    %{state | pot: pot}
     |> send_news(news, %{}, claim, %{})
     |> send_unsent(nil, nil)
-    |> tell_client({:sync_query, {:ready, key, query.root_ids, claim}})
+  end
+
+  # The user's own row of a lazy user type, which no query has to read for the client to answer the
+  # session's user.
+  defp admit_user_row(%{cut: cut} = state) when cut != nil, do: state
+
+  defp admit_user_row(state) do
+    if lacks_user_row?(state) do
+      {rows, read_seq} =
+        state.lazy_user_type
+        |> state.read_held_rows.(
+          [Auth.canonical_id(state.actor_user_id)],
+          state.actor_user_id,
+          state.replica_id,
+          []
+        )
+        |> servable_rows(state.lens)
+
+      admit_rows(state, rows, higher_seq(state.applied_seq, read_seq))
+    else
+      state
+    end
+  end
+
+  # An id of no user entity names no row.
+  defp lacks_user_row?(%{lazy_user_type: nil}), do: false
+
+  defp lacks_user_row?(%{lazy_user_type: user_type} = state) do
+    case Auth.canonical_id(state.actor_user_id) do
+      nil -> false
+      user_id -> not Held.member?(state.pot.held, user_type, user_id)
+    end
+  end
+
+  # One a batch makes readable, for a user whose row was created or opened since the fill.
+  defp admit_user_row_in(state, part) do
+    if state.lazy_user_type != nil and user_row_in?(state, part),
+      do: admit_user_row(state),
+      else: state
+  end
+
+  defp user_row_in?(%{lazy_user_type: user_type} = state, part) do
+    readable_ids = Map.get(part.readable, user_type, %{})
+
+    user_type in part.whole_types or
+      is_map_key(readable_ids, Auth.canonical_id(state.actor_user_id))
+  end
+
+  defp lazy_user_type(synced_types) do
+    Enum.find(synced_types, &(Reflection.user_entity?(&1) and Reflection.lazy_entity?(&1)))
   end
 
   # The stream lets only so much wait for the session to run (see `forward_sync_request/4` in
@@ -1201,7 +1262,11 @@ defmodule Hologram.Sync.Session do
     state
   end
 
-  defp tell_part_unless_held(state, part), do: tell_part(state, part)
+  defp tell_part_unless_held(state, part) do
+    state
+    |> tell_part(part)
+    |> admit_user_row_in(part)
+  end
 
   defp token do
     @token_bytes

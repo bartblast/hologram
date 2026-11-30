@@ -4793,6 +4793,110 @@ defmodule Hologram.Sync.SessionTest do
     end
   end
 
+  describe "the user's own row of a lazy user type" do
+    defmodule LazyUser do
+      use Hologram.Entity, sync_mode: :lazy, user: true
+
+      attribute :email, :string
+
+      allow :read, when: id == user_id()
+    end
+
+    setup do
+      page_types(%{})
+
+      [user: LazyUser.new(%{email: "reader@example.com"})]
+    end
+
+    defp reading(rows) do
+      fn _entity_type, ids, _actor_user_id, _replica_id, _synced_types ->
+        {Enum.filter(rows, &(&1.id in ids)), nil}
+      end
+    end
+
+    test "is handed over before the fill is told over", %{user: user} do
+      other = LazyUser.new(%{email: "other@example.com"})
+
+      session =
+        start_session!(
+          actor_user_id: user.id,
+          read_held_rows: reading([user, other]),
+          synced_types: [LazyUser]
+        )
+
+      assert_receive {:sync_deltas, nil, [%{id: id, op: :put_entity}], nil, nil}, 1_000
+      refute_received {:sync_synced, :all, _cursor, _final_seq}
+      assert_receive {:sync_synced, :all, _cursor, _final_seq}, 1_000
+      assert id == user.id
+      assert Held.ids(:sys.get_state(session).pot.held, LazyUser) == [user.id]
+    end
+
+    test "is handed over once the catch-up is told", %{user: user} do
+      start_session!(
+        actor_user_id: user.id,
+        gap: [],
+        read_held_rows: reading([user]),
+        synced_types: [LazyUser]
+      )
+
+      assert_receive {:sync_deltas, nil, [%{id: id, op: :put_entity}], nil, nil}, 1_000
+      assert id == user.id
+      assert_receive {:sync_synced, :all, _cursor, _final_seq}, 1_000
+    end
+
+    test "isn't read for a visitor, nor for an id naming no entity" do
+      test_pid = self()
+
+      read_held_rows = fn _entity_type, _ids, _actor_user_id, _replica_id, _synced_types ->
+        send(test_pid, :read_held_rows)
+
+        {[], nil}
+      end
+
+      for actor_user_id <- [nil, 7, "someone"] do
+        start_session!(
+          actor_user_id: actor_user_id,
+          read_held_rows: read_held_rows,
+          synced_types: [LazyUser]
+        )
+
+        await_fill()
+      end
+
+      refute_received :read_held_rows
+    end
+
+    test "is handed over once a batch makes it readable", %{user: user} do
+      {:ok, rows} = Agent.start_link(fn -> [] end)
+
+      read_held_rows = fn _entity_type, _ids, _actor_user_id, _replica_id, _synced_types ->
+        {Agent.get(rows, & &1), nil}
+      end
+
+      session =
+        start_session!(
+          actor_user_id: user.id,
+          read_held_rows: read_held_rows,
+          synced_types: [LazyUser]
+        )
+
+      await_fill()
+      Agent.update(rows, fn _rows -> [user] end)
+
+      part =
+        hand_built_part(
+          checked: %{LazyUser => PackedIds.pack([user.id])},
+          readable: %{LazyUser => %{user.id => user}},
+          synced_types: [LazyUser]
+        )
+
+      send(session, {:live, part})
+
+      assert_receive {:sync_deltas, nil, [%{id: id, op: :put_entity}], nil, nil}, 1_000
+      assert id == user.id
+    end
+  end
+
   # A part as `Hologram.Sync.Live.parts/7` builds one, for every type the suite's build syncs,
   # telling nothing unless the given fields say otherwise, its numbers final up to its place.
   defp hand_built_part(fields) do
