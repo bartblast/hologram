@@ -4806,6 +4806,32 @@ defmodule Hologram.Sync.SessionTest do
       refute_receive {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}, 100
     end
 
+    test "works out the verdicts of a row a whole type read again hands over before the database's id is read",
+         %{locked: locked} do
+      page_types(%{})
+      reread = :atomics.new(1, [])
+
+      session = start_session!(read_log_id: hold_at_log_id(reread))
+      await_fill()
+
+      arrived =
+        %{public: true}
+        |> PolicyProject.new()
+        |> DB.create!()
+
+      :atomics.put(reread, 1, 1)
+      send(session, {:live, whole_type_part()})
+
+      lock_at_log_id(arrived, locked)
+
+      assert_receive {:sync_deltas, _cursor, [%{data: data, id: id, op: :put_entity}], _seq,
+                      _final_seq},
+                     1_000
+
+      assert id == arrived.id
+      assert data[:"$verdicts"] == project_verdicts(true)
+    end
+
     test "hands a row over with the verdicts its part carries" do
       page_types(%{})
 
