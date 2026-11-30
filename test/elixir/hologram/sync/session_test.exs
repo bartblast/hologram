@@ -3838,10 +3838,14 @@ defmodule Hologram.Sync.SessionTest do
       |> Stage.take(2)
     end
 
-    defp ask(session, ops, number \\ 1, replaced \\ []) do
+    # Numbered past every request asked before, as a browser numbers them, unless given a number.
+    defp ask(session, ops, number \\ next_number(), replaced \\ []) do
+      Process.put(:last_number, max(number, Process.get(:last_number, 0)))
       request = encode(ops, number, replaced)
       send(session, {:sync_request, :sys.get_state(session).token, request})
     end
+
+    defp next_number, do: Process.get(:last_number, 0) + 1
 
     # The request a browser asking for the given ops has its session handed.
     defp encode(ops, number \\ 1, replaced \\ []) do
@@ -4625,7 +4629,9 @@ defmodule Hologram.Sync.SessionTest do
       ask(session, [subscribe(LazyModule, "all")])
 
       assert_receive {:sync_query, {:ready, _key, _ids, nil}}
-      refute_received {:sync_deltas, _cursor, [_put], _applied_seq, _final_seq}
+      assert_receive {:sync_requests_run, ^session, _size}
+
+      refute Enum.any?(flush_deltas(), &(&1.id == unsent.id))
     end
 
     test "ends when the model is held" do
@@ -6213,15 +6219,15 @@ defmodule Hologram.Sync.SessionTest do
 
       route([effect], batch_seq)
 
-      assert_receive {:sync_deltas, rows_cursor, [%{id: label_id, op: :put_entity}], 8,
-                      rows_final}
+      assert_receive {:sync_deltas, rows_cursor, row_deltas, rows_applied, rows_final}
+      assert_receive {:sync_deltas, pairs_cursor, pair_deltas, pairs_applied, pairs_final}
 
-      assert label_id == label.id
+      assert Enum.map(row_deltas, &{&1.op, &1.id}) == [{:put_entity, label.id}]
 
-      assert_receive {:sync_deltas, pairs_cursor, [%{data: data, id: holder_id, op: op}], 7,
-                      pairs_final}
-
+      assert [%{data: data, id: holder_id, op: op}] = pair_deltas
       assert {op, holder_id, data.target_id} == {:add_relationship, message.id, label.id}
+
+      assert {rows_applied, pairs_applied} == {8, 7}
 
       # The pairs frame is the batch's last, so it alone claims the batch's place and its limit.
       assert {rows_cursor, rows_final} == {nil, nil}
@@ -6767,13 +6773,19 @@ defmodule Hologram.Sync.SessionTest do
       opts = [read_query: watched_read()]
       session = start_subscribed!(named("shoes"), "named", ["shoes"], opts)
 
-      route_created(catalog("shoes"))
+      row = catalog("shoes")
+      route_created(row)
       await_live(session)
 
       query = named("shoes")
       full = Stage.normalize(query)
-      assert_received {:read_query, _restricted}
-      assert_received {:read_query, ^full}
+      restricted = Subscription.restrict(full, [row.id])
+
+      assert_received {:read_query, first_read}
+      assert_received {:read_query, second_read}
+      assert [first_read, second_read] == [restricted, full]
+
+      refute_received {:read_query, _read_term}
     end
 
     test "reads a query in full when the batch holds too many rows to ask about" do

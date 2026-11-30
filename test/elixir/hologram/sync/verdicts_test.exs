@@ -103,10 +103,11 @@ defmodule Hologram.Sync.VerdictsTest do
     test "returns the rows of every statement" do
       put_app_env(:sync, rows_per_frame: 1)
 
-      rows = [child(public: true), child(public: true)]
+      first = child(public: true)
+      last = child(public: true)
 
-      assert [{_first, _first_verdicts}, {_last, _last_verdicts}] =
-               recheck_stale(LazyChild, rows, %{}, nil)
+      assert [{^first, _first_verdicts}, {^last, _last_verdicts}] =
+               recheck_stale(LazyChild, [first, last], %{}, nil)
     end
 
     test "leaves out a row the user may not read" do

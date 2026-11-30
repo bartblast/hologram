@@ -160,7 +160,9 @@ defmodule Hologram.Sync.PotTest do
           [Marker, Note]
         )
 
-      assert_received {:read_pairs, %{Marker => [@id_2]}}
+      assert_received {:read_pairs, ids_by_type}
+      assert ids_by_type == %{Marker => [@id_2]}
+      refute_received {:read_pairs, _ids_by_type}
 
       assert edge(:add_relationship, Note, @id_1, "markers", @id_2) in news.edges
     end
