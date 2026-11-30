@@ -58,11 +58,11 @@ defmodule Hologram.Mutation.Body do
       {:ok, piece, new_conn} ->
         {:ok, IO.iodata_to_binary([pieces, piece]), new_conn}
 
-      {:more, piece, new_conn} when byte_size(piece) < @min_piece_size ->
-        {:error, :timeout, new_conn}
-
       {:more, piece, new_conn} when size + byte_size(piece) > @max_body_size ->
         {:error, :too_large, discard(new_conn, size + byte_size(piece))}
+
+      {:more, piece, new_conn} when byte_size(piece) < @min_piece_size ->
+        {:error, :timeout, new_conn}
 
       {:more, piece, new_conn} ->
         collect(new_conn, [pieces, piece], size + byte_size(piece))

@@ -115,6 +115,13 @@ defmodule Hologram.Mutation.BodyTest do
                read(scripted_conn([{:more, over_limit}, {:error, :timeout}]))
     end
 
+    test "refuses a body that a short piece takes over the limit" do
+      full_body = String.duplicate("a", @max_body_size)
+
+      assert {:error, :too_large, _conn} =
+               read(scripted_conn([{:more, full_body}, {:more, "a"}]))
+    end
+
     test "gives up on a body that stops arriving" do
       full_piece = String.duplicate("a", 16_000)
 
