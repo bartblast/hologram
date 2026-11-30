@@ -473,12 +473,6 @@ export default class Batches {
           failedReads = 0;
 
           const visit = Tabs.visit;
-
-          // A message still waiting behind a store write would be dropped by leaving the group, and
-          // it can carry an answer: the next leader would send that batch again. Waited for before
-          // asking, so the answer about who waits is a fresh one.
-          await Tabs.posted();
-
           const someoneWaits = await Tabs.someoneWaitsToLead();
 
           if (!Tabs.sends()) {
@@ -500,9 +494,11 @@ export default class Batches {
           }
 
           // A store write that fails after the store is let go of can't wipe the rows it left the
-          // store without, and a message posted meanwhile would be dropped. So both go first, and
-          // the queue is read again. Only once a while has passed, as neither the reads nor the
-          // question have to leave the event loop any room, and the write needs it to finish.
+          // store without. And a message still waiting behind one would be dropped by leaving the
+          // group, and it can carry an answer: the next leader would send that batch again. So both
+          // go first, and the queue is read again, which also notices that the tab moved to another
+          // group meanwhile. Only once a while has passed, as neither the reads nor the question have
+          // to leave the event loop any room, and the write needs it to finish.
           if (someoneWaits && (Durability.inFlight > 0 || Tabs.hasQueued())) {
             await new Promise((resolve) =>
               setTimeout(resolve, HAND_OVER_PAUSE_MS),

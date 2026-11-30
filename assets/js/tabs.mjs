@@ -508,12 +508,6 @@ export default class Tabs {
     }
   }
 
-  // Settles once every message waiting by now has had its turn (see post). One whose write never
-  // settles keeps it waiting.
-  static posted() {
-    return Tabs.#posting;
-  }
-
   // Says something to every OTHER tab of the group: a channel never delivers to the tab that
   // posted, so nothing here needs to know which tab it is. Silent outside a group.
   //

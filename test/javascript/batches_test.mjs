@@ -1456,7 +1456,7 @@ describe("Batches", () => {
             Batches.flush();
 
             // With nothing left to wait for, only the visit says the answer is an old one.
-            await Tabs.posted();
+            await waitForEventLoop();
 
             assert.equal(Durability.inFlight, 0);
             assert.isFalse(Tabs.hasQueued());
@@ -1520,7 +1520,6 @@ describe("Batches", () => {
           await announcedAboveUnannounced();
           await anotherTabWaits();
 
-          const asking = sinon.spy(navigator.locks, "query");
           const posting = sinon.spy(BroadcastChannel.prototype, "postMessage");
 
           let finishWrite;
@@ -1539,7 +1538,6 @@ describe("Batches", () => {
           await waitForEventLoop();
 
           assert.equal(Tabs.name, GROUP);
-          assert.isFalse(asking.called);
 
           finishWrite();
 
@@ -1547,6 +1545,55 @@ describe("Batches", () => {
 
           sinon.assert.calledWithExactly(posting, {kind: "answered", seq: 1});
           assert.isNull(Tabs.name);
+        });
+
+        it("sends in the group it moved to while a message of the last one still waits", async () => {
+          const NEXT = "hologram.1.batches-unreadable-moved.anonymous";
+
+          await announcedAboveUnannounced();
+          await anotherTabWaits();
+
+          Tabs.post({kind: "answered", seq: 1}, new Promise(() => {}));
+
+          failReads(Infinity);
+
+          const flushed = Batches.flush();
+
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(sent, []);
+          assert.equal(Tabs.name, GROUP);
+
+          await Tabs.move(NEXT);
+
+          FDBObjectStore.prototype.getAll.restore();
+
+          Tabs.ready();
+          Batches.flush();
+
+          await Promise.race([
+            flushed,
+            new Promise((resolve) => setTimeout(resolve, 500)),
+          ]);
+
+          assert.deepStrictEqual(sent, [1, 2]);
+          assert.equal(Tabs.name, NEXT);
+        });
+
+        it("sends what it holds while a message waits, with no other tab waiting to lead", async () => {
+          await announcedAboveUnannounced();
+
+          Tabs.post({kind: "answered", seq: 1}, new Promise(() => {}));
+
+          failReads(Infinity);
+
+          await Promise.race([
+            Batches.flush(),
+            new Promise((resolve) => setTimeout(resolve, 500)),
+          ]);
+
+          assert.deepStrictEqual(sent, [2]);
+          assert.equal(Tabs.name, GROUP);
         });
 
         it("doesn't drop a message that joined the line while it asked who waits", async () => {

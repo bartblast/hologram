@@ -4965,7 +4965,7 @@ describe("Tabs", () => {
         assert.isTrue(Tabs.hasQueued());
 
         finishWrite();
-        await Tabs.posted();
+        await waitForEventLoop();
 
         assert.isFalse(Tabs.hasQueued());
       });
@@ -4978,31 +4978,6 @@ describe("Tabs", () => {
         await Tabs.leave();
 
         assert.isFalse(Tabs.hasQueued());
-      });
-
-      it("tells when every message that waited has gone out", async () => {
-        await Tabs.join(nextGroup(), stubs());
-
-        const posting = watchPosts();
-
-        let isPosted = false;
-
-        Tabs.post({kind: "frame"}, write);
-        Tabs.post({kind: "state"});
-
-        const posted = Tabs.posted().then(() => (isPosted = true));
-
-        await waitForEventLoop();
-
-        assert.isFalse(isPosted);
-
-        finishWrite();
-        await posted;
-
-        assert.deepStrictEqual(
-          posting.args.map(([message]) => message),
-          [{kind: "frame"}, {kind: "state"}],
-        );
       });
 
       // A write that fails still lets its message go, and the ones behind it.
