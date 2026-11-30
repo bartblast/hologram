@@ -147,6 +147,7 @@ defmodule Hologram.MutationTest do
 
   defp envelope(writes, opts \\ []) do
     %{
+      "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "replica_id" => Keyword.get(opts, :replica_id, Entity.generate_id()),
       "model_hash" => Keyword.get(opts, :model_hash, Model.hash()),

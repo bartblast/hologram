@@ -71,6 +71,7 @@ defmodule Hologram.Mutation.DedupTest do
   # refusal, which is where it meets the first arrival's claim.
   defp start_refused_arrival(replica_id, scratch_opts, user_id) do
     envelope = %{
+      "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "replica_id" => replica_id,
       "model_hash" => Model.hash(),
@@ -95,6 +96,7 @@ defmodule Hologram.Mutation.DedupTest do
   # rather than anything the writes do.
   defp start_second_arrival(replica_id, scratch_opts) do
     envelope = %{
+      "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "replica_id" => replica_id,
       "model_hash" => Model.hash(),

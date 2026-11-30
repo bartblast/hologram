@@ -81,6 +81,7 @@ defmodule Hologram.AuthContentionTest do
   # A browser's batch carrying the given writes, as the wire carries it.
   defp batch(writes) do
     %{
+      "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "model_hash" => Model.hash(),
       "replica_id" => Entity.generate_id(),

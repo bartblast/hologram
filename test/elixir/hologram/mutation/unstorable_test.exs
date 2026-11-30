@@ -40,6 +40,7 @@ defmodule Hologram.Mutation.UnstorableTest do
 
   defp envelope(writes, replica_id \\ Entity.generate_id()) do
     %{
+      "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "replica_id" => replica_id,
       "model_hash" => Model.hash(),

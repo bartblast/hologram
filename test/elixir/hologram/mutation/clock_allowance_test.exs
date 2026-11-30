@@ -13,6 +13,7 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
 
   defp envelope(stamp) do
     %{
+      "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "replica_id" => Entity.generate_id(),
       "model_hash" => Model.hash(),

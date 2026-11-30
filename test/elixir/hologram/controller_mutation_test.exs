@@ -78,6 +78,7 @@ defmodule Hologram.ControllerMutationTest do
       )
 
     raw = %{
+      "batch_id" => Entity.generate_id(),
       "instance_id" => @instance_id,
       "model_hash" => Keyword.get(opts, :model_hash, Model.hash()),
       "replica_id" => replica_id,
