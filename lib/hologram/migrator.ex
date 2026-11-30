@@ -20,6 +20,7 @@ defmodule Hologram.Migrator do
   alias Hologram.Migration.Loader
   alias Hologram.Migration.Renderer
   alias Hologram.Migration.Value.FillCheck
+  alias Hologram.Migration.Value.RowCreate
   alias Hologram.Migration.Value.RowFill
   alias Hologram.Migration.Value.SQL
   alias Hologram.Reflection
@@ -661,6 +662,20 @@ defmodule Hologram.Migrator do
 
   defp apply_op(%{op: :fill_companions} = op, _later_ops) do
     SchemaReconciler.backfill_companions!(op.columns, op.mapping)
+  end
+
+  # The rows are asked about before any is written. What they hold is read back after, as for any
+  # computed fill, with their sort and search keys written in the same pass.
+  defp apply_op(%{op: :create_rows} = op, _later_ops) do
+    if RowCreate.run!(op) > 0 do
+      FillCheck.create_filled_ids!()
+      RowCreate.keep_filled_ids!()
+
+      Enum.each(op.columns, &FillCheck.check!(&1, on_page: fill_companions_writer(&1)))
+
+      FillCheck.drop_filled_ids!()
+      RowCreate.drop_created!()
+    end
   end
 
   # An Elixir fn has no SQL, so it can't be asked about beforehand: what it writes meets the

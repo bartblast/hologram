@@ -361,6 +361,44 @@ defmodule Hologram.DB.DDL do
   end
 
   @doc """
+  Returns the check statement counting the key groups of the given table's columns that would
+  hold more than one row once the rows of the given relation join the table - the duplicates an
+  insert would make under a unique index. The relation is a query giving the named columns of the
+  rows, which hold NULL in the others. A group with none of them is not counted.
+
+  Nulls compare as values when nulls_distinct is false, matching the index.
+  """
+  @spec inserted_duplicate_check_statement(
+          String.t(),
+          list(String.t()),
+          boolean,
+          String.t(),
+          list(String.t())
+        ) :: String.t()
+  def inserted_duplicate_check_statement(table, columns, nulls_distinct, relation, given) do
+    grouped = Enum.map_join(columns, ", ", &Mapper.quote_identifier/1)
+
+    # A bare NULL takes the type the column has in the rows it's put under.
+    inserted =
+      Enum.map_join(columns, ", ", fn column ->
+        if column in given, do: Mapper.quote_identifier(column), else: "NULL"
+      end)
+
+    not_null_part =
+      if nulls_distinct do
+        " WHERE " <>
+          Enum.map_join(columns, " AND ", &"#{Mapper.quote_identifier(&1)} IS NOT NULL")
+      else
+        ""
+      end
+
+    ~s|SELECT COUNT(*) FROM (SELECT 1 FROM (SELECT #{grouped}, FALSE AS "$inserted" | <>
+      ~s|FROM #{qualified(table)} UNION ALL SELECT #{inserted}, TRUE FROM (#{relation}) AS "$new") | <>
+      ~s|AS "$rows"#{not_null_part} GROUP BY #{grouped} | <>
+      ~s|HAVING COUNT(*) > 1 AND bool_or("$inserted")) AS duplicates|
+  end
+
+  @doc """
   Returns the check statement counting the VALID indexes carrying the given name - the ones
   already built and in use, which a build asked for again has nothing left to do about.
   """

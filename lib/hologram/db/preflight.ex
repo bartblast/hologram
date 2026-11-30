@@ -6,7 +6,11 @@ defmodule Hologram.DB.Preflight do
   alias Hologram.DB.Connection
   alias Hologram.DB.DDL
   alias Hologram.DB.Introspection
+  alias Hologram.Entity.Validator
   alias Hologram.Migration.Value.SQL
+
+  # Names standing for the columns of an index, as many as PostgreSQL lets one have.
+  @key_fields Enum.map(1..32, &:"field_#{&1}")
 
   @doc """
   Validates that the existing rows can follow the given op, against the database as it
@@ -62,7 +66,7 @@ defmodule Hologram.DB.Preflight do
 
   def check_cast!(op) do
     op.table
-    |> standing_unique_indexes(op.column)
+    |> standing_unique_indexes_over(op.column)
     |> Enum.each(fn index ->
       statement =
         DDL.cast_duplicate_check_statement(
@@ -93,6 +97,37 @@ defmodule Hologram.DB.Preflight do
     |> unique_indexes(table)
     |> Enum.filter(&(column_name in &1.columns))
     |> check_filled_keys!(table, column_name, encoded_value, :default)
+  end
+
+  @doc """
+  Validates that the rows the given create_rows op makes repeat no key of a unique index standing
+  over its target's table at this moment, neither among themselves nor with the rows there. The
+  rows come as a query giving them and the parameters it binds. The indexes are read from the
+  catalog and skipped as check_fill!/1 does.
+
+  Returns :ok, or raises naming both tables, the key and how many keys would repeat.
+  """
+  @spec check_created_keys!(%{atom => any}, {String.t(), list}) :: :ok
+  def check_created_keys!(%{entry: %{table: table}} = op, {rows_sql, params}) do
+    given = Enum.map(op.columns, & &1.column)
+
+    table
+    |> standing_unique_indexes(not_ready_invalid_indexes())
+    |> Enum.filter(&(not &1.nulls_distinct or &1.columns -- given == []))
+    |> Enum.each(fn index ->
+      statement =
+        DDL.inserted_duplicate_check_statement(
+          table,
+          index.columns,
+          index.nulls_distinct,
+          rows_sql,
+          given
+        )
+
+      {:ok, %{rows: [[count]]}} = Connection.query(statement, params)
+
+      raise_created_duplicate_keys!(op, index.columns, count)
+    end)
   end
 
   @doc """
@@ -135,8 +170,10 @@ defmodule Hologram.DB.Preflight do
   takes no writes is skipped too: the fill doesn't go through it, and whoever builds it
   later counts the keys then.
 
-  A tightening's default its enum doesn't hold yet is refused here rather than when the file
-  renders, since it's only written when a row holds NULL.
+  A tightening's default is refused here rather than when the file renders, since it's only written
+  when a row holds NULL: one its enum doesn't hold yet, and one longer than a key holding it can
+  carry. A key the file drops further down bounds no declared default, yet stands where the fill
+  writes it.
   """
   @spec check_fill!(%{atom => any}) :: :ok
   def check_fill!(%{default_held: false} = op) do
@@ -146,9 +183,11 @@ defmodule Hologram.DB.Preflight do
   def check_fill!(op) do
     fill = if op[:fill_source] == :backfill, do: {:backfill, filled_member(op)}, else: :default
 
-    op.table
-    |> standing_unique_indexes(op.column, not_ready_invalid_indexes())
-    |> check_filled_keys!(op.table, op.column, op.fill, fill)
+    indexes = standing_unique_indexes_over(op.table, op.column, not_ready_invalid_indexes())
+
+    if fill == :default, do: check_default_bytes!(op, indexes)
+
+    check_filled_keys!(indexes, op.table, op.column, op.fill, fill)
   end
 
   @doc """
@@ -164,7 +203,7 @@ defmodule Hologram.DB.Preflight do
     {fragment, joins, params} = op.sql
 
     op.table
-    |> standing_unique_indexes(op.column, not_ready_invalid_indexes())
+    |> standing_unique_indexes_over(op.column, not_ready_invalid_indexes())
     |> Enum.each(fn index ->
       statement =
         SQL.filled_repeat_statement(
@@ -406,9 +445,10 @@ defmodule Hologram.DB.Preflight do
   # The ops a check_op!/3 clause above can refuse - kept next to those clauses so the two
   # cannot drift. An add carrying its backfill, a tightening carrying its fill, a plain
   # index and a safe cast never are; the keys a fill or a cast could make repeat are asked
-  # about as it applies (check_fill!/1, check_cast!/1). A migration's in-transaction unique
-  # index sits on a table the file creates, so its clause never counts a row there; it stays
-  # for parity with check_op!/3.
+  # about as it applies (check_fill!/1, check_cast!/1), and the rows a create backfill makes
+  # are too (check_created_keys!/2). A migration's in-transaction unique index sits on a table
+  # the file creates and no op above has made rows in, so its clause never counts a row there;
+  # it stays for parity with check_op!/3.
   defp refusable?(%{op: :add_column} = op) do
     not op.definition.null and not Map.has_key?(op, :backfill)
   end
@@ -463,10 +503,36 @@ defmodule Hologram.DB.Preflight do
     |> Enum.map(& &1.from)
   end
 
+  # A key's types are read from the catalog like the key, all but text and uuid taking 8 bytes.
+  defp check_default_bytes!(%{fill: value} = op, indexes) when is_binary(value) do
+    columns = Introspection.schema().tables[op.table].columns
+
+    if columns[op.column].type == "text" do
+      Enum.each(indexes, &check_key_bytes!(op, &1.columns, columns))
+    end
+  end
+
+  defp check_default_bytes!(_op, _indexes), do: :ok
+
+  defp check_key_bytes!(op, key_columns, columns) do
+    attributes =
+      Enum.zip_with(@key_fields, key_columns, fn field, column ->
+        {field, key_type(columns[column].type), unique: match?([_column], key_columns)}
+      end)
+
+    fields = Enum.map(attributes, fn {field, _type, _opts} -> field end)
+    keys = if match?([_field], fields), do: [], else: [fields]
+    filled_field = Enum.at(fields, Enum.find_index(key_columns, &(&1 == op.column)))
+
+    %{^filled_field => max_bytes} = Validator.unique_string_max_bytes(attributes, keys)
+
+    if byte_size(op.fill) > max_bytes, do: raise_long_default!(op, key_columns, max_bytes)
+  end
+
   defp check_null_tightening!(op, actual, mapping) do
-    # A migration's tightening carries its fill, stamped by the renderer, or is marked filled
-    # when a computed fill counted its NULLs already; schema reconciliation's is looked up in the
-    # mapping.
+    # A migration's tightening carries its fill, stamped by the renderer, or is marked filled when
+    # a computed fill counted its NULLs already or a create backfill gave every row a value under
+    # its lock; schema reconciliation's is looked up in the mapping.
     fillable? =
       op.before.type == op.after.type and
         (Map.has_key?(op, :fill) or Map.has_key?(op, :filled) or
@@ -606,6 +672,12 @@ defmodule Hologram.DB.Preflight do
     end
   end
 
+  defp key_type("text"), do: :string
+
+  defp key_type("uuid"), do: :uuid
+
+  defp key_type(_fixed_width), do: :integer
+
   # What the member a mapped column stores can take, as the renderer stamps it on a migration's
   # add: a unique attribute declares no default. Nil for a column no member declares, or one the
   # mapping doesn't hold, like a join table's.
@@ -682,6 +754,16 @@ defmodule Hologram.DB.Preflight do
             "fix the data, or drop the unique declaration before changing the type"
   end
 
+  defp raise_created_duplicate_keys!(_op, _columns, 0), do: :ok
+
+  defp raise_created_duplicate_keys!(op, columns, count) do
+    key = Enum.map_join(columns, ", ", &~s("#{&1}"))
+
+    raise ~s(the backfill of column "#{op.column}" on table "#{op.table}" creates rows in ) <>
+            ~s{"#{op.entry.table}" that would make #{count} #{pluralize_keys(count)} repeat over } <>
+            "(#{key}) - fix the data or the backfill, or drop the unique declaration before the op"
+  end
+
   defp raise_duplicate_keys!(_op, 0), do: :ok
 
   defp raise_duplicate_keys!(op, count) do
@@ -714,6 +796,16 @@ defmodule Hologram.DB.Preflight do
             "#{pluralize_keys(count)} repeat over (#{key}) - #{repeat_ways_out(fill)}"
   end
 
+  defp raise_long_default!(%{fill_member: {entity_type, name}} = op, columns, max_bytes) do
+    key = Enum.map_join(columns, ", ", &~s("#{&1}"))
+
+    raise "the default of #{inspect(name)} on #{inspect(entity_type)} holds " <>
+            "#{byte_size(op.fill)} bytes, and the rows holding nil can't take it as the " <>
+            "attribute turns required - the unique key over (#{key}) carries at most " <>
+            "#{max_bytes} bytes of it - shorten the default, keep the attribute " <>
+            "optional: true, or drop the unique declaration before making it required"
+  end
+
   defp pluralize_keys(1), do: "key"
 
   defp pluralize_keys(_count), do: "keys"
@@ -739,12 +831,18 @@ defmodule Hologram.DB.Preflight do
       "backfill: from the op, or the whole op when it changes nothing else"
   end
 
-  defp standing_unique_indexes(table, column, skipped_names \\ MapSet.new()) do
+  defp standing_unique_indexes(table, skipped_names) do
     Introspection.schema().tables[table].indexes
     |> Enum.sort_by(fn {name, _index} -> name end)
     |> Enum.reject(fn {name, _index} -> MapSet.member?(skipped_names, name) end)
     |> Enum.map(fn {_name, index} -> index end)
-    |> Enum.filter(&(&1.unique and not Map.has_key?(&1, :non_plain) and column in &1.columns))
+    |> Enum.filter(&(&1.unique and not Map.has_key?(&1, :non_plain)))
+  end
+
+  defp standing_unique_indexes_over(table, column, skipped_names \\ MapSet.new()) do
+    table
+    |> standing_unique_indexes(skipped_names)
+    |> Enum.filter(&(column in &1.columns))
   end
 
   # The mapping derives unique indexes alone - the others are the index plan's - so the entity's

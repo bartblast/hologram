@@ -1,0 +1,1155 @@
+defmodule Hologram.Migration.ExtractTest do
+  # What a create backfill leaves behind: a row of the target for each source row, and the source
+  # row pointing at it. The scratch tier for the reason BackfillTest gives.
+  #
+  # async: false - every module of the scratch tier opens raw sessions beside its scratch
+  # connection.
+  use Hologram.Test.ScratchDatabaseCase, async: false
+
+  import Hologram.Migrator, only: [run: 3]
+
+  alias Hologram.DB.Codec
+  alias Hologram.DB.Connection
+  alias Hologram.DB.Mapper
+  alias Hologram.DB.SortKey
+  alias Hologram.Entity.Model
+  alias Hologram.Entity.Validator
+  alias Hologram.Migration.Value
+  alias Hologram.Migration.Value.RowCreate
+
+  @context %{
+    otp_app: "hologram",
+    env: "test",
+    hologram_version: "0.5.0",
+    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+  }
+
+  @missing_id "02wLIRxqmq3AUo6vl2OksX"
+
+  @old_moment ~U[2020-01-01 00:00:00.000000Z]
+
+  setup %{scratch: scratch} do
+    create =
+      migration("20260813091522", [
+        %{op: :create_entity, entity: MyApp.User, line: 2},
+        attribute(MyApp.User, :nick, :string, optional: true),
+        %{op: :create_entity, entity: MyApp.Trip, line: 3},
+        attribute(MyApp.Trip, :code, :string, optional: true),
+        attribute(MyApp.Trip, :street, :string, optional: true),
+        attribute(MyApp.Trip, :city, :string, optional: true),
+        to_one(MyApp.Trip, :owner, MyApp.User, optional: true),
+        %{op: :create_entity, entity: MyApp.Stop, line: 5},
+        attribute(MyApp.Stop, :name, :string, optional: true),
+        to_one(MyApp.Stop, :trip, MyApp.Trip, optional: true)
+      ])
+
+    first_model = Model.fold(Model.empty(), create.ops)
+
+    route(scratch, fn -> assert run([create], first_model, @context) == :ok end)
+
+    [create: create, first_model: first_model]
+  end
+
+  defp add_unique(entity, fields) do
+    %{op: :add_unique, entity: entity, fields: fields, line: 8}
+  end
+
+  defp apply_file(%{create: create, first_model: first_model}, ops) do
+    file = migration("20260813142237", ops)
+
+    run([create, file], Model.fold(first_model, file.ops), @context)
+  end
+
+  # Runs the file over the rows the function inserts, expecting the refusal, and checks that the
+  # schema and the rows came back as they were.
+  defp assert_refused(%{scratch: scratch} = context, insert_rows, ops, message) do
+    route(scratch, fn ->
+      insert_rows.()
+
+      schema = schema_rows()
+      trips = trip_rows()
+
+      error = assert_raise RuntimeError, fn -> apply_file(context, ops) end
+
+      assert error.message == message
+      assert schema_rows() == schema
+      assert trip_rows() == trips
+    end)
+  end
+
+  defp attribute(entity, name, type, opts) do
+    %{op: :add_attribute, entity: entity, name: name, type: type, opts: opts, line: 4}
+  end
+
+  defp change_attribute(entity, name, changes) do
+    %{op: :change_attribute, entity: entity, name: name, changes: changes, line: 9}
+  end
+
+  defp create(pairs), do: %Value{term: {:create, pairs}}
+
+  defp create_address(attributes, later_ops) do
+    added =
+      for {name, opts} <- attributes, do: attribute(MyApp.Address, name, :string, opts)
+
+    [%{op: :create_entity, entity: MyApp.Address, line: 3} | added ++ later_ops]
+  end
+
+  defp delete_attribute(entity, name) do
+    %{op: :delete_attribute, entity: entity, name: name, line: 10}
+  end
+
+  defp extract(pairs, opts \\ []) do
+    to_one(MyApp.Trip, :address, MyApp.Address, Keyword.put(opts, :backfill, create(pairs)))
+  end
+
+  defp field(name), do: {:name, [name]}
+
+  defp index_columns(table) do
+    {:ok, %{rows: rows}} =
+      Connection.query(
+        "SELECT indexdef FROM pg_catalog.pg_indexes " <>
+          "WHERE schemaname = 'hologram_data' AND tablename = $1 AND indexdef LIKE '%UNIQUE%'",
+        [table]
+      )
+
+    for [definition] <- rows,
+        [columns] = Regex.run(~r/\((.*)\)/, definition, capture: :all_but_first) do
+      columns
+    end
+    |> Enum.sort()
+  end
+
+  defp insert_row(table, values) do
+    columns = Enum.map(values, fn {name, _value} -> ~s("#{name}") end)
+    params = Enum.map(values, fn {_name, value} -> value end)
+
+    placeholders =
+      values
+      |> Enum.with_index(1)
+      |> Enum.map(fn {_value, position} -> "$#{position}" end)
+
+    moment = "'#{DateTime.to_iso8601(@old_moment)}'"
+
+    column_list =
+      Enum.join(
+        [~s|"id"| | columns] ++
+          ~w("created_at" "server_created_at" "server_created_seq" "server_updated_at") ++
+          ~w("server_updated_seq" "updated_at" "$revisions"),
+        ", "
+      )
+
+    value_list =
+      Enum.join(
+        ["gen_random_uuid()" | placeholders] ++
+          [moment, moment, "0", moment, "0", moment, ~s|'{"code": 5}'|],
+        ", "
+      )
+
+    {:ok, %{rows: [[id]]}} =
+      Connection.query(
+        ~s|INSERT INTO "hologram_data"."#{table}" (#{column_list}) VALUES (#{value_list}) | <>
+          ~s|RETURNING "id"|,
+        params
+      )
+
+    id
+  end
+
+  defp insert_trip(code, values \\ []), do: insert_row("my_app_trip", [{:code, code} | values])
+
+  defp insert_trips(count) do
+    {:ok, _result} =
+      Connection.query(
+        ~s|INSERT INTO "hologram_data"."my_app_trip" ("id", "street", "created_at", | <>
+          ~s|"server_created_at", "server_created_seq", "server_updated_at", | <>
+          ~s|"server_updated_seq", "updated_at", "$revisions") | <>
+          ~s|SELECT gen_random_uuid(), 's' \|\| n, now(), now(), 0, now(), 0, now(), '{}' | <>
+          ~s|FROM generate_series(1, $1::int) n|,
+        [count]
+      )
+  end
+
+  defp migration(version, ops) do
+    %{version: version, path: "app/migrations/#{version}.ex", ops: ops}
+  end
+
+  # Each trip's code with the given columns of the row it points at, nil for one pointing at none.
+  defp pointed(columns, table \\ "my_app_address", ref \\ "address_id") do
+    select_list = Enum.map_join(columns, ", ", &~s(a."#{&1}"))
+
+    {:ok, %{rows: rows}} =
+      Connection.query(
+        ~s|SELECT t."code", a."id" IS NULL, #{select_list} FROM "hologram_data"."my_app_trip" t | <>
+          ~s|LEFT JOIN "hologram_data"."#{table}" a ON a."id" = t."#{ref}" ORDER BY t."code"|
+      )
+
+    for [code, missing? | values] <- rows, do: {code, if(missing?, do: nil, else: values)}
+  end
+
+  defp rows(table, columns, order_by) do
+    select_list = Enum.map_join(columns, ", ", &~s("#{&1}"))
+
+    {:ok, %{rows: rows}} =
+      Connection.query(
+        ~s|SELECT #{select_list} FROM "hologram_data"."#{table}" ORDER BY "#{order_by}"|
+      )
+
+    rows
+  end
+
+  defp schema_rows do
+    {:ok, %{rows: columns}} =
+      Connection.query(
+        "SELECT table_name, column_name, is_nullable FROM information_schema.columns " <>
+          "WHERE table_schema = 'hologram_data' ORDER BY table_name, column_name"
+      )
+
+    {:ok, %{rows: indexes}} =
+      Connection.query(
+        "SELECT indexname FROM pg_catalog.pg_indexes WHERE schemaname = 'hologram_data' " <>
+          "ORDER BY indexname"
+      )
+
+    {columns, indexes}
+  end
+
+  defp to_one(entity, name, target, opts) do
+    %{op: :add_relationship, entity: entity, name: name, type: target, opts: opts, line: 7}
+  end
+
+  defp trip_rows do
+    {:ok, %{rows: rows}} =
+      Connection.query(~s|SELECT to_jsonb(t) FROM "hologram_data"."my_app_trip" t ORDER BY "id"|)
+
+    rows
+  end
+
+  describe "run/3, an added to-one with a create backfill" do
+    test "makes one row for each source row and points it there", %{scratch: scratch} = context do
+      ops =
+        create_address([street: [], city: [optional: true]], [
+          extract(street: field(:street), city: field(:city))
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main", city: "Oslo")
+        insert_trip("b", street: "Main", city: "Oslo")
+        insert_trip("c", street: "Side")
+
+        assert apply_file(context, ops) == :ok
+
+        assert pointed(["street", "city"]) == [
+                 {"a", ["Main", "Oslo"]},
+                 {"b", ["Main", "Oslo"]},
+                 {"c", ["Side", nil]}
+               ]
+
+        {:ok, %{rows: [[count, not_null]]}} =
+          Connection.query(
+            ~s|SELECT count(DISTINCT "address_id"), (SELECT a.attnotnull | <>
+              ~s|FROM pg_catalog.pg_attribute a | <>
+              ~s|WHERE a.attrelid = 'hologram_data.my_app_trip'::regclass | <>
+              ~s|AND a.attname = 'address_id') FROM "hologram_data"."my_app_trip"|
+          )
+
+        assert count == 3
+        assert not_null
+      end)
+    end
+
+    test "fills computed values, a default and a to-one, leaving the others nil",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: [], kind: [default: "home"], note: [optional: true]], [
+          to_one(MyApp.Address, :resident, MyApp.User, optional: true),
+          extract(
+            street: {:concat, [field(:street), {:value, "!"}]},
+            resident: field(:owner_id)
+          )
+        ])
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user", [])
+        insert_trip("a", street: "Main", owner_id: user_id)
+        insert_trip("b", street: "Side")
+
+        assert apply_file(context, ops) == :ok
+
+        assert pointed(["street", "kind", "note", "resident_id"]) == [
+                 {"a", ["Main!", "home", nil, user_id]},
+                 {"b", ["Side!", "home", nil, nil]}
+               ]
+      end)
+    end
+
+    test "fills an enum from a string constant's atom and from its default",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          attribute(MyApp.Address, :state, :enum, values: [:old, :live], default: :live),
+          attribute(MyApp.Address, :level, :enum, values: [:low, :high]),
+          extract(street: field(:street), level: {:value, :high})
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+
+        assert apply_file(context, ops) == :ok
+
+        {:ok, %{rows: rows}} =
+          Connection.query(
+            ~s|SELECT "state"::text, "level"::text FROM "hologram_data"."my_app_address"|
+          )
+
+        assert rows == [["live", "high"]]
+      end)
+    end
+
+    test "keeps the rows a standing target has", %{scratch: scratch} = context do
+      route(scratch, fn ->
+        owner_id = insert_row("my_app_user", [])
+        insert_trip("a", street: "Main", owner_id: owner_id)
+
+        ops = [
+          attribute(MyApp.User, :name, :string, optional: true),
+          to_one(
+            MyApp.Trip,
+            :guide,
+            MyApp.User,
+            backfill: create(name: field(:street))
+          )
+        ]
+
+        assert apply_file(context, ops) == :ok
+        assert pointed(["name"], "my_app_user", "guide_id") == [{"a", ["Main"]}]
+        assert pointed(["id", "name"], "my_app_user", "owner_id") == [{"a", [owner_id, nil]}]
+        assert length(rows("my_app_user", ["id"], "id")) == 2
+      end)
+    end
+
+    test "skips a source row whose every given value is nil when the to-one is optional",
+         %{scratch: scratch} = context do
+      ops =
+        create_address(
+          [street: [optional: true], city: [optional: true], kind: [default: "home"]],
+          [extract([street: field(:street), city: field(:city)], optional: true)]
+        )
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+        insert_trip("b", city: "Oslo")
+        insert_trip("c")
+
+        assert apply_file(context, ops) == :ok
+
+        assert pointed(["street", "city", "kind"]) == [
+                 {"a", ["Main", nil, "home"]},
+                 {"b", [nil, "Oslo", "home"]},
+                 {"c", nil}
+               ]
+
+        assert length(rows("my_app_address", ["id"], "id")) == 2
+      end)
+    end
+
+    test "makes a row for every source row when the to-one is required",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: [optional: true]], [extract(street: field(:street))])
+
+      route(scratch, fn ->
+        insert_trip("a")
+
+        assert apply_file(context, ops) == :ok
+        assert pointed(["street"]) == [{"a", [nil]}]
+      end)
+    end
+
+    test "dates the rows as new and keeps the source row's updated_at",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: [], city: [optional: true]], [extract(street: field(:street))])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+
+        assert apply_file(context, ops) == :ok
+
+        [[created, updated, server_created, server_updated, created_seq, updated_seq, revisions]] =
+          rows(
+            "my_app_address",
+            ["created_at", "updated_at", "server_created_at", "server_updated_at"] ++
+              ["server_created_seq", "server_updated_seq", "$revisions"],
+            "id"
+          )
+
+        assert [updated, server_created, server_updated] == [created, created, created]
+        assert abs(DateTime.diff(DateTime.utc_now(), created, :second)) < 60
+        assert created_seq == updated_seq
+        assert created_seq > 0
+
+        stamp = revisions["street"]
+
+        assert revisions == %{"street" => stamp, "city" => stamp}
+        assert div(stamp, 1024) == DateTime.to_unix(created, :millisecond)
+
+        assert [[@old_moment, @old_moment, ^created, trip_seq, trip_revisions]] =
+                 rows(
+                   "my_app_trip",
+                   ["updated_at", "server_created_at", "server_updated_at"] ++
+                     ["server_updated_seq", "$revisions"],
+                   "id"
+                 )
+
+        assert trip_seq > created_seq
+        assert trip_revisions == %{"address_id" => stamp, "code" => 5}
+      end)
+    end
+
+    test "gives every row its own entity id and serial, in source row order across pages",
+         %{scratch: scratch} = context do
+      ops = create_address([street: []], [extract(street: field(:street))])
+
+      route(scratch, fn ->
+        insert_trips(1005)
+
+        assert apply_file(context, ops) == :ok
+
+        {:ok, %{rows: made}} =
+          Connection.query(
+            ~s|SELECT a."id", a."street" = t."street", a."server_created_seq", | <>
+              ~s|a."street_$sort", a."street" FROM "hologram_data"."my_app_trip" t | <>
+              ~s|JOIN "hologram_data"."my_app_address" a ON a."id" = t."address_id" ORDER BY t."id"|
+          )
+
+        assert length(made) == 1005
+        assert Enum.all?(made, fn [_id, same?, _seq, _key, _street] -> same? end)
+
+        assert Enum.all?(made, fn [_id, _same?, _seq, key, street] ->
+                 key == SortKey.compute(street)
+               end)
+
+        ids = Enum.map(made, fn [id | _rest] -> Codec.decode(id, :id) end)
+        serials = Enum.map(made, fn [_id, _same?, seq | _rest] -> seq end)
+
+        assert Enum.all?(ids, &Validator.attribute_value_valid?(&1, :id))
+
+        assert Enum.all?(made, fn [<<_time::48, version::4, _bits::76>> | _rest] ->
+                 version == 7
+               end)
+
+        assert length(Enum.uniq(ids)) == 1005
+        assert serials == Enum.sort(serials)
+        assert length(Enum.uniq(serials)) == 1005
+      end)
+    end
+
+    test "writes the sort and search keys of given and defaulted values",
+         %{scratch: scratch} = context do
+      long = String.duplicate("Straße ", 12)
+
+      ops = create_address([street: [], kind: [default: long]], [extract(street: field(:street))])
+
+      route(scratch, fn ->
+        insert_trip("a", street: long)
+
+        assert apply_file(context, ops) == :ok
+
+        keys = [SortKey.compute(long), SortKey.search_key(long)]
+
+        assert rows("my_app_address", ["street_$sort", "street_$search"], "id") == [keys]
+        assert rows("my_app_address", ["kind_$sort", "kind_$search"], "id") == [keys]
+      end)
+    end
+
+    test "reads the moved attributes a later op deletes", %{scratch: scratch} = context do
+      ops =
+        create_address([street: [], city: [optional: true]], [
+          extract(street: field(:street), city: field(:city)),
+          delete_attribute(MyApp.Trip, :street),
+          delete_attribute(MyApp.Trip, :city)
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main", city: "Oslo")
+
+        assert apply_file(context, ops) == :ok
+        assert pointed(["street", "city"]) == [{"a", ["Main", "Oslo"]}]
+
+        {columns, _indexes} = schema_rows()
+        trip_columns = for ["my_app_trip", column, _nullable] <- columns, do: column
+
+        refute "street" in trip_columns
+        refute "city" in trip_columns
+      end)
+    end
+
+    test "makes every row of a source filling a page exactly", %{scratch: scratch} = context do
+      ops = create_address([street: []], [extract(street: field(:street))])
+
+      route(scratch, fn ->
+        insert_trips(1000)
+
+        assert apply_file(context, ops) == :ok
+
+        {:ok, %{rows: [[count]]}} =
+          Connection.query(
+            ~s|SELECT count(DISTINCT a."id") FROM "hologram_data"."my_app_trip" t | <>
+              ~s|JOIN "hologram_data"."my_app_address" a ON a."id" = t."address_id" | <>
+              ~s|AND a."street" = t."street"|
+          )
+
+        assert count == 1000
+      end)
+    end
+
+    test "fills values read through a to-one and an aggregate, skipping a row when both are nil",
+         %{scratch: scratch} = context do
+      ops =
+        create_address(
+          [street: [optional: true], stop: [optional: true], kind: [default: "home"]],
+          [
+            add_unique(MyApp.Address, [:street, :stop]),
+            extract(
+              [
+                street: {:concat, [{:name, [:owner, :nick]}, {:value, "!"}]},
+                stop: {:most_common, {:referencing, MyApp.Stop, :trip}, :name}
+              ],
+              optional: true
+            )
+          ]
+        )
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user", nick: "Ann")
+        insert_trip("a", owner_id: user_id)
+        trip_id = insert_trip("b")
+        insert_trip("c")
+
+        for name <- ["Oslo", "Rome", "Rome"],
+            do: insert_row("my_app_stop", name: name, trip_id: trip_id)
+
+        assert apply_file(context, ops) == :ok
+
+        assert pointed(["street", "stop", "kind"]) == [
+                 {"a", ["Ann!", nil, "home"]},
+                 {"b", [nil, "Rome", "home"]},
+                 {"c", nil}
+               ]
+
+        assert length(rows("my_app_address", ["id"], "id")) == 2
+      end)
+    end
+
+    test "makes nothing over an empty source", %{scratch: scratch} = context do
+      ops = create_address([street: []], [extract(street: field(:street))])
+
+      route(scratch, fn ->
+        assert apply_file(context, ops) == :ok
+        assert rows("my_app_address", ["id"], "id") == []
+      end)
+    end
+
+    test "makes rows of one target twice in one file", %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          extract(street: field(:street)),
+          to_one(MyApp.Trip, :billing, MyApp.Address, backfill: create(street: field(:city)))
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main", city: "Oslo")
+        insert_trip("b", street: "Side", city: "Rome")
+
+        assert apply_file(context, ops) == :ok
+
+        assert pointed(["street"]) == [{"a", ["Main"]}, {"b", ["Side"]}]
+
+        assert pointed(["street"], "my_app_address", "billing_id") == [
+                 {"a", ["Oslo"]},
+                 {"b", ["Rome"]}
+               ]
+
+        assert length(rows("my_app_address", ["id"], "id")) == 4
+      end)
+    end
+
+    test "takes the rows back when a later op fails", context do
+      ops =
+        create_address([street: []], [
+          extract(street: field(:street)),
+          change_attribute(MyApp.Trip, :city, optional: false)
+        ])
+
+      assert_refused(
+        context,
+        fn -> insert_trip("a", street: "Main") end,
+        ops,
+        ~s(cannot make column "city" on table "my_app_trip" required - found 1 row with NULL - ) <>
+          "add backfill: <value or expression> to the op, declare default: <value>, keep the attribute " <>
+          "optional: true, or fix the data"
+      )
+    end
+  end
+
+  describe "run/3, a tightened to-one with a create backfill" do
+    test "makes rows for the source rows pointing at none", %{scratch: scratch} = context do
+      ops = [
+        attribute(MyApp.User, :name, :string, optional: true),
+        %{
+          op: :change_relationship,
+          entity: MyApp.Trip,
+          name: :owner,
+          changes: [optional: false, backfill: create(name: field(:street))],
+          line: 7
+        }
+      ]
+
+      route(scratch, fn ->
+        owner_id = insert_row("my_app_user", [])
+        insert_trip("a", street: "Main", owner_id: owner_id)
+        insert_trip("b", street: "Side")
+
+        assert apply_file(context, ops) == :ok
+
+        assert [{"a", [^owner_id, nil]}, {"b", [_made_id, "Side"]}] =
+                 pointed(["id", "name"], "my_app_user", "owner_id")
+
+        assert length(rows("my_app_user", ["id"], "id")) == 2
+
+        assert [[@old_moment], [moment]] = rows("my_app_trip", ["server_updated_at"], "code")
+        assert moment != @old_moment
+      end)
+    end
+
+    test "makes a row saved meanwhile without a value wait, and be refused",
+         %{scratch: scratch, scratch_opts: scratch_opts} = context do
+      ops = [
+        %{
+          op: :change_relationship,
+          entity: MyApp.Trip,
+          name: :owner,
+          changes: [optional: false, backfill: create(nick: field(:street))],
+          line: 7
+        }
+      ]
+
+      route(scratch, fn -> insert_trip("a", street: "Main") end)
+
+      holder = start_supervised!({Postgrex, scratch_opts}, id: :holder)
+      writer = start_supervised!({Postgrex, scratch_opts}, id: :writer)
+
+      # Stops the migration as it writes the new rows, after it has read what they hold.
+      Postgrex.query!(holder, "BEGIN", [])
+      Postgrex.query!(holder, ~s|LOCK TABLE "hologram_data"."my_app_user" IN SHARE MODE|, [])
+
+      migration = Task.async(fn -> route(scratch, fn -> apply_file(context, ops) end) end)
+
+      wait_for_blocked_sessions(scratch_opts, 1)
+
+      save =
+        Task.async(fn ->
+          Postgrex.query(
+            writer,
+            ~s|INSERT INTO "hologram_data"."my_app_trip" ("id", "code", "created_at", | <>
+              ~s|"server_created_at", "server_created_seq", "server_updated_at", | <>
+              ~s|"server_updated_seq", "updated_at", "$revisions") | <>
+              ~s|VALUES (gen_random_uuid(), 'b', now(), now(), 0, now(), 0, now(), '{}')|,
+            []
+          )
+        end)
+
+      wait_for_blocked_sessions(scratch_opts, 2)
+
+      Postgrex.query!(holder, "COMMIT", [])
+
+      assert Task.await(migration) == :ok
+
+      assert {:error, %Postgrex.Error{postgres: %{code: :not_null_violation, column: "owner_id"}}} =
+               Task.await(save)
+
+      route(scratch, fn ->
+        assert pointed(["nick"], "my_app_user", "owner_id") == [{"a", ["Main"]}]
+      end)
+    end
+  end
+
+  describe "RowCreate.run!/1" do
+    test "locks the source of a tightening with no row to make a row for", %{scratch: scratch} do
+      assert locked_after_run(scratch, true) == {0, true}
+    end
+
+    test "takes no such lock for an added to-one", %{scratch: scratch} do
+      assert locked_after_run(scratch, false) == {0, false}
+    end
+
+    # The trigger changes what the op reads between its first two statements, as another session
+    # can over a table the op doesn't lock.
+    @tag :requires_superuser
+    test "keeps nothing when the rows that qualified no longer do", %{scratch: scratch} do
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+
+        for statement <- [
+              "CREATE FUNCTION public.clear_streets() RETURNS event_trigger LANGUAGE plpgsql AS " <>
+                ~s|$$ BEGIN UPDATE "hologram_data"."my_app_trip" SET "street" = NULL; END $$|,
+              "CREATE EVENT TRIGGER clear_streets ON ddl_command_end " <>
+                "WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION public.clear_streets()"
+            ] do
+          {:ok, _result} = Connection.query(statement)
+        end
+
+        op = %{owner_op(false) | given_sql: {[{"street", ~s("$r0"."street")}], "", []}}
+
+        assert Connection.transaction(fn ->
+                 count = RowCreate.run!(op)
+
+                 {:ok, %{rows: [[kept]]}} =
+                   Connection.query(~s|SELECT to_regclass('pg_temp."$created"')::text|)
+
+                 {count, kept}
+               end) == {:ok, {0, nil}}
+      end)
+    end
+
+    @tag :requires_superuser
+    test "refuses a role that may not create temporary tables, naming the grant",
+         %{scratch: scratch, scratch_opts: scratch_opts} do
+      database = Mapper.quote_identifier(scratch_opts[:database])
+
+      message =
+        "a backfill creating rows needs a temporary table, which this database role may not " <>
+          "create - run GRANT TEMPORARY ON DATABASE <database> TO <role>"
+
+      op = owner_op(false)
+
+      route(scratch, fn ->
+        insert_trip("a")
+
+        # A role every server has, as a new one would belong to the whole server.
+        for statement <- [
+              "REVOKE TEMPORARY ON DATABASE #{database} FROM PUBLIC",
+              "GRANT USAGE ON SCHEMA hologram_data TO pg_monitor",
+              ~s|GRANT SELECT ON "hologram_data"."my_app_trip" TO pg_monitor|,
+              "SET ROLE pg_monitor"
+            ] do
+          {:ok, _result} = Connection.query(statement)
+        end
+
+        assert_raise RuntimeError, message, fn ->
+          RowCreate.run!(op)
+        end
+      end)
+    end
+
+    defp locked_after_run(scratch, nulls_only?) do
+      route(scratch, fn ->
+        {:ok, result} =
+          Connection.transaction(fn ->
+            op = owner_op(nulls_only?)
+            count = RowCreate.run!(op)
+
+            {:ok, %{rows: [[locked?]]}} =
+              Connection.query(
+                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE pid = pg_backend_pid() " <>
+                  "AND relation = 'hologram_data.my_app_trip'::regclass " <>
+                  "AND mode = 'AccessExclusiveLock' AND granted)"
+              )
+
+            {count, locked?}
+          end)
+
+        result
+      end)
+    end
+
+    defp owner_op(nulls_only?) do
+      %{column: "owner_id", given_sql: nil, nulls_only: nulls_only?, table: "my_app_trip"}
+    end
+  end
+
+  describe "run/3, a create backfill refused before it writes" do
+    test "refuses a required field left nil, counting the rows", context do
+      assert_refused(
+        context,
+        fn ->
+          insert_trip("a", street: "Main")
+          insert_trip("b")
+          insert_trip("c")
+        end,
+        create_address([street: []], [extract(street: field(:street))]),
+        ~s(the backfill of column "street" on table "my_app_address" leaves 2 rows without a ) <>
+          "value - give its expression a value for them, like coalesce(..., <value>), or make " <>
+          "the attribute optional: true"
+      )
+    end
+
+    test "refuses a required to-one left nil", context do
+      assert_refused(
+        context,
+        fn -> insert_trip("a", street: "Main") end,
+        create_address([street: []], [
+          to_one(MyApp.Address, :resident, MyApp.User, []),
+          extract(street: field(:street), resident: field(:owner_id))
+        ]),
+        ~s(the backfill of column "resident_id" on table "my_app_address" leaves 1 row without a ) <>
+          "value - give its expression a value for them, like coalesce(..., <value>), or make " <>
+          "the relationship optional: true"
+      )
+    end
+
+    test "refuses an id no row of its target holds", context do
+      assert_refused(
+        context,
+        fn -> insert_trip("a", street: "Main") end,
+        create_address([street: []], [
+          to_one(MyApp.Address, :resident, MyApp.User, []),
+          extract(
+            street: field(:street),
+            resident: {:coalesce, [field(:owner_id), {:value, @missing_id}]}
+          )
+        ]),
+        ~s(the backfill of column "resident_id" on table "my_app_address" writes an id no ) <>
+          "MyApp.User holds in 1 row - change the backfill or add the rows it names"
+      )
+    end
+
+    test "refuses a value over the bound of a standing unique index", context do
+      assert_refused(
+        context,
+        fn -> insert_trip("a", street: random_text(3000)) end,
+        create_address([street: [unique: true]], [extract(street: field(:street))]),
+        ~s(the backfill of column "street" on table "my_app_address" writes values breaking the ) <>
+          "attribute's declared rules: must hold at most 2692 bytes (the most its unique index can carry) (1 row) - " <>
+          "change the expression or the rule"
+      )
+    end
+
+    test "refuses keys repeating among the new rows", context do
+      assert_refused(
+        context,
+        fn ->
+          insert_trip("a", street: "Main", city: "Oslo")
+          insert_trip("b", street: "Main", city: "Oslo")
+          insert_trip("c", street: "Main", city: "Rome")
+        end,
+        create_address([street: [], city: []], [
+          add_unique(MyApp.Address, [:street, :city]),
+          extract(street: field(:street), city: field(:city))
+        ]),
+        ~s(the backfill of column "address_id" on table "my_app_trip" creates rows in ) <>
+          ~s{"my_app_address" that would make 1 key repeat over ("street", "city") - fix the } <>
+          "data or the backfill, or drop the unique declaration before the op"
+      )
+    end
+
+    test "refuses keys repeating among values read through a to-one and an aggregate", context do
+      ops =
+        create_address([street: [], stop: [optional: true], kind: [default: "home"]], [
+          add_unique(MyApp.Address, [:street, :stop, :kind]),
+          extract(
+            street: {:name, [:owner, :nick]},
+            stop: {:most_common, {:referencing, MyApp.Stop, :trip}, :name}
+          )
+        ])
+
+      insert_rows = fn ->
+        user_id = insert_row("my_app_user", nick: "Ann")
+
+        for {code, stop} <- [{"a", "Rome"}, {"b", "Rome"}, {"c", "Oslo"}] do
+          trip_id = insert_trip(code, owner_id: user_id)
+
+          for _time <- 1..2, do: insert_row("my_app_stop", name: stop, trip_id: trip_id)
+        end
+      end
+
+      assert_refused(
+        context,
+        insert_rows,
+        ops,
+        ~s(the backfill of column "address_id" on table "my_app_trip" creates rows in "my_app_address" ) <>
+          ~s[that would make 1 key repeat over ("street", "stop", "kind") - fix the data or the ] <>
+          "backfill, or drop the unique declaration before the op"
+      )
+    end
+
+    test "refuses a key repeating one a standing row holds",
+         %{create: create, first_model: first_model} = context do
+      named =
+        migration("20260813100000", [
+          attribute(MyApp.User, :name, :string, optional: true, unique: true)
+        ])
+
+      named_model = Model.fold(first_model, named.ops)
+
+      file =
+        migration("20260813142237", [
+          to_one(MyApp.Trip, :guide, MyApp.User, backfill: create(name: field(:street)))
+        ])
+
+      route(context.scratch, fn ->
+        assert run([create, named], named_model, @context) == :ok
+
+        insert_row("my_app_user", name: "Main")
+        insert_trip("a", street: "Main")
+        insert_trip("b", street: "Side")
+
+        expected_msg =
+          ~s(the backfill of column "guide_id" on table "my_app_trip" creates rows in ) <>
+            ~s{"my_app_user" that would make 1 key repeat over ("name") - fix the data or the } <>
+            "backfill, or drop the unique declaration before the op"
+
+        assert_raise RuntimeError, expected_msg, fn ->
+          run([create, named, file], Model.fold(named_model, file.ops), @context)
+        end
+
+        assert rows("my_app_user", ["name"], "id") == [["Main"]]
+      end)
+    end
+
+    test "accepts nils repeating under a unique index", %{scratch: scratch} = context do
+      ops =
+        create_address([street: [], city: [optional: true, unique: true]], [
+          extract(street: field(:street), city: field(:city))
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+        insert_trip("b", street: "Side")
+
+        assert apply_file(context, ops) == :ok
+        assert pointed(["city"]) == [{"a", [nil]}, {"b", [nil]}]
+      end)
+    end
+  end
+
+  describe "run/3, a create backfill breaking a declared rule" do
+    test "refuses a given value, naming the rule and the rows", context do
+      assert_refused(
+        context,
+        fn ->
+          insert_trip("a", street: "Main")
+          insert_trip("b", street: "Longer")
+        end,
+        create_address([street: [max_length: 4]], [extract(street: field(:street))]),
+        ~s(the backfill of column "street" on table "my_app_address" writes values breaking the ) <>
+          "attribute's declared rules: must be at most 4 characters (1 row) - change the " <>
+          "expression or the rule"
+      )
+    end
+
+    test "refuses a default a rule tightened above it no longer takes", context do
+      assert_refused(
+        context,
+        fn -> insert_trip("a", street: "Main") end,
+        create_address([street: [], kind: [default: "home"]], [
+          change_attribute(MyApp.Address, :kind, max_length: 2),
+          extract(street: field(:street))
+        ]),
+        ~s(the backfill of column "kind" on table "my_app_address" writes values breaking the ) <>
+          "attribute's declared rules: must be at most 2 characters (1 row) - change the " <>
+          "expression or the rule"
+      )
+    end
+  end
+
+  describe "run/3, an index below a create backfill" do
+    test "builds one over a type born in the file after the commit",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: [], city: []], [
+          extract(street: field(:street), city: field(:city)),
+          add_unique(MyApp.Address, [:street, :city])
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main", city: "Oslo")
+
+        assert apply_file(context, ops) == :ok
+        assert ~s(street, city) in index_columns("my_app_address")
+      end)
+    end
+
+    test "refuses the keys the rows repeat before the commit", context do
+      assert_refused(
+        context,
+        fn ->
+          insert_trip("a", street: "Main", city: "Oslo")
+          insert_trip("b", street: "Main", city: "Oslo")
+        end,
+        create_address([street: [], city: []], [
+          extract(street: field(:street), city: field(:city)),
+          add_unique(MyApp.Address, [:street, :city])
+        ]),
+        ~s{found 1 duplicate key in "my_app_address" over ("street", "city") - a unique index } <>
+          "cannot be built while rows repeat a key - update the rows or drop the unique " <>
+          "declaration"
+      )
+    end
+
+    test "refuses a value over its bound", context do
+      assert_refused(
+        context,
+        fn -> insert_trip("a", street: random_text(3000), city: "Oslo") end,
+        create_address([street: [], city: []], [
+          extract(street: field(:street), city: field(:city)),
+          add_unique(MyApp.Address, [:street, :city])
+        ]),
+        ~s(the backfill of column "street" on table "my_app_address" writes values breaking the ) <>
+          "attribute's declared rules: must hold at most 1335 bytes (the most its unique index can carry) (1 row) - " <>
+          "change the expression or the rule"
+      )
+    end
+
+    test "refuses the keys a computed add declaring its own index repeats", context do
+      assert_refused(
+        context,
+        fn ->
+          insert_trip("a", street: "Main")
+          insert_trip("b", street: "Main")
+        end,
+        create_address([street: []], [
+          extract(street: field(:street)),
+          attribute(MyApp.Address, :copy, :string,
+            unique: true,
+            backfill: %Value{term: field(:street)}
+          )
+        ]),
+        ~s{found 1 duplicate key in "my_app_address" over ("copy") - a unique index cannot be } <>
+          "built while rows repeat a key - update the rows or drop the unique declaration"
+      )
+    end
+
+    test "refuses a value over the bound of a computed add's own index", context do
+      assert_refused(
+        context,
+        fn -> insert_trip("a", street: random_text(3000)) end,
+        create_address([street: []], [
+          extract(street: field(:street)),
+          attribute(MyApp.Address, :copy, :string,
+            unique: true,
+            backfill: %Value{term: field(:street)}
+          )
+        ]),
+        ~s(the backfill of column "copy" on table "my_app_address" writes values breaking the ) <>
+          "attribute's declared rules: must hold at most 2692 bytes (the most its unique index can carry) (1 row) - " <>
+          "change the expression or the rule"
+      )
+    end
+
+    test "never builds one the file drops again", %{scratch: scratch} = context do
+      street = random_text(3000)
+
+      ops =
+        create_address([street: [], city: []], [
+          extract(street: field(:street), city: field(:city)),
+          add_unique(MyApp.Address, [:street, :city]),
+          %{op: :delete_unique, entity: MyApp.Address, fields: [:street, :city], line: 9}
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: street, city: "Oslo")
+
+        assert apply_file(context, ops) == :ok
+        assert pointed(["street"]) == [{"a", [street]}]
+        assert index_columns("my_app_address") == ["id"]
+      end)
+    end
+  end
+
+  describe "run/3, a declared default written when a field turns required below a create" do
+    setup do
+      [default: random_text(2800)]
+    end
+
+    test "is refused over the bound of a key standing there", %{default: default} = context do
+      ops =
+        [optional: true, default: default]
+        |> long_default_ops()
+        |> Enum.map(fn
+          %{op: :add_relationship} = op ->
+            put_in(op.opts[:backfill], create(street: field(:street), note: field(:city)))
+
+          op ->
+            op
+        end)
+
+      assert_refused(context, &insert_main_trip/0, ops, long_default_message())
+    end
+
+    test "is refused as the create writes it when the create leaves the field out",
+         %{default: default} = context do
+      ops = long_default_ops(optional: true, default: default)
+
+      assert_refused(
+        context,
+        &insert_main_trip/0,
+        ops,
+        ~s(the backfill of column "note" on table "my_app_address" writes values breaking the ) <>
+          "attribute's declared rules: must hold at most 1335 bytes (the most its unique index " <>
+          "can carry) (1 row) - change the expression or the rule"
+      )
+    end
+
+    test "is refused before anything applies when an op below the create sets it",
+         %{default: default} = context do
+      ops = long_default_ops([optional: true], default: default)
+
+      expected_msg =
+        ~r/the default of :note on MyApp.Address \(line 9\) holds .* must hold at most 1335 bytes/
+
+      route(context.scratch, fn ->
+        assert_raise Hologram.CompileError, expected_msg, fn -> apply_file(context, ops) end
+      end)
+    end
+
+    test "passes when no row holds nil there", %{default: default, scratch: scratch} = context do
+      ops = long_default_ops(optional: true, default: default)
+
+      route(scratch, fn -> assert apply_file(context, ops) == :ok end)
+    end
+
+    test "passes when it fits the key", %{scratch: scratch} = context do
+      ops = long_default_ops(optional: true, default: random_text(1335))
+
+      route(scratch, fn ->
+        insert_main_trip()
+
+        assert apply_file(context, ops) == :ok
+      end)
+    end
+
+    defp insert_main_trip, do: insert_trip("a", street: "Main")
+
+    defp long_default_message do
+      "the default of :note on MyApp.Address holds 2800 bytes, and the rows holding nil can't " <>
+        ~s{take it as the attribute turns required - the unique key over ("city", "note") } <>
+        "carries at most 1335 bytes of it - shorten the default, keep the attribute " <>
+        "optional: true, or drop the unique declaration before making it required"
+    end
+
+    # The rename keeps the ops below it apart, so the key stands where the default is written.
+    defp long_default_ops(note_opts, changes \\ []) do
+      later_ops = [
+        change_attribute(MyApp.Address, :note, Keyword.put(changes, :optional, false)),
+        %{op: :rename_attribute, entity: MyApp.Address, from: :street, to: :road, line: 8},
+        %{op: :delete_unique, entity: MyApp.Address, fields: [:city, :note], line: 9},
+        change_attribute(MyApp.Address, :note, default: nil)
+      ]
+
+      create_address(
+        [street: [], city: [optional: true], note: note_opts],
+        [add_unique(MyApp.Address, [:city, :note]), extract(street: field(:street))] ++
+          later_ops
+      )
+    end
+  end
+
+  # Past what PostgreSQL's compression could bring under an index entry's size.
+  defp random_text(size) do
+    size
+    |> :crypto.strong_rand_bytes()
+    |> Base.encode64()
+    |> binary_part(0, size)
+  end
+end

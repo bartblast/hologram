@@ -74,8 +74,6 @@ defmodule Hologram.Migration.Renderer do
     # before it, so the chunks skip that check. They keep the others, which hold per chunk.
     _validated_model = Model.fold(pre_model, logical_ops)
 
-    validate_no_creates!(logical_ops)
-
     # Judged here rather than in the fold, which every boot runs over the applied history: a rule
     # that tightens in a later release must not stop a database that already applied the file.
     Check.validate_ops!(logical_ops, pre_model)
@@ -257,6 +255,16 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp fill_target(_op, _next_model), do: nil
+
+  # A relationship declares no default, so a column filled with one is an attribute's.
+  defp filled_member(op, mapping) do
+    {entity_type, entry} =
+      Enum.find(mapping, fn {_entity_type, entry} -> entry.table == op.table end)
+
+    %{source: {:attribute, name}} = Enum.find(entry.columns, &(&1.name == op.column))
+
+    {entity_type, name}
+  end
 
   defp filled_type(%{op: :add_attribute, type: type}, _next_model), do: type
 
@@ -563,7 +571,7 @@ defmodule Hologram.Migration.Renderer do
   # tightens. Not with a type change in the same op - the default holds a new-type value
   # while the column still has the old type, so such a change meets its NULLs unfilled.
   # The op also names the column's companions as they stand here, which the filled rows'
-  # keys go into.
+  # keys go into, and the member, for a refusal of the default.
   defp put_declared_default(
          %{
            op: :alter_column,
@@ -577,7 +585,8 @@ defmodule Hologram.Migration.Renderer do
         Map.merge(op, %{
           default_held: default_held?(op, value, mapping),
           fill: value,
-          fill_companions: companions(mapping, op)
+          fill_companions: companions(mapping, op),
+          fill_member: filled_member(op, mapping)
         })
 
       :none ->
@@ -909,7 +918,7 @@ defmodule Hologram.Migration.Renderer do
 
     fill_op =
       op
-      |> fill_column_op(model, next_model, next_mapping, entry.table, column.name)
+      |> fill_op(model, next_model, next_mapping, entry.table, column.name)
       |> Map.put(:required, not definition.null)
 
     tighten_ops =
@@ -942,7 +951,7 @@ defmodule Hologram.Migration.Renderer do
 
     fill_op =
       op
-      |> fill_column_op(model, next_model, next_mapping, table, column)
+      |> fill_op(model, next_model, next_mapping, table, column)
       |> Map.merge(%{
         companions: companions(next_mapping, %{table: table, column: column}),
         required: true
@@ -966,8 +975,78 @@ defmodule Hologram.Migration.Renderer do
     {physical_ops, next_model}
   end
 
-  defp fill_column_op(op, model, next_model, mapping, table, column) do
-    %{backfill: {:computed, value}, kind: kind, nulls_only: nulls_only} = Value.fill(op, model)
+  defp fill_op(op, model, next_model, mapping, table, column) do
+    case Value.fill(op, model) do
+      %{create: created} = fill ->
+        create_rows_op(op, fill, created, mapping, table, column)
+
+      fill ->
+        fill_column_op(op, fill, next_model, mapping, table, column)
+    end
+  end
+
+  # Each column of the rows made is a fill of the rows holding nil for the read back, which then
+  # asks about the new rows alone.
+  defp create_rows_op(
+         op,
+         fill,
+         %{columns: columns, target: target} = created,
+         mapping,
+         table,
+         ref
+       ) do
+    entry = Map.fetch!(mapping, target)
+    given = Enum.filter(columns, & &1.given)
+
+    %{
+      op: :create_rows,
+      table: table,
+      column: ref,
+      columns: Enum.map(columns, &created_column(&1, op, entry, mapping)),
+      entity: op.entity,
+      entry: entry,
+      enum_uses: Enum.flat_map(columns, &created_enum_uses(&1, op, target, mapping)),
+      fill_target: target,
+      given_sql:
+        if(created.skip_nil, do: render_created(%{created | columns: given}, op, mapping)),
+      line: op.line,
+      mapping: mapping,
+      member: op.name,
+      nulls_only: fill.nulls_only,
+      sort_keys:
+        columns
+        |> Enum.flat_map(&SQL.sort_keys(&1.value, op.entity, mapping))
+        |> Enum.uniq(),
+      sql: render_created(created, op, mapping)
+    }
+  end
+
+  defp created_column(%{kind: kind, member: {name, type, opts}}, op, entry, mapping) do
+    column = Enum.find(entry.columns, &(&1.source == {kind, name}))
+
+    %{
+      column: column.name,
+      companions: companions(mapping, %{table: entry.table, column: column.name}),
+      kind: kind,
+      max_bytes: op.created_max_bytes[name],
+      member: name,
+      nulls_only: true,
+      references: column.references,
+      required: opts[:optional] != true,
+      rules: if(kind == :attribute, do: opts, else: []),
+      table: entry.table,
+      type: type
+    }
+  end
+
+  defp created_enum_uses(%{kind: kind, member: member, value: value}, op, target, mapping) do
+    SQL.enum_uses(value, target, mapping, Value.fill_target(kind, member, op))
+  end
+
+  defp render_created(created, op, mapping), do: SQL.render_created(created, op.entity, mapping)
+
+  defp fill_column_op(op, fill, next_model, mapping, table, column) do
+    %{backfill: {:computed, value}, kind: kind, nulls_only: nulls_only} = fill
 
     {^kind, {_name, type, rules} = member} = Value.fill_member(op, next_model)
     target = Value.fill_target(kind, member, op)
@@ -1167,7 +1246,8 @@ defmodule Hologram.Migration.Renderer do
   # An index on a table born in this file builds inside the transaction - the table is
   # empty, so the build is instant and the file keeps its all-or-nothing shape. Born means
   # born by the index's position in the file: a table renamed away and recreated under its
-  # old name later in the file still holds its rows where the index meets it.
+  # old name later in the file still holds its rows where the index meets it, and a create
+  # backfill puts rows in the table, so an index below it is like one on a standing table.
   #
   # Any other index builds in the tail, after every op of the file has run, so it has to be
   # the index those ops leave: a rename after it renames the build itself - nothing stands
@@ -1229,22 +1309,14 @@ defmodule Hologram.Migration.Renderer do
     }
   end
 
-  # A sort key an earlier op of this file added is filled only after every op, so a fill ordering
-  # by it has it filled first. Named by the mapping of the fill's chunk, as the database stands
-  # there, since a later rename finds no column under the name the file ends with.
-  defp walk_op(%{op: :fill_column} = op, walked) do
-    fill_op = Map.drop(op, [:enum_uses, :mapping, :sort_keys])
+  # The target holds rows from here on, whatever the op finds to make when it applies.
+  defp walk_op(%{op: :create_rows} = op, walked) do
+    kept = keep_fill(op, walked)
 
-    case Enum.filter(op.sort_keys, &(&1 in walked.added)) do
-      [] ->
-        keep_op(fill_op, walked)
-
-      columns ->
-        companion_fill = %{op: :fill_companions, columns: columns, mapping: op.mapping}
-
-        keep_op(fill_op, keep_op(companion_fill, walked))
-    end
+    %{kept | born: MapSet.delete(kept.born, op.entry.table)}
   end
+
+  defp walk_op(%{op: :fill_column} = op, walked), do: keep_fill(op, walked)
 
   defp walk_op(%{op: :rename_column} = op, walked) do
     pending =
@@ -1300,6 +1372,23 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp walk_op(op, walked), do: keep_op(op, walked)
+
+  # A sort key an earlier op of this file added is filled only after every op, so a fill ordering
+  # by it has it filled first. Named by the mapping of the fill's chunk, as the database stands
+  # there, since a later rename finds no column under the name the file ends with.
+  defp keep_fill(op, walked) do
+    fill_op = Map.drop(op, [:enum_uses, :mapping, :sort_keys])
+
+    case Enum.filter(op.sort_keys, &(&1 in walked.added)) do
+      [] ->
+        keep_op(fill_op, walked)
+
+      columns ->
+        companion_fill = %{op: :fill_companions, columns: columns, mapping: op.mapping}
+
+        keep_op(fill_op, keep_op(companion_fill, walked))
+    end
+  end
 
   defp keep_op(op, walked), do: %{walked | transactional: [op | walked.transactional]}
 
@@ -1401,19 +1490,6 @@ defmodule Hologram.Migration.Renderer do
     error in Hologram.CompileError ->
       validate_recreated_targets_free!(model, chunk, created_later)
       raise_apart!(cuts, Exception.message(error))
-  end
-
-  # A create backfill lowers and validates, but nothing applies it yet.
-  defp validate_no_creates!(logical_ops) do
-    for op <- logical_ops,
-        {:ok, %Value{term: {:create, _pairs}}} <- [Value.fetch_backfill(op)] do
-      raise Hologram.CompileError,
-        message:
-          "the backfill of #{inspect(op.name)} on #{inspect(op.entity)} (line #{op.line}) " <>
-            "creates rows, which a migration doesn't apply yet"
-    end
-
-    :ok
   end
 
   defp validate_targets_standing!(model, created_later, cuts) do
