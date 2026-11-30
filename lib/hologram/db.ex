@@ -7,6 +7,7 @@ defmodule Hologram.DB do
   require Logger
 
   alias Hologram.Auth.Context
+  alias Hologram.Component.Derived.QueryCheck
   alias Hologram.DB.Clock
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
@@ -331,12 +332,20 @@ defmodule Hologram.DB do
 
   A query marked with trust/1 is read raw in a session too, signed in or not - the server's own
   authority, the spelling for a read that must see past the acting user's policies.
+
+  While a template or a derived function is being evaluated, the rows hold their server-only
+  attributes as placeholders, and a query filtering or sorting on one raises Hologram.MisuseError,
+  as it does in the browser, since its answer would tell what the value is. A trusted query is
+  treated the same.
   """
   @spec read(module | Query.t()) :: list(Entity.t()) | Entity.t() | integer | nil
   def read(query) do
     term = Stage.normalize(query)
 
     assert_not_sourced!(term)
+
+    rendering? = Context.rendering?()
+    if rendering?, do: assert_no_server_only_references!(term)
 
     result =
       if term.trust or not Context.session?() do
@@ -345,7 +354,7 @@ defmodule Hologram.DB do
         QueryRunner.run_policied(term, mapping(), Context.actor_user_id())
       end
 
-    if Context.rendering?() do
+    if rendering? do
       Entity.strip_server_only_deep(result)
     else
       result
@@ -1029,6 +1038,18 @@ defmodule Hologram.DB do
       end
 
     Supervisor.init(children, strategy: :one_for_one)
+  end
+
+  # Which rows a filter keeps and the order a sort gives tell the value the rows' placeholders hide,
+  # so the query is refused rather than its result stripped.
+  #
+  # WARNING: must match the message of the client's DB.read (elixir/hologram/db.mjs).
+  defp assert_no_server_only_references!(term) do
+    if refusal = QueryCheck.server_only_refusal(term) do
+      raise MisuseError, message: "DB.read can't answer the query: it #{refusal}"
+    end
+
+    :ok
   end
 
   # A derived field's query reads a set reached from a row of its owning type, and compares with

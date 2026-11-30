@@ -12,11 +12,15 @@ defmodule Hologram.DBReadTest do
   alias Hologram.Query.Placeholder
   alias Hologram.Query.Stage
   alias Hologram.Test.Fixtures.Entity.Module14
+  alias Hologram.Test.Fixtures.Entity.Module15
+  alias Hologram.Test.Fixtures.Entity.Module16
   alias Hologram.Test.Fixtures.Entity.Module2
+  alias Hologram.Test.Fixtures.Entity.Module25
   alias Hologram.Test.Fixtures.Entity.Module28
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module2, as: PolicyModule2
   alias Hologram.Test.Fixtures.Policy.Module3, as: PolicyModule3
+  alias Hologram.Test.Fixtures.Policy.Module33, as: PolicyModule33
   alias Hologram.Test.Fixtures.Policy.Module6, as: PolicyModule6
 
   defp create_module_2_entity(values) do
@@ -29,11 +33,19 @@ defmodule Hologram.DBReadTest do
     DB.create!(PolicyModule2.new())
   end
 
+  defp create_secret do
+    %{label: "Report", token: "tok_R4mQ"}
+    |> Module15.new()
+    |> DB.create!()
+  end
+
   defp create_user(email) do
     %{email: email}
     |> Module14.new()
     |> DB.create!()
   end
+
+  @server_only_refusal "DB.read can't answer the query: it filters or sorts on server_only attributes (Hologram.Test.Fixtures.Entity.Module15 :token) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows through the trusted backend API."
 
   describe "read/1" do
     # A session's user id may be any string, integer or atom but true and false, and one that isn't
@@ -323,6 +335,107 @@ defmodule Hologram.DBReadTest do
         |> Stage.sourced([:channel, :messages])
         |> DB.read()
       end
+    end
+
+    test "raises on a filter on a server-only attribute while rendering" do
+      create_secret()
+
+      query = filter(Module15, token == "tok_R4mQ")
+
+      assert [%Module15{token: "tok_R4mQ"}] = DB.read(query)
+
+      assert_error MisuseError, @server_only_refusal, fn ->
+        Context.in_render(fn -> DB.read(query) end)
+      end
+    end
+
+    test "raises on a trusted filter on a server-only attribute while rendering" do
+      create_secret()
+
+      query =
+        Module15
+        |> filter(token == "tok_R4mQ")
+        |> trust()
+
+      assert [%Module15{token: "tok_R4mQ"}] = DB.read(query)
+
+      assert_error MisuseError, @server_only_refusal, fn ->
+        Context.in_render(fn -> DB.read(query) end)
+      end
+    end
+
+    test "raises on a count of rows filtered on a server-only attribute while rendering" do
+      create_secret()
+
+      query =
+        Module15
+        |> filter(token == "tok_R4mQ")
+        |> count()
+
+      assert DB.read(query) == 1
+
+      assert_error MisuseError, @server_only_refusal, fn ->
+        Context.in_render(fn -> DB.read(query) end)
+      end
+    end
+
+    test "raises on a sort on a server-only attribute while rendering" do
+      create_secret()
+
+      query = sort(Module15, token)
+
+      assert [%Module15{token: "tok_R4mQ"}] = DB.read(query)
+
+      assert_error MisuseError, @server_only_refusal, fn ->
+        Context.in_render(fn -> DB.read(query) end)
+      end
+    end
+
+    test "raises on a server-only attribute a path leads to while rendering" do
+      query = filter(Module25, g.token == "tok_R4mQ")
+
+      assert DB.read(query) == []
+
+      assert_error MisuseError, @server_only_refusal, fn ->
+        Context.in_render(fn -> DB.read(query) end)
+      end
+    end
+
+    # An include holds no filter of its own, so the term is put together by hand.
+    test "raises on a server-only attribute an included term names while rendering" do
+      query =
+        Module16
+        |> include(secrets)
+        |> Stage.normalize()
+        |> put_in([Access.key!(:include), :secrets, Access.key!(:sort)], [{:token, :asc}])
+
+      assert DB.read(query) == []
+
+      assert_error MisuseError, @server_only_refusal, fn ->
+        Context.in_render(fn -> DB.read(query) end)
+      end
+    end
+
+    test "reads a query naming no server-only attribute while rendering" do
+      create_secret()
+
+      [entity] = Context.in_render(fn -> DB.read(filter(Module15, label == "Report")) end)
+
+      assert entity.label == "Report"
+      assert Entity.server_only?(entity.token)
+    end
+
+    test "reads a type whose read rule names a server-only attribute while rendering" do
+      vault =
+        %{code: "s3cret", public: true}
+        |> PolicyModule33.new()
+        |> DB.create!()
+
+      [entity] =
+        as_user(nil, fn -> Context.in_render(fn -> DB.read(PolicyModule33) end) end)
+
+      assert entity.id == vault.id
+      assert Entity.server_only?(entity.code)
     end
   end
 

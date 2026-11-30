@@ -256,4 +256,42 @@ defmodule Hologram.Component.Derived.QueryCheckTest do
                  "through the backend API in a command."
     end
   end
+
+  describe "server_only_refusal/1" do
+    test "passes a query naming no server-only attribute" do
+      term =
+        Entity15
+        |> filter(label == "shown")
+        |> sort(label)
+        |> Stage.normalize()
+
+      assert server_only_refusal(term) == nil
+    end
+
+    test "passes a type declaring no allow lines" do
+      assert server_only_refusal(Stage.normalize(Entity1)) == nil
+    end
+
+    test "passes a claim of trust" do
+      term =
+        Entity15
+        |> filter(label == "shown")
+        |> trust()
+        |> Stage.normalize()
+
+      assert server_only_refusal(term) == nil
+    end
+
+    test "refuses a server-only attribute in a query claiming trust" do
+      term =
+        Entity15
+        |> filter(token == "x")
+        |> trust()
+        |> Stage.normalize()
+
+      assert server_only_refusal(term) ==
+               "filters or sorts on server_only attributes (Hologram.Test.Fixtures.Entity.Module15 :token)" <>
+                 @server_only_tail
+    end
+  end
 end
