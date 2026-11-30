@@ -691,6 +691,33 @@ describe("Tabs", () => {
       assert.isFalse(clearing.called);
     });
 
+    // What sends a follower that holds other rows at the same place back to the store.
+    it("names the write its repair made in the state it posts", async () => {
+      const posting = sinon.stub(Tabs, "post");
+
+      Tabs.postState.restore();
+
+      repairing.callsFake(async () => {
+        Durability.writeId = "write-2";
+
+        return false;
+      });
+
+      Durability.writeId = "write-1";
+      SyncStream.syncCursor = "place-1";
+
+      await succeed(nextGroup());
+
+      const states = posting.args
+        .map(([message]) => message)
+        .filter((message) => message.kind === "state");
+
+      assert.deepStrictEqual(
+        states.map(({cursor, writeId}) => ({cursor, writeId})),
+        [{cursor: "place-1", writeId: "write-2"}],
+      );
+    });
+
     // The store goes, because it is dated by a place this tab does not have - but what is on the
     // screens does not. Every tab of the group keeps showing what it showed until the fill this
     // asks for says which of those rows are still this browser's.
@@ -2437,7 +2464,7 @@ describe("Tabs", () => {
         Tabs.receive(state("place-3"));
         await waitForEventLoop();
 
-        sinon.assert.calledOnceWithExactly(reading, "place-1");
+        sinon.assert.calledOnceWithExactly(reading, "place-1", null);
 
         // What the stream vouched for goes, and the store's rows come in as the store holds them -
         // over what the page carried too, since the place taken up is the store's.
@@ -2465,6 +2492,40 @@ describe("Tabs", () => {
         assert.isTrue(rendering.calledOnce);
         sinon.assert.calledOnce(LocalDatabase.markAllSynced);
       });
+
+      // The leader can have repaired the store over a frame naming no place that nobody was told of,
+      // which leaves the place standing. A leader whose store has no write names null.
+      for (const named of ["write-2", null]) {
+        it(`takes up the store when the group's state names another write at its own place (named: ${named})`, async () => {
+          const reading = sinon.stub(Durability, "readBase").resolves({
+            cursor: "place-1",
+            owner: null,
+            records: [record("t-stored", "stored")],
+            writeId: "write-3",
+          });
+
+          Durability.writeId = "write-1";
+
+          await follow();
+
+          Tabs.receive(state("place-1", {writeId: named}));
+          await waitForEventLoop();
+
+          sinon.assert.calledOnceWithExactly(reading, "place-1", "write-1");
+
+          assert.isNull(LocalDatabase.baseRow("MyApp.Task", "t-vouched"));
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseRow("MyApp.Task", "t-stored"),
+            {id: "t-stored", title: "stored"},
+          );
+
+          assert.equal(SyncStream.syncCursor, "place-1");
+
+          // The store's, which can be ahead of the state's.
+          assert.equal(Durability.writeId, "write-3");
+        });
+      }
 
       // The store's rows were written with its point, which can be behind the one this tab heard.
       it("takes up the store's final point and the numbers its rows wait for", async () => {
@@ -2548,7 +2609,7 @@ describe("Tabs", () => {
         Tabs.receive(state("place-2"));
         await waitForEventLoop();
 
-        sinon.assert.calledOnceWithExactly(reading, null);
+        sinon.assert.calledOnceWithExactly(reading, null, null);
         assert.equal(SyncStream.syncCursor, "place-2");
 
         assert.deepStrictEqual(
@@ -3449,13 +3510,40 @@ describe("Tabs", () => {
         sinon.assert.calledOnce(LocalDatabase.markAllSynced);
       });
 
+      it("takes a state naming its own place and write without reading the store", async () => {
+        const reading = sinon.stub(Durability, "readBase");
+
+        Durability.writeId = "write-1";
+
+        await follow();
+
+        Tabs.receive(state("place-1", {writeId: "write-1"}));
+
+        assert.isFalse(reading.called);
+        sinon.assert.calledOnce(LocalDatabase.markAllSynced);
+      });
+
+      // From a tab of an earlier build, which knows of no writes.
+      it("judges a state naming no write by its place alone", async () => {
+        const reading = sinon.stub(Durability, "readBase");
+
+        Durability.writeId = "write-1";
+
+        await follow();
+
+        Tabs.receive(state("place-1"));
+
+        assert.isFalse(reading.called);
+        assert.equal(Durability.writeId, "write-1");
+      });
+
       // The leader is starting over, and the start-over that follows says so.
       it("takes a state naming no place without reading the store", async () => {
         const reading = sinon.stub(Durability, "readBase");
 
         await follow();
 
-        Tabs.receive(state(null));
+        Tabs.receive(state(null, {writeId: "write-2"}));
 
         assert.isFalse(reading.called);
         assert.equal(SyncStream.syncCursor, "place-1");

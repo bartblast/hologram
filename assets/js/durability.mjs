@@ -106,6 +106,7 @@ export default class Durability {
   // The id of the last write of the stored rows that this tab's own rows take in, or null when it
   // knows of none. Every frame written down gives the stored rows a fresh id, in the frame's own
   // transaction, also one naming no place, which changes the rows and leaves the place standing.
+  // Two sides hold the same rows when both the place and the id match.
   static writeId = null;
 
   static #db = null;
@@ -706,8 +707,11 @@ export default class Durability {
   // writable per user: they say what the server's rows hold, and a later fill brings those rows.
   // Whenever the rows do go down, the marks go down with them.
   //
-  // The rows go down under a fresh write id (see writeId). This tab's moves before the transaction
-  // is even created, so a message made in the same turn names this frame's (see SyncStream.tell).
+  // The rows go down under a fresh write id (see writeId), whether or not the frame names a place: a
+  // tab that closes before telling the group of the frame leaves a store whose place can be the one
+  // every other tab holds, and only the id says its rows are others (see repair). This tab's id moves
+  // before the transaction is even created, so a message made in the same turn names this frame's
+  // (see SyncStream.tell).
   static persistFrame(
     records,
     cursor,
@@ -898,19 +902,21 @@ export default class Durability {
   }
 
   // The rows the store holds and the place they stand at, read again after the load - for a tab
-  // that follows and hears the group name a place it does not hold. The tab that led can have
-  // brought the store somewhere this tab never followed it to (see repair), and the store is the
-  // one record of where that is, and of the rows that stand there.
+  // that follows and hears the group name a place or a write it does not hold. The tab that led can
+  // have brought the store somewhere this tab never followed it to (see repair), and the store is
+  // the one record of where that is, and of the rows that stand there.
   //
-  // Given the place the tab holds, so the rows are read only when they can be other than the ones
-  // it has. A place is only ever written with its rows, in one transaction, and the rows under a
-  // place that stands change only through frames every tab of the group hears in order - so the
-  // same place is taken for the same rows, which is the equality repair rests on too. A store
-  // holding no place has no rows to take up: they are a fill that never finished, which is why a
-  // restore refuses them. Answers the stored place, with every stored record, or with
-  // `records: null` when the place is the given one or there is none - and the user the store
-  // belongs to, since one store serves every user of the browser, each in a group of their own.
-  // The records come with how far the numbers they hold are final, which is written with the place.
+  // Given the place and the write id the tab holds, so the rows are read only when they can be other
+  // than the ones it has. A place is only ever written with its rows, in one transaction, and the
+  // rows under a place that stands change only with the id - so the same place and the same id are
+  // the same rows, which is the equality repair rests on too. The place alone is not: a frame naming
+  // none changes the rows under it, and the tab that stored one can have closed before telling
+  // anyone. A store holding no place has no rows to take up: they are a fill that never finished,
+  // which is why a restore refuses them. Answers the stored place and write id, with every stored
+  // record, or with `records: null` when both are the given ones or there is no place - and the user
+  // the store belongs to, since one store serves every user of the browser, each in a group of their
+  // own. The records come with how far the numbers they hold are final, which is written with the
+  // place.
   //
   // With the rows comes what the queue records as landed, batch by batch: a stored frame can
   // have landed a batch this tab holds unlanded, and promoted again over rows that already hold
@@ -922,7 +928,7 @@ export default class Durability {
   // A READ, like queuedBatches: not counted as work in flight, and one that fails answers nothing
   // rather than tearing the storage down. So does memory mode, where there is nothing to read.
   // Whatever goes wrong, it answers: a tab waits on it before it hears its group again.
-  static async readBase(cursor) {
+  static async readBase(cursor, writeId = null) {
     if (Durability.mode === "memory") {
       return null;
     }
@@ -938,22 +944,25 @@ export default class Durability {
 
         const meta = transaction.objectStore(META);
 
-        // Requests on one transaction answer in the order they were made, so the owner is in by the
+        // Requests on one transaction answer in the order they were made, so the rest is in by the
         // time the place's callback runs.
         const owned = meta.get("actorUserId");
         const final = meta.get("finalSeq");
+        const written = meta.get("write");
         const stored = meta.get("cursor");
 
         owned.onerror = () => reject(owned.error);
         final.onerror = () => reject(final.error);
+        written.onerror = () => reject(written.error);
         stored.onerror = () => reject(stored.error);
 
         stored.onsuccess = () => {
           const owner = owned.result ?? null;
           const place = stored.result ?? null;
+          const write = written.result ?? null;
 
-          if (place === cursor || place === null) {
-            resolve({cursor: place, owner, records: null});
+          if (place === null || (place === cursor && write === writeId)) {
+            resolve({cursor: place, owner, records: null, writeId: write});
 
             return;
           }
@@ -974,6 +983,7 @@ export default class Durability {
                   })),
                   owner,
                   records: records ?? [],
+                  writeId: write,
                 }),
               reject,
             );
@@ -987,8 +997,8 @@ export default class Durability {
     }
   }
 
-  // The store brought to what this tab holds in memory, where the two name different places - what
-  // a tab does on taking the lead of its group.
+  // The store brought to what this tab holds in memory, where the two name different places or
+  // different writes - what a tab does on taking the lead of its group.
   //
   // Why they can differ: the tab that led before wrote things down before telling the group of
   // them, so a tab closed between the two leaves the store ahead of what every other tab heard. A
@@ -997,8 +1007,17 @@ export default class Durability {
   // leads after another tab's repair. Either way the rows memory holds are written whole, with the
   // place they stand at, in one transaction, and the server sends what follows that place again.
   //
-  // Only where they differ. A place is a string, so equal places mean the store already holds
-  // exactly what the memory does, and nothing is written - which is the usual case.
+  // Only where they differ. Places and write ids are strings, so a place and an id both equal mean
+  // the store already holds exactly what the memory does, and nothing is written - which is the
+  // usual case. Equal places alone don't: a frame naming no place that the tab that led before told
+  // nobody of left the place standing. The server sends what follows that place with no word of a
+  // row this tab doesn't hold, so a row such a frame stored would stay in the store for good.
+  //
+  // A rewrite goes down under a fresh id rather than this tab's own: a tab that read a store ahead
+  // of the messages it then replayed holds an id that names fewer rows than it has. And with a
+  // fresh id every tab that holds other rows at the same place takes up the store (see
+  // Tabs.#takeState). The id is made at the call, ahead of the id of any frame stored while this
+  // runs, whose write lands after it and whose id this tab keeps.
   //
   // And never over a store naming NO place, which this tab cannot tell from a clear ahead: a
   // start-over the tab that led wrote down and closed before telling anyone of (see Tabs.post).
@@ -1022,6 +1041,9 @@ export default class Durability {
   // Over this user's store it takes up the current claim, since it leaves the store matching this
   // tab, or starts over from it.
   static async repair(records, cursor, finalSeq = null) {
+    const held = Durability.writeId;
+    const writeId = Utils.uuidv7();
+
     let placeless = false;
 
     await Durability.#write([ENTITIES, META], (transaction) => {
@@ -1031,6 +1053,8 @@ export default class Durability {
       Durability.#whileOwned(
         transaction,
         () => {
+          // Asked for first, so it is in by the time the place's callback runs.
+          const written = meta.get("write");
           const stored = meta.get("cursor");
 
           stored.onsuccess = () => {
@@ -1042,7 +1066,7 @@ export default class Durability {
               return;
             }
 
-            if (place === cursor) {
+            if (place === cursor && (written.result ?? null) === held) {
               return;
             }
 
@@ -1053,8 +1077,13 @@ export default class Durability {
             }
 
             meta.put(cursor, "cursor");
+            meta.put(writeId, "write");
             Durability.#putFinal(meta, finalSeq);
             Durability.#putClock(meta);
+
+            if (Durability.writeId === held) {
+              Durability.writeId = writeId;
+            }
           };
         },
         {settlesStore: true},
@@ -1665,7 +1694,8 @@ export default class Durability {
   }
 
   // What is stored ON BEHALF OF THE SERVER, gone: the rows, the place they are dated at and the id
-  // of their last write. Shared by the resync path, which means it deliberately, and by the failure path, which has no choice.
+  // of their last write. Shared by the resync path, which means it deliberately, and by the failure
+  // path, which has no choice.
   //
   // The queue is deliberately not touched by either. A batch waiting to go out is this browser's
   // own work rather than a copy of the server's, so neither the server replacing what it says nor
