@@ -135,7 +135,9 @@ defmodule Hologram.DB do
   value in an entity sent to the browser, counts as not set: the server writes it as its declared
   default, or as nil with none, and the policies and the checks above see that value there, as does
   the returned entity. In the browser, which doesn't know the default, the returned entity keeps the
-  placeholder.
+  placeholder. While a template or a derived function is being evaluated, the returned entity holds
+  the placeholder in every server-only attribute. A refused write still tells something about the
+  values, like a uniqueness error that says one is taken.
 
   Misuse raises rather than returning - a role grant, which is written only through
   grant_role/revoke_role, a job, which is created through Job.create/2, and
@@ -337,7 +339,8 @@ defmodule Hologram.DB do
   While a template or a derived function is being evaluated, the rows hold their server-only
   attributes as placeholders, and a query filtering or sorting on one raises Hologram.MisuseError,
   as it does in the browser, since its answer would tell what the value is. A trusted query is
-  treated the same.
+  treated the same. Read in init/3 or a command for the real values. Hologram.Entity.ServerOnly lists
+  what this doesn't cover.
   """
   @spec read(module | Query.t()) :: list(Entity.t()) | Entity.t() | integer | nil
   def read(query) do
@@ -466,7 +469,9 @@ defmodule Hologram.DB do
   Runs only on the server: a page whose client code reaches it fails the build. Call it from a
   command, a job, a seed or a script, and hand an action what the client needs. A row is not an
   entity, so nothing strips server-only attribute values from it - a selected `password_hash` put
-  in state reaches the client. Select what the client may see.
+  in state reaches the client. Select what the client may see. That's also why it raises while a
+  template or a derived function is being evaluated. Run it in init/3 or a command, and pass the
+  template what it may show.
 
   The one option is `timeout:`, the milliseconds the statement may run as a positive integer up
   to 2_147_483_647, the largest PostgreSQL accepts, or `:infinity` - fifteen seconds by default.
