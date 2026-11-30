@@ -718,10 +718,12 @@ defmodule Hologram.Sync.Session do
     told =
       tell_part(state, part, trust_held?: false, keep_salt: context.keep_salt, tell_final?: false)
 
+    chunk_settled = settle(settled, part, state.pot, told.pot)
+
     # A type read again is settled whole: every row of it the user may read went out, and the
     # session takes the client to hold exactly those.
     reread_settled =
-      Enum.reduce(part.whole_types, settle(settled, part, state.pot), fn entity_type, acc ->
+      Enum.reduce(part.whole_types, chunk_settled, fn entity_type, acc ->
         Held.add(acc, entity_type, Held.ids(told.pot.held, entity_type))
       end)
 
@@ -777,23 +779,28 @@ defmodule Hologram.Sync.Session do
     }
   end
 
-  # What a chunk settled, given what the session took the client to hold before it: every row the
-  # user may read is handed over whole, every held row it checked that the user may not is
-  # dropped, and every other row it may have moved out of the user's reach is told by hash, or by
-  # id when the client's own batch created it.
-  defp settle(settled, part, pot) do
+  # What a chunk settled, given what the session took the client to hold before it and once it is
+  # told: every row the user may read is handed over whole, bar one of a lazy type the client doesn't
+  # hold, which is left to the chunk holding its creation by the client's own batch. Every held row
+  # the chunk checked that the user may not read is dropped, and every other row it may have moved
+  # out of the user's reach is told by hash, or by id when the client's own batch created it.
+  defp settle(settled, part, pot, told_pot) do
     Enum.reduce(part.checked, settled, fn {entity_type, packed_ids}, acc ->
       {held, _not_held} = Held.split(pot.held, entity_type, packed_ids)
 
-      readable_ids =
+      {sent_ids, unsent_ids} =
         part.readable
         |> Map.get(entity_type, %{})
         |> Map.keys()
+        |> Enum.split_with(&Held.member?(told_pot.held, entity_type, &1))
+
+      unsent = MapSet.new(unsent_ids)
 
       moved_ids =
         part.moved
         |> Map.get(entity_type, "")
         |> PackedIds.unpack()
+        |> Enum.reject(&MapSet.member?(unsent, &1))
 
       # A row the lens keeps from the client was told to drop by this chunk or an earlier one (see
       # `hold_withheld/3`).
@@ -805,7 +812,7 @@ defmodule Hologram.Sync.Session do
       Held.add(
         acc,
         entity_type,
-        readable_ids ++ PackedIds.unpack(held) ++ moved_ids ++ withheld_ids
+        sent_ids ++ PackedIds.unpack(held) ++ moved_ids ++ withheld_ids
       )
     end)
   end

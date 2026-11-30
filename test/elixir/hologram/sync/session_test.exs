@@ -1221,6 +1221,62 @@ defmodule Hologram.Sync.SessionTest do
     end
   end
 
+  # Every chunk reads the rows after the whole gap, so an earlier chunk can find a row whose creation
+  # a later one holds.
+  describe "start_link/1 - coming back to rows the client created" do
+    setup do
+      put_app_env(:sync, rows_per_frame: 1)
+      page_types(%{})
+
+      :ok
+    end
+
+    defp come_back(gap, entity_type) do
+      session = start_session!(gap: gap, replica_id: @replica_id, synced_types: [entity_type])
+      deltas = await_fill()
+
+      {deltas, Held.ids(:sys.get_state(session).pot.held, entity_type)}
+    end
+
+    test "hands over a row of a lazy type an earlier chunk checked and didn't hand over" do
+      %{id: id} =
+        %{name: "shoes"}
+        |> LazyModule.new()
+        |> DB.create!()
+
+      own_ref = ref(@replica_id, 4)
+
+      gap = [
+        logged(:patch_entity, LazyModule, id, %{"name" => "shoes"}, 301),
+        logged(:put_entity, LazyModule, id, %{"name" => "shoes"}, 302, own_ref)
+      ]
+
+      {deltas, held_ids} = come_back(gap, LazyModule)
+
+      assert [%{data: %{"$own": true}, id: ^id, op: :put_entity}] = deltas
+      assert held_ids == [id]
+    end
+
+    test "hands over a row of a lazy type an earlier chunk took as moved and didn't hand over" do
+      %{id: id} =
+        %{name: "shoes"}
+        |> LazyModule.new()
+        |> DB.create!()
+
+      own_ref = ref(@replica_id, 4)
+
+      gap = [
+        logged(:put_entity, LazyModule, id, %{"name" => "shoes"}, 301),
+        logged(:put_entity, LazyModule, id, %{"name" => "shoes"}, 302, own_ref)
+      ]
+
+      {deltas, held_ids} = come_back(gap, LazyModule)
+
+      assert [%{data: %{"$own": true}, id: ^id, op: :put_entity}] = deltas
+      assert held_ids == [id]
+    end
+  end
+
   describe "start_link/1 - coming back to a type-wide grant" do
     setup do
       user =
