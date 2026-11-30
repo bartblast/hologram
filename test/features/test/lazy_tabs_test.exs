@@ -20,14 +20,6 @@ defmodule HologramFeatureTests.LazyTabsTest do
 
   defp create_shoes(category, names), do: Enum.map(names, &create_shoe(category, &1))
 
-  defp leader?(session) do
-    script_result(session, "return globalThis.Hologram.durability.leader();")
-  end
-
-  defp await_leader(session) do
-    await_script(session, "return globalThis.Hologram.durability.leader();")
-  end
-
   # Opens the running shoes and waits until the browser stored the rows on screen, so the session
   # knows which rows it holds and keeps the list and the total current.
   defp visit_leading_tab(session, held_shoes) do
