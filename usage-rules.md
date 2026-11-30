@@ -178,7 +178,7 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - With params: `<Link to={MyPage, id: 123}>text</Link>`.
 - Programmatic navigation from actions: `put_page(component, MyPage)` or `put_page(component, MyPage, id: 123)`.
 - Hologram prefetches pages on `$pointer_down` for near-instant transitions.
-- Navigating to a page loads it fresh from the server. Back/forward restores a page as the user left it, except after a login or logout: then the page renders fresh and its middleware runs. Jumps to a `#fragment` are left to the browser.
+- Navigating to a page loads it fresh from the server. Back/forward restores a page as the user left it, except after a login or logout: then the page renders fresh and its middleware runs. A page is restored only under the URL it was left at, query string included. Moving between entries your own JavaScript pushes for the page on screen leaves it as is. Coming back to one from another page restores the state saved under its URL, or renders fresh. Jumps to a `#fragment` are left to the browser.
 
 ## Forms
 
