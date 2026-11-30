@@ -2006,6 +2006,34 @@ describe("Durability", () => {
       assert.equal(await readMeta("finalSeq"), 12);
     });
 
+    it("leaves the stored final point alone for a frame of the same log naming no place", async () => {
+      LocalDatabase.enterLog("log-1");
+
+      await Durability.open();
+      await Durability.load();
+      await Durability.persistFrame([], "place-1", [], 12);
+      await Durability.persistFrame([], null, [], 20);
+
+      assert.equal(await readMeta("finalSeq"), 12);
+      assert.equal(await readMeta("logId"), "log-1");
+    });
+
+    it("takes the stored final point away for a frame of another log naming no place", async () => {
+      LocalDatabase.enterLog("log-1");
+
+      await Durability.open();
+      await Durability.load();
+      await Durability.persistFrame([], "place-1", [], 12);
+
+      LocalDatabase.enterLog("log-2");
+
+      await Durability.persistFrame([], null, [], null);
+
+      assert.equal(await readMeta("cursor"), "place-1");
+      assert.isUndefined(await readMeta("finalSeq"));
+      assert.equal(await readMeta("logId"), "log-2");
+    });
+
     it("takes the stored final point away for a place told with none", async () => {
       await Durability.open();
       await Durability.load();

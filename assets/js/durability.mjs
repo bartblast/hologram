@@ -750,6 +750,16 @@ export default class Durability {
         if (cursor !== null) {
           meta.put(cursor, "cursor");
           Durability.#putOrDelete(meta, "finalSeq", finalSeq);
+        } else {
+          // Not the stored final point, though, when it's another log's: a reload would read it
+          // beside the log id put below, as if it were of that log.
+          const storedLogId = meta.get("logId");
+
+          storedLogId.onsuccess = () => {
+            if ((storedLogId.result ?? null) !== logId) {
+              meta.delete("finalSeq");
+            }
+          };
         }
 
         Durability.#putOrDelete(meta, "logId", logId);
