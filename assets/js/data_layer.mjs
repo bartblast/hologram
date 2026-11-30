@@ -707,7 +707,17 @@ export default class DataLayer {
       // After the follow above, whose reset would clear it: the store read judges the page's rows
       // by the point its render read at (see LocalDatabase.restore).
       LocalDatabase.noteCarriedPoint(mountData.syncPoint ?? null);
-      Deltas.apply(mountData.syncRows, {insertOnly: true});
+
+      const logId = mountData.syncLogId ?? null;
+
+      // Only while no log is known. A page can be of an older log than the one the tab holds, so a
+      // known log is never left on its word: its rows go in without their numbers. With no log
+      // known, the log entered can be an older page's, and entering another one later forgets it.
+      if (LocalDatabase.logId() === null) {
+        LocalDatabase.enterLog(logId);
+      }
+
+      Deltas.apply(mountData.syncRows, {insertOnly: true, logId});
 
       // A count has no rows behind it, so the rows cannot carry one - the numbers this render
       // answered with travel beside them. They join the ones earlier visits carried rather than

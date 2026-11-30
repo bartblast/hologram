@@ -36,7 +36,8 @@ export default class Deltas {
   // else: a row already held is left alone, one that is filed is remembered as unconfirmed until
   // the stream delivers it, and its numbers past the final point are kept beside the row as shown
   // rather than in it (see LocalDatabase.carryNumbers). The numbers its render hid are held back
-  // like a stream row's. A row held already takes none of them.
+  // like a stream row's. A row held already takes none of them. `logId` beside it is the log the
+  // page named, which says which of its numbers count here.
   //
   // Left alone because what a page carries can be OLDER than what the client holds - a page
   // rendered at one moment lands after the stream delivered a later change to the same row - and
@@ -304,7 +305,7 @@ export default class Deltas {
         return null;
       }
 
-      Deltas.#fileRow(type, LocalDatabase.carryNumbers(type, row));
+      Deltas.#fileRow(type, LocalDatabase.carryNumbers(type, row, opts.logId));
       LocalDatabase.markCarried(type, row.id);
 
       return row.id;

@@ -156,6 +156,11 @@ export default class LocalDatabase {
   // #dropTypeFinals).
   static #typeFinalSeqs = {};
 
+  // The id of the log the final points and the numbers the rows hold come from, or null while it
+  // isn't known. A number compares only with a point of its own log: each log numbers its saves
+  // from the start. Moved in one place (see enterLog).
+  static #logId = null;
+
   // type -> id -> {numbers: {field: number}, shown?: {field: number}, own: boolean} - each number
   // a row came with above the final point, or a page's render hid from a row it carried (see
   // carryNumbers), held back from the row until the point reaches it. The row holds the number it
@@ -401,13 +406,28 @@ export default class LocalDatabase {
   // A held row takes none of the page's numbers, shown or hidden: its values aren't the page's
   // version, a number of which filed under them would pass comparisons their own fails, and the
   // stream brings their own.
-  static carryNumbers(type, row) {
+  //
+  // The log id is the one the page named. The numbers of another log than the one held say nothing
+  // here, so the row keeps neither kind, and a row the stream sends comes with its own. Nor do the
+  // hidden numbers of a page naming no log, while one is held. Its shown ones stay, since a page
+  // naming no log shows numbers only in a test sandbox, where every number is final.
+  static carryNumbers(type, row, logId = null) {
     const filed = Object.assign({}, row);
 
     delete filed[OWN];
     delete filed[WAITING];
 
     if (LocalDatabase.baseRow(type, row.id) !== null) {
+      return filed;
+    }
+
+    if (logId !== null && logId !== LocalDatabase.#logId) {
+      for (const field of SEQUENCE_FIELDS) {
+        if (Object.hasOwn(row, field)) {
+          filed[field] = null;
+        }
+      }
+
       return filed;
     }
 
@@ -424,10 +444,45 @@ export default class LocalDatabase {
       LocalDatabase.#show(type, row.id, field, row[field]);
     }
 
-    LocalDatabase.#holdHidden(type, row.id, row[WAITING] ?? {}, filed);
+    if (logId === LocalDatabase.#logId) {
+      LocalDatabase.#holdHidden(type, row.id, row[WAITING] ?? {}, filed);
+    }
+
     LocalDatabase.#settleEntry(type, row.id);
 
     return filed;
+  }
+
+  // Makes the given log the one the final points and the numbers the rows hold come from. What
+  // another log said is forgotten (see forgetFinal), and so is a point held from a log not known.
+  //
+  // With no log known and no point held, only the numbers waiting beside the rows go, and the own
+  // flags with them: they came from a log not known, so a point of this one can't say whether they
+  // are final. The numbers held as shown stay, whatever brought them. Keeping a page's is safe,
+  // since a page naming no log shows numbers only in a test sandbox, where every number is final.
+  // That doesn't vouch for the ones of a user row or of a stored record.
+  //
+  // Null or undefined names no log, so it enters nothing.
+  static enterLog(logId) {
+    if (
+      logId === null ||
+      logId === undefined ||
+      logId === LocalDatabase.#logId
+    ) {
+      return;
+    }
+
+    if (
+      LocalDatabase.#logId === null &&
+      LocalDatabase.#finalSeq === null &&
+      Object.keys(LocalDatabase.#typeFinalSeqs).length === 0
+    ) {
+      LocalDatabase.#dropHidden();
+    } else {
+      LocalDatabase.forgetFinal();
+    }
+
+    LocalDatabase.#logId = logId;
   }
 
   // How far the numbers the client holds are final, or null when it was told nothing yet.
@@ -435,14 +490,15 @@ export default class LocalDatabase {
     return LocalDatabase.#finalSeq;
   }
 
-  // Forgets how far the numbers are final, the numbers waiting for it and the numbers the rows
-  // hold: the log they came from is gone, and a log claimed again numbers its saves from the start,
-  // so none of them says anything about the numbers that follow. A row kept its number in place of
-  // one that waits, and a stored waiting number is taken up only over an older one, so a number of
-  // the lost log left in a row would stay there past the refill. Each row goes on a copy, since
-  // readers hold the rows they were handed.
+  // Forgets which log the numbers come from, how far they are final, the numbers waiting for it and
+  // the numbers the rows hold: the log they came from is gone, and a log claimed again numbers its
+  // saves from the start, so none of them says anything about the numbers that follow. A row kept
+  // its number in place of one that waits, and a stored waiting number is taken up only over an
+  // older one, so a number of the lost log left in a row would stay there past the refill. Each row
+  // goes on a copy, since readers hold the rows they were handed.
   static forgetFinal() {
     LocalDatabase.#finalSeq = null;
+    LocalDatabase.#logId = null;
     LocalDatabase.#dropTypeFinals();
     LocalDatabase.#waiting = {};
 
@@ -671,6 +727,11 @@ export default class LocalDatabase {
     }
 
     return ids;
+  }
+
+  // The id of the log the numbers held come from, or null while it isn't known.
+  static logId() {
+    return LocalDatabase.#logId;
   }
 
   static isAllSynced() {
@@ -1134,6 +1195,7 @@ export default class LocalDatabase {
     LocalDatabase.#carriedPoint = null;
     LocalDatabase.#facts = {};
     LocalDatabase.#finalSeq = null;
+    LocalDatabase.#logId = null;
     LocalDatabase.#promotedSeqs = new Map();
     LocalDatabase.#storedFactRemovals = [];
     LocalDatabase.#storedOnlyFacts = {};
@@ -1174,6 +1236,17 @@ export default class LocalDatabase {
   // its own marker.
   static #dropTypeFinals() {
     LocalDatabase.#typeFinalSeqs = {};
+  }
+
+  // The numbers waiting beside the rows go, and the ones a page showed stay.
+  static #dropHidden() {
+    for (const [type, entries] of Object.entries(LocalDatabase.#waiting)) {
+      for (const [id, entry] of Object.entries(entries)) {
+        entry.numbers = {};
+
+        LocalDatabase.#settleEntry(type, id);
+      }
+    }
   }
 
   static #dropCountable() {
