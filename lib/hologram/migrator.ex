@@ -10,6 +10,7 @@ defmodule Hologram.Migrator do
   alias Hologram.DB.IndexPlan
   alias Hologram.DB.Introspection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.Preflight
   alias Hologram.DB.Protocol
   alias Hologram.DB.Schema
@@ -117,10 +118,10 @@ defmodule Hologram.Migrator do
   Applies the given migrations to the connected database, one transaction each, and
   returns the model the last of them leaves behind.
 
-  A file's statements and its bookkeeping row commit together, so the record can never
-  disagree with the schema, and a failure leaves the earlier files applied - every
-  inter-file state is a reviewed historical model state, which makes file boundaries the
-  right transaction boundaries. The migration lock is the caller's to hold, and it serializes
+  A file's statements, its bookkeeping row and the model it produces (see
+  `Hologram.DB.ModelHistory`) commit together, so the record can never disagree with the
+  schema, and a failure leaves the earlier files applied - every inter-file state is a reviewed
+  historical model state, which makes file boundaries the right transaction boundaries. The migration lock is the caller's to hold, and it serializes
   the appliers of a deploy: the first node does the work, the rest wait for the lock, then
   re-read the bookkeeping inside their own transaction and find each file already applied.
   Index builds that cannot run inside a transaction follow after the commit, under that same
@@ -449,7 +450,8 @@ defmodule Hologram.Migrator do
   ahead of its change instead and applies - unless the pending files also give the table a
   unique index, and a type change, fill or enum rebuild among them could change keys the
   dropped index would have been asked about (see removed_later?/4). The index repair and
-  the drift check come last.
+  the drift check come last, and then the given model is recorded (see
+  `Hologram.DB.ModelHistory`), also when no file was pending.
 
   The context carries the guard facts (:otp_app, :env) and the marker diagnostics
   (:hologram_version, :timestamp), and may carry :system_upgrades, steps in place of
@@ -845,7 +847,12 @@ defmodule Hologram.Migrator do
     # get.
     Preflight.run!(render.tail, Introspection.schema(), mapping)
 
-    record_applied(version, context.timestamp, Model.hash(render.post_model))
+    model_hash = Model.hash(render.post_model)
+
+    # Under the locks of the file's DDL, unlike the reconciler's: no node writes under the model of a
+    # pending file, since a node records its model before it serves, so no writer holds the row.
+    ModelHistory.record_model(model_hash, render.post_model, context.hologram_version)
+    record_applied(version, context.timestamp, model_hash)
 
     :applied
   end
@@ -1581,7 +1588,7 @@ defmodule Hologram.Migrator do
 
   # The not-covered check is pure, so it runs BEFORE the lock is taken: a deploy whose model
   # never became migrations refuses without first making the fleet queue for the privilege.
-  # Everything after it touches the schema and runs on the locked session - unless a read-only
+  # Everything after it that touches the schema runs on the locked session - unless a read-only
   # look finds nothing to do (see up_to_date?/3), which is every boot of a deploy but the first.
   defp run_migrations(migrations, current_model, context) do
     check_covered!(migrations, current_model)
@@ -1597,7 +1604,9 @@ defmodule Hologram.Migrator do
       end)
     end
 
-    :ok
+    # The files that applied recorded theirs, but with none pending the model can still be new to
+    # the database: another Hologram version can hash the same declarations differently.
+    ModelHistory.record_model(current_model, context.hologram_version)
   end
 
   defp run_locked(migrations, mapping, context) do

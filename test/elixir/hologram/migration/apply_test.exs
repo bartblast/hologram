@@ -19,6 +19,7 @@ defmodule Hologram.Migration.ApplyTest do
   import Hologram.Migrator
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
 
   @context %{
@@ -42,6 +43,10 @@ defmodule Hologram.Migration.ApplyTest do
     Enum.map(rows, fn [version, applied_at] -> {version, applied_at} end)
   end
 
+  defp delete_model_rows do
+    {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."model"|)
+  end
+
   defp migration(version, ops) do
     %{version: version, path: "app/migrations/#{version}.ex", ops: ops}
   end
@@ -60,6 +65,21 @@ defmodule Hologram.Migration.ApplyTest do
     {:ok, %{rows: rows}} = Connection.query(statement, [table])
 
     Enum.map(rows, fn [name] -> name end)
+  end
+
+  defp unique_index do
+    statement = """
+    SELECT "indexname" FROM pg_catalog.pg_indexes
+    WHERE "schemaname" = 'hologram_data' AND "tablename" = 'my_app_task'
+      AND "indexdef" LIKE 'CREATE UNIQUE INDEX%(priority)%'
+    """
+
+    {:ok, %{rows: rows}} = Connection.query(statement)
+
+    case rows do
+      [[name]] -> name
+      [] -> nil
+    end
   end
 
   setup do
@@ -138,6 +158,61 @@ defmodule Hologram.Migration.ApplyTest do
         # context would carry its time.
         assert run(chain, model, @next_context) == :ok
         assert applied_migration_rows() == rows
+      end)
+    end
+
+    # What another Hologram version hashing the same declarations differently would find: every
+    # file applied, and no row under the hash it stamps.
+    test "records the model on a boot with nothing pending", %{
+      chain: chain,
+      model: model,
+      scratch: scratch
+    } do
+      model_hash = Model.hash(model)
+
+      route(scratch, fn ->
+        assert run(chain, model, @context) == :ok
+
+        delete_model_rows()
+
+        assert run(chain, model, %{@next_context | hologram_version: "0.6.0"}) == :ok
+
+        assert ModelHistory.fetch_model(model_hash) ==
+                 {:ok, %{hologram_version: "0.6.0", model: model}}
+      end)
+    end
+
+    # An index the model derives is missing, so the boot has work and takes the lock, with no file
+    # pending.
+    test "records the model on a boot that takes the lock with nothing pending", %{
+      chain: chain,
+      scratch: scratch
+    } do
+      unique =
+        migration("20260814142237", [
+          %{
+            op: :change_attribute,
+            entity: MyApp.Task,
+            name: :priority,
+            changes: [unique: true],
+            line: 3
+          }
+        ])
+
+      unique_chain = Enum.concat(chain, [unique])
+      unique_model = Enum.reduce(unique_chain, Model.empty(), &Model.fold(&2, &1.ops))
+      unique_model_hash = Model.hash(unique_model)
+
+      route(scratch, fn ->
+        assert run(unique_chain, unique_model, @context) == :ok
+
+        {:ok, _result} = Connection.query(~s|DROP INDEX "hologram_data"."#{unique_index()}"|)
+        delete_model_rows()
+
+        assert run(unique_chain, unique_model, @next_context) == :ok
+
+        assert unique_index()
+        assert {:ok, _fetched} = ModelHistory.fetch_model(unique_model_hash)
       end)
     end
 

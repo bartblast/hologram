@@ -1157,7 +1157,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert recorded_model_count() == 0
     end
 
-    test "rolls the run back when the model can't be recorded" do
+    test "keeps the run's schema when the model can't be recorded" do
       context = reconcile_context([Module1])
       reconcile(context)
 
@@ -1170,7 +1170,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert_raise ArgumentError, fn -> reconcile(unstorable_context) end
 
       assert recorded_model_count() == 0
-      assert Introspection.schema() == expected_schema(context)
+      assert Introspection.schema() == expected_schema(unstorable_context)
     end
 
     test "converges relationships, join tables, and indexes" do

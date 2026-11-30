@@ -180,16 +180,16 @@ defmodule Hologram.DB.SchemaReconciler do
   registry does not know fails loudly - hologram_data is model-managed), pre-flight data
   validation (transformations the existing rows cannot follow fail with the ways out
   before any DDL runs), render and apply the DDL, update the managed-object registry from
-  the op stream, refresh the marker (last_reconciled_at, hologram_version), and record the data
-  model the context carries (see `Hologram.DB.ModelHistory`). After the transaction commits,
-  each system table upgrade, each destructive action and each join table rename is logged as
-  one concise line. The context carries :mapping plus the guard facts (:otp_app, :env) and the
-  marker diagnostics (:hologram_version, :timestamp), and optionally :plan, the indexes the model leaves to `Hologram.DB.IndexPlan` - the target
-  holds them beside the model's own, and they go through the same diff, alien check and
-  registry. Without one, the plan is the framework's own lookups'. It may also carry :model, the
-  term of the data model the mapping is derived from, without which none is recorded, and
-  :system_upgrades, steps in place of system_schema_upgrades/0's (see
-  system_schema_version/1).
+  the op stream, and refresh the marker (last_reconciled_at, hologram_version). After the
+  transaction commits, each system table upgrade, each destructive action and each join table
+  rename is logged as one concise line, and the data model the context carries is recorded (see
+  `Hologram.DB.ModelHistory`). The context carries :mapping plus the guard facts (:otp_app, :env)
+  and the marker diagnostics (:hologram_version, :timestamp), and optionally :plan, the indexes the
+  model leaves to `Hologram.DB.IndexPlan` - the target holds them beside the model's own, and they
+  go through the same diff, alien check and registry. Without one, the plan is the framework's own
+  lookups'. It may also carry :model, the term of the data model the mapping is derived from,
+  without which none is recorded, and :system_upgrades, steps in place of
+  system_schema_upgrades/0's (see system_schema_version/1).
 
   In the dev env, every refusal mix holo.db.reset clears names it: those of ensure_managed!/1
   that it clears, a failed system table upgrade, an alien object, a primary key edited by hand
@@ -204,13 +204,14 @@ defmodule Hologram.DB.SchemaReconciler do
 
         status = ensure_managed!(context)
         {ops, upgraded} = with_reset_hint(context, fn -> converge!(context) end)
-        record_model(context)
 
         {%{status: status, ops: ops}, upgraded}
       end)
 
     log_system_upgrades(upgraded)
     log_notable_ops(result.ops, context.mapping)
+
+    record_model(context)
 
     result
   end
@@ -794,6 +795,11 @@ defmodule Hologram.DB.SchemaReconciler do
   end
 
   # A run that changes no schema records too: a model can change without its schema changing.
+  #
+  # Runs after the run's transaction, which holds the locks of its DDL until it ends: recording
+  # waits for a writer that is recording the same model, and that writer can need a table locked
+  # there, so the two would deadlock. A write landing in between records the model itself (see
+  # Hologram.DB.Oplog.append/1).
   defp record_model(%{model: model} = context) do
     ModelHistory.record_model(model, context.hologram_version)
   end

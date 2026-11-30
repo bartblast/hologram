@@ -4,8 +4,11 @@ defmodule Hologram.DB.SchemaReconcilerContentionTest do
   # turns, and the second reads the marker only once it holds the lock, so it finds the first one's
   # upgrade done. That needs commits other sessions see, which the sandboxed suite can't give.
   #
-  # The test holds that lock itself until both wait on it, so they always race: two that ran one
-  # after the other would pass without the lock.
+  # The test of that holds the lock itself until both wait on it, so they always race: two that ran
+  # one after the other would pass without the lock.
+  #
+  # And one VM reconciling while another writes under the same new model: both record the model, and
+  # whichever comes second waits for the first one's transaction.
   #
   # async: false - every test of the tier opens raw sessions beside its scratch connection,
   # several in the contention suites, so the tier's modules run one at a time to keep the
@@ -15,7 +18,9 @@ defmodule Hologram.DB.SchemaReconcilerContentionTest do
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.SchemaReconciler
+  alias Hologram.Entity.Model
   alias Hologram.Test.Fixtures.Entity.Module1
 
   @context %{
@@ -60,6 +65,44 @@ defmodule Hologram.DB.SchemaReconcilerContentionTest do
   end
 
   describe "reconcile/1" do
+    test "holds no table lock while it waits for a writer that is recording its model", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      model = Model.from_modules([Module1])
+      model_hash = Model.hash(model)
+
+      claim_context = reconcile_context([])
+      context = Map.put(claim_context, :model, model)
+
+      table = ~s|"hologram_data"."#{context.mapping[Module1].table}"|
+
+      route(scratch, fn ->
+        SchemaReconciler.reconcile(claim_context)
+
+        {:ok, _result} =
+          Connection.query(~s|ALTER TABLE #{table} ALTER COLUMN "updated_at" DROP NOT NULL|)
+
+        {:ok, reconciler} =
+          Connection.transaction(fn ->
+            ModelHistory.record_model(model, "0.5.0")
+
+            # The run alters the table, and then waits for this transaction's model row.
+            reconciler = start_reconciler(context, scratch_opts)
+            wait_for_blocked_sessions(scratch_opts, 1)
+
+            # Needs the lock the run's DDL took, so it deadlocks if the run still holds it.
+            {:ok, _result} =
+              Connection.query("LOCK TABLE #{table} IN ROW EXCLUSIVE MODE")
+
+            reconciler
+          end)
+
+        assert Task.await(reconciler, 30_000) == :managed
+        assert {:ok, _fetched} = ModelHistory.fetch_model(model_hash)
+      end)
+    end
+
     test "upgrades once across two reconciliations racing for it", %{
       scratch: scratch,
       scratch_opts: scratch_opts

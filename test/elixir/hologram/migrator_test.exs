@@ -10,6 +10,7 @@ defmodule Hologram.MigratorTest do
   alias Hologram.DB.DDL
   alias Hologram.DB.Introspection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.SchemaReconciler
   alias Hologram.DB.SortKey
   alias Hologram.Entity.Model
@@ -69,6 +70,16 @@ defmodule Hologram.MigratorTest do
 
   defp migration(version, ops) do
     %{version: version, path: "app/migrations/#{version}.ex", ops: ops}
+  end
+
+  defp recorded_models do
+    {:ok, %{rows: rows}} = Connection.query(~s|SELECT "hash" FROM "hologram_system"."model"|)
+
+    Map.new(rows, fn [hash] ->
+      {:ok, fetched} = ModelHistory.fetch_model(hash)
+
+      {hash, fetched}
+    end)
   end
 
   defp table_columns(table) do
@@ -200,6 +211,43 @@ defmodule Hologram.MigratorTest do
       {:ok, %{rows: rows}} = Connection.query(statement)
 
       assert rows == [[Model.hash(mid_model)], [Model.hash(post_model)]]
+    end
+
+    test "records the model each file produces" do
+      create =
+        migration("20260813091522", [
+          %{op: :create_entity, entity: MyApp.Task, line: 3},
+          %{
+            op: :add_attribute,
+            entity: MyApp.Task,
+            name: :title,
+            type: :string,
+            opts: [],
+            line: 4
+          }
+        ])
+
+      add =
+        migration("20260813142237", [
+          %{
+            op: :add_attribute,
+            entity: MyApp.Task,
+            name: :priority,
+            type: :integer,
+            opts: [optional: true],
+            line: 3
+          }
+        ])
+
+      mid_model = Model.fold(Model.empty(), create.ops)
+      post_model = Model.fold(mid_model, add.ops)
+
+      apply_pending([create, add], Model.empty(), @context)
+
+      assert recorded_models() == %{
+               Model.hash(mid_model) => %{hologram_version: "0.5.0", model: mid_model},
+               Model.hash(post_model) => %{hologram_version: "0.5.0", model: post_model}
+             }
     end
 
     test "fills the rows that predate a required column with its backfill" do
@@ -645,6 +693,10 @@ defmodule Hologram.MigratorTest do
 
       assert applied_versions() == MapSet.new(["20260813091522"])
       assert "title" in table_columns("my_app_task")
+
+      assert recorded_models() == %{
+               Model.hash(model) => %{hologram_version: "0.5.0", model: model}
+             }
     end
   end
 
