@@ -5,6 +5,13 @@ defmodule Hologram.DB.Config do
 
   alias Hologram.Reflection
 
+  @conversion_statement """
+  SELECT
+    set_config('TimeZone', 'UTC', $1),
+    set_config('DateStyle', 'ISO', $1),
+    set_config('extra_float_digits', '1', $1)
+  """
+
   @default_pool_size 10
 
   @default_port 5432
@@ -50,6 +57,23 @@ defmodule Hologram.DB.Config do
     |> postgrex_opts()
     |> Keyword.merge(overrides)
   end
+
+  @doc """
+  Returns the statement that sets the server settings which decide how PostgreSQL converts
+  between types: the time zone UTC, ISO dates and exact float text. Its parameter is whether they
+  last only for the current transaction.
+
+  The conversions between dates and datetimes follow the time zone, the text of a datetime the
+  time zone and the date style, the text of a date the date style, and the text of a float its
+  extra digits, of which any number above 0 gives the shortest text that reads back as the same
+  float. So does the JSON the server builds, except for the date style, since JSON dates are
+  always ISO.
+
+  The settings win over what the role, the database or the server sets. Run as a statement rather
+  than sent as startup parameters, which PgBouncer refuses when it doesn't know them.
+  """
+  @spec conversion_statement() :: String.t()
+  def conversion_statement, do: @conversion_statement
 
   @doc """
   Logs that the calling connection lost its session to the database, then ends it with
