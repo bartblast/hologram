@@ -739,6 +739,7 @@ defmodule Hologram.ControllerTest do
           page_params: %{key: "value"}
         },
         page_digest: "abcdef1234567890",
+        requested_page: nil,
         self_echoes: [%Component.Action{name: :refresh, params: %{}, target: "page"}],
         sub_receipt_adds: [{:room, "page", "token"}],
         sub_receipt_drops: [{:lobby, "page"}]
@@ -770,6 +771,19 @@ defmodule Hologram.ControllerTest do
                :subReceiptAdds,
                :subReceiptDrops
              ]
+    end
+
+    test "carries the requested page of an error page as a navigation's payload does", %{
+      fields: fields
+    } do
+      requested_page = %{module: Module2, params: %{my_key: "my_value"}}
+      error_page_fields = %{fields | requested_page: requested_page}
+
+      boot_data = build_boot_data(error_page_fields)
+      payload = build_page_data_payload(Map.put(error_page_fields, :tree, []))
+
+      assert fragment_json(boot_data.requestedPage.pageModule) == Serializer.serialize!(Module2)
+      assert Jason.encode!(boot_data.requestedPage) == Jason.encode!(payload.requestedPage)
     end
 
     test "builds the page fields as a navigation's payload does", %{fields: fields} do
@@ -810,6 +824,7 @@ defmodule Hologram.ControllerTest do
           page_params: %{}
         },
         page_digest: "abcdef1234567890",
+        requested_page: nil,
         self_echoes: [%Component.Action{name: :refresh, params: %{}, target: "page"}],
         sub_receipt_adds: [{:room, "page", "token"}],
         sub_receipt_drops: [{:lobby, "page"}],
@@ -870,6 +885,20 @@ defmodule Hologram.ControllerTest do
                :tree,
                :type
              ]
+    end
+
+    test "carries the requested page of an error page", %{fields: fields} do
+      requested_page = %{module: Module2, params: %{my_key: "my_value"}}
+      payload = build_page_data_payload(%{fields | requested_page: requested_page})
+
+      assert %{pageModule: page_module, pageParams: page_params} = payload.requestedPage
+
+      assert fragment_json(page_module) == Serializer.serialize!(Module2)
+      assert fragment_json(page_params) == Serializer.serialize!(%{my_key: "my_value"})
+
+      # The error page itself is still described by the fields of its own.
+      assert fragment_json(payload.pageModule) == Serializer.serialize!(Module1)
+      assert fragment_json(payload.pageParams) == Serializer.serialize!(%{})
     end
 
     # A serialized term is nested in the response as a value, not as a string holding one, so the
@@ -3406,7 +3435,10 @@ defmodule Hologram.ControllerTest do
       assert conn.state == :sent
       assert conn.status == 403
       assert conn.resp_body =~ "ErrorPage1\nstatus = 403"
-      refute conn.resp_body =~ "Module63"
+
+      # The boot data names the requested page, so only the rendered body is checked.
+      [_head, body] = String.split(conn.resp_body, "<body>")
+      refute body =~ "Module63"
 
       assert Plug.Conn.get_resp_header(conn, "content-type") == ["text/html; charset=utf-8"]
     end
@@ -3418,7 +3450,10 @@ defmodule Hologram.ControllerTest do
       assert conn.state == :sent
       assert conn.status == 404
       assert conn.resp_body =~ "ErrorPage1\nstatus = 404"
-      refute conn.resp_body =~ "Module64"
+
+      # The boot data names the requested page, so only the rendered body is checked.
+      [_head, body] = String.split(conn.resp_body, "<body>")
+      refute body =~ "Module64"
     end
 
     test "renders the error page for any status when no other one names the status" do
@@ -3487,6 +3522,24 @@ defmodule Hologram.ControllerTest do
                boot_data(conn.resp_body)
 
       assert page_digest == "digest-#{ErrorPage1}"
+    end
+
+    test "carries the requested page in the boot data" do
+      conn = request_page(Module64, "/hologram-test-fixtures-controller-module64/404")
+
+      assert boot_data(conn.resp_body)["requestedPage"] == %{
+               "pageModule" => serialized_term(Module64),
+               "pageParams" => serialized_term(%{status: 404})
+             }
+    end
+
+    test "carries no requested page in the boot data of a page that is not an error page" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module5, :dummy_module_5_digest)
+
+      conn = request_page(Module5, "/hologram-test-fixtures-controller-module5")
+
+      assert %{"pageModule" => _page_module} = boot_data = boot_data(conn.resp_body)
+      refute Map.has_key?(boot_data, "requestedPage")
     end
 
     test "in dev, tells live reload the tab rendered the error page" do
@@ -4986,6 +5039,120 @@ defmodule Hologram.ControllerTest do
                      |> subsequent_page_request_conn()
                      |> handle_subsequent_page_request(Module42)
                    end
+    end
+  end
+
+  describe "handle_subsequent_page_request/2 error pages" do
+    setup do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), ErrorPage1, "digest-#{ErrorPage1}")
+      ETS.put(ChunkRegistryStub.ets_table_name(), {:page, ErrorPage1}, ["DDDDDDDD"])
+
+      stub_page_module_resolver([], %{403 => ErrorPage1, 404 => ErrorPage1})
+    end
+
+    test "describes the error page as data, with the status the page's middleware set" do
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module63?status=403"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module63)
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert conn.halted
+      assert conn.state == :sent
+      assert conn.status == 403
+
+      assert Plug.Conn.get_resp_header(conn, "content-type") == [
+               "application/json; charset=utf-8"
+             ]
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == ["true"]
+
+      assert response["type"] == "page"
+      assert response["pageModule"] == serialized_term(ErrorPage1)
+      assert response["pageParams"] == serialized_term(%{status: 403})
+
+      assert Jason.encode!(response["tree"]) =~ "ErrorPage1\\nstatus = 403"
+    end
+
+    test "describes the error page as data, with the status the page's init/3 set" do
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module64?status=404"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module64)
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert conn.status == 404
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == ["true"]
+
+      assert response["type"] == "page"
+      assert response["pageModule"] == serialized_term(ErrorPage1)
+      assert response["pageParams"] == serialized_term(%{status: 404})
+
+      assert Jason.encode!(response["tree"]) =~ "ErrorPage1\\nstatus = 404"
+    end
+
+    test "carries the digest and the chunks of the error page" do
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module63?status=404"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module63)
+
+      assert %{"chunks" => ["DDDDDDDD"], "pageDigest" => page_digest} =
+               Jason.decode!(conn.resp_body)
+
+      assert page_digest == "digest-#{ErrorPage1}"
+    end
+
+    test "carries the requested page" do
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module63?status=404"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module63)
+
+      assert Jason.decode!(conn.resp_body)["requestedPage"] == %{
+               "pageModule" => serialized_term(Module63),
+               "pageParams" => serialized_term(%{status: 404})
+             }
+    end
+
+    test "carries no requested page for a page that is not an error page" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module4"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module4)
+
+      assert %{"type" => "page"} = response = Jason.decode!(conn.resp_body)
+      refute Map.has_key?(response, "requestedPage")
+    end
+
+    test "describes the error page for an error status set along with a redirect's location" do
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module66"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module66)
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert conn.status == 403
+      assert response["type"] == "page"
+      assert response["pageModule"] == serialized_term(ErrorPage1)
+    end
+
+    test "sends the response as it stands when there is no error page for its status" do
+      stub_page_module_resolver([])
+
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module63?status=404"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module63)
+
+      assert conn.status == 404
+      assert conn.resp_body == ""
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == []
     end
   end
 

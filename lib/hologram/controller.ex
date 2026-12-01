@@ -142,6 +142,9 @@ defmodule Hologram.Controller do
   chunk digests name the chunks the page needs before it mounts (see
   `Hologram.Assets.ChunkRegistry`), which the client loads unless it has them.
 
+  An error page's payload also carries the page that was asked for, its module and params, so the
+  client can ask for that page again rather than for the error page.
+
   Every value but the tree travels in Hologram's term format, as a nested JSON value the client's
   reader walks once the response is parsed, so nothing in the payload is evaluated as code. The
   tree holds only elements, text, comments and the doctype, which is a closed vocabulary with no
@@ -532,6 +535,7 @@ defmodule Hologram.Controller do
             instance_id: renderer_opts[:instance_id],
             mount_data: result.mount_data,
             page_digest: PageDigestRegistry.lookup(result.page_module),
+            requested_page: result.requested_page,
             self_echoes: result.self_echoes,
             sub_receipt_adds: result.sub_receipt_adds,
             sub_receipt_drops: result.sub_receipt_drops
@@ -661,6 +665,7 @@ defmodule Hologram.Controller do
             chunk_digests: result.chunk_digests,
             mount_data: result.mount_data,
             page_digest: PageDigestRegistry.lookup(result.page_module),
+            requested_page: result.requested_page,
             self_echoes: result.self_echoes,
             sub_receipt_adds: result.sub_receipt_adds,
             sub_receipt_drops: result.sub_receipt_drops,
@@ -797,6 +802,7 @@ defmodule Hologram.Controller do
       component_registry: component_registry,
       mount_data: mount_data,
       page_module: page_module,
+      requested_page: nil,
       self_echoes: self_echoes,
       sub_receipt_adds: sub_receipt_adds,
       sub_receipt_drops: sub_receipt_drops,
@@ -813,6 +819,7 @@ defmodule Hologram.Controller do
   # dropped, since the page never mounts.
   defp end_page_lifecycle(
          conn,
+         page_module,
          server_struct,
          terminal_server_struct,
          client_claimed_sub_keys,
@@ -822,6 +829,7 @@ defmodule Hologram.Controller do
       run_error_page_lifecycle(
         conn,
         error_page,
+        page_module,
         server_struct,
         terminal_server_struct,
         client_claimed_sub_keys,
@@ -1029,15 +1037,17 @@ defmodule Hologram.Controller do
   end
 
   # The fields describing a page that the first page's boot data and a navigation's payload share.
+  # Only an error page's carry the requested page.
   defp page_fields(%{
          chunk_digests: chunk_digests,
          mount_data: mount_data,
          page_digest: page_digest,
+         requested_page: requested_page,
          self_echoes: self_echoes,
          sub_receipt_adds: sub_receipt_adds,
          sub_receipt_drops: sub_receipt_drops
        }) do
-    %{
+    fields = %{
       chunks: chunk_digests,
       componentRegistry: serialize_to_fragment(mount_data.component_registry),
       pageDigest: page_digest,
@@ -1047,6 +1057,8 @@ defmodule Hologram.Controller do
       subReceiptAdds: serialize_to_fragment(sub_receipt_adds),
       subReceiptDrops: serialize_to_fragment(sub_receipt_drops)
     }
+
+    put_requested_page(fields, requested_page)
   end
 
   defp process_command_result(command_result, server_struct, default_target) do
@@ -1070,6 +1082,16 @@ defmodule Hologram.Controller do
     Plug.Conn.put_resp_header(conn, "hologram-identity-tag", Session.identity_tag(conn))
   end
 
+  # The page that was asked for when an error page was rendered in its place.
+  defp put_requested_page(fields, nil), do: fields
+
+  defp put_requested_page(fields, %{module: module, params: params}) do
+    Map.put(fields, :requestedPage, %{
+      pageModule: serialize_to_fragment(module),
+      pageParams: serialize_to_fragment(params)
+    })
+  end
+
   # An error page is rendered for a response whose status is set already. Raising is what tells the
   # author, since neither the new status nor a redirect would reach the browser.
   defp raise_error_page_status!(error_page, status, response_status) do
@@ -1080,10 +1102,12 @@ defmodule Hologram.Controller do
 
   # Renders an error page in place of the response the requested page's run ended with, whose status
   # the response keeps. The identity announce and the decorations compare against the server struct
-  # the requested page's run started from, so what either run changed is applied once.
+  # the requested page's run started from, so what either run changed is applied once. The result
+  # names the requested page with its params, so the client can ask for it again.
   defp run_error_page_lifecycle(
          conn,
          error_page,
+         page_module,
          server_struct,
          terminal_server_struct,
          client_claimed_sub_keys,
@@ -1108,15 +1132,20 @@ defmodule Hologram.Controller do
         raise_error_page_status!(error_page, init_server_struct.status, status)
 
       rendered_page ->
-        conn
-        |> Plug.Conn.put_status(status)
-        |> complete_page_lifecycle(
-          error_page,
-          server_struct,
-          rendered_page,
-          client_claimed_sub_keys,
-          renderer_opts
-        )
+        {:rendered, rendered_conn, result} =
+          conn
+          |> Plug.Conn.put_status(status)
+          |> complete_page_lifecycle(
+            error_page,
+            server_struct,
+            rendered_page,
+            client_claimed_sub_keys,
+            renderer_opts
+          )
+
+        requested_page = %{module: page_module, params: server_struct.params}
+
+        {:rendered, rendered_conn, %{result | requested_page: requested_page}}
     end
   end
 
@@ -1151,6 +1180,7 @@ defmodule Hologram.Controller do
     if middleware_server_struct.status do
       end_page_lifecycle(
         conn,
+        page_module,
         server_struct,
         middleware_server_struct,
         client_claimed_sub_keys,
@@ -1161,6 +1191,7 @@ defmodule Hologram.Controller do
         {:terminal, init_server_struct} ->
           end_page_lifecycle(
             conn,
+            page_module,
             server_struct,
             init_server_struct,
             client_claimed_sub_keys,
