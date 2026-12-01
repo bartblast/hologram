@@ -1,5 +1,5 @@
 defmodule HologramFeatureTests.RebuildTest do
-  # async: false - each test truncates the shared table and changes the rebuild option, which the
+  # async: false - each test truncates the shared tables and changes the rebuild option, which the
   # whole node reads.
   use HologramFeatureTests.TestCase, async: false
 
@@ -9,7 +9,9 @@ defmodule HologramFeatureTests.RebuildTest do
   alias Hologram.Sync.Rebuild
   alias Hologram.Sync.Sessions
   alias HologramFeatureTests.ActionWritesPage
+  alias HologramFeatureTests.Entities.Shoe
   alias HologramFeatureTests.Entities.Todo
+  alias HologramFeatureTests.LazyLoadMorePage
   alias HologramFeatureTests.QuerySnapshotPage
   alias HologramFeatureTests.StoppedTabPage
   alias HologramFeatureTests.WriteQueuePage
@@ -29,10 +31,12 @@ defmodule HologramFeatureTests.RebuildTest do
   # rendered.
   @runtime_hold_ms 6_000
 
+  @shoe_table ~s("hologram_data"."#{Mapper.table_name(Shoe)}")
+
   @table ~s("hologram_data"."#{Mapper.table_name(Todo)}")
 
   setup do
-    {:ok, _result} = Connection.query("TRUNCATE #{@table}", [])
+    truncate_entity_tables([Shoe, Todo])
 
     sync_config = Application.fetch_env(:hologram, :sync)
     marker = read_marker()
@@ -99,6 +103,12 @@ defmodule HologramFeatureTests.RebuildTest do
     result
   end
 
+  defp create_shoe(name) do
+    %{category: "running", name: name}
+    |> Shoe.new()
+    |> DB.create!()
+  end
+
   defp create_todo(attributes) do
     attributes
     |> Todo.new()
@@ -111,6 +121,15 @@ defmodule HologramFeatureTests.RebuildTest do
         value,
         title
       ])
+
+    :ok
+  end
+
+  # The shoe's number stays as it was.
+  defp rename_shoe(name, new_name) do
+    statement = ~s(UPDATE #{@shoe_table} SET "name" = $1 WHERE "name" = $2)
+
+    {:ok, %Postgrex.Result{num_rows: 1}} = Connection.query(statement, [new_name, name])
 
     :ok
   end
@@ -443,5 +462,76 @@ defmodule HologramFeatureTests.RebuildTest do
     session
     |> assert_text(css("#todos"), ~r/^alpha 5\nbeta 0$/)
     |> assert_same_page_load()
+  end
+
+  # The fill sends no row of a lazy type, so the row is put right by the session, which takes a row
+  # presented under its current number for the right one.
+  feature "puts right a row of a lazy type", %{session: session} do
+    shoe = create_shoe("wrong")
+    await_log_settled()
+
+    session =
+      session
+      |> visit(LazyLoadMorePage)
+      |> assert_text(css("#shoes"), ~r/^wrong$/)
+      |> await_local_fill()
+      |> await_stored_rows(Shoe, [shoe])
+      |> mark_this_page_load()
+
+    rename_shoe("wrong", "right")
+    boot(true)
+
+    session
+    |> cut_stream()
+    |> assert_text(css("#shoes"), ~r/^right$/)
+    |> assert_same_page_load()
+  end
+
+  # The second tab's page alone brings the shoe, wrong under its current number, and the store was
+  # rebuilt with no shoe in it. So no stored row is there to take over the page's, and the session
+  # sends the shoe only when the tab presents it with no number.
+  #
+  # The tabs are handled as for the starting tab above: the second one's runtime is held until the
+  # shoe is put right, and it leads.
+  feature "keeps a starting tab from showing a row of a lazy type rendered before the rebuild", %{
+    session: session
+  } do
+    create_shoe("right")
+
+    # Armed at 0 first, so the browser doesn't keep the runtime the first tab fetches.
+    first =
+      session
+      |> visit("/external")
+      |> simulate_slow_runtime(0)
+      |> open_rebuilt_tab(WriteQueuePage)
+      |> await_stored_rows(Shoe, [])
+      |> simulate_slow_runtime(@runtime_hold_ms)
+
+    first_handle = tab_handle(first)
+
+    rename_shoe("right", "wrong")
+
+    second =
+      as_node_behind(fn ->
+        handle = open_tab_behind(first, LazyLoadMorePage)
+
+        first
+        |> focus_tab(first_handle)
+        |> await_tab_behind_rendered()
+
+        handle
+      end)
+
+    rename_shoe("wrong", "right")
+
+    refute tab_behind_started?(first)
+
+    first
+    |> visit("/external")
+    |> await_leader_locks(:held, 0)
+    |> focus_tab(second)
+    |> await_page_mount(LazyLoadMorePage)
+    |> assert_text(css("#shoes"), ~r/^right$/)
+    |> await_leader()
   end
 end
