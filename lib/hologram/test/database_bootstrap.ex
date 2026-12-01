@@ -4,8 +4,11 @@ defmodule Hologram.Test.DatabaseBootstrap do
   # Not public API: apps reach it through Hologram.Test.setup/0, while Hologram's own suite and
   # test apps call it directly.
 
+  alias Hologram.DB
   alias Hologram.DB.Config
   alias Hologram.DB.Mapper
+  alias Hologram.DB.Protocol
+  alias Hologram.DB.SchemaReconciler
   alias Hologram.Entity.Model
   alias Hologram.Migration.ShadowVerifier
   alias Hologram.Test.DatabaseBootstrap.Connection
@@ -15,6 +18,15 @@ defmodule Hologram.Test.DatabaseBootstrap do
   @mark "Hologram test database, dropped by a later test run once nothing is connected"
 
   @ran_key {__MODULE__, :ran}
+
+  # What a template's schema build sets its pool's queue by, which then waits about 3 minutes for the
+  # pool to connect. With the default it's about 6 s, which a connect on a busy machine can take.
+  @schema_queue_ms :timer.minutes(1)
+
+  # What the sweep tells a template database by, followed by the name of its run's database. No
+  # connection stays open to a template, since one with a session can't be copied, so it's judged by
+  # whether its run's database is still there.
+  @template_mark_prefix "Hologram test template, dropped by a later test run once its run's database is gone: "
 
   @doc """
   Creates the given database through the given connection, empty and UTF8-encoded.
@@ -30,6 +42,64 @@ defmodule Hologram.Test.DatabaseBootstrap do
       maintenance_pid,
       "CREATE DATABASE #{quoted_database} TEMPLATE template0 ENCODING 'UTF8'"
     )
+  end
+
+  @doc """
+  Creates the given slot database as a copy of the given template database, with a log of its own
+  (see Hologram.DB.Oplog.log_id/0) and the mark (see mark/0), and returns the pid of a connection to
+  it, linked to the caller. While that one is open, no later run drops the database.
+
+  The caller passes the resolved database options. When the copy can't be finished, it's dropped and
+  the error raised. A caller that ends meanwhile, as one that doesn't trap exits does when the
+  connection breaks, leaves an unmarked copy, which the test env's mix holo.db.reset drops by name.
+  """
+  @spec create_slot!(pid, keyword, String.t(), String.t()) :: pid
+  # The template's view naming its copy of the database is filled, and a copy takes it over, so
+  # unrefreshed every slot would give out places in one and the same log.
+  def create_slot!(maintenance_pid, database_opts, slot, template) do
+    Connection.query!(
+      maintenance_pid,
+      "CREATE DATABASE #{Mapper.quote_identifier(slot)} " <>
+        "TEMPLATE #{Mapper.quote_identifier(template)}"
+    )
+
+    hold_database!(maintenance_pid, database_opts, slot, fn connection_pid ->
+      quoted_schema = Mapper.quote_identifier(Mapper.system_schema())
+
+      Connection.query!(
+        connection_pid,
+        ~s(REFRESH MATERIALIZED VIEW #{quoted_schema}."database_copy")
+      )
+    end)
+  end
+
+  @doc """
+  Creates the given template database, with the schema of the app's model, for the run that has the
+  given run database, and closes its connection to it, so it can be copied.
+
+  The caller passes the resolved database options. The run's database has to be there already, held
+  by the run, since a later run drops the template once it's gone. When the schema can't be built,
+  the template is dropped and the error raised.
+  """
+  @spec create_template!(pid, keyword, String.t(), String.t()) :: :ok
+  # The comment goes on before the schema, so the template of a run killed meanwhile is found.
+  def create_template!(maintenance_pid, database_opts, template, run_database) do
+    create_database!(maintenance_pid, template)
+
+    try do
+      Connection.query!(
+        maintenance_pid,
+        "COMMENT ON DATABASE #{Mapper.quote_identifier(template)} IS " <>
+          literal(@template_mark_prefix <> run_database)
+      )
+
+      build_schema!(database_opts, template)
+    catch
+      kind, reason ->
+        drop_and_reraise!(maintenance_pid, template, kind, reason, __STACKTRACE__)
+    end
+
+    :ok
   end
 
   @doc """
@@ -64,6 +134,8 @@ defmodule Hologram.Test.DatabaseBootstrap do
   scratch database the shadow verifier named after it. A run's database gets the mark only
   once its held connection is up, so one with the mark and no session belongs to a run that
   ended, crashed or was killed, whose sessions the server ended with its sockets.
+
+  The templates of runs whose database is gone are dropped too (see create_template!/4).
 
   The configured role must be allowed to create databases, since every run creates its own.
 
@@ -106,6 +178,11 @@ defmodule Hologram.Test.DatabaseBootstrap do
       maintenance_pid
       |> list_leftover_databases()
       |> Enum.each(&drop_leftover_database!(maintenance_pid, &1))
+
+      # After the run databases, so a template goes in the same sweep as its run's one.
+      maintenance_pid
+      |> list_leftover_templates()
+      |> Enum.each(&drop_unused_databases!(maintenance_pid, [&1]))
 
       Enum.each(run_databases, fn {_database, run_database} ->
         create_database!(maintenance_pid, run_database)
@@ -166,6 +243,56 @@ defmodule Hologram.Test.DatabaseBootstrap do
     :ok
   end
 
+  @doc """
+  Returns the name of the n-th slot database of the run with the given id, for the given configured
+  database.
+  """
+  @spec slot_database_name(String.t(), String.t(), pos_integer) :: String.t()
+  def slot_database_name(database, run_id, n) do
+    Mapper.fit_identifier([database], [], "run_#{run_id}_s#{n}")
+  end
+
+  @doc """
+  Returns the name of the template database of the run with the given id, for the given configured
+  database.
+  """
+  @spec template_database_name(String.t(), String.t()) :: String.t()
+  def template_database_name(database, run_id) do
+    Mapper.fit_identifier([database], [], "run_#{run_id}_t")
+  end
+
+  # A connection opened first waits for a server slow to answer and raises what a connect fails with,
+  # which a pool does neither of. The reconciler needs a pool all the same, for its parameters and
+  # transactions. How long its statements take is the server's to decide.
+  defp build_schema!(database_opts, database) do
+    opts = connection_opts(database_opts, database)
+
+    case Connection.start(opts) do
+      {:ok, connection_pid} -> Connection.stop(connection_pid)
+      {:error, error} -> raise error
+    end
+
+    {:ok, pool_pid} =
+      opts
+      |> Keyword.merge(
+        pool_size: 1,
+        queue_interval: @schema_queue_ms,
+        queue_target: @schema_queue_ms
+      )
+      # TODO(#1696): Postgrex.start_link/1 again, see Hologram.DB.Protocol.
+      |> Protocol.start_link()
+
+    try do
+      DB.Connection.with_connection(pool_pid, fn ->
+        DB.Connection.with_timeout(:infinity, fn ->
+          SchemaReconciler.reconcile(DB.reconciliation_context())
+        end)
+      end)
+    after
+      GenServer.stop(pool_pid)
+    end
+  end
+
   # No handshake timeout: the handshake starts once the server accepted the TCP connection,
   # and a server that is up either finishes it, however long its cold start takes, or closes
   # the socket. The TCP connect itself keeps the driver's timeout. No ping timeout either, for the
@@ -179,6 +306,15 @@ defmodule Hologram.Test.DatabaseBootstrap do
     |> Keyword.merge(database: database, handshake_timeout: :infinity, ping_timeout: :infinity)
   end
 
+  # Raised in after, so what went wrong first is what the caller sees even when the drop fails.
+  @spec drop_and_reraise!(pid, String.t(), :error | :exit | :throw, any, Exception.stacktrace()) ::
+          no_return
+  defp drop_and_reraise!(maintenance_pid, database, kind, reason, stacktrace) do
+    drop_database_if_exists!(maintenance_pid, database)
+  after
+    :erlang.raise(kind, reason, stacktrace)
+  end
+
   # IF EXISTS: another run's sweep, or a test dropping its own databases, may have got there
   # first.
   defp drop_database_if_exists!(maintenance_pid, database) do
@@ -189,11 +325,18 @@ defmodule Hologram.Test.DatabaseBootstrap do
   # The shadow verifier's scratch database goes too: a run killed while it verified leaves
   # one, and with run names never repeating, the verifier's own drop of a stale one never
   # reaches it. Dropped first, so a sweep stopped between the two drops leaves the mark for a
-  # later one to find both by. Without FORCE, so a session the listing missed is never ended:
-  # a database someone connected to since is left for a later run.
+  # later one to find both by.
   defp drop_leftover_database!(maintenance_pid, database) do
-    drop_database_if_exists!(maintenance_pid, ShadowVerifier.shadow_database_name(database))
-    drop_database_if_exists!(maintenance_pid, database)
+    drop_unused_databases!(
+      maintenance_pid,
+      [ShadowVerifier.shadow_database_name(database), database]
+    )
+  end
+
+  # Without FORCE, so a session the listing missed is never ended: a database someone connected to
+  # since is left for a later run, and so are those after it in the list.
+  defp drop_unused_databases!(maintenance_pid, databases) do
+    Enum.each(databases, &drop_database_if_exists!(maintenance_pid, &1))
   rescue
     error in Postgrex.Error ->
       case error do
@@ -202,9 +345,10 @@ defmodule Hologram.Test.DatabaseBootstrap do
       end
   end
 
-  # A database whose connection failed is dropped at once: it never got the mark, so no later
-  # run would drop it.
-  defp hold_database!(maintenance_pid, database_opts, database) do
+  # Opens the connection that holds the database, runs the given function with it and marks the
+  # database. Returns the connection's pid. A database that can't be held, or fails before the mark,
+  # is dropped at once: without the mark, no later run would drop it.
+  defp hold_database!(maintenance_pid, database_opts, database, prepare \\ fn _pid -> :ok end) do
     connection_result =
       database_opts
       |> connection_opts(database)
@@ -212,10 +356,16 @@ defmodule Hologram.Test.DatabaseBootstrap do
 
     case connection_result do
       {:ok, connection_pid} ->
-        quoted_database = Mapper.quote_identifier(database)
-        Connection.query!(connection_pid, "COMMENT ON DATABASE #{quoted_database} IS '#{@mark}'")
+        try do
+          prepare.(connection_pid)
+          mark_database!(connection_pid, database)
+        catch
+          kind, reason ->
+            stop_if_open(connection_pid)
+            drop_and_reraise!(maintenance_pid, database, kind, reason, __STACKTRACE__)
+        end
 
-        :ok
+        connection_pid
 
       # Raised in after, so the connect error is what the caller sees even when the drop fails.
       {:error, reason} ->
@@ -243,6 +393,49 @@ defmodule Hologram.Test.DatabaseBootstrap do
     %{rows: rows} = Connection.query!(maintenance_pid, statement)
 
     Enum.map(rows, fn [database] -> database end)
+  end
+
+  # A template whose run's database is gone, which no run copies anymore, since a run's database
+  # goes only once the run has ended and a run's id is never used again. Only those the configured
+  # role owns and nothing is connected to, as for the run databases.
+  defp list_leftover_templates(maintenance_pid) do
+    prefix = literal(@template_mark_prefix)
+
+    statement = """
+    SELECT "t"."datname"
+    FROM pg_catalog.pg_database AS "t"
+    CROSS JOIN LATERAL pg_catalog.shobj_description("t"."oid", 'pg_database') AS "c" ("comment")
+    WHERE pg_catalog.starts_with("c"."comment", #{prefix})
+      AND "t"."datdba" = (SELECT "oid" FROM pg_catalog.pg_roles WHERE "rolname" = current_user)
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_database AS "r"
+        WHERE "r"."datname" = substr("c"."comment", length(#{prefix}) + 1)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_stat_activity AS "a" WHERE "a"."datid" = "t"."oid"
+      )
+    """
+
+    %{rows: rows} = Connection.query!(maintenance_pid, statement)
+
+    Enum.map(rows, fn [template] -> template end)
+  end
+
+  # An escape string with backslashes and quotes doubled, read the same whatever
+  # standard_conforming_strings says.
+  defp literal(value) do
+    escaped =
+      value
+      |> String.replace("\\", "\\\\")
+      |> String.replace("'", "''")
+
+    "E'" <> escaped <> "'"
+  end
+
+  defp mark_database!(connection_pid, database) do
+    quoted_database = Mapper.quote_identifier(database)
+
+    Connection.query!(connection_pid, "COMMENT ON DATABASE #{quoted_database} IS '#{@mark}'")
   end
 
   defp print_unusable_server_message(database_opts, reason) do
@@ -302,5 +495,12 @@ defmodule Hologram.Test.DatabaseBootstrap do
         print_unusable_server_message(database_opts, reason)
         System.halt(1)
     end
+  end
+
+  # A connection that broke has ended by itself. Only a caller that traps exits gets here after that.
+  defp stop_if_open(connection_pid) do
+    Connection.stop(connection_pid)
+  catch
+    :exit, _reason -> :ok
   end
 end

@@ -6,9 +6,11 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
   import ExUnit.CaptureLog
   import Hologram.Test.DatabaseBootstrap
 
+  alias Hologram.DB
   alias Hologram.DB.Config
   alias Hologram.DB.Listener
   alias Hologram.DB.Mapper
+  alias Hologram.DB.Oplog
   alias Hologram.DB.SchemaReconciler
   alias Hologram.Entity.Model
   alias Hologram.Test.DatabaseBootstrap
@@ -102,6 +104,18 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
     Postgrex.query!(scratch, "CREATE DATABASE #{quoted_database} TEMPLATE template0", [])
   end
 
+  defp database_comment(scratch, database) do
+    statement = """
+    SELECT pg_catalog.shobj_description("oid", 'pg_database')
+    FROM pg_catalog.pg_database
+    WHERE "datname" = $1
+    """
+
+    %{rows: [[comment]]} = Postgrex.query!(scratch, statement, [database])
+
+    comment
+  end
+
   defp database_exists?(scratch, database) do
     statement = "SELECT 1 FROM pg_catalog.pg_database WHERE datname = $1"
 
@@ -125,6 +139,10 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
       Postgrex.query!(connection, drop_statement, [])
       GenServer.stop(connection)
     end)
+  end
+
+  defp drop_database(scratch, database) do
+    Postgrex.query!(scratch, "DROP DATABASE #{Mapper.quote_identifier(database)}", [])
   end
 
   defp forward_connection(client_socket, upstream_opts, delay_ms) do
@@ -155,6 +173,19 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
     %{rows: rows} = Postgrex.query!(scratch, statement, [])
 
     Enum.map(rows, fn [name] -> name end)
+  end
+
+  defp in_database(scratch_opts, database, fun) do
+    {:ok, connection} =
+      scratch_opts
+      |> Keyword.put(:database, database)
+      |> Postgrex.start_link()
+
+    try do
+      route(connection, fun)
+    after
+      GenServer.stop(connection)
+    end
   end
 
   # Either side closing ends the relay normally, which closes the other side too: the bootstrap
@@ -224,6 +255,22 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
     count
   end
 
+  # The resolved options and a maintenance connection, as what creates a run's databases has them.
+  defp start_maintenance do
+    database_opts =
+      :hologram
+      |> Application.get_env(:database, [])
+      |> Config.resolve!(:test)
+
+    {:ok, maintenance_pid} =
+      database_opts
+      |> Config.postgrex_opts()
+      |> Keyword.put(:database, "postgres")
+      |> Connection.start()
+
+    {maintenance_pid, database_opts}
+  end
+
   # A TCP proxy in front of the given server that forwards the first connection it accepts and
   # closes every later one at once, the way a server that stops taking connections would.
   # Returns the port it listens on.
@@ -257,6 +304,121 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
     spawn_link(fn -> accept_connections(listen_socket, upstream_opts, delay_ms, test_pid) end)
 
     port
+  end
+
+  describe "create_slot!/4" do
+    setup %{scratch_opts: scratch_opts} do
+      base = scratch_opts[:database]
+      template = template_database_name(base, "0123abcd")
+      {maintenance_pid, database_opts} = start_maintenance()
+
+      drop_database_on_exit(scratch_opts, template)
+      create_template!(maintenance_pid, database_opts, template, base)
+
+      %{
+        base: base,
+        database_opts: database_opts,
+        maintenance_pid: maintenance_pid,
+        template: template
+      }
+    end
+
+    test "creates a marked copy with a log of its own, held by the connection it returns", %{
+      base: base,
+      database_opts: database_opts,
+      maintenance_pid: maintenance_pid,
+      scratch: scratch,
+      scratch_opts: scratch_opts,
+      template: template
+    } do
+      slots = Enum.map([1, 2], &slot_database_name(base, "0123abcd", &1))
+
+      hold_pids =
+        Enum.map(slots, fn slot ->
+          drop_database_on_exit(scratch_opts, slot)
+          create_slot!(maintenance_pid, database_opts, slot, template)
+        end)
+
+      for {slot, hold_pid} <- Enum.zip(slots, hold_pids) do
+        assert database_comment(scratch, slot) == mark()
+        assert Connection.query!(hold_pid, "SELECT current_database()").rows == [[slot]]
+        assert session_count(scratch, slot) == 1
+      end
+
+      log_ids =
+        Enum.map([template | slots], &in_database(scratch_opts, &1, fn -> Oplog.log_id() end))
+
+      assert Enum.all?(log_ids)
+      assert Enum.uniq(log_ids) == log_ids
+
+      registries =
+        Enum.map([template | slots], fn database ->
+          in_database(scratch_opts, database, fn -> SchemaReconciler.registry() end)
+        end)
+
+      assert [registry] = Enum.uniq(registries)
+      refute Enum.empty?(registry)
+    end
+
+    test "drops the copy when it can't be finished", %{
+      base: base,
+      database_opts: database_opts,
+      maintenance_pid: maintenance_pid,
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      slot = slot_database_name(base, "0123abcd", 1)
+      drop_database_on_exit(scratch_opts, slot)
+
+      # A template without the view the copy refreshes.
+      assert_raise Postgrex.Error, ~r/hologram_system/, fn ->
+        create_slot!(maintenance_pid, database_opts, slot, "template0")
+      end
+
+      refute database_exists?(scratch, slot)
+    end
+  end
+
+  describe "create_template!/4" do
+    test "creates a database with the model's schema and no session left", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      template = template_database_name(scratch_opts[:database], "0123abcd")
+      {maintenance_pid, database_opts} = start_maintenance()
+      drop_database_on_exit(scratch_opts, template)
+
+      assert create_template!(maintenance_pid, database_opts, template, scratch_opts[:database]) ==
+               :ok
+
+      wait_until(fn -> session_count(scratch, template) == 0 end)
+
+      in_database(scratch_opts, template, fn ->
+        context = DB.reconciliation_context()
+
+        assert %{ops: [], status: :managed} = SchemaReconciler.reconcile(context)
+      end)
+    end
+
+    test "drops the template when its schema can't be built", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      template = template_database_name(scratch_opts[:database], "0123abcd")
+      {maintenance_pid, database_opts} = start_maintenance()
+      drop_database_on_exit(scratch_opts, template)
+
+      # No connection can be opened with it, so the schema's build fails.
+      wrong_opts = Keyword.put(database_opts, :user, "hologram_missing_role")
+
+      capture_log(fn ->
+        assert_raise Postgrex.Error, fn ->
+          create_template!(maintenance_pid, wrong_opts, template, scratch_opts[:database])
+        end
+      end)
+
+      refute database_exists?(scratch, template)
+    end
   end
 
   describe "run!/1" do
@@ -382,14 +544,8 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
     test "marks the run's databases", %{scratch: scratch, scratch_opts: scratch_opts} do
       run_databases = run_and_drop!(scratch_opts, [scratch_opts[:database] <> "_given"])
 
-      statement = """
-      SELECT pg_catalog.shobj_description("oid", 'pg_database')
-      FROM pg_catalog.pg_database
-      WHERE "datname" = $1
-      """
-
       Enum.each(run_databases, fn {_database, run_database} ->
-        assert Postgrex.query!(scratch, statement, [run_database]).rows == [[mark()]]
+        assert database_comment(scratch, run_database) == mark()
       end)
     end
 
@@ -402,6 +558,54 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
       run_and_drop!(scratch_opts)
 
       refute database_exists?(scratch, ended_run_databases[scratch_opts[:database]])
+    end
+
+    test "drops a template once the run database it names is gone", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      # Unmarked, so no other run's sweep drops it. The name shows that it's escaped in the comment.
+      run_database = scratch_opts[:database] <> "_it's_run"
+      template = scratch_opts[:database] <> "_template"
+      {maintenance_pid, database_opts} = start_maintenance()
+
+      create_database(scratch, run_database)
+      drop_database_on_exit(scratch_opts, run_database)
+      drop_database_on_exit(scratch_opts, template)
+
+      create_template!(maintenance_pid, database_opts, template, run_database)
+      wait_until(fn -> session_count(scratch, template) == 0 end)
+
+      run_and_drop!(scratch_opts)
+
+      assert database_exists?(scratch, template)
+
+      drop_database(scratch, run_database)
+      Application.put_env(:hologram, :database, database: scratch_opts[:database])
+
+      run_and_drop!(scratch_opts)
+
+      refute database_exists?(scratch, template)
+    end
+
+    test "drops a template along with the run database it names", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      ended_run_databases = run_in_ended_process!(scratch, scratch_opts)
+      run_database = ended_run_databases[scratch_opts[:database]]
+      template = run_database <> "_t"
+      {maintenance_pid, database_opts} = start_maintenance()
+
+      drop_database_on_exit(scratch_opts, template)
+
+      create_template!(maintenance_pid, database_opts, template, run_database)
+      wait_until(fn -> session_count(scratch, template) == 0 end)
+
+      run_and_drop!(scratch_opts)
+
+      refute database_exists?(scratch, run_database)
+      refute database_exists?(scratch, template)
     end
 
     test "drops the shadow verifier's database named after a run database it drops", %{
@@ -731,6 +935,38 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
           "ExUnit.start()."
 
       assert_error RuntimeError, expected_msg, fn -> run_once!() end
+    end
+  end
+
+  describe "slot_database_name/3" do
+    test "names the slot after the configured database and the run" do
+      assert slot_database_name("my_app_test", "0123abcd", 12) == "my_app_test_run_0123abcd_s12"
+    end
+
+    test "keeps the run's id and the slot's number of a name that has to be cut" do
+      name =
+        "a"
+        |> String.duplicate(63)
+        |> slot_database_name("0123abcd", 12)
+
+      assert byte_size(name) == 63
+      assert String.ends_with?(name, "_run_0123abcd_s12")
+    end
+  end
+
+  describe "template_database_name/2" do
+    test "names the template after the configured database and the run" do
+      assert template_database_name("my_app_test", "0123abcd") == "my_app_test_run_0123abcd_t"
+    end
+
+    test "keeps the run's id of a name that has to be cut" do
+      name =
+        "a"
+        |> String.duplicate(63)
+        |> template_database_name("0123abcd")
+
+      assert byte_size(name) == 63
+      assert String.ends_with?(name, "_run_0123abcd_t")
     end
   end
 end
