@@ -8,6 +8,7 @@ defmodule Hologram.Migration.ExtractTest do
 
   import Hologram.Migrator, only: [run: 3]
 
+  alias Hologram.DB.Clock
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
@@ -404,9 +405,12 @@ defmodule Hologram.Migration.ExtractTest do
       route(scratch, fn ->
         insert_trip("a", street: "Main")
 
-        started_at = DateTime.utc_now()
+        Clock.init()
+        stamp_before = Clock.stamp()
+
         assert apply_file(context, ops) == :ok
-        finished_at = DateTime.utc_now()
+
+        stamp_after = Clock.stamp()
 
         [[created, updated, server_created, server_updated, created_seq, updated_seq, revisions]] =
           rows(
@@ -417,14 +421,14 @@ defmodule Hologram.Migration.ExtractTest do
           )
 
         assert [updated, server_created, server_updated] == [created, created, created]
-        refute DateTime.before?(created, started_at)
-        refute DateTime.after?(created, finished_at)
         assert created_seq == updated_seq
         assert created_seq > 0
 
         stamp = revisions["street"]
 
         assert revisions == %{"street" => stamp, "city" => stamp}
+        assert stamp > stamp_before
+        assert stamp < stamp_after
         assert div(stamp, 1024) == DateTime.to_unix(created, :millisecond)
 
         assert [[@old_moment, @old_moment, ^created, trip_seq, trip_revisions]] =
