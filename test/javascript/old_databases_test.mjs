@@ -1179,6 +1179,13 @@ describe("OldDatabases", () => {
       await deletesDone();
     };
 
+    // Ends a delete that is blocked, when it got as far as being asked for. Also after a failed
+    // assertion, since its lock would hold up the tests that follow.
+    const settleDelete = async (request) => {
+      request.onsuccess?.();
+      await deletesDone();
+    };
+
     it("deletes a database once its batches are answered", async () => {
       await seed(OLD_NAME, [record("b1", 1), record("b2", 2)]);
 
@@ -1301,15 +1308,16 @@ describe("OldDatabases", () => {
       deleting.callThrough();
       deleting.withArgs(OLD_NAME).returns(request);
 
-      await OldDatabases.drain();
-      await deletesDone(OTHER_NAME);
-      deleting.restore();
+      try {
+        await OldDatabases.drain();
+        await deletesDone(OTHER_NAME);
+        deleting.restore();
 
-      assert.deepStrictEqual(sent, ["b9"]);
-      assert.notInclude(await databaseNames(), OTHER_NAME);
-
-      request.onsuccess();
-      await deletesDone();
+        assert.deepStrictEqual(sent, ["b9"]);
+        assert.notInclude(await databaseNames(), OTHER_NAME);
+      } finally {
+        await settleDelete(request);
+      }
     });
 
     it("asks for nothing while a delete is blocked", async () => {
@@ -1321,18 +1329,20 @@ describe("OldDatabases", () => {
         .stub(globalThis.indexedDB, "deleteDatabase")
         .returns(request);
 
-      await OldDatabases.drain();
+      try {
+        await OldDatabases.drain();
 
-      const opening = sinon.spy(globalThis.indexedDB, "open");
+        const opening = sinon.spy(globalThis.indexedDB, "open");
 
-      await OldDatabases.drain();
+        await OldDatabases.drain();
 
-      sinon.assert.notCalled(opening);
-      sinon.assert.calledOnce(deleting);
-      deleting.restore();
+        sinon.assert.notCalled(opening);
+        sinon.assert.calledOnce(deleting);
+      } finally {
+        deleting.restore();
 
-      request.onsuccess();
-      await deletesDone();
+        await settleDelete(request);
+      }
     });
   });
 
