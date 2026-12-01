@@ -1289,6 +1289,25 @@ defmodule Hologram.Realtime.SSE do
     |> Plug.Conn.halt()
   end
 
+  # In a test run a stream that belongs to no test has no database to sync from, and the handshake can
+  # read it as well. A sandbox's rows are never committed, so nothing of them would be synced.
+  defp check_start(%{model_hash: _model_hash} = greeting) do
+    cond do
+      Instance.refused?() ->
+        warn_unowned()
+
+        :no_sync
+
+      Instance.sandbox?() ->
+        :no_sync
+
+      true ->
+        check_handshake(greeting)
+    end
+  end
+
+  defp check_start(greeting), do: check_handshake(greeting)
+
   # A page this build has never compiled stays the string it arrived as, which names no page types
   # and leaves the client filled in the build's order rather than with an error.
   defp page_module(page) do
@@ -1355,7 +1374,7 @@ defmodule Hologram.Realtime.SSE do
   defp start_syncing(conn, user_id, resume? \\ true, reads_applied_seq? \\ true) do
     greeting = greeting(conn)
 
-    case check_handshake(greeting) do
+    case check_start(greeting) do
       # The rules the handshake compared the client's with are the ones this session judges rows
       # by, named for the frame handing them over by the policy hash the handshake read. The door
       # a returning client passes and the places the session hands over name them by the cursor
@@ -1493,6 +1512,14 @@ defmodule Hologram.Realtime.SSE do
       %{model_hash: model_hash} -> model_hash == Model.hash()
       _no_greeting -> true
     end
+  end
+
+  defp warn_unowned do
+    Logger.warning(
+      "Hologram: a live stream that belongs to no test doesn't sync, since it has no database to " <>
+        "use. A test that uses the data layer needs Hologram.Test.DatabaseCase, or " <>
+        "Hologram.Test.E2ECase when it drives the app from its UI"
+    )
   end
 
   defp watch_client(conn, adapter) do

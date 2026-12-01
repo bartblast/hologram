@@ -889,6 +889,34 @@ defmodule Hologram.Test.DatabasesTest do
       assert Store.shared() == nil
     end
 
+    test "closes the streams before the lease ends, and again after", %{run: run} do
+      wait_for_process_cleanup(Hologram.PubSub)
+      start_supervised!({Phoenix.PubSub, name: Hologram.PubSub})
+      start_databases!(run)
+      instance = lease_sandbox()
+      test_pid = self()
+
+      spawn(fn ->
+        Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.streams_topic(instance))
+        send(test_pid, :subscribed)
+
+        receive do
+          {:close, _reason} = message -> send(test_pid, {message, :first})
+        end
+
+        receive do
+          {:close, _reason} = message -> send(test_pid, {message, Store.ended?(instance.id)})
+        end
+      end)
+
+      assert_receive :subscribed
+
+      release(self())
+
+      assert_receive {{:close, :lease_ended}, :first}
+      assert_receive {{:close, :lease_ended}, true}
+    end
+
     test "disconnects a connection that a process left in a transaction, without waiting for it",
          %{run: run} do
       start_databases!(run, max_cases: 1)
@@ -1155,6 +1183,20 @@ defmodule Hologram.Test.DatabasesTest do
         second = lease_sandbox()
 
         assert within(second, fn -> count(table(Module2)) end) == 0
+      end)
+    end
+
+    test "has its streams closed", %{run: run} do
+      wait_for_process_cleanup(Hologram.PubSub)
+      start_supervised!({Phoenix.PubSub, name: Hologram.PubSub})
+      start_databases!(run, max_cases: 1)
+      instance = lease_sandbox()
+      Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.streams_topic(instance))
+
+      capture_log(fn ->
+        Process.exit(instance.owner, :kill)
+
+        assert_receive {:close, :lease_ended}
       end)
     end
   end

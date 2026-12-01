@@ -1326,6 +1326,73 @@ defmodule Hologram.Realtime.SSETest do
 
       refute_received {:sync_reload, _reason}
     end
+
+    test "starts no syncing in a stream that belongs to no test, with one warning" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      conn = prepared_greeting_conn()
+      send(self(), :compiled)
+
+      {result, log} =
+        with_log(fn -> process_message(conn, "session-1", 7, sync_session: {:held, true}) end)
+
+      assert {:cont, _conn, "session-1", 7, nil} = result
+      assert [_before, _after] = String.split(log, "a live stream that belongs to no test")
+      assert log =~ "Hologram.Test.DatabaseCase"
+      assert log =~ "Hologram.Test.E2ECase"
+
+      refute_received {:sync_reload, _reason}
+    end
+
+    test "starts syncing a stream of a test while those of no test are refused" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      instance = Instance.new("my_db")
+      Instance.put_current(instance)
+
+      conn = prepared_greeting_conn()
+      send(self(), :compiled)
+
+      assert {:cont, _conn, "session-1", 7, nil} =
+               process_message(conn, "session-1", 7, sync_session: {:held, true})
+
+      assert_received {:sync_reload, :model_hash}
+    end
+
+    test "starts no syncing in a stream of a sandbox, with no warning" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      sandbox = Instance.new_sandbox("my_db", :my_pool, self())
+      Instance.put_current(sandbox)
+
+      conn = prepared_greeting_conn()
+      send(self(), :compiled)
+
+      {result, log} =
+        with_log(fn -> process_message(conn, "session-1", 7, sync_session: {:held, true}) end)
+
+      assert {:cont, _conn, "session-1", 7, nil} = result
+      refute log =~ "doesn't sync"
+
+      refute_received {:sync_reload, _reason}
+    end
+
+    test "warns of nothing in a stream of no test that doesn't greet" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      conn = Plug.Conn.fetch_query_params(prepared_test_conn())
+      send(self(), :compiled)
+
+      {result, log} =
+        with_log(fn -> process_message(conn, "session-1", 7, sync_session: {:held, true}) end)
+
+      assert {:cont, _conn, "session-1", 7, nil} = result
+      refute log =~ "a live stream that belongs to no test"
+    end
   end
 
   describe "process_message/4 on :css_changed" do

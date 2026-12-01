@@ -80,7 +80,7 @@ defmodule Hologram.DB.InstanceTest do
 
     assert_receive {:DOWN, ^ref, :process, ^starter, :normal}
     assert_receive {:agent, agent}
-    on_exit(fn -> Agent.stop(agent) end)
+    on_exit(fn -> Process.exit(agent, :kill) end)
 
     agent
   end
@@ -648,6 +648,205 @@ defmodule Hologram.DB.InstanceTest do
       put_current(instance)
 
       assert current() == instance
+    end
+  end
+
+  describe "delete_current/0" do
+    test "takes the instance out of the process" do
+      start_supervised!(Store)
+      put_current(new("my_db"))
+
+      assert delete_current() == :ok
+      assert current() == default()
+    end
+  end
+
+  describe "lookup/0" do
+    setup do
+      start_supervised!(Store)
+
+      :ok
+    end
+
+    test "returns the instance leased to the process and doesn't put it in it" do
+      instance = lease!()
+
+      assert lookup() == {:lease, instance}
+
+      other = new("my_db")
+      Store.allow(self(), other)
+
+      assert lookup() == {:passing, other}
+    end
+
+    test "returns the instance put in the process" do
+      instance = new("my_db")
+      put_current(instance)
+
+      assert lookup() == {:lease, instance}
+    end
+
+    test "returns the instance whose relay is the group leader" do
+      instance = lease!()
+
+      assert in_orphan(&lookup/0) == {:lease, instance}
+    end
+
+    test "returns the instance once its lease has ended" do
+      instance = lease!()
+      Store.end_lease(instance)
+
+      assert lookup() == {:lease, instance}
+    end
+
+    test "returns the instance the process was let use" do
+      instance = new("my_db")
+      agent = start_unowned!()
+      Store.allow(agent, instance)
+
+      assert in_process(agent, &lookup/0) == {:passing, instance}
+    end
+
+    test "returns the default instance put in the process" do
+      put_current(default())
+
+      assert lookup() == {:passing, default()}
+    end
+
+    test "returns the instance the starter is bound to, also once the starter has ended" do
+      instance = new("my_db")
+      owner = spawn(fn -> :ok end)
+      Store.put_owner(owner, instance)
+      starter = start_unowned!()
+      Store.put_bound(starter, Process.group_leader(), instance)
+
+      assert in_unowned(fn ->
+               Process.put(:"$callers", [starter])
+               lookup()
+             end) == {:lease, instance}
+
+      Agent.stop(starter)
+
+      assert in_unowned(fn ->
+               Process.put(:"$callers", [starter])
+               lookup()
+             end) == {:lease, instance}
+    end
+
+    test "returns :none in a process bound to none, and in one it started" do
+      result =
+        in_unowned(fn ->
+          Store.put_bound(self(), Process.group_leader(), nil)
+
+          task = Task.async(&lookup/0)
+
+          {lookup(), Task.await(task)}
+        end)
+
+      assert result == {:none, :none}
+    end
+
+    test "returns nil in a process of no test, also while an instance is shared" do
+      shared = new("my_db")
+      Store.put_shared(shared)
+
+      assert in_unowned(&lookup/0) == nil
+    end
+  end
+
+  describe "refused?/0" do
+    test "is false when no store runs" do
+      refute refused?()
+    end
+
+    test "is false in a process of no test while such processes aren't refused" do
+      start_supervised!(Store)
+
+      refute in_unowned(&refused?/0)
+    end
+
+    test "is true in a process of no test while such processes are refused" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      assert in_unowned(&refused?/0)
+    end
+
+    test "is false in a process of no test while an instance is shared" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+      shared = new("my_db")
+      Store.put_shared(shared)
+
+      refute in_unowned(&refused?/0)
+    end
+
+    test "is true in a process bound to none, also while an instance is shared" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+      shared = new("my_db")
+      Store.put_shared(shared)
+
+      result =
+        in_unowned(fn ->
+          Store.put_bound(self(), Process.group_leader(), nil)
+          assert_raise MisuseError, ~r/belongs to no test/, &current!/0
+
+          refused?()
+        end)
+
+      assert result
+    end
+
+    test "is false in a process of a test, also once its lease has ended" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+      instance = lease!()
+
+      refute refused?()
+
+      Store.end_lease(instance)
+
+      refute refused?()
+    end
+  end
+
+  describe "sandbox?/0" do
+    test "is false when no store runs" do
+      refute sandbox?()
+    end
+
+    test "is false in a process of no test" do
+      start_supervised!(Store)
+
+      refute in_unowned(&sandbox?/0)
+    end
+
+    test "is false for an instance that is a unit" do
+      start_supervised!(Store)
+      lease!()
+
+      refute sandbox?()
+    end
+
+    test "is true for a sandbox, also once its lease has ended" do
+      start_supervised!(Store)
+      sandbox = new_sandbox("my_db", :my_pool, self())
+      Store.put_owner(self(), sandbox)
+
+      assert sandbox?()
+
+      Store.end_lease(sandbox)
+
+      assert sandbox?()
+    end
+
+    test "is true for a shared sandbox" do
+      start_supervised!(Store)
+      sandbox = new_sandbox("my_db", :my_pool, self())
+      Store.put_shared(sandbox)
+
+      assert in_unowned(&sandbox?/0)
     end
   end
 end

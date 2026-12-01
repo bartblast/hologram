@@ -33,6 +33,7 @@ defmodule Hologram.Test.Databases do
   alias Hologram.DB.Mapper
   alias Hologram.DB.Protocol
   alias Hologram.Entity.Model
+  alias Hologram.Realtime
   alias Hologram.Test.DatabaseBootstrap
   alias Hologram.Test.DatabaseBootstrap.Connection
   alias Hologram.Test.Databases.Lease
@@ -256,6 +257,7 @@ defmodule Hologram.Test.Databases do
 
     if sandbox.instance do
       Store.end_lease(sandbox.instance)
+      Realtime.close_streams(sandbox.instance)
     else
       GenServer.reply(sandbox.from, {:error, error(:exit, reason)})
     end
@@ -428,11 +430,14 @@ defmodule Hologram.Test.Databases do
     end)
   end
 
-  # Marked ended first, since what its processes ask for after the rollback is refused then. One that
-  # isn't given yet is taken back.
+  # Marked ended before the rollback, since what its processes ask for after it is refused then. Its
+  # streams are told to close before that, while they can still use it, and those that came meanwhile
+  # after it. One that isn't given yet is taken back.
   defp end_sandbox(sandbox_owner, sandbox) do
     if sandbox.instance do
+      Realtime.close_streams(sandbox.instance)
       Store.end_lease(sandbox.instance)
+      Realtime.close_streams(sandbox.instance)
     else
       refuse_released(sandbox.from)
     end

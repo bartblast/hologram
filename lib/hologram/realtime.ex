@@ -73,6 +73,21 @@ defmodule Hologram.Realtime do
     scoped("hologram:channel:#{parts}")
   end
 
+  # Closes the streams of the given database instance, whose lease has ended.
+  @doc false
+  @spec close_streams(Instance.t()) :: :ok
+  def close_streams(instance) do
+    if Process.whereis(Hologram.PubSub) do
+      Phoenix.PubSub.local_broadcast(
+        Hologram.PubSub,
+        streams_topic(instance),
+        {:close, :lease_ended}
+      )
+    end
+
+    :ok
+  end
+
   # Returns the PubSub topic string for an identity channel. `kind` must be one
   # of `:instance`, `:session`, or `:user`. Scoped as `channel_topic/1` is.
   @doc false

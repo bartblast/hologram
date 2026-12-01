@@ -61,6 +61,30 @@ defmodule Hologram.DB.Instance.Store do
   end
 
   @doc """
+  Returns the group leader the given process had before it was bound (see `put_bound/3`) and the instance
+  it's bound to, also once its lease or the process has ended, or nil when it wasn't bound. The instance
+  is nil when it's bound to none.
+  """
+  @spec bound(pid) :: {pid, Instance.t() | nil} | nil
+  def bound(pid) do
+    case :ets.lookup(@table, {:bound, pid}) do
+      [{_key, group_leader, nil}] -> {group_leader, nil}
+      [{_key, group_leader, instance_id}] -> {group_leader, leased(instance_id)}
+      [] -> nil
+    end
+  end
+
+  @doc """
+  Removes what `put_bound/3` recorded of the given process.
+  """
+  @spec delete_bound(pid) :: :ok
+  def delete_bound(pid) do
+    :ets.delete(@table, {:bound, pid})
+
+    :ok
+  end
+
+  @doc """
   Ends the lease of the given instance: it's shared with no process and no process is let use it any
   more, and every process of its test is told the test has ended.
   """
@@ -113,6 +137,21 @@ defmodule Hologram.DB.Instance.Store do
       [{_key, instance}] -> instance
       [] -> nil
     end
+  end
+
+  @doc """
+  Records that the given process answers a request bound to the given instance, or to none when that's
+  nil (see `Hologram.DB.Instance.Request`), and the group leader it had before. The instance has to be a
+  leased one.
+
+  It's kept here as a web server may clear the process's dictionary between two requests, and so that
+  what the request left is judged by it once the process has ended.
+  """
+  @spec put_bound(pid, pid, Instance.t() | nil) :: :ok
+  def put_bound(pid, group_leader, instance) do
+    :ets.insert(@table, {{:bound, pid}, group_leader, instance && instance.id})
+
+    :ok
   end
 
   @doc """

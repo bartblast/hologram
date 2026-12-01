@@ -4,6 +4,8 @@ defmodule Hologram.Router do
   use Plug.Router
 
   alias Hologram.Controller
+  alias Hologram.DB.Instance.Request
+  alias Hologram.DB.Instance.Store
   alias Hologram.LiveReload
   alias Hologram.Realtime.SSE
   alias Hologram.Router.PageModuleResolver
@@ -30,11 +32,17 @@ defmodule Hologram.Router do
   # including the page module resolver and asset registries that the routes
   # below depend on - is not started. Pass the connection straight through to
   # the next plug instead of attempting to serve a Hologram route and crashing.
+  #
+  # In a test run the process is bound to the request's test before anything else, so that the app's
+  # own routes, which run after this in the same process, use the test's database too.
   @doc false
   @spec call(Plug.Conn.t(), Plug.opts()) :: Plug.Conn.t()
   def call(conn, opts) do
     if Hologram.enabled?() do
-      super(conn, opts)
+      case bind_to_test(conn) do
+        {:ok, conn} -> super(conn, opts)
+        {:ended, conn} -> refuse_ended(conn)
+      end
     else
       conn
     end
@@ -101,6 +109,10 @@ defmodule Hologram.Router do
     end
   end
 
+  defp bind_to_test(conn) do
+    if Store.running?(), do: Request.bind(conn), else: {:ok, conn}
+  end
+
   # In dev, a save holds the data model until its live reload pass has compiled it (see
   # Hologram.LiveReload.await_model/0). The requests that can read the model wait for that here,
   # before they open any transaction, rather than being refused by their first read of it. A mutation
@@ -109,5 +121,12 @@ defmodule Hologram.Router do
     if Hologram.env() == :dev, do: LiveReload.await_model()
 
     :ok
+  end
+
+  # A browser left from a test that has ended.
+  defp refuse_ended(conn) do
+    conn
+    |> send_resp(503, "The test this request was made for has ended")
+    |> halt()
   end
 end

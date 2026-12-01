@@ -75,6 +75,24 @@ defmodule Hologram.DB.Instance.StoreTest do
     end
   end
 
+  describe "bound/1" do
+    test "returns nil for a process that isn't bound" do
+      start_supervised!(Store)
+
+      assert bound(self()) == nil
+    end
+  end
+
+  describe "delete_bound/1" do
+    test "removes what was recorded of the process" do
+      start_supervised!(Store)
+      put_bound(self(), Process.group_leader(), nil)
+
+      assert delete_bound(self()) == :ok
+      assert bound(self()) == nil
+    end
+  end
+
   describe "end_lease/1" do
     setup do
       start_supervised!(Store)
@@ -162,6 +180,37 @@ defmodule Hologram.DB.Instance.StoreTest do
       start_supervised!(Store)
 
       assert owned(self()) == nil
+    end
+  end
+
+  describe "put_bound/3" do
+    setup do
+      start_supervised!(Store)
+
+      [group_leader: Process.group_leader(), instance: Instance.new("my_db")]
+    end
+
+    test "records the group leader and the instance of the process", %{
+      group_leader: group_leader,
+      instance: instance
+    } do
+      put_owner(self(), instance)
+
+      assert put_bound(self(), group_leader, instance) == :ok
+      assert bound(self()) == {group_leader, instance}
+    end
+
+    test "records a process bound to none", %{group_leader: group_leader} do
+      assert put_bound(self(), group_leader, nil) == :ok
+      assert bound(self()) == {group_leader, nil}
+    end
+
+    test "is kept once the lease has ended", %{group_leader: group_leader, instance: instance} do
+      put_owner(self(), instance)
+      put_bound(self(), group_leader, instance)
+      end_lease(instance)
+
+      assert bound(self()) == {group_leader, instance}
     end
   end
 

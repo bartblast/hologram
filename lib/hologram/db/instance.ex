@@ -30,6 +30,11 @@ defmodule Hologram.DB.Instance do
   # time, since that ends with the test, and so is one whose lease has ended. A sync session keeps the
   # one of the process that started it, whichever way that one had it.
   #
+  # A web request keeps the one it's bound to as it comes, or none (see Hologram.DB.Instance.Request),
+  # and what it's bound to is known of its process for good. So a task left under a supervisor of the
+  # app, which prints through no relay, is still judged by the request that started it, however long
+  # that one's process is gone.
+  #
   # An instance made by new/1 names its processes by an id never used again, so a process left from
   # an earlier test finds nobody rather than a later test's unit. The id is in its session registry's
   # name too, which has to be an atom.
@@ -93,7 +98,7 @@ defmodule Hologram.DB.Instance do
   @spec current() :: t
   def current do
     if Store.running?() do
-      find() || Store.shared() || default()
+      usable() || default()
     else
       default()
     end
@@ -107,7 +112,7 @@ defmodule Hologram.DB.Instance do
   @spec current!() :: t
   def current! do
     if Store.running?() do
-      find() || Store.shared() || unowned!()
+      usable() || unowned!()
     else
       default()
     end
@@ -145,6 +150,32 @@ defmodule Hologram.DB.Instance do
       sync_supervisor: Sync.Supervisor,
       worker: Hologram.Job.Worker
     }
+  end
+
+  @doc """
+  Takes the instance put in the calling process out of it.
+  """
+  @spec delete_current() :: :ok
+  def delete_current do
+    Process.delete(@current_key)
+
+    :ok
+  end
+
+  @doc """
+  Returns what the calling process has an instance by, also one whose lease has ended:
+  `{:lease, instance}` for one that's its own for good, or `{:passing, instance}` for one it was let use
+  or for the default one put in a process. For a process that belongs to no test that's nil, or `:none`
+  when it answers a request bound to none, or was started by one that does. Nothing is put in the process.
+
+  Works only while a `Hologram.DB.Instance.Store` runs.
+  """
+  @spec lookup() :: {:lease | :passing, t} | :none | nil
+  def lookup do
+    found = walk([self()], [])
+    relayed = is_nil(found) && Store.relayed(Process.group_leader())
+
+    if relayed, do: {:lease, relayed}, else: found
   end
 
   @doc """
@@ -201,18 +232,22 @@ defmodule Hologram.DB.Instance do
     :ok
   end
 
-  # Returns the process's instance, or nil when it belongs to no test.
-  defp find do
-    case Process.get(@current_key) || search() do
-      nil ->
-        nil
+  @doc """
+  Returns whether `current!/0` refuses the calling process because it belongs to no test. A process
+  whose test has ended belongs to that one.
+  """
+  @spec refused?() :: boolean
+  def refused?, do: Store.running?() and Store.refusing?() and is_nil(peek())
 
-      instance ->
-        refuse_ended!(instance)
+  @doc """
+  Returns whether the calling process's instance is a sandbox, also one whose lease has ended.
+  """
+  @spec sandbox?() :: boolean
+  def sandbox?, do: Store.running?() and match?(%__MODULE__{mode: :sandbox}, peek())
 
-        instance
-    end
-  end
+  # Returns the process's instance, :none when it belongs to no test and uses no shared instance either,
+  # or nil when it belongs to no test.
+  defp find, do: Process.get(@current_key) || search()
 
   # One whose lease has ended isn't put in the process, so that a later test can still let the process
   # use its own.
@@ -234,6 +269,26 @@ defmodule Hologram.DB.Instance do
 
   defp local_pids(_no_entries), do: []
 
+  # What the calling process is by its own relay, when the given one is another process that answers
+  # requests. That one may be bound to another request by now, when a test calls the app's endpoint
+  # itself. A web server's process isn't, as it answers one.
+  defp outlived(pid) do
+    if pid != self() and Store.bound(pid) do
+      relayed = Store.relayed(Process.group_leader())
+
+      if relayed, do: {:lease, relayed}
+    end
+  end
+
+  # Returns the instance the process uses, also one whose lease has ended, or nil when it uses none.
+  defp peek do
+    case lookup() do
+      {_by, instance} -> instance
+      :none -> nil
+      nil -> Store.shared()
+    end
+  end
+
   defp refuse_ended!(%__MODULE__{id: nil}), do: :ok
 
   defp refuse_ended!(%__MODULE__{id: id}) do
@@ -247,17 +302,10 @@ defmodule Hologram.DB.Instance do
   end
 
   defp search do
-    case walk([self()], []) do
-      {:lease, instance} ->
-        keep(instance)
-
-      {:passing, instance} ->
-        instance
-
-      nil ->
-        relayed = Store.relayed(Process.group_leader())
-
-        if relayed, do: keep(relayed)
+    case lookup() do
+      {:lease, instance} -> keep(instance)
+      {:passing, instance} -> instance
+      none -> none
     end
   end
 
@@ -269,6 +317,22 @@ defmodule Hologram.DB.Instance do
     end
 
     default()
+  end
+
+  # Returns the instance the process uses, or nil when it uses none.
+  defp usable do
+    case find() do
+      :none ->
+        nil
+
+      nil ->
+        Store.shared()
+
+      instance ->
+        refuse_ended!(instance)
+
+        instance
+    end
   end
 
   # Goes through the given processes and those they were started for or by, each one's own before the
@@ -287,7 +351,7 @@ defmodule Hologram.DB.Instance do
           {:dictionary, :"$callers"}
         ])
 
-      case walked(pid, info) do
+      case outlived(pid) || walked(pid, info) do
         {:starters, starters} -> walk(starters ++ pids, [pid | seen])
         found -> found
       end
@@ -304,12 +368,15 @@ defmodule Hologram.DB.Instance do
   end
 
   defp walked(pid, info) do
+    bound = Store.bound(pid)
     allowed = Store.allowed(pid)
     owned = Store.owned(pid)
 
     cond do
+      match?({_group_leader, %__MODULE__{}}, bound) -> {:lease, elem(bound, 1)}
       allowed -> {:passing, allowed}
       owned -> {:lease, owned}
+      bound -> :none
       true -> {:starters, starters(info)}
     end
   end

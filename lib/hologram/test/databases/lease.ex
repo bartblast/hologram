@@ -168,7 +168,7 @@ defmodule Hologram.Test.Databases.Lease do
   defp cut_streams(instance) do
     deadline = System.monotonic_time(:millisecond) + @cut_ms
 
-    tell_streams(instance)
+    Realtime.close_streams(instance)
     if Process.whereis(instance.sessions), do: Sessions.cut_all({:shutdown, :lease_ended})
 
     poll_until(fn ->
@@ -188,7 +188,7 @@ defmodule Hologram.Test.Databases.Lease do
     after
       stop_unit(state.unit)
       Store.end_lease(instance)
-      tell_streams(instance)
+      Realtime.close_streams(instance)
     end
 
     %{state | unit: nil}
@@ -262,15 +262,5 @@ defmodule Hologram.Test.Databases.Lease do
     Supervisor.stop(unit, :shutdown)
   catch
     :exit, _reason -> :ok
-  end
-
-  defp tell_streams(instance) do
-    if Process.whereis(Hologram.PubSub) do
-      Phoenix.PubSub.local_broadcast(
-        Hologram.PubSub,
-        Realtime.streams_topic(instance),
-        {:close, :lease_ended}
-      )
-    end
   end
 end

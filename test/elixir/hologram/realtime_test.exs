@@ -582,6 +582,26 @@ defmodule Hologram.RealtimeTest do
     assert session_announce_topic(42) == "hologram:announce:session:42"
   end
 
+  describe "close_streams/1" do
+    setup do
+      start_supervised!(Store)
+
+      :ok
+    end
+
+    test "tells the streams of the instance only" do
+      instance = Instance.new("my_db")
+      other = Instance.new("my_db")
+      :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, streams_topic(instance))
+
+      assert close_streams(other) == :ok
+      refute_received {:close, _reason}
+
+      assert close_streams(instance) == :ok
+      assert_received {:close, :lease_ended}
+    end
+  end
+
   describe "streams_topic/1" do
     test "has the instance's id" do
       start_supervised!(Store)
