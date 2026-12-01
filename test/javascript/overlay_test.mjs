@@ -204,6 +204,7 @@ describe("Overlay", () => {
 
     it("puts the batches back once the function raises", () => {
       const batch = pushed(createWrite());
+      const other = pushed(createWrite());
 
       assert.throws(
         () =>
@@ -215,7 +216,11 @@ describe("Overlay", () => {
         "my_error",
       );
 
-      assert.isTrue(Overlay.holds(batch));
+      const batches = Overlay.batchesOf([TODO]);
+
+      assert.equal(batches.length, 2);
+      assert.strictEqual(batches[0], batch);
+      assert.strictEqual(batches[1], other);
     });
   });
 

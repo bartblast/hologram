@@ -2391,6 +2391,10 @@ describe("Renderer derived fields", () => {
           fieldOf(renderedVarsByModule["MyApp.PropOtherSources"], "shown"),
           Type.integer(3),
         );
+        assert.deepStrictEqual(
+          fieldOf(renderedVarsByModule["MyApp.PropOtherSources"], "size"),
+          Type.integer(1),
+        );
         assert.deepStrictEqual(unreadyIn("MyApp.PropOtherSources"), ["items"]);
       });
 

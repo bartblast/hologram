@@ -282,14 +282,21 @@ describe("DataLayer", () => {
         filter: [[["project", "id"], "==", "p1"]],
       });
 
-      const answerCount = () =>
+      const answerCount = (module = "MyApp.NavigatedTo") =>
         DataLayer.answerDerivedQuery(
           null,
-          "MyApp.NavigatedTo",
+          module,
           Type.atom("count"),
           [],
           inProjectCount(),
         ).value;
+
+      const carryCount = (module) => {
+        const key = carriedKey(module, "count", inProjectCount());
+
+        LocalDatabase.syncCountTypes = {[key]: [TASK, PROJECT]};
+        LocalDatabase.syncCounts = {[key]: 42};
+      };
 
       beforeEach(() => {
         const model = globalThis.Hologram.sync.model;
@@ -312,10 +319,7 @@ describe("DataLayer", () => {
           project_id: "p1",
         });
 
-        const key = carriedKey("MyApp.NavigatedTo", "count", inProjectCount());
-
-        LocalDatabase.syncCountTypes = {[key]: [TASK, PROJECT]};
-        LocalDatabase.syncCounts = {[key]: 42};
+        carryCount("MyApp.NavigatedTo");
       });
 
       afterEach(() => {
@@ -335,27 +339,56 @@ describe("DataLayer", () => {
 
         assert.deepStrictEqual(answerCount(), Type.integer(42));
       });
-    });
 
-    // A tab that took over the stream greets with the page it is on, which may not be the page the
-    // completeness it holds was told for (#1582). A type's marker is the same claim on every page,
-    // so the count waits for the types it reads, whatever page the stream was greeted with.
-    it("keeps carrying on a page reached by a tab that took over while a type the count reads is not complete", () => {
-      countReading("MyApp.TakenOverPage", ["MyApp.Project"]);
-      LocalDatabase.syncCounts = {
-        [carriedKey("MyApp.TakenOverPage", "count", notDoneCount())]: 42,
-      };
-      LocalDatabase.markTypesSynced([TASK]);
+      // A tab that took over the stream greets with the page it is on, which may not be the page the
+      // completeness it holds was told for (#1582). A type's marker is the same claim on every page,
+      // so the count waits for the types it reads, whatever page the stream was greeted with.
+      it("keeps carrying on a page reached by a tab that took over until every type the count reads is complete", () => {
+        carryCount("MyApp.TakenOverPage");
+        LocalDatabase.markTypesSynced([TASK]);
 
-      const result = DataLayer.answerDerivedQuery(
-        null,
-        "MyApp.TakenOverPage",
-        Type.atom("count"),
-        [],
-        notDoneCount(),
-      ).value;
+        assert.deepStrictEqual(
+          answerCount("MyApp.TakenOverPage"),
+          Type.integer(42),
+        );
 
-      assert.deepStrictEqual(result, Type.integer(42));
+        LocalDatabase.markTypesSynced([PROJECT]);
+
+        assert.deepStrictEqual(
+          answerCount("MyApp.TakenOverPage"),
+          Type.integer(1),
+        );
+      });
+
+      // The types travel per query, not per field: one instance's types being complete says nothing
+      // about another's.
+      it("waits for the types the query it ran reads, apart from another instance's", () => {
+        const synced = carriedKey("MyApp.TwoReads", "count", doneCount(true));
+        const filling = carriedKey("MyApp.TwoReads", "count", inProjectCount());
+
+        LocalDatabase.syncCounts = {[filling]: 42, [synced]: 7};
+        LocalDatabase.syncCountTypes = {
+          [filling]: [TASK, PROJECT],
+          [synced]: [TASK],
+        };
+        LocalDatabase.markTypesSynced([TASK]);
+
+        const answer = (isDone, term) =>
+          DataLayer.answerDerivedQuery(
+            null,
+            "MyApp.TwoReads",
+            Type.atom("count"),
+            [Type.boolean(isDone)],
+            term,
+          ).value;
+
+        assert.deepStrictEqual(answer(true, doneCount(true)), Type.integer(1));
+
+        assert.deepStrictEqual(
+          answer(false, inProjectCount()),
+          Type.integer(42),
+        );
+      });
     });
 
     // A count carried with no types can only count on the whole pot.
@@ -393,32 +426,6 @@ describe("DataLayer", () => {
       ).value;
 
       assert.deepStrictEqual(result, Type.integer(7));
-    });
-
-    // The types travel per query, not per field: one instance's types being complete says nothing
-    // about another's.
-    it("waits for the types the query it ran reads, apart from another instance's", () => {
-      const synced = carriedKey("MyApp.TwoReads", "count", doneCount(true));
-      const filling = carriedKey("MyApp.TwoReads", "count", doneCount(false));
-
-      LocalDatabase.syncCounts = {[filling]: 42, [synced]: 7};
-      LocalDatabase.syncCountTypes = {
-        [filling]: ["MyApp.Project"],
-        [synced]: [TASK],
-      };
-      LocalDatabase.markTypesSynced([TASK]);
-
-      const answer = (done) =>
-        DataLayer.answerDerivedQuery(
-          null,
-          "MyApp.TwoReads",
-          Type.atom("count"),
-          [Type.boolean(done)],
-          doneCount(done),
-        ).value;
-
-      assert.deepStrictEqual(answer(true), Type.integer(1));
-      assert.deepStrictEqual(answer(false), Type.integer(42));
     });
 
     // The client holds only the rows of a lazy type its queries loaded, so no marker makes a count

@@ -1367,6 +1367,11 @@ describe("LocalDatabase", () => {
           {"a/count/": [TASK], "b/count/": ["MyApp.Project"]},
         );
 
+        assert.deepStrictEqual(LocalDatabase.syncCounts, {
+          "a/count/": 3,
+          "b/count/": 4,
+        });
+
         assert.deepStrictEqual(
           LocalDatabase.countEntries(["a/count/", "b/count/"]),
           [["b/count/", 4, ["MyApp.Project"]]],

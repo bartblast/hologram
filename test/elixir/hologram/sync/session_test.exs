@@ -4597,6 +4597,7 @@ defmodule Hologram.Sync.SessionTest do
 
       assert :sys.get_state(session).queries == %{}
       assert log =~ "refused a lazy query of the derived field :named of #{inspect(Catalog)}"
+      assert log =~ "took too much memory"
       refute log =~ "my_secret"
     end
 
@@ -7159,6 +7160,7 @@ defmodule Hologram.Sync.SessionTest do
 
       assert Map.keys(:sys.get_state(session).queries) == [all_key]
       assert log =~ "refused a lazy query of the derived field :by_name of #{inspect(Catalog)}"
+      assert log =~ "took too much memory"
     end
 
     test "refuses a query whose rerun in full takes too long, and closes it" do

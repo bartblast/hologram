@@ -4940,6 +4940,7 @@ describe("Tabs", () => {
         });
 
         const heard = listen(channel, "query");
+        const counts = [];
 
         for (const anew of [false, false, true]) {
           await say(channel, {
@@ -4949,9 +4950,11 @@ describe("Tabs", () => {
             rows: [],
             tab: "tab_2",
           });
+
+          counts.push(heard.length);
         }
 
-        assert.equal(heard.length, 2);
+        assert.deepStrictEqual(counts, [1, 1, 2]);
       });
 
       it("answers no query an earlier session answered", async () => {
