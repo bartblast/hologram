@@ -3648,7 +3648,7 @@ describe("Elixir_Hologram_Auth", () => {
       defineModel({[key]: [updateRule]}, folderPolicy);
       globalThis.Hologram.sync.model[DOCUMENT].constraints = {};
       globalThis.Hologram.sync.model[DOCUMENT].defaults = {};
-      globalThis.Hologram.sync.model[DOCUMENT].frameworkAttributes = [];
+      globalThis.Hologram.sync.model[DOCUMENT].frameworkFields = [];
       globalThis.Hologram.sync.model[DOCUMENT].updateNames = ["archive"];
       Model.reset();
     };
@@ -4586,7 +4586,7 @@ describe("Elixir_Hologram_Auth", () => {
 
         entry.constraints = {};
         entry.defaults = {};
-        entry.frameworkAttributes = [];
+        entry.frameworkFields = [];
 
         Model.reset();
       };
@@ -7703,7 +7703,7 @@ describe("a creator's own grant", () => {
           creatorRoles: ["owner"],
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           policy: {"grant_role:member": [gateRule([["own", ["owner"]]])]},
           relationships: {},
           roles: ["member", "owner"],

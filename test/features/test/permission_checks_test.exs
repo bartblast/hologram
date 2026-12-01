@@ -3,12 +3,8 @@ defmodule HologramFeatureTests.PermissionChecksTest do
   use HologramFeatureTests.TestCase, async: false
 
   alias Hologram.Auth
-  alias Hologram.Auth.RoleGrant
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Document
-  alias HologramFeatureTests.Entities.Memo
-  alias HologramFeatureTests.Entities.Note
-  alias HologramFeatureTests.Entities.ProjectMember
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.Policies.Page1
 
@@ -16,8 +12,10 @@ defmodule HologramFeatureTests.PermissionChecksTest do
   # and these assert that the CLIENT answers the same - from the rules its build carries and the
   # grant rows its pot holds. Nothing here reloads: a grant is written from the test process, the
   # stream delivers the row, and the gated UI follows.
+  #
+  # Other tables reference the user table, so every table truncates with it.
   setup do
-    truncate_entity_tables([Document, Memo, Note, ProjectMember, RoleGrant, User])
+    truncate_every_entity_table()
   end
 
   defp create_document(title) do

@@ -161,6 +161,22 @@ function structField(struct, name) {
   return struct.data[Type.encodeMapKey(Type.atom(name))][1];
 }
 
+// What a job records decides who it runs as, so no update may set it. The names are walked in the
+// order the model lists them, as the server's own check walks them.
+//
+// WARNING: must match refuse_framework_fields!/2 in Hologram.DB.Writer.
+function refuseFrameworkFields(entityType, names) {
+  const name = Model.entry(entityType).frameworkFields.find((each) =>
+    names.includes(each),
+  );
+
+  if (name !== undefined) {
+    Interpreter.raiseMisuseError(
+      Model.frameworkFieldUpdateMessage(entityType, name),
+    );
+  }
+}
+
 // A server-only attribute is refused by the WRITE rather than by validation: the value is
 // perfectly valid and server code may set it, so what makes it wrong is only that a browser is
 // the one asking. The wire drops the name, so sending it would be malformed rather than rejected -
@@ -790,7 +806,7 @@ const Elixir_Hologram_DB = {
 
     // A job's create means more than storing a row - it schedules work to run after the batch
     // commits - so it has one spelling, the way a role grant has one.
-    if (Model.entry(entityType).frameworkAttributes.length > 0) {
+    if (Model.entry(entityType).frameworkFields.length > 0) {
       Interpreter.raiseMisuseError(
         `${entityType} is a job type - create it through Job.create/2, which records who enqueued it so the worker can run it as them after the transaction commits`,
       );
@@ -964,6 +980,11 @@ const Elixir_Hologram_DB = {
       );
     }
 
+    refuseFrameworkFields(
+      entityType,
+      Object.values(attributeOps.data).map(([key]) => key.value),
+    );
+
     validateId(structField(entity, "id"));
 
     const id = Bitstring.toText(structField(entity, "id"));
@@ -1052,6 +1073,11 @@ const Elixir_Hologram_DB = {
     const pairs = mapNewPairs(changes);
 
     if (Object.hasOwn(globalThis.Hologram.sync?.model ?? {}, type)) {
+      refuseFrameworkFields(
+        type,
+        pairs.filter(([key]) => Type.isAtom(key)).map(([key]) => key.value),
+      );
+
       validateChangeNames(type, pairs);
     }
 

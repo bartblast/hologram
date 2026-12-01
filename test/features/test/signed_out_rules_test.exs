@@ -78,7 +78,9 @@ defmodule HologramFeatureTests.SignedOutRulesTest do
     |> click(button("Create job"))
     |> assert_text(css("#result"), "job_created")
 
-    assert %UpdateMemo{actor_id: nil, status: :failed, error: error} = await_finished_job()
+    assert %UpdateMemo{actor_id: nil, actor_kind: :visitor, status: :failed, error: error} =
+             await_finished_job()
+
     assert error =~ "Hologram.AccessDeniedError"
     assert DB.read(Memo, memo.id).body == "private"
   end

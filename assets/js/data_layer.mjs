@@ -736,9 +736,9 @@ export default class DataLayer {
 
     Interpreter.defineManuallyPortedFunction(
       "Hologram.Job",
-      "framework_attribute_names/0",
+      "framework_field_names/0",
       "public",
-      ManuallyPortedElixirHologramJob["framework_attribute_names/0"],
+      ManuallyPortedElixirHologramJob["framework_field_names/0"],
     );
   }
 

@@ -1113,6 +1113,42 @@ defmodule Hologram.EntityTest do
       end
     end
 
+    test "raises on an assigned job actor entity" do
+      expected_msg =
+        ":actor of Hologram.Test.Fixtures.Job.Module1 is set by the framework - a job is enqueued as queued, and the worker records the rest"
+
+      assert_error MisuseError, expected_msg, fn ->
+        new(JobModule1, %{actor: nil})
+      end
+    end
+
+    test "raises on an assigned job actor kind" do
+      expected_msg =
+        ":actor_kind of Hologram.Test.Fixtures.Job.Module1 is set by the framework - a job is enqueued as queued, and the worker records the rest"
+
+      assert_error MisuseError, expected_msg, fn ->
+        new(JobModule1, %{actor_kind: :server})
+      end
+    end
+
+    test "raises on a job field the framework sets before a relationship" do
+      defmodule InlineJobFixture1 do
+        use Hologram.Job
+
+        relationship :d, Module1, optional: true
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      expected_msg =
+        ":status of Hologram.EntityTest.InlineJobFixture1 is set by the framework - a job is enqueued as queued, and the worker records the rest"
+
+      assert_error MisuseError, expected_msg, fn ->
+        new(InlineJobFixture1, %{d: nil, status: :done})
+      end
+    end
+
     test "raises on a derived field" do
       expected_msg =
         ":message_count is a derived field of Hologram.Test.Fixtures.Entity.Module32 - it's computed from its definition, so it's read-only"
@@ -1235,6 +1271,28 @@ defmodule Hologram.EntityTest do
       assert_error Hologram.CompileError,
                    "nofile:4: inverse names the relationship it reverses with a bare name, got: :owner - write owner",
                    fn -> Code.eval_string(code) end
+    end
+  end
+
+  describe "resolve_relationships/2" do
+    test "fills a placeholder target in with the given user entity type" do
+      declared = [
+        {:actor, :user_entity, [optional: true]},
+        {:owner, Module1, []},
+        {:tags, [Module2], []}
+      ]
+
+      assert resolve_relationships(declared, Module14) == [
+               {:actor, Module14, [optional: true]},
+               {:owner, Module1, []},
+               {:tags, [Module2], []}
+             ]
+    end
+
+    test "leaves out a relationship with a placeholder target without a user entity type" do
+      declared = [{:actor, :user_entity, [optional: true]}, {:owner, Module1, []}]
+
+      assert resolve_relationships(declared, nil) == [{:owner, Module1, []}]
     end
   end
 
@@ -1529,6 +1587,13 @@ defmodule Hologram.EntityTest do
                id: "Hologram.Entity.id() | nil",
                updated_at: "DateTime.t() | nil"
              }
+    end
+
+    test "types a job's actor as any struct, since its target isn't known while the job compiles" do
+      types = struct_field_types(JobModule1)
+
+      assert types.actor == "struct() | Hologram.Entity.NotIncluded.t() | nil"
+      assert types.actor_id == "Hologram.Entity.id() | nil"
     end
 
     test "types an inverse set as a list and a single inverse as one row or nil" do

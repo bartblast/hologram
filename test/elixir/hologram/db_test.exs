@@ -167,7 +167,7 @@ defmodule Hologram.DBTest do
 
           def executor, do: DB.pool_name()
 
-          def job_fields, do: Job.framework_attribute_names()
+          def job_fields, do: Job.framework_field_names()
         end
         """)
 
@@ -180,7 +180,7 @@ defmodule Hologram.DBTest do
       assert module.executor() == pool_name()
 
       assert module.job_fields() ==
-               [:actor_id, :attempt, :error, :run_as_server, :scheduled_at, :status]
+               [:actor, :actor_id, :actor_kind, :attempt, :error, :scheduled_at, :status]
     end
 
     test "refuses a call to an own function named like a reserved query word" do

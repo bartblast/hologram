@@ -2,34 +2,19 @@ defmodule HologramFeatureTests.ServerOnlyRulesTest do
   # async: false - each test truncates the shared tables.
   use HologramFeatureTests.TestCase, async: false
 
-  alias Hologram.Auth.RoleGrant
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Inspection
-  alias HologramFeatureTests.Entities.Memo
-  alias HologramFeatureTests.Entities.Note
-  alias HologramFeatureTests.Entities.ProjectMember
   alias HologramFeatureTests.Entities.Report
   alias HologramFeatureTests.Entities.ReportNote
-  alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.Policies.Page10
 
   # Each read rule here reads a server-only attribute, a value the server never sends to a browser.
   # The server reads the stored value, so it sends only the rows the rule admits. The browser can't
   # read the value, so it answers can? from the server's verdict on each row it was sent.
   #
-  # The memo, note, project member and role grant tables reference the user table, so they truncate
-  # with it.
+  # Other tables reference the user table, so every table truncates with it.
   setup do
-    truncate_entity_tables([
-      Inspection,
-      Memo,
-      Note,
-      ProjectMember,
-      Report,
-      ReportNote,
-      RoleGrant,
-      User
-    ])
+    truncate_every_entity_table()
   end
 
   defp create_note(body, report) do

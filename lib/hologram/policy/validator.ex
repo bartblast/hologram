@@ -4,6 +4,7 @@ defmodule Hologram.Policy.Validator do
   alias Hologram.Entity
   alias Hologram.Entity.Derived
   alias Hologram.Entity.Validator, as: EntityValidator
+  alias Hologram.Job
   alias Hologram.MisuseError
   alias Hologram.Policy
   alias Hologram.Query.Expression, as: QueryExpression
@@ -199,6 +200,11 @@ defmodule Hologram.Policy.Validator do
       end)
 
     cond do
+      # Asked first, so that a job's actor_id isn't answered with the advice to name actor, which no
+      # update sets either.
+      framework_field?(entity_type, name) ->
+        "#{inspect(name)} is the framework's to set, so no only or except list names it"
+
       reference_relationship != nil ->
         {relationship_name, _type, _opts} = reference_relationship
 
@@ -210,13 +216,14 @@ defmodule Hologram.Policy.Validator do
       Derived.declared?(entity_type, name) ->
         "#{inspect(name)} is a derived field, which no update sets"
 
-      List.keymember?(entity_type.__system_attributes__(), name, 0) or
-          List.keymember?(entity_type.__attributes__(), name, 0) ->
-        "#{inspect(name)} is the framework's to set, so no only or except list names it"
-
       true ->
         "#{inspect(name)} is no field of #{inspect(entity_type)} - the fields an update sets are #{Enum.map_join(update_fields, ", ", &inspect/1)}"
     end
+  end
+
+  defp framework_field?(entity_type, name) do
+    List.keymember?(entity_type.__system_attributes__(), name, 0) or
+      (Reflection.job?(entity_type) and name in Job.framework_field_names())
   end
 
   # An option as a message quotes it: written as it was, a relationship as inspect/1 spells it and

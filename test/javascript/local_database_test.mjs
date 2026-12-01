@@ -109,7 +109,7 @@ describe("LocalDatabase", () => {
             constraints: {},
             defaults: {},
             enumValues: {},
-            frameworkAttributes: [],
+            frameworkFields: [],
             relationships: {},
             serverOnly: [],
           },

@@ -293,8 +293,11 @@ defmodule Hologram.Mutation do
       |> Writer.create()
 
     case result do
-      {:ok, _entity} -> {%{}, nil}
-      {:error, violations} -> Connection.rollback({:rejected, index, violations})
+      {:ok, _entity} ->
+        {%{}, nil}
+
+      {:error, violations} ->
+        Connection.rollback({:rejected, index, create_refusal(write, violations)})
     end
   end
 
@@ -482,6 +485,14 @@ defmodule Hologram.Mutation do
         reason -> Connection.rollback({:rejected, index, reason})
       end
   end
+
+  # A job records the signed-in user, whose own row may be gone. That reference is the framework's to
+  # set, so the browser is told its user is gone rather than of a field it never sent.
+  defp create_refusal(%Write{entity_type: entity_type}, %{actor_id: [:not_found]} = violations) do
+    if Reflection.job?(entity_type), do: :actor_not_found, else: violations
+  end
+
+  defp create_refusal(_write, violations), do: violations
 
   # A record answers as the batch first landed, and a grant row that answer carries may have been
   # revoked or hidden from its user since. A browser files such a row with no frame ever coming to

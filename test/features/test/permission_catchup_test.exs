@@ -3,12 +3,8 @@ defmodule HologramFeatureTests.PermissionCatchupTest do
   use HologramFeatureTests.TestCase, async: false
 
   alias Hologram.Auth
-  alias Hologram.Auth.RoleGrant
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Document
-  alias HologramFeatureTests.Entities.Memo
-  alias HologramFeatureTests.Entities.Note
-  alias HologramFeatureTests.Entities.ProjectMember
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.Policies.Page1
 
@@ -21,8 +17,10 @@ defmodule HologramFeatureTests.PermissionCatchupTest do
   # reaches the screen afterwards can only have come through the resume. The gap the client comes
   # back with names the grant row and nothing else - the documents it covers never moved - so
   # before this issue neither of these could pass.
+  #
+  # Other tables reference the user table, so every table truncates with it.
   setup do
-    truncate_entity_tables([Document, Memo, Note, ProjectMember, RoleGrant, User])
+    truncate_every_entity_table()
   end
 
   defp create_document(title) do

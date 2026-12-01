@@ -291,9 +291,8 @@ defmodule Hologram.Job.RunnerTest do
       assert Process.get(:ran_in_session?) == false
     end
 
-    # A job with neither a user nor the server's mark fails closed: a signed-out visitor's.
-    test "runs a job with no user and no server mark as an anonymous session" do
-      job = %{job(:record_actor) | run_as_server: false}
+    test "runs a visitor's job as an anonymous session" do
+      job = %{job(:record_actor) | actor_kind: :visitor}
 
       assert invoke(job) == :done
       assert Process.get(:ran_as) == nil
@@ -301,8 +300,8 @@ defmodule Hologram.Job.RunnerTest do
       assert Context.session?() == false
     end
 
-    test "judges a write of a job with no user and no server mark by the rules" do
-      job = %{job(:create_row) | run_as_server: false}
+    test "judges a write of a visitor's job by the rules" do
+      job = %{job(:create_row) | actor_kind: :visitor}
 
       assert {:failed, text} = invoke(job)
 
@@ -315,6 +314,24 @@ defmodule Hologram.Job.RunnerTest do
 
       assert invoke(job(:record_actor, user)) == :done
       assert Process.get(:ran_in_session?) == true
+    end
+
+    for {actor_kind, actor_id} <- [
+          user: nil,
+          visitor: "02wTiQpCtbKJxz7pUTfNFB",
+          server: "02wTiQpCtbKJxz7pUTfNFB"
+        ] do
+      test "answers failed without calling run/1 for a #{actor_kind} kind with actor id #{inspect(actor_id)}" do
+        actor_id = unquote(actor_id)
+        actor_kind = unquote(actor_kind)
+        job = %{job(:record_actor) | actor_id: actor_id, actor_kind: actor_kind}
+
+        assert invoke(job) ==
+                 {:failed,
+                  "run/1 was not called, because the job's actor_kind #{inspect(actor_kind)} and actor_id #{inspect(actor_id)} disagree on who it runs as"}
+
+        assert Process.get(:ran_as, :not_run) == :not_run
+      end
     end
 
     test "answers failed for a write the creating user may not make" do
@@ -369,6 +386,22 @@ defmodule Hologram.Job.RunnerTest do
       assert process(Module3, job.id, run_lock) == :done
       assert Process.get(:ran_as) == nil
       assert Process.get(:ran_in_session?) == false
+    end
+
+    test "records a failed attempt of a job whose actor kind and id disagree", %{
+      run_lock: run_lock
+    } do
+      job = fresh_job(:ok)
+
+      :ok = EntityOperations.update(Module3, job.id, %{actor_kind: :user})
+
+      assert process(Module3, job.id, run_lock) == :failed
+
+      row = EntityOperations.get(Module3, job.id)
+
+      assert row.status == :queued
+      assert row.attempt == 1
+      assert row.error =~ "disagree on who it runs as"
     end
 
     test "leaves a queued job whose run lock another session holds", %{run_lock: run_lock} do
