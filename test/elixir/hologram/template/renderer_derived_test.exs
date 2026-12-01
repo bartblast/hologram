@@ -3,6 +3,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   # restart the asset path registry under its registered name, both shared by the whole node.
   use Hologram.Test.DatabaseCase, async: false
 
+  import ExUnit.CaptureLog
   import Hologram.DB.EntityOperations, only: [add_relationship: 4, create: 1, update: 3]
   import Hologram.Query, only: [filter: 2, one: 1, sort: 2, trust: 1]
   import Hologram.Template.Renderer
@@ -23,6 +24,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Entity.ServerOnly
   alias Hologram.Policy
   alias Hologram.Server
+  alias Hologram.StaleModelError
   alias Hologram.Sync.Carry
   alias Hologram.Sync.FinalSeq
   alias Hologram.Template.Renderer
@@ -111,6 +113,7 @@ defmodule Hologram.Template.RendererDerivedTest do
 
   @entity_2_type "Hologram.Test.Fixtures.Entity.Module2"
   @env %Renderer.Env{}
+  @log_id "0123456789abcdef0123456789abcdef"
   @page_opts [
     csrf_token: "test-csrf-token",
     initial_page?: true,
@@ -1721,6 +1724,75 @@ defmodule Hologram.Template.RendererDerivedTest do
 
     test "answers nil for a session user id that is not a canonical entity id" do
       assert session_user_rows(7) == nil
+    end
+  end
+
+  describe "try_session_user_rows/2" do
+    setup do
+      setup_page_rendering([{Module131, :dummy_module_131_digest}])
+
+      :ok
+    end
+
+    test "answers the session user's row and its log to a tab of the current model" do
+      user =
+        %{email: "renderer_12@example.com"}
+        |> Module14.new()
+        |> DB.create!()
+
+      {rows, log_id} =
+        FinalSeq.with_pinned(4_216, @log_id, fn ->
+          try_session_user_rows(user.id, fn -> true end)
+        end)
+
+      assert %{put_entity: %{"Hologram.Test.Fixtures.Entity.Module14" => [%{}]}} = rows
+      assert rows == FinalSeq.with_pinned(4_216, fn -> session_user_rows(user.id) end)
+      assert log_id == @log_id
+    end
+
+    test "answers no row or log to a tab of another model" do
+      user =
+        %{email: "renderer_13@example.com"}
+        |> Module14.new()
+        |> DB.create!()
+
+      assert try_session_user_rows(user.id, fn -> false end) == {nil, nil}
+    end
+
+    test "answers no row or log when there's no row to carry" do
+      result =
+        FinalSeq.with_pinned(4_216, @log_id, fn ->
+          try_session_user_rows(nil, fn -> true end)
+        end)
+
+      assert result == {nil, nil}
+    end
+
+    test "answers no row or log and logs when the read raises" do
+      log =
+        capture_log(fn ->
+          assert try_session_user_rows(nil, fn -> raise "my error" end) == {nil, nil}
+        end)
+
+      assert log =~ "reading the session user's row failed: my error"
+    end
+
+    test "answers no row or log and logs when the read exits" do
+      log =
+        capture_log(fn ->
+          assert try_session_user_rows(nil, fn -> exit(:my_reason) end) == {nil, nil}
+        end)
+
+      assert log =~ "reading the session user's row failed: :my_reason"
+    end
+
+    test "answers no row or log without a log while the data model is held" do
+      log =
+        capture_log(fn ->
+          assert try_session_user_rows(nil, fn -> raise StaleModelError end) == {nil, nil}
+        end)
+
+      assert log == ""
     end
   end
 end

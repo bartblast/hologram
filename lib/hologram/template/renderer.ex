@@ -2,6 +2,7 @@ defmodule Hologram.Template.Renderer do
   @moduledoc false
 
   require Hologram.Query
+  require Logger
 
   alias Hologram.Assets.ChunkRegistry
   alias Hologram.Assets.PageDigestRegistry
@@ -25,6 +26,7 @@ defmodule Hologram.Template.Renderer do
   alias Hologram.Reflection
   alias Hologram.Router.Helpers, as: RouterHelpers
   alias Hologram.Server
+  alias Hologram.StaleModelError
   alias Hologram.Sync.Carry
   alias Hologram.Sync.FinalSeq
   alias Hologram.Template.DataTransfer
@@ -594,10 +596,10 @@ defmodule Hologram.Template.Renderer do
   row. On a build checking permissions on the client, the rows its type's rules read through
   relationships come with it.
 
-  Read the way a page reads the row it hands its components as `{Hologram, :user}`, for a stream
-  telling a tab that its session changed user, so the tab holds the new user's row before its
-  stream fills it. Called outside a render: it clears the rows the process gathered before it reads,
-  and takes the ones its read gathers.
+  Read the way a page reads the row it hands its components as `{Hologram, :user}`, for a stream or
+  a command's reply telling a tab that its session changed user, so the tab holds the new user's row
+  before its stream fills it. Called outside a render: it clears the rows the process gathered before
+  it reads, and takes the ones its read gathers.
   """
   @spec session_user_rows(Server.identity_id() | nil) :: map | nil
   def session_user_rows(user_id) do
@@ -608,6 +610,48 @@ defmodule Hologram.Template.Renderer do
          row when row != nil <- read_session_user(RoleGrant.user_entity(), id) do
       Carry.take(id)
     end
+  end
+
+  # The session user's row (see session_user_rows/1) for telling a tab that its session changed
+  # user, with the id of the log its numbers belong to. Both are read under one pin, so the id
+  # belongs to the limit the row was read under. With no row there's no id either. Both are nil when
+  # the row can't be read: a raise would keep the tab from hearing of the change. The tab then holds
+  # the row once its stream fills it or its next page carries it.
+  #
+  # Nor is it read for a tab of another model, which the given function answers: the row is spelled
+  # the way the current model names it, and that tab reads the old names, which only its sync
+  # translates to. Asked in here, since the current model's hash raises while a live reload holds
+  # the data model.
+  @doc false
+  @spec try_session_user_rows(Server.identity_id() | nil, (-> boolean)) ::
+          {map | nil, String.t() | nil}
+  def try_session_user_rows(user_id, of_current_model?) do
+    if of_current_model?.() do
+      FinalSeq.with_pinned(fn ->
+        user_rows = session_user_rows(user_id)
+
+        {user_rows, user_rows && FinalSeq.log_id()}
+      end)
+    else
+      {nil, nil}
+    end
+  rescue
+    # A live reload holds the data model, which is no failure.
+    StaleModelError ->
+      {nil, nil}
+
+    exception ->
+      Logger.warning(
+        "Hologram: reading the session user's row failed: " <> Exception.message(exception)
+      )
+
+      {nil, nil}
+  catch
+    # A database pool that's down exits rather than raises.
+    :exit, reason ->
+      Logger.warning("Hologram: reading the session user's row failed: " <> inspect(reason))
+
+      {nil, nil}
   end
 
   @doc """
