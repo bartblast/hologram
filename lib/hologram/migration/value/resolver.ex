@@ -44,6 +44,7 @@ defmodule Hologram.Migration.Value.Resolver do
           | {:coalesce, list(resolved)}
           | {:count, resolved_set}
           | {:most_common, resolved_set, atom, type, list(atom) | :characters | nil}
+          | {:create, list({atom, %{term: resolved, type: type}})}
 
   # The dates and datetimes a column holds. The floor is PostgreSQL's, 4714 BC in its calendar.
   # The driver wraps a date past the top to another one with no error, and the codec can't encode
@@ -59,6 +60,34 @@ defmodule Hologram.Migration.Value.Resolver do
   @max_float_integer trunc(:math.pow(2, 1023) * (2 - :math.pow(2, -52)))
 
   @doc """
+  Returns what the members of the given target type that the given resolved create backfill leaves
+  out hold in the rows it makes: each declared default as a resolved value, by member name. The
+  model and the op's target are the ones `resolve!/4` takes.
+
+  Raises Hologram.CompileError on a default the member can't hold at the op.
+  """
+  @spec create_defaults!(list({atom, any}), %{atom => any}, module, target) ::
+          list({atom, %{term: resolved, type: type}})
+  def create_defaults!(pairs, model, entity_type, %{type: target_type} = target) do
+    for {name, type, opts} <- model.entities[target_type].attributes,
+        not Keyword.has_key?(pairs, name),
+        default <- [Keyword.get(opts, :default)],
+        not is_nil(default) do
+      context =
+        entity_type
+        |> context(model, target, [])
+        |> Map.put(:part, ", in the default of #{inspect(name)}, which its create leaves out,")
+
+      member_target = %{kind: :attribute, line: target.line, name: name, opts: opts, type: type}
+      expected = target_type(member_target, target_type)
+
+      {term, type} = resolve_term({:value, default}, expected, context)
+
+      {name, %{term: term, type: type}}
+    end
+  end
+
+  @doc """
   Resolves the given backfill against the given model, the one standing right before the op, for
   the given member of the given entity type. Returns the term with each value's type embedded, and
   the type of its result.
@@ -66,18 +95,14 @@ defmodule Hologram.Migration.Value.Resolver do
   Raises Hologram.CompileError, naming the entity type, the member and the op's line, on a name the
   model doesn't have there, a to-one read by its own name, a set that isn't a stored to-many, a
   value that doesn't fit its type, and a result of another type than the member's.
+
+  Each value of a create backfill resolves the same way for the member of the to-one's target it
+  goes into, which Hologram.Migration.Value.Check has found to be one the target can take.
   """
   @spec resolve!(Value.t(), %{atom => any}, module, target) :: %{term: resolved, type: type}
   def resolve!(%Value{term: term} = value, model, entity_type, target) do
     args = Map.get(value, :args, [])
-
-    context = %{
-      entity: entity_type,
-      in_fn: args != [],
-      line: target.line,
-      member: target.name,
-      model: model
-    }
+    context = context(entity_type, model, target, args)
 
     validate_args!(args, context)
 
@@ -217,6 +242,29 @@ defmodule Hologram.Migration.Value.Resolver do
   defp check_fits!(type, expected, context) do
     if not fits?(type, expected) do
       refuse!(context, "gives #{spell_type(type)} where #{spell_type(expected)} goes")
+    end
+  end
+
+  defp context(entity_type, model, target, args) do
+    %{
+      entity: entity_type,
+      in_fn: args != [],
+      line: target.line,
+      member: target.name,
+      model: model
+    }
+  end
+
+  # The member of a create's target the given key names, as resolve!/4 takes the one it fills.
+  defp create_target(name, target_type, context) do
+    entry = Map.fetch!(context.model.entities, target_type)
+
+    case {attribute(entry, name), relationship(entry, name)} do
+      {{_name, type, opts}, nil} ->
+        %{kind: :attribute, line: context.line, name: name, opts: opts, type: type}
+
+      {nil, {_name, type, _opts}} ->
+        %{kind: :relationship, line: context.line, name: name, type: type}
     end
   end
 
@@ -410,7 +458,7 @@ defmodule Hologram.Migration.Value.Resolver do
     raise Hologram.CompileError,
       message:
         "the backfill of #{inspect(context.member)} on #{inspect(context.entity)} " <>
-          "(line #{context.line}) #{message}"
+          "(line #{context.line})#{context[:part]} #{message}"
   end
 
   @spec refuse_hop!(atom, list(atom), module, %{atom => any}, :set | :value, %{atom => any}) ::
@@ -533,6 +581,26 @@ defmodule Hologram.Migration.Value.Resolver do
             "this op"
         )
     end
+  end
+
+  defp resolve_term({:create, pairs}, {:reference, target_type} = expected, context) do
+    resolved =
+      Enum.map(pairs, fn {name, term} ->
+        member_context = Map.put(context, :part, ", in #{name}: of its create,")
+
+        member_type =
+          name
+          |> create_target(target_type, context)
+          |> target_type(target_type)
+
+        {resolved_term, type} = resolve_term(term, member_type, member_context)
+
+        check_fits!(type, member_type, member_context)
+
+        {name, %{term: resolved_term, type: type}}
+      end)
+
+    {{:create, resolved}, expected}
   end
 
   # What it returns is known only when it runs, so the apply checks its type then.

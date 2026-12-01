@@ -149,9 +149,9 @@ defmodule Hologram.Auth.Context do
   what it spawns stays marked so that it's rendering too. But a supervisor's task has no mark to
   clear: a task whose caller has served a session or has ended counts, even one
   handed over inside the block, and so does what such a task spawns inside the block. Both can
-  claim trust. That includes a run_as_server job's run whose worker has ended, until the next
-  worker kills it, and a Task such a run started, when both the run and the worker have ended. No
-  worker kills that Task, since the next one kills only the runs themselves.
+  claim trust. That includes the run of a job with actor_kind :server whose worker has ended, until
+  the next worker kills it, and a Task such a run started, when both the run and the worker have
+  ended. No worker kills that Task, since the next one kills only the runs themselves.
   """
   @spec started_by_request?() :: boolean
   def started_by_request? do

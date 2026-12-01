@@ -441,7 +441,7 @@ defmodule Hologram.AuthTest do
                  Hologram.Job.create(Hologram.Test.Fixtures.Job.Module1, %{}, trust: true)
                end)
 
-      assert %{actor_id: nil, run_as_server: true} = job
+      assert %{actor_id: nil, actor_kind: :server} = job
     end
 
     test "keeps the server's authority in a process no session started" do
@@ -2850,7 +2850,8 @@ defmodule Hologram.AuthTest do
 
       Context.with_actor(actor.id, fn -> grant_role(user, :owner, resource, trust: true) end)
 
-      assert DB.delete(actor) == :ok
+      # DB.delete refuses users, and this is about the grant store's foreign keys.
+      assert EntityOperations.delete(Module14, actor.id) == :ok
     end
 
     # A trust grant records no granter because the oplog already says whose request it was.

@@ -50,8 +50,9 @@ defmodule Hologram.Compiler.QueryExtractor do
   among others, when a branch depends on a field of the row, when a field of the row reaches
   anything but a query stage, `Hologram.Entity.Derived` or a query builder, when a builder the body
   calls returns no query term or is no module of the project, when a known value matches no clause,
-  when a call is recursive or undefined, when a query stage or `Hologram.Entity.Derived` refuses
-  what it is given, and when the body uses a construct the walk doesn't cover yet.
+  when an update names a key the map doesn't have or updates what is no map, when a call is
+  recursive or undefined, when a query stage or `Hologram.Entity.Derived` refuses what it is given,
+  and when the body uses a construct the walk doesn't cover yet.
   """
   @spec derived_definition(module, atom, PLT.t()) :: {Derived.definition(), list(module)}
   def derived_definition(entity_type, name, ir_plt) do
@@ -327,14 +328,8 @@ defmodule Hologram.Compiler.QueryExtractor do
         field_value
 
       :error ->
-        known =
-          value
-          |> Map.keys()
-          |> Enum.sort()
-          |> Enum.map_join(", ", &inspect/1)
-
         compile_error!(
-          "#{context.subject} reads field #{inspect(field)} off a value that has no such field - known fields: #{known}",
+          "#{context.subject} reads field #{inspect(field)} off a value that has no such field - known fields: #{known_keys(value)}",
           context
         )
     end
@@ -496,6 +491,28 @@ defmodule Hologram.Compiler.QueryExtractor do
 
       {Map.put(acc_map, key, value), state_after_value}
     end)
+  end
+
+  # The map, the keys and the values are all evaluated before the update is checked, as in Elixir. A
+  # struct update is a map update here: the node carries no struct module to check.
+  defp evaluate!(%IR.MapUpdateOperator{map: map_ir, data: data, line: line}, state, context) do
+    context = with_line(context, line)
+
+    {map, state_after_map} = evaluate!(map_ir, state, context)
+
+    {flat_pairs, state_after_data} =
+      data
+      |> Enum.flat_map(&Tuple.to_list/1)
+      |> evaluate_enum!(state_after_map, context)
+
+    if stand_in?([map | flat_pairs]) do
+      compile_error!(
+        "#{context.subject} uses a field of the row in a map update - a field of the row reaches query stages and query builders only",
+        context
+      )
+    end
+
+    {updated_map!(map, flat_pairs, context), state_after_data}
   end
 
   defp evaluate!(
@@ -933,6 +950,13 @@ defmodule Hologram.Compiler.QueryExtractor do
       end
   end
 
+  defp known_keys(map) do
+    map
+    |> Map.keys()
+    |> Enum.sort()
+    |> Enum.map_join(", ", &inspect/1)
+  end
+
   # Whether a call builds a struct of values the build knows, as a struct literal does - also the one a
   # module attribute holds, which the IR may spell as such a call (see
   # Hologram.Compiler.hide_server_only_defaults/2).
@@ -1180,6 +1204,29 @@ defmodule Hologram.Compiler.QueryExtractor do
 
   defp undefined_function_message(subject, module, function, arity) do
     "#{subject} calls undefined function #{inspect(module)}.#{function}/#{arity}"
+  end
+
+  # Put in source order, so that of two equal keys the later one's value stays, as in Elixir.
+  defp updated_map!(map, flat_pairs, context) when is_map(map) do
+    flat_pairs
+    |> Enum.chunk_every(2)
+    |> Enum.reduce(map, fn [key, value], acc_map ->
+      if not is_map_key(map, key) do
+        compile_error!(
+          "#{context.subject} updates key #{inspect(key)} of a value that has no such key - known keys: #{known_keys(map)}",
+          context
+        )
+      end
+
+      Map.put(acc_map, key, value)
+    end)
+  end
+
+  defp updated_map!(value, _flat_pairs, context) do
+    compile_error!(
+      "#{context.subject} updates #{inspect(value)}, which is not a map - the code raises BadMapError there",
+      context
+    )
   end
 
   defp walk_process?(context), do: self() == context.derived.process

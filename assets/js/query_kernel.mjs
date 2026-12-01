@@ -3,6 +3,7 @@
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Model from "./model.mjs";
+import Overlay from "./overlay.mjs";
 import SortKey from "./sort_key.mjs";
 import StringOrder from "./string_order.mjs";
 
@@ -71,12 +72,7 @@ export default class QueryKernel {
   // or null for a single-result query, a number for a counting one.
   static run(term) {
     const context = QueryKernel.#newContext();
-    const orders = QueryKernel.#ordersFor(term.entity, term.filter);
-
-    const matched = Object.values(LocalDatabase.getTable(term.entity)).filter(
-      (row) =>
-        QueryKernel.#matches(row, term.filter, context, orders, term.entity),
-    );
+    const matched = QueryKernel.#matchedRows(term, context);
 
     switch (term.cardinality) {
       // A count counts what the query evaluates to, so the bounds apply before it is taken - and
@@ -96,6 +92,39 @@ export default class QueryKernel {
           QueryKernel.#node(row, term, context),
         );
     }
+  }
+
+  // Answers the term with the held rows of the given ids, in their order, rather than with the
+  // rows it matches: nodes for a set, one node or null for a single-result query. A row not held
+  // is left out. What each row includes is the term's, read over what is held now.
+  //
+  // The rows of the given own ids are the ones whose places this client's own writes changed, so each
+  // is answered by whether it matches now, and goes where the term's order puts it among the others
+  // (see #placeOwn). The given own batches are the ones these were told with.
+  static runIds(term, ids, ownIds = new Set(), ownBatches = []) {
+    const context = QueryKernel.#newContext();
+
+    const listed = ids
+      .filter((id) => !ownIds.has(id))
+      .map((id) => LocalDatabase.getRow(term.entity, id))
+      .filter((row) => row !== null);
+
+    const rows =
+      ownIds.size === 0
+        ? listed
+        : QueryKernel.#placeOwn(
+            listed,
+            term,
+            ids,
+            ownIds,
+            QueryKernel.#ownContext(term, ids, ownBatches),
+          );
+
+    if (term.cardinality === "one") {
+      return rows.length > 0 ? QueryKernel.#node(rows[0], term, context) : null;
+    }
+
+    return rows.map((row) => QueryKernel.#node(row, term, context));
   }
 
   // The held rows of the set a chain of relationships reaches from the given row, each once, read
@@ -131,6 +160,86 @@ export default class QueryKernel {
     const orders = QueryKernel.#ordersFor(entityType, filter);
 
     return QueryKernel.#matches(row, filter, context, orders, entityType);
+  }
+
+  // The rows whose places in the answer to the term the given pending batches' writes change, given
+  // the ids the server answered it with, as id -> the batches that change the row's place, each applied
+  // after the ones before it: a row of the answer that no longer matches or whose place in the order
+  // moved, and a row out of it that matches only with the writes.
+  //
+  // What the writes change is asked, never only whether a row matches, since a row the server left out
+  // can match over what is held: it can be outside the term's window. And only what the held rows
+  // settle counts, whatever rows of lazy types aren't held: a row enters once it surely matches, and
+  // leaves once it surely doesn't. So a row with a `none` by rows of a lazy type doesn't enter when the
+  // last one held is gone, since another can be at the server: it comes once the server says. A row
+  // that surely matches either way and that the writes move into the window also does, for why it was
+  // out of the answer can't be told. The same holds for one that may have matched already, and that
+  // the writes move, when the term skips rows. A row of the answer that surely doesn't match without
+  // the writes is left as the server has it.
+  //
+  // The given own batches are the ones noted for the answer before, which can be confirmed since.
+  static ownChanges(term, ids, batches, ownBatches = []) {
+    const listed = new Set(ids);
+    const known = [...ownBatches, ...batches];
+
+    const isSkipping = QueryKernel.#isSkipping(term);
+
+    // The held rows with the first of the batches, one more each time.
+    const standings = [...batches, null].map((_batch, count) =>
+      Overlay.without(batches.slice(count), () =>
+        QueryKernel.#standing(
+          term,
+          (id) => listed.has(id) || isSkipping,
+          QueryKernel.#ownContext(term, ids, known),
+        ),
+      ),
+    );
+
+    const orders = QueryKernel.#orders(
+      term.entity,
+      term.sort.map(([name]) => name),
+    );
+
+    const moved = (id, before, after) =>
+      QueryKernel.#compareRows(
+        before.views.get(id),
+        after.views.get(id),
+        term.sort,
+        orders,
+      ) !== 0;
+
+    const base = standings[0];
+    const now = standings.at(-1);
+
+    // A row out of the answer that may have matched without the writes didn't match or was past the
+    // window's end, where no row is placed, unless it was skipped.
+    const enters = (id) =>
+      !listed.has(id) &&
+      !base.sure.has(id) &&
+      !(isSkipping && base.views.has(id) && moved(id, base, now));
+
+    const leaves = (id) => !now.views.has(id);
+
+    const changed = [
+      ...[...base.views.keys()].filter(
+        (id) => listed.has(id) && (leaves(id) || moved(id, base, now)),
+      ),
+      ...[...now.sure].filter(enters),
+    ];
+
+    const differs = (id, before, after) =>
+      before.sure.has(id) !== after.sure.has(id) ||
+      before.views.has(id) !== after.views.has(id) ||
+      (listed.has(id) && before.views.has(id) && moved(id, before, after));
+
+    return new Map(
+      changed.map((id) => [
+        id,
+        batches.filter((_batch, index) =>
+          differs(id, standings[index], standings[index + 1]),
+        ),
+      ]),
+    );
   }
 
   // Every predicate triple of the filter, in order, the ones inside a disjunction's alternatives
@@ -347,17 +456,53 @@ export default class QueryKernel {
     return QueryKernel.#compare(left[name], right[name]);
   }
 
+  // Whether a derived field's condition holds for the row, which is unsure only when the rows that
+  // aren't held can change it.
+  static #conditionHolds(row, clauses, entityType, context) {
+    const orders = QueryKernel.#ordersFor(entityType, clauses);
+
+    if (!context.tracksUnsure) {
+      return QueryKernel.#matches(row, clauses, context, orders, entityType);
+    }
+
+    const {isPossible, isSure} = QueryKernel.#settled(
+      row,
+      clauses,
+      context,
+      orders,
+      entityType,
+    );
+
+    if (isPossible() !== isSure) {
+      context.isUnsure = true;
+    }
+
+    return isSure;
+  }
+
   // The rows a definition of a derived field holding rows holds for the row: a query's rows in its
   // order with its bounds applied, only the first for one row, the rows of the branch an if takes,
-  // or none for null.
+  // or none for null. Asked for only the rows surely held, it leaves out what can't be told.
   static #definitionRows(definition, row, entityType, context) {
+    if (context.onlySure && QueryKernel.#isDefinitionVague(definition)) {
+      const certain = {...context, isUnsure: false, onlySure: false};
+
+      const rows = QueryKernel.#definitionRows(
+        definition,
+        row,
+        entityType,
+        certain,
+      );
+
+      return certain.isUnsure ? [] : rows;
+    }
+
     if ("if" in definition) {
-      const holds = QueryKernel.#matches(
+      const holds = QueryKernel.#conditionHolds(
         row,
         definition.if,
-        context,
-        QueryKernel.#ordersFor(entityType, definition.if),
         entityType,
+        context,
       );
 
       return QueryKernel.#definitionRows(
@@ -399,22 +544,28 @@ export default class QueryKernel {
     let values = context.derivedMemo.get(row);
 
     if (values?.has(name)) {
-      return values.get(name);
+      const {isUnsure, value} = values.get(name);
+      context.isUnsure ||= isUnsure;
+
+      return value;
     }
 
     const derived = Model.derivedField(entityType, name);
+    const own = {...context, isUnsure: false};
 
     const value = Model.widenedTo(
-      QueryKernel.#evaluated(derived.definition, row, entityType, context),
+      QueryKernel.#evaluated(derived.definition, row, entityType, own),
       derived.type,
     );
+
+    context.isUnsure ||= own.isUnsure;
 
     if (!values) {
       values = new Map();
       context.derivedMemo.set(row, values);
     }
 
-    values.set(name, value);
+    values.set(name, {isUnsure: own.isUnsure, value});
 
     return value;
   }
@@ -423,11 +574,17 @@ export default class QueryKernel {
   // or a derived field, and for a path the row its relationships lead to - none when a reference is
   // empty or names a row the database does not hold, since a fill arrives in pieces. A name of a
   // row above is read on that row, the rows above held nearest first.
-  static #endOf(row, name, entityType, outer = []) {
+  static #endOf(row, name, entityType, outer, context) {
     if (QueryKernel.#isOuter(name)) {
       const above = outer[name.outer - 1];
 
-      return QueryKernel.#endOf(above.row, name.name, above.entityType);
+      return QueryKernel.#endOf(
+        above.row,
+        name.name,
+        above.entityType,
+        [],
+        context,
+      );
     }
 
     if (!Array.isArray(name)) {
@@ -444,6 +601,14 @@ export default class QueryKernel {
 
       current =
         targetId === null ? null : LocalDatabase.getRow(targetType, targetId);
+
+      if (
+        context.tracksUnsure &&
+        targetId !== null &&
+        QueryKernel.#isUnheld(targetType, targetId, context)
+      ) {
+        context.isUnsure = true;
+      }
 
       if (current === null) {
         return {entityType: targetType, name: name[name.length - 1], row: null};
@@ -547,12 +712,11 @@ export default class QueryKernel {
     if ("condition" in definition || "if" in definition) {
       const clauses = definition.condition ?? definition.if;
 
-      const holds = QueryKernel.#matches(
+      const holds = QueryKernel.#conditionHolds(
         row,
         clauses,
-        context,
-        QueryKernel.#ordersFor(entityType, clauses),
         entityType,
+        context,
       );
 
       if ("condition" in definition) {
@@ -714,9 +878,80 @@ export default class QueryKernel {
     );
   }
 
+  // What a clause answered with the given reading context counts as in the given one.
+  static #judged(holds, reading, context) {
+    if (context.mode === null || !reading.isUnsure) {
+      return holds;
+    }
+
+    context.isUnsure = true;
+
+    return context.mode === "possibly";
+  }
+
+  static #leadsThroughDerived({entityType, hops}) {
+    let type = entityType;
+
+    return hops.some((name) => {
+      const isDerived = !!Model.derivedField(type, name);
+      type = QueryKernel.#relatedType(type, name);
+
+      return isDerived;
+    });
+  }
+
+  // The context a run reads with that tells what the rows that aren't held can change. The given own
+  // batches tell which rows this client made and deleted, confirmed or not. A row of the answer, whose
+  // ids are given, isn't among the ones made here, since the server knew of it.
+  static #ownContext(term, ids, ownBatches) {
+    const writes = ownBatches.flatMap((batch) => batch.writes);
+
+    const keys = (op) =>
+      new Set(
+        writes
+          .filter((write) => write.op === op)
+          .map(({id, type}) => QueryKernel.#rowKey(type, id)),
+      );
+
+    const created = keys("create");
+
+    for (const id of ids) {
+      created.delete(QueryKernel.#rowKey(term.entity, id));
+    }
+
+    return {
+      ...QueryKernel.#newContext(),
+      created,
+      deleted: keys("delete"),
+      tracksUnsure: true,
+    };
+  }
+
+  // The context that judges a row's match the other way around, for a clause that holds when the rows
+  // it's about don't match.
+  static #opposite(context) {
+    switch (context.mode) {
+      case "possibly":
+        return {...context, mode: "surely"};
+
+      case "surely":
+        return {...context, mode: "possibly"};
+
+      default:
+        return context;
+    }
+  }
+
   // The rows one link of a source leads to from the row: the related row a to-one names, if the
   // database holds it, or the rows of a set.
   static #linkRows(row, entityType, name, context) {
+    if (
+      context.tracksUnsure &&
+      QueryKernel.#isLinkUnsure(row, entityType, name, context)
+    ) {
+      context.isUnsure = true;
+    }
+
     const relationship = Object.hasOwn(Model.relationships(entityType), name)
       ? Model.relationships(entityType)[name]
       : null;
@@ -734,18 +969,97 @@ export default class QueryKernel {
     return QueryKernel.#setRows(row, entityType, name, context);
   }
 
+  // Whether a link of a source can lead to rows that aren't held. A set is whole when every row of its
+  // type is held, or when this client made the row it is of, which nothing at the server names. A row's
+  // own set is no different, as the server leaves out of it the rows of a lazy type that aren't held.
+  // A derived field's own links are asked of when its rows are read.
+  static #isLinkUnsure(row, entityType, name, context) {
+    const id = row.id ?? null;
+
+    if (id === null || Model.derivedField(entityType, name)) {
+      return false;
+    }
+
+    const inverses = Model.inverses(entityType);
+
+    const {toMany, type} = Object.hasOwn(inverses, name)
+      ? {toMany: true, type: inverses[name].type}
+      : Model.relationships(entityType)[name];
+
+    if (!toMany) {
+      const targetId = row[`${name}_id`] ?? null;
+
+      return (
+        targetId !== null && QueryKernel.#isUnheld(type, targetId, context)
+      );
+    }
+
+    if (LocalDatabase.wasTypeSynced(type)) {
+      return false;
+    }
+
+    const isOwn =
+      context.created.has(QueryKernel.#rowKey(entityType, id)) ||
+      LocalDatabase.baseRow(entityType, id) === null;
+
+    return (
+      !isOwn ||
+      (!Object.hasOwn(inverses, name) &&
+        [...LocalDatabase.getTargetIds(entityType, name, id)].some((targetId) =>
+          QueryKernel.#isUnheld(type, targetId, context),
+        ))
+    );
+  }
+
+  // Whether a row of the definition can be held by it or not depending on more than the row itself.
+  static #isDefinitionVague(definition) {
+    return (
+      !("query" in definition) ||
+      QueryKernel.#limit(definition.query) !== Infinity ||
+      QueryKernel.#isSkipping(definition.query)
+    );
+  }
+
+  static #isSkipping(term) {
+    return Number(term.skip ?? 0) > 0;
+  }
+
+  // How many rows the term answers at most.
+  static #limit(term) {
+    if (term.cardinality === "one") {
+      return 1;
+    }
+
+    return term.take === null || term.take === undefined
+      ? Infinity
+      : Number(term.take);
+  }
+
+  // The held rows matching the term's filter, in no order.
+  static #matchedRows(term, context) {
+    const orders = QueryKernel.#ordersFor(term.entity, term.filter);
+
+    return Object.values(LocalDatabase.getTable(term.entity)).filter((row) =>
+      QueryKernel.#matches(row, term.filter, context, orders, term.entity),
+    );
+  }
+
   // The rows above are those a quantifier's filter can name, nearest first.
   static #matches(row, filter, context, orders, entityType, outer = []) {
     return filter.every((clause) => {
       if (Array.isArray(clause)) {
-        return QueryKernel.#matchesTriple(
+        const reading = QueryKernel.#reading(context);
+
+        const holds = QueryKernel.#matchesTriple(
           row,
           clause,
-          context,
+          reading,
           orders,
           entityType,
           outer,
         );
+
+        return QueryKernel.#judged(holds, reading, context);
       }
 
       if ("or" in clause) {
@@ -779,12 +1093,24 @@ export default class QueryKernel {
       ? {entityType, hops: clause.source, row}
       : {...outer[clause.source.outer - 1], hops: clause.source.name};
 
-    const related = QueryKernel.#chainRows(
-      start.row,
-      start.entityType,
-      start.hops,
-      context,
-    );
+    const reading = QueryKernel.#reading(context);
+
+    const chainRows = (chainContext) =>
+      QueryKernel.#chainRows(
+        start.row,
+        start.entityType,
+        start.hops,
+        chainContext,
+      );
+
+    const read = chainRows(reading);
+    const isOpen = context.mode !== null && reading.isUnsure;
+
+    // Of the rows a derived field holds, only some can be told then.
+    const related =
+      isOpen && QueryKernel.#leadsThroughDerived(start)
+        ? chainRows({...reading, onlySure: true})
+        : read;
 
     const relatedType = start.hops.reduce(
       (type, hop) => QueryKernel.#relatedType(type, hop),
@@ -798,25 +1124,40 @@ export default class QueryKernel {
       innerOuter,
     );
 
+    const inner =
+      clause.quantifier === "none" ? QueryKernel.#opposite(context) : context;
+
     const holds = (relatedRow) =>
       QueryKernel.#matches(
         relatedRow,
         clause.filter,
-        context,
+        inner,
         orders,
         relatedType,
         innerOuter,
       );
 
+    if (isOpen) {
+      context.isUnsure = true;
+    }
+
+    // A row that isn't held can be one more the quantifier is about: it can match or not.
+    const mayHoldMore = isOpen && context.mode === "possibly";
+    const mayFailMore = isOpen && context.mode === "surely";
+
     switch (clause.quantifier) {
       case "all":
-        return related.every(holds);
+        return !mayFailMore && related.every(holds);
 
       case "any":
-        return related.some(holds);
+        return mayHoldMore || related.some(holds);
 
-      case "none":
-        return !related.some(holds);
+      case "none": {
+        const holdsNone = !mayFailMore && !related.some(holds);
+        context.isUnsure ||= inner.isUnsure;
+
+        return holdsNone;
+      }
     }
   }
 
@@ -837,13 +1178,19 @@ export default class QueryKernel {
 
     const value = QueryKernel.#isAttribute(operand)
       ? QueryKernel.#filterValue(
-          QueryKernel.#endOf(row, operand.attribute, entityType, outer),
+          QueryKernel.#endOf(
+            row,
+            operand.attribute,
+            entityType,
+            outer,
+            context,
+          ),
           ordering,
           context,
         )
       : operand;
 
-    const end = QueryKernel.#endOf(row, name, entityType, outer);
+    const end = QueryKernel.#endOf(row, name, entityType, outer, context);
     const sortName = Model.sortKeyField(end.name);
 
     // A row filed by ingest carries the key beside every string attribute, so the presence of
@@ -870,6 +1217,17 @@ export default class QueryKernel {
     }
 
     return Array.isArray(name) ? name.join(".") : name;
+  }
+
+  // Whether the row of the given type and id can be one that isn't held. One this client deleted is
+  // known to be gone.
+  static #isUnheld(type, id, context) {
+    return (
+      !LocalDatabase.wasTypeSynced(type) &&
+      LocalDatabase.getRow(type, id) === null &&
+      LocalDatabase.baseRow(type, id) === null &&
+      !context.deleted.has(QueryKernel.#rowKey(type, id))
+    );
   }
 
   // Whether a filter reads a path - on either side of a comparison, in any alternative - or holds a
@@ -908,8 +1266,21 @@ export default class QueryKernel {
 
   // The context a run reads with, holding what it computes of derived fields - one per run, so
   // nothing computed is read by a later one.
+  //
+  // A filter is matched over the held rows, or, in the "surely" and "possibly" modes, whatever rows
+  // aren't held: a row surely matches when none of them can change that, and possibly when one can make
+  // it match. Reading something one of them can change marks the context unsure, in a run that tracks
+  // this (see #ownContext). And a source can be read for only the rows it surely leads to (onlySure).
   static #newContext() {
-    return {derivedMemo: new WeakMap()};
+    return {
+      created: new Set(),
+      deleted: new Set(),
+      derivedMemo: new WeakMap(),
+      isUnsure: false,
+      mode: null,
+      onlySure: false,
+      tracksUnsure: false,
+    };
   }
 
   static #node(row, term, context) {
@@ -963,9 +1334,152 @@ export default class QueryKernel {
     return orders;
   }
 
+  // The given rows of an answer, in the order the server gave them, with the rows of the own ids that
+  // match put among them, in the bounds of the term. The server's order stays as it is: an own row goes
+  // ahead of the first row ordered after it.
+  //
+  // Where a row new to the answer would stand at an edge of its window, with more rows past it, can't
+  // be told: the rows past it aren't held, and one of them can be the one standing there. So it's left
+  // out, until the server says. The rows the writes left alone tell where the window starts, since a
+  // row of the answer moved to its front says nothing of the ones skipped. One left out at the start
+  // still takes a place there, so the new rows after it stand one further. A row the server put in
+  // the window stays in it.
+  static #placeOwn(listed, term, ids, ownIds, context) {
+    const limit = QueryKernel.#limit(term);
+    const isFull = ids.length >= limit;
+    const isSkipping = QueryKernel.#isSkipping(term);
+
+    const orders = QueryKernel.#ordersFor(term.entity, term.filter);
+
+    const known = new Set(ids);
+
+    // A row of the answer stays in it until it surely doesn't match, and another is in it only as long
+    // as it surely does (see ownChanges).
+    const belongs = (row) => {
+      const {isPossible, isSure} = QueryKernel.#settled(
+        row,
+        term.filter,
+        context,
+        orders,
+        term.entity,
+      );
+
+      return known.has(row.id) ? isPossible() : isSure;
+    };
+
+    const matched = [...ownIds]
+      .map((id) => LocalDatabase.getRow(term.entity, id))
+      .filter((row) => row !== null && belongs(row));
+
+    const untouched = new Set(listed);
+    const isNew = (row) => !known.has(row.id);
+
+    const own = QueryKernel.#sort(
+      [
+        ...matched.filter((row) => !isNew(row)),
+        ...QueryKernel.#numberedRows(
+          matched.filter(isNew),
+          term.sort,
+          term.entity,
+        ),
+      ],
+      term.sort,
+      term.entity,
+      context,
+    );
+
+    const ownViews = QueryKernel.#views(own, term.sort, term.entity, context);
+    const placed = QueryKernel.#views(listed, term.sort, term.entity, context);
+
+    // With an order that rows not held can change, no place can be told, so the rows of the answer
+    // stay where the server put them.
+    if (context.isUnsure) {
+      const left = new Set([...listed, ...matched].map((row) => row.id));
+
+      return ids
+        .filter((id) => left.has(id))
+        .map((id) => LocalDatabase.getRow(term.entity, id));
+    }
+
+    const sortOrders = QueryKernel.#orders(
+      term.entity,
+      term.sort.map(([name]) => name),
+    );
+
+    let leftOutAtStart = 0;
+
+    for (const each of ownViews) {
+      const next = placed.findIndex(
+        ({view}) =>
+          QueryKernel.#compareRows(each.view, view, term.sort, sortOrders) < 0,
+      );
+
+      const index = next === -1 ? placed.length : next;
+
+      if (isNew(each.row)) {
+        if (
+          isSkipping &&
+          !placed.slice(0, index).some(({row}) => untouched.has(row))
+        ) {
+          leftOutAtStart += 1;
+
+          continue;
+        }
+
+        if (
+          (isFull && index === placed.length) ||
+          index + leftOutAtStart >= limit
+        ) {
+          continue;
+        }
+      }
+
+      placed.splice(index, 0, each);
+    }
+
+    return placed.slice(0, limit).map(({row}) => row);
+  }
+
+  // The context a clause reads the rows with: the given one, or in a mode one of its own, which tells
+  // whether the clause read something unsure.
+  static #reading(context) {
+    return context.mode === null
+      ? context
+      : {...context, isUnsure: false, mode: null};
+  }
+
+  static #rowKey(type, id) {
+    return `${type} ${id}`;
+  }
+
+  // Whether the row surely matches the filter, and whether it may (see #newContext).
+  static #settled(row, filter, context, orders, entityType, outer = []) {
+    const judge = (mode) => {
+      const judging = {...context, isUnsure: false, mode};
+
+      const holds = QueryKernel.#matches(
+        row,
+        filter,
+        judging,
+        orders,
+        entityType,
+        outer,
+      );
+
+      return {holds, isUnsure: judging.isUnsure};
+    };
+
+    const {holds, isUnsure} = judge("surely");
+
+    return {
+      isPossible: () => holds || (isUnsure && judge("possibly").holds),
+      isSure: holds,
+    };
+  }
+
   static #read(row, name, entityType, outer, context) {
     return QueryKernel.#endValue(
-      QueryKernel.#endOf(row, name, entityType, outer),
+      QueryKernel.#endOf(row, name, entityType, outer, context),
       context,
     );
   }
@@ -1025,8 +1539,21 @@ export default class QueryKernel {
   // always the id, so no two rows ever are. A derived key is computed once per row, onto a view of
   // the row the comparison reads.
   static #sort(rows, keys, entityType, context) {
+    const orders = QueryKernel.#orders(
+      entityType,
+      keys.map(([name]) => name),
+    );
+
+    return QueryKernel.#views(rows, keys, entityType, context)
+      .sort((left, right) =>
+        QueryKernel.#compareRows(left.view, right.view, keys, orders),
+      )
+      .map(({row}) => row);
+  }
+
+  // Each of the rows with the view of it the comparison reads, as `{row, view}`.
+  static #views(rows, keys, entityType, context) {
     const names = keys.map(([name]) => name);
-    const orders = QueryKernel.#orders(entityType, names);
 
     const derivedNames = names.filter((name) =>
       Model.derivedField(entityType, name),
@@ -1044,7 +1571,7 @@ export default class QueryKernel {
         !Model.derivedField(entityType, name),
     );
 
-    const views = rows.map((row) => {
+    return rows.map((row) => {
       if (
         derivedNames.length === 0 &&
         sequenceNames.length === 0 &&
@@ -1075,12 +1602,36 @@ export default class QueryKernel {
 
       return {row, view};
     });
+  }
 
-    return views
-      .sort((left, right) =>
-        QueryKernel.#compareRows(left.view, right.view, keys, orders),
-      )
-      .map(({row}) => row);
+  // Which held rows surely match the term's filter, and the views its order compares by the ones that
+  // may match it and whose id is viewed, by id, read with the given context.
+  static #standing(term, isViewed, context) {
+    const orders = QueryKernel.#ordersFor(term.entity, term.filter);
+    const sure = new Set();
+    const viewed = [];
+
+    for (const row of Object.values(LocalDatabase.getTable(term.entity))) {
+      const {isPossible, isSure} = QueryKernel.#settled(
+        row,
+        term.filter,
+        context,
+        orders,
+        term.entity,
+      );
+
+      if (isSure) {
+        sure.add(row.id);
+      }
+
+      if (isViewed(row.id) && isPossible()) {
+        viewed.push(row);
+      }
+    }
+
+    const views = QueryKernel.#views(viewed, term.sort, term.entity, context);
+
+    return {sure, views: new Map(views.map(({row, view}) => [row.id, view]))};
   }
 
   // The rows a derived field's query reads off the owner row, matched to its filter with the owner
@@ -1088,6 +1639,10 @@ export default class QueryKernel {
   static #sourcedRows(owner, ownerType, term, context) {
     const outer = [{entityType: ownerType, row: owner}];
     const orders = QueryKernel.#ordersFor(term.entity, term.filter, outer);
+
+    const matching = context.onlySure
+      ? {...context, mode: "surely", onlySure: false}
+      : context;
 
     return QueryKernel.#chainRows(
       owner,
@@ -1098,7 +1653,7 @@ export default class QueryKernel {
       QueryKernel.#matches(
         row,
         term.filter,
-        context,
+        matching,
         orders,
         term.entity,
         outer,

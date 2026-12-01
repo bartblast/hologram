@@ -6749,6 +6749,50 @@ describe("Renderer", () => {
         "component vars = %{__hologram_vars__: true}",
       ]);
     });
+
+    it("recorded prop reads change nothing", () => {
+      const node = Type.tuple([
+        Type.atom("component"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module2"),
+        Type.list([
+          Type.tuple([
+            Type.bitstring("a"),
+            Type.keywordList([
+              [Type.atom("expression"), Type.tuple([Type.integer(1)])],
+            ]),
+          ]),
+          Type.tuple([
+            Type.bitstring("b"),
+            Type.keywordList([
+              [Type.atom("expression"), Type.tuple([Type.integer(2)])],
+            ]),
+            Type.list([Type.atom("x")]),
+          ]),
+          Type.tuple([
+            Type.bitstring("c"),
+            Type.keywordList([
+              [Type.atom("expression"), Type.tuple([Type.integer(3)])],
+            ]),
+            Type.atom("all"),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      const result = Renderer.renderDom(
+        node,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(result, [
+        vnode("div", {attrs: {}, on: {}}, [
+          "prop_a = 1, prop_b = 2, prop_c = 3",
+        ]),
+      ]);
+    });
   });
 
   describe("component prop spread", () => {
@@ -7096,6 +7140,29 @@ describe("Renderer", () => {
         "ArgumentError",
         `event bindings can't be set through a spread, got the "$click" key`,
       );
+    });
+
+    it("recorded prop reads change nothing", () => {
+      const propsDom = [
+        Type.tuple([
+          Type.atom("spread"),
+          Type.tuple([
+            Type.map([[Type.atom("prop_1"), Type.bitstring("my_value_1")]]),
+          ]),
+          Type.list([Type.atom("x")]),
+        ]),
+        Type.tuple([
+          Type.bitstring("prop_2"),
+          Type.keywordList([
+            [Type.atom("expression"), Type.tuple([Type.integer(2)])],
+          ]),
+          Type.list([Type.atom("x")]),
+        ]),
+      ];
+
+      assert.deepStrictEqual(renderComponent(module16, propsDom), [
+        'component vars = %{__hologram_vars__: true, prop_1: "my_value_1", prop_2: 2}',
+      ]);
     });
   });
 
@@ -8680,6 +8747,54 @@ describe("Renderer", () => {
         vnode("constructor", {attrs: {}, on: {}}, []),
       );
     });
+
+    it("recorded prop reads change nothing", () => {
+      const attrsDom = Type.list([
+        Type.tuple([
+          Type.bitstring("title"),
+          Type.keywordList([
+            [Type.atom("expression"), Type.tuple([Type.integer(123)])],
+          ]),
+          Type.list([Type.atom("x")]),
+        ]),
+        Type.tuple([
+          Type.atom("spread"),
+          Type.tuple([Type.map([[Type.atom("lang"), Type.bitstring("aaa")]])]),
+          Type.atom("all"),
+        ]),
+      ]);
+
+      const result = render(dynamicTag(Type.bitstring("div"), attrsDom));
+
+      assert.deepStrictEqual(
+        result,
+        vnode("div", {attrs: {title: "123", lang: "aaa"}, on: {}}, []),
+      );
+    });
+
+    it("a recorded spread next to an event and a key", () => {
+      const attrsDom = Type.list([
+        Type.tuple([
+          Type.bitstring("$key"),
+          Type.keywordList([[Type.atom("text"), Type.bitstring("abc:0")]]),
+        ]),
+        Type.tuple([
+          Type.bitstring("$click"),
+          Type.keywordList([[Type.atom("text"), Type.bitstring("my_action")]]),
+        ]),
+        Type.tuple([
+          Type.atom("spread"),
+          Type.tuple([Type.map([[Type.atom("title"), Type.bitstring("aaa")]])]),
+          Type.list([Type.atom("x")]),
+        ]),
+      ]);
+
+      const result = render(dynamicTag(Type.bitstring("div"), attrsDom));
+
+      assert.equal(result.key, "abc:0");
+      assert.deepStrictEqual(result.data.attrs, {title: "aaa"});
+      assert.equal(typeof result.data.on.click, "function");
+    });
   });
 
   describe("dynamic tag node, component branch", () => {
@@ -8869,6 +8984,42 @@ describe("Renderer", () => {
       assert.deepStrictEqual(result, [
         vnode("div", {attrs: {}, on: {}}, [
           "prop_a = ddd, prop_b = 222, prop_c = fff",
+        ]),
+      ]);
+    });
+
+    it("recorded prop reads change nothing", () => {
+      const propsDom = Type.list([
+        Type.tuple([
+          Type.bitstring("a"),
+          Type.keywordList([
+            [Type.atom("expression"), Type.tuple([Type.integer(1)])],
+          ]),
+        ]),
+        Type.tuple([
+          Type.bitstring("b"),
+          Type.keywordList([
+            [Type.atom("expression"), Type.tuple([Type.integer(2)])],
+          ]),
+          Type.list([Type.atom("x")]),
+        ]),
+        Type.tuple([
+          Type.atom("spread"),
+          Type.tuple([Type.map([[Type.atom("c"), Type.integer(3)]])]),
+          Type.atom("all"),
+        ]),
+      ]);
+
+      const result = render(
+        dynamicTag(
+          Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module2"),
+          propsDom,
+        ),
+      );
+
+      assert.deepStrictEqual(result, [
+        vnode("div", {attrs: {}, on: {}}, [
+          "prop_a = 1, prop_b = 2, prop_c = 3",
         ]),
       ]);
     });

@@ -58,6 +58,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Entities.Review
   alias HologramFeatureTests.Entities.Shelf
   alias HologramFeatureTests.Entities.Ship
+  alias HologramFeatureTests.Entities.Shoe
   alias HologramFeatureTests.Entities.Shop
   alias HologramFeatureTests.Entities.Slip
   alias HologramFeatureTests.Entities.Squad
@@ -76,6 +77,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Jobs.FlakyRun
   alias HologramFeatureTests.Jobs.HoldRun
   alias HologramFeatureTests.Jobs.KillRun
+  alias HologramFeatureTests.Jobs.OpenRun
   alias HologramFeatureTests.Jobs.RestockItem
   alias HologramFeatureTests.Jobs.SlowRun
   alias HologramFeatureTests.Jobs.UpdateMemo
@@ -354,6 +356,15 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Blocks until a sync request waits for `release_sync_requests/1`, then returns the `session`. The
+  page asked for what it needs by then, and can't have an answer.
+  """
+  @spec await_held_sync_request(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def await_held_sync_request(session) do
+    await_script(session, "return globalThis.__hologramSyncHold.held.length > 0;")
+  end
+
+  @doc """
   Blocks until the tab the session shows leads its group of tabs, then returns the `session`.
 
   A tab takes the lead when the browser grants it the lock the tab before it was holding, which
@@ -546,6 +557,33 @@ defmodule HologramFeatureTests.Helpers do
   @spec await_memory_mode(Wallaby.Session.t()) :: Wallaby.Session.t()
   def await_memory_mode(session) do
     await_script(session, "return globalThis.Hologram.durability.mode() === 'memory';")
+  end
+
+  @doc """
+  Polls until the server runs one sync session for `replica_id` and it has `count` lazy queries open,
+  and returns its pid. A session given as `previous` isn't the one to wait for.
+
+  A query is open once the server read it and sent its answer.
+  """
+  @spec await_open_queries(String.t(), non_neg_integer, pid | nil, integer | nil) :: pid
+  def await_open_queries(replica_id, count, previous \\ nil, start_time \\ nil) do
+    start_time = start_time || current_time()
+    sessions = sync_sessions(replica_id)
+
+    with [pid] when pid != previous <- sessions,
+         ^count <- open_query_count(pid) do
+      pid
+    else
+      found ->
+        if timed_out?(start_time) do
+          raise Wallaby.ExpectationNotMetError,
+                "Timed out waiting for #{count} open queries of replica #{replica_id}, " <>
+                  "found #{inspect(found)}"
+        end
+
+        :timer.sleep(50)
+        await_open_queries(replica_id, count, previous, start_time)
+    end
   end
 
   @doc """
@@ -742,6 +780,43 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Blocks until the rows of the given entity type in this browser's stored database are exactly the
+  given ones, then returns the `session`. A row a page render carried is stored only once the sync
+  session vouched for it.
+
+  Raises if they aren't after `@max_wait_time`.
+  """
+  @spec await_stored_rows(Wallaby.Session.t(), module, [struct], integer | nil) ::
+          Wallaby.Session.t()
+  def await_stored_rows(session, entity_type, rows, start_time \\ nil) do
+    start_time = start_time || current_time()
+
+    expected_ids =
+      rows
+      |> Enum.map(& &1.id)
+      |> Enum.sort()
+
+    stored_ids =
+      session
+      |> await_durable_writes(start_time)
+      |> stored_row_ids(entity_type)
+
+    cond do
+      stored_ids == expected_ids ->
+        session
+
+      timed_out?(start_time) ->
+        raise Wallaby.ExpectationNotMetError,
+              "Timed out waiting for the browser to store the #{inspect(entity_type)} rows " <>
+                "#{inspect(expected_ids)}, it stores #{inspect(stored_ids)}"
+
+      true ->
+        :timer.sleep(50)
+        await_stored_rows(session, entity_type, rows, start_time)
+    end
+  end
+
+  @doc """
   Blocks until the tab `open_tab_behind/2` last opened from this tab holds the server's HTML of
   its page, then returns the `session`. Run in the tab it was opened from.
 
@@ -757,6 +832,43 @@ defmodule HologramFeatureTests.Helpers do
     // The tab starts on about:blank, whose pathname is "blank".
     return tab.location.pathname !== "blank" && tab.document.body !== null;
     """)
+  end
+
+  @doc """
+  Blocks until `count` tabs of this browser follow the one leading their group with the leading tab
+  watching each of them, then returns the `session`. Read from any tab of the browser, as locks are
+  scoped to the origin.
+
+  A tab that follows holds a presence lock, and the leading tab waits for it and handles the tab's
+  leaving while it holds it. So once a lock is neither held nor waited for, the tab that left has
+  been handled. Raises if the count is not reached in time.
+  """
+  @spec await_watched_tabs(Wallaby.Session.t(), non_neg_integer, integer | nil) ::
+          Wallaby.Session.t()
+  def await_watched_tabs(session, count, start_time \\ nil) do
+    start_time = start_time || current_time()
+
+    script = """
+    return navigator.locks.query().then((locks) =>
+      [locks.held, locks.pending].map(
+        (group) => group.filter((lock) => lock.name.includes(".tab.")).length
+      )
+    );
+    """
+
+    case script_result(session, script) do
+      [^count, ^count] ->
+        session
+
+      [held, pending] ->
+        if timed_out?(start_time) do
+          raise Wallaby.ExpectationNotMetError,
+                "Timed out waiting for #{count} watched tabs, there are #{held} held and #{pending} pending presence locks"
+        end
+
+        :timer.sleep(50)
+        await_watched_tabs(session, count, start_time)
+    end
   end
 
   @doc """
@@ -1221,6 +1333,31 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Holds every sync request this page sends, until `release_sync_requests/1`, then returns the
+  `session`. The server gets none of them meanwhile, so it answers no query they ask for. A new
+  page load sends its requests as usual.
+  """
+  @spec hold_sync_requests(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def hold_sync_requests(session) do
+    script = """
+    const hold = {held: [], released: false};
+    const originalFetch = globalThis.fetch;
+
+    globalThis.__hologramSyncHold = hold;
+
+    globalThis.fetch = async (...args) => {
+      if (args[0] === "/hologram/sync" && !hold.released) {
+        await new Promise((resolve) => hold.held.push(resolve));
+      }
+
+      return originalFetch(...args);
+    };
+    """
+
+    Browser.execute_script(session, script)
+  end
+
+  @doc """
   Returns the URL of the app's plain HTTP listener, for a test that fetches from the server
   without a browser. The listener is up in HTTPS mode too, where `Endpoint.url/0` names the TLS
   listener: the clients such a test uses don't trust the test cert.
@@ -1444,6 +1581,57 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Records every row the sync frames send this page from here on, for `sent_row_ids/2`, then returns
+  the `session`. A row already held that only changed is not one sent.
+
+  Wraps how an event's data is read, so it works on a stream that is already open. Only the tab
+  leading its group has a stream of its own.
+  """
+  @spec record_sent_rows(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def record_sent_rows(session) do
+    script = """
+    const frames = new Map();
+    const data = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data");
+
+    globalThis.__sentFrames = frames;
+
+    Object.defineProperty(MessageEvent.prototype, "data", {
+      ...data,
+      get() {
+        const value = data.get.call(this);
+
+        if (this.type === "sync_deltas") {
+          frames.set(this, value);
+        }
+
+        return value;
+      },
+    });
+    """
+
+    Browser.execute_script(session, script)
+  end
+
+  @doc """
+  Sends the sync requests `hold_sync_requests/1` holds, and holds none from here on, then returns
+  the `session`.
+  """
+  @spec release_sync_requests(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def release_sync_requests(session) do
+    script = """
+    const hold = globalThis.__hologramSyncHold;
+
+    hold.released = true;
+
+    for (const send of hold.held.splice(0)) {
+      send();
+    }
+    """
+
+    Browser.execute_script(session, script)
+  end
+
+  @doc """
   Executes a script and returns its result to the caller.
 
   `Wallaby.Browser.execute_script/2` only exposes the result through a callback and returns the
@@ -1468,7 +1656,9 @@ defmodule HologramFeatureTests.Helpers do
   """
   @spec sync_session_count(String.t()) :: non_neg_integer
   def sync_session_count(replica_id) do
-    Enum.count(Process.list(), &(sync_session_replica_id(&1) == replica_id))
+    replica_id
+    |> sync_sessions()
+    |> length()
   end
 
   @doc """
@@ -1541,6 +1731,31 @@ defmodule HologramFeatureTests.Helpers do
   def send_keys(session, keys) do
     # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
     Browser.send_keys(session, List.wrap(keys) ++ [:null])
+  end
+
+  @doc """
+  Returns the sorted ids of the rows of the given entity type sent since `record_sent_rows/1`. A row
+  sent twice is listed twice.
+  """
+  @spec sent_row_ids(Wallaby.Session.t(), module) :: list(String.t())
+  def sent_row_ids(session, entity_type) do
+    script = """
+    return [...globalThis.__sentFrames.values()]
+      .flatMap((frame) => JSON.parse(frame).deltas.put_entity?.["#{inspect(entity_type)}"] ?? [])
+      .map((row) => row.id);
+    """
+
+    session
+    |> script_result(script)
+    |> Enum.sort()
+  end
+
+  @doc """
+  Returns what `watch_shown/2` recorded: the lines shown at first, then after each change.
+  """
+  @spec shown(Wallaby.Session.t()) :: list(list(String.t()))
+  def shown(session) do
+    script_result(session, "return globalThis.__shown;")
   end
 
   @doc """
@@ -1759,6 +1974,7 @@ defmodule HologramFeatureTests.Helpers do
         Milestone,
         Note,
         Notice,
+        OpenRun,
         Pantry,
         Parcel,
         Permit,
@@ -1774,6 +1990,7 @@ defmodule HologramFeatureTests.Helpers do
         RoleGrant,
         Shelf,
         Ship,
+        Shoe,
         Shop,
         Slip,
         SlowRun,
@@ -2048,6 +2265,68 @@ defmodule HologramFeatureTests.Helpers do
     end
   end
 
+  @doc """
+  Records what the element the given CSS selector picks shows, now and each time it changes, as the
+  text of its paragraphs, then returns the `session`. A render patches the page in one go, so what
+  is recorded is what each render left.
+  """
+  @spec watch_shown(Wallaby.Session.t(), String.t()) :: Wallaby.Session.t()
+  def watch_shown(session, css_selector) do
+    script = """
+    const selector = arguments[0];
+
+    // A render can replace the element, so it's looked up anew each time.
+    const readShown = () => {
+      const lines = document.querySelector(selector)?.querySelectorAll("p") ?? [];
+
+      return [...lines].map((line) => line.textContent.replace(/\\s+/g, " ").trim());
+    };
+
+    const shown = [readShown()];
+    globalThis.__shown = shown;
+
+    const record = () => {
+      const now = readShown();
+
+      if (JSON.stringify(now) !== JSON.stringify(shown.at(-1))) {
+        shown.push(now);
+      }
+    };
+
+    new MutationObserver(record).observe(document, {
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    """
+
+    Browser.execute_script(session, script, [css_selector])
+  end
+
+  @doc """
+  Cuts the stream, runs the given function once the browser noticed, waits until the stream is back,
+  then returns the `session`. The handshakes this page sends are held until the function is done, so
+  the stream can't come back before.
+  """
+  @spec while_disconnected(Wallaby.Session.t(), (-> any)) :: Wallaby.Session.t()
+  def while_disconnected(session, fun) do
+    hold_handshakes(session)
+
+    try do
+      session
+      |> current_instance_id()
+      |> simulate_sse_disconnect()
+
+      await_script(session, "return globalThis.Hologram?.['sseConnected?'] === false;")
+
+      fun.()
+    after
+      Browser.execute_script(session, "globalThis.__releaseHandshakes();")
+    end
+
+    await_script(session, "return globalThis.Hologram?.['sseConnected?'];")
+  end
+
   defp apply_at(query, elements) do
     case {Query.at_number(query), length(elements)} do
       {:all, _count} -> {:ok, elements}
@@ -2182,6 +2461,26 @@ defmodule HologramFeatureTests.Helpers do
     |> Enum.any?(fn {_instance_id, entry} -> bound?(entry, channel, cid) end)
   end
 
+  defp hold_handshakes(session) do
+    script = """
+    const originalFetch = globalThis.fetch;
+
+    const released = new Promise((resolve) => {
+      globalThis.__releaseHandshakes = resolve;
+    });
+
+    globalThis.fetch = async (...args) => {
+      if (args[0] === "/hologram/sse/handshake") {
+        await released;
+      }
+
+      return originalFetch(...args);
+    };
+    """
+
+    Browser.execute_script(session, script)
+  end
+
   # Whether the connection holds the binding and its SSE process has subscribed to
   # the channel's PubSub topic. The registry records a binding before the SSE
   # process subscribes, which it does only when it handles the `{:sub, channel}`
@@ -2216,6 +2515,14 @@ defmodule HologramFeatureTests.Helpers do
     |> Enum.any?(fn {_instance_id, entry} -> MapSet.member?(listening, entry.sse_pid) end)
   end
 
+  # How many lazy queries a sync session has open, or nothing for one that dies before it is asked
+  # or is too busy to answer.
+  defp open_query_count(pid) do
+    map_size(:sys.get_state(pid, 100).queries)
+  catch
+    :exit, _reason -> nil
+  end
+
   # credo:disable-for-lines:9 Credo.Check.Refactor.IoPuts
   defp registry_entry(session) do
     instance_id = current_instance_id(session)
@@ -2224,6 +2531,44 @@ defmodule HologramFeatureTests.Helpers do
       [{^instance_id, entry}] -> entry
       [] -> nil
     end
+  end
+
+  # The sorted ids of the rows of the given entity type in this browser's stored database.
+  defp stored_row_ids(session, entity_type) do
+    script = """
+    return indexedDB.databases().then((databases) => new Promise((resolve, reject) => {
+      const name = databases
+        .map((database) => database.name)
+        .find((name) => name.startsWith("hologram."));
+
+      const opening = indexedDB.open(name);
+
+      opening.onerror = () => reject(opening.error);
+
+      opening.onsuccess = () => {
+        const db = opening.result;
+
+        const reading = db
+          .transaction("entities")
+          .objectStore("entities")
+          .getAllKeys();
+
+        reading.onerror = () => reject(reading.error);
+
+        reading.onsuccess = () => {
+          db.close();
+
+          const ids = reading.result
+            .filter(([type]) => type === "#{inspect(entity_type)}")
+            .map(([_type, id]) => id);
+
+          resolve(ids.sort());
+        };
+      };
+    }));
+    """
+
+    script_result(session, script)
   end
 
   defp subscription_count(channel, cid) do
@@ -2237,6 +2582,10 @@ defmodule HologramFeatureTests.Helpers do
       {:ok, element_text} -> element_text =~ ~r/#{Regex.escape(text)}/
       {:error, _reason} -> false
     end
+  end
+
+  defp sync_sessions(replica_id) do
+    Enum.filter(Process.list(), &(sync_session_replica_id(&1) == replica_id))
   end
 
   # The replica a sync session is serving, or nothing for any other process - including a session

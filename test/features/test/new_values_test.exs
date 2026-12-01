@@ -2,27 +2,15 @@ defmodule HologramFeatureTests.NewValuesTest do
   use HologramFeatureTests.TestCase, async: false
 
   alias Hologram.Auth
-  alias Hologram.Auth.RoleGrant
   alias Hologram.DB
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
   alias HologramFeatureTests.Entities.Errand
-  alias HologramFeatureTests.Entities.Memo
-  alias HologramFeatureTests.Entities.Note
-  alias HologramFeatureTests.Entities.ProjectMember
   alias HologramFeatureTests.Entities.Squad
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.NewValuesPage
 
-  # All the tables truncate in one statement: the memo, note, project member and role grant tables'
-  # foreign keys to the user table make Postgres reject truncating the referenced table alone.
+  # Other tables reference the user table, so every table truncates with it.
   setup do
-    tables =
-      Enum.map_join([Errand, Memo, Note, ProjectMember, RoleGrant, Squad, User], ", ", fn type ->
-        ~s("hologram_data"."#{Mapper.table_name(type)}")
-      end)
-
-    {:ok, _result} = Connection.query("TRUNCATE #{tables}", [])
+    truncate_every_entity_table()
 
     [start, joined, other] = Enum.map(~w(start joined other), &create_squad/1)
 

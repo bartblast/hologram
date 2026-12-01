@@ -161,6 +161,22 @@ function structField(struct, name) {
   return struct.data[Type.encodeMapKey(Type.atom(name))][1];
 }
 
+// What a job records decides who it runs as, so no update may set it. The names are walked in the
+// order the model lists them, as the server's own check walks them.
+//
+// WARNING: must match refuse_framework_fields!/2 in Hologram.DB.Writer.
+function refuseFrameworkFields(entityType, names) {
+  const name = Model.entry(entityType).frameworkFields.find((each) =>
+    names.includes(each),
+  );
+
+  if (name !== undefined) {
+    Interpreter.raiseMisuseError(
+      Model.frameworkFieldUpdateMessage(entityType, name),
+    );
+  }
+}
+
 // A server-only attribute is refused by the WRITE rather than by validation: the value is
 // perfectly valid and server code may set it, so what makes it wrong is only that a browser is
 // the one asking. The wire drops the name, so sending it would be malformed rather than rejected -
@@ -683,6 +699,13 @@ function deleteRow(entityType, id) {
     );
   }
 
+  // WARNING: the message must match user_delete_message/1 in Hologram.Entity.Validator.
+  if (entityType === globalThis.Hologram.sync?.userEntity) {
+    Interpreter.raiseMisuseError(
+      `cannot delete ${entityType} - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign out each of their sessions with delete_user_id`,
+    );
+  }
+
   const rowId = Bitstring.toText(id);
   const held = heldRow(entityType, rowId, "delete");
   const batch = currentBatch("delete");
@@ -783,7 +806,7 @@ const Elixir_Hologram_DB = {
 
     // A job's create means more than storing a row - it schedules work to run after the batch
     // commits - so it has one spelling, the way a role grant has one.
-    if (Model.entry(entityType).frameworkAttributes.length > 0) {
+    if (Model.entry(entityType).frameworkFields.length > 0) {
       Interpreter.raiseMisuseError(
         `${entityType} is a job type - create it through Job.create/2, which records who enqueued it so the worker can run it as them after the transaction commits`,
       );
@@ -814,12 +837,17 @@ const Elixir_Hologram_DB = {
 
     // Read from the rows sync keeps current: a server-only attribute is one the browser never
     // holds, so a filter or sort on it would answer as if every row held nil, and a type sync
-    // never sends would answer from rows that never change. A query written in one piece in browser
-    // code is checked at build time too, and any other, like one the server built, only here.
+    // never sends would answer from rows that never change. A lazy type's rows are held only as
+    // the derived fields loaded them, so any other read of it would answer from some of its rows. It
+    // is told before a type sync never sends, since naming the type wouldn't let it be read either.
+    // A query written in one piece in browser code is checked at build time too, and any other, like
+    // one the server built, only here.
     //
     // WARNING: the message must match assert_no_server_only_references!/1 in Hologram.DB.
     const refusal =
-      QueryCheck.refusal(term) ?? QueryCheck.unsyncedRefusal(term);
+      QueryCheck.refusal(term) ??
+      QueryCheck.lazyRefusal(term) ??
+      QueryCheck.unsyncedRefusal(term);
 
     if (refusal !== null) {
       Interpreter.raiseMisuseError(
@@ -952,6 +980,11 @@ const Elixir_Hologram_DB = {
       );
     }
 
+    refuseFrameworkFields(
+      entityType,
+      Object.values(attributeOps.data).map(([key]) => key.value),
+    );
+
     validateId(structField(entity, "id"));
 
     const id = Bitstring.toText(structField(entity, "id"));
@@ -1040,6 +1073,11 @@ const Elixir_Hologram_DB = {
     const pairs = mapNewPairs(changes);
 
     if (Object.hasOwn(globalThis.Hologram.sync?.model ?? {}, type)) {
+      refuseFrameworkFields(
+        type,
+        pairs.filter(([key]) => Type.isAtom(key)).map(([key]) => key.value),
+      );
+
       validateChangeNames(type, pairs);
     }
 

@@ -8,6 +8,7 @@ defmodule Hologram.DB.ConnectionTest do
   alias Hologram.DB.Config
   alias Hologram.MisuseError
   alias Hologram.Test.EctoRepo
+  alias Hologram.Test.TCPProxy
 
   # Reaches the server outside the sandbox: this is the transaction machinery the sandbox
   # routes through, so it is tested on a real connection.
@@ -84,6 +85,175 @@ defmodule Hologram.DB.ConnectionTest do
 
       assert result == {:error, :kept_out}
       assert count_by_id(Process.get(:inserted_id)) == 0
+    end
+  end
+
+  describe "capture/1" do
+    test "runs the function on the connection of the process that captured it" do
+      {:ok, connection} =
+        [parameters: [application_name: "my_app"]]
+        |> Config.connection_opts()
+        |> Postgrex.start_link()
+
+      captured =
+        with_connection(connection, fn ->
+          capture(fn -> query("SELECT current_setting('application_name')") end)
+        end)
+
+      assert {:ok, %Postgrex.Result{rows: [["my_app"]]}} =
+               captured
+               |> Task.async()
+               |> Task.await()
+
+      GenServer.stop(connection)
+    end
+
+    test "runs the function in the test sandbox of the process that captured it" do
+      captured =
+        fn ->
+          enter_sandbox()
+          capture(&sandboxed?/0)
+        end
+        |> Task.async()
+        |> Task.await()
+
+      assert captured.()
+      refute sandboxed?()
+    end
+
+    test "restores what the calling process's queries went through" do
+      captured = capture(&sandboxed?/0)
+
+      restored =
+        fn ->
+          enter_sandbox()
+          {captured.(), sandboxed?()}
+        end
+        |> Task.async()
+        |> Task.await()
+
+      assert restored == {false, true}
+    end
+
+    test "is refused inside a transaction" do
+      transaction(fn ->
+        assert_raise MisuseError, "cannot hand a transaction to another process", fn ->
+          capture(fn -> :ok end)
+        end
+      end)
+    end
+  end
+
+  describe "checkout/2" do
+    defp backend_pid do
+      {:ok, %Postgrex.Result{rows: [[pid]]}} = query("SELECT pg_backend_pid()")
+
+      pid
+    end
+
+    # A connection of its own, through a proxy that closes it once the driver sends a statement on it,
+    # as a load balancer does with one that was idle for long.
+    defp with_closing_connection(fun) do
+      proxy = start_supervised!(TCPProxy)
+      :ok = TCPProxy.open(proxy)
+
+      {:ok, connection} =
+        [pool_size: 1]
+        |> Config.connection_opts()
+        |> Keyword.merge(hostname: "localhost", port: TCPProxy.port(proxy))
+        |> Postgrex.start_link()
+
+      with_connection(connection, fn ->
+        pid = backend_pid()
+        :ok = TCPProxy.close_all_at_next_statement(proxy)
+
+        ExUnit.CaptureLog.capture_log(fn -> fun.(pid) end)
+      end)
+
+      GenServer.stop(connection)
+    end
+
+    test "runs every query of the function on one connection" do
+      pids = checkout(fn -> Enum.map(1..3, fn _index -> backend_pid() end) end)
+
+      assert [_pid] = Enum.uniq(pids)
+    end
+
+    test "runs a transaction on the same connection" do
+      assert {pid, {:ok, pid}} = checkout(fn -> {backend_pid(), transaction(&backend_pid/0)} end)
+    end
+
+    test "returns what the function returns and gives the connection back" do
+      {:ok, connection} =
+        [pool_size: 1]
+        |> Config.connection_opts()
+        |> Postgrex.start_link()
+
+      with_connection(connection, fn ->
+        pid = checkout(&backend_pid/0)
+
+        assert backend_pid() == pid
+      end)
+
+      GenServer.stop(connection)
+    end
+
+    test "passes over a connection found closed" do
+      with_closing_connection(fn closed_pid ->
+        assert checkout(&backend_pid/0) != closed_pid
+      end)
+    end
+
+    test "tells of a connection at hand and of one passed over" do
+      test_pid = self()
+
+      with_closing_connection(fn _closed_pid ->
+        checkout(fn -> send(test_pid, :run) end,
+          on_checkout: fn -> send(test_pid, :on_checkout) end,
+          on_retry: fn -> send(test_pid, :on_retry) end
+        )
+      end)
+
+      messages =
+        Enum.map(1..4, fn _index ->
+          assert_received message when is_atom(message)
+          message
+        end)
+
+      assert messages == [:on_checkout, :on_retry, :on_checkout, :run]
+    end
+
+    test "tells of a connection at hand in the test sandbox" do
+      test_pid = self()
+
+      fn ->
+        enter_sandbox()
+        checkout(fn -> :ok end, on_checkout: fn -> send(test_pid, :on_checkout) end)
+      end
+      |> Task.async()
+      |> Task.await()
+
+      assert_received :on_checkout
+    end
+
+    test "stays on the connection of an enclosing transaction" do
+      transaction(fn ->
+        pid = backend_pid()
+
+        assert checkout(fn -> {backend_pid(), in_transaction?()} end) == {pid, true}
+      end)
+    end
+
+    test "checks none out in the test sandbox" do
+      sandboxed =
+        fn ->
+          enter_sandbox()
+          checkout(&sandboxed?/0)
+        end
+        |> Task.async()
+        |> Task.await()
+
+      assert sandboxed
     end
   end
 
@@ -854,6 +1024,19 @@ defmodule Hologram.DB.ConnectionTest do
       end
 
       assert count_by_id(Process.get(:inserted_id)) == 0
+    end
+  end
+
+  describe "with_default_timeout/2" do
+    defp timeout, do: Process.get({Hologram.DB.Connection, :timeout})
+
+    test "sets the timeout of a process that has none" do
+      assert with_default_timeout(50, &timeout/0) == 50
+      assert timeout() == nil
+    end
+
+    test "leaves the timeout of a process that has one" do
+      assert with_timeout(50, fn -> with_default_timeout(100, &timeout/0) end) == 50
     end
   end
 

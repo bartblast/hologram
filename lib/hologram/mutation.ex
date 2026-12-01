@@ -46,6 +46,7 @@ defmodule Hologram.Mutation do
   alias Hologram.Mutation.Ref
   alias Hologram.Mutation.Translation
   alias Hologram.Mutation.Write
+  alias Hologram.Reflection
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
   alias Hologram.Sync.FinalSeq
@@ -292,8 +293,11 @@ defmodule Hologram.Mutation do
       |> Writer.create()
 
     case result do
-      {:ok, _entity} -> {%{}, nil}
-      {:error, violations} -> Connection.rollback({:rejected, index, violations})
+      {:ok, _entity} ->
+        {%{}, nil}
+
+      {:error, violations} ->
+        Connection.rollback({:rejected, index, create_refusal(write, violations)})
     end
   end
 
@@ -348,8 +352,13 @@ defmodule Hologram.Mutation do
 
   # Judged before the merge, like an update: a delete the merge drops answers with the whole row it
   # lost to, which is an answer for whoever may delete it and read the row, not for whoever knows
-  # the id.
+  # the id. A user is refused before the lookup, so the answer is the same whether or not the row is
+  # there.
   defp apply_write(%Write{op: :delete} = write, _followers, index, _created_rows) do
+    if Reflection.user_entity?(write.entity_type) do
+      raise Hologram.AccessDeniedError, message: Validator.user_delete_message(write.entity_type)
+    end
+
     case EntityOperations.get(write.entity_type, write.id, lock: :update) do
       # Deleting a row that is not there is what the verb itself does: nothing, and no complaint.
       nil ->
@@ -477,6 +486,14 @@ defmodule Hologram.Mutation do
       end
   end
 
+  # A job records the signed-in user, whose own row may be gone. That reference is the framework's to
+  # set, so the browser is told its user is gone rather than of a field it never sent.
+  defp create_refusal(%Write{entity_type: entity_type}, %{actor_id: [:not_found]} = violations) do
+    if Reflection.job?(entity_type), do: :actor_not_found, else: violations
+  end
+
+  defp create_refusal(_write, violations), do: violations
+
   # A record answers as the batch first landed, and a grant row that answer carries may have been
   # revoked or hidden from its user since. A browser files such a row with no frame ever coming to
   # correct it, so a replay reads the grant again: it answers the row as it stands when its user may
@@ -546,11 +563,11 @@ defmodule Hologram.Mutation do
   end
 
   # A creator's grant names the session's own user as both granter and grantee, so either key
-  # failing means that user's row is gone, or was deleted earlier in this batch, and the database
-  # may report either. A browser-sent
-  # grant's missing grantee never gets here: the grant verb answers it first. The reason is no field
-  # of the write, which may have a user of its own. A model with no user entity type has no grant
-  # store to ask.
+  # failing means that user's row isn't there, and the database may report either. The row may never
+  # have existed, as put_user_id/2 checks no row, or was deleted around the framework, which deletes
+  # no user. A browser-sent grant's missing grantee never gets here: the grant verb answers it first.
+  # The reason is no field of the write, which may have a user of its own. A model with no user
+  # entity type has no grant store to ask.
   defp granter_refusal(mapping, constraint) do
     with %{columns: columns} <- Map.get(mapping, RoleGrant),
          %{name: name} when name in ["granted_by_id", "user_id"] <-

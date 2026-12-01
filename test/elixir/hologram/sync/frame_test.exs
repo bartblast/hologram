@@ -411,7 +411,7 @@ defmodule Hologram.Sync.FrameTest do
         final_seq: nil,
         log_id: nil,
         model_hash: Model.hash(),
-        protocol_version: 2
+        protocol_version: 3
       }
 
       encoded = Jason.encode!(payload)
@@ -584,7 +584,7 @@ defmodule Hologram.Sync.FrameTest do
 
   describe "encode_reload_envelope/2" do
     test "wraps the notice in a sync_reload SSE event envelope" do
-      payload = %{protocol_version: 2, reason: :model_hash}
+      payload = %{protocol_version: 3, reason: :model_hash}
       encoded = Jason.encode!(payload)
 
       assert encode_reload_envelope(42, :model_hash) ==
@@ -600,9 +600,88 @@ defmodule Hologram.Sync.FrameTest do
     end
   end
 
+  describe "encode_query_envelope/2" do
+    defp query_payload(scope) do
+      "event: sync_query\nid: 42\ndata: " <> json = encode_query_envelope(42, scope)
+
+      Jason.decode!(json)
+    end
+
+    test "says a query is ready" do
+      assert query_payload({:ready, "my_key", ["id_2", "id_1"], 7}) == %{
+               "applied_seq" => 7,
+               "ids" => ["id_2", "id_1"],
+               "key" => "my_key",
+               "protocol_version" => 3,
+               "scope" => "ready"
+             }
+    end
+
+    test "says what a query counts" do
+      assert query_payload({:count, "my_key", 12, nil}) == %{
+               "applied_seq" => nil,
+               "key" => "my_key",
+               "n" => 12,
+               "protocol_version" => 3,
+               "scope" => "count"
+             }
+    end
+
+    test "says which presented rows are held" do
+      ids_by_label = %{"MyApp.Task" => ["id_1"], "MyApp.Tag" => []}
+
+      assert query_payload({:held, ids_by_label, []}) == %{
+               "ids" => ids_by_label,
+               "links" => %{},
+               "protocol_version" => 3,
+               "scope" => "held"
+             }
+    end
+
+    test "says which links stand among the held rows, by type, relationship and id" do
+      links =
+        for {type, relationship, id, target_id} <- [
+              {"MyApp.Tag", "tasks", "id_2", "id_1"},
+              {"MyApp.Task", "blocked_by", "id_1", "id_4"},
+              {"MyApp.Task", "tags", "id_1", "id_2"},
+              {"MyApp.Task", "tags", "id_1", "id_3"}
+            ] do
+          %{
+            data: %{relationship: relationship, target_id: target_id},
+            id: id,
+            op: :add_relationship,
+            type: type
+          }
+        end
+
+      assert query_payload({:held, %{}, links})["links"] == %{
+               "MyApp.Tag" => %{"tasks" => %{"id_2" => ["id_1"]}},
+               "MyApp.Task" => %{
+                 "blocked_by" => %{"id_1" => ["id_4"]},
+                 "tags" => %{"id_1" => ["id_2", "id_3"]}
+               }
+             }
+    end
+
+    test "says why a query is refused" do
+      assert query_payload({:refused, "my_key", :stale}) == %{
+               "key" => "my_key",
+               "protocol_version" => 3,
+               "reason" => "stale",
+               "scope" => "refused"
+             }
+    end
+
+    test "ends the event" do
+      envelope = encode_query_envelope(42, {:ready, "my_key", [], nil})
+
+      assert String.ends_with?(envelope, "\n\n")
+    end
+  end
+
   describe "encode_resync_envelope/2" do
     test "wraps the discard marker in a sync_resync SSE event envelope" do
-      payload = %{protocol_version: 2, reason: :retention}
+      payload = %{protocol_version: 3, reason: :retention}
       encoded = Jason.encode!(payload)
 
       assert encode_resync_envelope(42, :retention) ==
@@ -622,7 +701,7 @@ defmodule Hologram.Sync.FrameTest do
 
       assert Jason.decode!(data) == %{
                "identity_tag" => "1.tag",
-               "protocol_version" => 2,
+               "protocol_version" => 3,
                "reason" => "identity"
              }
     end
@@ -646,7 +725,7 @@ defmodule Hologram.Sync.FrameTest do
                "actor_user_id" => Auth.owner_key(user_id),
                "identity_tag" => "1.tag",
                "log_id" => nil,
-               "protocol_version" => 2
+               "protocol_version" => 3
              }
     end
 
@@ -712,9 +791,18 @@ defmodule Hologram.Sync.FrameTest do
 
       assert Jason.decode!(data) == %{
                "policy_hash" => "0123456789abcdef",
-               "protocol_version" => 2,
+               "protocol_version" => 3,
                "rules" => %{"derived" => %{}, "inverses" => %{}, "policies" => %{}}
              }
+    end
+  end
+
+  describe "encode_session_envelope/2" do
+    test "names the session by its token" do
+      encoded = Jason.encode!(%{protocol_version: 3, token: "my_token"})
+
+      assert encode_session_envelope(42, "my_token") ==
+               "event: sync_session\nid: 42\ndata: #{encoded}\n\n"
     end
   end
 
@@ -726,7 +814,7 @@ defmodule Hologram.Sync.FrameTest do
         final_seq: nil,
         log_id: nil,
         model_hash: Model.hash(),
-        protocol_version: 2,
+        protocol_version: 3,
         scope: :types,
         types: ["Hologram.Test.Fixtures.Entity.Module2"]
       }
@@ -744,7 +832,7 @@ defmodule Hologram.Sync.FrameTest do
         final_seq: nil,
         log_id: nil,
         model_hash: Model.hash(),
-        protocol_version: 2,
+        protocol_version: 3,
         scope: :types,
         types: ["Hologram.Test.Fixtures.Entity.Module2", "Hologram.Test.Fixtures.Entity.Module3"]
       }
@@ -762,7 +850,7 @@ defmodule Hologram.Sync.FrameTest do
         final_seq: nil,
         log_id: nil,
         model_hash: Model.hash(),
-        protocol_version: 2,
+        protocol_version: 3,
         scope: :types,
         types: ["Hologram.Test.Fixtures.Entity.Module2"]
       }
@@ -779,7 +867,7 @@ defmodule Hologram.Sync.FrameTest do
         final_seq: nil,
         log_id: nil,
         model_hash: Model.hash(),
-        protocol_version: 2,
+        protocol_version: 3,
         scope: :all
       }
 
@@ -823,7 +911,7 @@ defmodule Hologram.Sync.FrameTest do
         final_seq: nil,
         log_id: nil,
         model_hash: Model.hash(),
-        protocol_version: 2,
+        protocol_version: 3,
         scope: :all
       }
 
@@ -836,7 +924,7 @@ defmodule Hologram.Sync.FrameTest do
 
   describe "protocol_version/0" do
     test "returns the version this build speaks" do
-      assert protocol_version() == 2
+      assert protocol_version() == 3
     end
   end
 

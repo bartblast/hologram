@@ -6,10 +6,12 @@ defmodule Hologram.Entity.ModelTest do
   # it has never been caught - but it is the whole suite that would pay for it.
   use Hologram.Test.BasicCase, async: false
 
+  import ExUnit.CaptureIO
   import Hologram.Entity.Model
 
   alias Hologram.Auth.RoleGrant
   alias Hologram.Entity
+  alias Hologram.Migration.Value
   alias Hologram.Policy
   alias Hologram.Reflection
   alias Hologram.Test.Fixtures.Entity.Module1
@@ -23,13 +25,53 @@ defmodule Hologram.Entity.ModelTest do
   alias Hologram.Test.Fixtures.Entity.Module29
   alias Hologram.Test.Fixtures.Entity.Module32
   alias Hologram.Test.Fixtures.Entity.Module52
+  alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
+  alias Hologram.Test.Fixtures.Job.Module2, as: JobModule2
   alias Hologram.Test.Fixtures.Role.Module1, as: RoleModule1
   alias Hologram.Test.Fixtures.Role.Module2, as: RoleModule2
 
   @facts_key {Hologram.Entity.Model, :facts}
   @hash_key {Hologram.Entity.Model, :hash}
 
+  @first_build_msg "this code runs while its module compiles and needs the data model, which isn't built yet - move the code into a function"
+
   @stale_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
+
+  # Creates a type and then rows of it.
+  defp creating_ops(:add_relationship) do
+    [
+      %{op: :create_entity, entity: MyApp.Job, line: 3},
+      %{
+        op: :add_relationship,
+        entity: MyApp.Task,
+        name: :job,
+        type: MyApp.Job,
+        opts: [backfill: %Value{term: {:create, []}}],
+        line: 5
+      }
+    ]
+  end
+
+  defp creating_ops(:change_relationship) do
+    [
+      %{op: :create_entity, entity: MyApp.Job, line: 3},
+      %{
+        op: :add_relationship,
+        entity: MyApp.Task,
+        name: :job,
+        type: MyApp.Job,
+        opts: [optional: true],
+        line: 5
+      },
+      %{
+        op: :change_relationship,
+        entity: MyApp.Task,
+        name: :job,
+        changes: [optional: false, backfill: %Value{term: {:create, []}}],
+        line: 6
+      }
+    ]
+  end
 
   defp task_model(entry_overrides) do
     entry =
@@ -39,6 +81,73 @@ defmodule Hologram.Entity.ModelTest do
       )
 
     %{empty() | entities: %{MyApp.Task => entry}, roles: %{}, user_entity: nil}
+  end
+
+  # Compiles a module whose body runs the given code, the way a build compiles a file, and returns
+  # the messages of the errors it raised.
+  defp compile_module_body(code) do
+    tmp_dir = Path.join([Reflection.tmp_dir(), "tests", "entity", "model"])
+    clean_dir(tmp_dir)
+
+    path = Path.join(tmp_dir, "module_body.ex")
+
+    File.write!(path, """
+    defmodule Hologram.Entity.ModelTest.ModuleBody do
+      import Hologram.Query
+
+      @value #{code}
+
+      def value, do: @value
+    end
+    """)
+
+    {result, _stderr} =
+      with_io(:stderr, fn ->
+        Kernel.ParallelCompiler.compile([path], return_diagnostics: true)
+      end)
+
+    case result do
+      {:ok, modules, _warnings} ->
+        Enum.each(modules, &:code.delete/1)
+        Enum.each(modules, &:code.purge/1)
+
+        []
+
+      {:error, errors, _warnings} ->
+        Enum.map(errors, & &1.message)
+    end
+  end
+
+  # Stands for a build that has written no module info dump yet.
+  defp move_dump_away do
+    dump_path = Path.join(Reflection.build_dir(), Reflection.module_info_plt_dump_file_name())
+    moved_path = dump_path <> ".moved"
+
+    File.rename!(dump_path, moved_path)
+    on_exit(fn -> File.rename!(moved_path, dump_path) end)
+
+    dump_path
+  end
+
+  # The model term of one entity type declared with the given use options, compiled under the same
+  # module name each time, so terms of two declarations differ only by what the options record.
+  defp sync_mode_model(use_opts) do
+    ignore_module_conflict? = Code.get_compiler_option(:ignore_module_conflict)
+    Code.put_compiler_option(:ignore_module_conflict, true)
+
+    try do
+      Code.compile_string("""
+      defmodule Hologram.Entity.ModelTest.InlineSyncModeFixture do
+        use Hologram.Entity#{use_opts}
+
+        attribute :name, :string
+      end
+      """)
+    after
+      Code.put_compiler_option(:ignore_module_conflict, ignore_module_conflict?)
+    end
+
+    from_modules([Hologram.Entity.ModelTest.InlineSyncModeFixture])
   end
 
   describe "compiling/1" do
@@ -1009,6 +1118,65 @@ defmodule Hologram.Entity.ModelTest do
       assert fold(model, ops).user_entity == MyApp.Account
     end
 
+    test "carries a job's actor through a designation that arrives, moves, is renamed and goes" do
+      actor = fn model -> model.entities[MyApp.Job].relationships end
+
+      created =
+        fold(empty(), [
+          %{op: :create_entity, entity: MyApp.Account, line: 3},
+          %{op: :create_entity, entity: MyApp.Job, line: 4},
+          %{op: :create_entity, entity: MyApp.User, line: 5}
+        ])
+
+      arrived =
+        fold(created, [
+          %{
+            op: :add_relationship,
+            entity: MyApp.Job,
+            name: :actor,
+            type: MyApp.User,
+            opts: [optional: true],
+            line: 3
+          },
+          %{op: :designate_user_entity, entity: MyApp.User, line: 4}
+        ])
+
+      assert arrived.user_entity == MyApp.User
+      assert actor.(arrived) == [{:actor, MyApp.User, [optional: true]}]
+
+      moved =
+        fold(arrived, [
+          %{
+            op: :change_relationship,
+            entity: MyApp.Job,
+            name: :actor,
+            changes: [type: MyApp.Account],
+            line: 3
+          },
+          %{op: :delete_role_grants, line: 4},
+          %{op: :designate_user_entity, entity: MyApp.Account, line: 5}
+        ])
+
+      assert moved.user_entity == MyApp.Account
+      assert actor.(moved) == [{:actor, MyApp.Account, [optional: true]}]
+
+      renamed =
+        fold(moved, [%{op: :rename_entity, from: MyApp.Account, to: MyApp.Member, line: 3}])
+
+      assert renamed.user_entity == MyApp.Member
+      assert actor.(renamed) == [{:actor, MyApp.Member, [optional: true]}]
+
+      gone =
+        fold(renamed, [
+          %{op: :delete_relationship, entity: MyApp.Job, name: :actor, line: 3},
+          %{op: :delete_role_grants, line: 4},
+          %{op: :designate_user_entity, entity: nil, line: 5}
+        ])
+
+      assert gone.user_entity == nil
+      assert actor.(gone) == []
+    end
+
     test "points the relationships targeting a renamed entity type at its new name" do
       model = %{
         empty()
@@ -1689,6 +1857,87 @@ defmodule Hologram.Entity.ModelTest do
           "default: <value> to give every row one, or optional: true to leave them empty"
 
       assert_error Hologram.CompileError, expected_msg, fn -> fold(task_model(%{}), ops) end
+    end
+
+    for {kind, label} <- [add_relationship: "added", change_relationship: "changed"] do
+      test "raises when a required attribute is added below a create backfill on an #{label} to-one into a type the same ops created" do
+        add_op = %{
+          op: :add_attribute,
+          entity: MyApp.Job,
+          name: :code,
+          type: :integer,
+          opts: [],
+          line: 8
+        }
+
+        creating_ops = creating_ops(unquote(kind))
+        ops = creating_ops ++ List.wrap(add_op)
+
+        expected_msg =
+          "required attributes added without a value for existing rows - " <>
+            ":code on MyApp.Job - declare backfill: <value> for a one-time value, " <>
+            "default: <value> to give every row one, or optional: true to leave them empty"
+
+        assert_error Hologram.CompileError, expected_msg, fn -> fold(task_model(%{}), ops) end
+      end
+
+      test "raises when a required to-one is added below a create backfill on an #{label} to-one into a type the same ops created and renamed" do
+        ops =
+          creating_ops(unquote(kind)) ++
+            [
+              %{op: :rename_entity, from: MyApp.Job, to: MyApp.Work, line: 7},
+              %{
+                op: :add_relationship,
+                entity: MyApp.Work,
+                name: :task,
+                type: MyApp.Task,
+                opts: [],
+                line: 8
+              }
+            ]
+
+        expected_msg =
+          "required to-one relationships added without a value for existing rows - " <>
+            ":task on MyApp.Work - declare backfill: <id> for a one-time value, or " <>
+            "optional: true to leave them empty"
+
+        assert_error Hologram.CompileError, expected_msg, fn -> fold(task_model(%{}), ops) end
+      end
+
+      test "allows a required attribute above a create backfill on an #{label} to-one" do
+        [create_op | later_ops] = creating_ops(unquote(kind))
+
+        add_op = %{
+          op: :add_attribute,
+          entity: MyApp.Job,
+          name: :code,
+          type: :integer,
+          opts: [],
+          line: 4
+        }
+
+        assert %{entities: entities} = fold(task_model(%{}), [create_op, add_op | later_ops])
+        assert entities[MyApp.Job].attributes == [{:code, :integer, []}]
+      end
+    end
+
+    test "allows a required attribute below a create backfill into another type" do
+      ops =
+        creating_ops(:add_relationship) ++
+          [
+            %{op: :create_entity, entity: MyApp.Other, line: 7},
+            %{
+              op: :add_attribute,
+              entity: MyApp.Other,
+              name: :code,
+              type: :integer,
+              opts: [],
+              line: 8
+            }
+          ]
+
+      assert %{entities: entities} = fold(task_model(%{}), ops)
+      assert entities[MyApp.Other].attributes == [{:code, :integer, []}]
     end
 
     test "allows a required attribute carrying a backfill" do
@@ -2390,6 +2639,27 @@ defmodule Hologram.Entity.ModelTest do
              }
     end
 
+    test "points a job type's actor at the user entity type among the given ones" do
+      assert from_modules([JobModule1, Module14]).entities[JobModule1].relationships ==
+               [{:actor, Module14, [optional: true]}]
+    end
+
+    test "points a job type's actor at the given user entity type, whichever the project's is" do
+      defmodule InlineUserEntityFixture do
+        use Hologram.Entity, user: true
+      end
+
+      assert from_modules([JobModule1, InlineUserEntityFixture]).entities[JobModule1].relationships ==
+               [{:actor, InlineUserEntityFixture, [optional: true]}]
+    end
+
+    test "leaves out a job type's actor when none of the given entity types is the user entity type" do
+      entry = from_modules([JobModule1, Module1]).entities[JobModule1]
+
+      assert entry.relationships == []
+      refute List.keymember?(entry.attributes, :actor_id, 0)
+    end
+
     test "keeps a relationship's unique option and drops a disabled one" do
       defmodule InlineUniqueRelationshipFixture do
         use Hologram.Entity
@@ -2577,6 +2847,13 @@ defmodule Hologram.Entity.ModelTest do
 
     test "returns equal terms regardless of the given module order" do
       assert from_modules([Module13, Module2]) == from_modules([Module2, Module13])
+    end
+
+    test "leaves the sync mode out" do
+      eager_model = sync_mode_model("")
+
+      assert sync_mode_model(", sync_mode: :lazy") == eager_model
+      assert sync_mode_model(", sync_mode: :eager") == eager_model
     end
   end
 
@@ -2844,6 +3121,69 @@ defmodule Hologram.Entity.ModelTest do
     end
   end
 
+  describe "a read in a module body" do
+    setup do
+      on_exit(&reset_caches/0)
+      on_exit(&RoleGrant.reset_resolution_cache/0)
+
+      reset_caches()
+      RoleGrant.reset_resolution_cache()
+
+      :ok
+    end
+
+    test "answers when the dump is there" do
+      assert compile_module_body("filter(#{inspect(JobModule2)}, label: \"x\")") == []
+    end
+
+    test "says to move a job's construction into a function when the dump is missing" do
+      move_dump_away()
+
+      assert [message] = compile_module_body("#{inspect(JobModule2)}.new(label: \"x\")")
+      assert message =~ "(Hologram.CompileError) #{@first_build_msg}"
+    end
+
+    test "says to move a query over a job into a function when the dump is missing" do
+      move_dump_away()
+
+      assert [message] = compile_module_body("filter(#{inspect(JobModule2)}, label: \"x\")")
+      assert message =~ "(Hologram.CompileError) #{@first_build_msg}"
+    end
+
+    test "says to move a query over the role grants into a function when the dump is missing" do
+      move_dump_away()
+
+      assert [message] = compile_module_body("filter(#{inspect(RoleGrant)}, role: :x)")
+      assert message =~ "(Hologram.CompileError) #{@first_build_msg}"
+    end
+
+    test "leaves another read error as it is" do
+      dump_path = move_dump_away()
+
+      File.mkdir!(dump_path)
+      on_exit(fn -> File.rmdir!(dump_path) end)
+
+      assert [message] = compile_module_body("filter(#{inspect(JobModule2)}, label: \"x\")")
+      assert message =~ "(File.Error) could not read file"
+    end
+  end
+
+  describe "a read outside a module body" do
+    setup do
+      on_exit(&reset_caches/0)
+
+      reset_caches()
+    end
+
+    test "leaves a missing dump's error as it is" do
+      dump_path = move_dump_away()
+
+      assert_raise File.Error, ~r/could not read file "#{Regex.escape(dump_path)}"/, fn ->
+        user_entity()
+      end
+    end
+  end
+
   describe "exists?/0" do
     test "says a build declaring entity types has a data model" do
       refute Hologram.Reflection.list_entities() == []
@@ -2917,6 +3257,12 @@ defmodule Hologram.Entity.ModelTest do
       with_key = task_model(%{attributes: attributes, uniques: [[:slug, :title]]})
 
       assert hash(without_key) != hash(with_key)
+    end
+
+    test "an entity type hashes the same whichever sync mode it declares" do
+      eager_hash = hash(sync_mode_model(", sync_mode: :eager"))
+
+      assert hash(sync_mode_model(", sync_mode: :lazy")) == eager_hash
     end
 
     test "terms describing the same model share a hash" do

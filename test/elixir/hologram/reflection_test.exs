@@ -185,6 +185,7 @@ defmodule Hologram.ReflectionTest do
                entity?: false,
                policy?: false,
                role?: false,
+               lazy_entity?: false,
                user_entity?: false,
                protocol?: false,
                protocol_implementation?: false,
@@ -323,6 +324,13 @@ defmodule Hologram.ReflectionTest do
                beam_info(:code.which(Role.Module1))
 
       assert role?(Role.Module1)
+    end
+
+    test "lazy entity type module" do
+      assert %{entity?: true, lazy_entity?: true, user_entity?: false} =
+               beam_info(:code.which(Entity.Module62))
+
+      assert lazy_entity?(Entity.Module62)
     end
 
     test "user entity type module" do
@@ -988,6 +996,20 @@ defmodule Hologram.ReflectionTest do
 
     test "is an entity type module that is not a job type module" do
       refute job?(Entity.Module1)
+    end
+  end
+
+  describe "lazy_entity?/1" do
+    test "entity type declared lazy" do
+      assert lazy_entity?(Entity.Module62)
+    end
+
+    test "entity type not declared lazy" do
+      refute lazy_entity?(Entity.Module1)
+    end
+
+    test "module that is not an entity type" do
+      refute lazy_entity?(Hologram.Reflection)
     end
   end
 

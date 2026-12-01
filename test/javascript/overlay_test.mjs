@@ -35,7 +35,7 @@ describe("Overlay", () => {
           constraints: {},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {
             project: {optional: true, toMany: false, type: "MyApp.Project"},
           },
@@ -100,6 +100,130 @@ describe("Overlay", () => {
     return batch;
   };
 
+  describe("batchesOf()", () => {
+    it("answers the batches writing any of the types, in the order they were made", () => {
+      const first = pushed(createWrite());
+      pushed({...createWrite(), type: "MyApp.Note"});
+      const third = pushed({...createWrite({id: "p1"}), type: "MyApp.Project"});
+
+      const batches = Overlay.batchesOf([TODO, "MyApp.Project"]);
+
+      assert.lengthOf(batches, 2);
+      assert.strictEqual(batches[0], first);
+      assert.strictEqual(batches[1], third);
+    });
+
+    it("answers a batch whose write's frame has come back", () => {
+      const batch = pushed(createWrite());
+      batch.landed.add(0);
+
+      const batches = Overlay.batchesOf([TODO]);
+
+      assert.lengthOf(batches, 1);
+      assert.strictEqual(batches[0], batch);
+    });
+  });
+
+  describe("foldedOf()", () => {
+    // As DataLayer compares what it noted.
+    const isSame = (after, before) =>
+      after.length === before.length &&
+      after.every((value, index) => value === before[index]);
+
+    it("stays equal while the same writes fold, whatever other types' batches do", () => {
+      pushed(createWrite());
+      const before = Overlay.foldedOf([TODO]);
+
+      pushed({...createWrite(), type: "MyApp.Note"});
+
+      const after = Overlay.foldedOf([TODO]);
+
+      assert.isTrue(isSame(after, before));
+    });
+
+    for (const [what, change] of [
+      ["a batch is pushed", () => pushed(createWrite({id: "t3"}))],
+      ["a batch is removed", (batch) => Overlay.remove(batch)],
+      ["a batch is numbered", (batch) => batch.seal(4)],
+      ["a write is added", (batch) => batch.append(updateWrite({data: {}}))],
+      [
+        "a write takes the place of another",
+        (batch) => {
+          batch.writes.pop();
+          batch.append(createWrite({id: "t3"}));
+        },
+      ],
+      ["a write lands", (batch) => batch.landed.add(0)],
+    ]) {
+      it(`differs once ${what}`, () => {
+        const batch = pushed(createWrite());
+        const before = Overlay.foldedOf([TODO]);
+
+        change(batch);
+
+        const after = Overlay.foldedOf([TODO]);
+
+        assert.isFalse(isSame(after, before));
+      });
+    }
+  });
+
+  describe("holds()", () => {
+    it("holds a pushed batch until it is removed", () => {
+      const batch = pushed(createWrite());
+      assert.isTrue(Overlay.holds(batch));
+
+      Overlay.remove(batch);
+      assert.isFalse(Overlay.holds(batch));
+    });
+  });
+
+  describe("without()", () => {
+    it("runs the function over the rows as they stand without the given batches", () => {
+      const left = pushed(updateWrite({data: {title: "Left"}}));
+      const votes = pushed(updateWrite({data: {votes: 9}}));
+
+      const row = Overlay.without([left], () =>
+        Overlay.foldRow(TODO, "t1", base()),
+      );
+
+      assert.equal(row.title, "Draft copy");
+      assert.equal(row.votes, 9);
+
+      const after = Overlay.foldRow(TODO, "t1", base());
+
+      assert.equal(after.title, "Left");
+      assert.equal(after.votes, 9);
+
+      const batches = Overlay.batchesOf([TODO]);
+
+      assert.equal(batches.length, 2);
+      assert.strictEqual(batches[0], left);
+      assert.strictEqual(batches[1], votes);
+    });
+
+    it("puts the batches back once the function raises", () => {
+      const batch = pushed(createWrite());
+      const other = pushed(createWrite());
+
+      assert.throws(
+        () =>
+          Overlay.without([batch], () => {
+            assert.isFalse(Overlay.holds(batch));
+
+            throw new Error("my_error");
+          }),
+        "my_error",
+      );
+
+      const batches = Overlay.batchesOf([TODO]);
+
+      assert.equal(batches.length, 2);
+      assert.strictEqual(batches[0], batch);
+      assert.strictEqual(batches[1], other);
+    });
+  });
+
   describe("durability()", () => {
     it("reads a row no pending write names as confirmed", () => {
       assert.equal(Overlay.durability(TODO, "t1"), "confirmed");
@@ -144,45 +268,110 @@ describe("Overlay", () => {
       });
     });
 
-    it("gives a created job the defaults of the framework's attributes", () => {
+    describe("of a created job", () => {
       const JOB = "MyApp.Jobs.Notify";
 
-      globalThis.Hologram.sync.model[JOB] = {
-        attributes: {
-          actor_id: "id",
-          attempt: "integer",
-          created_at: "datetime",
-          error: "string",
-          id: "id",
-          scheduled_at: "datetime",
-          status: "enum",
-          updated_at: "datetime",
-        },
-        constraints: {},
-        defaults: {attempt: Type.integer(0), status: Type.atom("queued")},
-        enumValues: {status: ["queued", "running", "done", "failed"]},
-        frameworkAttributes: [
-          "actor_id",
-          "attempt",
-          "error",
-          "run_as_server",
-          "scheduled_at",
-          "status",
-        ],
-        relationships: {},
-        serverOnly: ["error"],
-      };
+      beforeEach(() => {
+        globalThis.Hologram.sync.model[JOB] = {
+          attributes: {
+            actor_kind: "enum",
+            attempt: "integer",
+            created_at: "datetime",
+            error: "string",
+            id: "id",
+            scheduled_at: "datetime",
+            status: "enum",
+            updated_at: "datetime",
+          },
+          constraints: {},
+          defaults: {
+            actor_kind: Type.atom("visitor"),
+            attempt: Type.integer(0),
+            status: Type.atom("queued"),
+          },
+          enumValues: {
+            actor_kind: ["user", "visitor", "server"],
+            status: ["queued", "running", "done", "failed"],
+          },
+          frameworkFields: [
+            "actor",
+            "actor_id",
+            "actor_kind",
+            "attempt",
+            "error",
+            "scheduled_at",
+            "status",
+          ],
+          relationships: {
+            actor: {optional: true, toMany: false, type: "MyApp.User"},
+          },
+          serverOnly: ["error"],
+        };
 
-      Model.reset();
+        Model.reset();
 
-      pushed(createWrite({data: {}, id: "j1", type: JOB}));
+        pushed(createWrite({data: {}, id: "j1", type: JOB}));
+      });
 
-      const row = Overlay.foldRow(JOB, "j1", null);
+      afterEach(() => {
+        LocalDatabase.actorEntityId = null;
+      });
 
-      assert.strictEqual(row.attempt, 0);
-      assert.strictEqual(row.status, "queued");
-      assert.notProperty(row, "scheduled_at");
-      assert.notProperty(row.$revisions, "attempt");
+      it("gives it the defaults of the framework's attributes", () => {
+        const row = Overlay.foldRow(JOB, "j1", null);
+
+        assert.strictEqual(row.attempt, 0);
+        assert.strictEqual(row.status, "queued");
+        assert.notProperty(row, "scheduled_at");
+        assert.notProperty(row.$revisions, "attempt");
+      });
+
+      it("stamps it with the signed-in user", () => {
+        LocalDatabase.actorEntityId = "u1";
+
+        const row = Overlay.foldRow(JOB, "j1", null);
+
+        assert.strictEqual(row.actor_id, "u1");
+        assert.strictEqual(row.actor_kind, "user");
+        assert.notProperty(row.$revisions, "actor_id");
+        assert.notProperty(row.$revisions, "actor_kind");
+      });
+
+      it("stamps a visitor's with no actor", () => {
+        const row = Overlay.foldRow(JOB, "j1", null);
+
+        assert.isNull(row.actor_id);
+        assert.strictEqual(row.actor_kind, "visitor");
+      });
+
+      it("stamps it as a visitor's when the app has no user entity type", () => {
+        globalThis.Hologram.sync.model[JOB].relationships = {};
+        Model.reset();
+
+        LocalDatabase.actorEntityId = "u1";
+
+        const row = Overlay.foldRow(JOB, "j1", null);
+
+        assert.isNull(row.actor_id);
+        assert.strictEqual(row.actor_kind, "visitor");
+      });
+
+      it("stamps it in the table a query reads", () => {
+        LocalDatabase.actorEntityId = "u1";
+
+        const row = Overlay.foldTable(JOB, {}).j1;
+
+        assert.strictEqual(row.actor_id, "u1");
+        assert.strictEqual(row.actor_kind, "user");
+      });
+
+      it("answers the base row as the server stamped it", () => {
+        LocalDatabase.actorEntityId = "u1";
+
+        const row = {actor_id: null, actor_kind: "server", id: "j1"};
+
+        assert.strictEqual(Overlay.foldRow(JOB, "j1", row), row);
+      });
     });
 
     it("timestamps a create from the moment its writer made it", () => {
@@ -679,7 +868,7 @@ describe("Overlay", () => {
         constraints: {},
         defaults: {},
         enumValues: {},
-        frameworkAttributes: [],
+        frameworkFields: [],
         inverses: {
           todos: {
             forward: "labels",
@@ -1090,7 +1279,7 @@ describe("Overlay", () => {
           constraints: {},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           inverses: {
             todos: {
               forward: "labels",

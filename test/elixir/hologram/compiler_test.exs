@@ -88,7 +88,9 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Entity.Module51, as: Entity51
   alias Hologram.Test.Fixtures.Entity.Module52, as: Entity52
   alias Hologram.Test.Fixtures.Entity.Module53, as: Entity53
+  alias Hologram.Test.Fixtures.Entity.Module62, as: Entity62
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
+  alias Hologram.Test.Fixtures.Job.Module5, as: JobModule5
   alias Hologram.Test.Fixtures.Page.Module10, as: PageModule10
   alias Hologram.Test.Fixtures.Page.Module11, as: PageModule11
   alias Hologram.Test.Fixtures.Page.Module13, as: PageModule13
@@ -218,6 +220,7 @@ defmodule Hologram.CompilerTest do
 
   @empty_sync_constants %{
     entity_types: MapSet.new(),
+    lazy_types: [],
     model_hash: "my_model_hash",
     page_types: %{},
     policy_hash: nil,
@@ -1917,6 +1920,7 @@ defmodule Hologram.CompilerTest do
     test "records no model hash when the module info PLT records no entity type" do
       assert build_sync_constants(%{}, PLT.start()) == %{
                entity_types: MapSet.new(),
+               lazy_types: [],
                model_hash: nil,
                page_types: %{},
                policy_hash: nil,
@@ -1957,6 +1961,30 @@ defmodule Hologram.CompilerTest do
       sync_constants: sync_constants
     } do
       assert Entity4 in sync_constants.synced_types
+    end
+
+    # A lazy type stays among the synced types, so a query reading one is not refused.
+    test "syncs lazily a synced type declared lazy, and keeps it among the synced types", %{
+      module_info_plt: module_info_plt
+    } do
+      sync_constants =
+        [Entity2, Entity62]
+        |> mentioning_reach(false)
+        |> build_sync_constants(module_info_plt)
+
+      assert sync_constants.synced_types == [Entity2, Entity62]
+      assert sync_constants.lazy_types == [Entity62]
+    end
+
+    test "syncs lazily no type declared lazy that no page reaches", %{
+      module_info_plt: module_info_plt
+    } do
+      sync_constants =
+        [Entity2]
+        |> mentioning_reach(false)
+        |> build_sync_constants(module_info_plt)
+
+      assert sync_constants.lazy_types == []
     end
 
     test "leaves out of the synced types a type no query reads and no page mentions", %{
@@ -2710,6 +2738,8 @@ defmodule Hologram.CompilerTest do
 
     test "refuses a kept page's query", %{module_info_plt: module_info_plt} do
       chain = %{
+        bare?: false,
+        db_read: nil,
         final_sort?: false,
         line: 1,
         mfa: {PageModule18, :template, 0},
@@ -2733,12 +2763,12 @@ defmodule Hologram.CompilerTest do
       sync_constants = %{@empty_sync_constants | policy_hash: "my_policy_hash"}
 
       assert build_sync_constants_js(sync_constants) ==
-               ~s/globalThis.Hologram.sync = {expandedRoles: {}, model: {}, modelHash: "my_model_hash", policyHash: "my_policy_hash", protocolVersion: #{Frame.protocol_version()}, syncedTypes: [], userEntity: null};/
+               ~s/globalThis.Hologram.sync = {expandedRoles: {}, lazyTypes: [], model: {}, modelHash: "my_model_hash", policyHash: "my_policy_hash", protocolVersion: #{Frame.protocol_version()}, syncedTypes: [], userEntity: null};/
     end
 
     test "renders the model hash the sync constants carry" do
       assert build_sync_constants_js(@empty_sync_constants) ==
-               ~s/globalThis.Hologram.sync = {expandedRoles: {}, model: {}, modelHash: "my_model_hash", policyHash: null, protocolVersion: #{Frame.protocol_version()}, syncedTypes: [], userEntity: null};/
+               ~s/globalThis.Hologram.sync = {expandedRoles: {}, lazyTypes: [], model: {}, modelHash: "my_model_hash", policyHash: null, protocolVersion: #{Frame.protocol_version()}, syncedTypes: [], userEntity: null};/
     end
 
     # Spelled as the model's keys are, which is how a query term names its entity type.
@@ -2747,6 +2777,18 @@ defmodule Hologram.CompilerTest do
 
       assert build_sync_constants_js(sync_constants) =~
                ~s/syncedTypes: ["Hologram.Test.Fixtures.Entity.Module15","Hologram.Test.Fixtures.Entity.Module16"], /
+    end
+
+    # Spelled as the model's keys are, which is how a query term names its entity type.
+    test "renders the entity types sync sends only the rows queries read" do
+      sync_constants = %{
+        @empty_sync_constants
+        | lazy_types: [Entity16],
+          synced_types: [Entity15, Entity16]
+      }
+
+      assert build_sync_constants_js(sync_constants) =~
+               ~s/lazyTypes: ["Hologram.Test.Fixtures.Entity.Module16"], /
     end
 
     # Spelled as the model's keys are, which is how a query term names its entity type.
@@ -2763,7 +2805,7 @@ defmodule Hologram.CompilerTest do
       sync_constants = %{@empty_sync_constants | role_modules: [RoleModule1, RoleModule2]}
 
       assert build_sync_constants_js(sync_constants) ==
-               ~s/globalThis.Hologram.sync = {expandedRoles: {"Hologram.Test.Fixtures.Role.Module1":["Hologram.Test.Fixtures.Role.Module1","Hologram.Test.Fixtures.Role.Module2"],"Hologram.Test.Fixtures.Role.Module2":["Hologram.Test.Fixtures.Role.Module2"]}, model: {}, modelHash: "my_model_hash", policyHash: null, protocolVersion: #{Frame.protocol_version()}, syncedTypes: [], userEntity: null};/
+               ~s/globalThis.Hologram.sync = {expandedRoles: {"Hologram.Test.Fixtures.Role.Module1":["Hologram.Test.Fixtures.Role.Module1","Hologram.Test.Fixtures.Role.Module2"],"Hologram.Test.Fixtures.Role.Module2":["Hologram.Test.Fixtures.Role.Module2"]}, lazyTypes: [], model: {}, modelHash: "my_model_hash", policyHash: null, protocolVersion: #{Frame.protocol_version()}, syncedTypes: [], userEntity: null};/
     end
 
     defmodule BigFloatLiteral do
@@ -3266,7 +3308,7 @@ defmodule Hologram.CompilerTest do
                  ~s/"server_created_at":"datetime","server_created_seq":"integer","server_updated_at":"datetime","server_updated_seq":"integer",/ <>
                  ~s/"updated_at":"datetime"},"constraints":{},"creatorRoles":[],/ <>
                  ~s/"defaults":{"c":Type.atom("x")},"derived":{},/ <>
-                 ~s/"enumValues":{"c":["x","y"]},"expandedRoles":{},"frameworkAttributes":[],"inverses":{},/ <>
+                 ~s/"enumValues":{"c":["x","y"]},"expandedRoles":{},"frameworkFields":[],"inverses":{},/ <>
                  ~s/"operations":["create","delete","grant_role","read","read_roles",/ <>
                  ~s/"revoke_role","update"],"policy":{},/ <>
                  ~s/"relationships":{},"roles":[],"serverOnly":[],"verdicts":{}}}/
@@ -3570,7 +3612,28 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/"frameworkAttributes":["actor_id","attempt","error","run_as_server","scheduled_at","status"]/
+               ~s/"frameworkFields":["actor","actor_id","actor_kind","attempt","error","scheduled_at","status"]/
+             )
+    end
+
+    test "injects a job type's actor relationship to the user entity type, and its inverse there" do
+      put_derived_definitions([JobModule5, UserEntity])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([JobModule5, UserEntity])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"relationships":{"actor":{"optional":true,"toMany":false,"type":"Hologram.Test.Fixtures.Entity.Module14"}}/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"inverses":{"jobs":{"forward":"actor","reference":true,"sort":[],"toMany":true,"type":"Hologram.Test.Fixtures.Job.Module5"}}/
              )
     end
 
@@ -3737,6 +3800,8 @@ defmodule Hologram.CompilerTest do
     end
 
     test "bakes quantified conditions in the shape the query kernel's filters take" do
+      put_derived_definitions([UserEntity])
+
       entity_types =
         MapSet.new([
           BakedProject,
@@ -3771,6 +3836,8 @@ defmodule Hologram.CompilerTest do
     # everyone, so neither operation has a verdict. The publish line reads a member's user, which a
     # reader may not hold, so it has one too.
     test "bakes a deciding quantifier as it is and its operation's verdict key and reads" do
+      put_derived_definitions([UserEntity])
+
       entity_types =
         MapSet.new([
           BakedProject,
@@ -4106,6 +4173,8 @@ defmodule Hologram.CompilerTest do
     # user's creation through a path from a member, and the join time inside a quantifier whose set
     # is read on the row above. Spelled as an id, a time would lose its microseconds.
     test "bakes a value inside a quantifier spelled by the type of the row it is read on" do
+      put_derived_definitions([UserEntity])
+
       entity_types =
         MapSet.new([
           BakedProject,
@@ -4286,7 +4355,7 @@ defmodule Hologram.CompilerTest do
 
       js = build_sync_constants_js(sync_constants)
 
-      assert String.contains?(js, ~s/"frameworkAttributes":[],/)
+      assert String.contains?(js, ~s/"frameworkFields":[],/)
     end
   end
 

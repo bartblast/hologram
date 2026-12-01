@@ -206,6 +206,7 @@ defmodule Hologram.Compiler do
   """
   @type sync_constants :: %{
           entity_types: MapSet.t(module),
+          lazy_types: list(module),
           model_hash: String.t() | nil,
           page_types: %{module => list(module)},
           policy_hash: String.t() | nil,
@@ -1166,8 +1167,9 @@ defmodule Hologram.Compiler do
 
   @doc """
   Builds the queries PLT, whose items are what a running app reads of the data layer - the derived
-  fields' definitions, the entity types sync sends rows of, and whether a page checks permissions
-  on the client - and returns it with the path to dump it at.
+  fields' definitions, the entity types sync sends rows of and those of them it sends only the rows
+  queries read, and whether a page checks permissions on the client - and returns it with the path
+  to dump it at.
   """
   @spec build_queries_plt(%{atom => any}, T.opts()) :: {PLT.t(), T.file_path()}
   def build_queries_plt(queries, opts) do
@@ -2762,6 +2764,12 @@ defmodule Hologram.Compiler do
   another type the same way (see `build_sync_constants_js/1`), and names it when it greets, so a
   server running a newer model can tell which types a tab built with this one reads.
 
+  `:lazy_types` are those of the synced types declared `sync_mode: :lazy` (see `Hologram.Entity`),
+  sorted by name: sync sends a browser only the rows of such a type its queries read, never the
+  whole type. They stay among the synced types, so a query reading one is not refused. The server
+  reads them (see `Hologram.DB.QueryCache.lazy_types/0`), and the client is told them and names
+  them when it greets, so a server whose build syncs a type the other way tells it to reload.
+
   `:page_types` are each page's share of those, sorted by name: the types its own client code
   reaches the same way, with the user type when it reads the session user, and the types its rules
   read and the grant type when it checks permissions on the client. A session fills them first, so
@@ -2844,19 +2852,27 @@ defmodule Hologram.Compiler do
         {page_module, synced_types(types, entity_types, checks_permissions?, rule_types)}
       end)
 
+    synced_types =
+      synced_types(
+        reached_entity_types,
+        entity_types,
+        permission_checking?(reach_by_page),
+        rule_types
+      )
+
+    lazy_entity_types =
+      module_info_plt
+      |> PLT.keys(%{lazy_entity?: true})
+      |> MapSet.new()
+
     %{
       entity_types: entity_types,
+      lazy_types: Enum.filter(synced_types, &MapSet.member?(lazy_entity_types, &1)),
       model_hash: model_hash(all_entity_types, role_modules),
       page_types: page_types,
       policy_hash: policy_hash(all_entity_types),
       role_modules: role_modules,
-      synced_types:
-        synced_types(
-          reached_entity_types,
-          entity_types,
-          permission_checking?(reach_by_page),
-          rule_types
-        ),
+      synced_types: synced_types,
       user_entity: if(MapSet.member?(entity_types, user_entity), do: user_entity)
     }
   end
@@ -2867,7 +2883,8 @@ defmodule Hologram.Compiler do
   global roles with the role modules carrying each, the model of the entity types the client holds,
   the hash of the project's data model, the hash of the rules it was rendered with, the sync
   protocol version, the entity types sync sends rows of - which a query the browser answers may
-  only read - and the user entity type.
+  only read - those of them sync sends only the rows of the queries reading them, and the user
+  entity type.
 
   The statement goes into the data model bundle (see `build_data_model_js/1`), which the build
   writes next to the runtime bundle, so a data model edit leaves the runtime bundle as it is. The
@@ -2914,9 +2931,14 @@ defmodule Hologram.Compiler do
         |> Enum.map(&Codec.encode_enum_value/1)
         |> Jason.encode!()
 
+      lazy_types =
+        sync_constants.lazy_types
+        |> Enum.map(&Codec.encode_enum_value/1)
+        |> Jason.encode!()
+
       user_entity = render_user_entity(sync_constants.user_entity)
 
-      ~s/globalThis.Hologram.sync = {expandedRoles: #{expanded_roles}, model: #{model}, modelHash: "#{sync_constants.model_hash}", policyHash: #{policy_hash}, protocolVersion: #{Frame.protocol_version()}, syncedTypes: #{synced_types}, userEntity: #{user_entity}};/
+      ~s/globalThis.Hologram.sync = {expandedRoles: #{expanded_roles}, lazyTypes: #{lazy_types}, model: #{model}, modelHash: "#{sync_constants.model_hash}", policyHash: #{policy_hash}, protocolVersion: #{Frame.protocol_version()}, syncedTypes: #{synced_types}, userEntity: #{user_entity}};/
     end
   end
 
@@ -4398,7 +4420,10 @@ defmodule Hologram.Compiler do
   end
 
   defp has_spread?(props) do
-    Enum.any?(props, &match?(%IR.TupleType{data: [%IR.AtomType{value: :spread}, _expr]}, &1))
+    Enum.any?(
+      props,
+      &match?(%IR.TupleType{data: [%IR.AtomType{value: :spread}, _expr | _prop_reads]}, &1)
+    )
   end
 
   # What is left of a pair of a __struct__/1 call that holds a hidden default, see hide_struct_pairs/3.
@@ -5144,7 +5169,9 @@ defmodule Hologram.Compiler do
   defp prop_entries(props) do
     props
     |> Enum.flat_map(fn
-      %IR.TupleType{data: [%IR.StringType{value: name}, %IR.ListType{data: value_dom}]} ->
+      %IR.TupleType{
+        data: [%IR.StringType{value: name}, %IR.ListType{data: value_dom} | _prop_reads]
+      } ->
         [{name, static_prop_value(value_dom)}]
 
       _entry ->
@@ -6053,7 +6080,7 @@ defmodule Hologram.Compiler do
       {"derived", render_derived(entity_type)},
       {"enumValues", render_enum_values(entity_type)},
       {"expandedRoles", render_expanded_roles(entity_type)},
-      {"frameworkAttributes", render_framework_attributes(entity_type)},
+      {"frameworkFields", render_framework_fields(entity_type)},
       {"inverses", render_inverses(entity_type)},
       {"operations", render_operations(entity_type)},
       {"policy", render_policy(entity_type)},
@@ -6107,15 +6134,15 @@ defmodule Hologram.Compiler do
     |> render_json_object()
   end
 
-  # The attributes of a job that the framework owns and nobody else writes - the ones construction
+  # The fields of a job that the framework owns and nobody else writes - the ones construction
   # refuses by name, so that a client refuses them for the same reason and in the same words.
   #
   # They travel in the order the refusal walks rather than sorted, because a construction naming
   # two of them reports the FIRST, and a client reporting the other would answer a question the
   # server was never asked. Every other entity type carries an empty list, which is what makes
   # this a fact about the type rather than a rule the reader has to know jobs by.
-  defp render_framework_attributes(entity_type) do
-    names = if Reflection.job?(entity_type), do: Job.framework_attribute_names(), else: []
+  defp render_framework_fields(entity_type) do
+    names = if Reflection.job?(entity_type), do: Job.framework_field_names(), else: []
 
     names
     |> Enum.map(&Atom.to_string/1)

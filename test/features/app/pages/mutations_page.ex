@@ -4,6 +4,7 @@ defmodule HologramFeatureTests.MutationsPage do
 
   import Hologram.Commons.TestUtils, only: [wrap_term: 1]
 
+  alias Hologram.MisuseError
   alias HologramFeatureTests.Components.Mutations.Items
   alias HologramFeatureTests.Components.Mutations.Jobs
   alias HologramFeatureTests.Components.Mutations.Notes
@@ -23,10 +24,14 @@ defmodule HologramFeatureTests.MutationsPage do
     put_state(component, :result, nil)
   end
 
+  # No label may be a substring of another - Wallaby matches a button by substring.
   def template do
     ~HOLO"""
     <p>
       <button $click={command: :create_restock_job}> Create restock job </button>
+      <button $click={command: :delete_own_user}> Delete own user </button>
+      <button $click={command: :delete_trusted_user}> Delete trusted user </button>
+      <button $click="delete_user"> Delete user </button>
       <button $click={command: :log_in}> Log in </button>
       <button $click="put_author"> Put author </button>
       <button $click="read_bound_row_field"> Read bound row field </button>
@@ -42,6 +47,13 @@ defmodule HologramFeatureTests.MutationsPage do
       Result: <strong id="result"><code>{@result}</code></strong>
     </p>
     """
+  end
+
+  # The refusal comes before the row lookup, so the id needs no row.
+  def action(:delete_user, _params, component) do
+    DB.delete(User, "02wLIRxqmq3AUo6vl2OW37")
+
+    component
   end
 
   # A relationship goes where only an attribute does, so the stage refuses the call in the browser.
@@ -118,6 +130,35 @@ defmodule HologramFeatureTests.MutationsPage do
     Job.create!(RestockItem, amount: 1, item_id: item.id)
 
     put_action(server, :show_result, result: "created_restock_job")
+  end
+
+  def command(:delete_own_user, _params, server) do
+    result =
+      try do
+        DB.delete(User, server.user_id)
+        "deleted_own_user"
+      rescue
+        error in MisuseError -> error.message
+      end
+
+    put_action(server, :show_result, result: result)
+  end
+
+  def command(:delete_trusted_user, _params, server) do
+    user = DB.read(User, server.user_id)
+
+    result =
+      try do
+        user
+        |> trust()
+        |> DB.delete()
+
+        "deleted_trusted_user"
+      rescue
+        error in MisuseError -> error.message
+      end
+
+    put_action(server, :show_result, result: result)
   end
 
   def command(:log_in, _params, server) do

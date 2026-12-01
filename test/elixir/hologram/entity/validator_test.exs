@@ -5,6 +5,7 @@ defmodule Hologram.Entity.ValidatorTest do
 
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module10
+  alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module19
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module26
@@ -369,6 +370,44 @@ defmodule Hologram.Entity.ValidatorTest do
     end
   end
 
+  describe "key_string_max_bytes/1" do
+    test "gives a string alone in its index the whole entry" do
+      assert key_string_max_bytes([:string]) == 2692
+    end
+
+    test "splits the entry between the strings of a key, rounded down" do
+      assert key_string_max_bytes([:string, :string]) == 1335
+      assert key_string_max_bytes([:string, :string, :string]) == 886
+    end
+
+    test "sets the key's other columns aside" do
+      for type <- [:boolean, :date, :datetime, :enum, :float, :integer, :time] do
+        assert key_string_max_bytes([:string, type]) == 2673
+      end
+
+      for type <- [:id, :reference, :uuid] do
+        assert key_string_max_bytes([:string, type]) == 2665
+      end
+
+      assert key_string_max_bytes([:string, :enum, :reference]) == 2657
+    end
+
+    test "gives the same bound whatever the order of the columns" do
+      assert key_string_max_bytes([:string, :string, :integer]) == 1331
+      assert key_string_max_bytes([:integer, :string, :string]) == 1331
+      assert key_string_max_bytes([:string, :integer, :string]) == 1331
+    end
+
+    test "bounds each string of a key as long as an index can be" do
+      assert key_string_max_bytes(List.duplicate(:string, 32)) == 73
+    end
+
+    test "gives no bound to a key over no string" do
+      assert key_string_max_bytes([:integer]) == nil
+      assert key_string_max_bytes([:integer, :reference]) == nil
+    end
+  end
+
   describe "requirement_description/1" do
     test "says what a reason requires" do
       assert requirement_description({:type, :string}) == "must be of type :string"
@@ -462,6 +501,21 @@ defmodule Hologram.Entity.ValidatorTest do
                s5: 1323,
                s6: 1323
              }
+    end
+  end
+
+  describe "user_delete_explanation/0" do
+    test "says what to do instead of deleting a user" do
+      assert user_delete_explanation() ==
+               "deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign out each of their sessions with delete_user_id"
+    end
+  end
+
+  describe "user_delete_message/1" do
+    test "names the type and explains the refusal" do
+      assert user_delete_message(Module14) ==
+               "cannot delete Hologram.Test.Fixtures.Entity.Module14 - " <>
+                 user_delete_explanation()
     end
   end
 
@@ -2270,6 +2324,22 @@ defmodule Hologram.Entity.ValidatorTest do
     end
   end
 
+  describe "validate_deletable!/1" do
+    test "refuses the user entity type" do
+      assert_error Hologram.MisuseError, user_delete_message(Module14), fn ->
+        validate_deletable!(Module14)
+      end
+    end
+
+    test "accepts an entity type that isn't the user entity type" do
+      assert validate_deletable!(Module1) == :ok
+    end
+
+    test "accepts a module that isn't an entity type" do
+      assert validate_deletable!(__MODULE__) == :ok
+    end
+  end
+
   describe "validate_derived_name!/2" do
     test "reports a derived field named nil before its function" do
       line = __ENV__.line + 9
@@ -3980,6 +4050,26 @@ defmodule Hologram.Entity.ValidatorTest do
       end
     end
 
+    test "rejects a key naming a job's actor, which the framework sets" do
+      line = __ENV__.line + 14
+
+      expected_msg =
+        "#{location(line)}invalid unique [kind, actor] in Hologram.Entity.ValidatorTest.InlineEntityFixture204 - :actor is managed by the framework"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture204 do
+          use Hologram.Job
+
+          attribute :kind, :string
+
+          @impl Hologram.Job
+          def run(_job), do: :ok
+
+          unique [kind, actor]
+        end
+      end
+    end
+
     test "rejects a key naming a job's error, which the framework sets" do
       line = __ENV__.line + 14
 
@@ -4370,11 +4460,47 @@ defmodule Hologram.Entity.ValidatorTest do
 
     test "rejects unknown option" do
       expected_msg =
-        "unknown option :usr for use Hologram.Entity in Hologram.Entity.ValidatorTest.InlineEntityFixture80 - valid options are: :user"
+        "unknown option :usr for use Hologram.Entity in Hologram.Entity.ValidatorTest.InlineEntityFixture80 - valid options are: :sync_mode, :user"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         defmodule InlineEntityFixture80 do
           use Hologram.Entity, usr: true
+        end
+      end
+    end
+
+    test "accepts the lazy sync mode" do
+      defmodule InlineEntityFixture204 do
+        use Hologram.Entity, sync_mode: :lazy
+      end
+
+      assert InlineEntityFixture204.__is_hologram_lazy_entity__()
+    end
+
+    test "accepts the eager sync mode" do
+      defmodule InlineEntityFixture205 do
+        use Hologram.Entity, sync_mode: :eager
+      end
+
+      refute function_exported?(InlineEntityFixture205, :__is_hologram_lazy_entity__, 0)
+    end
+
+    test "accepts a lazy user entity type" do
+      defmodule InlineEntityFixture206 do
+        use Hologram.Entity, sync_mode: :lazy, user: true
+      end
+
+      assert InlineEntityFixture206.__is_hologram_lazy_entity__()
+      assert InlineEntityFixture206.__is_hologram_user_entity__()
+    end
+
+    test "rejects sync mode other than :eager or :lazy" do
+      expected_msg =
+        "invalid sync_mode option :partial for use Hologram.Entity in Hologram.Entity.ValidatorTest.InlineEntityFixture207 - the sync_mode option must be :eager or :lazy"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture207 do
+          use Hologram.Entity, sync_mode: :partial
         end
       end
     end

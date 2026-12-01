@@ -13,6 +13,7 @@ defmodule Hologram.Query.Stage do
   alias Hologram.Entity.Metadata
   alias Hologram.Entity.ServerOnly
   alias Hologram.Entity.Validator
+  alias Hologram.Job
   alias Hologram.MisuseError
   alias Hologram.Query
   alias Hologram.Query.Placeholder
@@ -954,6 +955,13 @@ defmodule Hologram.Query.Stage do
   end
 
   defp filterable_predicates?(_predicates), do: false
+
+  # Whether the given name is a field the framework alone sets on the given type's jobs. It comes
+  # before the relationships, so that one isn't answered with advice to set its reference, which
+  # the update refuses too.
+  defp framework_field?(name, entity_type) do
+    Reflection.job?(entity_type) and name in Job.framework_field_names()
+  end
 
   defp hint_suffix(nil), do: ""
 
@@ -2200,6 +2208,9 @@ defmodule Hologram.Query.Stage do
           message:
             "#{inspect(name)} is an inverse relationship in #{inspect(entity_type)} - it reads #{Entity.describe_inverse(entity_type, name)}, so #{inverse_write_fix(entity_type, name, stage)}"
 
+      framework_field?(name, entity_type) ->
+        raise MisuseError, message: Job.framework_field_update_message(entity_type, name)
+
       name in to_one_relationship_names(entity_type) ->
         raise MisuseError,
           message:
@@ -2526,6 +2537,9 @@ defmodule Hologram.Query.Stage do
     cond do
       name in settable_names ->
         :ok
+
+      framework_field?(name, entity_type) ->
+        raise MisuseError, message: Job.framework_field_update_message(entity_type, name)
 
       name in to_one_relationship_names(entity_type) ->
         raise MisuseError,

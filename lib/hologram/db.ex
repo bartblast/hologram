@@ -187,6 +187,12 @@ defmodule Hologram.DB do
   reports the first such reference only. This is the one translated constraint error - any
   other constraint violation raises. Deleting a nonexistent id is a no-op. Returns :ok.
 
+  A user can't be deleted yet: for a row of the user entity type this raises Hologram.MisuseError,
+  in a session or not, trusted or not, and whether or not the row exists. To close an account,
+  overwrite its personal fields with update/1, revoke the roles the user holds with
+  Auth.revoke_role and sign out each of their sessions with delete_user_id, which signs out only the
+  session it runs in.
+
   In a session, the delete is evaluated against the session user's policies for :delete, an
   anonymous session's for a signed-out visitor, against the row as it stands, read FOR UPDATE -
   naming the row by type and id carries no claim, so a trusted delete is `entity |> trust() |>
@@ -205,6 +211,7 @@ defmodule Hologram.DB do
           :ok | {:error, %{referenced_by: module, relationship: atom}}
   def delete(entity_type, id) do
     Validator.validate_writable!(entity_type)
+    Validator.validate_deletable!(entity_type)
 
     Writer.delete(entity_type, id)
   end
@@ -215,6 +222,12 @@ defmodule Hologram.DB do
   an incoming reference restricts it the same way, returning
   {:error, %{referenced_by: entity_type, relationship: name}}, and a struct whose id names no
   row is a no-op.
+
+  A user can't be deleted yet: for a row of the user entity type this raises Hologram.MisuseError,
+  in a session or not, trusted or not, and whether or not the row exists. To close an account,
+  overwrite its personal fields with update/1, revoke the roles the user holds with
+  Auth.revoke_role and sign out each of their sessions with delete_user_id, which signs out only the
+  session it runs in.
 
   In a session, the delete is evaluated against the session user's policies for :delete, an
   anonymous session's for a signed-out visitor, against the row as it stands, read FOR UPDATE, and
@@ -235,6 +248,7 @@ defmodule Hologram.DB do
   @spec delete(Entity.t()) :: :ok | {:error, %{referenced_by: module, relationship: atom}}
   def delete(entity) when is_struct(entity) do
     Validator.validate_writable!(entity.__struct__)
+    Validator.validate_deletable!(entity.__struct__)
 
     Writer.delete(entity)
   end
@@ -603,7 +617,7 @@ defmodule Hologram.DB do
   variant. Changes (a map or keyword list) are keyed by declared attribute names and to-one
   reference fields
   (`<relationship name>_id`) - a to-one reference is set, reassigned, or cleared (nil) through
-  its reference field. Changing any other name, system attributes and the attributes the framework
+  its reference field. Changing any other name, system attributes and the fields the framework
   sets on a job included, raises Hologram.MisuseError - as do empty changes, an id that names no
   entity and a change to `%Hologram.Entity.ServerOnly{}`, which stands for a server-only value and
   isn't one.
@@ -661,7 +675,7 @@ defmodule Hologram.DB do
 
   Only recorded changes are written: a field set directly on the struct is not among them, and a
   struct carrying nothing recorded raises Hologram.MisuseError, as do an id that names no entity,
-  a change to an attribute the framework sets on a job and a put of
+  a change to a field the framework sets on a job and a put of
   `%Hologram.Entity.ServerOnly{}`, which stands for a server-only value and isn't one, whatever the
   claim. One the entity holds in a field the update doesn't change is left alone.
   The attribute changes go first and the edges follow, so a refused value leaves the edges unapplied
