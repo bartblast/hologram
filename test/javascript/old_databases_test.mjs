@@ -217,10 +217,19 @@ describe("OldDatabases", () => {
       await Promise.all(records.map((entry) => settled(queue.put(entry))));
     });
 
-  const queuedIds = (name = OLD_NAME) =>
-    inDatabase(name, async (_meta, queue) =>
+  // Fails for a database that is gone, which would be made again here, with an empty queue.
+  const queuedIds = async (name = OLD_NAME) => {
+    const databases = await globalThis.indexedDB.databases();
+
+    assert.include(
+      databases.map((database) => database.name),
+      name,
+    );
+
+    return inDatabase(name, async (_meta, queue) =>
       (await settled(queue.getAll())).map(({id}) => id),
     );
+  };
 
   // A database whose batch is made after those of the old one, so it's sent after them.
   const seedOther = () =>
@@ -246,7 +255,8 @@ describe("OldDatabases", () => {
     return request;
   };
 
-  // Marks a database as open the way a tab of its bundle does.
+  // Marks a database as open the way a tab of its bundle does, which also keeps it from being deleted
+  // once its queue is empty.
   const holdOpen = (name = OLD_NAME) =>
     new Promise((resolve) => {
       navigator.locks.request(
@@ -727,6 +737,8 @@ describe("OldDatabases", () => {
     });
 
     it("deletes a confirmed batch and tells the old group", async () => {
+      await holdOpen();
+
       const heard = listen();
 
       await OldDatabases.drain();
@@ -757,6 +769,8 @@ describe("OldDatabases", () => {
     });
 
     it("deletes a confirmed batch with values left out", async () => {
+      await holdOpen();
+
       sendStub.resolves({...confirmed(), left_out: {0: ["title"]}});
 
       await OldDatabases.drain();
@@ -774,6 +788,8 @@ describe("OldDatabases", () => {
     });
 
     it("deletes a refused batch, lists it and says so", async () => {
+      await holdOpen();
+
       const heard = listen();
       const answer = refused("not_found");
 
@@ -803,6 +819,8 @@ describe("OldDatabases", () => {
     });
 
     it("deletes a batch refused after its user left, and tells the old group alone", async () => {
+      await holdOpen();
+
       const heard = listen();
 
       sendStub.callsFake(async () => {
@@ -821,6 +839,8 @@ describe("OldDatabases", () => {
     });
 
     it("goes on after a refused batch", async () => {
+      await holdOpen();
+
       await seed(OLD_NAME, [record("b2", 2)]);
 
       sendStub.onFirstCall().resolves(refused("not_found"));
@@ -970,6 +990,8 @@ describe("OldDatabases", () => {
     });
 
     it("deletes a batch it couldn't delete before without sending it again", async () => {
+      await holdOpen();
+
       sinon
         .stub(Durability, "forgetOldBatch")
         .callThrough()
@@ -1038,6 +1060,8 @@ describe("OldDatabases", () => {
     });
 
     it("retries after a send that failed", async () => {
+      await holdOpen();
+
       delayStub.returns(0);
 
       sendStub.onFirstCall().resolves({httpStatus: 503, status: "failed"});
@@ -1058,6 +1082,8 @@ describe("OldDatabases", () => {
     });
 
     it("retries after a delete that failed", async () => {
+      await holdOpen();
+
       delayStub.returns(0);
 
       sinon
@@ -1121,6 +1147,8 @@ describe("OldDatabases", () => {
     });
 
     it("says what a run raised, and retries", async () => {
+      await holdOpen();
+
       const errorStub = sinon.stub(console, "error");
       const raised = new Error("no locks");
 
@@ -1402,6 +1430,8 @@ describe("OldDatabases", () => {
     beforeEach(() => Replica.keepFresh(SPARE));
 
     it("sends a batch whose database holds no pair", async () => {
+      await holdOpen();
+
       await seed(OLD_NAME, [record("b4", 4)], {});
 
       await OldDatabases.drain();
@@ -1417,6 +1447,8 @@ describe("OldDatabases", () => {
     });
 
     it("sends a batch whose pair the server refused", async () => {
+      await holdOpen();
+
       await seed(OLD_NAME, [record("b4", 4)]);
       answerUnder(OLD_PAIR, FORBIDDEN);
 
@@ -1432,6 +1464,8 @@ describe("OldDatabases", () => {
     });
 
     it("sends a batch whose number is taken", async () => {
+      await holdOpen();
+
       await seed(OLD_NAME, [record("b4", 4)]);
       answerUnder(OLD_PAIR, refused("number_taken"));
 
@@ -1514,6 +1548,8 @@ describe("OldDatabases", () => {
     });
 
     it("lists a refused batch under its own number", async () => {
+      await holdOpen();
+
       await seed(OLD_NAME, [record("b4", 4)], {});
       sendStub.resolves(refused("not_found"));
 
@@ -1532,6 +1568,8 @@ describe("OldDatabases", () => {
       ["whose number is taken", refused("number_taken")],
     ].forEach(([what, answer]) => {
       it(`drops one ${what}, and takes another after a delay`, async () => {
+        await holdOpen();
+
         await seed(OLD_NAME, [record("b4", 4), record("b5", 5)], {});
 
         const heard = listen();
