@@ -531,7 +531,7 @@ defmodule Hologram.Controller do
             identity_tag: Session.identity_tag(conn),
             instance_id: renderer_opts[:instance_id],
             mount_data: result.mount_data,
-            page_digest: PageDigestRegistry.lookup(page_module),
+            page_digest: PageDigestRegistry.lookup(result.page_module),
             self_echoes: result.self_echoes,
             sub_receipt_adds: result.sub_receipt_adds,
             sub_receipt_drops: result.sub_receipt_drops
@@ -660,7 +660,7 @@ defmodule Hologram.Controller do
           build_page_data_payload(%{
             chunk_digests: result.chunk_digests,
             mount_data: result.mount_data,
-            page_digest: PageDigestRegistry.lookup(page_module),
+            page_digest: PageDigestRegistry.lookup(result.page_module),
             self_echoes: result.self_echoes,
             sub_receipt_adds: result.sub_receipt_adds,
             sub_receipt_drops: result.sub_receipt_drops,
@@ -796,6 +796,7 @@ defmodule Hologram.Controller do
       chunk_digests: page_chunk_digests(page_module, state_chunk_digests, self_echoes),
       component_registry: component_registry,
       mount_data: mount_data,
+      page_module: page_module,
       self_echoes: self_echoes,
       sub_receipt_adds: sub_receipt_adds,
       sub_receipt_drops: sub_receipt_drops,
@@ -806,14 +807,34 @@ defmodule Hologram.Controller do
   end
 
   # A page request answered by its middleware or by the page's init/3 before anything was rendered.
-  # The broadcasts queued up to then are still sent and the decorations accumulated up to then are
-  # still applied, while the subscriptions queued by then are dropped, since the page never mounts.
-  defp end_page_lifecycle(conn, server_struct, terminal_server_struct) do
-    Realtime.maybe_announce_identity_change(server_struct, terminal_server_struct)
+  # An error response without a body gets the error page for its status, when the app has one. Any
+  # other response is sent as it stands: the broadcasts queued up to then are still sent and the
+  # decorations accumulated up to then are still applied, while the subscriptions queued by then are
+  # dropped, since the page never mounts.
+  defp end_page_lifecycle(
+         conn,
+         server_struct,
+         terminal_server_struct,
+         client_claimed_sub_keys,
+         renderer_opts
+       ) do
+    if error_page = error_page(terminal_server_struct) do
+      run_error_page_lifecycle(
+        conn,
+        error_page,
+        server_struct,
+        terminal_server_struct,
+        client_claimed_sub_keys,
+        renderer_opts
+      )
+    else
+      Realtime.maybe_announce_identity_change(server_struct, terminal_server_struct)
 
-    flushed_server_struct = Realtime.flush_terminal_broadcasts(terminal_server_struct)
+      flushed_server_struct = Realtime.flush_terminal_broadcasts(terminal_server_struct)
 
-    {:terminal, decorate_conn(conn, server_struct, flushed_server_struct), flushed_server_struct}
+      {:terminal, decorate_conn(conn, server_struct, flushed_server_struct),
+       flushed_server_struct}
+    end
   end
 
   # A page's policy belongs in the config. The policy Hologram sends names the page's nonce, which
@@ -821,21 +842,22 @@ defmodule Hologram.Controller do
   # starts on, since the browser fixes it when the document loads and a navigation keeps the
   # document. On a command reply, which is JSON, a browser reads no policy at all, so setting one
   # there does nothing, and raising says so. A terminal response that middleware or a page's init/3
-  # writes is free to carry one, since this runs only when neither ended the request.
+  # writes is free to carry one, since this runs only when Hologram writes the response. When that is
+  # an error page in place of a terminal response, the policy of that response is gone by then.
   defp ensure_no_content_security_policy!(%Server{
          response_headers: %{"content-security-policy" => value}
        }) do
-    raise "Response header content-security-policy was set to #{inspect(value)}, but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware or a page's init/3 ends with put_status."
+    raise "Response header content-security-policy was set to #{inspect(value)}, but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware or a page's init/3 ends with put_status, which an error page's can't."
   end
 
   defp ensure_no_content_security_policy!(_server), do: :ok
 
-  # A content type describes a body the run meant to send. When neither middleware nor a page's
-  # init/3 ended the request, Hologram writes the body, and the label can fit nothing it writes,
-  # since the same run serves a page as markup and as data. Raising is what tells the handler.
-  # Dropping the header would hide the mistake, and keeping it would mislabel the response.
+  # A content type describes a body the run meant to send. Here Hologram writes the body, and the
+  # label can fit nothing it writes, since the same run serves a page as markup and as data. Raising
+  # is what tells the handler. Dropping the header would hide the mistake, and keeping it would
+  # mislabel the response.
   defp ensure_no_content_type!(%Server{response_headers: %{"content-type" => value}}) do
-    raise "Response header content-type was set to #{inspect(value)}, but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware or a page's init/3 ends with put_status."
+    raise "Response header content-type was set to #{inspect(value)}, but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware or a page's init/3 ends with put_status, which an error page's can't."
   end
 
   defp ensure_no_content_type!(_server), do: :ok
@@ -847,6 +869,35 @@ defmodule Hologram.Controller do
 
   defp ensure_no_status!(%Server{status: status}, module) do
     raise "#{Reflection.module_name(module)} set the response status to #{status} in command/3, but a command's reply is Hologram's own. Put an action that shows the denial or navigates, or set the status in middleware for a check that covers all of the module's commands."
+  end
+
+  # The error page shown for the given response, nil when it is sent as it stands: it isn't an error,
+  # it has a body (an empty one included), or the app has no error page for its status.
+  defp error_page(%Server{response_body: nil, status: status}) when status in 400..599 do
+    PageModuleResolver.resolve_error_page(status)
+  end
+
+  defp error_page(_server), do: nil
+
+  # The server struct an error page's run starts from: the one the requested page's run ended with,
+  # without what belonged to the requested page or described the response it ended with.
+  defp error_page_server_struct(terminal_server_struct, params) do
+    response_headers =
+      Map.drop(terminal_server_struct.response_headers, [
+        "content-security-policy",
+        "content-type"
+      ])
+
+    %{
+      terminal_server_struct
+      | cid: "page",
+        next_action: nil,
+        params: params,
+        response_headers: response_headers,
+        status: nil,
+        subscriptions: [],
+        __meta__: %{terminal_server_struct.__meta__ | subscription_ops: %{}}
+    }
   end
 
   # Reads the Hologram-serialized JSON body produced by `Client.fetchPage` and
@@ -1019,6 +1070,56 @@ defmodule Hologram.Controller do
     Plug.Conn.put_resp_header(conn, "hologram-identity-tag", Session.identity_tag(conn))
   end
 
+  # An error page is rendered for a response whose status is set already. Raising is what tells the
+  # author, since neither the new status nor a redirect would reach the browser.
+  defp raise_error_page_status!(error_page, status, response_status) do
+    raise Hologram.MisuseError,
+      message:
+        "error page #{Reflection.module_name(error_page)} set the response status to #{status}, but it's shown for a response that already has the status #{response_status}. Render what the error page should show, or have the requested page's middleware or init/3 end the request with put_redirect or with a body (put_response_body), which is sent without an error page."
+  end
+
+  # Renders an error page in place of the response the requested page's run ended with, whose status
+  # the response keeps. The identity announce and the decorations compare against the server struct
+  # the requested page's run started from, so what either run changed is applied once.
+  defp run_error_page_lifecycle(
+         conn,
+         error_page,
+         server_struct,
+         terminal_server_struct,
+         client_claimed_sub_keys,
+         renderer_opts
+       ) do
+    maybe_await_page_bundle(error_page)
+
+    status = terminal_server_struct.status
+    params = %{status: status}
+
+    middleware_server_struct =
+      terminal_server_struct
+      |> error_page_server_struct(params)
+      |> Middleware.run(error_page.__middleware__())
+
+    if middleware_server_struct.status do
+      raise_error_page_status!(error_page, middleware_server_struct.status, status)
+    end
+
+    case Renderer.render_page(error_page, params, middleware_server_struct, renderer_opts) do
+      {:terminal, init_server_struct} ->
+        raise_error_page_status!(error_page, init_server_struct.status, status)
+
+      rendered_page ->
+        conn
+        |> Plug.Conn.put_status(status)
+        |> complete_page_lifecycle(
+          error_page,
+          server_struct,
+          rendered_page,
+          client_claimed_sub_keys,
+          renderer_opts
+        )
+    end
+  end
+
   # Everything a page response does before it is a response: session, middleware, render,
   # subscription transition, broadcasts. Returns the connection with every decoration the run
   # accumulated already applied - headers, session and cookie operations, the user id - so the
@@ -1048,11 +1149,23 @@ defmodule Hologram.Controller do
       Middleware.run(server_struct, page_module.__middleware__())
 
     if middleware_server_struct.status do
-      end_page_lifecycle(conn, server_struct, middleware_server_struct)
+      end_page_lifecycle(
+        conn,
+        server_struct,
+        middleware_server_struct,
+        client_claimed_sub_keys,
+        renderer_opts
+      )
     else
       case Renderer.render_page(page_module, params, middleware_server_struct, renderer_opts) do
         {:terminal, init_server_struct} ->
-          end_page_lifecycle(conn, server_struct, init_server_struct)
+          end_page_lifecycle(
+            conn,
+            server_struct,
+            init_server_struct,
+            client_claimed_sub_keys,
+            renderer_opts
+          )
 
         rendered_page ->
           complete_page_lifecycle(
