@@ -1576,6 +1576,7 @@ describe("OldDatabases", () => {
         await seed(OLD_NAME, [record("b4", 4), record("b5", 5)], {});
 
         const heard = listen();
+        const timing = sinon.spy(globalThis, "setTimeout");
 
         answerUnder(SPARE, answer);
 
@@ -1588,9 +1589,15 @@ describe("OldDatabases", () => {
         assert.deepStrictEqual(await queuedIds(), ["b4", "b5"]);
         sinon.assert.calledOnceWithExactly(delayStub, 1);
 
+        const retries = timing.args.filter(([, delay]) => delay === 60_000);
+
+        assert.equal(retries.length, 1);
+
         Replica.keepFresh(NEXT_SPARE);
 
-        await OldDatabases.drain();
+        // What the timer does once the delay ends.
+        retries[0][0]();
+        await Promise.all(runs);
 
         assert.deepStrictEqual(sends().slice(1), [
           ["b4", 1, "r-spare-2"],
