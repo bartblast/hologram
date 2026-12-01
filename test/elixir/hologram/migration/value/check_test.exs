@@ -1140,8 +1140,9 @@ defmodule Hologram.Migration.Value.CheckTest do
 
   describe "put_byte_bounds/2" do
     # A type born in the file with a unique name, the given ops, then a fill of the name, which a
-    # later op casts, so only an index standing while it fills bounds it.
-    defp born_ops(ops_between) do
+    # later op casts, so only an index standing while it fills bounds it. The other given ops go
+    # between the fill and the cast.
+    defp born_ops(ops_between, ops_below_fill \\ []) do
       List.flatten([
         %{op: :create_entity, entity: MyApp.Place, line: 1},
         %{
@@ -1152,8 +1153,17 @@ defmodule Hologram.Migration.Value.CheckTest do
           opts: [optional: true, unique: true],
           line: 2
         },
+        %{
+          op: :add_attribute,
+          entity: MyApp.Place,
+          name: :code,
+          type: :string,
+          opts: [optional: true],
+          line: 3
+        },
         ops_between,
-        change_place(:name, optional: false, backfill: %Value{term: {:name, [:id]}}),
+        change_place(:name, optional: false, backfill: %Value{term: {:name, [:code]}}),
+        ops_below_fill,
         change_place(:name, type: :integer)
       ])
     end
@@ -1203,10 +1213,7 @@ defmodule Hologram.Migration.Value.CheckTest do
     end
 
     test "doesn't bound a fill on a table born in the file above a create backfill into it" do
-      fill_ops = born_ops([])
-      ops = Enum.concat(fill_ops, [create_place()])
-
-      assert fill_bound(ops) == nil
+      assert fill_bound(born_ops([], [create_place()])) == nil
     end
 
     test "doesn't bound by a key a born target gets and drops below a create backfill" do
