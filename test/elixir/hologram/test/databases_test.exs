@@ -7,6 +7,7 @@ defmodule Hologram.Test.DatabasesTest do
 
   alias DBConnection.Ownership
   alias Hologram.DB
+  alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
   alias Hologram.DB.Instance
@@ -32,15 +33,17 @@ defmodule Hologram.Test.DatabasesTest do
     original_config = Application.get_env(:hologram, :database)
     database = scratch_opts[:database]
 
-    Application.put_env(:hologram, :database, database: database)
+    put_database_config(database: database)
 
     on_exit(fn ->
-      drop_copies(scratch_opts)
-
-      if original_config do
-        Application.put_env(:hologram, :database, original_config)
-      else
-        Application.delete_env(:hologram, :database)
+      try do
+        drop_copies(scratch_opts)
+      after
+        if original_config do
+          Application.put_env(:hologram, :database, original_config)
+        else
+          Application.delete_env(:hologram, :database)
+        end
       end
     end)
 
@@ -92,6 +95,18 @@ defmodule Hologram.Test.DatabasesTest do
       "ALTER DATABASE #{quoted_database} ALLOW_CONNECTIONS #{allow?}",
       []
     )
+  end
+
+  # Changes the given options only, so the rest of the configuration still says where the server is.
+  # It's resolved first, since a :url would win over the options.
+  defp put_database_config(opts) do
+    config =
+      :hologram
+      |> Application.get_env(:database, [])
+      |> Config.resolve!(Hologram.env())
+      |> Keyword.merge(opts)
+
+    Application.put_env(:hologram, :database, config)
   end
 
   defp put_env_until_exit(key, value) do
@@ -1794,11 +1809,7 @@ defmodule Hologram.Test.DatabasesTest do
         GenServer.stop(maintenance)
       end)
 
-      Application.put_env(:hologram, :database,
-        database: scratch_opts[:database],
-        password: "secret",
-        user: role
-      )
+      put_database_config(password: "secret", user: role)
 
       [role: role]
     end
