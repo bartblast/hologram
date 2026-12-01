@@ -14,6 +14,10 @@ defmodule Hologram.Sync.FinalSeq do
   # are kept as one term, and another id comes with a new cell, so a reader never pairs the limit
   # of one log with the id of another.
   #
+  # Each instance (see `Hologram.DB.Instance`) has a pair of its own, and a process reads its
+  # instance's. The default one's is a persistent term. Another's is in the store's table, since one
+  # comes and goes with every test, and a persistent term erased makes every process scan its heap.
+  #
   # A render pins the pair once, so that every query of one page reads the same limit: a number
   # shown in one list and hidden in another would leave the server's HTML disagreeing with what the
   # browser works out from the rows the page carries. The pin is the process's own: a process the
@@ -23,6 +27,8 @@ defmodule Hologram.Sync.FinalSeq do
   # limit, 0 unless a dispatcher has run, and every number it reads is nil.
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
 
   @pin_key {__MODULE__, :pin}
   @published_key {__MODULE__, :published}
@@ -67,7 +73,8 @@ defmodule Hologram.Sync.FinalSeq do
   end
 
   @doc """
-  Publishes a new limit for every process on this node, worked out in the log already published.
+  Publishes a new limit for every process of the calling process's instance, worked out in the log
+  already published.
   """
   @spec publish(non_neg_integer) :: :ok
   def publish(seq) do
@@ -77,21 +84,23 @@ defmodule Hologram.Sync.FinalSeq do
   end
 
   @doc """
-  Publishes a new limit for every process on this node, with the id of the log it was worked out
-  in, or nil when it comes from no log.
+  Publishes a new limit for every process of the calling process's instance, with the id of the log
+  it was worked out in, or nil when it comes from no log.
   """
   @spec publish(non_neg_integer, String.t() | nil) :: :ok
   def publish(seq, log_id) when is_integer(seq) and seq >= 0 do
-    case :persistent_term.get(@published_key, nil) do
+    instance = Instance.current()
+
+    case get_published(instance) do
       {ref, ^log_id} ->
         :atomics.put(ref, 1, seq)
 
       # A persistent term put again makes every process copy it anew, so it's put only when the id
-      # changes. Only the node's dispatcher publishes, so two puts never race.
+      # changes. Only the instance's dispatcher publishes, so two puts never race.
       _none_or_other_log ->
         ref = :atomics.new(1, signed: true)
         :atomics.put(ref, 1, seq)
-        :persistent_term.put(@published_key, {ref, log_id})
+        put_published(instance, {ref, log_id})
     end
   end
 
@@ -150,10 +159,20 @@ defmodule Hologram.Sync.FinalSeq do
     end
   end
 
+  defp get_published(%Instance{id: nil}), do: :persistent_term.get(@published_key, nil)
+
+  defp get_published(%Instance{id: id}), do: Store.final_seq(id)
+
   defp published_pair do
-    case :persistent_term.get(@published_key, nil) do
+    case get_published(Instance.current()) do
       nil -> {0, nil}
       {ref, log_id} -> {:atomics.get(ref, 1), log_id}
     end
   end
+
+  defp put_published(%Instance{id: nil}, published) do
+    :persistent_term.put(@published_key, published)
+  end
+
+  defp put_published(%Instance{id: id}, published), do: Store.put_final_seq(id, published)
 end

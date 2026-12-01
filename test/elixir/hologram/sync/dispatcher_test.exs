@@ -9,6 +9,7 @@ defmodule Hologram.Sync.DispatcherTest do
   alias Hologram.DB
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
+  alias Hologram.DB.Instance
   alias Hologram.DB.Oplog
   alias Hologram.Sync.Dispatcher
   alias Hologram.Sync.FinalLimit
@@ -180,6 +181,18 @@ defmodule Hologram.Sync.DispatcherTest do
   end
 
   describe "start_link/1" do
+    test "runs under the instance given" do
+      # It carries the default instance's names, as a store another module runs meanwhile would have
+      # the dispatcher look for its processes by them.
+      instance = %{Instance.default() | database: "my_db"}
+      dispatcher = start_dispatcher!(instance: instance)
+
+      {:dictionary, dictionary} = Process.info(dispatcher, :dictionary)
+      assert Enum.any?(dictionary, &match?({_key, ^instance}, &1))
+
+      settle(dispatcher)
+    end
+
     test "starts reading at the final limit when given no cursor" do
       seed(200, @entity_id)
 

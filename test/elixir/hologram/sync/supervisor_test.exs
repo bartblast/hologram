@@ -3,6 +3,7 @@ defmodule Hologram.Sync.SupervisorTest do
 
   import Hologram.Sync.Supervisor
 
+  alias Hologram.DB.Instance
   alias Hologram.DB.Listener
   alias Hologram.Sync.Dispatcher
   alias Hologram.Sync.FinalSeq
@@ -21,6 +22,43 @@ defmodule Hologram.Sync.SupervisorTest do
     {:ok, {_flags, children}} = init([])
 
     Enum.find(children, &(&1.id == id))
+  end
+
+  describe "init/1, for another instance" do
+    setup do
+      instance = Instance.new("my_db")
+      {:ok, {_flags, children}} = init(instance: instance)
+
+      %{children: children, instance: instance}
+    end
+
+    test "starts every child under the instance's names, and no pool of sync's own", context do
+      instance = context.instance
+
+      assert Enum.map(context.children, & &1.start) == [
+               {ReadEdge, :start_link, [[name: instance.read_edge]]},
+               {Gate, :start_link, [[name: instance.gate]]},
+               {Registry, :start_link, [[keys: :unique, name: instance.sessions]]},
+               {Listener, :start_link, [[name: instance.sync_notifications]]},
+               {Dispatcher, :start_link, [dispatcher_opts(context.children)]}
+             ]
+    end
+
+    test "has the dispatcher read under the instance", context do
+      instance = context.instance
+      opts = dispatcher_opts(context.children)
+
+      assert opts[:instance] == instance
+      assert opts[:name] == instance.dispatcher
+      assert opts[:notifications] == instance.sync_notifications
+      assert opts[:read_edge] == instance.read_edge
+    end
+
+    defp dispatcher_opts(children) do
+      %{start: {Dispatcher, :start_link, [opts]}} = List.last(children)
+
+      opts
+    end
   end
 
   describe "init/1" do
@@ -91,6 +129,13 @@ defmodule Hologram.Sync.SupervisorTest do
 
       assert {Dispatcher, :start_link, [opts]} = spec.start
       assert opts[:name] == Dispatcher
+    end
+
+    test "has the dispatcher read under the default instance" do
+      spec = child_spec_of(Dispatcher)
+
+      assert {Dispatcher, :start_link, [opts]} = spec.start
+      assert opts[:instance] == Instance.default()
     end
 
     test "publishes the final limit with its log id for the node's queries" do

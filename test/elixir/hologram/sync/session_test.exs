@@ -14,6 +14,8 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
   alias Hologram.DB.Oplog
   alias Hologram.DB.QueryCache
   alias Hologram.Entity
@@ -32,6 +34,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Sync.PackedIds
   alias Hologram.Sync.PageTypes
   alias Hologram.Sync.Pool
+  alias Hologram.Sync.ReadEdge
   alias Hologram.Sync.Session
   alias Hologram.Sync.Sessions
   alias Hologram.Sync.WireData
@@ -2156,6 +2159,34 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive :wake, 1_000
     end
 
+    # The session is started here, as it takes the instance of the process that starts it.
+    test "wakes the dispatcher of its instance unless given another way" do
+      page_types(%{})
+      start_supervised!(Store)
+      dispatcher = Instance.new("my_db").dispatcher
+      {:via, Registry, {registry, key}} = dispatcher
+      {:ok, _owner} = Registry.register(registry, key, nil)
+      Instance.put_current(%{Instance.default() | dispatcher: dispatcher})
+      Process.flag(:trap_exit, true)
+
+      {:ok, session} =
+        Session.start_link(
+          client: self(),
+          outbox: [raw: true],
+          page: @page,
+          policy_hash: @policy_hash,
+          read_applied_seq: fn _replica_id -> 0 end,
+          read_edge: fn -> {at_seq(0), @log_id} end,
+          read_fill: fn _entity_type, _actor_user_id, _replica_id, _synced_types -> {[], nil} end,
+          read_final: fn -> 0 end,
+          read_log_id: fn -> @other_log_id end,
+          types_hash: @types_hash
+        )
+
+      assert_receive {:EXIT, ^session, {:shutdown, :log_changed}}, 1_000
+      assert_received :wake
+    end
+
     test "stops with no dispatcher to wake" do
       page_types(%{})
 
@@ -3238,6 +3269,31 @@ defmodule Hologram.Sync.SessionTest do
       send(session, {:live, part})
 
       assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}, 1_000
+    end
+
+    # Its instance's read edge is the only one running, and the gate lets nobody in, so the session
+    # reaches the gate only through its own instance, and reads nothing past it.
+    test "runs under the instance of the process that starts it" do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+      gate = start_supervised!({Gate, name: instance.gate, limit: 0}, id: :instance_gate)
+      read_edge = start_supervised!({ReadEdge, name: instance.read_edge})
+      :ok = ReadEdge.put(read_edge, {at_seq(0), @log_id})
+      Instance.put_current(instance)
+
+      {:ok, session} =
+        Session.start_link(
+          client: self(),
+          page: @page,
+          policy_hash: @policy_hash,
+          read_gap: fn -> {:ok, []} end,
+          types_hash: @types_hash
+        )
+
+      wait_until(fn -> MapSet.size(:sys.get_state(gate).waiting) == 1 end)
+      assert MapSet.size(:sys.get_state(Gate).waiting) == 0
+
+      GenServer.stop(session)
     end
 
     test "stops when its client ends" do

@@ -1,7 +1,11 @@
 defmodule Hologram.Sync.PoolTest do
   use Hologram.Test.BasicCase, async: false
 
+  alias Hologram.DB.Config
   alias Hologram.DB.Connection
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
+  alias Hologram.DB.Protocol
   alias Hologram.Sync.Gate
   alias Hologram.Sync.Pool
 
@@ -26,6 +30,12 @@ defmodule Hologram.Sync.PoolTest do
 
       assert spec.id == Pool.name()
     end
+
+    test "starts none for any instance but the default one" do
+      put_app_env(:sync, pool_size: 2)
+
+      assert Pool.child_spec(instance: Instance.new("my_db")) == nil
+    end
   end
 
   describe "run/1" do
@@ -40,6 +50,27 @@ defmodule Hologram.Sync.PoolTest do
 
     test "runs the function as it is when no pool is started" do
       assert Pool.run(fn -> :ran end) == :ran
+    end
+  end
+
+  describe "run/1, under another instance" do
+    # Opens connections of its own, so it needs a database server.
+    @tag :database
+    test "passes over the default instance's pool, and runs on the instance's own pool" do
+      put_app_env(:sync, pool_size: 1)
+      start_supervised!(Pool.child_spec())
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+
+      [name: instance.pool, parameters: [application_name: "my_instance"], pool_size: 1]
+      |> Config.connection_opts()
+      |> Protocol.child_spec()
+      |> Supervisor.child_spec(id: :instance_pool)
+      |> start_supervised!()
+
+      Instance.put_current(instance)
+
+      assert Pool.run(&application_name/0) == "my_instance"
     end
   end
 

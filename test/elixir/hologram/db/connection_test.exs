@@ -6,6 +6,9 @@ defmodule Hologram.DB.ConnectionTest do
   alias Ecto.Adapters.SQL.Sandbox
   alias Hologram.DB
   alias Hologram.DB.Config
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
+  alias Hologram.DB.Protocol
   alias Hologram.MisuseError
   alias Hologram.Test.EctoRepo
 
@@ -213,6 +216,86 @@ defmodule Hologram.DB.ConnectionTest do
       assert_raise DBConnection.ConnectionError, fn ->
         run_on_refusing_pool(fn -> query!("SELECT 1") end)
       end
+    end
+  end
+
+  describe "another instance" do
+    defp application_name do
+      {:ok, %Postgrex.Result{rows: [[name]]}} =
+        query("SELECT current_setting('application_name')")
+
+      name
+    end
+
+    # The store is one for the whole VM, and the only other modules starting it aren't async.
+    setup do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+
+      [name: instance.pool, parameters: [application_name: "my_instance"], pool_size: 1]
+      |> Config.connection_opts()
+      |> Protocol.child_spec()
+      |> Supervisor.child_spec(id: :instance_pool)
+      |> start_supervised!()
+
+      Instance.put_current(instance)
+
+      :ok
+    end
+
+    test "runs a statement on its pool" do
+      assert application_name() == "my_instance"
+    end
+
+    test "runs a prepared statement on its pool" do
+      {:ok, prepared} = prepare("SELECT current_setting('application_name')")
+
+      assert {:ok, _query, %Postgrex.Result{rows: [["my_instance"]]}} = execute(prepared, [])
+    end
+
+    test "runs a transaction on its pool, savepoints included" do
+      assert transaction(fn ->
+               {:ok, nested} = transaction(&application_name/0)
+
+               {application_name(), nested}
+             end) == {:ok, {"my_instance", "my_instance"}}
+    end
+
+    test "runs a snapshot on its pool" do
+      assert snapshot(&application_name/0) == {:ok, "my_instance"}
+    end
+
+    test "gives way to a connection the process is routed to" do
+      routed =
+        [parameters: [application_name: "routed"]]
+        |> Config.connection_opts()
+        |> Postgrex.child_spec()
+        |> start_supervised!()
+
+      assert with_connection(routed, &application_name/0) == "routed"
+      assert application_name() == "my_instance"
+    end
+
+    test "doesn't take the place of a nil connection the process is routed to" do
+      result =
+        with_connection(nil, fn ->
+          try do
+            application_name()
+          catch
+            :exit, _reason -> :exited
+          end
+        end)
+
+      assert result == :exited
+    end
+
+    test "leaves a process with no instance put on the default pool" do
+      name =
+        fn -> application_name() end
+        |> Task.async()
+        |> Task.await()
+
+      refute name == "my_instance"
     end
   end
 

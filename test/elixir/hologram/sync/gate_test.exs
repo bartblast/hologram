@@ -1,6 +1,8 @@
 defmodule Hologram.Sync.GateTest do
   use Hologram.Test.BasicCase, async: false
 
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
   alias Hologram.Sync.Gate
 
   setup do
@@ -114,6 +116,49 @@ defmodule Hologram.Sync.GateTest do
 
       assert_receive {:DOWN, ^ref, :process, _gate, _reason}
     end
+
+    test "tells the asker when no gate runs" do
+      stop_supervised!(Gate)
+
+      ref = Gate.ask()
+
+      assert_receive {:DOWN, ^ref, :process, _gate, :noproc}
+    end
+
+    test "asks the gate of the asker's instance" do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+      gate = start_supervised!({Gate, name: instance.gate, limit: 1}, id: :instance_gate)
+      Instance.put_current(instance)
+
+      Gate.ask()
+
+      assert_receive {:gate, :open}
+      assert Map.keys(:sys.get_state(gate).holders) == [self()]
+      assert :sys.get_state(Gate).holders == %{}
+    end
+
+    test "tells the asker when the gate of its instance goes" do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+      start_supervised!({Gate, name: instance.gate}, id: :instance_gate)
+      Instance.put_current(instance)
+
+      ref = Gate.ask()
+      stop_supervised!(:instance_gate)
+
+      assert_receive {:DOWN, ^ref, :process, _gate, :shutdown}
+    end
+
+    test "tells the asker when no gate of its instance runs" do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+      Instance.put_current(instance)
+
+      ref = Gate.ask()
+
+      assert_receive {:DOWN, ^ref, :process, _gate, :noproc}
+    end
   end
 
   describe "catchups_at_once/0" do
@@ -127,6 +172,27 @@ defmodule Hologram.Sync.GateTest do
       Gate.leave()
 
       assert :sys.get_state(Gate).holders == %{}
+    end
+
+    test "leaves the gate of the caller's instance" do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+      gate = start_supervised!({Gate, name: instance.gate, limit: 1}, id: :instance_gate)
+      Instance.put_current(instance)
+
+      Gate.ask()
+      assert_receive {:gate, :open}
+
+      assert Gate.leave() == :ok
+      assert :sys.get_state(gate).holders == %{}
+    end
+
+    test "does nothing when no gate of the caller's instance runs" do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+      Instance.put_current(instance)
+
+      assert Gate.leave() == :ok
     end
   end
 end

@@ -7,6 +7,7 @@ defmodule Hologram.DB.Connection do
 
   alias Hologram.DB
   alias Hologram.DB.EctoGuard
+  alias Hologram.DB.Instance
   alias Hologram.MisuseError
 
   @connection_key {__MODULE__, :connection}
@@ -272,10 +273,19 @@ defmodule Hologram.DB.Connection do
 
   defp current_connection do
     case Process.get(@transaction_key) do
-      nil -> Process.get(@connection_key, DB.pool_name())
+      nil -> pool_level_connection()
       {:sandbox, pool_name} -> pool_name
       {:sandbox_transaction, pool_name, _depth} -> pool_name
       {:transaction, connection, _depth} -> connection
+    end
+  end
+
+  # What a statement outside any transaction runs on: the connection the process is routed to, else
+  # its instance's pool.
+  defp pool_level_connection do
+    case Process.get(@connection_key, :none) do
+      :none -> Instance.current().pool
+      connection -> connection
     end
   end
 
@@ -393,7 +403,7 @@ defmodule Hologram.DB.Connection do
   end
 
   defp run_transaction(fun, opts) do
-    connection = Process.get(@connection_key, DB.pool_name())
+    connection = pool_level_connection()
 
     try do
       result =

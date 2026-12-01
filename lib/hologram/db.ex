@@ -13,6 +13,7 @@ defmodule Hologram.DB do
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
   alias Hologram.DB.IndexPlan
+  alias Hologram.DB.Instance
   alias Hologram.DB.Mapper
   alias Hologram.DB.Protocol
   alias Hologram.DB.QueryRunner
@@ -41,8 +42,6 @@ defmodule Hologram.DB do
   # opens a connection of its own, which a host that drops packets holds for Postgrex's connect
   # timeout of 15 seconds.
   @await_retry_interval_ms :timer.seconds(2)
-
-  @pool_name Hologram.DB.Pool
 
   # What a server starting up or shutting down answers with - one that is away for a moment rather
   # than one the settings are wrong for. Not a connection limit: a role's or a database's limit
@@ -900,11 +899,11 @@ defmodule Hologram.DB do
   end
 
   @doc """
-  Returns the name of the connection pool process.
+  Returns the name of the default instance's connection pool process (see `Hologram.DB.Instance`).
   """
   @spec pool_name() :: atom
   def pool_name do
-    @pool_name
+    Instance.default().pool
   end
 
   @doc """
@@ -1061,7 +1060,7 @@ defmodule Hologram.DB do
         Config.postgrex_opts(resolved_opts) ++
           [
             after_connect: {__MODULE__, :apply_session_settings, []},
-            name: @pool_name,
+            name: pool_name(),
             pool_size: resolved_opts[:pool_size]
           ],
         opts

@@ -16,6 +16,7 @@ defmodule Hologram.Sync.Dispatcher do
 
   require Logger
 
+  alias Hologram.DB.Instance
   alias Hologram.DB.Oplog
   alias Hologram.Sync.FinalLimit
   alias Hologram.Sync.ReadEdge
@@ -69,6 +70,10 @@ defmodule Hologram.Sync.Dispatcher do
 
   `:advance` runs one round of the final limit, `Hologram.Sync.FinalLimit.advance/1` unless given.
   Tests give their own, since a save a test's transaction runs never ends.
+
+  `:instance` is the `Hologram.DB.Instance` whose log this dispatcher reads, and whose sessions and
+  final limit its handlers reach. The dispatcher runs under it. It is optional, and the dispatcher
+  finds its instance as any process does unless given.
 
   `:notifications` names a `Postgrex.Notifications` process to hear appends on. It is optional
   because the announcements are an optimization over the poll rather than the mechanism: without
@@ -127,6 +132,8 @@ defmodule Hologram.Sync.Dispatcher do
 
   @impl GenServer
   def init(opts) do
+    if instance = opts[:instance], do: Instance.put_current(instance)
+
     state = %{
       advance: Keyword.get(opts, :advance, &FinalLimit.advance/1),
       cursor: Keyword.get(opts, :cursor),

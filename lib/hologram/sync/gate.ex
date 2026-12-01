@@ -14,6 +14,8 @@ defmodule Hologram.Sync.Gate do
 
   use GenServer
 
+  alias Hologram.DB.Instance
+
   @catchups_at_once 4
 
   @doc """
@@ -32,11 +34,12 @@ defmodule Hologram.Sync.Gate do
   @doc """
   Asks the given gate to let the calling process in, and watches the gate: the caller is sent
   `{:gate, :open}` once its turn comes, and a `:DOWN` with the returned reference if the gate goes
-  first. A process asks once, and leaves with `leave/1`.
+  first. A gate that isn't running has gone already. The gate defaults to the one of the calling
+  process's instance. A process asks once, and leaves with `leave/1`.
   """
-  @spec ask(atom | pid) :: reference
-  def ask(gate \\ __MODULE__) do
-    ref = Process.monitor(gate)
+  @spec ask(GenServer.server()) :: reference
+  def ask(gate \\ Instance.current().gate) do
+    ref = watch(gate)
 
     GenServer.cast(gate, {:ask, self()})
 
@@ -53,10 +56,11 @@ defmodule Hologram.Sync.Gate do
   def catchups_at_once, do: @catchups_at_once
 
   @doc """
-  Tells the given gate the calling process is done, which lets the next one in.
+  Tells the given gate the calling process is done, which lets the next one in. The gate defaults to
+  the one of the calling process's instance.
   """
-  @spec leave(atom | pid) :: :ok
-  def leave(gate \\ __MODULE__) do
+  @spec leave(GenServer.server()) :: :ok
+  def leave(gate \\ Instance.current().gate) do
     GenServer.cast(gate, {:leave, self()})
   end
 
@@ -123,6 +127,21 @@ defmodule Hologram.Sync.Gate do
       end
     else
       _full_or_empty -> state
+    end
+  end
+
+  # A process can't be monitored under a :via name, so it's resolved first. With nobody under the
+  # name, the caller is sent what monitoring a process already gone would send.
+  defp watch(gate) do
+    case GenServer.whereis(gate) do
+      nil ->
+        ref = make_ref()
+        send(self(), {:DOWN, ref, :process, gate, :noproc})
+
+        ref
+
+      server ->
+        Process.monitor(server)
     end
   end
 end

@@ -1,9 +1,10 @@
 defmodule Hologram.Sync.Sessions do
   @moduledoc false
 
-  # The sync sessions running on this node, each with the user it serves - what every batch of
-  # changes is judged for. A session joins when it starts and leaves by dying, so the list needs no
-  # bookkeeping of its own: a session that crashes takes its entry with it.
+  # The sync sessions of the calling process's instance (see `Hologram.DB.Instance`), which on a
+  # node with no other instance are every session on it, each with the user it serves - what every
+  # batch of changes is judged for. A session joins when it starts and leaves by dying, so the list
+  # needs no bookkeeping of its own: a session that crashes takes its entry with it.
   #
   # Keyed by the session's own process rather than all under one key: a registry clears a process's
   # entries by its key, and one key shared by every session makes each exit scan all of them - tens
@@ -14,15 +15,17 @@ defmodule Hologram.Sync.Sessions do
   # `Hologram.Sync.Supervisor`).
 
   alias Hologram.Auth
-
-  @registry Hologram.Sync.SessionRegistry
+  alias Hologram.DB.Instance
 
   @doc """
-  Returns the child spec of the registry the sessions are kept in.
+  Returns the child spec of the registry the sessions are kept in, named `:name`, the default
+  instance's name unless given.
   """
   @spec child_spec(keyword) :: Supervisor.child_spec()
-  def child_spec(_opts) do
-    Registry.child_spec(keys: :unique, name: @registry)
+  def child_spec(opts) do
+    name = Keyword.get_lazy(opts, :name, fn -> Instance.default().sessions end)
+
+    Registry.child_spec(keys: :unique, name: name)
   end
 
   @doc """
@@ -43,7 +46,7 @@ defmodule Hologram.Sync.Sessions do
   """
   @spec list() :: list({pid, String.t() | nil})
   def list do
-    Registry.select(@registry, [{{:"$1", :_, :"$2"}, [], [{{:"$1", :"$2"}}]}])
+    Registry.select(registry(), [{{:"$1", :_, :"$2"}, [], [{{:"$1", :"$2"}}]}])
   end
 
   @doc """
@@ -53,14 +56,14 @@ defmodule Hologram.Sync.Sessions do
   """
   @spec register(any) :: :ok
   def register(user_id) do
-    {:ok, _owner} = Registry.register(@registry, self(), Auth.canonical_id(user_id))
+    {:ok, _owner} = Registry.register(registry(), self(), Auth.canonical_id(user_id))
 
     :ok
   end
 
   @doc """
-  Returns the name of the registry the sessions are kept in.
+  Returns the name of the registry the sessions of the calling process's instance are kept in.
   """
   @spec registry() :: atom
-  def registry, do: @registry
+  def registry, do: Instance.current().sessions
 end
