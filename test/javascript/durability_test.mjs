@@ -1940,19 +1940,32 @@ describe("Durability", () => {
         await seedClosed();
         await openAt(2_000);
 
-        const starting = sinon.spy(FDBDatabase.prototype, "transaction");
+        const start = FDBDatabase.prototype.transaction;
+        const committed = sinon.spy();
+        const modes = [];
+
+        sinon.stub(FDBDatabase.prototype, "transaction").callsFake(function (
+          ...args
+        ) {
+          const transaction = start.apply(this, args);
+
+          if (args[1] === "readwrite") {
+            modes.push(args[2]);
+            transaction.addEventListener("complete", committed);
+          }
+
+          return transaction;
+        });
+
         const deleting = sinon.spy(globalThis.indexedDB, "deleteDatabase");
 
         await Durability.deleteOldDatabase(OLD_NAME);
         await deleteDone();
 
-        const writing = starting
-          .getCalls()
-          .filter(({args}) => args[1] === "readwrite");
-
-        assert.equal(writing.length, 1);
-        assert.deepStrictEqual(writing[0].args[2], {durability: "strict"});
-        assert.isTrue(writing[0].calledBefore(deleting.firstCall));
+        assert.deepStrictEqual(modes, [{durability: "strict"}]);
+        sinon.assert.calledOnce(committed);
+        sinon.assert.calledOnce(deleting);
+        sinon.assert.callOrder(committed, deleting);
       });
 
       it("deletes a database with no time written down", async () => {
