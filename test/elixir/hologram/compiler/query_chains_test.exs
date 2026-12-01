@@ -395,6 +395,8 @@ defmodule Hologram.Compiler.QueryChainsTest do
             cut: 1,
             in_fun: 1,
             included: 0,
+            included_then_counted: 1,
+            included_then_sorted: 1,
             staged_branch: 1,
             through_path: 0
           ] do
@@ -409,10 +411,6 @@ defmodule Hologram.Compiler.QueryChainsTest do
       assert validate_all!(Module4, :eager_bare, 0) == :ok
       assert validate_all!(Module4, :eager_by_id, 1) == :ok
       assert validate_all!(Module4, :pinned_attribute, 1) == :ok
-    end
-
-    test "passes a database read whose include of a lazy type a count after the cut drops" do
-      assert validate_all!(Module4, :included_then_counted, 1) == :ok
     end
 
     test "checks an entity module handed to the database as it is for nothing else" do

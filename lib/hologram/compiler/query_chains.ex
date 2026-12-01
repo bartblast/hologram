@@ -437,10 +437,11 @@ defmodule Hologram.Compiler.QueryChains do
     end
   end
 
-  # A chain cut before a stage that can sort the query again or count it, which drops its includes
-  # too, is judged by its type and its filter, which no stage takes back.
+  # A chain cut before a stage that can sort the query again or count it is judged without its sort.
+  # No stage takes back its type, its filter or its includes: a count keeps them in its term, which
+  # the read is refused by when it runs.
   defp validate_db_read!(%{db_read: {:line, line}, mfa: mfa} = chain, term) do
-    read_term = if chain.final_sort?, do: term, else: %{term | include: %{}, sort: []}
+    read_term = if chain.final_sort?, do: term, else: %{term | sort: []}
 
     if refusal = QueryCheck.lazy_refusal(read_term) do
       raise_compile_error!(mfa, line, "#{subject(mfa)} #{refusal}")

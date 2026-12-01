@@ -91,6 +91,13 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryChains.Module4 do
     |> DB.read()
   end
 
+  def included_then_sorted(key) do
+    EagerEntity
+    |> include(lazy)
+    |> Stage.sort(key)
+    |> DB.read()
+  end
+
   def eager do
     EagerEntity
     |> filter(label == "a")
