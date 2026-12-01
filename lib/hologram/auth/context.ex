@@ -33,6 +33,11 @@ defmodule Hologram.Auth.Context do
   # :server inside without_session/1, which is no session by explicit choice.
   @actor_key {__MODULE__, :actor_user_id}
 
+  # Set while a template or a derived function is being evaluated, so what it reads holds its
+  # server-only attributes as placeholders, as what the template is handed does. SpawnMark holds the
+  # same for the processes started meanwhile.
+  @rendering_key {__MODULE__, :rendering}
+
   # The search's answer, kept since how a process was started can't change, while what the search
   # can read about its ancestors does as they end or go on to serve a session.
   @started_by_request_key {__MODULE__, :started_by_request}
@@ -140,8 +145,9 @@ defmodule Hologram.Auth.Context do
   :erpc.call(node_b, MyApp.Reports, :build_in_background, [id]), where the helper calls Task.start/1
   and returns, leaves a task the search can't trace back. Hologram.Auth.as_current_user/1 covers it.
 
-  without_session/1 clears the mark for what the process spawns inside it, but a supervisor's task
-  has no mark to clear: a task whose caller has served a session or has ended counts, even one
+  without_session/1 clears the mark for what the process spawns inside it, except in a render, where
+  what it spawns stays marked so that it's rendering too. But a supervisor's task has no mark to
+  clear: a task whose caller has served a session or has ended counts, even one
   handed over inside the block, and so does what such a task spawns inside the block. Both can
   claim trust. That includes a run_as_server job's run whose worker has ended, until the next
   worker kills it, and a Task such a run started, when both the run and the worker have ended. No
@@ -187,27 +193,69 @@ defmodule Hologram.Auth.Context do
 
   @doc """
   Returns a function that runs the given one in the calling process' current state, whichever
-  process calls it and whatever the calling process has moved on to by then. Backs
+  process calls it and whatever the calling process has moved on to by then. Captured while
+  rendering, it also runs as rendering, and otherwise the process that calls it keeps its own
+  rendering state, so a template can't read past it through a function captured elsewhere. Backs
   Hologram.Auth.as_current_user/1. Takes a function of arity 0 or 1 and keeps its arity.
   """
   @spec capture((-> result)) :: (-> result) when result: any
   @spec capture((arg -> result)) :: (arg -> result) when arg: any, result: any
   def capture(fun) when is_function(fun, 0) do
     state = captured_state()
+    captured_in_render? = rendering?()
 
-    fn -> run_in_state(state, fun) end
+    fn -> run_captured(state, captured_in_render?, fun) end
   end
 
   def capture(fun) when is_function(fun, 1) do
     state = captured_state()
+    captured_in_render? = rendering?()
 
-    fn arg -> run_in_state(state, fn -> fun.(arg) end) end
+    fn arg -> run_captured(state, captured_in_render?, fn -> fun.(arg) end) end
   end
 
   def capture(other) do
     raise Hologram.MisuseError,
       message:
         "as_current_user takes a function of no arguments or of one, got: #{inspect(other)}"
+  end
+
+  @doc """
+  Runs the given function as rendering and returns its result. The renderer runs templates and
+  derived functions through it: a row one reads itself would otherwise reach the HTML with
+  server-only values the browser never gets. A process the function starts in a session is rendering
+  for its whole life. The rendering state set before the call is restored afterwards, raised
+  exceptions included, so nested calls compose. Neither with_actor/2 nor without_session/1 changes
+  it, and a process started inside either in a render is rendering too.
+  """
+  @spec in_render((-> result)) :: result when result: any
+  def in_render(fun) do
+    outer_spawn_flag = SpawnMark.rendering?()
+    outer = Process.put(@rendering_key, true)
+    SpawnMark.put_rendering(true)
+
+    try do
+      fun.()
+    after
+      if outer do
+        Process.put(@rendering_key, outer)
+      else
+        Process.delete(@rendering_key)
+      end
+
+      SpawnMark.put_rendering(outer_spawn_flag)
+    end
+  end
+
+  @doc """
+  Returns true when the calling process is rendering, which is evaluating a template or a derived
+  function, running a function captured by a process that was, or having been started by one that
+  was, in a session. A task a supervisor starts inherits nothing, so it isn't found unless it runs
+  a captured function, and neither is work handed to a process that was already running.
+  """
+  @spec rendering?() :: boolean
+  def rendering? do
+    Process.get(@rendering_key, false) or SpawnMark.rendering?()
   end
 
   @doc """
@@ -241,8 +289,10 @@ defmodule Hologram.Auth.Context do
     Process.put(@actor_key, session)
   end
 
+  # In a render the mark is set rather than cleared, since it's what passes the rendering flag on:
+  # without it, a process started here would be plain server code and read real values.
   defp enter_state(:server) do
-    SpawnMark.put(false)
+    SpawnMark.put(rendering?())
     Process.put(@actor_key, :server)
   end
 
@@ -289,6 +339,13 @@ defmodule Hologram.Auth.Context do
   defp put_state(nil), do: Process.delete(@actor_key)
 
   defp put_state(state), do: Process.put(@actor_key, state)
+
+  # Rendering comes first, so a server state entered inside it keeps the mark.
+  defp run_captured(state, true, fun) do
+    in_render(fn -> run_in_state(state, fun) end)
+  end
+
+  defp run_captured(state, false, fun), do: run_in_state(state, fun)
 
   # The mark is put back unchecked: a tracer that ended during the function mustn't replace its
   # result or its exception, and the next session this process enters refuses to start.

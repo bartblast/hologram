@@ -816,6 +816,8 @@ const Elixir_Hologram_DB = {
     // holds, so a filter or sort on it would answer as if every row held nil, and a type sync
     // never sends would answer from rows that never change. A query written in one piece in browser
     // code is checked at build time too, and any other, like one the server built, only here.
+    //
+    // WARNING: the message must match assert_no_server_only_references!/1 in Hologram.DB.
     const refusal =
       QueryCheck.refusal(term) ?? QueryCheck.unsyncedRefusal(term);
 

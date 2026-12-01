@@ -12,6 +12,10 @@ defmodule Hologram.Auth.SpawnMark do
   # is all it can read. It can't live in the process dictionary: Bandit clears that between the
   # requests of a keep-alive connection.
   #
+  # A process evaluating a template or a derived function also holds monotonic_timestamp, so a
+  # process it starts counts as rendering for its whole life. set_on_spawn is what passes it on, so
+  # only what a marked process starts inherits it.
+  #
   # The trace session has no event flags, so the tracer never receives a message, and being a
   # session of its own, it neither sees nor disturbs an app's own tracing.
   #
@@ -29,6 +33,7 @@ defmodule Hologram.Auth.SpawnMark do
   require Logger
 
   @mark_flag :set_on_spawn
+  @rendering_flag :monotonic_timestamp
   @served_flag :timestamp
   @session_key {__MODULE__, :trace_session}
 
@@ -76,6 +81,37 @@ defmodule Hologram.Auth.SpawnMark do
     end
 
     :ok
+  end
+
+  @doc """
+  Sets or clears the calling process' rendering flag, which the processes it starts from then on
+  inherit while it holds the mark. Doesn't check that a set took: the rendering process itself
+  relies on its process dictionary, and the flag is only for what it starts.
+  """
+  @spec put_rendering(boolean, :trace.session() | nil) :: :ok
+  def put_rendering(rendering?, session \\ trace_session())
+
+  def put_rendering(_rendering?, nil), do: :ok
+
+  def put_rendering(rendering?, session) do
+    :trace.process(session, self(), rendering?, [@rendering_flag])
+
+    :ok
+  end
+
+  @doc """
+  Returns true when the calling process holds the rendering flag, set by itself or inherited. An
+  app with no data model runs no trace session, so it's false there.
+  """
+  @spec rendering?(:trace.session() | nil) :: boolean
+  def rendering?(session \\ trace_session())
+
+  def rendering?(nil), do: false
+
+  def rendering?(session) do
+    {:flags, flags} = :trace.info(session, self(), :flags)
+
+    @rendering_flag in flags
   end
 
   @doc """
