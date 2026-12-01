@@ -334,10 +334,12 @@ defmodule Hologram.Migration.RendererTest do
 
       assert add_position < position
 
-      tighten_position =
-        Enum.find_index(transactional, &(&1.op == :alter_column and &1.column == "address_id"))
+      assert %{before: %{null: true}, after: %{null: false}, filled: true} =
+               tighten_op =
+               Enum.find(transactional, &(&1.op == :alter_column and &1.column == "address_id"))
 
-      assert is_integer(tighten_position)
+      tighten_position = Enum.find_index(transactional, &(&1 == tighten_op))
+
       assert tighten_position > position
 
       assert Enum.find_index(
