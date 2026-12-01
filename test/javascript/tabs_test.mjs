@@ -837,11 +837,29 @@ describe("Tabs", () => {
     });
 
     it("wakes the sender of the old databases", async () => {
-      const draining = sinon.stub(OldDatabases, "drain");
+      let storePair;
+
+      sinon.stub(Durability, "persistReplica").returns(
+        new Promise((resolve) => {
+          storePair = resolve;
+        }),
+      );
+
+      const sends = [];
+
+      const draining = sinon
+        .stub(OldDatabases, "drain")
+        .callsFake(() => sends.push(Tabs.sends()));
 
       await succeed(nextGroup());
 
+      sinon.assert.notCalled(draining);
+
+      storePair(true);
+      await waitForEventLoop();
+
       sinon.assert.calledOnceWithExactly(draining);
+      assert.deepStrictEqual(sends, [true]);
     });
 
     // The tab that was leading can have written something down and closed before telling the group,
