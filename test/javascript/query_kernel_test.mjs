@@ -1216,6 +1216,7 @@ describe("QueryKernel", () => {
         [first, second],
       );
 
+      assert.deepEqual([...changed.keys()].sort(), ["t1", "t3"]);
       assertSameBatches(changed.get("t1"), [first]);
       assertSameBatches(changed.get("t3"), [second]);
     });

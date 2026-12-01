@@ -1330,6 +1330,7 @@ describe("LocalDatabase", () => {
 
       it("leaves out a count with no types, which may read it", () => {
         LocalDatabase.carryCounts({"a/count/": 3}, {});
+        assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 3});
 
         assert.deepStrictEqual(LocalDatabase.countEntries(["a/count/"]), []);
       });
@@ -1506,11 +1507,16 @@ describe("LocalDatabase", () => {
 
     // The rows the render carried stay held, so they still answer its queries.
     it("keeps the queries a page carried", () => {
-      LocalDatabase.carryQueries({'{"a":1}': []});
+      LocalDatabase.carryQueries({'{"a":1}': ["t2", "t1"]});
 
       LocalDatabase.beginRefill();
 
       assert.equal(LocalDatabase.queryState('{"a":1}'), "carried");
+
+      assert.deepStrictEqual(LocalDatabase.queryRootIds('{"a":1}'), [
+        "t2",
+        "t1",
+      ]);
     });
 
     it("keeps a count the client can't count yet", () => {

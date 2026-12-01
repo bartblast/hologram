@@ -181,7 +181,7 @@ describe("Overlay", () => {
   describe("without()", () => {
     it("runs the function over the rows as they stand without the given batches", () => {
       const left = pushed(updateWrite({data: {title: "Left"}}));
-      pushed(updateWrite({data: {votes: 9}}));
+      const votes = pushed(updateWrite({data: {votes: 9}}));
 
       const row = Overlay.without([left], () =>
         Overlay.foldRow(TODO, "t1", base()),
@@ -194,6 +194,12 @@ describe("Overlay", () => {
 
       assert.equal(after.title, "Left");
       assert.equal(after.votes, 9);
+
+      const batches = Overlay.batchesOf([TODO]);
+
+      assert.equal(batches.length, 2);
+      assert.strictEqual(batches[0], left);
+      assert.strictEqual(batches[1], votes);
     });
 
     it("puts the batches back once the function raises", () => {

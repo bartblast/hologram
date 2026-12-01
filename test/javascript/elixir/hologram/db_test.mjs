@@ -19,7 +19,6 @@ import Elixir_Hologram_Query_Stage from "../../../../assets/js/elixir/hologram/q
 import {deriveGrantId} from "../../../../assets/js/elixir/hologram/auth.mjs";
 import LocalDatabase from "../../../../assets/js/local_database.mjs";
 import Model from "../../../../assets/js/model.mjs";
-import QueryCheck from "../../../../assets/js/query_check.mjs";
 import Type from "../../../../assets/js/type.mjs";
 import Utils from "../../../../assets/js/utils.mjs";
 
@@ -3290,18 +3289,14 @@ describe("Elixir_Hologram_DB", () => {
       );
     });
 
+    const lazyMsg = `DB.read can't answer the query: it reads ${TASK} (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command.`;
+
     // The browser holds only the rows of a lazy type its derived fields loaded.
     it("refuses a query reading a lazy type", () => {
       globalThis.Hologram.sync.lazyTypes = [TASK];
 
-      const expectedMsg = `DB.read can't answer the query: it reads ${TASK} (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command.`;
-
       for (const query of [task, one(task), count(task)]) {
-        assertBoxedError(
-          () => read(query),
-          "Hologram.MisuseError",
-          expectedMsg,
-        );
+        assertBoxedError(() => read(query), "Hologram.MisuseError", lazyMsg);
       }
     });
 
@@ -3310,11 +3305,7 @@ describe("Elixir_Hologram_DB", () => {
       globalThis.Hologram.sync.lazyTypes = [TASK];
       globalThis.Hologram.sync.syncedTypes = [];
 
-      assertBoxedError(
-        () => read(task),
-        "Hologram.MisuseError",
-        `DB.read can't answer the query: it ${QueryCheck.lazyRefusal({cardinality: "set", entity: TASK, filter: [], include: {}, skip: null, sort: [], take: null})}`,
-      );
+      assertBoxedError(() => read(task), "Hologram.MisuseError", lazyMsg);
     });
 
     it("answers a query of another type than the lazy ones", () => {

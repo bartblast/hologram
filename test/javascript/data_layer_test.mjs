@@ -1220,6 +1220,17 @@ describe("DataLayer", () => {
 
           it("answers at once when it is shown again, and nothing is asked", async () => {
             await new Promise((resolve) => setTimeout(resolve));
+
+            const asked = posting.args
+              .flatMap(([_token, _numbers, ops]) => ops)
+              .filter(([op]) => op === "subscribe")
+              .map(([_op, key]) => key);
+
+            assert.sameMembers(asked, [
+              QuerySpelling.spell(doneTasks(false)),
+              QuerySpelling.spell(doneTasks(true)),
+            ]);
+
             posting.resetHistory();
 
             const result = render(doneTasks(false));
