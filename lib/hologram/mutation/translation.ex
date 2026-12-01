@@ -588,7 +588,7 @@ defmodule Hologram.Mutation.Translation do
           not (field in @framework_owned and job_shaped?(models.point, point_type))
       end)
       |> Enum.reduce({write, walked}, fn field, {write, acc} ->
-        take_field(write, acc, label, field)
+        take_reference(write, acc, label, field)
       end)
     else
       _not_an_entity_write -> {write, walked}

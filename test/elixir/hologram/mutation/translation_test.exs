@@ -678,6 +678,25 @@ defmodule Hologram.Mutation.TranslationTest do
     assert left_out == %{"0" => %{"actor_id" => "8"}}
   end
 
+  test "leaves out what a reference the framework now writes was, with the reference" do
+    point =
+      Model.fold(Model.empty(), [
+        %{op: :create_entity, entity: @job},
+        %{op: :add_attribute, entity: @job, name: :label, type: :string, opts: []},
+        @job_actor
+      ])
+
+    write =
+      update(%{"actor_id" => "8", "label" => "a"}, type: @job_label, was: %{"actor_id" => "7"})
+
+    assert {:ok, %{"writes" => [updated]}, %{left_out: left_out}} =
+             translate(batch([write]), steps([@job_status | @job_attributes], point))
+
+    assert updated["data"] == %{"label" => "a"}
+    assert updated["was"] == %{}
+    assert left_out == %{"0" => %{"actor_id" => "8"}}
+  end
+
   test "leaves out an attribute under the actor reference's name of a type made a job since" do
     point =
       Model.fold(Model.empty(), [
