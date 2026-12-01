@@ -12440,7 +12440,14 @@ describe("Hologram", () => {
     it("hands the data layer the answers the snapshot saved after them", () => {
       const lazyAnswers = [["c1/App.Page/total", {count: 3, key: "{}"}]];
 
-      Hologram.restoreDocumentSnapshot({...pageSnapshot, lazyAnswers});
+      globalThis.Hologram.initialPageDigest = "PAGE1";
+
+      Hologram.restoreDocumentSnapshot({
+        ...pageSnapshot,
+        lazyAnswers,
+        pageDigest: "PAGE1",
+        runtimeDigest: null,
+      });
 
       sinon.assert.calledOnceWithExactly(restoreAnswersSpy, lazyAnswers);
       assert.isTrue(ingestMountDataSpy.calledBefore(restoreAnswersSpy));
@@ -12453,6 +12460,7 @@ describe("Hologram", () => {
         ...pageSnapshot,
         lazyAnswers: [["c1/App.Page/total", {count: 3, key: "{}"}]],
         pageDigest: "PAGE0",
+        runtimeDigest: null,
       });
 
       sinon.assert.calledOnceWithExactly(restoreAnswersSpy, []);

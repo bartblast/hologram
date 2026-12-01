@@ -941,10 +941,12 @@ describe("DataLayer", () => {
           title$sort: "ask bob",
         });
 
+        const result = answer(CID, taskById(HELD_ID));
+
+        assert.isTrue(result.ready);
+
         assert.deepStrictEqual(
-          answer(CID, taskById(HELD_ID)).value.data[
-            Type.encodeMapKey(Type.atom("title"))
-          ][1],
+          result.value.data[Type.encodeMapKey(Type.atom("title"))][1],
           Type.bitstring("Ask Bob"),
         );
       });

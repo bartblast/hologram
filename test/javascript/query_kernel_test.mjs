@@ -1719,7 +1719,7 @@ describe("QueryKernel", () => {
           define(field({take: 1}));
 
           const queried = term({
-            filter: [quantified("any", [["hidden", "==", true]])],
+            filter: [quantified("any", [["id", "==", "c1"]])],
           });
 
           queried.filter[0].source = ["hiddenOnes"];
