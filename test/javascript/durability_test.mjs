@@ -2146,13 +2146,21 @@ describe("Durability", () => {
           .stub(globalThis.indexedDB, "deleteDatabase")
           .throws(new Error("no delete"));
 
-        assert.isFalse(await Durability.deleteOldDatabase(OLD_NAME));
-        deleting.restore();
+        try {
+          assert.isFalse(await Durability.deleteOldDatabase(OLD_NAME));
+        } finally {
+          deleting.restore();
+        }
 
-        sinon.stub(navigator.locks, "request").rejects(new Error("no lock"));
+        const locking = sinon
+          .stub(navigator.locks, "request")
+          .rejects(new Error("no lock"));
 
-        assert.isFalse(await Durability.deleteOldDatabase(OLD_NAME));
-        navigator.locks.request.restore();
+        try {
+          assert.isFalse(await Durability.deleteOldDatabase(OLD_NAME));
+        } finally {
+          locking.restore();
+        }
 
         assert.include(await databaseNames(), OLD_NAME);
       });
