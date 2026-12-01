@@ -1052,9 +1052,17 @@ defmodule Hologram.Migration.Generator do
   # likely - and the resolve! line the human deletes once the ops are written. No
   # resolution is ever emitted as code: the lazy path must not be the destructive one.
   defp render_question(%{kind: :fill} = question, _ops) do
-    fact_lines =
-      [fill_fact(question) | move_notes(question)] ++
-        ["Write the op with one of these, then delete the resolve! line. API:"]
+    write_line =
+      case question.members do
+        [_member] ->
+          "Write the op with one of these, then delete the resolve! line. API:"
+
+        _members ->
+          "Write one op for each member, with one of its lines here, then delete the resolve! " <>
+            "line. API:"
+      end
+
+    fact_lines = [fill_fact(question) | move_notes(question)] ++ [write_line]
 
     api_lines =
       question.members

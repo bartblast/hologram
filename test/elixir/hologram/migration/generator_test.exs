@@ -2673,7 +2673,7 @@ defmodule Hologram.Migration.GeneratorTest do
       change_entity MyApp.Trip do
         # RESOLVE: :city, :zip appeared on MyApp.Trip as :address disappeared.
         # MyApp.Address, which the disappearing :address points at, declares :city, :zip too - a line reading through :address moves the values, any other leaves them out.
-        # Write the op with one of these, then delete the resolve! line. API:
+        # Write one op for each member, with one of its lines here, then delete the resolve! line. API:
         #   add_attribute :city, :string, optional: true, backfill: address.city  - existing rows receive it, once, read through :address, which is deleted below
         #   add_attribute :city, :string, optional: true  - existing rows stay empty
         #   add_attribute :zip, :string, default: "", backfill: address.zip  - existing rows receive it, once, read through :address, which is deleted below
