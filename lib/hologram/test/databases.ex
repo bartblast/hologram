@@ -86,8 +86,8 @@ defmodule Hologram.Test.Databases do
   @doc """
   Leases a database to the calling process, its owner, and returns the instance of the unit running on
   it. The database is empty, and no other process is leased it until the owner's lease is released.
-  Waits while none is free, as long as it takes, behind those that asked before. Raises when no
-  database can be made or its unit can't be started.
+  Waits while none is free, as long as it takes, behind those that asked before. Raises when the
+  app declares no entities, when no database can be made and when its unit can't be started.
 
   A test can have two leases, of databases or sandboxes, when no other test takes two at that time.
   Tests that each have one and wait for a second one can wait for each other forever.
@@ -104,7 +104,8 @@ defmodule Hologram.Test.Databases do
   @doc """
   Leases a sandbox to the calling process, its owner, and returns its instance: a connection to the
   run's sandbox database, in a transaction that is rolled back when the lease is released. Waits while
-  none is free, as long as it takes. Raises when the sandbox database can't be made.
+  none is free, as long as it takes. Raises when the app declares no entities and when the
+  sandbox database can't be made.
 
   As with `lease/1`, a test can have two leases only when no other test takes two, registers `release/2`
   before it calls this, and gets the instance's relay as its group leader.
@@ -523,7 +524,13 @@ defmodule Hologram.Test.Databases do
     GenServer.reply(from, {:error, error})
   end
 
+  # Before anything connects, since an app without entities needs no server.
   defp request_lease(server, kind) do
+    if not Model.exists?() do
+      raise "there's no database to give the test, because the app has no entities. Use the app's own " <>
+              "test setup, like Ecto's sandbox"
+    end
+
     if is_nil(GenServer.whereis(server)) do
       raise "no database can be leased: the process that leases them isn't running. " <>
               "Either the test helper doesn't call Hologram.Test.setup/0, which starts it, or " <>

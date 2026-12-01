@@ -11,7 +11,7 @@ defmodule Hologram.DB.InstanceTest do
 
   @ended_msg "the test this process was started for or worked for has ended, and its database with it. Wait for the process in the test, or start it with start_supervised!/1, so that it ends with the test."
 
-  @unowned_msg "this process belongs to no test, so it has no database to use. A test that uses the data layer needs Hologram.Test.DatabaseCase, or Hologram.Test.E2ECase when it drives the app from its UI, and a setup_all or on_exit block has no database in either. A process that was running before the test, like one the app started, can use the test's database after Hologram.Test.allow/1, and in a test with async: false it uses it without that."
+  @unowned_msg "this process belongs to no test, so it has no database to use. A test that uses the data layer needs Hologram.Test.DatabaseCase, or Hologram.Test.E2ECase when it drives the app from its UI, and a setup_all or on_exit block has no database in either. A process that was running before the test, like one the app started, can use the test's database after Hologram.Test.claim_process/1, and in a test with async: false it uses it without that."
 
   # Has the test process own a new instance and print through its relay, as a lease does.
   defp lease! do
@@ -174,7 +174,7 @@ defmodule Hologram.DB.InstanceTest do
     test "takes the caller's instance over the one of the supervisor's own" do
       first = new("my_db")
       supervisor = start_supervised!(Task.Supervisor)
-      Store.allow(supervisor, first)
+      Store.claim(supervisor, first)
       second = lease!()
 
       assert supervisor
@@ -219,7 +219,7 @@ defmodule Hologram.DB.InstanceTest do
       instance = new("other_db")
       {:ok, starter} = Agent.start(fn -> nil end, name: __MODULE__.NamedStarter)
       on_exit(fn -> Agent.stop(starter) end)
-      Store.allow(starter, instance)
+      Store.claim(starter, instance)
 
       child = in_process(starter, fn -> elem(Agent.start_link(fn -> nil end), 1) end)
 
@@ -378,7 +378,7 @@ defmodule Hologram.DB.InstanceTest do
     end
   end
 
-  describe "current/0, in a process let use an instance" do
+  describe "current/0, in a process an instance has claimed" do
     setup do
       start_supervised!(Store)
 
@@ -386,7 +386,7 @@ defmodule Hologram.DB.InstanceTest do
     end
 
     test "returns the instance", %{agent: agent, instance: instance} do
-      Store.allow(agent, instance)
+      Store.claim(agent, instance)
 
       assert in_process(agent, &current/0) == instance
     end
@@ -394,19 +394,19 @@ defmodule Hologram.DB.InstanceTest do
     test "takes it over the shared instance", %{agent: agent, instance: instance} do
       other = new("other_db")
       Store.put_shared(other)
-      Store.allow(agent, instance)
+      Store.claim(agent, instance)
 
       assert in_process(agent, &current/0) == instance
     end
 
     test "returns the instance in a process it starts", %{agent: agent, instance: instance} do
-      Store.allow(agent, instance)
+      Store.claim(agent, instance)
 
       assert in_process(agent, fn -> in_task(&current/0) end) == instance
     end
 
     test "is free again once the lease has ended", %{agent: agent, instance: instance} do
-      Store.allow(agent, instance)
+      Store.claim(agent, instance)
       child = in_process(agent, fn -> elem(Agent.start_link(fn -> nil end), 1) end)
 
       assert in_process(agent, &current/0) == instance
@@ -418,7 +418,7 @@ defmodule Hologram.DB.InstanceTest do
       assert in_process(child, &current/0) == default()
 
       other = new("other_db")
-      Store.allow(agent, other)
+      Store.claim(agent, other)
 
       assert in_process(agent, &current/0) == other
       assert in_process(child, &current/0) == other
@@ -433,7 +433,7 @@ defmodule Hologram.DB.InstanceTest do
       assert in_process(agent, &current/0) == {:raised, @ended_msg}
 
       other = new("other_db")
-      Store.allow(agent, other)
+      Store.claim(agent, other)
 
       assert in_process(agent, &current/0) == other
     end
@@ -455,12 +455,12 @@ defmodule Hologram.DB.InstanceTest do
       assert in_orphan(&current!/0) == instance
     end
 
-    test "returns the instance of a process let use it" do
+    test "returns the instance that has claimed the process" do
       start_supervised!(Store)
       Store.refuse_unowned()
       instance = lease!()
       agent = start_unowned!()
-      Store.allow(agent, instance)
+      Store.claim(agent, instance)
 
       assert in_process(agent, &current!/0) == instance
 
@@ -661,7 +661,7 @@ defmodule Hologram.DB.InstanceTest do
     end
   end
 
-  describe "lookup/0" do
+  describe "lookup/1" do
     setup do
       start_supervised!(Store)
 
@@ -674,7 +674,7 @@ defmodule Hologram.DB.InstanceTest do
       assert lookup() == {:lease, instance}
 
       other = new("my_db")
-      Store.allow(self(), other)
+      Store.claim(self(), other)
 
       assert lookup() == {:passing, other}
     end
@@ -699,10 +699,10 @@ defmodule Hologram.DB.InstanceTest do
       assert lookup() == {:lease, instance}
     end
 
-    test "returns the instance the process was let use" do
+    test "returns the instance that has claimed the process" do
       instance = new("my_db")
       agent = start_unowned!()
-      Store.allow(agent, instance)
+      Store.claim(agent, instance)
 
       assert in_process(agent, &lookup/0) == {:passing, instance}
     end
@@ -751,6 +751,60 @@ defmodule Hologram.DB.InstanceTest do
       Store.put_shared(shared)
 
       assert in_unowned(&lookup/0) == nil
+    end
+
+    test "returns nil for another process of no test, also when the calling one is a test's" do
+      agent = start_unowned!()
+      lease!()
+
+      assert lookup(agent) == nil
+    end
+
+    test "returns the instance put in another process" do
+      instance = new("my_db")
+      agent = start_unowned!()
+      in_process(agent, fn -> put_current(instance) end)
+
+      assert lookup(agent) == {:lease, instance}
+    end
+
+    test "returns the instance of the starter of another process" do
+      instance = lease!()
+      agent = start_supervised!({Agent, fn -> nil end})
+
+      assert lookup(agent) == {:lease, instance}
+    end
+
+    test "returns the instance whose relay is the group leader of another process" do
+      instance = new("my_db")
+      relay = Store.start_relay(instance)
+      agent = start_unowned!()
+      Process.group_leader(agent, relay)
+
+      assert lookup(agent) == {:lease, instance}
+    end
+
+    test "takes the relay of another process over what its starter is bound to" do
+      starter_instance = new("my_db")
+      owner = spawn(fn -> :ok end)
+      Store.put_owner(owner, starter_instance)
+      starter = start_unowned!()
+      Store.put_bound(starter, Process.group_leader(), starter_instance)
+
+      instance = new("other_db")
+      relay = Store.start_relay(instance)
+      agent = start_unowned!()
+      Process.group_leader(agent, relay)
+      in_process(agent, fn -> Process.put(:"$callers", [starter]) end)
+
+      assert lookup(agent) == {:lease, instance}
+    end
+
+    test "returns nil for a process that has ended and is of no test" do
+      agent = start_unowned!()
+      Agent.stop(agent)
+
+      assert lookup(agent) == nil
     end
   end
 

@@ -18,41 +18,49 @@ defmodule Hologram.DB.Instance.StoreTest do
     store
   end
 
-  describe "allow/2" do
+  describe "bound/1" do
+    test "returns nil for a process that isn't bound" do
+      start_supervised!(Store)
+
+      assert bound(self()) == nil
+    end
+  end
+
+  describe "claim/2" do
     setup do
       start_supervised!(Store)
 
       :ok
     end
 
-    test "lets the process use the instance" do
+    test "claims the process for the instance" do
       instance = Instance.new("my_db")
 
-      assert allow(self(), instance) == :ok
-      assert allowed(self()) == instance
+      assert claim(self(), instance) == :ok
+      assert claimed(self()) == instance
     end
 
     test "returns :ok again for the same instance" do
       instance = Instance.new("my_db")
-      allow(self(), instance)
+      claim(self(), instance)
 
-      assert allow(self(), instance) == :ok
+      assert claim(self(), instance) == :ok
     end
 
-    test "returns an error when another instance has the process" do
+    test "returns an error when another instance has claimed the process" do
       first = Instance.new("my_db")
-      allow(self(), first)
+      claim(self(), first)
 
-      assert allow(self(), Instance.new("my_db")) == {:error, :taken}
-      assert allowed(self()) == first
+      assert claim(self(), Instance.new("my_db")) == {:error, :taken}
+      assert claimed(self()) == first
     end
 
     test "returns an error when the instance's lease has ended" do
       instance = Instance.new("my_db")
       end_lease(instance)
 
-      assert allow(self(), instance) == {:error, :ended}
-      assert allowed(self()) == nil
+      assert claim(self(), instance) == {:error, :ended}
+      assert claimed(self()) == nil
     end
 
     # As left by a lease that is just ending.
@@ -60,26 +68,18 @@ defmodule Hologram.DB.Instance.StoreTest do
       first = Instance.new("my_db")
       second = Instance.new("my_db")
       end_lease(first)
-      :ets.insert(Store, {{:allowed, self()}, first.id, first})
+      :ets.insert(Store, {{:claimed, self()}, first.id, first})
 
-      assert allow(self(), second) == :ok
-      assert allowed(self()) == second
+      assert claim(self(), second) == :ok
+      assert claimed(self()) == second
     end
   end
 
-  describe "allowed/1" do
-    test "returns nil for a process that no instance was let have" do
+  describe "claimed/1" do
+    test "returns nil for a process no instance has claimed" do
       start_supervised!(Store)
 
-      assert allowed(self()) == nil
-    end
-  end
-
-  describe "bound/1" do
-    test "returns nil for a process that isn't bound" do
-      start_supervised!(Store)
-
-      assert bound(self()) == nil
+      assert claimed(self()) == nil
     end
   end
 
@@ -107,15 +107,15 @@ defmodule Hologram.DB.Instance.StoreTest do
       refute ended?(other.id)
     end
 
-    test "frees the processes let use the instance only", %{instance: instance, other: other} do
+    test "frees the processes the instance has claimed only", %{instance: instance, other: other} do
       other_pid = Process.whereis(registry())
-      allow(self(), instance)
-      allow(other_pid, other)
+      claim(self(), instance)
+      claim(other_pid, other)
 
       end_lease(instance)
 
-      assert allowed(self()) == nil
-      assert allowed(other_pid) == other
+      assert claimed(self()) == nil
+      assert claimed(other_pid) == other
     end
 
     test "ends the sharing of the instance only", %{instance: instance, other: other} do
@@ -400,6 +400,35 @@ defmodule Hologram.DB.Instance.StoreTest do
       stop_supervised!(Store)
 
       assert_receive {:DOWN, ^ref, :process, ^relay, :normal}
+    end
+  end
+
+  describe "unclaim/2" do
+    setup do
+      start_supervised!(Store)
+
+      :ok
+    end
+
+    test "ends the claim of the process" do
+      instance = Instance.new("my_db")
+      claim(self(), instance)
+
+      assert unclaim(self(), instance) == :ok
+      assert claimed(self()) == nil
+    end
+
+    test "keeps the claim of another instance" do
+      instance = Instance.new("my_db")
+      other = Instance.new("other_db")
+      claim(self(), other)
+
+      assert unclaim(self(), instance) == :ok
+      assert claimed(self()) == other
+    end
+
+    test "returns :ok for a process no instance has claimed" do
+      assert unclaim(self(), Instance.new("my_db")) == :ok
     end
   end
 

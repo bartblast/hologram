@@ -117,11 +117,11 @@ defmodule Hologram.DB.Instance.RequestTest do
       assert bind_in(start_server!(), instance.id) == {:ok, instance, relay}
     end
 
-    test "takes it over the instance the process was let use" do
+    test "takes it over the instance that has claimed the process" do
       {instance, relay} = lease!()
       {other, _relay} = lease!()
       server = start_server!()
-      Store.allow(server, other)
+      Store.claim(server, other)
 
       assert bind_in(server, instance.id) == {:ok, instance, relay}
     end
@@ -277,11 +277,11 @@ defmodule Hologram.DB.Instance.RequestTest do
       assert bind_in(server) == {:ok, shared, relay}
     end
 
-    test "leaves a process of no test to the instance it's let use meanwhile" do
+    test "leaves a process of no test to the instance that claims it meanwhile" do
       {instance, _relay} = lease!()
       server = start_server!()
       bind_in(server)
-      Store.allow(server, instance)
+      Store.claim(server, instance)
 
       assert Agent.get(server, fn _state -> Instance.current() end) == instance
     end
@@ -358,11 +358,11 @@ defmodule Hologram.DB.Instance.RequestTest do
       assert bind_in(server) == {:ok, Instance.default(), user()}
     end
 
-    test "binds the process to the instance it was let use over the shared one" do
+    test "binds the process to the instance that has claimed it over the shared one" do
       {instance, relay} = lease!()
       {shared, _relay} = lease!()
       server = start_server!()
-      Store.allow(server, instance)
+      Store.claim(server, instance)
       Store.put_shared(shared)
 
       assert bind_in(server) == {:ok, instance, relay}
@@ -445,10 +445,10 @@ defmodule Hologram.DB.Instance.RequestTest do
       assert header_in(start_server!(), conn(nil)) == ["close"]
     end
 
-    test "is closed after a request bound to the instance its process was let use" do
+    test "is closed after a request bound to the instance that has claimed its process" do
       {instance, _relay} = lease!()
       server = start_server!()
-      Store.allow(server, instance)
+      Store.claim(server, instance)
 
       assert header_in(server, conn(nil)) == ["close"]
     end

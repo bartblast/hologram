@@ -17,6 +17,9 @@ defmodule Hologram.Test.DatabaseCase do
   It imports `Hologram.Test` and takes the options of `ExUnit.Case`. The test helper has to call
   `Hologram.Test.setup/0`.
 
+  An app without entities has no database to give a test, so there the case raises RuntimeError. Use the
+  app's own test setup, like Ecto's sandbox.
+
   Each test starts with an empty database and sees only its own rows, so tests can run at the same
   time. A test runs in a transaction that is rolled back when the test ends, whether it passes,
   fails or crashes. Real live sync isn't covered, nor is the worker picking jobs up by itself, since
@@ -28,6 +31,7 @@ defmodule Hologram.Test.DatabaseCase do
 
   A process that belongs to no test, like one the app started, gets Hologram.MisuseError when it uses
   the data layer during an async test. In a test that isn't async it uses the test's database.
+  In an async test it does once `Hologram.Test.claim_process/1` has claimed it.
 
   Rows go in `setup`. A `setup_all` block has no database, nor has an `on_exit` block of an async
   test.

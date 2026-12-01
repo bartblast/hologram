@@ -8,7 +8,7 @@ defmodule Hologram.DB.Instance.Store do
   #
   # An instance is leased to one test. Once the lease has ended, the table still says which processes
   # were the test's, so one left running is told its test has ended. What other processes were given
-  # of the instance, by sharing it or letting them use it, ends with the lease.
+  # of the instance, by sharing it or by a claim, ends with the lease.
 
   use GenServer
 
@@ -22,43 +22,6 @@ defmodule Hologram.DB.Instance.Store do
   @running_key {__MODULE__, :running?}
 
   @table __MODULE__
-
-  @doc """
-  Lets the given process use the given instance until its lease ends. Returns :ok, also when it was
-  let use it already, `{:error, :taken}` when another instance whose lease hasn't ended has the
-  process, or `{:error, :ended}` when the given instance's lease has ended.
-
-  An instance put in the process goes before it (see `Hologram.DB.Instance`).
-  """
-  @spec allow(pid, Instance.t()) :: :ok | {:error, :ended | :taken}
-  def allow(pid, %Instance{id: id} = instance) do
-    entry = {{:allowed, pid}, id, instance}
-
-    if :ets.insert_new(@table, entry) do
-      # Looked at after the insert: a lease ending meanwhile either removes the entry or shows here.
-      if ended?(id) do
-        :ets.delete_object(@table, entry)
-
-        {:error, :ended}
-      else
-        :ok
-      end
-    else
-      allow_taken(pid, instance)
-    end
-  end
-
-  @doc """
-  Returns the instance `allow/2` let the given process use, or nil when none did or `end_lease/1` has
-  freed it.
-  """
-  @spec allowed(pid) :: Instance.t() | nil
-  def allowed(pid) do
-    case :ets.lookup(@table, {:allowed, pid}) do
-      [{_key, _id, instance}] -> instance
-      [] -> nil
-    end
-  end
 
   @doc """
   Returns the group leader the given process had before it was bound (see `put_bound/3`) and the instance
@@ -75,6 +38,43 @@ defmodule Hologram.DB.Instance.Store do
   end
 
   @doc """
+  Claims the given process for the given instance until its lease ends. Returns :ok, also when the
+  instance has claimed it already, `{:error, :taken}` when another instance whose lease hasn't ended
+  has claimed it, or `{:error, :ended}` when the given instance's lease has ended.
+
+  An instance put in the process goes before it (see `Hologram.DB.Instance`).
+  """
+  @spec claim(pid, Instance.t()) :: :ok | {:error, :ended | :taken}
+  def claim(pid, %Instance{id: id} = instance) do
+    entry = {{:claimed, pid}, id, instance}
+
+    if :ets.insert_new(@table, entry) do
+      # Looked at after the insert: a lease ending meanwhile either removes the entry or shows here.
+      if ended?(id) do
+        :ets.delete_object(@table, entry)
+
+        {:error, :ended}
+      else
+        :ok
+      end
+    else
+      claim_taken(pid, instance)
+    end
+  end
+
+  @doc """
+  Returns the instance that has claimed the given process, or nil when none has or `end_lease/1` or
+  `unclaim/2` has freed it.
+  """
+  @spec claimed(pid) :: Instance.t() | nil
+  def claimed(pid) do
+    case :ets.lookup(@table, {:claimed, pid}) do
+      [{_key, _id, instance}] -> instance
+      [] -> nil
+    end
+  end
+
+  @doc """
   Removes what `put_bound/3` recorded of the given process.
   """
   @spec delete_bound(pid) :: :ok
@@ -85,14 +85,14 @@ defmodule Hologram.DB.Instance.Store do
   end
 
   @doc """
-  Ends the lease of the given instance: it's shared with no process and no process is let use it any
+  Ends the lease of the given instance: it's shared with no process and claims no process any
   more, and every process of its test is told the test has ended.
   """
   @spec end_lease(Instance.t()) :: :ok
   def end_lease(%Instance{id: id} = instance) do
     unshare(instance)
     :ets.insert(@table, {{:ended, id}})
-    :ets.match_delete(@table, {{:allowed, :_}, id, :_})
+    :ets.match_delete(@table, {{:claimed, :_}, id, :_})
 
     :ok
   end
@@ -266,6 +266,16 @@ defmodule Hologram.DB.Instance.Store do
   end
 
   @doc """
+  Ends the given instance's claim of the given process. Another instance's claim stays.
+  """
+  @spec unclaim(pid, Instance.t()) :: :ok
+  def unclaim(pid, %Instance{id: id}) do
+    :ets.match_delete(@table, {{:claimed, pid}, id, :_})
+
+    :ok
+  end
+
+  @doc """
   Ends the sharing of the given instance. A shared instance other than it stays shared.
   """
   @spec unshare(Instance.t()) :: :ok
@@ -318,8 +328,8 @@ defmodule Hologram.DB.Instance.Store do
   end
 
   # The entry there may be gone by now, or be one a lease that has just ended is about to remove.
-  defp allow_taken(pid, %Instance{id: id} = instance) do
-    case :ets.lookup(@table, {:allowed, pid}) do
+  defp claim_taken(pid, %Instance{id: id} = instance) do
+    case :ets.lookup(@table, {:claimed, pid}) do
       [{_key, ^id, _instance}] ->
         :ok
 
@@ -327,13 +337,13 @@ defmodule Hologram.DB.Instance.Store do
         if ended?(other_id) do
           :ets.delete_object(@table, entry)
 
-          allow(pid, instance)
+          claim(pid, instance)
         else
           {:error, :taken}
         end
 
       [] ->
-        allow(pid, instance)
+        claim(pid, instance)
     end
   end
 

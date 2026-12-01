@@ -4,8 +4,8 @@ defmodule Hologram.Test.DatabaseCaseTest do
   # async: false - the store is one for the whole VM, and so is the ExUnit configuration.
   use Hologram.Test.BasicCase, async: false
 
-  import ExUnit.CaptureIO
   import ExUnit.CaptureLog
+  import Hologram.Test.NestedRun
 
   alias Hologram.Auth
   alias Hologram.Auth.RoleGrant
@@ -13,9 +13,7 @@ defmodule Hologram.Test.DatabaseCaseTest do
   alias Hologram.Job
   alias Hologram.MisuseError
   alias Hologram.Sync.FinalSeq
-  alias Hologram.Test.DatabaseBootstrap
   alias Hologram.Test.DatabaseCase
-  alias Hologram.Test.Databases
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
@@ -60,6 +58,20 @@ defmodule Hologram.Test.DatabaseCaseTest do
     end
   end
 
+  defmodule ClaimModule do
+    use DatabaseCase, async: true, register: false
+
+    alias Hologram.Test.DatabaseCaseTest
+
+    test "has a process of no test use its database" do
+      DatabaseCaseTest.write("a")
+
+      assert claim_process(DatabaseCaseTest.Unowned) == :ok
+
+      DatabaseCaseTest.tell_outer({:unowned, DatabaseCaseTest.read_in_unowned()})
+    end
+  end
+
   defmodule EmptyModule do
     use DatabaseCase, async: true, register: false
 
@@ -73,6 +85,33 @@ defmodule Hologram.Test.DatabaseCaseTest do
 
         assert DatabaseCaseTest.counts() == [1, 1, 1, 1]
       end
+    end
+  end
+
+  # An entity and a policy have an allow of their own.
+  defmodule EntityModule do
+    use DatabaseCase, async: true, register: false
+
+    defmodule Policy do
+      use Hologram.Policy
+
+      allow :read
+    end
+
+    defmodule Entity do
+      use Hologram.Entity
+
+      attribute :title, :string
+
+      policy Policy
+
+      allow :create
+    end
+
+    test "defines an entity and a policy" do
+      ops = Enum.map(Entity.__policies__(), &elem(&1, 0))
+
+      assert Enum.sort(ops) == [:create, :read]
     end
   end
 
@@ -296,25 +335,8 @@ defmodule Hologram.Test.DatabaseCaseTest do
     end
   end
 
-  # One lessor for the whole module, since its first lease builds the schema.
   setup_all do
-    run_id =
-      4
-      |> :crypto.strong_rand_bytes()
-      |> Base.encode16(case: :lower)
-
-    run = %{DatabaseBootstrap.run() | run_id: run_id}
-    on_exit(fn -> DatabaseBootstrap.drop_copies!(run) end)
-
-    supervisor =
-      start_supervised!(%{
-        id: :supervisor,
-        start: {Supervisor, :start_link, [[], [strategy: :one_for_one]]},
-        type: :supervisor
-      })
-
-    # Enough for the two modules that run at once, however many cases this run has.
-    Databases.start_under!(supervisor, max_cases: 2, run: run)
+    start_databases!()
   end
 
   setup do
@@ -402,50 +424,15 @@ defmodule Hologram.Test.DatabaseCaseTest do
     assert values() == [value]
   end
 
-  defp assert_pass(modules) do
-    result = run_tests(modules)
-
-    assert match?(%{failures: 0, excluded: 0, skipped: 0}, result), result.output
-    assert result.total > 0
-  end
-
-  # Runs the given test modules in a run of their own, whatever the outer run was told to select. Two
-  # tests run at once, which tracing would prevent.
-  defp run_tests(modules) do
-    nested_config = [
-      after_suite: [],
-      exclude: [],
-      failures_manifest_path: nil,
-      formatters: [ExUnit.CLIFormatter],
-      include: [],
-      max_cases: 2,
-      max_failures: :infinity,
-      only_test_ids: nil,
-      repeat_until_failure: 0,
-      slowest: 0,
-      slowest_modules: 0,
-      trace: false
-    ]
-
-    outer_config = ExUnit.configuration()
-    restored_config = for {key, _value} <- nested_config, do: {key, outer_config[key]}
-
-    ExUnit.configure(nested_config)
-
-    try do
-      {result, output} = with_io(fn -> ExUnit.run(modules) end)
-
-      Map.put(result, :output, output)
-    after
-      ExUnit.configure(restored_config)
-    end
-  end
-
   # The name of a process that belongs to no test.
   defp unowned, do: __MODULE__.Unowned
 
   test "imports Hologram.Test" do
     assert_pass([ImportModule])
+  end
+
+  test "leaves allow to the entities and policies a test module defines" do
+    assert_pass([EntityModule])
   end
 
   test "gives each test an empty database" do
@@ -506,6 +493,13 @@ defmodule Hologram.Test.DatabaseCaseTest do
     capture_log(fn -> assert %{failures: 2, total: 2} = run_tests([SyncFailingModule]) end)
 
     assert_received {:unowned, ["a"]}
+    assert_received {:unowned, ["a"]}
+    assert {:raised, "this process belongs to no test" <> _rest} = read_in_unowned()
+  end
+
+  test "has a process of no test use the database of the test that claims it, until it ends" do
+    assert_pass([ClaimModule])
+
     assert_received {:unowned, ["a"]}
     assert {:raised, "this process belongs to no test" <> _rest} = read_in_unowned()
   end

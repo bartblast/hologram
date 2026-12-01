@@ -15,7 +15,7 @@ defmodule Hologram.DB.Instance do
   # There a process's instance is the first of these it has:
   #
   # 1. the one put in it
-  # 2. the one it was let use, then the one leased to it
+  # 2. the one that has claimed it, then the one leased to it
   # 3. the one that the first process it was started for or by has by 1 or 2. The processes are the
   #    pids in $callers, then the parent, then the pids in $ancestors, and each one's own before the
   #    next one
@@ -26,7 +26,7 @@ defmodule Hologram.DB.Instance do
   # unit's processes that read data have the default one put in them, so they are never refused.
   #
   # An instance leased to the process, or to a test and found by 3 or 4, is put in the process, as how
-  # it was started can't change. One it was let use, itself or through its starter, is looked up each
+  # it was started can't change. One that has claimed it, or its starter, is looked up each
   # time, since that ends with the test, and so is one whose lease has ended. A sync session keeps the
   # one of the process that started it, whichever way that one had it.
   #
@@ -163,20 +163,16 @@ defmodule Hologram.DB.Instance do
   end
 
   @doc """
-  Returns what the calling process has an instance by, also one whose lease has ended:
-  `{:lease, instance}` for one that's its own for good, or `{:passing, instance}` for one it was let use
-  or for the default one put in a process. For a process that belongs to no test that's nil, or `:none`
-  when it answers a request bound to none, or was started by one that does. Nothing is put in the process.
+  Returns what the given process of this node, by default the calling one, has an instance by, also one
+  whose lease has ended: `{:lease, instance}` for one that's its own for good, or `{:passing, instance}`
+  for one that has claimed it or for the default one put in a process. For a process that belongs to no test
+  that's nil, or `:none` when it answers a request bound to none, or was started by one that does. Nothing
+  is put in the process.
 
   Works only while a `Hologram.DB.Instance.Store` runs.
   """
-  @spec lookup() :: {:lease | :passing, t} | :none | nil
-  def lookup do
-    found = walk([self()], [])
-    relayed = is_nil(found) && Store.relayed(Process.group_leader())
-
-    if relayed, do: {:lease, relayed}, else: found
-  end
+  @spec lookup(pid) :: {:lease | :passing, t} | :none | nil
+  def lookup(pid \\ self()), do: walk([pid], pid, []) || relayed(pid)
 
   @doc """
   Returns a new instance on the given database, with a random id. It makes an atom, so it's for test
@@ -249,8 +245,8 @@ defmodule Hologram.DB.Instance do
   # or nil when it belongs to no test.
   defp find, do: Process.get(@current_key) || search()
 
-  # One whose lease has ended isn't put in the process, so that a later test can still let the process
-  # use its own.
+  # One whose lease has ended isn't put in the process, so that a later test can still claim the
+  # process.
   defp keep(instance) do
     if not Store.ended?(instance.id), do: put_current(instance)
 
@@ -269,15 +265,11 @@ defmodule Hologram.DB.Instance do
 
   defp local_pids(_no_entries), do: []
 
-  # What the calling process is by its own relay, when the given one is another process that answers
+  # What the process looked up is by its own relay, when the given one is another process that answers
   # requests. That one may be bound to another request by now, when a test calls the app's endpoint
   # itself. A web server's process isn't, as it answers one.
-  defp outlived(pid) do
-    if pid != self() and Store.bound(pid) do
-      relayed = Store.relayed(Process.group_leader())
-
-      if relayed, do: {:lease, relayed}
-    end
+  defp outlived(pid, looked_up) do
+    if pid != looked_up and Store.bound(pid), do: relayed(looked_up)
   end
 
   # Returns the instance the process uses, also one whose lease has ended, or nil when it uses none.
@@ -301,6 +293,16 @@ defmodule Hologram.DB.Instance do
     :ok
   end
 
+  # What the given process is by the relay it prints through.
+  defp relayed(pid) do
+    with {:group_leader, group_leader} <- Process.info(pid, :group_leader),
+         %__MODULE__{} = instance <- Store.relayed(group_leader) do
+      {:lease, instance}
+    else
+      _none -> nil
+    end
+  end
+
   defp search do
     case lookup() do
       {:lease, instance} -> keep(instance)
@@ -313,7 +315,7 @@ defmodule Hologram.DB.Instance do
     if Store.refusing?() do
       raise MisuseError,
         message:
-          "this process belongs to no test, so it has no database to use. A test that uses the data layer needs Hologram.Test.DatabaseCase, or Hologram.Test.E2ECase when it drives the app from its UI, and a setup_all or on_exit block has no database in either. A process that was running before the test, like one the app started, can use the test's database after Hologram.Test.allow/1, and in a test with async: false it uses it without that."
+          "this process belongs to no test, so it has no database to use. A test that uses the data layer needs Hologram.Test.DatabaseCase, or Hologram.Test.E2ECase when it drives the app from its UI, and a setup_all or on_exit block has no database in either. A process that was running before the test, like one the app started, can use the test's database after Hologram.Test.claim_process/1, and in a test with async: false it uses it without that."
     end
 
     default()
@@ -337,11 +339,11 @@ defmodule Hologram.DB.Instance do
 
   # Goes through the given processes and those they were started for or by, each one's own before the
   # next one, each one visited once. One that has ended is judged by what the table says of it.
-  defp walk([], _seen), do: nil
+  defp walk([], _looked_up, _seen), do: nil
 
-  defp walk([pid | pids], seen) do
+  defp walk([pid | pids], looked_up, seen) do
     if pid in seen do
-      walk(pids, seen)
+      walk(pids, looked_up, seen)
     else
       info =
         Process.info(pid, [
@@ -351,8 +353,8 @@ defmodule Hologram.DB.Instance do
           {:dictionary, :"$callers"}
         ])
 
-      case outlived(pid) || walked(pid, info) do
-        {:starters, starters} -> walk(starters ++ pids, [pid | seen])
+      case outlived(pid, looked_up) || walked(pid, info) do
+        {:starters, starters} -> walk(starters ++ pids, looked_up, [pid | seen])
         found -> found
       end
     end
@@ -369,12 +371,12 @@ defmodule Hologram.DB.Instance do
 
   defp walked(pid, info) do
     bound = Store.bound(pid)
-    allowed = Store.allowed(pid)
+    claimed = Store.claimed(pid)
     owned = Store.owned(pid)
 
     cond do
       match?({_group_leader, %__MODULE__{}}, bound) -> {:lease, elem(bound, 1)}
-      allowed -> {:passing, allowed}
+      claimed -> {:passing, claimed}
       owned -> {:lease, owned}
       bound -> :none
       true -> {:starters, starters(info)}

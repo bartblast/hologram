@@ -386,6 +386,18 @@ defmodule Hologram.Test.DatabasesTest do
       assert log =~ "already exists"
     end
 
+    test "raises in an app without entities, before it connects" do
+      Model.put_facts([], [], nil)
+      on_exit(&Model.reset_caches/0)
+      start_supervised!({Databases, database_opts: []})
+
+      expected_msg =
+        "there's no database to give the test, because the app has no entities. Use the app's own " <>
+          "test setup, like Ecto's sandbox"
+
+      assert_error RuntimeError, expected_msg, fn -> lease() end
+    end
+
     test "raises when the test run has no databases" do
       ran_key = {DatabaseBootstrap, :ran}
       ran = :persistent_term.get(ran_key, nil)
@@ -633,6 +645,18 @@ defmodule Hologram.Test.DatabasesTest do
       assert within(second, fn -> count(table(Module2)) end) == 1
       assert release(self()) == :ok
       assert Store.ended?(first.id)
+    end
+
+    test "raises in an app without entities, before it connects" do
+      Model.put_facts([], [], nil)
+      on_exit(&Model.reset_caches/0)
+      start_supervised!({Databases, database_opts: []})
+
+      expected_msg =
+        "there's no database to give the test, because the app has no entities. Use the app's own " <>
+          "test setup, like Ecto's sandbox"
+
+      assert_error RuntimeError, expected_msg, fn -> lease_sandbox() end
     end
   end
 
