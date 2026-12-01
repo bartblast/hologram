@@ -1295,65 +1295,7 @@ The tradeoff is that you can't have two ambiguous parameterized routes at the sa
 
 #### Error Pages
 
-Hologram shows an error page when middleware or a page's `init/3` ends a page request with an error status and no body. Define one with `use Hologram.ErrorPage` and name its status with the `status/1` macro:
-
-```elixir
-defmodule MyApp.NotFoundPage do
-  use Hologram.ErrorPage
-
-  status :not_found
-
-  layout MyApp.MainLayout
-
-  def template do
-    ~HOLO"""
-    <h1>Error {@status}</h1>
-    <p>There's nothing at this address.</p>
-    """
-  end
-end
-```
-
-With this page in the app, `put_status(server, :not_found)` in any page's middleware or `init/3` shows it. The response keeps the 404 status, and the address bar keeps the URL the visitor asked for. On navigation, the error page opens without reloading the document.
-
-##### Statuses
-
-`status/1` takes a code, an alias, a list of those, or `:any`:
-
-- `status 404`
-- `status :not_found`
-- `status [:unauthorized, :forbidden]`
-- `status :any`
-
-`:any` covers every error status that no other error page names. The error statuses are 400 to 599, and the Middleware documentation lists their aliases. The build fails when an error page names no status, calls `status/1` twice or names a status outside that range, and when two error pages name the same one.
-
-##### Differences from Other Pages
-
-An error page has a layout, state, `init/3`, middleware, actions and commands, like any page. It differs in three ways:
-
-- It has no route, so nothing can link or redirect to it. `page_path` raises for an error page, and so do `Link`, `put_page` and `put_redirect`.
-- It declares no params. The error page's `status`, an integer, is the one value it gets: `@status` in the template, `params.status` in `init/3`, `server.params.status` in its middleware when the page renders, and `component.props.status` in an action. A state entry can't be named `status`.
-- It can't end the request. A status or a redirect set in its `init/3`, or in its middleware when the page renders, raises `Hologram.MisuseError`.
-
-##### What Carries Over from the Requested Page
-
-The error page's middleware and `init/3` continue with the server struct the requested page left. The stash, session, cookies, user ID and response headers are all there, so middleware can stash the reason for a denial and the error page can read it. The requested page's middleware doesn't run again.
-
-Some of it is left out:
-
-- The subscriptions the requested page queued.
-- The headers that describe the body it meant to send: `content-digest`, `content-disposition`, `content-encoding`, `content-length`, `content-location`, `content-md5`, `content-range`, `content-type`, `etag`, `last-modified` and `repr-digest`.
-- Its `content-security-policy` header. The error page gets the policy from your config, like any page.
-
-Hologram sends the broadcasts the requested page queued once the error page has rendered, and drops them if the error page raises.
-
-##### When No Error Page Is Shown
-
-Hologram sends the response as it is when it has a body (an empty string counts as one), when no error page covers its status, and when a command's middleware set the status. Error pages aren't shown for exceptions or for URLs that no route matches.
-
-##### Back and Forward
-
-Back and forward restore an error page the way the visitor left it, like any page. When Hologram can't restore it, it asks for the requested page again, so a visitor who can see that page by then gets it.
+Hologram shows an error page when middleware or a page's `init/3` ends a page request with an error status and no body. See the Error Pages documentation for how to define one.
 
 #### Component ID
 
@@ -3231,7 +3173,7 @@ There is no separate `halt` - the status is the signal, set as an integer status
 - `put_status(server, 403)` - stops with a Forbidden response.
 - `put_status(server, :not_found)` - stops with a Not Found response.
 
-When a page request ends with an error status and no body, Hologram shows the app's error page for that status, if there is one. The Pages documentation describes error pages. A body set with `put_response_body` is sent instead of the error page. A command's middleware never shows one.
+When a page request ends with an error status and no body, Hologram shows the app's error page for that status, if there is one. See the Error Pages documentation. A body set with `put_response_body` is sent instead of the error page. A command's middleware never shows one.
 
 ```elixir
 defmodule MyApp.Middleware.RequireAdmin do
@@ -3372,6 +3314,68 @@ Each status code and the atom alias `put_status` accepts for it. An unknown alia
 - 508 - :loop_detected
 - 510 - :not_extended
 - 511 - :network_authentication_required
+
+### Error Pages
+
+Hologram shows an error page when middleware or a page's `init/3` ends a page request with an error status and no body. Define one with `use Hologram.ErrorPage` and name its status with the `status/1` macro:
+
+```elixir
+defmodule MyApp.NotFoundPage do
+  use Hologram.ErrorPage
+
+  status :not_found
+
+  layout MyApp.MainLayout
+
+  def template do
+    ~HOLO"""
+    <h1>Error {@status}</h1>
+    <p>There's nothing at this address.</p>
+    """
+  end
+end
+```
+
+With this page in the app, `put_status(server, :not_found)` in any page's middleware or `init/3` shows it. The response keeps the 404 status, and the address bar keeps the URL the visitor asked for. On navigation, the error page opens without reloading the document.
+
+#### Statuses
+
+`status/1` takes a code, an alias, a list of those, or `:any`:
+
+- `status 404`
+- `status :not_found`
+- `status [:unauthorized, :forbidden]`
+- `status :any`
+
+`:any` covers every error status that no other error page names. The error statuses are 400 to 599, and the Middleware documentation lists their aliases. The build fails when an error page names no status, calls `status/1` twice or names a status outside that range, and when two error pages name the same one.
+
+#### Differences from Other Pages
+
+An error page has a layout, state, `init/3`, middleware, actions and commands, like any page. It differs in three ways:
+
+- It has no route, so nothing can link or redirect to it. `page_path` raises for an error page, and so do `Link`, `put_page` and `put_redirect`.
+- It declares no params. The error page's `status`, an integer, is the one value it gets: `@status` in the template, `params.status` in `init/3`, `server.params.status` in its middleware when the page renders, and `component.props.status` in an action. A state entry can't be named `status`.
+- It can't end the request. A status or a redirect set in its `init/3`, or in its middleware when the page renders, raises `Hologram.MisuseError`.
+
+#### What Carries Over from the Requested Page
+
+The error page's middleware and `init/3` continue with the server struct the requested page left. The stash, session, cookies, user ID and response headers are all there, so middleware can stash the reason for a denial and the error page can read it. The requested page's middleware doesn't run again.
+
+Some of it is left out:
+
+- The subscriptions the requested page queued.
+- The headers that describe the body it meant to send: `content-digest`, `content-disposition`, `content-encoding`, `content-length`, `content-location`, `content-md5`, `content-range`, `content-type`, `etag`, `last-modified` and `repr-digest`.
+- Its `content-security-policy` header. The error page gets the policy from your config, like any page.
+
+Hologram sends the broadcasts the requested page queued once the error page has rendered, and drops them if the error page raises.
+
+#### When No Error Page Is Shown
+
+Hologram sends the response as it is when it has a body (an empty string counts as one), when no error page covers its status, and when a command's middleware set the status. Error pages aren't shown for exceptions or for URLs that no route matches.
+
+#### Back and Forward
+
+Back and forward restore an error page the way the visitor left it, like any page. When Hologram can't restore it, it asks for the requested page again, so a visitor who can see that page by then gets it.
 
 ### Session
 
