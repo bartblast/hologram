@@ -10,6 +10,7 @@ defmodule Hologram.Entity.ModelTest do
 
   alias Hologram.Auth.RoleGrant
   alias Hologram.Entity
+  alias Hologram.Migration.Value
   alias Hologram.Policy
   alias Hologram.Reflection
   alias Hologram.Test.Fixtures.Entity.Module1
@@ -31,6 +32,42 @@ defmodule Hologram.Entity.ModelTest do
 
   @stale_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
 
+  # Creates a type and then rows of it.
+  defp creating_ops(:add_relationship) do
+    [
+      %{op: :create_entity, entity: MyApp.Job, line: 3},
+      %{
+        op: :add_relationship,
+        entity: MyApp.Task,
+        name: :job,
+        type: MyApp.Job,
+        opts: [backfill: %Value{term: {:create, []}}],
+        line: 5
+      }
+    ]
+  end
+
+  defp creating_ops(:change_relationship) do
+    [
+      %{op: :create_entity, entity: MyApp.Job, line: 3},
+      %{
+        op: :add_relationship,
+        entity: MyApp.Task,
+        name: :job,
+        type: MyApp.Job,
+        opts: [optional: true],
+        line: 5
+      },
+      %{
+        op: :change_relationship,
+        entity: MyApp.Task,
+        name: :job,
+        changes: [optional: false, backfill: %Value{term: {:create, []}}],
+        line: 6
+      }
+    ]
+  end
+
   defp task_model(entry_overrides) do
     entry =
       Map.merge(
@@ -39,6 +76,27 @@ defmodule Hologram.Entity.ModelTest do
       )
 
     %{empty() | entities: %{MyApp.Task => entry}, roles: %{}, user_entity: nil}
+  end
+
+  # The model term of one entity type declared with the given use options, compiled under the same
+  # module name each time, so terms of two declarations differ only by what the options record.
+  defp sync_mode_model(use_opts) do
+    ignore_module_conflict? = Code.get_compiler_option(:ignore_module_conflict)
+    Code.put_compiler_option(:ignore_module_conflict, true)
+
+    try do
+      Code.compile_string("""
+      defmodule Hologram.Entity.ModelTest.InlineSyncModeFixture do
+        use Hologram.Entity#{use_opts}
+
+        attribute :name, :string
+      end
+      """)
+    after
+      Code.put_compiler_option(:ignore_module_conflict, ignore_module_conflict?)
+    end
+
+    from_modules([Hologram.Entity.ModelTest.InlineSyncModeFixture])
   end
 
   describe "compiling/1" do
@@ -1691,6 +1749,87 @@ defmodule Hologram.Entity.ModelTest do
       assert_error Hologram.CompileError, expected_msg, fn -> fold(task_model(%{}), ops) end
     end
 
+    for {kind, label} <- [add_relationship: "added", change_relationship: "changed"] do
+      test "raises when a required attribute is added below a create backfill on an #{label} to-one into a type the same ops created" do
+        add_op = %{
+          op: :add_attribute,
+          entity: MyApp.Job,
+          name: :code,
+          type: :integer,
+          opts: [],
+          line: 8
+        }
+
+        creating_ops = creating_ops(unquote(kind))
+        ops = creating_ops ++ List.wrap(add_op)
+
+        expected_msg =
+          "required attributes added without a value for existing rows - " <>
+            ":code on MyApp.Job - declare backfill: <value> for a one-time value, " <>
+            "default: <value> to give every row one, or optional: true to leave them empty"
+
+        assert_error Hologram.CompileError, expected_msg, fn -> fold(task_model(%{}), ops) end
+      end
+
+      test "raises when a required to-one is added below a create backfill on an #{label} to-one into a type the same ops created and renamed" do
+        ops =
+          creating_ops(unquote(kind)) ++
+            [
+              %{op: :rename_entity, from: MyApp.Job, to: MyApp.Work, line: 7},
+              %{
+                op: :add_relationship,
+                entity: MyApp.Work,
+                name: :task,
+                type: MyApp.Task,
+                opts: [],
+                line: 8
+              }
+            ]
+
+        expected_msg =
+          "required to-one relationships added without a value for existing rows - " <>
+            ":task on MyApp.Work - declare backfill: <id> for a one-time value, or " <>
+            "optional: true to leave them empty"
+
+        assert_error Hologram.CompileError, expected_msg, fn -> fold(task_model(%{}), ops) end
+      end
+
+      test "allows a required attribute above a create backfill on an #{label} to-one" do
+        [create_op | later_ops] = creating_ops(unquote(kind))
+
+        add_op = %{
+          op: :add_attribute,
+          entity: MyApp.Job,
+          name: :code,
+          type: :integer,
+          opts: [],
+          line: 4
+        }
+
+        assert %{entities: entities} = fold(task_model(%{}), [create_op, add_op | later_ops])
+        assert entities[MyApp.Job].attributes == [{:code, :integer, []}]
+      end
+    end
+
+    test "allows a required attribute below a create backfill into another type" do
+      ops =
+        creating_ops(:add_relationship) ++
+          [
+            %{op: :create_entity, entity: MyApp.Other, line: 7},
+            %{
+              op: :add_attribute,
+              entity: MyApp.Other,
+              name: :code,
+              type: :integer,
+              opts: [],
+              line: 8
+            }
+          ]
+
+      assert %{entities: entities} = fold(task_model(%{}), ops)
+      assert entities[MyApp.Other].attributes == [{:code, :integer, []}]
+    end
+
     test "allows a required attribute carrying a backfill" do
       ops = [
         %{
@@ -2578,6 +2717,13 @@ defmodule Hologram.Entity.ModelTest do
     test "returns equal terms regardless of the given module order" do
       assert from_modules([Module13, Module2]) == from_modules([Module2, Module13])
     end
+
+    test "leaves the sync mode out" do
+      eager_model = sync_mode_model("")
+
+      assert sync_mode_model(", sync_mode: :lazy") == eager_model
+      assert sync_mode_model(", sync_mode: :eager") == eager_model
+    end
   end
 
   # The cache is process-global, so these leave it holding the project's real hash rather than
@@ -2917,6 +3063,12 @@ defmodule Hologram.Entity.ModelTest do
       with_key = task_model(%{attributes: attributes, uniques: [[:slug, :title]]})
 
       assert hash(without_key) != hash(with_key)
+    end
+
+    test "an entity type hashes the same whichever sync mode it declares" do
+      eager_hash = hash(sync_mode_model(", sync_mode: :eager"))
+
+      assert hash(sync_mode_model(", sync_mode: :lazy")) == eager_hash
     end
 
     test "terms describing the same model share a hash" do

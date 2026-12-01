@@ -2,8 +2,10 @@
 
 import {assert} from "../../../assets/node_modules/chai/index.js";
 
+import Batches from "../../../assets/js/batches.mjs";
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ComponentRegistry from "../../../assets/js/component_registry.mjs";
+import Config from "../../../assets/js/config.mjs";
 import DataLayer from "../../../assets/js/data_layer.mjs";
 import Elixir_Code from "../../../assets/js/elixir/code.mjs";
 import Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
@@ -59,6 +61,39 @@ export const UUID_REGEX =
 // nobody caught, so the two parts are put back together here.
 export function boxedErrorMessage(error) {
   return `(${error.type}) ${error.text}`;
+}
+
+// Asserts that the call raises when its writes take the running batch one byte over the limit, leaving
+// the batch as it was, and goes through when they take it exactly to the limit.
+export function assertBatchLimit(callable) {
+  const {writes} = Batches.current();
+  const before = [...writes];
+  const maxBatchSize = Config.maxBatchSize;
+
+  callable();
+  const size = Buffer.byteLength(JSON.stringify(writes));
+  const count = writes.length;
+  writes.length = before.length;
+
+  try {
+    Config.maxBatchSize = size - 1;
+
+    assertBoxedError(
+      callable,
+      "Hologram.BatchTooLargeError",
+      `this action's writes are too big to send: ${size} bytes, and the limit is ${size - 1} bytes - make them in smaller actions`,
+    );
+
+    assert.deepStrictEqual(writes, before);
+
+    Config.maxBatchSize = size;
+    callable();
+
+    assert.isAbove(count, before.length);
+    assert.equal(writes.length, count);
+  } finally {
+    Config.maxBatchSize = maxBatchSize;
+  }
 }
 
 export function assertBoxedError(

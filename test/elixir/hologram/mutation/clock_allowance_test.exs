@@ -1,6 +1,6 @@
 defmodule Hologram.Mutation.ClockAllowanceTest do
-  # async: false - the allowance is read from the application environment, which is one value for
-  # the whole node, so a test that sets it cannot run beside the ones that lean on the default.
+  # async: false - one test sets the application environment, which is one value for the whole node,
+  # to show that the allowance isn't read from it.
   use Hologram.Test.DatabaseCase, async: false
 
   import Hologram.Mutation
@@ -15,17 +15,15 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Mutation.Module2
 
-  # A batch that landed, and the answer it got, with the allowance now refusing its stamps - as a
-  # server whose clock is behind would.
-  defp answered_batch(user_id) do
-    put_app_env(:mutation, clock_allowance_ms: 300_000)
+  # Refuses the stamps of an answered batch, as a server whose clock is behind would. Half a minute
+  # behind, so a slow test run doesn't catch up with the stamp.
+  @behind [clock_allowance_ms: -30_000]
 
+  # A batch that landed, and the answer it got.
+  defp answered_batch(user_id) do
     batch = envelope(a_second_ahead())
 
     {:ok, %{"status" => "confirmed"} = answer} = run(batch, %Server{user_id: user_id})
-
-    # Half a minute behind, so a slow test run doesn't catch up with the stamp.
-    put_app_env(:mutation, clock_allowance_ms: -30_000)
 
     %{answer: answer, batch: batch}
   end
@@ -66,11 +64,17 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
     }
   end
 
-  describe "run/2" do
-    test "reads the clock allowance from the application environment" do
+  describe "run/3" do
+    test "doesn't read the clock allowance from the application environment" do
       put_app_env(:mutation, clock_allowance_ms: 0)
 
-      assert run(envelope(a_second_ahead()), %Server{}) == clock_rejection()
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope(a_second_ahead()), %Server{})
+    end
+
+    test "raises on an unknown option" do
+      assert_raise ArgumentError, ~r/unknown keys \[:clock_allowance\]/, fn ->
+        run(envelope(a_second_ahead()), %Server{}, clock_allowance: 0)
+      end
     end
 
     test "answers a batch from its record when its stamps are now past the allowance" do
@@ -79,7 +83,7 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
       for user_id <- [nil, user.id] do
         %{answer: answer, batch: batch} = answered_batch(user_id)
 
-        assert run(batch, %Server{user_id: user_id}) == {:ok, answer}
+        assert run(batch, %Server{user_id: user_id}, @behind) == {:ok, answer}
       end
     end
 
@@ -90,7 +94,7 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
         %{answer: answer, batch: batch} = answered_batch(user_id)
         resent = %{batch | "replica_id" => Entity.generate_id(), "seq" => 7}
 
-        assert run(resent, %Server{user_id: user_id}) ==
+        assert run(resent, %Server{user_id: user_id}, @behind) ==
                  {:ok, Map.put(answer, "other_replica", true)}
       end
     end
@@ -100,7 +104,7 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
       other = create_user("clock-other@example.com")
       %{batch: batch} = answered_batch(sender.id)
 
-      assert run(batch, %Server{user_id: other.id}) ==
+      assert run(batch, %Server{user_id: other.id}, @behind) ==
                {:ok,
                 %{
                   "reason" => Serializer.serialize!(:forged_client),
@@ -112,13 +116,12 @@ defmodule Hologram.Mutation.ClockAllowanceTest do
     test "refuses a batch never recorded for its clock and leaves no record" do
       user = create_user("clock-new@example.com")
 
-      put_app_env(:mutation, clock_allowance_ms: 0)
-
       for user_id <- [nil, user.id] do
         batch = envelope(a_second_ahead())
         [write] = batch["writes"]
 
-        assert run(batch, %Server{user_id: user_id}) == clock_rejection()
+        assert run(batch, %Server{user_id: user_id}, clock_allowance_ms: 0) ==
+                 clock_rejection()
 
         assert Record.find(batch["replica_id"], batch["seq"], batch["batch_id"]) == nil
         assert EntityOperations.get(Module2, write["id"]) == nil

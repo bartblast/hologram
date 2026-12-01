@@ -5,6 +5,7 @@ defmodule Hologram.Sync.HandshakeTest do
   import Hologram.Test.Stubs
 
   alias Hologram.Entity.Model
+  alias Hologram.Migration.History
   alias Hologram.Policy
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Lens
@@ -25,18 +26,24 @@ defmodule Hologram.Sync.HandshakeTest do
 
     setup_query_cache(QueryCacheStub, false)
 
+    syncing_lazily([])
+
+    :ok
+  end
+
+  # This build syncs Module2 and Module3, the given ones of them lazily.
+  defp syncing_lazily(lazy_types) do
     :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
+      lazy_types: lazy_types,
       permission_checking?: false,
       synced_types: [Module2, Module3]
     })
-
-    :ok
   end
 
   @old_version "20260101000000"
   @current_version "20260201000000"
 
-  # A history as the migration table and the release's migrations give it, stood in the lens's
+  # A history as the migration table and the release's migrations give it, stood in the history's
   # cache so the handshake reads it without a database: the tab's point creates MyApp.OldTask with
   # a `title`, and the file after it renames the type to Module2 and `title` to `c`, or does what
   # the test gives instead.
@@ -65,7 +72,7 @@ defmodule Hologram.Sync.HandshakeTest do
       | model_hash: Model.hash()
     }
 
-    :persistent_term.put({Lens, :history, Model.hash()}, {:ok, history})
+    :persistent_term.put({History, :history, Model.hash()}, {:ok, history})
   end
 
   defp old_greeting(overrides \\ %{}) do
@@ -134,6 +141,57 @@ defmodule Hologram.Sync.HandshakeTest do
                {:sync, MyApp.BoardPage, nil, @policy_hash, false, %{lens: nil, types: nil}}
     end
 
+    test "serves a client whose bundle syncs lazily the types this build does" do
+      syncing_lazily([Module3])
+
+      assert check(greeting(%{lazy_types: [inspect(Module3)]})) ==
+               {:sync, MyApp.BoardPage, nil, @policy_hash, false, %{lens: nil, types: nil}}
+    end
+
+    test "serves a client whose bundle syncs no type lazily, as this build does" do
+      assert check(greeting(%{lazy_types: []})) ==
+               {:sync, MyApp.BoardPage, nil, @policy_hash, false, %{lens: nil, types: nil}}
+    end
+
+    # The sync mode stays out of the model hash, so a deploy changing only a type's mode leaves the
+    # client's model current.
+    test "reloads a client whose bundle syncs lazily a type this build syncs whole" do
+      assert check(greeting(%{lazy_types: [inspect(Module3)]})) == {:reload, :sync_mode}
+    end
+
+    # A deploy reaching a lazy type the bundle never reads widens what this build syncs, and the
+    # bundle asks for none of its rows.
+    test "serves a client whose bundle doesn't sync a type this build syncs lazily" do
+      syncing_lazily([Module3])
+
+      greeting = greeting(%{lazy_types: [], synced_types: [inspect(Module2)]})
+
+      assert check(greeting) ==
+               {:sync, MyApp.BoardPage, nil, @policy_hash, false, %{lens: nil, types: nil}}
+    end
+
+    test "reloads a client whose bundle syncs whole a type it names that this build syncs lazily" do
+      syncing_lazily([Module3])
+
+      greeting = greeting(%{lazy_types: [], synced_types: [inspect(Module2), inspect(Module3)]})
+
+      assert check(greeting) == {:reload, :sync_mode}
+    end
+
+    test "reloads a client not naming its types whose bundle syncs lazily a type this build syncs whole" do
+      syncing_lazily([Module3])
+
+      assert check(greeting(%{lazy_types: [inspect(Module2)]})) == {:reload, :sync_mode}
+    end
+
+    # A test client names none, and so does a bundle whose lists are too long to carry together.
+    test "serves a client naming no lazy types as current" do
+      syncing_lazily([Module3])
+
+      assert check(greeting()) ==
+               {:sync, MyApp.BoardPage, nil, @policy_hash, false, %{lens: nil, types: nil}}
+    end
+
     test "reloads a client speaking another protocol version" do
       assert check(greeting(%{protocol_version: Frame.protocol_version() + 1})) ==
                {:reload, :protocol_version}
@@ -194,6 +252,37 @@ defmodule Hologram.Sync.HandshakeTest do
 
       assert check(old_greeting(%{synced_types: ["MyApp.OldTask", "MyApp.Gone"]})) ==
                {:reload, :model_hash}
+    end
+
+    test "serves an old client whose bundle syncs lazily, under its old name, the type this build does" do
+      stand_history()
+      syncing_lazily([Module2])
+
+      assert {:sync, _page, _cursor, _policy_hash, false, %{types: [Module2]}} =
+               check(old_greeting(%{lazy_types: ["MyApp.OldTask"]}))
+    end
+
+    # An old tab never gets a type served the other way round.
+    test "reloads an old client whose bundle syncs whole a type this build syncs lazily" do
+      stand_history()
+      syncing_lazily([Module2])
+
+      assert check(old_greeting(%{lazy_types: []})) == {:reload, :sync_mode}
+    end
+
+    test "reloads an old client whose bundle syncs lazily a type this build syncs whole" do
+      stand_history()
+
+      assert check(old_greeting(%{lazy_types: ["MyApp.OldTask"]})) == {:reload, :sync_mode}
+    end
+
+    # The tab names Module3 nowhere, so it is never served it, whatever its mode.
+    test "serves an old client whatever the mode of a type it isn't served" do
+      stand_history()
+      syncing_lazily([Module3])
+
+      assert {:sync, _page, _cursor, _policy_hash, false, %{types: [Module2]}} =
+               check(old_greeting(%{lazy_types: []}))
     end
 
     test "reloads an old client across a change renaming can't give back" do

@@ -199,6 +199,22 @@ defmodule Hologram.Migration.Value.EvaluatorTest do
     end
   end
 
+  describe "evaluate/2 and reads/1, a create backfill" do
+    @create {:create, [street: %{term: {:name, [:street], :string}, type: :string}]}
+
+    test "evaluate/2 refuses it" do
+      assert_raise ArgumentError, ~r/a create backfill makes rows of another type/, fn ->
+        evaluate(@create, %{street: "Main"})
+      end
+    end
+
+    test "reads/1 refuses it" do
+      assert_raise ArgumentError, ~r/a create backfill makes rows of another type/, fn ->
+        reads(@create)
+      end
+    end
+  end
+
   describe "reads/1" do
     test "reads nothing for a value" do
       assert reads({:value, "a", :string}) == %{}

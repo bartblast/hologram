@@ -1,5 +1,6 @@
 "use strict";
 
+import Config from "./config.mjs";
 import Utils from "./utils.mjs";
 
 // One action's writes, from the moment the action opens it until the server answers.
@@ -49,8 +50,14 @@ export default class Batch {
   // pending, still the user's unanswered work, and only the fold passes over it.
   landed = new Set();
 
-  // What the server refused, as its answer spells it - a deserialized term. A batch that was
-  // never refused carries none. Nothing app-facing reads it yet: a rejection after the client has
+  // Whether the server confirmed this batch and its writes moved into the base rows, the ones the
+  // answer let this client keep. What tells it apart from one the overlay let go of for another
+  // reason, whose writes no longer fold (see LocalDatabase.queryOwnIds). Not part of `record()`: a
+  // batch that was kept is one nothing has answered.
+  promoted = false;
+
+  // Why it was refused, as the answer spells it - a deserialized term. A batch that was never
+  // refused carries none. Nothing app-facing reads it yet: a rejection after the client has
   // navigated away arrives when the component's page bundle is not even loaded, so the channel
   // that can always reach app code is a handler in the runtime bundle, and that is step 10's to
   // build beside the durable queue that makes it meaningful.
@@ -83,17 +90,55 @@ export default class Batch {
   target = null;
 
   // Which write a refusal named, by its index in `writes` - null for a refusal of the whole
-  // batch, which is what a forged client gets.
+  // batch, which is what a forged client or a 413 gets.
   write = null;
 
   writes = [];
+
+  // The running size of the writes: the one at i is the bytes the JSON of writes 0 to i takes, with a
+  // comma after each. Only an open batch is appended to, so one read back from the store has none.
+  #totals = [];
 
   constructor(target) {
     this.target = target;
   }
 
-  append(write) {
-    this.writes.push(write);
+  // Adds the writes of one call, one write or an array of them, all of them or none. Answers null when
+  // they were added, and the size in bytes they would have made the batch's writes when that is over
+  // Config.maxBatchSize.
+  append(oneOrMany) {
+    // An array rather than rest arguments, since one call can write more entries than the engine can
+    // spread.
+    const writes = Array.isArray(oneOrMany) ? oneOrMany : [oneOrMany];
+
+    // A rollback takes writes off the end by cutting the array.
+    this.#totals.length = this.writes.length;
+
+    const encoder = new TextEncoder();
+    const totals = [];
+    let total = this.#totals.at(-1) ?? 0;
+
+    for (const write of writes) {
+      // Spelled the way the request spells it (see Mutations.encodePayload).
+      const json = Utils.stringifyWellFormed(write);
+
+      total += encoder.encode(json).byteLength + 1;
+      totals.push(total);
+    }
+
+    // The array's two brackets, less the comma the last write doesn't have.
+    const size = total + 1;
+
+    if (size > Config.maxBatchSize) {
+      return size;
+    }
+
+    writes.forEach((write, index) => {
+      this.writes.push(write);
+      this.#totals.push(totals[index]);
+    });
+
+    return null;
   }
 
   // A batch as it was sealed, out of what was kept of it. Pending by construction: a batch that

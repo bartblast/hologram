@@ -140,6 +140,20 @@ defmodule HologramClusterTests.MigrationHelpers do
   end
 
   @doc """
+  Returns the model hash the migration table records for the given version.
+  """
+  @spec recorded_hash(String.t()) :: String.t()
+  def recorded_hash(version) do
+    statement = ~s(SELECT "model_hash" FROM "hologram_system"."migration" WHERE "version" = $1)
+
+    with_migrations_db(fn ->
+      {:ok, %{rows: [[model_hash]]}} = Connection.query(statement, [version])
+
+      model_hash
+    end)
+  end
+
+  @doc """
   Drops the Hologram schemas of the migrations database, leaving it virgin.
   """
   @spec reset_migrations_database!() :: :ok

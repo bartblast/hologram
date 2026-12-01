@@ -113,7 +113,7 @@ defmodule Hologram.Entity do
       register_relationship_locations_accumulator(),
       register_roles_attribute(),
       register_uniques_accumulator()
-    ] ++ user_entity_marker(opts)
+    ] ++ lazy_entity_marker(opts) ++ user_entity_marker(opts)
   end
 
   defmacro __before_compile__(env) do
@@ -210,6 +210,8 @@ defmodule Hologram.Entity do
   An allow line grants the given operation, one of the framework's: `:create`, `:read`,
   `:update`, `:delete`, `:grant_role`, `:revoke_role` or `:read_roles`. A word of the app's own,
   like `:archive`, is a name on a line (`as:`), not an operation - any other atom fails the build.
+  A `:delete` line on the user entity type fails the build too, since deleting users is not
+  supported yet.
   Every key on the line is an option:
 
     * `as:` - a name for the line, an atom: `allow :update, as: :archive, to: :owner`. The line
@@ -1417,6 +1419,27 @@ defmodule Hologram.Entity do
     asts
     |> Enum.reverse()
     |> Enum.reduce(fn ast, acc -> {:|, [], [ast, acc]} end)
+  end
+
+  defp lazy_entity_marker(opts) do
+    if Keyword.get(opts, :sync_mode) == :lazy do
+      [
+        quote do
+          @doc """
+          Returns true to indicate that the callee module is a lazy entity type module (has "use Hologram.Entity, sync_mode: :lazy" directive).
+
+          ## Examples
+
+              iex> __is_hologram_lazy_entity__()
+              true
+          """
+          @spec __is_hologram_lazy_entity__() :: boolean
+          def __is_hologram_lazy_entity__, do: true
+        end
+      ]
+    else
+      []
+    end
   end
 
   defp user_entity_marker(opts) do

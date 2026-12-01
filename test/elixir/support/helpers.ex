@@ -26,6 +26,7 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Realtime
   alias Hologram.Reflection
   alias Hologram.Server
+  alias Hologram.Sync.Catchup
   alias Hologram.Template.Parser
   alias Hologram.Template.Renderer
   alias Hologram.Template.Renderer.Env
@@ -255,6 +256,25 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Writes the given number of copies of the given stored entity, each with an id of its own, directly
+  and at once, for tests needing more rows than it takes to write one by one.
+  """
+  @spec insert_copies(struct, pos_integer) :: :ok
+  def insert_copies(%entity_type{id: id}, count) do
+    table = ~s|"hologram_data"."#{Mapper.table_name(entity_type)}"|
+
+    insert_sql =
+      ~s|INSERT INTO #{table} | <>
+        ~s|SELECT (jsonb_populate_record(original, jsonb_build_object('id', gen_random_uuid()))).* | <>
+        ~s|FROM #{table} AS original, generate_series(1, #{count}) WHERE original."id" = $1|
+
+    {:ok, %Postgrex.Result{num_rows: ^count}} =
+      Connection.query(insert_sql, [Codec.encode(id, :id)])
+
+    :ok
+  end
+
+  @doc """
   Encodes Elixir source code to JavaScript source code.
 
   ## Examples
@@ -389,6 +409,18 @@ defmodule Hologram.Test.Helpers do
     end)
 
     Application.put_env(:hologram, key, value)
+  end
+
+  @doc """
+  Sets the given sync limits for the length of the test and goes back to the fixed ones after it.
+
+  The limits are one value for the whole node, so a test that sets them cannot be async.
+  """
+  @spec put_sync_limits(keyword) :: :ok
+  def put_sync_limits(limits) do
+    :ok = Catchup.put_limits(limits)
+
+    ExUnit.Callbacks.on_exit(fn -> Catchup.put_limits([]) end)
   end
 
   @doc """

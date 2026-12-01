@@ -45,7 +45,7 @@ defmodule Hologram.Sync.Cursor do
   Returns the cursor naming the given place (see `Hologram.DB.Oplog.place/1`) in the log with the
   given id (see `Hologram.DB.Oplog.log_id/0`), under the rules with the given policy hash
   (see `Hologram.Policy.cursor_hash/0`) - the rules the rows a client holds there were judged by -
-  and with the given types hash (see `types_hash/3`), naming the entity types sync sends and the
+  and with the given types hash (see `types_hash/4`), naming the entity types sync sends and the
   model the rows were read under - and with the given number of the last rebuild the client did
   (see `Hologram.Sync.Rebuild.seq/0`), 0 for none. A place is only worth resuming from under the
   rules that decided what it holds, with the types it was filled with, under the model it was
@@ -90,10 +90,17 @@ defmodule Hologram.Sync.Cursor do
 
   @doc """
   Returns the hash a cursor names the given entity types by - the types sync sends (see
-  `Hologram.DB.QueryCache.synced_types/0`) - whether the browser checks permissions (see
+  `Hologram.DB.QueryCache.synced_types/0`) - those of them sync sends only the rows queries read
+  (see `Hologram.DB.QueryCache.lazy_types/0`), whether the browser checks permissions (see
   `Hologram.DB.QueryCache.permission_checking?/0`), and the hash of the data model the rows were
   read under (see `Hologram.Entity.Model.hash/0`), as the same short digest
   `Hologram.Policy.hash/1` is. The types' order moves nothing.
+
+  The lazy types are in it because a client filled while a type synced whole holds rows of it no
+  query of its asks for, and one filled while it synced lazily holds none of the rows the fill
+  sends now - a deploy changing a type's sync mode moves no row. A place naming other lazy types
+  sends the client everything again, like a place filled with other types. No lazy type adds
+  nothing, so a place written before types could sync lazily keeps its hash.
 
   Whether the browser checks permissions is in it because the rows a client holds carry the server's
   verdicts only when it does (see `Hologram.Sync.Frame.row_verdicts/2`): a client filled without
@@ -106,17 +113,22 @@ defmodule Hologram.Sync.Cursor do
   older model keeps across the deploy the rows it was filled with. A client of the current model
   never names a place from another: its store is one per model hash.
   """
-  @spec types_hash(list(module), boolean, String.t()) :: String.t()
-  def types_hash(entity_types, permission_checking?, model_hash) do
-    labels =
-      entity_types
-      |> Enum.map(&Codec.encode_enum_value/1)
-      |> Enum.sort()
-      |> Enum.join(",")
-
+  @spec types_hash(list(module), list(module), boolean, String.t()) :: String.t()
+  def types_hash(entity_types, lazy_types, permission_checking?, model_hash) do
+    lazy = if lazy_types == [], do: "", else: ";lazy:" <> labels(lazy_types)
     checks = if permission_checking?, do: ";checks", else: ""
 
-    CryptographicUtils.short_digest(labels <> checks <> ";" <> model_hash, 16)
+    CryptographicUtils.short_digest(
+      labels(entity_types) <> lazy <> checks <> ";" <> model_hash,
+      16
+    )
+  end
+
+  defp labels(entity_types) do
+    entity_types
+    |> Enum.map(&Codec.encode_enum_value/1)
+    |> Enum.sort()
+    |> Enum.join(",")
   end
 
   defp decode_rebuild_seq([]), do: {:ok, 0}

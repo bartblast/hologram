@@ -26,6 +26,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Runtime.Serializer
   alias Hologram.Runtime.Session
   alias Hologram.Server
+  alias Hologram.Sync.Request, as: SyncRequest
   alias Hologram.Template.Renderer
   alias Hologram.Test.Fixtures.Controller.Module1
   alias Hologram.Test.Fixtures.Controller.Module10
@@ -607,6 +608,7 @@ defmodule Hologram.ControllerTest do
           page_params: %{key: "value"},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
+          sync_lazy_keys: %{"{\"entity\":\"MyApp.Post\"}" => ["p1"]},
           sync_log_id: "0123456789abcdef0123456789abcdef",
           sync_point: "9007199254740993",
           sync_rebuild_seq: 3,
@@ -651,6 +653,7 @@ defmodule Hologram.ControllerTest do
                :subReceiptDrops,
                :syncCountTypes,
                :syncCounts,
+               :syncLazyKeys,
                :syncLogId,
                :syncPoint,
                :syncRebuildSeq,
@@ -709,6 +712,7 @@ defmodule Hologram.ControllerTest do
       assert decoded["replicaToken"] == "my_replica_token"
       assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
       assert decoded["syncCounts"] == %{"posts" => 2}
+      assert decoded["syncLazyKeys"] == %{~S|{"entity":"MyApp.Post"}| => ["p1"]}
       assert decoded["syncLogId"] == "0123456789abcdef0123456789abcdef"
       assert decoded["syncPoint"] == "9007199254740993"
       assert decoded["syncRebuildSeq"] == 3
@@ -727,6 +731,7 @@ defmodule Hologram.ControllerTest do
           page_params: %{},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
+          sync_lazy_keys: %{"{\"entity\":\"MyApp.Post\"}" => ["p1"]},
           sync_log_id: "0123456789abcdef0123456789abcdef",
           sync_point: "9007199254740993",
           sync_rebuild_seq: 3,
@@ -795,6 +800,7 @@ defmodule Hologram.ControllerTest do
 
       assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
       assert decoded["syncCounts"] == %{"posts" => 2}
+      assert decoded["syncLazyKeys"] == %{~S|{"entity":"MyApp.Post"}| => ["p1"]}
       assert decoded["syncLogId"] == "0123456789abcdef0123456789abcdef"
       assert decoded["syncPoint"] == "9007199254740993"
       assert decoded["syncRebuildSeq"] == 3
@@ -864,6 +870,7 @@ defmodule Hologram.ControllerTest do
                :subReceiptDrops,
                :syncCountTypes,
                :syncCounts,
+               :syncLazyKeys,
                :syncLogId,
                :syncPoint,
                :syncRebuildSeq,
@@ -4847,6 +4854,167 @@ defmodule Hologram.ControllerTest do
                      |> subsequent_page_request_conn()
                      |> handle_subsequent_page_request(Module42)
                    end
+    end
+  end
+
+  describe "handle_sync_request/1" do
+    setup do
+      Phoenix.PubSub.subscribe(
+        Hologram.PubSub,
+        Realtime.instance_announce_topic("test-instance-id")
+      )
+
+      :ok
+    end
+
+    defp post_sync(body, opts \\ []) do
+      session = Keyword.get(opts, :session, @session)
+      csrf_token = Keyword.get(opts, :csrf_token, @masked_csrf_token)
+
+      :post
+      |> Plug.Test.conn("/hologram/sync", "")
+      |> Plug.Test.init_test_session(session)
+      |> Map.put(:body_params, body)
+      |> Plug.Conn.put_req_header("x-csrf-token", csrf_token)
+      |> handle_sync_request()
+    end
+
+    defp sync_body(overrides \\ %{}) do
+      Map.merge(
+        %{
+          "instance_id" => "test-instance-id",
+          "number" => 3,
+          "ops" => [["release", "my_key"]],
+          "replaces" => [1, 2],
+          "token" => "my_token"
+        },
+        overrides
+      )
+    end
+
+    test "passes the ops on to the stream of the instance" do
+      args = serialized_term(["shoes"])
+
+      ops = [
+        ["release", "key_1"],
+        ["subscribe", "key_2", "MyApp.Page", "products", args]
+      ]
+
+      conn = post_sync(sync_body(%{"ops" => ops}))
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 204
+      assert conn.resp_body == ""
+
+      {:ok, request} = SyncRequest.encode(3, [1, 2], ops)
+      assert_received {:sync_request, "my_token", ^request}
+    end
+
+    test "names the identity" do
+      conn = post_sync(sync_body())
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [
+               Session.identity_tag(conn)
+             ]
+    end
+
+    test "passes the ops on when the caller owns the instance" do
+      :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
+
+      :ok =
+        SubscriptionRegistry.update_identity(
+          "test-instance-id",
+          @session[:hologram_session_id],
+          nil
+        )
+
+      assert post_sync(sync_body()).status == 204
+      assert_received {:sync_request, "my_token", _request}
+    end
+
+    test "returns 403 when the CSRF token validation fails" do
+      {another_masked_token, _another_unmasked_token} = CSRFProtection.generate_tokens()
+
+      {conn, log} =
+        with_log(fn -> post_sync(sync_body(), csrf_token: another_masked_token) end)
+
+      assert conn.halted == true
+      assert conn.status == 403
+      assert conn.resp_body == "Forbidden"
+      assert log =~ "CSRF token validation failed"
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "returns 403 when another session established the instance" do
+      :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("test-instance-id", "other-session-id", nil)
+
+      {conn, log} = with_log(fn -> post_sync(sync_body()) end)
+
+      assert conn.halted == true
+      assert conn.status == 403
+      assert conn.resp_body == "Forbidden"
+      assert log =~ "instance_id cross-check failed"
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "returns 403 naming the identity when the instance serves another user" do
+      :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
+
+      :ok =
+        SubscriptionRegistry.update_identity(
+          "test-instance-id",
+          @session[:hologram_session_id],
+          "other-user-id"
+        )
+
+      {conn, _log} = with_log(fn -> post_sync(sync_body()) end)
+
+      assert conn.status == 403
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [
+               Session.identity_tag(conn)
+             ]
+
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "returns 413 when the body is over the cap" do
+      conn = post_sync(sync_body(%{"ops" => [["release", String.duplicate("a", 1_000_001)]]}))
+
+      assert conn.halted == true
+      assert conn.status == 413
+      assert conn.resp_body == "Content Too Large"
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "returns 400 when an op is one the session doesn't know" do
+      conn = post_sync(sync_body(%{"ops" => [["release", "my_key"], ["my_op"]]}))
+
+      assert conn.halted == true
+      assert conn.status == 400
+      assert conn.resp_body == "Bad Request"
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "returns 400 when the body isn't a sync request" do
+      bodies = [
+        %{},
+        %{"_json" => []},
+        sync_body(%{"instance_id" => nil}),
+        sync_body(%{"token" => 1}),
+        sync_body(%{"token" => String.duplicate("a", 65)}),
+        sync_body(%{"number" => "3"}),
+        Map.delete(sync_body(), "number"),
+        sync_body(%{"replaces" => ["1"]}),
+        Map.delete(sync_body(), "ops"),
+        Map.delete(sync_body(), "replaces")
+      ]
+
+      Enum.each(bodies, fn body -> assert post_sync(body).status == 400 end)
+
+      refute_received {:sync_request, _token, _request}
     end
   end
 

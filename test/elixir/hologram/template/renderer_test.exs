@@ -59,7 +59,11 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module188
   alias Hologram.Test.Fixtures.Template.Renderer.Module19
   alias Hologram.Test.Fixtures.Template.Renderer.Module190
+  alias Hologram.Test.Fixtures.Template.Renderer.Module198
+  alias Hologram.Test.Fixtures.Template.Renderer.Module199
   alias Hologram.Test.Fixtures.Template.Renderer.Module2
+  alias Hologram.Test.Fixtures.Template.Renderer.Module200
+  alias Hologram.Test.Fixtures.Template.Renderer.Module201
   alias Hologram.Test.Fixtures.Template.Renderer.Module21
   alias Hologram.Test.Fixtures.Template.Renderer.Module24
   alias Hologram.Test.Fixtures.Template.Renderer.Module25
@@ -997,6 +1001,19 @@ defmodule Hologram.Template.RendererTest do
       assert render_dom(node, @env, @server) ==
                {"component vars = %{__hologram_vars__: true}", %{}, @server}
     end
+
+    test "recorded prop reads change nothing" do
+      node =
+        {:component, Module2,
+         [
+           {"a", [text: "ddd"]},
+           {"b", [expression: {222}], [:x]},
+           {"c", [text: "fff", expression: {333}, text: "hhh"], :all}
+         ], []}
+
+      assert render_dom(node, @env, @server) ==
+               {"<div>prop_a = ddd, prop_b = 222, prop_c = fff333hhh</div>", %{}, @server}
+    end
   end
 
   describe "component prop spread" do
@@ -1171,6 +1188,18 @@ defmodule Hologram.Template.RendererTest do
       assert_raise ArgumentError,
                    ~s(event bindings can't be set through a spread, got the "$click" key),
                    fn -> render_dom(node, @env, @server) end
+    end
+
+    test "recorded prop reads change nothing" do
+      node =
+        {:component, Module16,
+         [
+           {:spread, {%{prop_1: "my_value_1", prop_2: 1}}, [:x]},
+           {"prop_2", [expression: {2}], [:y]}
+         ], []}
+
+      assert {~s'component vars = %{__hologram_vars__: true, prop_1: &quot;my_value_1&quot;, prop_2: 2}',
+              _registry, _server_struct} = render_dom(node, @env, @server)
     end
   end
 
@@ -1784,6 +1813,19 @@ defmodule Hologram.Template.RendererTest do
 
       assert render_dom(node, @env, @server) == {~s(<img attr_1="aaa" />), %{}, @server}
     end
+
+    test "recorded prop reads change nothing" do
+      node =
+        {:dynamic_tag, {"div"},
+         [
+           {"title", [expression: {123}], [:x]},
+           {:spread, {%{lang: "aaa"}}, :all},
+           {"$click", [text: "my_action"], [debounce: 300]}
+         ], []}
+
+      assert render_dom(node, @env, @server) ==
+               {~s(<div title="123" lang="aaa"></div>), %{}, @server}
+    end
   end
 
   describe "dynamic tag node, component branch" do
@@ -1860,6 +1902,19 @@ defmodule Hologram.Template.RendererTest do
 
       assert render_dom(node, @env, @server) ==
                {"<div>prop_a = ddd, prop_b = 222, prop_c = fff</div>", %{}, @server}
+    end
+
+    test "recorded prop reads change nothing" do
+      node =
+        {:dynamic_tag, {Module2},
+         [
+           {"a", [text: "ddd"]},
+           {"b", [expression: {222}], [:x]},
+           {:spread, {%{c: "ccc"}}, :all}
+         ], []}
+
+      assert render_dom(node, @env, @server) ==
+               {"<div>prop_a = ddd, prop_b = 222, prop_c = ccc</div>", %{}, @server}
     end
   end
 
@@ -3230,6 +3285,7 @@ defmodule Hologram.Template.RendererTest do
                :page_params,
                :sync_count_types,
                :sync_counts,
+               :sync_lazy_keys,
                :sync_log_id,
                :sync_point,
                :sync_rebuild_seq,
@@ -3241,6 +3297,7 @@ defmodule Hologram.Template.RendererTest do
       assert mount_data.page_params == %{}
       assert mount_data.sync_count_types == %{}
       assert mount_data.sync_counts == %{}
+      assert mount_data.sync_lazy_keys == %{}
       assert mount_data.sync_rows == %{}
       assert %{"page" => %{module: Module48}} = mount_data.component_registry
     end
@@ -3420,6 +3477,77 @@ defmodule Hologram.Template.RendererTest do
 
       assert html == "child init = true"
       assert component_registry["parent"].struct.state.row.token == "tok_parent_secret"
+    end
+
+    test "a stateless component's template reads a prop default with its server-only attributes as placeholders" do
+      node = {:component, Module198, [], []}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.starts_with?(html, "stateless = #{@token_placeholder};")
+      refute String.contains?(html, "tok_default_secret")
+    end
+
+    test "a stateless component's derived field reads a prop default's server-only attributes as placeholders" do
+      node = {:component, Module198, [], []}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.ends_with?(html, "derived = true")
+    end
+
+    test "a stateful component's template reads a prop default with its server-only attributes as placeholders" do
+      node = {:component, Module199, [{"cid", [text: "my_component"]}], []}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.starts_with?(html, "stateful = #{@token_placeholder};")
+      refute String.contains?(html, "tok_default_secret")
+    end
+
+    test "a stateful component's derived field computed before init reads a prop default's server-only attributes as placeholders" do
+      node = {:component, Module199, [{"cid", [text: "my_component"]}], []}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.contains?(html, "derived = true;")
+    end
+
+    test "init/3 reads a prop default with its server-only attributes as placeholders" do
+      node = {:component, Module199, [{"cid", [text: "my_component"]}], []}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.ends_with?(html, "init = true")
+    end
+
+    test "a component's struct stores a prop default with its server-only attributes as placeholders" do
+      node = {:component, Module199, [{"cid", [text: "my_component"]}], []}
+
+      {_html, component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert component_registry["my_component"].struct.props.row.token ==
+               %Hologram.Entity.ServerOnly{__meta__: %{field: :token}}
+    end
+
+    test "a prop default is checked against the declared values as declared" do
+      node = {:component, Module201, [], []}
+
+      assert render_dom(node, @env, @server) ==
+               {"limited = #{@token_placeholder}", %{}, @server}
+    end
+
+    test "a layout reads a literal prop with its server-only attributes as placeholders" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module200, :dummy_module_200_digest)
+
+      {html, component_registry, _server_struct} =
+        render_page_without_tree(Module200, @params, @server, @opts)
+
+      assert String.contains?(html, "layout = #{@token_placeholder};")
+      refute String.contains?(html, "tok_layout_secret")
+
+      assert component_registry["layout"].struct.props.row.token ==
+               %Hologram.Entity.ServerOnly{__meta__: %{field: :token}}
     end
   end
 

@@ -26,7 +26,8 @@ defmodule Hologram.Migration.Renderer do
   ]
 
   # Each chunk with the op that cut it from the one before, nil when only the kind of op changed.
-  # Public for Check, which bounds a fill by the casts these chunks render.
+  # Public for Check, which bounds a fill by the casts these chunks render, and for History, which
+  # tells which model each op's chunk leaves.
   @doc false
   @spec chunks(list(%{atom => any})) :: list({%{atom => any} | nil, list(%{atom => any})})
   def chunks(logical_ops) do
@@ -44,7 +45,11 @@ defmodule Hologram.Migration.Renderer do
   transaction, :tail after it commits - index builds on tables that already carry rows
   go concurrently, which PostgreSQL forbids inside a transaction. :added_columns names
   each column the transactional ops add, as the file leaves it, for the companion fill
-  that runs after them.
+  that runs after them. :created_rows names where the file leaves the rows of each create
+  backfill, which is what their log entries are written from at its end: the number its
+  :create_rows op carries, the :link column pointing at them, the :pairs_table joining them
+  to their source rows once the file widens that link and the :target_table holding them,
+  each nil when the file leaves none.
 
   A required column added without a backfill carries its declared default as one, and a
   column turning required carries it as its :fill, so what the rows that predate it
@@ -255,6 +260,16 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp fill_target(_op, _next_model), do: nil
+
+  # A relationship declares no default, so a column filled with one is an attribute's.
+  defp filled_member(op, mapping) do
+    {entity_type, entry} =
+      Enum.find(mapping, fn {_entity_type, entry} -> entry.table == op.table end)
+
+    %{source: {:attribute, name}} = Enum.find(entry.columns, &(&1.name == op.column))
+
+    {entity_type, name}
+  end
 
   defp filled_type(%{op: :add_attribute, type: type}, _next_model), do: type
 
@@ -488,7 +503,7 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp name_op(:rename_column, table, from, to) do
-    [%{op: :rename_column, table: table, from: from, to: to}]
+    [%{op: :rename_column, table: table, from: from, to: to, revisions: true}]
   end
 
   defp name_op(kind, _table, from, to), do: [%{op: kind, from: from, to: to}]
@@ -561,7 +576,7 @@ defmodule Hologram.Migration.Renderer do
   # tightens. Not with a type change in the same op - the default holds a new-type value
   # while the column still has the old type, so such a change meets its NULLs unfilled.
   # The op also names the column's companions as they stand here, which the filled rows'
-  # keys go into.
+  # keys go into, and the member, for a refusal of the default.
   defp put_declared_default(
          %{
            op: :alter_column,
@@ -575,7 +590,8 @@ defmodule Hologram.Migration.Renderer do
         Map.merge(op, %{
           default_held: default_held?(op, value, mapping),
           fill: value,
-          fill_companions: companions(mapping, op)
+          fill_companions: companions(mapping, op),
+          fill_member: filled_member(op, mapping)
         })
 
       :none ->
@@ -907,7 +923,7 @@ defmodule Hologram.Migration.Renderer do
 
     fill_op =
       op
-      |> fill_column_op(model, next_model, next_mapping, entry.table, column.name)
+      |> fill_op(model, next_model, next_mapping, entry.table, column.name)
       |> Map.put(:required, not definition.null)
 
     tighten_ops =
@@ -940,7 +956,7 @@ defmodule Hologram.Migration.Renderer do
 
     fill_op =
       op
-      |> fill_column_op(model, next_model, next_mapping, table, column)
+      |> fill_op(model, next_model, next_mapping, table, column)
       |> Map.merge(%{
         companions: companions(next_mapping, %{table: table, column: column}),
         required: true
@@ -964,9 +980,78 @@ defmodule Hologram.Migration.Renderer do
     {physical_ops, next_model}
   end
 
-  defp fill_column_op(op, model, next_model, mapping, table, column) do
-    [%{backfill: {:computed, value}, kind: kind, nulls_only: nulls_only}] =
-      Value.fills([op], model)
+  defp fill_op(op, model, next_model, mapping, table, column) do
+    case Value.fill(op, model) do
+      %{create: created} = fill ->
+        create_rows_op(op, fill, created, mapping, table, column)
+
+      fill ->
+        fill_column_op(op, fill, next_model, mapping, table, column)
+    end
+  end
+
+  # Each column of the rows made is a fill of the rows holding nil for the read back, which then
+  # asks about the new rows alone.
+  defp create_rows_op(
+         op,
+         fill,
+         %{columns: columns, target: target} = created,
+         mapping,
+         table,
+         ref
+       ) do
+    entry = Map.fetch!(mapping, target)
+    given = Enum.filter(columns, & &1.given)
+
+    %{
+      op: :create_rows,
+      table: table,
+      column: ref,
+      columns: Enum.map(columns, &created_column(&1, op, entry, mapping)),
+      entity: op.entity,
+      entry: entry,
+      enum_uses: Enum.flat_map(columns, &created_enum_uses(&1, op, target, mapping)),
+      fill_target: target,
+      given_sql:
+        if(created.skip_nil, do: render_created(%{created | columns: given}, op, mapping)),
+      line: op.line,
+      mapping: mapping,
+      member: op.name,
+      nulls_only: fill.nulls_only,
+      sort_keys:
+        columns
+        |> Enum.flat_map(&SQL.sort_keys(&1.value, op.entity, mapping))
+        |> Enum.uniq(),
+      sql: render_created(created, op, mapping)
+    }
+  end
+
+  defp created_column(%{kind: kind, member: {name, type, opts}}, op, entry, mapping) do
+    column = Enum.find(entry.columns, &(&1.source == {kind, name}))
+
+    %{
+      column: column.name,
+      companions: companions(mapping, %{table: entry.table, column: column.name}),
+      kind: kind,
+      max_bytes: op.created_max_bytes[name],
+      member: name,
+      nulls_only: true,
+      references: column.references,
+      required: opts[:optional] != true,
+      rules: if(kind == :attribute, do: opts, else: []),
+      table: entry.table,
+      type: type
+    }
+  end
+
+  defp created_enum_uses(%{kind: kind, member: member, value: value}, op, target, mapping) do
+    SQL.enum_uses(value, target, mapping, Value.fill_target(kind, member, op))
+  end
+
+  defp render_created(created, op, mapping), do: SQL.render_created(created, op.entity, mapping)
+
+  defp fill_column_op(op, fill, next_model, mapping, table, column) do
+    %{backfill: {:computed, value}, kind: kind, nulls_only: nulls_only} = fill
 
     {^kind, {_name, type, rules} = member} = Value.fill_member(op, next_model)
     target = Value.fill_target(kind, member, op)
@@ -1166,16 +1251,21 @@ defmodule Hologram.Migration.Renderer do
   # An index on a table born in this file builds inside the transaction - the table is
   # empty, so the build is instant and the file keeps its all-or-nothing shape. Born means
   # born by the index's position in the file: a table renamed away and recreated under its
-  # old name later in the file still holds its rows where the index meets it.
+  # old name later in the file still holds its rows where the index meets it, and a create
+  # backfill puts rows in the table, so an index below it is like one on a standing table.
   #
   # Any other index builds in the tail, after every op of the file has run, so it has to be
   # the index those ops leave: a rename after it renames the build itself - nothing stands
   # under the old name to rename yet - and a drop after it takes the build back.
   #
   # The added columns are the same: their companions fill after every op has run, so each
-  # is named as the file leaves it, and one the file drops again has nothing to fill.
+  # is named as the file leaves it, and one the file drops again has nothing to fill. So are
+  # the link and the target table of each create backfill, for the log entries of the rows
+  # it makes, and the join table a widening moves the link to. Its op has to know whether
+  # the link stays too: a source row whose link the file drops or widens is left unchanged,
+  # so it can't take a serial.
   defp walk_ops(physical_ops) do
-    initial = %{added: [], born: MapSet.new(), pending: [], transactional: []}
+    initial = %{added: [], born: MapSet.new(), created: [], pending: [], transactional: []}
     walked = Enum.reduce(physical_ops, initial, &walk_op/2)
 
     tail =
@@ -1185,10 +1275,22 @@ defmodule Hologram.Migration.Renderer do
 
     %{
       added_columns: Enum.reverse(walked.added),
+      created_rows: Enum.reverse(walked.created),
       tail: tail,
-      transactional: Enum.reverse(walked.transactional)
+      transactional:
+        walked.transactional
+        |> Enum.reverse()
+        |> Enum.map(&put_link_kept(&1, walked.created))
     }
   end
+
+  defp put_link_kept(%{op: :create_rows, number: number} = op, created_rows) do
+    created = Enum.find(created_rows, &(&1.number == number))
+
+    Map.put(op, :link_kept, created.link != nil)
+  end
+
+  defp put_link_kept(op, _created_rows), do: op
 
   defp walk_op(%{op: :add_column} = op, walked) do
     added = %{op: :add_column, table: op.table, column: op.column}
@@ -1209,7 +1311,12 @@ defmodule Hologram.Migration.Renderer do
   defp walk_op(%{op: :drop_column} = op, walked) do
     added = Enum.reject(walked.added, &(&1.table == op.table and &1.column == op.column))
 
-    %{keep_op(op, walked) | added: added}
+    created =
+      map_links(walked.created, fn link ->
+        if link.table == op.table and link.column == op.column, do: nil, else: link
+      end)
+
+    %{keep_op(op, walked) | added: added, created: created}
   end
 
   defp walk_op(%{op: :drop_index} = op, walked) do
@@ -1220,30 +1327,44 @@ defmodule Hologram.Migration.Renderer do
 
   # A dropped table takes its indexes with it, and the diff emits no drop for them.
   defp walk_op(%{op: :drop_table} = op, walked) do
+    created =
+      walked.created
+      |> map_links(&if(&1.table == op.table, do: nil, else: &1))
+      |> replace_created_table(op.table, nil)
+
     %{
       keep_op(op, walked)
       | added: Enum.reject(walked.added, &(&1.table == op.table)),
         born: MapSet.delete(walked.born, op.table),
+        created: created,
         pending: Enum.reject(walked.pending, &(&1.table == op.table))
     }
   end
 
-  # A sort key an earlier op of this file added is filled only after every op, so a fill ordering
-  # by it has it filled first. Named by the mapping of the fill's chunk, as the database stands
-  # there, since a later rename finds no column under the name the file ends with.
-  defp walk_op(%{op: :fill_column} = op, walked) do
-    fill_op = Map.drop(op, [:enum_uses, :mapping, :sort_keys])
+  # The target holds rows from here on, whatever the op finds to make when it applies.
+  defp walk_op(%{op: :create_rows} = op, walked) do
+    number = length(walked.created) + 1
 
-    case Enum.filter(op.sort_keys, &(&1 in walked.added)) do
-      [] ->
-        keep_op(fill_op, walked)
+    created = %{
+      link: %{column: op.column, table: op.table},
+      number: number,
+      pairs_table: nil,
+      target_table: op.entry.table
+    }
 
-      columns ->
-        companion_fill = %{op: :fill_companions, columns: columns, mapping: op.mapping}
+    kept =
+      op
+      |> Map.put(:number, number)
+      |> keep_fill(walked)
 
-        keep_op(fill_op, keep_op(companion_fill, walked))
-    end
+    %{
+      kept
+      | born: MapSet.delete(kept.born, op.entry.table),
+        created: [created | walked.created]
+    }
   end
+
+  defp walk_op(%{op: :fill_column} = op, walked), do: keep_fill(op, walked)
 
   defp walk_op(%{op: :rename_column} = op, walked) do
     pending =
@@ -1264,7 +1385,14 @@ defmodule Hologram.Migration.Renderer do
           added
       end)
 
-    %{keep_op(op, walked) | added: added, pending: pending}
+    created =
+      map_links(walked.created, fn link ->
+        if link.table == op.table and link.column == op.from,
+          do: %{link | column: op.to},
+          else: link
+      end)
+
+    %{keep_op(op, walked) | added: added, created: created, pending: pending}
   end
 
   defp walk_op(%{op: :rename_index} = op, walked) do
@@ -1290,17 +1418,70 @@ defmodule Hologram.Migration.Renderer do
 
     rename = &if(&1.table == op.from, do: %{&1 | table: op.to}, else: &1)
 
+    created =
+      walked.created
+      |> map_links(rename)
+      |> replace_created_table(op.from, op.to)
+
     %{
       keep_op(op, walked)
       | added: Enum.map(walked.added, rename),
         born: born,
+        created: created,
         pending: Enum.map(walked.pending, rename)
     }
   end
 
+  # The drop of the column comes after, and takes the link with it.
+  defp walk_op(%{op: :widen_to_many} = op, walked) do
+    created =
+      Enum.map(walked.created, fn created ->
+        if created.link == %{column: op.column, table: op.table},
+          do: %{created | pairs_table: op.join_table},
+          else: created
+      end)
+
+    %{keep_op(op, walked) | created: created}
+  end
+
   defp walk_op(op, walked), do: keep_op(op, walked)
 
+  # A sort key an earlier op of this file added is filled only after every op, so a fill ordering
+  # by it has it filled first. Named by the mapping of the fill's chunk, as the database stands
+  # there, since a later rename finds no column under the name the file ends with.
+  defp keep_fill(op, walked) do
+    fill_op = Map.drop(op, [:enum_uses, :mapping, :sort_keys])
+
+    case Enum.filter(op.sort_keys, &(&1 in walked.added)) do
+      [] ->
+        keep_op(fill_op, walked)
+
+      columns ->
+        companion_fill = %{op: :fill_companions, columns: columns, mapping: op.mapping}
+
+        keep_op(fill_op, keep_op(companion_fill, walked))
+    end
+  end
+
   defp keep_op(op, walked), do: %{walked | transactional: [op | walked.transactional]}
+
+  defp map_links(created_rows, fun) do
+    Enum.map(created_rows, fn created ->
+      %{created | link: created.link && fun.(created.link)}
+    end)
+  end
+
+  defp replace_created_table(created_rows, from, to) do
+    replace = &if(&1 == from, do: to, else: &1)
+
+    Enum.map(created_rows, fn created ->
+      %{
+        created
+        | pairs_table: replace.(created.pairs_table),
+          target_table: replace.(created.target_table)
+      }
+    end)
+  end
 
   defp term(model) do
     model

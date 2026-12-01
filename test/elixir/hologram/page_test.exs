@@ -4,6 +4,7 @@ defmodule Hologram.PageTest do
   import Hologram.Page
 
   alias Hologram.Component
+  alias Hologram.Component.Metadata
   alias Hologram.Server
   alias Hologram.Test.Fixtures.Page.Module1
   alias Hologram.Test.Fixtures.Page.Module17
@@ -405,6 +406,57 @@ defmodule Hologram.PageTest do
         """)
 
       assert module.__params__() == [{:b, :integer, []}]
+    end
+  end
+
+  describe "ready?/1" do
+    test "reads the vars of a page's template" do
+      {:module, module, _binary, _result} =
+        defmodule ReadyInTemplate do
+          use Hologram.Page
+
+          route "/hologram-test-fixtures-page-ready-in-template"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          @impl Page
+          def template do
+            ~HOLO"{%if ready?(:items)}ready{%else}not ready{/if}"
+          end
+        end
+
+      assert module.template().(%{}) == [[text: "ready"]]
+
+      assert module.template().(%{__hologram_unready__: %{items: true}}) == [[text: "not ready"]]
+    end
+  end
+
+  describe "ready?/2" do
+    test "reads the component struct in a page's action" do
+      {:module, module, _binary, _result} =
+        defmodule ReadyInAction do
+          use Hologram.Page
+
+          route "/hologram-test-fixtures-page-ready-in-action"
+
+          layout Hologram.Test.Fixtures.LayoutFixture
+
+          @impl Page
+          def action(:run, _params, component) do
+            put_state(component, :ready, ready?(component, :items))
+          end
+
+          @impl Page
+          def template do
+            ~HOLO""
+          end
+        end
+
+      assert module.action(:run, %{}, %Component{}).state == %{ready: true}
+
+      component = %Component{__meta__: %Metadata{unready: %{items: true}}}
+
+      assert module.action(:run, %{}, component).state == %{ready: false}
     end
   end
 

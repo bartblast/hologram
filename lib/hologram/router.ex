@@ -50,7 +50,6 @@ defmodule Hologram.Router do
   end
 
   post "/hologram/mutation" do
-    maybe_await_model()
     Controller.handle_mutation_request(conn)
   end
 
@@ -84,6 +83,10 @@ defmodule Hologram.Router do
     Controller.handle_sse_handshake_request(conn)
   end
 
+  post "/hologram/sync" do
+    Controller.handle_sync_request(conn)
+  end
+
   get "/hologram/websocket" do
     conn
     |> WebSockAdapter.upgrade(Connection, conn, timeout: 60_000)
@@ -104,7 +107,8 @@ defmodule Hologram.Router do
 
   # In dev, a save holds the data model until its live reload pass has compiled it (see
   # Hologram.LiveReload.await_model/0). The requests that can read the model wait for that here,
-  # before they open any transaction, rather than being refused by their first read of it.
+  # before they open any transaction, rather than being refused by their first read of it. A mutation
+  # request waits in the controller, once its body is read, since a save can come during the upload.
   defp maybe_await_model do
     if Hologram.env() == :dev, do: LiveReload.await_model()
 

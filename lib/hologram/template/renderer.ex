@@ -2,6 +2,7 @@ defmodule Hologram.Template.Renderer do
   @moduledoc false
 
   require Hologram.Query
+  require Logger
 
   alias Hologram.Assets.ChunkRegistry
   alias Hologram.Assets.PageDigestRegistry
@@ -25,6 +26,7 @@ defmodule Hologram.Template.Renderer do
   alias Hologram.Reflection
   alias Hologram.Router.Helpers, as: RouterHelpers
   alias Hologram.Server
+  alias Hologram.StaleModelError
   alias Hologram.Sync.Carry
   alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Rebuild
@@ -427,6 +429,7 @@ defmodule Hologram.Template.Renderer do
           page_params: %{param: "value"},
           sync_count_types: %{},
           sync_counts: %{},
+          sync_lazy_keys: %{},
           sync_log_id: "0123456789abcdef0123456789abcdef",
           sync_point: "1234",
           sync_rebuild_seq: 0,
@@ -446,6 +449,7 @@ defmodule Hologram.Template.Renderer do
             page_params: %{atom => any},
             sync_count_types: %{String.t() => [String.t()]},
             sync_counts: %{String.t() => integer},
+            sync_lazy_keys: %{String.t() => [any] | nil},
             sync_log_id: String.t() | nil,
             sync_point: String.t(),
             sync_rebuild_seq: non_neg_integer,
@@ -577,6 +581,7 @@ defmodule Hologram.Template.Renderer do
       page_params: params,
       sync_count_types: Carry.take_count_types(),
       sync_counts: Carry.take_counts(),
+      sync_lazy_keys: Carry.take_lazy_keys(),
       sync_log_id: FinalSeq.log_id(),
       sync_point: Integer.to_string(FinalSeq.current()),
       sync_rebuild_seq: Rebuild.seq(),
@@ -599,10 +604,10 @@ defmodule Hologram.Template.Renderer do
   row. On a build checking permissions on the client, the rows its type's rules read through
   relationships come with it.
 
-  Read the way a page reads the row it hands its components as `{Hologram, :user}`, for a stream
-  telling a tab that its session changed user, so the tab holds the new user's row before its
-  stream fills it. Called outside a render: it clears the rows the process gathered before it reads,
-  and takes the ones its read gathers.
+  Read the way a page reads the row it hands its components as `{Hologram, :user}`, for a stream or
+  a command's reply telling a tab that its session changed user, so the tab holds the new user's row
+  before its stream fills it. Called outside a render: it clears the rows the process gathered before
+  it reads, and takes the ones its read gathers.
   """
   @spec session_user_rows(Server.identity_id() | nil) :: map | nil
   def session_user_rows(user_id) do
@@ -613,6 +618,48 @@ defmodule Hologram.Template.Renderer do
          row when row != nil <- read_session_user(RoleGrant.user_entity(), id) do
       Carry.take(id)
     end
+  end
+
+  # The session user's row (see session_user_rows/1) for telling a tab that its session changed
+  # user, with the id of the log its numbers belong to. Both are read under one pin, so the id
+  # belongs to the limit the row was read under. With no row there's no id either. Both are nil when
+  # the row can't be read: a raise would keep the tab from hearing of the change. The tab then holds
+  # the row once its stream fills it or its next page carries it.
+  #
+  # Nor is it read for a tab of another model, which the given function answers: the row is spelled
+  # the way the current model names it, and that tab reads the old names, which only its sync
+  # translates to. Asked in here, since the current model's hash raises while a live reload holds
+  # the data model.
+  @doc false
+  @spec try_session_user_rows(Server.identity_id() | nil, (-> boolean)) ::
+          {map | nil, String.t() | nil}
+  def try_session_user_rows(user_id, of_current_model?) do
+    if of_current_model?.() do
+      FinalSeq.with_pinned(fn ->
+        user_rows = session_user_rows(user_id)
+
+        {user_rows, user_rows && FinalSeq.log_id()}
+      end)
+    else
+      {nil, nil}
+    end
+  rescue
+    # A live reload holds the data model, which is no failure.
+    StaleModelError ->
+      {nil, nil}
+
+    exception ->
+      Logger.warning(
+        "Hologram: reading the session user's row failed: " <> Exception.message(exception)
+      )
+
+      {nil, nil}
+  catch
+    # A database pool that's down exits rather than raises.
+    :exit, reason ->
+      Logger.warning("Hologram: reading the session user's row failed: " <> inspect(reason))
+
+      {nil, nil}
   end
 
   @doc """
@@ -640,12 +687,18 @@ defmodule Hologram.Template.Renderer do
   def render_tree({:component, module, props_dom, children_dom}, env, server_struct) do
     expanded_children_dom = expand_slots(children_dom, env.slots, env.slots_parent_module)
 
-    props =
+    given_props =
       props_dom
       |> cast_props(module)
       |> inject_props_from_context(module, env.context)
+
+    # A default is checked as declared, and its server-only values are replaced by placeholders
+    # only then, since the :values it has to be one of are declared the same way.
+    props =
+      given_props
       |> inject_default_prop_values(module)
       |> validate_props(module, env.parent_module)
+      |> strip_default_prop_values(given_props)
 
     key_scope = component_key_scope(explicit_key(props_dom), props, env.key_scope)
 
@@ -698,7 +751,11 @@ defmodule Hologram.Template.Renderer do
       validate_ref_tag(normalized_tag_name)
     end
 
-    render_tree({:element, normalized_tag_name, attrs_dom, children_dom}, env, server_struct)
+    render_tree(
+      {:element, normalized_tag_name, drop_prop_reads(attrs_dom), children_dom},
+      env,
+      server_struct
+    )
   end
 
   def render_tree({:dynamic_tag, {module}, props_dom, children_dom}, env, server_struct)
@@ -824,7 +881,7 @@ defmodule Hologram.Template.Renderer do
   end
 
   def render_tree({:expression, {value}}, _env, server_struct) do
-    {{:text, to_string(value)}, %{}, server_struct}
+    {{:text, stringify(value)}, %{}, server_struct}
   end
 
   # A loop's iteration renders into the children list the loop sits in, so the nodes it places
@@ -912,7 +969,7 @@ defmodule Hologram.Template.Renderer do
   @spec stringify_for_script_interpolation(any) :: String.t()
   def stringify_for_script_interpolation(value) do
     value
-    |> to_string()
+    |> stringify()
     |> String.replace(@script_text_escapable_chars, &Map.fetch!(@script_text_escapes, &1))
   end
 
@@ -940,12 +997,15 @@ defmodule Hologram.Template.Renderer do
   @spec stringify_for_style_interpolation(any) :: String.t()
   def stringify_for_style_interpolation(value) do
     value
-    |> to_string()
+    |> stringify()
     |> String.replace(@style_text_escapable_chars, &Map.fetch!(@style_text_escapes, &1))
   end
 
+  # The props the layout declaration spells out hold placeholders for their server-only values, like
+  # the page values merged over them.
   defp build_layout_props_dom(page_module, page_values) do
     page_module.__layout_props__()
+    |> Entity.strip_server_only_deep()
     |> Enum.into(%{cid: "layout"})
     |> Map.merge(page_values)
     |> Enum.map(fn {name, value} -> {to_string(name), [expression: {value}]} end)
@@ -953,6 +1013,7 @@ defmodule Hologram.Template.Renderer do
 
   defp cast_props(props_dom, module) do
     props_dom
+    |> drop_prop_reads()
     |> expand_prop_spreads()
     |> filter_allowed_props(module)
     |> Stream.map(&evaluate_prop_value/1)
@@ -1024,7 +1085,7 @@ defmodule Hologram.Template.Renderer do
   defp compose_attribute_name(key, name_prefix) do
     segment =
       key
-      |> to_string()
+      |> stringify()
       |> validate_spread_key()
       |> String.replace("_", "-")
 
@@ -1059,7 +1120,7 @@ defmodule Hologram.Template.Renderer do
   # as placeholders, as the browser computes it, so nothing computed from a server-only value
   # reaches the HTML.
   defp compute_derived(entries, module, props, state, computed, opts) do
-    DB.with_server_only_stripped(fn ->
+    Context.in_render(fn ->
       ComponentDerived.compute(entries, module, props, state, computed, opts)
     end)
   end
@@ -1105,6 +1166,18 @@ defmodule Hologram.Template.Renderer do
   defp derived_compute_opts(module) do
     [run_query: &run_query!(module, &1, &2, &3)]
   end
+
+  # An event with modifiers is a tuple of three as well.
+  defp drop_attribute_prop_reads({"$" <> _event, _value_dom, _modifiers} = attr_dom), do: attr_dom
+
+  defp drop_attribute_prop_reads({name_or_spread, value, _prop_reads}),
+    do: {name_or_spread, value}
+
+  defp drop_attribute_prop_reads(attr_dom), do: attr_dom
+
+  # What Hologram.Template.PropReads records tells which props aren't ready, which on the server they
+  # always are.
+  defp drop_prop_reads(attrs_dom), do: Enum.map(attrs_dom, &drop_attribute_prop_reads/1)
 
   # WARNING: must match the client renderer's #duplicateRefMessage (renderer.mjs).
   defp duplicate_ref_message(ref, first_module, second_module) do
@@ -1157,7 +1230,7 @@ defmodule Hologram.Template.Renderer do
         raise_phoenix_safe_tuple()
 
       {:expression, {value}} ->
-        to_string(value)
+        stringify(value)
     end)
   end
 
@@ -1203,7 +1276,7 @@ defmodule Hologram.Template.Renderer do
       |> Entity.strip_server_only_deep()
       |> Map.put(:__hologram_vars__, true)
 
-    DB.with_server_only_stripped(fn -> module.template().(marked_vars) end)
+    Context.in_render(fn -> module.template().(marked_vars) end)
   rescue
     error in KeyError ->
       case error do
@@ -1324,7 +1397,7 @@ defmodule Hologram.Template.Renderer do
     |> Enum.map(fn {key, entry_value} ->
       name =
         key
-        |> to_string()
+        |> stringify()
         |> validate_spread_key()
 
       {name, [expression: {entry_value}]}
@@ -2280,6 +2353,11 @@ defmodule Hologram.Template.Renderer do
       Carry.collect_count(module, name, term, result)
     end
 
+    # A lazy type's rows reach the client only through the queries reading them, so the client is
+    # told which ones this render answered in full, and with which rows, to answer them from those
+    # rows until its own subscription is ready.
+    Carry.collect_lazy_key(term, result)
+
     if read_term == term, do: result, else: included_as_asked(result, term)
   end
 
@@ -2303,6 +2381,27 @@ defmodule Hologram.Template.Renderer do
         :error -> acc
       end
     end)
+  end
+
+  # The text of a value a template prints. Elixir implements String.Chars for binaries, numbers and
+  # atoms itself. The implementation for any other value can be app code the render runs, so what it
+  # reads holds its server-only values as placeholders, as in the template.
+  defp stringify(value) when is_binary(value) or is_number(value) or is_atom(value) do
+    to_string(value)
+  end
+
+  defp stringify(value) do
+    Context.in_render(fn -> to_string(value) end)
+  end
+
+  # A prop the component was not given holds its default. Its server-only values are replaced by
+  # placeholders, like those of a prop a template passes, so neither the template, the derived
+  # functions nor init/3 read them.
+  defp strip_default_prop_values(props, given_props) do
+    props
+    |> Map.drop(Map.keys(given_props))
+    |> Entity.strip_server_only_deep()
+    |> Map.merge(given_props)
   end
 
   defp struct_key_part(%{__struct__: module}) when is_atom(module) do

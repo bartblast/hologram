@@ -5,7 +5,7 @@ defmodule Hologram.Sync.Frame do
   # events as their own chunk kinds rather than on a connection of their own, so a tab keeps one
   # stream and sync inherits its handshake, heartbeats and reconnect.
   #
-  # These five kinds carry JSON where every other chunk on that stream carries JavaScript source.
+  # These kinds carry JSON where every other chunk on that stream carries JavaScript source.
   # The others hand over arbitrary terms and need an encoder that can spell any of them - a delta
   # holds values a database stores, and paying ten times the bytes to say so, on the payload a
   # whole-app fill is mostly made of, buys nothing.
@@ -19,7 +19,13 @@ defmodule Hologram.Sync.Frame do
   alias Hologram.Sync.PackedIds
   alias Hologram.Sync.WireData
 
-  @protocol_version 2
+  @protocol_version 3
+
+  @type query_scope ::
+          {:count, String.t(), non_neg_integer, non_neg_integer | nil}
+          | {:held, %{String.t() => [String.t()]}, [map]}
+          | {:ready, String.t(), [String.t()], non_neg_integer | nil}
+          | {:refused, String.t(), :limit | :raised | :stale}
 
   @doc """
   Turns what a session worked out for one client into the deltas a frame carries.
@@ -226,6 +232,56 @@ defmodule Hologram.Sync.Frame do
   end
 
   @doc """
+  Builds the SSE event-stream chunk naming the session serving the client, by the token the
+  client's requests to it carry. It is the session's first frame, so a client hearing a new token
+  knows a new session serves it, one that knows nothing of what it asked the session before.
+  """
+  @spec encode_session_envelope(integer, String.t()) :: String.t()
+  def encode_session_envelope(id, token) do
+    payload = %{protocol_version: @protocol_version, token: token}
+
+    "event: sync_session\nid: #{id}\ndata: #{Jason.encode!(payload)}\n\n"
+  end
+
+  @doc """
+  Builds the SSE event-stream chunk telling a client where one of the lazy queries it subscribed to
+  stands, named by its key (see `Hologram.Sync.Carry.spell_query/1`), or which of the rows of lazy
+  types it presented it holds from here on.
+
+  `{:ready, key, ids, applied_seq}` says the client holds every row answering the query when it was
+  read, with the client's own batches up to the number in that answer - nil when none of them is or
+  the client has no replica. The rows it lacked are in the deltas frames just before. The ids are the
+  answer's rows, in its order: other rows the client holds can match the query too, and it doesn't
+  hold the ones a window skips, so it can't work the answer out from the rows it holds. The number
+  covers the ids, but not a row the client already held: a batch up to it may not have reached that
+  row yet.
+
+  `{:count, key, n, applied_seq}` is the answer to a counting query, read with the batches up to the
+  number in it.
+
+  `{:held, ids_by_label, links}` answers the rows a client presented, per entity type as the client
+  spelled its label: the ids of the ones its user may read, which get changes and drops from here on.
+  The links are the deltas adding each pair under or naming one of those rows, whose both ends the
+  session knows the client to hold. Any other pair naming one of those rows can be one removed while
+  the client wasn't told, so the client takes those out of its rows as it takes the links. It is sent
+  before the deltas telling what changed of those rows and of the ones the user may not read, which
+  state the sets of every row it names, and the links again under a number.
+
+  `{:refused, key, reason}` says the query isn't subscribed to: `:stale` for one this build doesn't
+  run as the client asked it, `:raised` for one that raised, and `:limit` for one past the number of
+  queries a session keeps open.
+  """
+  @spec encode_query_envelope(integer, query_scope) :: String.t()
+  def encode_query_envelope(id, scope) do
+    payload =
+      scope
+      |> query_payload()
+      |> Map.put(:protocol_version, @protocol_version)
+
+    "event: sync_query\nid: #{id}\ndata: #{Jason.encode!(payload)}\n\n"
+  end
+
+  @doc """
   Builds the SSE event-stream chunk telling a client to drop everything it holds, because what
   follows is the whole of what it may see rather than what changed.
 
@@ -294,8 +350,9 @@ defmodule Hologram.Sync.Frame do
   away over this would be throwing away what someone was doing to fix a mismatch they did not
   cause. A client of an older model is served through a lens where one can be built (see
   `Hologram.Sync.Lens`), so this goes to one only when its model changed in a way renaming can't give
-  back, the history doesn't know its model, or it reads a type this build doesn't sync or doesn't
-  say which it reads (see `Hologram.Sync.Handshake.check/1`).
+  back, the history doesn't know its model, it reads a type this build doesn't sync or doesn't
+  say which it reads, or it syncs a type lazily this build syncs whole or the other way round (see
+  `Hologram.Sync.Handshake.check/1`).
   """
   @spec encode_reload_envelope(integer, atom) :: String.t()
   def encode_reload_envelope(id, reason) do
@@ -459,6 +516,22 @@ defmodule Hologram.Sync.Frame do
     |> Map.new(fn {type, grouped} -> {type, Enum.map(grouped, &payload(op, &1))} end)
   end
 
+  # The type, the relationship and the row are spelled once for all the rows linked by them.
+  defp group_links(links) do
+    links
+    |> Enum.group_by(& &1.type)
+    |> Map.new(fn {type, of_type} ->
+      by_relationship =
+        of_type
+        |> Enum.group_by(& &1.data.relationship)
+        |> Map.new(fn {relationship, deltas} ->
+          {relationship, Enum.group_by(deltas, & &1.id, & &1.data.target_id)}
+        end)
+
+      {type, by_relationship}
+    end)
+  end
+
   # A tag is named only when there is one: a client reads a missing one as a server that says
   # nothing of whom it serves.
   defp maybe_put_identity_tag(payload, nil), do: payload
@@ -512,6 +585,22 @@ defmodule Hologram.Sync.Frame do
   defp payload(:unsync_entity, delta), do: delta.id
 
   defp payload(_op_carrying_id_beside_data, delta), do: Map.put(delta.data, :id, delta.id)
+
+  defp query_payload({:count, key, n, applied_seq}) do
+    %{applied_seq: applied_seq, key: key, n: n, scope: :count}
+  end
+
+  defp query_payload({:held, ids_by_label, links}) do
+    %{ids: ids_by_label, links: group_links(links), scope: :held}
+  end
+
+  defp query_payload({:ready, key, ids, applied_seq}) do
+    %{applied_seq: applied_seq, ids: ids, key: key, scope: :ready}
+  end
+
+  defp query_payload({:refused, key, reason}) do
+    %{key: key, reason: reason, scope: :refused}
+  end
 
   defp relationship(edge) do
     data = %{relationship: edge.relationship, target_id: edge.target_id}

@@ -1640,6 +1640,28 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ~s(Hologram: schema reconciliation dropped enum type "test_fixtures_entity_module4_c_$enum")
     end
 
+    test "removes the revision key of a column it drops and keeps the others" do
+      reconcile(reconcile_context([Module2]))
+      insert_module2_row(7, ~s('x'))
+
+      {:ok, _result} =
+        Connection.query(~s(UPDATE #{@module2_table} SET "$revisions" = '{"a": 1, "b": 2}'))
+
+      context =
+        [Module2]
+        |> reconcile_context()
+        |> update_in([:mapping, Module2, :columns], fn columns ->
+          Enum.reject(columns, &(&1.name == "b"))
+        end)
+
+      ExUnit.CaptureLog.capture_log(fn -> reconcile(context) end)
+
+      {:ok, %{rows: [[revisions]]}} =
+        Connection.query(~s(SELECT "$revisions" FROM #{@module2_table}))
+
+      assert revisions == %{"a" => 1}
+    end
+
     test "renames a join table standing under an old name, keeping its links" do
       context = reconcile_context([Module1, Module2, Module3])
       reconcile(context)

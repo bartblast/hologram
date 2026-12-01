@@ -47,7 +47,10 @@ defmodule Hologram.Sync.Catchup do
   # and not tens of thousands: a replay re-reads every row it names, so by a few thousand touched
   # rows it already costs what a resync costs, and unlike a resync it is unbounded. Where between
   # those the line falls is the policy part - the per-effect size and the kill threshold are not.
-  @default_gap_limit 5_000
+  @gap_limit 5_000
+
+  # Where the limits a test set are kept, see put_limits/1.
+  @limits_key {__MODULE__, :limits}
 
   # How many rows one frame carries. A frame holds whole rows rather than the log's fixed-size
   # entries, so its cost moves with what the app stores - 500 wide rows is megabytes where 500
@@ -57,16 +60,24 @@ defmodule Hologram.Sync.Catchup do
   #
   # A catch-up is worked through in chunks of this many effects, each claiming the place of its last
   # one, so a client cut off mid catch-up resumes after the chunks it got.
-  @default_rows_per_frame 500
+  @rows_per_frame 500
 
   @doc """
   Returns the most effects a replay will carry.
   """
   @spec gap_limit() :: pos_integer
-  def gap_limit do
-    :hologram
-    |> Application.get_env(:sync, [])
-    |> Keyword.get(:gap_limit, @default_gap_limit)
+  def gap_limit, do: limit(:gap_limit, @gap_limit)
+
+  @doc """
+  Sets the gap limit and the rows per frame for the whole node, in place of whatever was set before.
+  A limit not given has its fixed value, so an empty list goes back to both.
+
+  Only tests call it, to reach a limit with a few rows. The limits are kept for the node rather
+  than given to a session, so that they reach the sessions an SSE request starts on its own.
+  """
+  @spec put_limits(keyword) :: :ok
+  def put_limits(limits) do
+    :persistent_term.put(@limits_key, Keyword.validate!(limits, [:gap_limit, :rows_per_frame]))
   end
 
   @doc """
@@ -76,11 +87,7 @@ defmodule Hologram.Sync.Catchup do
   costs - and on a replay it is also the granularity a cut-off client resumes at.
   """
   @spec rows_per_frame() :: pos_integer
-  def rows_per_frame do
-    :hologram
-    |> Application.get_env(:sync, [])
-    |> Keyword.get(:rows_per_frame, @default_rows_per_frame)
-  end
+  def rows_per_frame, do: limit(:rows_per_frame, @rows_per_frame)
 
   @doc """
   Returns whether a client coming back with the given cursor can be caught up, answering `:ok`, or
@@ -115,7 +122,7 @@ defmodule Hologram.Sync.Catchup do
   Returns the effects written since the given cursor, in seq order and without their payloads (see
   `Hologram.DB.Oplog.read_after/2`) - or why everything must be sent again: a cursor judged under
   rules other than the given policy hash's (see `Hologram.Policy.cursor_hash/0`), one filled with
-  entity types other than the given types hash's (see `Hologram.Sync.Cursor.types_hash/3`), and one
+  entity types other than the given types hash's (see `Hologram.Sync.Cursor.types_hash/4`), and one
   naming a rebuild before the given one (see `Hologram.Sync.Rebuild.seq/0`), among the reasons.
 
   What comes back names WHICH rows moved, never what they now hold - the values come from reading
@@ -191,7 +198,7 @@ defmodule Hologram.Sync.Catchup do
   # A client filled before a deploy changed which types sync sends holds none of a type added since,
   # and nothing in the log says so - the rows were always there, the client was just never sent
   # them. Only filling it again does. The same goes for one filled under another model, whose rows a
-  # migration can have changed at rest (see `Hologram.Sync.Cursor.types_hash/3`).
+  # migration can have changed at rest (see `Hologram.Sync.Cursor.types_hash/4`).
   defp check_types(types_hash, types_hash), do: :ok
 
   defp check_types(_cursor_types_hash, _types_hash), do: {:full_resync, :synced_types}
@@ -214,5 +221,11 @@ defmodule Hologram.Sync.Catchup do
       :error -> {:full_resync, :cursor}
       decoded -> decoded
     end
+  end
+
+  defp limit(name, fixed) do
+    @limits_key
+    |> :persistent_term.get([])
+    |> Keyword.get(name, fixed)
   end
 end

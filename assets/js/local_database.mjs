@@ -30,6 +30,9 @@ const CARRIED_COUNT_KEYS_LENGTH_LIMIT = 4_000_000;
 // storage on unload is lost whole.
 const SAVED_COUNT_KEYS_LENGTH_LIMIT = 256_000;
 
+// How much text the last ready answers one page snapshot saves may add up to, for the same reason.
+const SAVED_ANSWERS_LENGTH_LIMIT = 256_000;
+
 // What a put spells a row the client's own batch created with, beside its data (see
 // Hologram.Sync.Frame.put_entity/3).
 const OWN = "$own";
@@ -108,6 +111,9 @@ export default class LocalDatabase {
   // (see `filings`). A reset leaves it: a reset adds no id, and whatever is filed after one moves it.
   static #filings = 0;
 
+  // How many times anything was taken out of here, for `changes`. A reset counts too.
+  static #removals = 0;
+
   // The rows held on an earlier word of the server's - a page render's, or a stream's from before
   // a resync - until this fill confirms them. What is still here when the fill declares itself
   // complete was never the client's to hold, or is no longer: a grant revoked between a render
@@ -127,6 +133,50 @@ export default class LocalDatabase {
   static #syncedAll = false;
 
   static #syncedTypes = new Set();
+
+  // The bundle's lazy types (Hologram.sync.lazyTypes) as a set, with the list it was made from.
+  static #lazy = {list: null, set: new Set()};
+
+  // The lazy queries this tab knows of, by key (the spelling of the query, see
+  // QuerySpelling.spell), each with its state. A query reading a lazy type can't be answered from
+  // whatever rows of the type are held, since the client holds only the rows its queries loaded.
+  // A carried query is one a page's render answered in full: the rows it read came with the page,
+  // so they are the whole answer until the query's own subscription is ready. Each holds the ids
+  // of the rows it was answered with, in order (rootIds), or null for a count, and the number of the
+  // last of this client's own batches the server read that answer with (appliedSeq), or null for none
+  // or one that isn't known.
+  //
+  // The rows whose place in the answer this client's own batches changed past that are kept with it
+  // (own, the id of each with the set of the batches that changed it): the ids know nothing
+  // of them. They outlive the overlay, since a batch's answer and its rows can come before the ids read
+  // with it do. A row goes once ids read with all its batches come, or they are let go of unconfirmed.
+  // All the batches those places were told with are kept beside them the same way (ownBatches), since
+  // one that changed no place can have made or deleted a row another's change is judged by.
+  //
+  // Not stored and not part of the identity's rows: a refill keeps it, since the rows the render
+  // carried stay held, and a reset wipes it with them.
+  static #queries = new Map();
+
+  // The last ready answer of each derived field reading a lazy type, by the field's slot (see
+  // DataLayer.answerDerivedQuery): the key of the query it answered and that query's term, with
+  // the ids of the rows it answered with (rootIds), or the number for a count. A field whose
+  // current query isn't ready shows it, read over the held rows of those ids, so a row deleted
+  // since leaves it. Wiped by a reset with the rows and by a page mount, kept by a refill. A page
+  // restored from its snapshot starts with the ones the snapshot saved.
+  static #answers = new Map();
+
+  // The ones of a page being restored from its snapshot, until it mounts and they take the place of
+  // the left page's. Null with none being restored. Wiped as #answers is.
+  static #restoredAnswers = null;
+
+  // The numbers the server counted for the lazy count queries this tab subscribes to, by key. Each
+  // is kept current over the stream, so it comes before one a page's render carried (syncCounts).
+  static #liveCounts = new Map();
+
+  // The rows of lazy types held since before a refill (see #carried), which are presented to the
+  // session with no number. The log their numbers come from can be another one by now, and an equal
+  // number there would have the session take an old row for the current one.
+  static #refilled = new Set();
 
   // type -> relationship -> source id -> Set of the ids its stored set names and the set held here
   // doesn't: a set a page filed is kept in a tab that leads from the store when the store isn't
@@ -223,6 +273,10 @@ export default class LocalDatabase {
     for (const [type, table] of Object.entries(LocalDatabase.#tables)) {
       for (const id of Object.keys(table)) {
         LocalDatabase.markCarried(type, id);
+
+        if (LocalDatabase.isLazyType(type)) {
+          LocalDatabase.markRefilled(type, id);
+        }
       }
     }
 
@@ -252,8 +306,176 @@ export default class LocalDatabase {
     LocalDatabase.#trimCounts(new Set(Object.keys(counts)));
   }
 
+  // Marks the given lazy queries carried, the ones a page's render answered in full, given as
+  // key -> the ids of the rows the render answered it with, in order, or null for a count. A live
+  // count from before goes, since the render's is the newer.
+  static carryQueries(queries) {
+    for (const [key, rootIds] of Object.entries(queries)) {
+      LocalDatabase.#liveCounts.delete(key);
+
+      LocalDatabase.#queries.set(key, {
+        appliedSeq: null,
+        own: LocalDatabase.#queries.get(key)?.own ?? new Map(),
+        ownBatches: LocalDatabase.#queries.get(key)?.ownBatches ?? new Set(),
+        rootIds: rootIds ?? null,
+        state: "carried",
+      });
+    }
+  }
+
+  // Forgets the lazy query under the given key and its answer.
+  static dropQuery(key) {
+    LocalDatabase.#dropCounts(key);
+    LocalDatabase.#queries.delete(key);
+  }
+
+  // The live count of the lazy query under the given key, or null when there is none.
+  static liveCount(key) {
+    return LocalDatabase.#liveCounts.get(key) ?? null;
+  }
+
+  // Takes the number the server counted for the lazy query under the given key.
+  static putLiveCount(key, count) {
+    LocalDatabase.#liveCounts.set(key, count);
+  }
+
+  // Marks the given lazy query stale: the server no longer answers it, so its answer isn't kept
+  // current from here on.
+  static staleQuery(key) {
+    LocalDatabase.#dropCounts(key);
+
+    LocalDatabase.#queries.set(key, {
+      appliedSeq: null,
+      own: LocalDatabase.#queries.get(key)?.own ?? new Map(),
+      ownBatches: LocalDatabase.#queries.get(key)?.ownBatches ?? new Set(),
+      rootIds: LocalDatabase.queryRootIds(key),
+      state: "stale",
+    });
+  }
+
+  // Notes the rows whose places in the answer to the lazy query under the given key this client's own
+  // batches changed (see #queries), given as id -> the batches that changed the row's, and all the
+  // batches they were told with.
+  static noteOwnRows(key, changes, told = []) {
+    const {own, ownBatches} = LocalDatabase.#queries.get(key);
+
+    for (const batch of told) {
+      ownBatches.add(batch);
+    }
+
+    for (const [id, batches] of changes) {
+      own.set(id, new Set([...(own.get(id) ?? []), ...batches]));
+    }
+  }
+
+  // The ids of the rows whose place in the answer to the lazy query under the given key this client's
+  // own batches changed, where the query's root ids don't cover it (see #queries).
+  static queryOwnIds(key) {
+    const own = LocalDatabase.#queries.get(key)?.own ?? new Map();
+
+    return new Set(
+      [...own.keys()].filter((id) =>
+        [...own.get(id)].some(LocalDatabase.#stands),
+      ),
+    );
+  }
+
+  // The batches the rows' places were told with, the ones that changed none of them among them.
+  static queryOwnBatches(key) {
+    const batches = LocalDatabase.#queries.get(key)?.ownBatches ?? [];
+
+    return [...batches].filter(LocalDatabase.#stands);
+  }
+
+  // What noteOwnRows was last told from for the answer of the given lazy query, as noteOwnBasis took
+  // it, or null when it wasn't since the answer came.
+  static ownBasis(key) {
+    return LocalDatabase.#queries.get(key)?.ownBasis ?? null;
+  }
+
+  static noteOwnBasis(key, basis) {
+    LocalDatabase.#queries.get(key).ownBasis = basis;
+  }
+
+  // Marks the given lazy query ready: the server read it with this client's own batches up to the
+  // given number, or null for none, and it was answered with the rows of the given ids, in order.
+  static readyQuery(key, rootIds, appliedSeq) {
+    const query = LocalDatabase.#queries.get(key);
+
+    LocalDatabase.#queries.set(key, {
+      appliedSeq,
+      own: LocalDatabase.#uncoveredOwn(query?.own ?? new Map(), appliedSeq),
+      ownBatches: LocalDatabase.#uncovered(query?.ownBatches ?? [], appliedSeq),
+      rootIds,
+      state: "ready",
+    });
+  }
+
+  // This client's own pending batches holding a write of any of the given types that the root ids of
+  // the lazy query under the given key don't cover, in the order they were made.
+  static uncoveredBatches(key, types) {
+    const appliedSeq = LocalDatabase.queryAppliedSeq(key);
+
+    return Overlay.batchesOf(types).filter(
+      (batch) => !LocalDatabase.#covers(appliedSeq, batch),
+    );
+  }
+
+  // The last ready answer kept for the given field slot, or null (see #answers).
+  static keptAnswer(slot) {
+    return LocalDatabase.#answers.get(slot) ?? null;
+  }
+
+  // Keeps the given ready answer as the given field slot's last one (see #answers).
+  static keepAnswer(slot, answer) {
+    LocalDatabase.#answers.set(slot, answer);
+  }
+
+  // The ids of the rows the lazy query under the given key was answered with, in order, or null
+  // when they aren't known.
+  static queryRootIds(key) {
+    return LocalDatabase.#queries.get(key)?.rootIds ?? null;
+  }
+
+  // The number of the last of this client's own batches the server read the lazy query under the
+  // given key with, or null for none or one that isn't known.
+  static queryAppliedSeq(key) {
+    return LocalDatabase.#queries.get(key)?.appliedSeq ?? null;
+  }
+
+  // Whether the lazy query under the given key is answered by its root ids (see #queries).
+  static isQueryAnswered(key) {
+    return ["carried", "ready"].includes(LocalDatabase.queryState(key));
+  }
+
+  // The state of the lazy query under the given key, or null for one this tab knows nothing of.
+  static queryState(key) {
+    return LocalDatabase.#queries.get(key)?.state ?? null;
+  }
+
+  // The last ready answers of the page on screen, or of the one being restored, as [slot, answer],
+  // the form a page snapshot stores them in (see #answers). One that doesn't fit is left out.
+  static answerEntries() {
+    const answers = LocalDatabase.#restoredAnswers ?? LocalDatabase.#answers;
+    let length = 0;
+
+    return [...answers].filter(([slot, answer]) => {
+      const answerLength = LocalDatabase.#answerLength(slot, answer);
+
+      if (length + answerLength > SAVED_ANSWERS_LENGTH_LIMIT) {
+        return false;
+      }
+
+      length += answerLength;
+
+      return true;
+    });
+  }
+
   // The given carried counts that are still held and that the client can't count yet, as
-  // [key, number, types or null], the form a page snapshot stores them in.
+  // [key, number, types or null], the form a page snapshot stores them in. Not the ones that read a
+  // lazy type, which come back as the last ready answers of their fields (see answerEntries): one
+  // brought back as carried would pass for an answer to the query as it stands.
   static countEntries(keys) {
     const entries = [];
     let length = 0;
@@ -261,6 +483,7 @@ export default class LocalDatabase {
     for (const key of keys) {
       if (
         !Object.hasOwn(LocalDatabase.syncCounts, key) ||
+        LocalDatabase.#readsLazyType(LocalDatabase.syncCountTypes[key]) ||
         LocalDatabase.countsLocally(key)
       ) {
         continue;
@@ -283,13 +506,48 @@ export default class LocalDatabase {
   }
 
   // Whether the client counts the query under the given key for itself: it holds every row of each
-  // type the query reads, or everything. A count carried with no types waits for everything.
+  // type the query reads, or everything, and none of them is lazy. A count carried with no types
+  // waits for everything, and never counts locally while the bundle declares a lazy type.
   static countsLocally(key) {
     return LocalDatabase.#isCountable(LocalDatabase.syncCountTypes[key]);
   }
 
   static deleteFact(type, relationship, sourceId, targetId) {
+    LocalDatabase.#removals += 1;
+
     LocalDatabase.#facts[type]?.[relationship]?.[sourceId]?.delete(targetId);
+  }
+
+  // Drops the last ready answer kept for the given field slot (see #answers).
+  static dropAnswer(slot) {
+    LocalDatabase.#answers.delete(slot);
+  }
+
+  // Drops the last ready answers kept for any but the given field slots (see #answers).
+  static keepAnswersOf(slots) {
+    for (const slot of LocalDatabase.#answers.keys()) {
+      if (!slots.has(slot)) {
+        LocalDatabase.#answers.delete(slot);
+      }
+    }
+  }
+
+  // Drops every last ready answer kept, and the ones of a page being restored (see #answers).
+  static dropAnswers() {
+    LocalDatabase.#answers = new Map();
+    LocalDatabase.#restoredAnswers = null;
+  }
+
+  // A page is being restored, with the last ready answers its snapshot saved, in the form
+  // answerEntries gives them. They are kept aside until the page mounts (see mountAnswers).
+  static restoreAnswers(entries) {
+    LocalDatabase.#restoredAnswers = new Map(entries);
+  }
+
+  // The page being restored mounts: its last ready answers take the place of the left page's.
+  static mountAnswers() {
+    LocalDatabase.#answers = LocalDatabase.#restoredAnswers ?? new Map();
+    LocalDatabase.#restoredAnswers = null;
   }
 
   // A number counted for one user must never answer for another.
@@ -330,7 +588,10 @@ export default class LocalDatabase {
   // none and queues each pair to be taken out of the stored set alone (see
   // `takeStoredFactRemovals`). The holder held here can come from a page older than its stored
   // record, and such a pair is no reason to write it over that record.
-  static deleteFactsNaming(type, ids, {writeHolders = true} = {}) {
+  //
+  // The pairs of `kept`, as holder type -> relationship -> holder id -> a list of target ids, stay,
+  // in the stored sets too.
+  static deleteFactsNaming(type, ids, {kept = {}, writeHolders = true} = {}) {
     if (ids.size === 0) {
       return [];
     }
@@ -344,9 +605,14 @@ export default class LocalDatabase {
         // Read through the set rather than through the dropped ids, which can be many more than
         // a set holds.
         for (const name of names) {
+          const keptIds = new Set(kept[holderType]?.[name]?.[holderId]);
+
+          const isDropped = (targetId) =>
+            ids.has(targetId) && !keptIds.has(targetId);
+
           const named = Array.from(
             LocalDatabase.baseTargetIds(holderType, name, holderId),
-          ).filter((targetId) => ids.has(targetId));
+          ).filter(isDropped);
 
           for (const targetId of named) {
             LocalDatabase.deleteFact(holderType, name, holderId, targetId);
@@ -357,7 +623,7 @@ export default class LocalDatabase {
             holderType,
             name,
             holderId,
-            ids,
+            isDropped,
             writeHolders ? [] : named,
           );
         }
@@ -379,6 +645,8 @@ export default class LocalDatabase {
   // A row leaving takes its relationship facts with it - the pairs it was the source of say
   // nothing once there is no row to read them from.
   static deleteRow(type, id) {
+    LocalDatabase.#removals += 1;
+
     const table = LocalDatabase.#tables[type];
 
     if (table) {
@@ -686,6 +954,12 @@ export default class LocalDatabase {
     return LocalDatabase.#filings;
   }
 
+  // Answers a value that differs whenever a row or a pair was filed or taken out since, so a caller
+  // that worked something out from the rows can tell whether they still stand.
+  static changes() {
+    return `${LocalDatabase.#filings} ${LocalDatabase.#removals}`;
+  }
+
   // Every READ passes through the overlay, so what a query, a policy check or an action sees is
   // the row as this client last left it - its own unsent writes folded over what the server sent.
   // With nothing pending each of these hands back exactly what the base one does, same object
@@ -747,6 +1021,11 @@ export default class LocalDatabase {
     return ids;
   }
 
+  // The types the bundle declares lazy.
+  static lazyTypes() {
+    return [...LocalDatabase.#lazyTypes()];
+  }
+
   // The id of the log the numbers held come from, or null while it isn't known.
   static logId() {
     return LocalDatabase.#logId;
@@ -756,8 +1035,43 @@ export default class LocalDatabase {
     return LocalDatabase.#syncedAll;
   }
 
+  // Whether the bundle declares the given entity type lazy (`sync_mode: :lazy`). No marker makes
+  // such a type whole: the client holds only the rows its queries loaded, so a sweep or a count
+  // over it would take part of the type for all of it.
+  static isLazyType(type) {
+    return LocalDatabase.#lazyTypes().has(type);
+  }
+
   static isTypeSynced(type) {
-    return LocalDatabase.#syncedAll || LocalDatabase.#syncedTypes.has(type);
+    return (
+      !LocalDatabase.isLazyType(type) &&
+      (LocalDatabase.#syncedAll || LocalDatabase.#syncedTypes.has(type))
+    );
+  }
+
+  // Whether the given entity type has been marked complete since this client last changed identity. A
+  // refill doesn't take that back, since it keeps the rows held.
+  static wasTypeSynced(type) {
+    return (
+      !LocalDatabase.isLazyType(type) &&
+      (LocalDatabase.#everSyncedAll || LocalDatabase.#everSyncedTypes.has(type))
+    );
+  }
+
+  // Whether the given types are the ones the bundle declares lazy.
+  static declaresLazyTypes(types) {
+    const declared = LocalDatabase.#lazyTypes();
+    const given = new Set(types);
+
+    return (
+      given.size === declared.size &&
+      [...given].every((type) => declared.has(type))
+    );
+  }
+
+  // Whether the bundle declares any entity type lazy.
+  static hasLazyTypes() {
+    return LocalDatabase.#lazyTypes().size > 0;
   }
 
   // Everything marked complete so far, as one value: whether all of it is, and which types are.
@@ -779,6 +1093,61 @@ export default class LocalDatabase {
     );
   }
 
+  // Whether the given row is held only on an earlier word of the server's (see #carried).
+  static isCarried(type, id) {
+    return LocalDatabase.#carried.has(`${type}${SEPARATOR}${id}`);
+  }
+
+  // Whether the given row is held since before a refill (see #refilled).
+  static isRefilled(type, id) {
+    return LocalDatabase.#refilled.has(`${type}${SEPARATOR}${id}`);
+  }
+
+  // The held rows of lazy types, as a list of [type, id].
+  static lazyRows() {
+    return [...LocalDatabase.#lazyTypes()].flatMap((type) =>
+      Object.keys(LocalDatabase.baseTable(type)).map((id) => [type, id]),
+    );
+  }
+
+  // Those of them held on an earlier word of the server's than its session's (see #carried).
+  static carriedLazyRows() {
+    return LocalDatabase.carriedEntries().filter(
+      ([type, id]) =>
+        LocalDatabase.isLazyType(type) &&
+        LocalDatabase.baseRow(type, id) !== null,
+    );
+  }
+
+  // The number of the version of the given row this client holds, as its digits, for the session to
+  // compare with the current one, or null when it isn't known. It's the number its last update was
+  // given, or its creation for a row never updated: the highest one known, which can still be
+  // waiting beside the row (see #waiting).
+  static presentedSeq(type, id) {
+    if (LocalDatabase.isRefilled(type, id)) {
+      return null;
+    }
+
+    const row = LocalDatabase.baseRow(type, id);
+    const entry = LocalDatabase.#waiting[type]?.[id];
+
+    for (const field of ["server_updated_seq", "server_created_seq"]) {
+      const numbers = [
+        row?.[field],
+        entry?.numbers[field],
+        entry?.shown?.[field],
+      ]
+        .filter((number) => number !== null && number !== undefined)
+        .map((number) => BigInt(number));
+
+      if (numbers.length > 0) {
+        return String(numbers.reduce((a, b) => (a > b ? a : b)));
+      }
+    }
+
+    return null;
+  }
+
   static markCarried(type, id) {
     LocalDatabase.#carried.add(`${type}${SEPARATOR}${id}`);
   }
@@ -792,8 +1161,14 @@ export default class LocalDatabase {
     LocalDatabase.markCarried(type, id);
   }
 
+  // A row held since before a refill, in this tab or in the one that handed it over.
+  static markRefilled(type, id) {
+    LocalDatabase.#refilled.add(`${type}${SEPARATOR}${id}`);
+  }
+
   static unmarkCarried(type, id) {
     LocalDatabase.#carried.delete(`${type}${SEPARATOR}${id}`);
+    LocalDatabase.#refilled.delete(`${type}${SEPARATOR}${id}`);
   }
 
   // The whole-pot marker is what makes a carried row's absence mean something: the fill is
@@ -815,16 +1190,23 @@ export default class LocalDatabase {
     LocalDatabase.#everSyncedAll = true;
 
     // A row still recorded is one its session will judge, or one of a type sync doesn't send. It
-    // stays as the answer filed it.
+    // stays as the answer filed it. A lazy one stays carried: its batch can be one the session
+    // started past, with no fill of the type to have read it, so it is presented to the session.
     for (const key of LocalDatabase.#promotedSeqs.keys()) {
-      LocalDatabase.#carried.delete(key);
+      if (!LocalDatabase.isLazyType(key.slice(0, key.indexOf(SEPARATOR)))) {
+        LocalDatabase.#carried.delete(key);
+      }
     }
 
     LocalDatabase.#promotedSeqs = new Map();
 
     // This marker also ends a catch-up, whose store was never cleared, so a pair naming a swept row
     // can be stored. Only the pair leaves it, as for a row dropped by id (see Deltas.apply).
-    const swept = LocalDatabase.#sweepCarried(() => true);
+    //
+    // A lazy row is left: the fill never sends a lazy type, so its absence says nothing.
+    const swept = LocalDatabase.#sweepCarried(
+      (type) => !LocalDatabase.isLazyType(type),
+    );
 
     for (const [type, ids] of swept) {
       LocalDatabase.deleteFactsNaming(type, ids, {writeHolders: false});
@@ -838,6 +1220,7 @@ export default class LocalDatabase {
   // browser was away.
   //
   // Only for a type marked for the first time, for the same reason the whole pot's is swept once.
+  // Never for a lazy type, which the fill never sends.
   //
   // `appliedSeq` is how far this client's batches are in what the fill read of the types, which
   // settles the rows answers filed meanwhile (see #settlePromoted). A row taken away leaves the
@@ -845,7 +1228,11 @@ export default class LocalDatabase {
   // which storing keeps.
   static markTypesSynced(types, appliedSeq = null) {
     const marked = new Set(
-      types.filter((type) => !LocalDatabase.#syncedTypes.has(type)),
+      types.filter(
+        (type) =>
+          !LocalDatabase.#syncedTypes.has(type) &&
+          !LocalDatabase.isLazyType(type),
+      ),
     );
 
     for (const type of marked) {
@@ -1137,6 +1524,66 @@ export default class LocalDatabase {
     LocalDatabase.#fileFinal();
   }
 
+  // The given store records without the rows of the given types and the pairs naming them, which
+  // is what a page load leaves of the rows a type stored before the bundle declared it lazy (see
+  // Durability.restore): the fill no longer sends the type, so nothing would ever sweep them, nor
+  // the pairs, which the fill no longer keeps current either. Answers the records kept, the
+  // [type, id] of each one taken away, and the kept records that lost a pair, to store again.
+  static withoutStoredTypes(records, types) {
+    if (types.size === 0) {
+      return {kept: records, removed: [], rewritten: []};
+    }
+
+    const naming = new Map();
+
+    for (const type of types) {
+      for (const [holderType, names] of LocalDatabase.#setsNaming(type)) {
+        if (!naming.has(holderType)) {
+          naming.set(holderType, new Set());
+        }
+
+        for (const name of names) {
+          naming.get(holderType).add(name);
+        }
+      }
+    }
+
+    const kept = [];
+    const removed = [];
+    const rewritten = [];
+
+    for (const record of records) {
+      if (types.has(record.type)) {
+        removed.push([record.type, record.id]);
+
+        continue;
+      }
+
+      const names = naming.get(record.type);
+      const facts = record.facts ?? {};
+
+      if (
+        names === undefined ||
+        !Object.keys(facts).some((name) => names.has(name))
+      ) {
+        kept.push(record);
+
+        continue;
+      }
+
+      const copy = Object.assign({}, record, {
+        facts: Object.fromEntries(
+          Object.entries(facts).filter(([name]) => !names.has(name)),
+        ),
+      });
+
+      kept.push(copy);
+      rewritten.push(copy);
+    }
+
+    return {kept, removed, rewritten};
+  }
+
   // Files a row the store holds as the store holds it, over anything held under its id, with the
   // numbers the store says it waits for - what a tab taking up the store's place does with each of
   // its rows (see Tabs.#takeStore), after `takeStoredFinal`, and `restore` with each one that goes
@@ -1246,13 +1693,19 @@ export default class LocalDatabase {
     LocalDatabase.#everSyncedAll = false;
     LocalDatabase.#everSyncedTypes = new Set();
     LocalDatabase.#carried = new Set();
+    LocalDatabase.#answers = new Map();
     LocalDatabase.#carriedLogId = null;
     LocalDatabase.#carriedPoint = null;
     LocalDatabase.#carriedRebuildSeq = null;
     LocalDatabase.#facts = {};
     LocalDatabase.#finalSeq = null;
+    LocalDatabase.#liveCounts = new Map();
     LocalDatabase.#logId = null;
     LocalDatabase.#promotedSeqs = new Map();
+    LocalDatabase.#queries = new Map();
+    LocalDatabase.#refilled = new Set();
+    LocalDatabase.#removals += 1;
+    LocalDatabase.#restoredAnswers = null;
     LocalDatabase.#storedFactRemovals = [];
     LocalDatabase.#storedOnlyFacts = {};
     LocalDatabase.#syncedAll = false;
@@ -1260,6 +1713,15 @@ export default class LocalDatabase {
     LocalDatabase.#tables = {};
     LocalDatabase.#typeFinalSeqs = {};
     LocalDatabase.#waiting = {};
+  }
+
+  // About how much text the given last ready answer takes in a page snapshot: its slot, its key, its
+  // term, which spells about as long as the key, and its ids.
+  static #answerLength(slot, {key, rootIds = []}) {
+    return rootIds.reduce(
+      (length, id) => length + String(id).length,
+      slot.length + key.length * 2,
+    );
   }
 
   // Whether the given stored place, in the log with the given id, can be past the point the held
@@ -1295,6 +1757,48 @@ export default class LocalDatabase {
     }
 
     return copy;
+  }
+
+  // Whether the server had applied the given batch when it had applied this client's own batches up to
+  // the given number. A batch with no number has not been sent.
+  static #covers(appliedSeq, batch) {
+    return (
+      Number.isInteger(appliedSeq) &&
+      batch.seq !== null &&
+      batch.seq <= appliedSeq
+    );
+  }
+
+  // Whether what the given batch wrote can show: it is pending, or confirmed and in the base rows.
+  static #stands(batch) {
+    return batch.promoted || Overlay.holds(batch);
+  }
+
+  // The given batches without the ones the given number covers and the ones whose writes don't show.
+  static #uncovered(batches, appliedSeq) {
+    return new Set(
+      [...batches].filter(
+        (batch) =>
+          LocalDatabase.#stands(batch) &&
+          !LocalDatabase.#covers(appliedSeq, batch),
+      ),
+    );
+  }
+
+  // The given own rows (see #queries) without the batches the given number covers and the ones whose
+  // writes don't show, and without the rows left with none.
+  static #uncoveredOwn(own, appliedSeq) {
+    const left = new Map();
+
+    for (const [id, batches] of own) {
+      const uncovered = LocalDatabase.#uncovered(batches, appliedSeq);
+
+      if (uncovered.size > 0) {
+        left.set(id, uncovered);
+      }
+    }
+
+    return left;
   }
 
   // The points a fill's markers gave their types go once the fill is over, or another starts: the
@@ -1343,12 +1847,46 @@ export default class LocalDatabase {
     delete LocalDatabase.syncCountTypes[key];
   }
 
+  // A count reading a lazy type is never countable: the client holds only part of the type.
   static #isCountable(types) {
     return (
-      LocalDatabase.#syncedAll ||
-      (types !== undefined &&
-        types.every((type) => LocalDatabase.#syncedTypes.has(type)))
+      !LocalDatabase.#readsLazyType(types) &&
+      (LocalDatabase.#syncedAll ||
+        (types !== undefined &&
+          types.every((type) => LocalDatabase.#syncedTypes.has(type))))
     );
+  }
+
+  static #lazyTypes() {
+    const list = globalThis.Hologram.sync?.lazyTypes ?? null;
+
+    if (LocalDatabase.#lazy.list !== list) {
+      LocalDatabase.#lazy = {list, set: new Set(list ?? [])};
+    }
+
+    return LocalDatabase.#lazy.set;
+  }
+
+  // A count with no types, which a snapshot of an earlier build can hold, may read one.
+  static #readsLazyType(types) {
+    if (types === undefined || types === null) {
+      return LocalDatabase.hasLazyTypes();
+    }
+
+    return types.some((type) => LocalDatabase.isLazyType(type));
+  }
+
+  // The numbers of the lazy count query under the given key, its live one and the ones pages carried,
+  // which answer in its place. They are spelled after the module and the field (see
+  // DataLayer.#carriedCount).
+  static #dropCounts(key) {
+    LocalDatabase.#liveCounts.delete(key);
+
+    for (const carriedKey of Object.keys(LocalDatabase.syncCounts)) {
+      if (carriedKey.endsWith(`/${key}`)) {
+        LocalDatabase.#forgetCount(carriedKey);
+      }
+    }
   }
 
   // Oldest first, which is the order the keys are in. The kept ones were filed last, so the walk
@@ -1376,21 +1914,25 @@ export default class LocalDatabase {
 
   static #wasCountable(types) {
     return (
-      LocalDatabase.#everSyncedAll ||
-      (types !== undefined &&
-        types.every((type) => LocalDatabase.#everSyncedTypes.has(type)))
+      !LocalDatabase.#readsLazyType(types) &&
+      (LocalDatabase.#everSyncedAll ||
+        (types !== undefined && types.every(LocalDatabase.wasTypeSynced)))
     );
   }
 
-  // Queues the given ids taken out of a set here, and those of the given ids only its stored copy
-  // names, to be taken out of the stored set when the frame is stored.
-  static #queueStoredRemoval(type, relationship, sourceId, ids, removedIds) {
+  // Queues the given ids taken out of a set here, and the dropped ones only its stored copy names, to
+  // be taken out of the stored set when the frame is stored.
+  static #queueStoredRemoval(
+    type,
+    relationship,
+    sourceId,
+    isDropped,
+    removedIds,
+  ) {
     const storedOnly =
       LocalDatabase.#storedOnlyFacts[type]?.[relationship]?.[sourceId];
 
-    const storedOnlyIds = Array.from(storedOnly ?? []).filter((id) =>
-      ids.has(id),
-    );
+    const storedOnlyIds = Array.from(storedOnly ?? []).filter(isDropped);
 
     for (const id of storedOnlyIds) {
       storedOnly.delete(id);

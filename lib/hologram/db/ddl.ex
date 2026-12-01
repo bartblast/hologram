@@ -297,12 +297,12 @@ defmodule Hologram.DB.DDL do
   columns that hold more than one row - the duplicates that block a unique index build.
 
   Nulls compare as values when nulls_distinct is false, matching the index being built. Given
-  a written column, only the groups holding a row with a NULL there count - the rows a fill
-  of that column writes.
+  a written condition, only the groups holding a row that meets it count - the rows a change
+  writes.
   """
   @spec duplicate_check_statement(String.t(), list(String.t()), boolean, String.t() | nil) ::
           String.t()
-  def duplicate_check_statement(table, columns, nulls_distinct, written_column \\ nil) do
+  def duplicate_check_statement(table, columns, nulls_distinct, written_condition \\ nil) do
     quoted_columns = Enum.map(columns, &Mapper.quote_identifier/1)
     grouped = Enum.join(quoted_columns, ", ")
 
@@ -314,8 +314,8 @@ defmodule Hologram.DB.DDL do
       end
 
     written_part =
-      if written_column do
-        " AND COUNT(*) FILTER (WHERE #{Mapper.quote_identifier(written_column)} IS NULL) > 0"
+      if written_condition do
+        " AND COUNT(*) FILTER (WHERE #{written_condition}) > 0"
       else
         ""
       end
@@ -358,6 +358,44 @@ defmodule Hologram.DB.DDL do
       "GROUP BY #{grouped} HAVING COUNT(*) > 1 " <>
       "AND COUNT(*) FILTER (WHERE #{Mapper.quote_identifier(filled_column)} IS NULL) > 0) " <>
       "AS duplicates"
+  end
+
+  @doc """
+  Returns the check statement counting the key groups of the given table's columns that would
+  hold more than one row once the rows of the given relation join the table - the duplicates an
+  insert would make under a unique index. The relation is a query giving the named columns of the
+  rows, which hold NULL in the others. A group with none of them is not counted.
+
+  Nulls compare as values when nulls_distinct is false, matching the index.
+  """
+  @spec inserted_duplicate_check_statement(
+          String.t(),
+          list(String.t()),
+          boolean,
+          String.t(),
+          list(String.t())
+        ) :: String.t()
+  def inserted_duplicate_check_statement(table, columns, nulls_distinct, relation, given) do
+    grouped = Enum.map_join(columns, ", ", &Mapper.quote_identifier/1)
+
+    # A bare NULL takes the type the column has in the rows it's put under.
+    inserted =
+      Enum.map_join(columns, ", ", fn column ->
+        if column in given, do: Mapper.quote_identifier(column), else: "NULL"
+      end)
+
+    not_null_part =
+      if nulls_distinct do
+        " WHERE " <>
+          Enum.map_join(columns, " AND ", &"#{Mapper.quote_identifier(&1)} IS NOT NULL")
+      else
+        ""
+      end
+
+    ~s|SELECT COUNT(*) FROM (SELECT 1 FROM (SELECT #{grouped}, FALSE AS "$inserted" | <>
+      ~s|FROM #{qualified(table)} UNION ALL SELECT #{inserted}, TRUE FROM (#{relation}) AS "$new") | <>
+      ~s|AS "$rows"#{not_null_part} GROUP BY #{grouped} | <>
+      ~s|HAVING COUNT(*) > 1 AND bool_or("$inserted")) AS duplicates|
   end
 
   @doc """
@@ -457,6 +495,10 @@ defmodule Hologram.DB.DDL do
   CONCURRENTLY form for an op carrying `concurrently: true`. :drop_index and
   :rename_index render their IF EXISTS form for an op carrying `if_exists: true`, which
   skips an index that is not there instead of failing on it.
+
+  An entity table's :drop_column and :rename_column carry `revisions: true`, and then also move
+  the column's key in the row's revisions: a drop removes it first, a rename moves it to the new
+  name after. Rows not holding the key are left alone.
 
   The rename ops - :rename_table, :rename_column, :rename_index, :rename_enum_type -
   render their one-statement forms, and :widen_to_many moves the reference values of a
@@ -588,7 +630,20 @@ defmodule Hologram.DB.DDL do
   end
 
   def statements(%{op: :drop_column} = op) do
-    ["ALTER TABLE #{qualified(op.table)} DROP COLUMN #{Mapper.quote_identifier(op.column)}"]
+    drop_statement =
+      "ALTER TABLE #{qualified(op.table)} DROP COLUMN #{Mapper.quote_identifier(op.column)}"
+
+    if op[:revisions] do
+      key = literal(op.column)
+
+      [
+        ~s|UPDATE #{qualified(op.table)} SET "$revisions" = "$revisions" - #{key} | <>
+          ~s|WHERE "$revisions" ? #{key}|,
+        drop_statement
+      ]
+    else
+      [drop_statement]
+    end
   end
 
   def statements(%{op: :drop_enum_type} = op) do
@@ -650,11 +705,23 @@ defmodule Hologram.DB.DDL do
   end
 
   def statements(%{op: :rename_column} = op) do
-    [
+    rename_statement =
       "ALTER TABLE #{qualified(op.table)} " <>
         "RENAME COLUMN #{Mapper.quote_identifier(op.from)} " <>
         "TO #{Mapper.quote_identifier(op.to)}"
-    ]
+
+    if op[:revisions] do
+      from = literal(op.from)
+
+      [
+        rename_statement,
+        ~s|UPDATE #{qualified(op.table)} SET "$revisions" = ("$revisions" - #{from}) | <>
+          ~s/|| jsonb_build_object(#{literal(op.to)}, "$revisions" -> #{from}) / <>
+          ~s|WHERE "$revisions" ? #{from}|
+      ]
+    else
+      [rename_statement]
+    end
   end
 
   def statements(%{op: :rename_enum_type} = op) do

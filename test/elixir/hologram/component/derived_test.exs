@@ -10,6 +10,7 @@ defmodule Hologram.Component.DerivedTest do
   alias Hologram.Test.Fixtures.Entity.Module1, as: Entity1
   alias Hologram.Test.Fixtures.Entity.Module15, as: Entity15
   alias Hologram.Test.Fixtures.Entity.Module2, as: Entity2
+  alias Hologram.Test.Fixtures.Entity.Module62, as: LazyEntity
   alias Hologram.Test.Fixtures.Page.Module17
 
   defp entry(name, type, args, function, reads_state \\ false) do
@@ -25,6 +26,8 @@ defmodule Hologram.Component.DerivedTest do
   defp plain_opts, do: [run_query: &no_query/3]
 
   defp query_opts(run_query), do: [run_query: run_query]
+
+  @lazy_arg_msg "derived field :entities in Hologram.Test.Fixtures.Component.Module37 reads a lazy entity type (sync_mode: :lazy), but its argument :base holds a query, and the server can build a lazy query again only from plain values - build it in the child's field from plain values"
 
   describe "compute/6" do
     test "computes the fields in order, each reading the fields before it" do
@@ -72,6 +75,48 @@ defmodule Hologram.Component.DerivedTest do
              }
     end
 
+    test "raises on a query of a lazy type with an argument holding a query, before running it" do
+      entries = [
+        entry(:entities, [LazyEntity], [:name, :base], fn _name, _base -> LazyEntity end)
+      ]
+
+      query = Stage.filter(LazyEntity, name: "a")
+
+      for base <- [query, [1, query], {:ok, query}, %{deep: [%{query: query}]}, [1 | query]] do
+        assert_error Hologram.MisuseError, @lazy_arg_msg, fn ->
+          compute(
+            entries,
+            Module37,
+            %{base: base, name: "a"},
+            %{},
+            %{},
+            query_opts(&no_query/3)
+          )
+        end
+      end
+    end
+
+    test "runs a query of a lazy type with plain values as arguments" do
+      entries = [entry(:entities, [LazyEntity], [:base], fn _base -> LazyEntity end)]
+      run_query = fn _name, _args, term -> term end
+
+      for base <- ["a", LazyEntity, [1, %{a: {:ok, ~D[2026-01-01]}}], [1 | 2]] do
+        assert compute(entries, Module37, %{base: base}, %{}, %{}, query_opts(run_query)) == %{
+                 entities: Stage.normalize(LazyEntity)
+               }
+      end
+    end
+
+    test "runs a query of another type with an argument holding a query" do
+      entries = [entry(:entities, [Entity2], [:base], & &1)]
+      run_query = fn _name, _args, term -> term end
+      query = Stage.filter(Entity2, a: true)
+
+      assert compute(entries, Module37, %{base: query}, %{}, %{}, query_opts(run_query)) == %{
+               entities: Stage.normalize(query)
+             }
+    end
+
     test "raises on a query reading a type that declares no allow lines, before running it" do
       entries = [entry(:rows, [Entity1], [], fn -> filter(Entity1, []) end)]
 
@@ -91,8 +136,8 @@ defmodule Hologram.Component.DerivedTest do
                    "derived field :rows in Hologram.Test.Fixtures.Component.Module37 filters or " <>
                      "sorts on server_only attributes (Hologram.Test.Fixtures.Entity.Module15 " <>
                      ":token) - the client never holds those values, so it could not evaluate the " <>
-                     "reference locally. Drop the reference, or read the rows through the trusted " <>
-                     "backend API.",
+                     "reference locally. Drop the reference, or read the rows in init/3 or a command, " <>
+                     "through the trusted backend API.",
                    fn ->
                      compute(entries, Module37, %{token: "t"}, %{}, %{}, query_opts(&no_query/3))
                    end
@@ -352,6 +397,55 @@ defmodule Hologram.Component.DerivedTest do
       entries = [entry(:double, :integer, [:step], &(&1 * 2), true)]
 
       assert not_computed(entries) == %{double: %NotComputed{field: :double}}
+    end
+  end
+
+  describe "query_term!/3" do
+    test "returns the normalized query the function returns, given the arguments" do
+      entry = entry(:entities, [Entity2], [:a], fn a -> filter(Entity2, a == ^a) end)
+
+      term =
+        Entity2
+        |> filter(a == true)
+        |> Stage.normalize()
+
+      assert query_term!(entry, Module37, [true]) == term
+    end
+
+    test "returns the query of every row for an entity type" do
+      entry = entry(:entities, [Entity2], [], fn -> Entity2 end)
+
+      assert query_term!(entry, Module37, []) == Stage.normalize(Entity2)
+    end
+
+    test "returns nil for another result" do
+      assert query_term!(entry(:double, :integer, [:count], &(&1 * 2)), Module37, [3]) == nil
+    end
+
+    test "raises on a query of another type than the field's" do
+      entry = entry(:entities, [Entity2], [], fn -> one(Entity2) end)
+
+      expected_msg =
+        "derived field :entities in Hologram.Test.Fixtures.Component.Module37 is declared [Hologram.Test.Fixtures.Entity.Module2], but its query is one Hologram.Test.Fixtures.Entity.Module2 row"
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        query_term!(entry, Module37, [])
+      end
+    end
+
+    test "raises on a query a derived field can't run" do
+      entry = entry(:entities, [Entity2], [], fn -> trust(Entity2) end)
+
+      assert_raise Hologram.MisuseError, fn -> query_term!(entry, Module37, []) end
+    end
+
+    test "raises on an argument holding a query, before the function runs" do
+      entry =
+        entry(:entities, [LazyEntity], [:base], fn _base -> raise("the function ran") end)
+
+      assert_error Hologram.MisuseError, @lazy_arg_msg, fn ->
+        query_term!(entry, Module37, [[Stage.normalize(LazyEntity)]])
+      end
     end
   end
 

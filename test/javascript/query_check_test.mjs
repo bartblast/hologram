@@ -16,7 +16,7 @@ describe("QueryCheck", () => {
   const SECRET = "MyApp.Secret";
 
   const SERVER_ONLY_TAIL =
-    " - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows through the trusted backend API.";
+    " - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows in init/3 or a command, through the trusted backend API.";
 
   const entry = (overrides) => ({
     attributes: {id: "id", label: "string", token: "string"},
@@ -116,6 +116,14 @@ describe("QueryCheck", () => {
       });
 
       assert.isNull(QueryCheck.unsyncedRefusal(query));
+    });
+
+    // A lazy type stays among the synced types: sync sends the rows its queries read.
+    it("passes a query reading a type the bundle syncs lazily", () => {
+      syncing(OWNER, SECRET);
+      globalThis.Hologram.sync.lazyTypes = [SECRET];
+
+      assert.isNull(QueryCheck.unsyncedRefusal(term(SECRET)));
     });
 
     it("refuses a query on a type sync doesn't send", () => {
@@ -270,6 +278,154 @@ describe("QueryCheck", () => {
       const query = term("MyApp.Nope", {filter: [["x", "==", 1]]});
 
       assert.deepStrictEqual(readTypes(query), ["MyApp.Nope"]);
+    });
+  });
+
+  // Mirrors the lazy_refusal/1 cases of
+  // test/elixir/hologram/component/derived/query_check_test.exs.
+  describe("lazyRefusal()", () => {
+    const message = (types) =>
+      `reads ${types} (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command.`;
+
+    it("passes a query when the bundle declares no lazy type", () => {
+      assert.isNull(QueryCheck.lazyRefusal(term(OWNER)));
+    });
+
+    it("passes a query reading no lazy type", () => {
+      globalThis.Hologram.sync.lazyTypes = [DEAD];
+
+      assert.isNull(QueryCheck.lazyRefusal(term(OWNER)));
+    });
+
+    it("refuses a query of a lazy type", () => {
+      globalThis.Hologram.sync.lazyTypes = [OWNER];
+
+      assert.equal(QueryCheck.lazyRefusal(term(OWNER)), message(OWNER));
+    });
+
+    it("refuses a query whose include or filter reads a lazy type", () => {
+      globalThis.Hologram.sync.lazyTypes = [SECRET];
+
+      assert.equal(
+        QueryCheck.lazyRefusal(term(OWNER, {include: {secret: term(SECRET)}})),
+        message(SECRET),
+      );
+
+      assert.equal(
+        QueryCheck.lazyRefusal(
+          term(OWNER, {filter: [[["secret", "label"], "==", "x"]]}),
+        ),
+        message(SECRET),
+      );
+    });
+
+    it("names the lazy types sorted", () => {
+      globalThis.Hologram.sync.lazyTypes = [SECRET, OWNER];
+
+      assert.equal(
+        QueryCheck.lazyRefusal(term(SECRET, {include: {owner: term(OWNER)}})),
+        message(`${OWNER}, ${SECRET}`),
+      );
+    });
+  });
+
+  describe("readsLazyType()", () => {
+    it("doesn't hold when the bundle declares no lazy type", () => {
+      assert.isFalse(QueryCheck.readsLazyType(term(OWNER)));
+    });
+
+    it("doesn't hold for a query reading no lazy type", () => {
+      globalThis.Hologram.sync.lazyTypes = [DEAD];
+
+      assert.isFalse(QueryCheck.readsLazyType(term(OWNER)));
+    });
+
+    it("holds for a query reading a lazy type", () => {
+      globalThis.Hologram.sync.lazyTypes = [SECRET];
+
+      assert.isTrue(
+        QueryCheck.readsLazyType(
+          term(OWNER, {include: {secret: term(SECRET)}}),
+        ),
+      );
+    });
+  });
+
+  describe("readTypes()", () => {
+    it("lists the type of the query and the types its includes reach, each once", () => {
+      const query = term(OWNER, {
+        include: {secret: term(SECRET), secrets: term(SECRET)},
+      });
+
+      assert.deepStrictEqual(QueryCheck.readTypes(query).sort(), [
+        OWNER,
+        SECRET,
+      ]);
+    });
+
+    it("lists a type the bundle's model doesn't hold", () => {
+      assert.deepStrictEqual(QueryCheck.readTypes(term("MyApp.Nope")), [
+        "MyApp.Nope",
+      ]);
+    });
+  });
+
+  describe("includeTypes()", () => {
+    it("lists nothing for a query with no includes", () => {
+      assert.deepStrictEqual(QueryCheck.includeTypes(term(OWNER)), []);
+    });
+
+    it("lists the types the includes reach, each once", () => {
+      const query = term(OWNER, {
+        include: {secret: term(SECRET), secrets: term(SECRET)},
+      });
+
+      assert.deepStrictEqual(QueryCheck.includeTypes(query), [SECRET]);
+    });
+
+    it("leaves out a type only the filter reads", () => {
+      const query = term(OWNER, {
+        filter: [[["secret", "label"], "==", "x"]],
+      });
+
+      assert.deepStrictEqual(QueryCheck.includeTypes(query), []);
+    });
+
+    it("leaves out the row an included derived field reads its own attributes of", () => {
+      globalThis.Hologram.sync.model[OWNER].derived = {
+        shown: {
+          definition: {condition: [["label", "==", "x"]]},
+          kind: "scalar",
+        },
+      };
+
+      Model.reset();
+
+      const query = term(OWNER, {include: {shown: null}});
+
+      assert.deepStrictEqual(QueryCheck.includeTypes(query), []);
+    });
+
+    it("lists the type of the row itself when an included derived field reaches it from that row", () => {
+      globalThis.Hologram.sync.model[OWNER].derived = {
+        shown: {
+          definition: {condition: [[["secret", "owner", "label"], "==", "x"]]},
+          kind: "scalar",
+        },
+      };
+
+      Model.reset();
+
+      const query = term(OWNER, {include: {shown: null}});
+
+      assert.deepStrictEqual(QueryCheck.includeTypes(query).sort(), [
+        OWNER,
+        SECRET,
+      ]);
+    });
+
+    it("lists nothing for a type the bundle's model doesn't hold", () => {
+      assert.deepStrictEqual(QueryCheck.includeTypes(term("MyApp.Nope")), []);
     });
   });
 

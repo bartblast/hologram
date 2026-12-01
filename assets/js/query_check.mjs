@@ -1,5 +1,6 @@
 "use strict";
 
+import LocalDatabase from "./local_database.mjs";
 import Model from "./model.mjs";
 
 // Based on Hologram.Component.Derived.QueryCheck
@@ -15,14 +16,38 @@ import Model from "./model.mjs";
 // queried row, through each quantifier's source, an outer name reading the row that many quantifiers
 // out.
 //
+// DB.read asks the same of the query it is handed, on both tiers: here always, on the server while a
+// template or a derived function is being evaluated.
+//
 // It also tells whether the browser can answer a query at all: one reading a type sync never sends
 // - one no browser code names - answers from rows that are never kept current.
 //
-// WARNING: must match Hologram.Component.Derived.QueryCheck.server_only_refusal/1 and, for
-// unsyncedRefusal, validate_synced_types!/3 in Hologram.Template.Renderer, messages included.
+// And it tells which queries only a derived field may read (see lazyRefusal).
+//
+// WARNING: must match Hologram.Component.Derived.QueryCheck's server_only_refusal/1 and
+// lazy_refusal/1 and, for unsyncedRefusal, validate_synced_types!/3 in Hologram.Template.Renderer,
+// messages included.
 export default class QueryCheck {
-  // Why the given normalized query term can't be a derived field's query, as the rest of a sentence
-  // about it, or null when it can.
+  // Why browser code can't read the given normalized query term outside a derived field, as the rest
+  // of a sentence about it, or null when it can: it reads a lazy type, whose rows the browser holds
+  // only as its derived fields loaded them.
+  static lazyRefusal(term) {
+    const lazyTypes = QueryCheck.#lazyTypes(term);
+
+    if (lazyTypes.length === 0) {
+      return null;
+    }
+
+    return `reads ${lazyTypes.sort().join(", ")} (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command.`;
+  }
+
+  // Whether the given normalized query term reads a lazy type.
+  static readsLazyType(term) {
+    return QueryCheck.#lazyTypes(term).length > 0;
+  }
+
+  // Why the given normalized query term can't be a derived field's query or one DB.read answers, as
+  // the rest of a sentence about it, or null when it can.
   static refusal(term) {
     return QueryCheck.#serverOnlyRefusal(term);
   }
@@ -41,11 +66,7 @@ export default class QueryCheck {
 
     const syncedSet = new Set(synced);
 
-    const readTypes = Model.isEntityType(term.entity)
-      ? QueryCheck.#readTypes(term, new Set())
-      : [term.entity];
-
-    const unsynced = [...new Set(readTypes)]
+    const unsynced = QueryCheck.readTypes(term)
       .filter((type) => !syncedSet.has(type))
       .sort();
 
@@ -56,6 +77,36 @@ export default class QueryCheck {
     const rows = unsynced.length === 1 ? "its rows" : "their rows";
 
     return `reads ${unsynced.join(", ")}, which browser code never names, so sync never sends ${rows} - name the entity type, or the relationship or derived field leading to it, as written in browser code, like include(project) or %Project{}`;
+  }
+
+  // Based on Hologram.Sync.Window.entity_types/1
+  //
+  // The entity types the given normalized query term reads: its own, the ones its paths,
+  // quantifiers, derived fields and includes reach, each once. The walk unsyncedRefusal checks.
+  static readTypes(term) {
+    return Model.isEntityType(term.entity)
+      ? [...new Set(QueryCheck.#readTypes(term, new Set()))]
+      : [term.entity];
+  }
+
+  // The entity types the includes of the given normalized query term read, each once - the rows
+  // a row of its answer embeds.
+  static includeTypes(term) {
+    if (!Model.isEntityType(term.entity)) {
+      return [];
+    }
+
+    const seen = new Set();
+
+    const derivedTypes = Object.keys(term.include).flatMap((name) =>
+      QueryCheck.#derivedTypes(term.entity, name, seen),
+    );
+
+    const subTermTypes = QueryCheck.#subTerms(term).flatMap((subTerm) =>
+      QueryCheck.#readTypes(subTerm, seen),
+    );
+
+    return [...new Set([...derivedTypes, ...subTermTypes])];
   }
 
   // Based on the chains Hologram.Query.Stage's relationship_chains/1 lists: the relationships each
@@ -195,6 +246,16 @@ export default class QueryCheck {
     return [...prefix, ...(Array.isArray(name) ? name : [name])];
   }
 
+  static #lazyTypes(term) {
+    if (!LocalDatabase.hasLazyTypes()) {
+      return [];
+    }
+
+    return QueryCheck.readTypes(term).filter((type) =>
+      LocalDatabase.isLazyType(type),
+    );
+  }
+
   static #operandName(operand) {
     return operand !== null &&
       typeof operand === "object" &&
@@ -280,12 +341,15 @@ export default class QueryCheck {
       : {chain: [], name};
   }
 
-  // What clauses read on a row of the given type, like a derived field's condition.
+  // What clauses read from a row of the given type, like a derived field's condition. The row itself
+  // isn't counted: whatever led to it was.
   static #rowClauseTypes(clauses, type, seen) {
-    return QueryCheck.#readTypes(
+    const [_rowType, ...types] = QueryCheck.#readTypes(
       {entity: type, filter: clauses, include: {}, sort: []},
       seen,
     );
+
+    return types;
   }
 
   // The type of the rows a relationship or a derived field holding rows leads to.
@@ -357,7 +421,7 @@ export default class QueryCheck {
       )
       .join(", ");
 
-    return `filters or sorts on server_only attributes (${listing}) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows through the trusted backend API.`;
+    return `filters or sorts on server_only attributes (${listing}) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows in init/3 or a command, through the trusted backend API.`;
   }
 
   static #sourceChain(source, prefixes) {

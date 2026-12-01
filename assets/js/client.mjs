@@ -14,6 +14,7 @@ import IdentityTracker from "./identity_tracker.mjs";
 import Interpreter from "./interpreter.mjs";
 import Serializer from "./serializer.mjs";
 import Type from "./type.mjs";
+import Utils from "./utils.mjs";
 
 export default class Client {
   // How long to wait before each question in settleIdentity. They add up to about four seconds,
@@ -25,8 +26,12 @@ export default class Client {
   // The tag the last reply that joined a settlement under way named (see settleIdentity).
   static #namedWhileSettling = null;
 
+  // The identity is the one the payload names (see DataLayer.commandIdentity).
   // Deps: [:maps.get/2]
-  static buildCommandPayload(command) {
+  static buildCommandPayload(
+    command,
+    identity = Hologram.dataLayer?.commandIdentity(),
+  ) {
     const target = Erlang_Maps["get/2"](Type.atom("target"), command);
 
     if (!ComponentRegistry.isCidRegistered(target)) {
@@ -43,14 +48,25 @@ export default class Client {
       App.subscriptionReceiptRegistry.entries.values(),
     ).map((triple) => triple.data[2]);
 
-    return Type.map([
+    const entries = [
       [Type.atom("instance_id"), Type.bitstring(App.instanceId)],
       [Type.atom("module"), module],
       [Type.atom("name"), Erlang_Maps["get/2"](Type.atom("name"), command)],
       [Type.atom("params"), Erlang_Maps["get/2"](Type.atom("params"), command)],
       [Type.atom("sub_receipts"), Type.list(subReceipts)],
       [Type.atom("target"), target],
-    ]);
+    ];
+
+    // Sent so the reply can name the identity the session is left with, when the tab follows another
+    // one.
+    if (identity) {
+      entries.push(
+        [Type.atom("identity_tag"), Type.bitstring(identity.identityTag)],
+        [Type.atom("model_hash"), Type.bitstring(identity.modelHash)],
+      );
+    }
+
+    return Type.map(entries);
   }
 
   static buildPageQueryString(params) {
@@ -288,13 +304,19 @@ export default class Client {
   // never when the reply arrives. The reply's self echoes are not stamped with it: see below.
   // Deps: [:maps.get/2]
   static async sendCommand(command, epoch = Hologram.registryEpoch) {
+    // Read once, so that the reply is compared with the identity its own payload named.
+    const sentIdentity = Hologram.dataLayer?.commandIdentity() ?? null;
+
     const opts = {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Csrf-Token": globalThis.Hologram.csrfToken,
       },
-      body: Serializer.serialize($.buildCommandPayload(command), "server"),
+      body: Serializer.serialize(
+        $.buildCommandPayload(command, sentIdentity),
+        "server",
+      ),
     };
 
     // Checked once the reply is taken in, whatever came of it: the new stream's handshake presents
@@ -317,6 +339,7 @@ export default class Client {
       const {
         action,
         chunks = [],
+        identity: replyIdentity,
         selfEchoes: serializedSelfEchoes,
         status,
         subReceiptAdds: serializedSubReceiptAdds,
@@ -336,12 +359,37 @@ export default class Client {
       App.subscriptionReceiptRegistry.merge(subReceiptAdds, subReceiptDrops);
 
       const nextAction = Deserializer.deserialize(action);
+      const selfEchoes = Deserializer.deserialize(serializedSelfEchoes);
+
+      // A reply that names no identity was made for the one the command was sent under. Null when
+      // the command named none, and then there is nothing to compare.
+      const replyTag =
+        replyIdentity?.identityTag ?? sentIdentity?.identityTag ?? null;
+
+      // Another identity than the latest one the tab knows, say because it changed while the reply
+      // was on its way. What the reply pushes was made for a user the tab doesn't follow, and would
+      // write as the one it holds.
+      if (replyTag !== null && replyTag !== IdentityTracker.tag) {
+        if (!Type.isNil(nextAction) || selfEchoes.data.length > 0) {
+          console.warn(
+            "Hologram: dropped the actions of a command's reply that was made for another identity than the latest one:",
+            Interpreter.inspect(
+              Erlang_Maps["get/2"](Type.atom("name"), command),
+            ),
+          );
+        }
+
+        return;
+      }
+
+      if (replyIdentity) {
+        // So that the tab holds the new user when what the reply pushes is scheduled.
+        Hologram.dataLayer?.followReplyIdentity(replyIdentity);
+      }
 
       if (!Type.isNil(nextAction)) {
         Hologram.schedulePushedAction(nextAction, chunks, epoch);
       }
-
-      const selfEchoes = Deserializer.deserialize(serializedSelfEchoes);
 
       // A self echo is the sender's own copy of a broadcast, so it goes where a broadcast from
       // another tab goes: to the page on screen when it arrives, since the subscription it answers
@@ -363,6 +411,53 @@ export default class Client {
 
       $.#failCommand(error);
     } finally {
+      if (identity !== null) {
+        $.catchUpIdentity(identity);
+      }
+    }
+  }
+
+  // Asks the sync session with the given token to run the given ops (see LazyQueries), which it
+  // answers over the stream, unless it took one replacing it: `number` is the request's own, and
+  // `replaces` the numbers of the ones it replaces. Answers the status of the reply, or null when
+  // none came.
+  static async sendSyncOps(token, {number, replaces}, ops) {
+    const controller = new AbortController();
+
+    const opts = {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Csrf-Token": globalThis.Hologram.csrfToken,
+      },
+      body: Utils.stringifyWellFormed({
+        instance_id: App.instanceId,
+        number,
+        ops,
+        replaces,
+        token,
+      }),
+      signal: controller.signal,
+    };
+
+    const deadline = setTimeout(
+      () => controller.abort(),
+      Config.mutationTimeoutMs,
+    );
+
+    let identity = null;
+
+    try {
+      const response = await fetch("/hologram/sync", opts);
+
+      identity = $.observeIdentity(response);
+
+      return response.status;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(deadline);
+
       if (identity !== null) {
         $.catchUpIdentity(identity);
       }

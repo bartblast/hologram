@@ -3,6 +3,7 @@ defmodule Hologram.Policy.Validator do
 
   alias Hologram.Entity
   alias Hologram.Entity.Derived
+  alias Hologram.Entity.Validator, as: EntityValidator
   alias Hologram.MisuseError
   alias Hologram.Policy
   alias Hologram.Query.Expression, as: QueryExpression
@@ -644,6 +645,17 @@ defmodule Hologram.Policy.Validator do
       reraise Hologram.CompileError, [message: message], __STACKTRACE__
   end
 
+  defp validate_delete_line!(entity_type, :delete, where) do
+    if Reflection.user_entity?(entity_type) do
+      raise Hologram.CompileError,
+        message: "unsupported #{where} - #{EntityValidator.user_delete_explanation()}"
+    end
+
+    :ok
+  end
+
+  defp validate_delete_line!(_entity_type, _operation, _where), do: :ok
+
   defp validate_entity_policies!(entity_type) do
     lines = Enum.zip(entity_type.__policies__(), entity_type.__policy_sources__())
 
@@ -759,6 +771,9 @@ defmodule Hologram.Policy.Validator do
     # out, since they name them.
     policy = {operation, to, via, predicates, name, fields}
     where = line_where(entity_type, policy, source)
+
+    # Checked first, so a line that can't stay isn't asked to be fixed.
+    validate_delete_line!(entity_type, operation, where)
 
     validate_fields!(
       entity_type,

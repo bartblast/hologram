@@ -22,10 +22,10 @@ defmodule Hologram.Realtime.SSE do
   alias Hologram.StaleModelError
   alias Hologram.Sync.Catchup
   alias Hologram.Sync.Cursor
-  alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Handshake, as: SyncHandshake
   alias Hologram.Sync.Rebuild
+  alias Hologram.Sync.Request, as: SyncRequest
   alias Hologram.Sync.Rules
   alias Hologram.Sync.Session, as: SyncSession
   alias Hologram.Template.Renderer
@@ -41,6 +41,11 @@ defmodule Hologram.Realtime.SSE do
 
   @heartbeat_interval_ms 15_000
   @max_heap_size_words 1_000_000
+
+  # How much the requests a client's sync session has yet to run may come to, as
+  # `Hologram.Sync.Request.size/1` counts them.
+  @max_waiting_sync_size 16_000_000
+
   @receipts_refresh_interval_ms 12 * 60 * 60 * 1000
 
   @doc """
@@ -189,6 +194,7 @@ defmodule Hologram.Realtime.SSE do
           params ->
         %{
           cursor: params["cursor"],
+          lazy_types: parse_synced_types(params["lazy_types"]),
           model_hash: model_hash,
           page: page_module(page),
           policy_hash: conn.assigns[:hologram_sync_policy_hash] || params["policy_hash"],
@@ -323,6 +329,24 @@ defmodule Hologram.Realtime.SSE do
           {:ok, conn} -> {:cont, conn}
           {:error, _reason} -> {:halt, conn}
         end
+
+      # What the client asks of its sync session, sent by its own POST (see
+      # `Hologram.Controller.handle_sync_request/1`). One reaching a stream with no session, or
+      # whose session waits for a held data model, is dropped: the client asks again once it hears
+      # of a session.
+      {:sync_request, token, request} when is_pid(sync_session) ->
+        forward_sync_request(conn, sync_session, token, request)
+
+      {:sync_request, _token, _request} ->
+        {:cont, conn}
+
+      # The session ran requests of the given size.
+      {:sync_requests_run, ^sync_session, size} ->
+        {:cont, put_waiting_sync_size(conn, sync_session, -size)}
+
+      # One from a session this stream replaced.
+      {:sync_requests_run, _other_session, _size} ->
+        {:cont, conn}
 
       {:sync_resync, reason} ->
         id = System.unique_integer([:positive, :monotonic])
@@ -629,14 +653,17 @@ defmodule Hologram.Realtime.SSE do
     synced_types = serving.types || QueryCache.synced_types()
 
     # The types this build syncs, which a place names beside the rules: a client filled with others
-    # holds no rows of a type added since. Whether its browser checks permissions: a client filled
-    # without the checks holds rows carrying no verdicts. And the model the rows were read under,
-    # which a migration can change at rest. Read once, so the place and the check of an old client's
-    # lens below are of one model.
+    # holds no rows of a type added since. Which of them sync lazily: a client filled while one
+    # synced whole holds rows no query of its asks for. Whether its browser checks permissions: a
+    # client filled without the checks holds rows carrying no verdicts. And the model the rows were
+    # read under, which a migration can change at rest. Read once, so the place and the check of an
+    # old client's lens below are of one model.
     model_hash = Model.hash()
 
+    lazy_types = Enum.filter(synced_types, &QueryCache.lazy?/1)
+
     types_hash =
-      Cursor.types_hash(synced_types, QueryCache.permission_checking?(), model_hash)
+      Cursor.types_hash(synced_types, lazy_types, QueryCache.permission_checking?(), model_hash)
 
     resumes = resume? and cursor != nil
 
@@ -1111,6 +1138,22 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
+  # A session runs what its client asks only once the fill or the catch-up ended, and one request
+  # after another, so a client sending faster than that would pile them up in its session for as
+  # long as it liked. A stream whose session has too much to run ends, and the session with it.
+  defp forward_sync_request(conn, session, token, request) do
+    waiting_conn = put_waiting_sync_size(conn, session, SyncRequest.size(request))
+    {_session, waiting_size} = waiting_conn.assigns.hologram_sync_waiting
+
+    if waiting_size > @max_waiting_sync_size do
+      {:halt, conn}
+    else
+      send(session, {:sync_request, token, request})
+
+      {:cont, waiting_conn}
+    end
+  end
+
   defp has_excluded_identity?(instance_id, session_id, user_id, excluded_identities) do
     instance_id
     |> own_identities(session_id, user_id)
@@ -1309,6 +1352,18 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
+  # Kept beside the session it is of: one replaced on a change of identity takes its requests with
+  # it.
+  defp put_waiting_sync_size(conn, session, added_size) do
+    waiting_size =
+      case conn.assigns[:hologram_sync_waiting] do
+        {^session, size} -> size
+        _none_of_this_session -> 0
+      end
+
+    Plug.Conn.assign(conn, :hologram_sync_waiting, {session, waiting_size + added_size})
+  end
+
   # sobelow_skip ["XSS.SendResp"]
   defp reject_4xx(conn, message) do
     conn
@@ -1324,9 +1379,9 @@ defmodule Hologram.Realtime.SSE do
     ArgumentError -> page
   end
 
-  # The entity types a bundle names, as a frame spells them, and an empty list for a bundle reading
-  # rows of no type. Nil when the greeting doesn't say: a bundle built before bundles named them,
-  # one whose list is too long to carry, or a value that isn't one string.
+  # The entity types a bundle names, or those of them it syncs lazily, as a frame spells them, and
+  # an empty list for a bundle naming none. Nil when the greeting doesn't say: a bundle built before
+  # bundles named them, one whose list is too long to carry, or a value that isn't one string.
   defp parse_synced_types(nil), do: nil
 
   defp parse_synced_types(""), do: []
@@ -1492,50 +1547,15 @@ defmodule Hologram.Realtime.SSE do
   defp tell_identity(conn, user_id, identity_tag) do
     id = System.unique_integer([:positive, :monotonic])
 
-    {user_rows, log_id} = read_user_rows(conn, user_id)
+    {user_rows, log_id} =
+      Renderer.try_session_user_rows(user_id, fn -> of_current_model?(conn) end)
+
     chunk_data = Frame.encode_identity_envelope(id, user_id, identity_tag, user_rows, log_id)
 
     case Plug.Conn.chunk(conn, chunk_data) do
       {:ok, conn} -> {:cont, conn}
       {:error, _reason} -> {:halt, conn}
     end
-  end
-
-  # The new user's row, which the tab's pages read as `{Hologram, :user}`, with the id of the log
-  # its numbers belong to. Both are read under one pin, so the id belongs to the limit the row was
-  # read under. With no row there's no id either. A failed read sends the event without them, since
-  # a raise would end the stream and the tab would never hear of the change. The tab then holds the
-  # row once its stream fills it or its next page carries it.
-  #
-  # Nor is it sent to a tab of another model: the row is spelled the way the current model names
-  # it, and that tab reads the old names, which only its sync translates to.
-  defp read_user_rows(conn, user_id) do
-    if of_current_model?(conn) do
-      FinalSeq.with_pinned(fn ->
-        user_rows = Renderer.session_user_rows(user_id)
-
-        {user_rows, user_rows && FinalSeq.log_id()}
-      end)
-    else
-      {nil, nil}
-    end
-  rescue
-    # A live reload holds the data model, which is no failure.
-    StaleModelError ->
-      {nil, nil}
-
-    exception ->
-      Logger.warning(
-        "Hologram: reading the session user's row failed: " <> Exception.message(exception)
-      )
-
-      {nil, nil}
-  catch
-    # A database pool that's down exits rather than raises.
-    :exit, reason ->
-      Logger.warning("Hologram: reading the session user's row failed: " <> inspect(reason))
-
-      {nil, nil}
   end
 
   # A client that greets with no model reads no rows.

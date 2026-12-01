@@ -215,8 +215,8 @@ defmodule Hologram.DB.DDLTest do
                  ~s{WHERE "slug" IS NOT NULL GROUP BY "slug" HAVING COUNT(*) > 1) AS duplicates}
     end
 
-    test "counts only the groups holding a NULL in the written column" do
-      statement = duplicate_check_statement("task", ["slug"], true, "amount")
+    test "counts only the groups holding a row the written condition meets" do
+      statement = duplicate_check_statement("task", ["slug"], true, ~s{"amount" IS NULL})
 
       assert statement ==
                ~s{SELECT COUNT(*) FROM (SELECT 1 FROM "hologram_data"."task" } <>
@@ -293,6 +293,46 @@ defmodule Hologram.DB.DDLTest do
                  ~s{WHERE "role"::text = $1 } <>
                  ~s{GROUP BY "user_id", "entity_type", "entity_id", "role" } <>
                  ~s{HAVING COUNT(*) > 1) AS repeats}
+    end
+  end
+
+  describe "inserted_duplicate_check_statement/5" do
+    test "counts the key groups a new row repeats, skipping keys with a null" do
+      statement =
+        inserted_duplicate_check_statement(
+          "task",
+          ["project_id", "slug"],
+          true,
+          ~s|SELECT 2 AS "project_id", 1 AS "slug"|,
+          ["project_id", "slug"]
+        )
+
+      assert statement ==
+               ~s{SELECT COUNT(*) FROM (SELECT 1 FROM (SELECT "project_id", "slug", } <>
+                 ~s{FALSE AS "$inserted" FROM "hologram_data"."task" UNION ALL } <>
+                 ~s{SELECT "project_id", "slug", TRUE } <>
+                 ~s{FROM (SELECT 2 AS "project_id", 1 AS "slug") AS "$new") } <>
+                 ~s{AS "$rows" WHERE "project_id" IS NOT NULL AND "slug" IS NOT NULL } <>
+                 ~s{GROUP BY "project_id", "slug" } <>
+                 ~s{HAVING COUNT(*) > 1 AND bool_or("$inserted")) AS duplicates}
+    end
+
+    test "reads a column the rows aren't given as null and compares nulls as values" do
+      statement =
+        inserted_duplicate_check_statement(
+          "task",
+          ["project_id", "slug"],
+          false,
+          ~s|SELECT 1 AS "slug"|,
+          ["slug"]
+        )
+
+      assert statement ==
+               ~s{SELECT COUNT(*) FROM (SELECT 1 FROM (SELECT "project_id", "slug", } <>
+                 ~s{FALSE AS "$inserted" FROM "hologram_data"."task" UNION ALL } <>
+                 ~s{SELECT NULL, "slug", TRUE FROM (SELECT 1 AS "slug") AS "$new") } <>
+                 ~s{AS "$rows" GROUP BY "project_id", "slug" } <>
+                 ~s{HAVING COUNT(*) > 1 AND bool_or("$inserted")) AS duplicates}
     end
   end
 
@@ -752,6 +792,16 @@ defmodule Hologram.DB.DDLTest do
 
       assert statements(op) == [~s(ALTER TABLE "hologram_data"."task" DROP COLUMN "name")]
     end
+
+    test "removes the column's revision key first when the op carries revisions" do
+      op = %{op: :drop_column, table: "task", column: "name", revisions: true}
+
+      assert statements(op) == [
+               ~s|UPDATE "hologram_data"."task" SET "$revisions" = "$revisions" - 'name' | <>
+                 ~s|WHERE "$revisions" ? 'name'|,
+               ~s(ALTER TABLE "hologram_data"."task" DROP COLUMN "name")
+             ]
+    end
   end
 
   describe "statements/1 for drop_enum_type" do
@@ -971,6 +1021,17 @@ defmodule Hologram.DB.DDLTest do
 
       assert statements(op) == [
                ~s(ALTER TABLE "hologram_data"."task" RENAME COLUMN "name" TO "title")
+             ]
+    end
+
+    test "moves the column's revision key after when the op carries revisions" do
+      op = %{op: :rename_column, table: "task", from: "name", to: "title", revisions: true}
+
+      assert statements(op) == [
+               ~s(ALTER TABLE "hologram_data"."task" RENAME COLUMN "name" TO "title"),
+               ~s|UPDATE "hologram_data"."task" SET "$revisions" = ("$revisions" - 'name') | <>
+                 ~s/|| jsonb_build_object('title', "$revisions" -> 'name') / <>
+                 ~s|WHERE "$revisions" ? 'name'|
              ]
     end
   end

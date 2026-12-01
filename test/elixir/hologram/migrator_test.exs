@@ -98,6 +98,19 @@ defmodule Hologram.MigratorTest do
     Enum.map(rows, fn [name] -> name end)
   end
 
+  # The revisions of the one task row, after setting them to the given JSON object.
+  defp seed_task_revisions(json) do
+    {:ok, _result} =
+      Connection.query(~s(UPDATE "hologram_data"."my_app_task" SET "$revisions" = '#{json}'))
+  end
+
+  defp task_revisions do
+    {:ok, %{rows: [[revisions]]}} =
+      Connection.query(~s(SELECT "$revisions" FROM "hologram_data"."my_app_task"))
+
+    revisions
+  end
+
   defp task_rows(columns) do
     statement =
       ~s(SELECT #{columns} FROM "hologram_data"."my_app_task" ORDER BY #{columns})
@@ -727,6 +740,138 @@ defmodule Hologram.MigratorTest do
       assert recorded_models() == %{
                Model.hash(model) => %{hologram_version: "0.5.0", model: model}
              }
+    end
+
+    test "moves a row's revision to the new name when an attribute is renamed" do
+      create =
+        migration("20260813091522", [
+          %{op: :create_entity, entity: MyApp.Task, line: 3},
+          %{
+            op: :add_attribute,
+            entity: MyApp.Task,
+            name: :title,
+            type: :string,
+            opts: [],
+            line: 4
+          }
+        ])
+
+      model = apply_pending([create], Model.empty(), @context)
+
+      insert_task_rows([~s('Zoe')], "title")
+      seed_task_revisions(~s({"title": 5}))
+
+      rename =
+        migration("20260813142237", [
+          %{op: :rename_attribute, entity: MyApp.Task, from: :title, to: :name, line: 3}
+        ])
+
+      apply_pending([rename], model, @context)
+
+      assert task_revisions() == %{"name" => 5}
+    end
+
+    test "moves a row's revision to the new reference column when a to-one is renamed" do
+      create =
+        migration("20260813091522", [
+          %{op: :create_entity, entity: MyApp.Task, line: 3},
+          %{
+            op: :add_relationship,
+            entity: MyApp.Task,
+            name: :parent,
+            type: MyApp.Task,
+            opts: [optional: true],
+            line: 4
+          }
+        ])
+
+      model = apply_pending([create], Model.empty(), @context)
+
+      insert_task_rows(["NULL"], "parent_id")
+      seed_task_revisions(~s({"parent_id": 4}))
+
+      rename =
+        migration("20260813142237", [
+          %{op: :rename_relationship, entity: MyApp.Task, from: :parent, to: :container, line: 3}
+        ])
+
+      apply_pending([rename], model, @context)
+
+      assert task_revisions() == %{"container_id" => 4}
+    end
+
+    test "removes a row's revision of a deleted attribute and keeps the others" do
+      create =
+        migration("20260813091522", [
+          %{op: :create_entity, entity: MyApp.Task, line: 3},
+          %{
+            op: :add_attribute,
+            entity: MyApp.Task,
+            name: :title,
+            type: :string,
+            opts: [],
+            line: 4
+          },
+          %{
+            op: :add_attribute,
+            entity: MyApp.Task,
+            name: :note,
+            type: :string,
+            opts: [optional: true],
+            line: 5
+          }
+        ])
+
+      model = apply_pending([create], Model.empty(), @context)
+
+      insert_task_rows([~s('Zoe')], "title")
+      seed_task_revisions(~s({"note": 2, "title": 5}))
+
+      delete =
+        migration("20260813142237", [
+          %{op: :delete_attribute, entity: MyApp.Task, name: :note, line: 3}
+        ])
+
+      apply_pending([delete], model, @context)
+
+      assert task_revisions() == %{"title" => 5}
+    end
+
+    test "starts an attribute deleted and added again under its name from no revision" do
+      create =
+        migration("20260813091522", [
+          %{op: :create_entity, entity: MyApp.Task, line: 3},
+          %{
+            op: :add_attribute,
+            entity: MyApp.Task,
+            name: :note,
+            type: :string,
+            opts: [optional: true],
+            line: 4
+          }
+        ])
+
+      model = apply_pending([create], Model.empty(), @context)
+
+      insert_task_rows([~s('old')], "note")
+      seed_task_revisions(~s({"note": 2}))
+
+      replace =
+        migration("20260813142237", [
+          %{op: :delete_attribute, entity: MyApp.Task, name: :note, line: 3},
+          %{
+            op: :add_attribute,
+            entity: MyApp.Task,
+            name: :note,
+            type: :string,
+            opts: [optional: true],
+            line: 4
+          }
+        ])
+
+      apply_pending([replace], model, @context)
+
+      assert task_revisions() == %{}
     end
   end
 

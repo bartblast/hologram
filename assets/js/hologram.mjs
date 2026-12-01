@@ -408,6 +408,11 @@ export default class Hologram {
   // TODO: make private (tested implicitely in feature tests)
   // Deps: [:maps.get/2]
   static executeAction(action, epoch = $.registryEpoch) {
+    // Before the target is looked up: the new user's page may be the one that holds it.
+    if (Hologram.dataLayer?.isRenderedForPreviousUser) {
+      $.#renderForNewUser();
+    }
+
     const startTime = performance.now();
     globalThis.Hologram.isProfilingEnabled = true;
 
@@ -429,6 +434,13 @@ export default class Hologram {
       );
     }
 
+    // The target left the page, or the render above raised before it finished with the target.
+    const isTargetForPreviousUser = ComponentRegistry.isForPreviousUser(target);
+
+    if (isTargetForPreviousUser) {
+      Renderer.refreshSessionUser(target);
+    }
+
     // The last render computed the target's derived fields from the rows it saw, and a frame may
     // have changed them while its own render waits for an animation frame. And a target that left
     // the page is one no render reaches any more, while its state or the rows it reads can change.
@@ -436,7 +448,19 @@ export default class Hologram {
       Hologram.dataLayer?.rowsChangedSinceRender() ||
       !ComponentRegistry.isDerivedCurrent(target)
     ) {
-      Renderer.refreshDerived(target);
+      try {
+        Renderer.refreshDerived(target);
+      } catch (error) {
+        // A field that can't be computed for the new user doesn't stop the action, whether it's the
+        // reason the page can't render (see #renderForNewUser) or the target left the page. The
+        // fields the target holds can be the previous user's, so they go, and an action that reads
+        // one raises.
+        if (!isTargetForPreviousUser) {
+          throw error;
+        }
+
+        ComponentRegistry.clearComponentDerived(target);
+      }
     }
 
     const componentModule = ComponentRegistry.getComponentModule(target);
@@ -1301,6 +1325,9 @@ export default class Hologram {
     );
 
     $.#ingestBootData();
+
+    // After the ingest, which lets go of the answers kept before it.
+    $.#restoreAnswers(pageSnapshot);
   }
 
   // Made public to make tests easier
@@ -1635,6 +1662,7 @@ export default class Hologram {
       subReceiptDrops: Deserializer.deserialize(bootData.subReceiptDrops),
       syncCountTypes: bootData.syncCountTypes,
       syncCounts: bootData.syncCounts,
+      syncLazyKeys: bootData.syncLazyKeys,
       syncLogId: bootData.syncLogId,
       syncPoint: bootData.syncPoint,
       syncRebuildSeq: bootData.syncRebuildSeq,
@@ -2386,12 +2414,13 @@ export default class Hologram {
 
       // A document that hasn't mounted yet learns who it is for from its boot data. The check above
       // means its first period still lasts: no snapshot passes it once that period has ended,
-      // before this document has saved one of its own. Before the counts, which the ingest would
-      // otherwise let go of.
+      // before this document has saved one of its own. Before the answers and the counts, which the
+      // ingest would otherwise let go of.
       if ($.#isFirstMountPending()) {
         $.#ingestBootData();
       }
 
+      $.#restoreAnswers(pageSnapshot);
       Hologram.dataLayer?.restoreCounts(pageSnapshot.carriedCounts);
 
       $.#mountWhenReady(isPageModuleRegistered);
@@ -2941,6 +2970,7 @@ export default class Hologram {
       identityPeriod: IdentityTracker.documentPeriod,
       syncCountTypes: $.#bootData.syncCountTypes,
       syncCounts: $.#bootData.syncCounts,
+      syncLazyKeys: $.#bootData.syncLazyKeys,
       syncLogId: $.#bootData.syncLogId,
       syncPoint: $.#bootData.syncPoint,
       syncRebuildSeq: $.#bootData.syncRebuildSeq,
@@ -2961,7 +2991,7 @@ export default class Hologram {
   }
 
   // A loaded document has no payload, so it carries the same values in its boot data block.
-  static #loadMountData() {
+  static #loadMountData(isPageModuleRegistered) {
     const mountData = $.#mountData ?? $.#bootMountData();
 
     $.#mountData = null;
@@ -2972,7 +3002,10 @@ export default class Hologram {
     $.pageIdentityPeriod = mountData.identityPeriod ?? null;
     $.#recordReceiptsPeriod($.pageIdentityPeriod);
 
-    LiveReload.recordPageBundle(mountData.pageModule, mountData.pageDigest);
+    // A page whose code the tab holds keeps it, whatever digest the server serves it under now.
+    if (!isPageModuleRegistered) {
+      LiveReload.recordPageBundle(mountData.pageModule, mountData.pageDigest);
+    }
 
     ComponentRegistry.populate(mountData.componentRegistry);
 
@@ -3008,9 +3041,12 @@ export default class Hologram {
     let mountData = null;
 
     if ($.#shouldLoadMountData) {
-      mountData = Hologram.#loadMountData();
+      mountData = Hologram.#loadMountData(isPageModuleRegistered);
     } else {
       $.#shouldLoadMountData = true;
+
+      // A restored page has no mount data to take in, which tells the data layer otherwise.
+      Hologram.dataLayer?.mountRestoredPage();
     }
 
     if (!isPageModuleRegistered) {
@@ -3454,6 +3490,7 @@ export default class Hologram {
       subReceiptDrops: Deserializer.deserialize(payload.subReceiptDrops),
       syncCountTypes: payload.syncCountTypes,
       syncCounts: payload.syncCounts,
+      syncLazyKeys: payload.syncLazyKeys,
       syncLogId: payload.syncLogId,
       syncPoint: payload.syncPoint,
       syncRebuildSeq: payload.syncRebuildSeq,
@@ -3567,7 +3604,19 @@ export default class Hologram {
       PerformanceTimer.diff(startTime),
     );
 
-    Hologram.render();
+    let renderError;
+
+    try {
+      Hologram.render();
+    } catch (error) {
+      if (!Hologram.dataLayer?.isRenderedForPreviousUser) {
+        throw error;
+      }
+
+      // The page can't render for the user the tab moved to, say after a logout, and this action may
+      // be the one that leaves it. So what it asks for next is done before the error is raised.
+      renderError = error;
+    }
 
     // After the render rather than before it: what the user sees does not wait on the network.
     Hologram.dataLayer?.flush();
@@ -3612,6 +3661,10 @@ export default class Hologram {
 
     if (!Type.isNil(nextPage)) {
       $.#navigateToPage(nextPage);
+    }
+
+    if (renderError !== undefined) {
+      throw renderError;
     }
   }
 
@@ -3756,6 +3809,22 @@ export default class Hologram {
     }
   }
 
+  // Renders the page for the user the tab moved to, so that an action about to run reads the new
+  // user's props (see DataLayer.isRenderedForPreviousUser).
+  //
+  // A render that raises doesn't stop the action, which may be the one that leaves a page that can't
+  // render for the new user, say after a logout (see #processActionResult). A target it didn't
+  // finish with has the session user it takes from the context read again (see
+  // Renderer.refreshSessionUser). The render the move scheduled raises the same error, unless it
+  // stands down for a navigation, and only once the tab is shown when it's hidden.
+  static #renderForNewUser() {
+    try {
+      Hologram.render();
+    } catch {
+      // Left to the renders that follow.
+    }
+  }
+
   // Fetches a page's own code, which announces itself when it has run (see ScriptRegistry). A
   // bundle that cannot be fetched ends the navigation: see #handleScriptFailure.
   static #requestPageBundle(pageModule, pageDigest) {
@@ -3763,6 +3832,21 @@ export default class Hologram {
       [{digest: pageDigest, path: $.#pageBundlePath(pageModule, pageDigest)}],
       (digest) => $.#handleScriptFailure(digest),
     );
+  }
+
+  // Hands the data layer the last answers the given snapshot saved (see DataLayer.restoreAnswers).
+  // Not into other code or another data model than they were taken with, which a deploy brings: a
+  // field can query something else by now, and an answer can name what the model no longer has. The
+  // digest of the restored page's bundle is recorded by now, whichever document it was fetched for.
+  static #restoreAnswers(pageSnapshot) {
+    const fits = LiveReload.snapshotMatches(
+      pageSnapshot,
+      LiveReload.heldPageDigest(pageSnapshot.pageModule),
+      $.#runtimeDigest(),
+      $.#dataModelDigest(),
+    );
+
+    Hologram.dataLayer?.restoreAnswers(fits ? pageSnapshot.lazyAnswers : []);
   }
 
   // The identity period is the one the restored state answers for, which the page keeps.
@@ -3781,6 +3865,11 @@ export default class Hologram {
     // answers for was advanced when the restore was decided on; the frame of the mount's first
     // render brings the displayed side level, as that render replaces the previous page's markup.
     ComponentRegistry.populate(componentRegistryEntries);
+
+    // No page has rendered since the tab moved to another user, this one included.
+    if (Hologram.dataLayer?.isRenderedForPreviousUser) {
+      ComponentRegistry.markForPreviousUser();
+    }
 
     App.instanceId = instanceId;
     App.subscriptionReceiptRegistry.populate(subscriptionReceipts);
@@ -3945,6 +4034,9 @@ export default class Hologram {
       identityPeriod: $.pageIdentityPeriod,
       identityTag: IdentityTracker.tagFor($.pageIdentityPeriod),
       instanceId: App.instanceId,
+      // What the fields reading lazy types last showed, for the page to show again when it is
+      // restored (see DataLayer.restoreAnswers).
+      lazyAnswers: Hologram.dataLayer?.pageAnswers() ?? [],
       pageDigest: LiveReload.heldPageDigest(pageModule),
       pageModule: pageModule,
       pageParams: Hologram.#pageParams,

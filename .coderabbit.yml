@@ -4,11 +4,6 @@ reviews:
     base_branches: [".*"]
     drafts: true
   path_filters:
-    - "!test/elixir/hologram/auth/role_grant_test.exs"
-    - "!test/elixir/hologram/ex_js_consistency/type_test.exs"
-    - "!test/elixir/hologram/realtime/sse/identity_user_row_test.exs"
-    - "!test/elixir/mix/tasks/compile/hologram_test.exs"
-    - "!test/elixir/support/fixtures/template/module_9.holo"
     - "!**/mix.lock"
     - "!test/*/mix.exs"
     - "!test/umbrella/apps/*/mix.exs"

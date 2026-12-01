@@ -7,6 +7,7 @@ defmodule Hologram.Sync.LensTest do
   alias Hologram.DB.Codec
   alias Hologram.Entity.Metadata
   alias Hologram.Entity.Model
+  alias Hologram.Migration.Value
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Lens
   alias Hologram.Test.Fixtures.Entity.Module21
@@ -430,6 +431,64 @@ defmodule Hologram.Sync.LensTest do
                :unservable
     end
 
+    test "a create backfill makes the chain unservable, whatever becomes of the attributes it read" do
+      create = %Value{term: {:create, [street: {:name, [:street]}]}}
+
+      extracts = [
+        [
+          %{
+            op: :add_relationship,
+            entity: @trip,
+            name: :stop,
+            type: @stop,
+            opts: [backfill: create]
+          }
+        ],
+        [
+          %{
+            op: :add_relationship,
+            entity: @trip,
+            name: :stop,
+            type: @stop,
+            opts: [backfill: create, optional: true]
+          }
+        ],
+        [
+          %{
+            op: :change_relationship,
+            entity: @trip,
+            name: :stop,
+            changes: [optional: false, backfill: create]
+          }
+        ]
+      ]
+
+      for extract <- extracts do
+        assert build(@model, extract) == :unservable
+
+        deletes = [%{op: :delete_attribute, entity: @trip, name: :street}]
+
+        assert build(@model, extract ++ deletes) == :unservable
+      end
+    end
+
+    test "a relationship added with another backfill is new" do
+      for backfill <- ["0198c0c8-0000-7000-8000-000000000000", %Value{term: {:name, [:owner]}}] do
+        lens =
+          lens!([
+            %{
+              op: :add_relationship,
+              entity: @trip,
+              name: :stop,
+              type: @stop,
+              opts: [backfill: backfill]
+            }
+          ])
+
+        assert old_relationship(lens, @trip, :stop) == new_since()
+      end
+    end
+
     test "an unservable op anywhere in the chain makes it unservable" do
       ops = [
         %{op: :add_attribute, entity: @trip, name: :notes, type: :string, opts: []},
@@ -537,6 +596,34 @@ defmodule Hologram.Sync.LensTest do
                %{put | data: %{followers: [@id_2], id: @id_1, likes: [@id_2]}}
                | edge_deltas(:add_relationship, ["likes", "followers"])
              ]
+    end
+
+    test "the links among held rows go under the old names of their types and relationships" do
+      lens =
+        resolved!([
+          %{op: :rename_relationship, entity: @trip, from: :likes, to: :follows},
+          %{op: :rename_entity, from: @trip, to: Module30}
+        ])
+
+      links = edge_deltas(:add_relationship, ["follows", "followers"])
+
+      old_links =
+        for link <- edge_deltas(:add_relationship, ["likes", "followers"]),
+            do: %{link | type: label(@trip)}
+
+      assert message(lens, {:sync_query, {:held, %{"MyApp.Old" => [@id_1]}, links}}) ==
+               {:sync_query, {:held, %{"MyApp.Old" => [@id_1]}, old_links}}
+    end
+
+    test "leaves out the links of a to-many new since" do
+      lens =
+        resolved!([
+          %{op: :add_relationship, entity: Module30, name: :follows, type: [Module30], opts: []}
+        ])
+
+      links = edge_deltas(:add_relationship, ["follows", "followers"])
+
+      assert message(lens, {:sync_query, {:held, %{}, links}}) == {:sync_query, {:held, %{}, []}}
     end
 
     test "a to-many new since leaves out its set, its inverse's set and the edges of both" do

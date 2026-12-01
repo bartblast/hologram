@@ -41,8 +41,8 @@ export default class Batches {
   // Sealed and waiting to ship, oldest first.
   static pending = [];
 
-  // Refused by the server, holding what it said. The queue surface an app can list, and the
-  // devtools inspector, are the readers.
+  // Refused, holding the reason - the server's, or a 413's (see Mutations.send). The queue surface
+  // an app can list, and the devtools inspector, are the readers.
   //
   // TODO: filled when the sender loop records a refusal.
   static rejected = [];
@@ -101,6 +101,9 @@ export default class Batches {
   // twice - every close calls flush, and an answer can arrive while another action is running. Held
   // while it runs, for a caller that has to know when it has finished.
   static #drain = null;
+
+  // Whether a request carrying a batch is out, unanswered (see isSending).
+  static #isRequestOut = false;
 
   // Batches let go of while their filing was still in flight (see disown).
   static #disowned = new WeakSet();
@@ -773,11 +776,11 @@ export default class Batches {
         }
 
         // A refusal that judges the BUILD rather than the writes is no verdict about them. The
-        // server refused the batch because this bundle was built against another model, which is
-        // what a stop over the model says - and a send can reach the server before the stream
-        // does, since opening the stream is what wakes the queue. So it is taken as that stop: the
-        // batch goes back to waiting, nothing is forgotten, settled or told to the group as
-        // answered, and the drain stops, with no retry - a reload is what moves it on. The server
+        // server refused the batch because its history can't place the model this bundle was built
+        // against, which is what a stop over the model says - and a send can reach the server before
+        // the stream does, since opening the stream is what wakes the queue. So it is taken as that
+        // stop: the batch goes back to waiting, nothing is forgotten, settled or told to the group
+        // as answered, and the drain stops, with no retry - a reload is what moves it on. The server
         // records nothing for such a refusal, so a later send of the same batch is judged afresh.
         //
         // Kept while the tab lives, and no longer than that: after a reload the new bundle opens
@@ -930,6 +933,12 @@ export default class Batches {
   // pending batch has a number yet.
   static oldestPendingSeq() {
     return Batches.pending[0]?.seq ?? null;
+  }
+
+  // Whether a batch is on its way to the server right now. Not between two tries of one, while the
+  // retry waits out its backoff.
+  static isSending() {
+    return Batches.#isRequestOut;
   }
 
   static pendingCount() {
@@ -1310,6 +1319,8 @@ export default class Batches {
   // said anything about the writes. A malformed envelope is NOT - that is this client's own bug,
   // and it is raised rather than retried forever.
   static async #answerFor(batch) {
+    Batches.#isRequestOut = true;
+
     try {
       return await Mutations.send(batch);
     } catch (error) {
@@ -1320,10 +1331,13 @@ export default class Batches {
       }
 
       return {httpStatus: error.message, status: "failed"};
+    } finally {
+      Batches.#isRequestOut = false;
     }
   }
 
-  // Whether the server refused a batch because this bundle was built against another model.
+  // Whether the server refused a batch because its history can't place the model this bundle was
+  // built against.
   static #refusesBuild(answer) {
     if (answer.status !== "rejected") {
       return false;
@@ -1388,9 +1402,8 @@ export default class Batches {
 
     batch.mark("rejected");
 
-    // Read HERE and nowhere earlier: the reason is a term the server serialized, and the answer
-    // carrying it stays a plain JSON value until it reaches the one reader that needs the term
-    // itself.
+    // Read HERE and nowhere earlier: the reason is a serialized term, and the answer carrying it
+    // stays a plain JSON value until it reaches the one reader that needs the term itself.
     batch.reason = Deserializer.deserialize(answer.reason);
 
     batch.write = answer.write;

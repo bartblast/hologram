@@ -8,6 +8,7 @@ defmodule Hologram.Template do
   alias Hologram.Compiler.AST
   alias Hologram.Template.DOM
   alias Hologram.Template.Parser
+  alias Hologram.Template.PropReads
   alias Hologram.Template.Tokenizer
   alias Hologram.Template.TrustedHTML
 
@@ -77,12 +78,14 @@ defmodule Hologram.Template do
 
     validate_no_element_lookup(dom_ast, env)
 
+    recorded_dom_ast = PropReads.record_in_module(dom_ast, env.module)
+
     quote do
       fn var!(vars) ->
         # Fixes unused var warning
         # credo:disable-for-next-line Credo.Check.Consistency.UnusedVariableNames
         _ = var!(vars)
-        unquote(dom_ast)
+        unquote(recorded_dom_ast)
       end
     end
   end

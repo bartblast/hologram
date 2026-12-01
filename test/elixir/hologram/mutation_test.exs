@@ -13,6 +13,7 @@ defmodule Hologram.MutationTest do
   alias Hologram.DB.Mapper
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Entity.Validator
   alias Hologram.Mutation.Record
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
@@ -323,6 +324,11 @@ defmodule Hologram.MutationTest do
       |> Enum.max()
 
     max(stamp(), highest + 1)
+  end
+
+  # What a delete of a user answers, at the given place in its batch.
+  defp user_delete_rejected(index) do
+    rejected(index, %Hologram.AccessDeniedError{message: Validator.user_delete_message(Module14)})
   end
 
   describe "run/2" do
@@ -1620,6 +1626,44 @@ defmodule Hologram.MutationTest do
 
       assert reason =~ "not allowed to delete Hologram.Test.Fixtures.Mutation.Module1"
       assert EntityOperations.get(MutationModule1, row.id) != nil
+    end
+
+    test "refuses a signed-in user's delete of its own row" do
+      user = create_user("delete-self@example.com")
+
+      write = delete_write(Module14, user.id, stamp: stamp_above(user))
+
+      assert run(envelope([write]), server(user.id)) == user_delete_rejected(0)
+      assert EntityOperations.get(Module14, user.id) != nil
+    end
+
+    test "refuses a delete of a user from an anonymous session" do
+      user = create_user("delete-anonymous@example.com")
+
+      write = delete_write(Module14, user.id, stamp: stamp_above(user))
+
+      assert run(envelope([write]), server()) == user_delete_rejected(0)
+      assert EntityOperations.get(Module14, user.id) != nil
+    end
+
+    test "refuses a delete of a user whose row is not there" do
+      write = delete_write(Module14, Entity.generate_id())
+
+      assert run(envelope([write]), server()) == user_delete_rejected(0)
+    end
+
+    test "rolls back the writes before a refused delete of a user" do
+      user = create_user("delete-rollback@example.com")
+      landing_id = Entity.generate_id()
+
+      writes = [
+        public_write(landing_id),
+        delete_write(Module14, user.id, stamp: stamp_above(user))
+      ]
+
+      assert run(envelope(writes), server(user.id)) == user_delete_rejected(1)
+      assert EntityOperations.get(MutationModule2, landing_id) == nil
+      assert EntityOperations.get(Module14, user.id) != nil
     end
 
     test "refuses a reader's update" do
@@ -3274,7 +3318,7 @@ defmodule Hologram.MutationTest do
       assert EntityOperations.get(MutationModule1, row.id).priority == 5
     end
 
-    test "refuses a batch built against another model" do
+    test "refuses a batch built against a model the history can't place" do
       id = Entity.generate_id()
       replica_id = Entity.generate_id()
       write = create_write(Module2, id, %{"c" => "x"})

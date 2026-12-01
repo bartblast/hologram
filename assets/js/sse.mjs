@@ -26,9 +26,10 @@ export default class Sse {
   static MAX_RECONNECT_DELAY = 5_000;
 
   // How many answered handshakes can put off a reload for expired receipts while a tab still holds
-  // unsent writes only in memory. On the reconnect backoff that's a little over 40 seconds, longer
-  // than one send's deadline. It's a limit because a write the server keeps refusing never leaves,
-  // and the tab has no live stream until it reloads.
+  // unsent writes only in memory. On the reconnect backoff that's a little over 40 seconds. It's a
+  // limit because a write the server keeps refusing never leaves, and the tab has no live stream
+  // until it reloads. A send that is out when it's reached is still waited for, since a big batch
+  // can take longer to upload (see Mutations.send).
   static MAX_RELOAD_DEFERRALS = 12;
 
   static RECONNECT_BACKOFF_FACTOR = 2;
@@ -214,6 +215,8 @@ export default class Sse {
 
     $.eventSource?.close();
 
+    Hologram.dataLayer?.streamClosed();
+
     GlobalRegistry.set("sseConnected?", false);
   }
 
@@ -315,7 +318,8 @@ export default class Sse {
 
         if (
           Hologram.dataLayer?.holdsUnsentWrites() &&
-          $.reloadDeferrals < $.MAX_RELOAD_DEFERRALS
+          ($.reloadDeferrals < $.MAX_RELOAD_DEFERRALS ||
+            Hologram.dataLayer.isSending())
         ) {
           $.reloadDeferrals++;
           $.scheduleReconnect();

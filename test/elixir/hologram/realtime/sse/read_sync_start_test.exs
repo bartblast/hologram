@@ -39,6 +39,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
     setup_query_cache(QueryCacheStub, false)
 
     :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
+      lazy_types: [],
       permission_checking?: false,
       synced_types: @synced_types
     })
@@ -53,7 +54,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   end
 
   # The hash a place filled by this build names its types by.
-  defp types_hash, do: Cursor.types_hash(@synced_types, false, Model.hash())
+  defp types_hash, do: Cursor.types_hash(@synced_types, [], false, Model.hash())
 
   defp seed do
     statement = """
@@ -104,7 +105,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
           place,
           Oplog.log_id(),
           @cursor_hash,
-          Cursor.types_hash([], false, Model.hash()),
+          Cursor.types_hash([], [], false, Model.hash()),
           0
         )
 
@@ -119,7 +120,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
           place,
           Oplog.log_id(),
           @cursor_hash,
-          Cursor.types_hash(@synced_types, false, "0ld"),
+          Cursor.types_hash(@synced_types, [], false, "0ld"),
           0
         )
 
@@ -284,7 +285,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
           place,
           Oplog.log_id(),
           @cursor_hash,
-          Cursor.types_hash(@synced_types, false, "0ld"),
+          Cursor.types_hash(@synced_types, [], false, "0ld"),
           0
         )
 
@@ -312,7 +313,37 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
 
       assert start.lens == :a_lens
       assert start.synced_types == []
-      assert start.types_hash == Cursor.types_hash([], false, Model.hash())
+      assert start.types_hash == Cursor.types_hash([], [], false, Model.hash())
+    end
+
+    # A deploy changing a type's sync mode moves no row, so the place names which types sync lazily.
+    test "names the types the build syncs lazily in the place it is handed" do
+      :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
+        lazy_types: [Module2],
+        permission_checking?: false,
+        synced_types: @synced_types
+      })
+
+      assert {:ok, start} = read_sync_start(nil, nil, @policy_hash, false, true)
+
+      assert start.types_hash == Cursor.types_hash(@synced_types, [Module2], false, Model.hash())
+      refute start.types_hash == types_hash()
+    end
+
+    # Of an old client's types, only those it is served: here none, where the build syncs `Module2`
+    # lazily.
+    test "names no lazy type an old client isn't served in the place it is handed" do
+      :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
+        lazy_types: [Module2],
+        permission_checking?: false,
+        synced_types: @synced_types
+      })
+
+      serving = %{lens: :a_lens, model_hash: Model.hash(), types: []}
+
+      assert {:ok, start} = read_sync_start(nil, nil, @policy_hash, false, true, serving)
+
+      assert start.types_hash == Cursor.types_hash([], [], false, Model.hash())
     end
 
     # A live reload between the handshake and these reads can change the model the old client's lens
@@ -345,7 +376,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
           place,
           Oplog.log_id(),
           @cursor_hash,
-          Cursor.types_hash([], false, Model.hash()),
+          Cursor.types_hash([], [], false, Model.hash()),
           0
         )
 
