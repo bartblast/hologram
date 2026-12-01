@@ -85,6 +85,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module64
   alias Hologram.Test.Fixtures.Controller.Module65
   alias Hologram.Test.Fixtures.Controller.Module66
+  alias Hologram.Test.Fixtures.Controller.Module67
   alias Hologram.Test.Fixtures.Controller.Module8
   alias Hologram.Test.Fixtures.Controller.Module9
 
@@ -203,6 +204,63 @@ defmodule Hologram.ControllerTest do
     @impl Page
     def template do
       ~HOLO"ErrorPage4"
+    end
+  end
+
+  # Reports the server structs its run gets.
+  defmodule ErrorPage5 do
+    use Hologram.ErrorPage
+
+    status 403
+
+    layout Hologram.Test.Fixtures.LayoutWithRuntime
+
+    middleware :report
+
+    def report(server, _opts) do
+      send(self(), {:error_page_5_middleware_run, server})
+
+      server
+    end
+
+    @impl Page
+    def init(_params, component, server) do
+      send(self(), {:error_page_5_init_run, server})
+
+      new_server =
+        server
+        |> put_broadcast({:instance, server.instance_id}, :error_page_action, text: "error page")
+        |> put_subscription(:room_error_page)
+
+      {component, new_server}
+    end
+
+    @impl Page
+    def template do
+      ~HOLO"ErrorPage5"
+    end
+  end
+
+  # Changes what the requested page's run put on the server struct.
+  defmodule ErrorPage6 do
+    use Hologram.ErrorPage
+
+    status 403
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def init(_params, _component, server) do
+      server
+      |> put_cookie("my_cookie_name", 124)
+      |> put_response_header("x-my-header", "my_error_page_value")
+      |> put_session("my_session_key", 457)
+      |> put_user_id(8)
+    end
+
+    @impl Page
+    def template do
+      ~HOLO"ErrorPage6"
     end
   end
 
@@ -375,10 +433,10 @@ defmodule Hologram.ControllerTest do
     )
   end
 
-  defp request_page(page_module, path) do
+  defp request_page(page_module, path, session \\ %{}) do
     :get
     |> Plug.Test.conn(path)
-    |> Plug.Test.init_test_session(%{})
+    |> Plug.Test.init_test_session(session)
     |> handle_initial_page_request(page_module)
   end
 
@@ -4028,6 +4086,238 @@ defmodule Hologram.ControllerTest do
         )
 
       assert Plug.Conn.get_session(conn, :hologram_user_id) == 7
+    end
+  end
+
+  describe "handle_page_request/5 error pages" do
+    setup do
+      Enum.each([ErrorPage3, ErrorPage5, ErrorPage6], fn error_page ->
+        ETS.put(ChunkRegistryStub.ets_table_name(), {:page, error_page}, [])
+        ETS.put(PageDigestRegistryStub.ets_table_name(), error_page, "digest-#{error_page}")
+      end)
+
+      stub_page_module_resolver([], %{403 => ErrorPage5})
+    end
+
+    test "gives the error page's run what the requested page's run left on the server struct" do
+      request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      assert_received {:error_page_5_middleware_run, server}
+
+      assert server.cookies == %{"my_cookie_name" => 123}
+      assert server.response_headers == %{"x-my-header" => "my_value"}
+      assert server.session["my_session_key"] == 456
+      assert server.stash == %{my_stash_key: "my_stash_value"}
+      assert server.user_id == 7
+    end
+
+    test "gives the error page's run the request and the instance of the requested page" do
+      request_page(Module67, "/hologram-test-fixtures-controller-module67/abc?my_key=my_value")
+
+      assert_received {:error_page_5_middleware_run, server}
+
+      assert server.host == "www.example.com"
+      assert server.method == :get
+      assert server.path == "/hologram-test-fixtures-controller-module67/abc"
+      assert server.query == %{"my_key" => "my_value"}
+
+      render_page_with_instance(Module67, "test-instance-id")
+
+      assert_received {:error_page_5_middleware_run, %Server{instance_id: "test-instance-id"}}
+    end
+
+    test "gives the error page's run nothing of what belonged to the requested page" do
+      request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      assert_received {:error_page_5_middleware_run, server}
+
+      assert server.next_action == nil
+      assert server.params == %{status: 403}
+      assert server.subscriptions == []
+      assert server.__meta__.subscription_ops == %{}
+    end
+
+    test "sets server.cid to \"page\" in the error page's middleware and init/3" do
+      request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      assert_received {:error_page_5_middleware_run, %Server{cid: "page"}}
+      assert_received {:error_page_5_init_run, %Server{cid: "page"}}
+    end
+
+    test "applies what the requested page's run put on the server struct" do
+      conn = request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      assert conn.status == 403
+      assert conn.resp_cookies["my_cookie_name"].value == Cookie.encode(123)
+      assert Plug.Conn.get_resp_header(conn, "x-my-header") == ["my_value"]
+      assert Plug.Conn.get_session(conn, "my_session_key") == 456
+      assert Plug.Conn.get_session(conn, :hologram_user_id) == 7
+      assert Plug.Conn.get_resp_header(conn, "cache-control") == ["no-store"]
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [
+               Session.identity_tag(conn)
+             ]
+    end
+
+    test "applies what the error page's run put over it" do
+      stub_page_module_resolver([], %{403 => ErrorPage6})
+
+      conn = request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      assert conn.status == 403
+      assert conn.resp_cookies["my_cookie_name"].value == Cookie.encode(124)
+      assert Plug.Conn.get_resp_header(conn, "x-my-header") == ["my_error_page_value"]
+      assert Plug.Conn.get_session(conn, "my_session_key") == 457
+      assert Plug.Conn.get_session(conn, :hologram_user_id) == 8
+    end
+
+    test "sends the error page with its own content type" do
+      conn = request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      assert Plug.Conn.get_resp_header(conn, "content-type") == ["text/html; charset=utf-8"]
+    end
+
+    test "sends the error page with the configured content security policy and its nonce" do
+      conn = request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      [_full_match, csp_nonce] =
+        Regex.run(~r'globalThis\.Hologram\.cspNonce = "([^"]+)";', conn.resp_body)
+
+      assert Plug.Conn.get_resp_header(conn, "content-security-policy") == [
+               "base-uri 'none'; form-action 'self'; frame-ancestors 'self'; object-src 'none'; " <>
+                 "script-src 'nonce-#{csp_nonce}' 'strict-dynamic' 'unsafe-inline' https:"
+             ]
+    end
+
+    test "sends the error page with no content security policy when the policy is off" do
+      put_hologram_config(:content_security_policy, false)
+
+      conn = request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      assert Plug.Conn.get_resp_header(conn, "content-security-policy") == []
+    end
+
+    test "asks the connection to replace its bindings with the error page's subscriptions only" do
+      topic = Realtime.instance_announce_topic("test-instance-id")
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      render_page_with_instance(Module67, "test-instance-id")
+
+      assert_receive {:replace_subscriptions, [{:room_error_page, "page"}], 7}
+      refute_receive {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
+    end
+
+    test "carries receipt changes of the error page's subscriptions only in the boot data" do
+      conn =
+        render_page_with_instance(Module67, "test-instance-id", [
+          {:room_middleware, "page"},
+          {:room_page, "page"}
+        ])
+
+      assert [{:room_error_page, "page", _receipt_token}] =
+               boot_data_term(conn.resp_body, "subReceiptAdds")
+
+      sub_receipt_drops = boot_data_term(conn.resp_body, "subReceiptDrops")
+
+      assert Enum.sort(sub_receipt_drops) == [
+               {:room_middleware, "page"},
+               {:room_page, "page"}
+             ]
+    end
+
+    test "fires the broadcasts of both runs once, in the order they were queued" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      render_page_with_instance(Module67, instance_id)
+
+      assert {:messages, messages} = Process.info(self(), :messages)
+
+      broadcasts =
+        for {:broadcast_action, _channel, _action_name, _params, _excluded_identities} = message <-
+              messages,
+            do: message
+
+      channel = {:instance, instance_id}
+
+      assert broadcasts == [
+               {:broadcast_action, channel, :middleware_action, %{text: "middleware"}, [channel]},
+               {:broadcast_action, channel, :init_action, %{text: "init"}, [channel]},
+               {:broadcast_action, channel, :error_page_action, %{text: "error page"}, [channel]}
+             ]
+    end
+
+    test "carries self-echoes of the requested page's broadcasts for the error page's subscriptions" do
+      conn = render_page_with_instance(Module67, "test-instance-id")
+
+      assert boot_data_term(conn.resp_body, "selfEchoes") == [
+               %Component.Action{
+                 name: :echoed_action,
+                 params: %{text: "echoed"},
+                 target: "page"
+               }
+             ]
+    end
+
+    test "does not fire broadcasts when the error page's run raises" do
+      stub_page_module_resolver([], %{403 => ErrorPage3})
+
+      expected_msg =
+        "error page Hologram.ControllerTest.ErrorPage3 set the response status to 401, but it's shown for a response that already has the status 403. Render what the error page should show, or have the requested page's middleware or init/3 end the request with put_redirect or with a body (put_response_body), which is sent without an error page."
+
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        render_page_with_instance(Module67, instance_id)
+      end
+
+      refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
+    end
+
+    test "broadcasts {:identity_changed, ...} once when the requested page's run changes identity" do
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      topic = Realtime.session_announce_topic(session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      request_page(Module67, "/hologram-test-fixtures-controller-module67/abc", %{
+        hologram_session_id: session_id
+      })
+
+      assert_receive {:identity_changed, ^session_id, 7}
+      refute_receive {:identity_changed, _session_id, _user_id}
+    end
+
+    test "broadcasts {:identity_changed, ...} once, with the final identity, when both runs change it" do
+      stub_page_module_resolver([], %{403 => ErrorPage6})
+
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      topic = Realtime.session_announce_topic(session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      request_page(Module67, "/hologram-test-fixtures-controller-module67/abc", %{
+        hologram_session_id: session_id
+      })
+
+      assert_receive {:identity_changed, ^session_id, 8}
+      refute_receive {:identity_changed, _session_id, _user_id}
+    end
+
+    test "does not broadcast {:identity_changed, ...} when the error page's run raises" do
+      stub_page_module_resolver([], %{403 => ErrorPage3})
+
+      expected_msg =
+        "error page Hologram.ControllerTest.ErrorPage3 set the response status to 401, but it's shown for a response that already has the status 403. Render what the error page should show, or have the requested page's middleware or init/3 end the request with put_redirect or with a body (put_response_body), which is sent without an error page."
+
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      topic = Realtime.session_announce_topic(session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        request_page(Module67, "/hologram-test-fixtures-controller-module67/abc", %{
+          hologram_session_id: session_id
+        })
+      end
+
+      refute_receive {:identity_changed, _session_id, _user_id}
     end
   end
 
