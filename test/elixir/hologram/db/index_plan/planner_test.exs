@@ -1,6 +1,6 @@
 defmodule Hologram.DB.IndexPlan.PlannerTest do
   # async: false - the indexes each test builds lock their table until the sandbox rolls back.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
   use Hologram.DB
 
   alias Hologram.DB

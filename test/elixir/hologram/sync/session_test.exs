@@ -2,7 +2,7 @@ defmodule Hologram.Sync.SessionTest do
   # async: false - each test writes the query cache's persistent term, shared by the whole node,
   # and starts the gate and the session registry under their registered names, which one test on
   # the node can hold at a time.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import Hologram.Test.Stubs
   import Mox

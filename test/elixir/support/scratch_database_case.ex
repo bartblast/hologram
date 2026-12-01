@@ -3,7 +3,7 @@ defmodule Hologram.Test.ScratchDatabaseCase do
 
   # Case template for tests that need a real database: writes that commit, sessions that
   # see each other's work, and statements that refuse to run inside a transaction. The
-  # sandboxed DatabaseCase wraps each test in one never-committed transaction, which puts
+  # sandboxed FixtureDatabaseCase wraps each test in one never-committed transaction, which puts
   # all three structurally out of its reach. Every test here gets a database of its own,
   # created from template0 before it runs and dropped after it - and another one each time it
   # calls start_scratch_database!/0 - so "virgin" and "absent" are literally true and nothing

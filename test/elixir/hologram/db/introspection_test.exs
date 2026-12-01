@@ -2,7 +2,7 @@ defmodule Hologram.DB.IntrospectionTest do
   # async: false - the sandbox isolates data, not locks: DDL on shared relations
   # takes AccessExclusiveLock, which deadlocks with row locks that concurrent
   # sandboxed tests hold until rollback.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import Hologram.DB.Introspection
 

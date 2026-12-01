@@ -1,5 +1,5 @@
 defmodule Hologram.Job.RunnerTest do
-  use Hologram.Test.DatabaseCase, async: true
+  use Hologram.Test.FixtureDatabaseCase, async: true
 
   import Hologram.Job.Runner
   import Hologram.Test, only: [as_user: 2]

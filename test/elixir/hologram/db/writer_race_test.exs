@@ -1,7 +1,7 @@
 defmodule Hologram.DB.WriterRaceTest do
   # async: false because CREATE TRIGGER locks the table until the test's transaction ends, which
   # would block other tests writing to it and could deadlock with them.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import Hologram.DB.Writer
   import Hologram.Query, only: [add_relationship: 3, put_attribute: 3]

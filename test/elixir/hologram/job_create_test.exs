@@ -1,5 +1,5 @@
 defmodule Hologram.JobCreateTest do
-  use Hologram.Test.DatabaseCase, async: true
+  use Hologram.Test.FixtureDatabaseCase, async: true
 
   import Hologram.Job, only: [create: 1, create: 2, create: 3, create!: 1, create!: 2]
   import Hologram.Test, only: [as_user: 2]

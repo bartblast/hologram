@@ -1,6 +1,6 @@
 defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   # async: false - a hold on the data model is one persistent term for the whole node.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import ExUnit.CaptureLog
   import Hologram.Realtime.SSE

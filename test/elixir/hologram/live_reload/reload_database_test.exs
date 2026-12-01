@@ -1,5 +1,5 @@
 defmodule Hologram.LiveReload.ReloadDatabaseTest do
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import Hologram.LiveReload
 

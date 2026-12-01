@@ -1,5 +1,5 @@
 defmodule Hologram.DB.QueryRunnerTest do
-  use Hologram.Test.DatabaseCase, async: true
+  use Hologram.Test.FixtureDatabaseCase, async: true
   use Hologram.DB
 
   import Hologram.DB.EntityOperations, only: [add_relationship: 4, create: 1]

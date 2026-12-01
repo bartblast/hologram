@@ -1,5 +1,5 @@
 defmodule Hologram.MutationTest do
-  use Hologram.Test.DatabaseCase, async: true
+  use Hologram.Test.FixtureDatabaseCase, async: true
 
   import Hologram.Mutation
 

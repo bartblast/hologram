@@ -1,6 +1,6 @@
 defmodule Hologram.DBTest do
   # async: false - the boot-mechanism tests flip the HOLOGRAM_ENV env var, which is global.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import ExUnit.CaptureLog
   import Hologram.DB

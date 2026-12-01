@@ -1,7 +1,7 @@
 defmodule Hologram.Sync.Catchup.LimitsTest do
   # async: false - the limits are one value for the whole node, so a test that sets them cannot run
   # beside the ones that lean on the fixed values.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import Hologram.Sync.Catchup
 
