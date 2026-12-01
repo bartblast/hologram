@@ -784,8 +784,11 @@ defmodule Hologram.Migration.Diff do
       |> Enum.sort()
       |> Enum.map(fn {target, moves} -> move_question(entity_type, target, moves) end)
 
+    # With nothing deleted there's nothing to move, whatever the targets gain.
+    entries = if deleted_members == [], do: [], else: Enum.sort(current.entities)
+
     reverse_questions =
-      for {target, _entry} <- Enum.sort(current.entities),
+      for {target, _entry} <- entries,
           target != entity_type and target not in linked,
           arriving_links(entity_type, target, replayed, current) != [],
           op = temporary_link(entity_type, target, old_entry, new_entry),
