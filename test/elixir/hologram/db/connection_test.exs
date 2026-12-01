@@ -364,6 +364,27 @@ defmodule Hologram.DB.ConnectionTest do
       :connection_test_sandbox
     end
 
+    # Waits until the sandbox's connection is in use, with the given number of processes waiting for it.
+    defp wait_until_in_use(waiting_count) do
+      wait_until(
+        fn ->
+          :connection_test_sandbox
+          |> DBConnection.get_connection_metrics(pool: Ownership)
+          |> Enum.any?(
+            &match?(
+              %{
+                source: {:proxy, _pid},
+                ready_conn_count: 0,
+                checkout_queue_length: ^waiting_count
+              },
+              &1
+            )
+          )
+        end,
+        5_000
+      )
+    end
+
     # Starts a process that is in a transaction until it's told to go on, and then ends it the given
     # way. Returns once the transaction has inserted a row, with the process and the row's id.
     defp start_transaction(ending) do
@@ -680,16 +701,9 @@ defmodule Hologram.DB.ConnectionTest do
 
     @tag :capture_log
     test "says that the connection was lost once a process was killed in a query" do
-      test_pid = self()
+      pid = spawn(fn -> query("SELECT pg_sleep(30)") end)
 
-      pid =
-        spawn(fn ->
-          send(test_pid, :started)
-          query("SELECT pg_sleep(30)")
-        end)
-
-      assert_receive :started, 5_000
-      Process.sleep(200)
+      wait_until_in_use(0)
       Process.exit(pid, :kill)
 
       assert_connection_lost(&insert_row/0)
@@ -730,7 +744,7 @@ defmodule Hologram.DB.ConnectionTest do
       Process.unlink(transaction.pid)
 
       waiting = Task.async(fn -> assert_connection_lost(&insert_row/0) end)
-      Process.sleep(200)
+      wait_until_in_use(1)
       Process.exit(transaction.pid, :kill)
 
       Task.await(waiting)
@@ -748,7 +762,7 @@ defmodule Hologram.DB.ConnectionTest do
           assert_raise MisuseError, ~r/has ended/, fn -> insert_row() end
         end)
 
-      Process.sleep(200)
+      wait_until_in_use(1)
       Store.end_lease(instance)
       Process.exit(transaction.pid, :kill)
 
@@ -766,11 +780,11 @@ defmodule Hologram.DB.ConnectionTest do
 
       # Started by the timer server, so it belongs to no test.
       :timer.apply_after(1, fn ->
-        Store.claim(self(), instance)
+        :ok = Store.claim(self(), instance)
         send(test_pid, {:result, catch_error(insert_row())})
       end)
 
-      Process.sleep(200)
+      wait_until_in_use(1)
       Store.end_lease(instance)
       Process.exit(transaction.pid, :kill)
 
