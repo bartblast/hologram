@@ -106,7 +106,7 @@ defmodule Hologram.DB.Oplog do
     mutation_ref = Ref.get()
 
     effects
-    |> Enum.map(&Map.merge(&1, %{data: data(&1), old: old(&1)}))
+    |> Stream.map(&Map.merge(&1, %{data: data(&1), old: old(&1)}))
     |> insert_all(model_hash, actor_id, mutation_ref)
   end
 
@@ -685,9 +685,10 @@ defmodule Hologram.DB.Oplog do
     {:ok, _result} = Connection.query(statement, values)
   end
 
+  # Effects encoded by a stream are encoded a statement's worth at a time.
   defp insert_all(effects, model_hash, actor_id, mutation_ref) do
     effects
-    |> Enum.chunk_every(@max_rows_per_insert)
+    |> Stream.chunk_every(@max_rows_per_insert)
     |> Enum.each(&insert(&1, model_hash, actor_id, mutation_ref))
 
     notify()
