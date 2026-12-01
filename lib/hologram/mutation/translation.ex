@@ -238,10 +238,12 @@ defmodule Hologram.Mutation.Translation do
 
   # Only a write a fill gave a field to needs them.
   defp held_fields(walked) do
+    links = linked_holds(walked)
+
     for {%{"data" => %{} = data} = entry, index} <- walked.writes,
         is_map_key(walked.holds, index),
         into: %{} do
-      linked = linked_holds(walked, index)
+      linked = Map.get(links, index, MapSet.new())
 
       held =
         Map.new(data, fn {field, _value} ->
@@ -258,12 +260,16 @@ defmodule Hologram.Mutation.Translation do
     end
   end
 
-  defp linked_holds(walked, index) do
-    for {%{"op" => op, "relationship" => name} = edge, ^index} when op in @edge_ops <-
+  # What the links of each write hold, gathered in one pass, as a write can have many.
+  defp linked_holds(walked) do
+    for {%{"op" => op, "relationship" => name} = edge, index} when op in @edge_ops <-
           walked.writes,
-        held <- holds_of(walked, index, type_label(edge), {:links, name}),
-        into: MapSet.new(),
-        do: held
+        reduce: %{} do
+      acc ->
+        held = holds_of(walked, index, type_label(edge), {:links, name})
+
+        Map.update(acc, index, held, &MapSet.union(&1, held))
+    end
   end
 
   # What the write sent that the field holds: its own value, when it sent one, and what a fill made it
