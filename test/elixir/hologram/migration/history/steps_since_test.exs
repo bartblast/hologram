@@ -37,7 +37,39 @@ defmodule Hologram.Migration.History.StepsSinceTest do
     assert {:ok, [{@rename, ^at_point, _renamed}]} = History.steps_since("h1")
 
     assert {:ok, ^at_point, [@rename]} =
-             :persistent_term.get({History, :point, Model.hash(), "20260101000000"})
+             :persistent_term.get({History, :point, Model.hash(), ["20260101000000"]})
+  end
+
+  test "keeps apart two hashes sharing their latest point" do
+    create = [
+      %{op: :create_entity, entity: Module39},
+      %{op: :add_attribute, entity: Module39, name: :points, type: :integer, opts: []},
+      %{op: :add_attribute, entity: Module39, name: :total, type: :integer, opts: []}
+    ]
+
+    swap =
+      for {from, to} <- [points: :middle, total: :points, middle: :total],
+          do: %{op: :rename_attribute, entity: Module39, from: from, to: to}
+
+    migrations = [
+      %{ops: create, version: "20260101000000"},
+      %{ops: swap, version: "20260102000000"},
+      %{ops: [@rename], version: "20260103000000"}
+    ]
+
+    history = %{
+      History.build(%{}, migrations)
+      | model_hash: Model.hash(),
+        positions: %{
+          "h1" => ["20260102000000"],
+          "h2" => ["20260102000000", "20260101000000"]
+        }
+    }
+
+    :persistent_term.put({History, :history, Model.hash()}, {:ok, history})
+
+    assert {:ok, [{@rename, _pre_model, _post_model, _chunk_model}]} = History.steps_since("h1")
+    assert History.steps_since("h2") == :unknown
   end
 
   test "answers the running model's hash as current, without reading the history" do

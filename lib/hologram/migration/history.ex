@@ -10,6 +10,7 @@ defmodule Hologram.Migration.History do
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Model
+  alias Hologram.Migration.History.Names
   alias Hologram.Migration.Loader
   alias Hologram.Migration.Renderer
 
@@ -152,12 +153,18 @@ defmodule Hologram.Migration.History do
   after it. `:current` when the hash is the running model's, `:unknown` when it names no point the
   history can place.
 
-  A hash standing for several points is read from the latest: a bundle built at any of them spells
-  its writes the same way, and the latest one has the fewest steps to take. When the latest can't
-  be placed, the hash is unknown, as it is to the lens: the steps from an earlier point can drop a
-  value and add its field back, where the latest point keeps it. The model at each point and the
-  ops after it are worked out once and kept for the running model; the steps are folded from them
-  on each call, so the models of a long chain aren't kept one per op.
+  A hash standing for several points is read from the latest, which has the fewest steps to take.
+  That holds as long as a bundle built at any of them means the same by each name, so when a name
+  stood for something else at an earlier one, as with two attributes swapping names since, the hash
+  is unknown: a batch says only its hash, and its values would land under each other's names. What
+  was deleted and added again in between under its name isn't told apart, as nothing else has the
+  name. A swap that ends at the running model isn't caught, since its hash is the running model's
+  and a current tab has it too. When one of the points can't be placed, the hash is unknown, as it
+  is to the lens.
+
+  The model at each point and the ops after it are worked out once and kept for the running model;
+  the steps are folded from them on each call, so the models of a long chain aren't kept one per
+  op.
   """
   @spec steps_since(String.t()) :: :current | :unknown | {:ok, list(step)}
   def steps_since(model_hash) do
@@ -227,8 +234,8 @@ defmodule Hologram.Migration.History do
   end
 
   defp since(model_hash, history, point_at) do
-    with {:ok, [latest | _earlier]} <- positions(history, model_hash),
-         {:ok, model, chunks} <- point_at.(latest) do
+    with {:ok, versions} <- positions(history, model_hash),
+         {:ok, model, chunks} <- point_at.(versions) do
       {steps, _model} = Enum.flat_map_reduce(chunks, model, &chunk_steps/2)
 
       {:ok, steps}
@@ -248,19 +255,39 @@ defmodule Hologram.Migration.History do
     {Enum.map(steps, &Tuple.insert_at(&1, tuple_size(&1), chunk_model)), chunk_model}
   end
 
-  defp cached_point(current_hash, version, history) do
-    cached({__MODULE__, :point, current_hash, version}, current_hash, fn ->
-      {:keep, point(version, history)}
+  # Kept under every version the hash stands for: another hash can share the latest one and differ
+  # in the earlier ones, which the answer depends on.
+  defp cached_point(current_hash, versions, history) do
+    cached({__MODULE__, :point, current_hash, versions}, current_hash, fn ->
+      {:keep, point(versions, history)}
     end)
   end
 
-  # The model at the point and the ops of every file after it, by the chunk each is rendered in.
-  defp point(version, history) do
-    with {:ok, model, later} <- model_at(version, history) do
+  # The model at the latest of the points and the ops of every file after it, by the chunk each is
+  # rendered in, when the points agree.
+  defp point([latest | earlier], history) do
+    with {:ok, model, later} <- model_at(latest, history),
+         true <- Enum.all?(earlier, &agrees?(&1, latest, history)) do
       chunks =
         for migration <- later, {_cut, ops} <- Renderer.chunks(migration.ops), do: ops
 
       {:ok, model, chunks}
+    else
+      _unplaced -> :error
+    end
+  end
+
+  # Whether every name of the model at the earlier point still stands for the same at the latest.
+  defp agrees?(earlier, latest, history) do
+    case model_at(earlier, history) do
+      {:ok, model, later} ->
+        ops =
+          for migration <- later, migration.version <= latest, op <- migration.ops, do: op
+
+        Names.kept?(model, ops)
+
+      :error ->
+        false
     end
   end
 

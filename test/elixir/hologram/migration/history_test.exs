@@ -116,6 +116,71 @@ defmodule Hologram.Migration.HistoryTest do
       assert steps_since("h1", history()) == {:ok, [{@add_note, renamed_back, noted, noted}]}
     end
 
+    test "answers a hash as unknown when a name stood for another member at an earlier point" do
+      create = [
+        %{op: :create_entity, entity: Module39},
+        %{op: :add_attribute, entity: Module39, name: :left, type: :integer, opts: []},
+        %{op: :add_attribute, entity: Module39, name: :right, type: :integer, opts: []}
+      ]
+
+      swap =
+        for {from, to} <- [left: :middle, right: :left, middle: :right],
+            do: %{op: :rename_attribute, entity: Module39, from: from, to: to}
+
+      migrations = [
+        %{ops: create, version: "20260101000000"},
+        %{ops: swap, version: "20260102000000"},
+        %{ops: [@add_note], version: "20260103000000"}
+      ]
+
+      recorded = %{
+        "20260101000000" => "h1",
+        "20260102000000" => "h1",
+        "20260103000000" => "h3"
+      }
+
+      assert steps_since("h1", build(recorded, migrations)) == :unknown
+    end
+
+    test "reads a hash recorded at several points from the latest when a name changes after it" do
+      rename_back = [
+        %{op: :rename_attribute, entity: Module39, from: :points, to: :score},
+        %{op: :rename_attribute, entity: Module39, from: :score, to: :points}
+      ]
+
+      create = [
+        %{op: :create_entity, entity: Module39},
+        %{op: :add_attribute, entity: Module39, name: :points, type: :integer, opts: []}
+      ]
+
+      rename = %{op: :rename_attribute, entity: Module39, from: :points, to: :total}
+
+      migrations = [
+        %{ops: create, version: "20260101000000"},
+        %{ops: rename_back, version: "20260102000000"},
+        %{ops: [rename], version: "20260103000000"}
+      ]
+
+      recorded = %{
+        "20260101000000" => "h1",
+        "20260102000000" => "h1",
+        "20260103000000" => "h3"
+      }
+
+      assert {:ok, [{^rename, _pre_model, _post_model, _chunk_model}]} =
+               steps_since("h1", build(recorded, migrations))
+    end
+
+    # The earlier point's file was removed from the release, so the history can't compare it.
+    test "answers a hash as unknown when an earlier point of it can't be placed" do
+      history = %{
+        history()
+        | positions: %{"h1" => ["20260103000000", "20251231000000"]}
+      }
+
+      assert steps_since("h1", history) == :unknown
+    end
+
     # The latest point's file was removed from the release, so the history can't say what it held.
     test "answers a hash as unknown when its latest point can't be placed" do
       history = history()

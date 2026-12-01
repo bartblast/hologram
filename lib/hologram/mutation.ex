@@ -1220,9 +1220,9 @@ defmodule Hologram.Mutation do
   # A batch built against an older model is first answered from its record, before anything is
   # rewritten: a resend after a further deploy answers what it answered the first time, even when
   # the model it was built against can no longer be placed. A model that can't be placed is a
-  # build too old - or too new - to say what its writes mean, answered as before. Otherwise the
-  # batch is rewritten into the current model's names and runs as any other, and its answer goes
-  # back in its own terms.
+  # build too old - or too new, or one whose hash stands for models that use a name differently - to
+  # say what its writes mean, answered as before. Otherwise the batch is rewritten into the current
+  # model's names and runs as any other, and its answer goes back in its own terms.
   defp translate_and_apply(raw, server_struct, clock_allowance_ms) do
     record_actor_id = Auth.canonical_id(server_struct.user_id)
 
