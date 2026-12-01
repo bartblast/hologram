@@ -5,9 +5,11 @@ defmodule Hologram.Sync.Rebuild do
   # of the `:sync` config. The marker row counts them, and a boot with the option on starts one
   # when the boot before it, on any node, had it off.
   #
-  # A node goes by the count its own boot read, not by the one in the database now. A node booted
-  # before the option was turned on runs the code the rebuild repairs, so reading the live count
-  # there would rebuild a browser with that code and mark it as rebuilt.
+  # A node goes by the count it read when its database part (Hologram.DB) last started, not by the
+  # one in the database now. That is at its boot, and again after a crash of Hologram.DB. A node
+  # booted before the option was turned on can run the code the rebuild repairs, so reading the
+  # live count for each stream there would rebuild browsers with that code and mark them as
+  # rebuilt.
 
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
@@ -72,8 +74,8 @@ defmodule Hologram.Sync.Rebuild do
   def put_seq(seq), do: :persistent_term.put(@seq_key, seq)
 
   @doc """
-  Returns the number of the last rebuild started when this node booted, 0 when there was none or
-  the boot step never ran.
+  Returns the number of the last rebuild started when this node's database part last started, 0
+  when there was none or the boot step never ran.
   """
   @spec seq() :: non_neg_integer
   def seq, do: :persistent_term.get(@seq_key, 0)

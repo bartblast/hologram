@@ -530,9 +530,9 @@ export default class LocalDatabase {
 
   // Forgets the verdicts every held row carries: they were, or can have been, worked out under rules
   // the server no longer enforces, and rules that differ only in what the browser never sees name
-  // their verdicts by the same keys. Or they can be among what a rebuild repairs. A row the fill sends again brings the new ones with it, and until
-  // then its operations answer as for a row that came with none. Each row goes on a copy, since
-  // readers hold the rows they were handed.
+  // their verdicts by the same keys. Or they can be among what a rebuild repairs. A row the fill
+  // sends again brings the new ones with it, and until then its operations answer as for a row that
+  // came with none. Each row goes on a copy, since readers hold the rows they were handed.
   static forgetVerdicts() {
     for (const [type, table] of Object.entries(LocalDatabase.#tables)) {
       for (const row of Object.values(table)) {
