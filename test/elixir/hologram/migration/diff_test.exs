@@ -957,11 +957,13 @@ defmodule Hologram.Migration.DiffTest do
                target: MyApp.Address,
                attributes: [:street],
                later_ops: [],
-               notes: []
+               notes: [:nil_refused]
              }
 
       assert city.value == {:path, [:address, :city]}
+      assert city.notes == []
       assert zip.value == {:path, [:address, :zip]}
+      assert zip.notes == [:nil_refused]
 
       assert Enum.map(optional.withheld_ops, & &1.name) == [:city, :zip]
 
@@ -971,6 +973,26 @@ defmodule Hologram.Migration.DiffTest do
                {:add_attribute, :rank},
                {:delete_relationship, :address}
              ]
+    end
+
+    test "notes a nil that a suggested path gives a required attribute, from the to-one or the field" do
+      notes = fn link_opts, field_opts ->
+        replayed =
+          model(%{
+            MyApp.Address => %{attributes: [{:street, :string, field_opts}]},
+            MyApp.Trip => %{relationships: [{:address, MyApp.Address, link_opts}]}
+          })
+
+        current = model(%{MyApp.Trip => %{attributes: [{:street, :string, []}]}})
+
+        assert %{questions: [%{kind: :fill, moves: [move]}]} = diff(replayed, current)
+
+        move.notes
+      end
+
+      assert notes.([], []) == []
+      assert notes.([optional: true], []) == [:nil_refused]
+      assert notes.([], optional: true) == [:nil_refused]
     end
 
     test "asks about the values in the question about an attribute that could be a rename" do

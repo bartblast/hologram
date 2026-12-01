@@ -756,6 +756,10 @@ defmodule Hologram.Migration.Generator do
       {:gives, names} ->
         ", giving #{name_list(names)} too"
 
+      :nil_refused ->
+        ", but a row it's nil in is refused, so give those a value, like " <>
+          "coalesce(#{move_value(move.value)}, <value>)"
+
       {:name_taken, name} ->
         ", above the add_attribute of #{inspect(name)} when that's another line"
 

@@ -2245,7 +2245,7 @@ defmodule Hologram.Migration.GeneratorTest do
             hints: [],
             moves: [
               move.(:home, {:create, [street: :street]}, gives: [:zip], values_first: [:kind]),
-              move.(:work, {:path, [:place, :street]}, name_taken: :place)
+              move.(:work, {:path, [:place, :street]}, [:nil_refused, name_taken: :place])
             ],
             withheld_ops: []
           }
@@ -2259,8 +2259,8 @@ defmodule Hologram.Migration.GeneratorTest do
                  "the new values of :kind on MyApp.Address, unless they're renamed here\n"
 
       assert rendered =~
-               "with what it reads deleted below, above the add_attribute of :place when that's " <>
-                 "another line\n"
+               "with what it reads deleted below, but a row it's nil in is refused, so give those " <>
+                 "a value, like coalesce(place.street, <value>), above the add_attribute of :place when that's another line\n"
     end
 
     test "says what to move when two blocks need each other both ways" do

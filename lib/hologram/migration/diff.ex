@@ -660,10 +660,19 @@ defmodule Hologram.Migration.Diff do
   end
 
   defp merge_moves(%{op: :add_attribute, name: name} = op, links, new_names, replayed) do
-    for {link, target, _opts} <- links,
+    for {link, target, link_opts} <- links,
         %{attributes: target_members} <- [replayed.entities[target]],
         shared_names(target_members, [{name, op.type, op.opts}]) != [] do
-      notes = if link in new_names, do: [name_taken: link], else: []
+      {_name, _type, target_opts} = List.keyfind!(target_members, name, 0)
+
+      # The declared default of the attribute doesn't step in for a nil the path gives.
+      nil_refused? =
+        op.opts[:optional] != true and
+          (link_opts[:optional] == true or target_opts[:optional] == true)
+
+      notes =
+        if(nil_refused?, do: [:nil_refused], else: []) ++
+          if(link in new_names, do: [name_taken: link], else: [])
 
       %{
         op: op,
