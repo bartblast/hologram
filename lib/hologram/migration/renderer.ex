@@ -982,8 +982,8 @@ defmodule Hologram.Migration.Renderer do
 
   defp fill_op(op, model, next_model, mapping, table, column) do
     case Value.fill(op, model) do
-      %{create: created} = fill ->
-        create_rows_op(op, fill, created, mapping, table, column)
+      %{create: created} ->
+        create_rows_op(op, created, mapping, table, column)
 
       fill ->
         fill_column_op(op, fill, next_model, mapping, table, column)
@@ -992,14 +992,7 @@ defmodule Hologram.Migration.Renderer do
 
   # Each column of the rows made is a fill of the rows holding nil for the read back, which then
   # asks about the new rows alone.
-  defp create_rows_op(
-         op,
-         fill,
-         %{columns: columns, target: target} = created,
-         mapping,
-         table,
-         ref
-       ) do
+  defp create_rows_op(op, %{columns: columns, target: target} = created, mapping, table, ref) do
     entry = Map.fetch!(mapping, target)
     given = Enum.filter(columns, & &1.given)
 
@@ -1017,7 +1010,6 @@ defmodule Hologram.Migration.Renderer do
       line: op.line,
       mapping: mapping,
       member: op.name,
-      nulls_only: fill.nulls_only,
       reads:
         columns
         |> Enum.flat_map(&SQL.read_tables(&1.value, op.entity, mapping))

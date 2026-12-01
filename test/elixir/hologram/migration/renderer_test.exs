@@ -413,7 +413,6 @@ defmodule Hologram.Migration.RendererTest do
                fill_target: MyApp.Address,
                given_sql: nil,
                member: :address,
-               nulls_only: false,
                required: true,
                table: "my_app_trip"
              } = create_op = Enum.find(transactional, &(&1.op == :create_rows))
@@ -520,7 +519,6 @@ defmodule Hologram.Migration.RendererTest do
                    op: :create_rows,
                    column: "owner_id",
                    given_sql: nil,
-                   nulls_only: true,
                    required: true
                  },
                  %{

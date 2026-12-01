@@ -16,6 +16,7 @@ defmodule Hologram.Migrator do
   alias Hologram.DB.Schema
   alias Hologram.DB.SchemaReconciler
   alias Hologram.DB.SortKey
+  alias Hologram.DB.TableLock
   alias Hologram.DB.TermCodec
   alias Hologram.Entity
   alias Hologram.Entity.Model
@@ -621,9 +622,15 @@ defmodule Hologram.Migrator do
   # The re-read inside the transaction stays, and is not redundant with the lock: the lock
   # keeps two nodes from applying at once, and this is what tells a node that WAITED for it
   # that the file it was about to apply is already there.
+  #
+  # READ COMMITTED whatever the database's default: the locks only help while each statement after
+  # them reads what committed before it, and a stronger level reads from the transaction's first
+  # snapshot, which is older than they are.
   defp apply_migration(migration, render, later_ops, context) do
     {:ok, status} =
       Connection.transaction(fn ->
+        execute_statements(["SET TRANSACTION ISOLATION LEVEL READ COMMITTED"])
+
         if migration.version in applied_versions() do
           :skipped
         else
@@ -875,12 +882,13 @@ defmodule Hologram.Migrator do
   # drop_removed_indexes/3 looks ahead through.
   defp apply_transactional(migration, render, later_ops, context) do
     page_size = Map.get(context, :grant_id_page_size, @grant_id_page_size)
+    mapping = Mapper.derive_from_model!(render.post_model)
+
+    lock_tables!(render, mapping)
 
     render.transactional
     |> Enum.map(&put_grant_id_page_size(&1, page_size))
     |> apply_ops(render.tail ++ later_ops)
-
-    mapping = Mapper.derive_from_model!(render.post_model)
 
     # A companion this file adds is filled AFTER every op has applied, not at its own add:
     # the diff applies add_column before alter_column, so a source column being cast to
@@ -1227,11 +1235,9 @@ defmodule Hologram.Migrator do
   # Dropped inside the file's transaction: a refusal later in the file takes the drop back,
   # and a node stopping after the commit leaves the index absent under an applied file, which
   # the next boot builds again before its pending files - invalid over the same rows, taking
-  # no writes - and meets the same way. A plain drop, which locks the table against reads
-  # until the commit. A type change, an enum rebuild and an add take that lock themselves; a
-  # fill takes it only at its tightening, so here it comes ahead of the fill's UPDATE. Making
-  # rows comes under it on the source table alone, so a drop takes it on the target's, where the
-  # foreign key of an added to-one holds a weaker one.
+  # no writes - and meets the same way. A plain drop, which needs the lock that keeps reads
+  # out until the commit: the file holds it from its start on every table asked about here, a
+  # create's target included while an invalid unique index stands on it (see lock_tables!/2).
   #
   # Logged as it runs, like any step of a file, so a refusal later in the file follows a line
   # about a drop the transaction took back.
@@ -1542,6 +1548,17 @@ defmodule Hologram.Migrator do
       )
   end
 
+  # Every table the file's transactional ops change or read, before the first of them: what one of
+  # them checks or reads then holds until the commit. The companions filled after the ops are an op of their own here.
+  defp lock_tables!(render, mapping) do
+    fill_op = %{op: :fill_companions, columns: render.added_columns, mapping: mapping}
+
+    render.transactional
+    |> Enum.concat([fill_op])
+    |> TableLock.plan(Introspection.schema(), invalid_indexes())
+    |> TableLock.lock!()
+  end
+
   defp log_rename(op) do
     kind =
       case op.op do
@@ -1625,10 +1642,8 @@ defmodule Hologram.Migrator do
   # index refuses (see Hologram.Auth.RoleGrant.identity_columns/0) - and, where that index was
   # missing or unbuilt, the count before the first page (see the apply_op/2 clause).
   #
-  # No node writes grants meanwhile: a value renamed in place takes no lock on the store, so a
-  # grant written under the old label during the file could keep the id that label derives. That
-  # holds while a deploy stops the old nodes before the new ones start - old and new nodes
-  # running against one database at once is not supported yet (#1627).
+  # No grant is written meanwhile: the file locks the store from its start, so one committed before
+  # that is read here, and one written after it waits for the commit.
   defp rederive_grant_ids(op, after_id) do
     statement = DDL.grant_identity_statement(op.table, op.column)
 
