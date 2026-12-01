@@ -1023,7 +1023,18 @@ describe("DataLayer", () => {
       assert.isFalse(DataLayer.holdsUnsentWrites());
     });
 
-    it("is false for a tab stopped over its model", () => {
+    it("is true for a tab stopped over its model, which still sends", () => {
+      SyncStream.holdsWrites.callThrough();
+      SyncStream.stopReason = "model_hash";
+
+      try {
+        assert.isTrue(DataLayer.holdsUnsentWrites());
+      } finally {
+        SyncStream.stopReason = null;
+      }
+    });
+
+    it("is false for a tab that holds its writes", () => {
       SyncStream.holdsWrites.returns(true);
 
       assert.isFalse(DataLayer.holdsUnsentWrites());

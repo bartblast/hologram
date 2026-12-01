@@ -147,6 +147,7 @@ describe("Batches", () => {
       sinon.restore();
       LocalDatabase.reset();
 
+      SyncStream.buildRefused = false;
       SyncStream.stopReason = null;
     });
 
@@ -571,10 +572,9 @@ describe("Batches", () => {
       });
     });
 
-    // The server would refuse them over a mismatch the person did not cause, and roll back what
-    // they did.
-    it("holds every batch while the server stopped the tab over its model", async () => {
-      SyncStream.stopReason = "model_hash";
+    // Every one would be refused the same way.
+    it("holds every batch once the server refused one over the tab's model", async () => {
+      SyncStream.buildRefused = true;
 
       sealed(creating("t1", "first"));
 
@@ -614,7 +614,21 @@ describe("Batches", () => {
       assert.equal(Batches.pending.length, 0);
     });
 
-    // The write endpoint compares the model and nothing else, so these still land.
+    // The server translates a batch of an older model its history places.
+    it("sends while the server stopped the tab over its model", async () => {
+      SyncStream.stopReason = "model_hash";
+
+      sendStub.resolves(confirmed());
+      sealed(creating("t1", "first"));
+
+      await Batches.flush();
+
+      assert.isTrue(sendStub.calledOnce);
+      assert.deepStrictEqual(Batches.pending, []);
+      assert.equal(LocalDatabase.getRow(TODO, "t1").title, "first");
+    });
+
+    // The write endpoint doesn't compare protocols, so these still land.
     it("sends while the server stopped the tab over its protocol", async () => {
       SyncStream.stopReason = "protocol_version";
 
@@ -626,12 +640,28 @@ describe("Batches", () => {
       assert.isTrue(sendStub.calledOnce);
     });
 
-    it("stops a drain in flight behind the batch it was sending when the tab is stopped", async () => {
+    it("goes on with a drain in flight when the tab is stopped over its model", async () => {
       sealed(creating("t1", "first"));
       sealed(creating("t2", "second"));
 
       sendStub.callsFake(async () => {
         SyncStream.stopReason = "model_hash";
+
+        return confirmed();
+      });
+
+      await Batches.flush();
+
+      assert.isTrue(sendStub.calledTwice);
+      assert.deepStrictEqual(Batches.pending, []);
+    });
+
+    it("stops a drain in flight behind the batch it was sending when a hold starts", async () => {
+      sealed(creating("t1", "first"));
+      sealed(creating("t2", "second"));
+
+      sendStub.callsFake(async () => {
+        SyncStream.buildRefused = true;
 
         return confirmed();
       });
@@ -648,7 +678,7 @@ describe("Batches", () => {
     // Held only after the store is read, so a batch another tab filed is on this tab's screen too.
     it("takes up what the store holds while holding it", async () => {
       Durability.mode = "indexeddb";
-      SyncStream.stopReason = "model_hash";
+      SyncStream.buildRefused = true;
 
       sinon.stub(Durability, "queuedBatches").resolves([
         {
@@ -666,8 +696,8 @@ describe("Batches", () => {
       assert.equal(Overlay.durability(TODO, "t3"), "applied");
     });
 
-    // The stop can arrive while the batch is still being written down.
-    it("holds a batch the tab was stopped while recording", async () => {
+    // The hold can start while the batch is still being written down.
+    it("holds a batch recorded while a hold starts", async () => {
       const batch = sealed(creating("t1", "first"));
 
       let record;
@@ -680,7 +710,7 @@ describe("Batches", () => {
 
       await waitForEventLoop();
 
-      SyncStream.stopReason = "model_hash";
+      SyncStream.buildRefused = true;
       record();
 
       await flushing;
@@ -762,8 +792,33 @@ describe("Batches", () => {
         assert.equal(Batches.pending.length, 2);
       });
 
+      // A stop says nothing about whether the server can place the model, so one write asks.
+      it("sends once from a tab stopped over its model, and holds its writes from then on", async () => {
+        SyncStream.stopReason = "model_hash";
+
+        sealed(creating("t1", "first"));
+        sealed(creating("t2", "second"));
+
+        await Batches.flush();
+
+        sealed(creating("t3", "third"));
+
+        await Batches.flush();
+
+        assert.isTrue(SyncStream.buildRefused);
+        assert.isTrue(sendStub.calledOnce);
+        assert.deepStrictEqual(
+          Batches.pending.map((batch) => [batch.seq, batch.state]),
+          [
+            [1, "pending"],
+            [2, "pending"],
+            [3, "pending"],
+          ],
+        );
+      });
+
       // The server checks the protocol before the model, so a deploy changing both stops the tab
-      // over the protocol - which lets writes through, and the refusal is what says the model moved.
+      // over the protocol, and the refusal is what says the model moved.
       it("holds the writes of a tab stopped over its protocol from then on", async () => {
         SyncStream.stopReason = "protocol_version";
 
@@ -783,6 +838,7 @@ describe("Batches", () => {
 
         await Batches.flush();
 
+        SyncStream.buildRefused = false;
         SyncStream.stopReason = null;
         sendStub.resolves(confirmed());
 
@@ -863,7 +919,7 @@ describe("Batches", () => {
     it("announces nothing while the tab holds its writes", async () => {
       const announcing = sinon.stub(Tabs, "postNow");
 
-      SyncStream.stopReason = "model_hash";
+      SyncStream.buildRefused = true;
 
       sealed(creating("t1", "first"));
 
@@ -877,7 +933,7 @@ describe("Batches", () => {
     it("sends the queue when the hold ends while the queue is read", async () => {
       sendStub.resolves(confirmed());
 
-      SyncStream.stopReason = "model_hash";
+      SyncStream.buildRefused = true;
 
       sealed(creating("t1", "first"));
 
@@ -887,7 +943,7 @@ describe("Batches", () => {
         reads += 1;
 
         if (reads === 2) {
-          SyncStream.stopReason = null;
+          SyncStream.buildRefused = false;
           Batches.flush();
         }
 
@@ -1090,7 +1146,7 @@ describe("Batches", () => {
 
       // Held, the queue never drains down to it, and the batch would stay off this tab's screen.
       it("takes up a higher batch nobody announced while holding its writes", async () => {
-        SyncStream.stopReason = "model_hash";
+        SyncStream.buildRefused = true;
 
         const held = await filedElsewhere("t1");
 
@@ -1134,7 +1190,7 @@ describe("Batches", () => {
       it("tells the group about a batch it took up while holding its writes", async () => {
         const announcing = sinon.stub(Tabs, "postNow");
 
-        SyncStream.stopReason = "model_hash";
+        SyncStream.buildRefused = true;
 
         const held = await filedElsewhere("t1");
         const unannounced = await filedElsewhere("t2");
@@ -1152,7 +1208,7 @@ describe("Batches", () => {
       it("announces a batch it took up while holding its writes only once", async () => {
         const announcing = sinon.stub(Tabs, "postNow");
 
-        SyncStream.stopReason = "model_hash";
+        SyncStream.buildRefused = true;
 
         const held = await filedElsewhere("t1");
 
@@ -1170,7 +1226,7 @@ describe("Batches", () => {
       it("tells the group about a lower batch it found while holding its writes", async () => {
         const announcing = sinon.stub(Tabs, "postNow");
 
-        SyncStream.stopReason = "model_hash";
+        SyncStream.buildRefused = true;
 
         const unannounced = await filedElsewhere("t1");
         const announced = await filedElsewhere("t2");
@@ -1485,7 +1541,7 @@ describe("Batches", () => {
           await announcedAboveUnannounced();
           await anotherTabWaits();
 
-          SyncStream.stopReason = "model_hash";
+          SyncStream.buildRefused = true;
 
           failReads(Infinity);
 
@@ -1499,7 +1555,7 @@ describe("Batches", () => {
             [2],
           );
 
-          SyncStream.stopReason = null;
+          SyncStream.buildRefused = false;
 
           await Batches.flush();
 
@@ -3349,6 +3405,41 @@ describe("Batches", () => {
         assert.deepStrictEqual(sent, ["r-page:1", "r-next:1"]);
         assert.deepStrictEqual(Batches.pending, []);
         assert.equal(LocalDatabase.getRow(TODO, "t1").title, "first");
+      });
+
+      // The server translates the batch, so it can refuse its number too.
+      it("sends the batch again in a tab stopped over its model", async () => {
+        SyncStream.stopReason = "model_hash";
+
+        Replica.keepFresh(NEXT);
+
+        sealed(creating("t1", "first"));
+        sealed(creating("t2", "second"));
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(sent, ["r-page:1", "r-next:1", "r-next:2"]);
+        assert.deepStrictEqual(Batches.pending, []);
+        sinon.assert.calledOnceWithExactly(persisting, NEXT);
+        sinon.assert.calledOnce(reconnecting);
+      });
+
+      // The handshake hands a pair before the stream is greeted, which is where a stop comes from.
+      it("asks for a handshake and switches to its pair in a tab stopped over its model", async () => {
+        SyncStream.stopReason = "model_hash";
+
+        reconnecting.callsFake(() => Replica.keepFresh(NEXT));
+
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.calledOnce(reconnecting);
+
+        await timers.tickAsync(60_000);
+
+        assert.equal(sent.at(-1), "r-next:1");
+        assert.deepStrictEqual(Batches.pending, []);
       });
 
       it("records the new pair, tells the group and opens a new stream", async () => {

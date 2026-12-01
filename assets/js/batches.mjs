@@ -62,8 +62,8 @@ export default class Batches {
 
   // The retry waiting to fire, and nothing while none is. Not cleared by the other wake-ups, and
   // deliberately: a run of the loop ends with the queue empty, with a retry it has just
-  // rescheduled itself, or - in a tab the server stopped - with its batches held, so a timer left
-  // standing by an earlier run never finds work - it is the guard, the empty queue and the hold
+  // rescheduled itself, or - in a tab that holds its writes - with its batches held, so a timer
+  // left standing by an earlier run never finds work - it is the guard, the empty queue and the hold
   // that make it harmless, and a clear on every entry would be a line nothing could ever observe.
   static #retryTimer = null;
 
@@ -628,15 +628,15 @@ export default class Batches {
           return;
         }
 
-        // A tab the server stopped over its model holds its writes rather than sending them to be
-        // refused: the server would roll back what the person did over a mismatch they did not
-        // cause. They stay in the queue, on the screen and in the store, until a reload takes the
-        // page to the new model - the store they are in is the old model's, which is where a
-        // reload leaves them.
+        // A tab the server refused a batch over its model holds its writes rather than sending them
+        // to be refused the same way (see below). They stay in the queue, on the screen and in the
+        // store, until a reload takes the page to the new model - the store they are in is the old
+        // model's, which the new bundle sends them from (see OldDatabases). A tab that is only
+        // stopped sends: the server translates a batch of an older model its history places.
         //
         // Asked here, after the store has been read and right before the send, rather than once on
         // the way in: the queue is still taken up, so a batch another tab filed is on this tab's
-        // screen too, and a stop that arrives while a send is out stops the drain behind it.
+        // screen too, and a hold that starts while a send is out stops the drain behind it.
         //
         // A hold that ends during that read is asked about once more: the flush its end starts
         // finds this sender busy, so nothing else sends the queue.
@@ -824,16 +824,22 @@ export default class Batches {
 
         // A refusal that judges the BUILD rather than the writes is no verdict about them. The
         // server refused the batch because its history can't place the model this bundle was built
-        // against, which is what a stop over the model says - and a send can reach the server before
-        // the stream does, since opening the stream is what wakes the queue. So it is taken as that
-        // stop: the batch goes back to waiting, nothing is forgotten, settled or told to the group
-        // as answered, and the drain stops, with no retry - a reload is what moves it on. The server
-        // records nothing for such a refusal, so a later send of the same batch is judged afresh.
+        // against. Every batch behind it would be refused the same way, so from here on this tab
+        // holds its writes: the batch goes back to waiting, nothing is forgotten, settled or told to
+        // the group as answered, and the drain stops, with no retry - a reload is what moves it on.
+        // The server records nothing for such a refusal, so a later send of the same batch is judged
+        // afresh.
+        //
+        // It's taken as a stop over the model too, which the whole group hears of: a send can reach
+        // the server before the stream does, since opening the stream is what wakes the queue. The
+        // hold is this tab's own (see SyncStream.buildRefused).
         //
         // After a reload the new bundle opens another model's store, and sends what is left in this
         // one from there (see OldDatabases).
         if (Batches.refusalAtom(answer) === "stale_build") {
           batch.mark("pending");
+
+          SyncStream.buildRefused = true;
 
           const frame = {reason: "model_hash"};
 
