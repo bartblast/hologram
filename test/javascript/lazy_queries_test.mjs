@@ -285,6 +285,47 @@ describe("LazyQueries", () => {
       ]);
     });
 
+    it("presents with no number the rows of a page from before a rebuild", async () => {
+      const place = "12.7.1700000000000000.log-1.p0.t0.2";
+
+      for (const id of ["t1", "t2"]) {
+        LocalDatabase.putRow(TASK, {id, server_created_seq: 7});
+        LocalDatabase.markCarried(TASK, id);
+      }
+
+      LocalDatabase.noteCarriedPoint("100", "log-1", 1);
+
+      LocalDatabase.restore(
+        [
+          {
+            facts: {},
+            id: "t2",
+            row: {id: "t2", server_created_seq: 7},
+            type: TASK,
+          },
+        ],
+        null,
+        place,
+        true,
+        "log-1",
+      );
+
+      LazyQueries.pageCarried([]);
+      LazyQueries.show(shown("a"));
+      LazyQueries.started("token_1");
+      await settle();
+
+      assert.deepStrictEqual(posted()[0][0], [
+        "hold",
+        {
+          [TASK]: [
+            ["t1", null],
+            ["t2", "7"],
+          ],
+        },
+      ]);
+    });
+
     it("presents the rows a page carried, ahead of the queries its render shows", async () => {
       LazyQueries.started("token_1");
 

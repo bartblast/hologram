@@ -823,10 +823,26 @@ export default class DataLayer {
       LocalDatabase.actorEntityId = mountData.actorEntityId ?? null;
 
       const logId = mountData.syncLogId ?? null;
+      const rebuildSeq = mountData.syncRebuildSeq ?? 0;
+
+      // A page of a node behind the rebuild this tab did can have been rendered by the code the
+      // rebuild repaired, and nothing would take a wrong row of its away again. None of it is
+      // filed: a tab holding a place holds every row of a type that isn't lazy the server lets it
+      // see, the stream brings the rest, and the session is asked for the lazy queries. A tab with no
+      // place files it, and the fill's markers sweep what it doesn't send. Its rows of lazy types,
+      // which no fill sends, are judged by the session (see #markFiledRefilled).
+      if (rebuildSeq < LocalDatabase.rebuildSeqOf(SyncStream.syncCursor)) {
+        return;
+      }
 
       // After the follow above, whose reset would clear it: the store read judges the page's rows
-      // by the point its render read at and the log it is in (see LocalDatabase.restore).
-      LocalDatabase.noteCarriedPoint(mountData.syncPoint ?? null, logId);
+      // by the point its render read at, the log it is in and the rebuild its node knew (see
+      // LocalDatabase.restore).
+      LocalDatabase.noteCarriedPoint(
+        mountData.syncPoint ?? null,
+        logId,
+        rebuildSeq,
+      );
 
       // Only while no log is known. A page can be of an older log than the one the tab holds, so a
       // known log is never left on its word: its rows go in without their numbers. With no log
@@ -835,7 +851,14 @@ export default class DataLayer {
         LocalDatabase.enterLog(logId);
       }
 
-      Deltas.apply(mountData.syncRows, {insertOnly: true, logId});
+      const filed = Deltas.apply(mountData.syncRows, {
+        insertOnly: true,
+        logId,
+      });
+
+      if (SyncStream.syncCursor === null) {
+        $.#markFiledRefilled(filed);
+      }
 
       // The lazy queries this render answered, each with the rows it answered it with, which are
       // the whole answer. Not one the session keeps current, which has its changes since the
@@ -942,7 +965,10 @@ export default class DataLayer {
       // left no log known.
       if (userRow) {
         LocalDatabase.enterLog(logId);
-        Deltas.apply(userRow, {insertOnly: true, logId});
+
+        // The tab gives up its place below.
+        $.#markFiledRefilled(Deltas.apply(userRow, {insertOnly: true, logId}));
+
         LocalDatabase.noteCarriedPoint(null, null);
       }
 
@@ -1104,6 +1130,25 @@ export default class DataLayer {
     }
 
     return true;
+  }
+
+  // Marks the given rows, as Deltas.apply answers them, filed in a tab with no place, refilled when
+  // they are of a lazy type (see LocalDatabase.markRefilled). Nothing says yet which rebuild the place
+  // to come names, so any of them can be from before it. Not before the store is read, whose place
+  // says it (see LocalDatabase.restore).
+  static #markFiledRefilled(rowKeys) {
+    if (!$.isStoreRestored) {
+      return;
+    }
+
+    for (const rowKey of rowKeys) {
+      const separator = rowKey.indexOf(" ");
+      const type = rowKey.slice(0, separator);
+
+      if (LocalDatabase.isLazyType(type)) {
+        LocalDatabase.markRefilled(type, rowKey.slice(separator + 1));
+      }
+    }
   }
 
   // Holds no pair, and writes wait for the one the next handshake hands (see takeHandshake).
@@ -1484,6 +1529,12 @@ export default class DataLayer {
   // What a tab does with what its restore took up, at its first visit and after moving to another
   // user's group (see #moveGroup).
   static #resume(resumed) {
+    // Nothing says which rebuild the pages mounted so far are to be judged by, as for one mounted
+    // later with no place (see #markFiledRefilled). Before the tab that leads is told of the rows.
+    if (resumed.cursor === null) {
+      LocalDatabase.markCarriedRefilled();
+    }
+
     Batches.resumeFrom(resumed.seq);
     Batches.adopt(resumed.batches);
 

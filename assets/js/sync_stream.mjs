@@ -90,7 +90,7 @@ export default class SyncStream {
   // with the stream that delivered it: the listeners are registered again on every new stream,
   // and a place held with them would be dropped exactly when the client needs it to say what it
   // already has. What it is made of is the server's business - it is kept and handed back, and only
-  // the seq at its front is read (see LocalDatabase.restore).
+  // the seq at its front and the rebuild it names are read (see LocalDatabase.restore).
   static syncCursor = null;
 
   // What the client tells the server so it can be kept up to date: the wire format this bundle
@@ -569,14 +569,26 @@ export default class SyncStream {
           // until its markers say which go - unless the log they came from is gone, or the place
           // naming it can't be read: a log claimed again numbers its saves from the start. A refill
           // of any other reason that turns out to come from another log says so with its first
-          // frame (see LocalDatabase.enterLog).
-          if (frame.reason === "retention" || frame.reason === "cursor") {
+          // frame (see LocalDatabase.enterLog). A rebuild forgets the point too, since the point or
+          // a number below it can be among what went wrong, and a held number or point would be
+          // kept over the one the refill sends.
+          if (
+            frame.reason === "retention" ||
+            frame.reason === "cursor" ||
+            frame.reason === "rebuild"
+          ) {
             LocalDatabase.forgetFinal();
           }
 
           // Rules changed only where the browser can't see keep their verdict keys, so a held
-          // row's verdicts would go on granting what the server may now refuse.
-          if (frame.reason === "policy_hash") {
+          // row's verdicts would go on granting what the server may now refuse. So can a rebuild's,
+          // which repairs what the server sent, and those of a place that can't be read, since the
+          // server can't tell whether either happened since.
+          if (
+            frame.reason === "policy_hash" ||
+            frame.reason === "cursor" ||
+            frame.reason === "rebuild"
+          ) {
             LocalDatabase.forgetVerdicts();
           }
 

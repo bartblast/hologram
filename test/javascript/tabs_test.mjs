@@ -2797,6 +2797,40 @@ describe("Tabs", () => {
         sinon.assert.calledOnce(LocalDatabase.markAllSynced);
       });
 
+      for (const [title, rebuildSeq, refilled] of [
+        ["a later", 2, true],
+        ["the same", 1, false],
+      ]) {
+        it(`takes up a store of ${title} rebuild over the lazy rows of its pages`, async () => {
+          const placeOf = (seq) => `12.7.1700000000000000.log-1.p0.t0.${seq}`;
+
+          globalThis.Hologram.sync.lazyTypes = ["MyApp.Task"];
+
+          SyncStream.syncCursor = placeOf(1);
+
+          LocalDatabase.putRow("MyApp.Task", {id: "t-stored", title: "page"});
+          LocalDatabase.markCarried("MyApp.Task", "t-stored");
+
+          sinon.stub(Durability, "readBase").resolves({
+            cursor: placeOf(rebuildSeq),
+            records: [record("t-stored", "stored")],
+          });
+
+          await follow();
+
+          // The store moved on to the rebuild after the state was posted.
+          Tabs.receive(state(placeOf(1), {writeId: "write-9"}));
+          await waitForEventLoop();
+
+          assert.equal(SyncStream.syncCursor, placeOf(rebuildSeq));
+          assert.equal(
+            LocalDatabase.isRefilled("MyApp.Task", "t-carried"),
+            refilled,
+          );
+          assert.isFalse(LocalDatabase.isRefilled("MyApp.Task", "t-stored"));
+        });
+      }
+
       // The leader can have repaired the store over a frame naming no place that nobody was told of,
       // which leaves the place standing. A leader whose store has no write names null.
       for (const named of ["write-2", null]) {
@@ -5063,9 +5097,101 @@ describe("Tabs", () => {
         assert.deepStrictEqual(heard, []);
       });
 
+      // Sent before that tab heard of the rebuild. One of an earlier build names none.
+      for (const [title, rebuildSeq, presented] of [
+        ["no number the rows of a tab of an earlier rebuild", 1, null],
+        ["no number the rows of a tab naming no rebuild", undefined, null],
+        ["their number the rows of a tab of the same rebuild", 2, "5"],
+        ["their number the rows of a tab of a later rebuild", 3, "5"],
+      ]) {
+        it(`presents with ${title}`, async () => {
+          const {channel, group} = await lead();
+          await holdPresence(group, "tab_2");
+
+          SyncStream.syncCursor = "12.7.1700000000000000.log-1.p0.t0.2";
+
+          await say(channel, {
+            kind: "shown",
+            queries: [["a", SPEC]],
+            rebuildSeq,
+            rows: [
+              {
+                facts: {},
+                id: "t1",
+                refilled: false,
+                row: {id: "t1", server_created_seq: 5},
+                type: TASK,
+                waiting: null,
+              },
+            ],
+            tab: "tab_2",
+          });
+
+          assert.equal(LocalDatabase.presentedSeq(TASK, "t1"), presented);
+        });
+      }
+
+      it("presents with no number a row another tab marked after handing it over", async () => {
+        const {channel, group} = await lead();
+        await holdPresence(group, "tab_2");
+
+        SyncStream.syncCursor = "place-1";
+        for (const refilled of [false, true]) {
+          await say(channel, {
+            kind: "shown",
+            queries: [["a", SPEC]],
+            rows: [
+              {
+                facts: {},
+                id: "t1",
+                refilled,
+                row: {id: "t1", server_created_seq: 5},
+                type: TASK,
+                waiting: null,
+              },
+            ],
+            tab: "tab_2",
+          });
+        }
+
+        LazyQueries.started("token_1");
+        await settle();
+
+        assert.deepStrictEqual(posted(), [
+          [["hold", {[TASK]: [["t1", null]]}], SUBSCRIBE],
+        ]);
+      });
+
+      // The fill under way can be a rebuild that tab hasn't heard of yet.
+      it("presents with no number the rows handed over while it holds no place", async () => {
+        const {channel, group} = await lead();
+        await holdPresence(group, "tab_2");
+
+        await say(channel, {
+          kind: "shown",
+          queries: [["a", SPEC]],
+          rows: [
+            {
+              facts: {},
+              id: "t1",
+              refilled: false,
+              row: {id: "t1", server_created_seq: 5},
+              type: TASK,
+              waiting: null,
+            },
+          ],
+          tab: "tab_2",
+        });
+
+        assert.isNotNull(LocalDatabase.baseRow(TASK, "t1"));
+        assert.isNull(LocalDatabase.presentedSeq(TASK, "t1"));
+      });
+
       it("presents the rows another tab's pages carried", async () => {
         const {channel, group} = await lead();
         await holdPresence(group, "tab_2");
+
+        SyncStream.syncCursor = "place-1";
 
         LazyQueries.started("token_1");
 
@@ -5454,6 +5580,48 @@ describe("Tabs", () => {
           ],
         );
       });
+
+      // A state of a tab that did a rebuild this one didn't hear of.
+      for (const [title, rebuildSeq, refilled] of [
+        ["a later", 2, true],
+        ["the same", 1, false],
+      ]) {
+        it(`hands over the rows a page carried as of a group of ${title} rebuild`, async () => {
+          const placeOf = (seq) => `12.7.1700000000000000.log-1.p0.t0.${seq}`;
+          const {channel} = await follow();
+          const heard = listen(channel, "shown");
+
+          sinon.stub(Durability, "readBase").resolves({
+            cursor: placeOf(rebuildSeq),
+            owner: LocalDatabase.actorUserId,
+            records: [],
+          });
+
+          SyncStream.syncCursor = placeOf(1);
+
+          LocalDatabase.putRow(TASK, {id: "t1"});
+          LocalDatabase.markCarried(TASK, "t1");
+          LazyQueries.pageCarried([]);
+          LazyQueries.show(shown("a"));
+          await settle();
+
+          await say(channel, {
+            ...state("tab_2", false),
+            cursor: placeOf(rebuildSeq),
+          });
+
+          assert.deepStrictEqual(
+            heard.map(({rows}) => rows.map((row) => row.refilled)),
+            [[false], [refilled]],
+          );
+
+          // What tells a tab that leads of rows sent before this one heard of the rebuild.
+          assert.deepStrictEqual(
+            heard.map((message) => message.rebuildSeq),
+            [1, 1],
+          );
+        });
+      }
 
       it("tells a tab that just took the lead, once", async () => {
         const {channel} = await follow();

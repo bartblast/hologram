@@ -1005,6 +1005,9 @@ defmodule Hologram.DB.SchemaReconciler do
   # claimed again database starts its serials over, and a cursor from the old log would read as a
   # place in the new one.
   #
+  # The marker's local_database_rebuild columns count the rebuilds of the browsers' local databases
+  # and hold whether the last boot had the option on (see `Hologram.Sync.Rebuild`).
+  #
   # The oplog's old column holds what the to-one references an update changed held before it,
   # which is what points sync at the rows a move took a row away from. It is NULL for an update
   # that changed no reference and for every other effect: a put has no before, a delete keeps the
@@ -1039,7 +1042,9 @@ defmodule Hologram.DB.SchemaReconciler do
         "hologram_version" text NOT NULL,
         "system_schema_version" integer NOT NULL,
         "last_reconciled_at" timestamptz NOT NULL,
-        "log_id" uuid NOT NULL DEFAULT gen_random_uuid()
+        "log_id" uuid NOT NULL DEFAULT gen_random_uuid(),
+        "local_database_rebuild_seq" integer NOT NULL DEFAULT 0,
+        "local_database_rebuild_enabled" boolean NOT NULL DEFAULT false
       )
       """,
       """
