@@ -139,6 +139,20 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module150 do
     |> Derived.lower()
   end
 
+  def __derived_definition__(:variable_in_map) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module149.variable_in_map(%{limit: 1, other: 10})
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:variable_in_value) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module149.variable_in_value(%{limit: 1, other: 10})
+    |> Derived.lower()
+  end
+
   def __derived_locations__ do
     %{
       equal_keys_literal_last: {"lib/my_app/member.ex", 1},
@@ -157,7 +171,9 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module150 do
       several_pairs: {"lib/my_app/member.ex", 14},
       struct_missing_key: {"lib/my_app/member.ex", 15},
       struct_update: {"lib/my_app/member.ex", 16},
-      update: {"lib/my_app/member.ex", 17}
+      update: {"lib/my_app/member.ex", 17},
+      variable_in_map: {"lib/my_app/member.ex", 18},
+      variable_in_value: {"lib/my_app/member.ex", 19}
     }
   end
 end

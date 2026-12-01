@@ -103,6 +103,20 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module149 do
     take(messages, ^updated.limit)
   end
 
+  def variable_in_map(messages, opts) do
+    updated = %{(original = opts) | limit: 3}
+    limit = original.limit + updated.limit
+
+    take(messages, ^limit)
+  end
+
+  def variable_in_value(messages, opts) do
+    updated = %{opts | limit: limit = 3}
+    sum = limit + updated.limit
+
+    take(messages, ^sum)
+  end
+
   defp with_limit(opts, limit), do: %{opts | limit: limit}
 
   # The update is the whole body, so the line the refusal names can only be its own.

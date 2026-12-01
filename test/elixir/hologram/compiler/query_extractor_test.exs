@@ -636,6 +636,18 @@ defmodule Hologram.Compiler.QueryExtractorTest do
       assert query.take == 1
     end
 
+    test "keeps a variable bound in the map a map update changes", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module150, :variable_in_map, ir_plt)
+
+      assert query.take == 4
+    end
+
+    test "keeps a variable bound in a value of a map update", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module150, :variable_in_value, ir_plt)
+
+      assert query.take == 6
+    end
+
     test "refuses a map update of a key the map doesn't have", %{ir_plt: ir_plt} do
       fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_149.ex"
       update_line = source_line(fixture, "%{wrap_term(opts) | limti: 3}")
