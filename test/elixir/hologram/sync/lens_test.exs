@@ -15,6 +15,8 @@ defmodule Hologram.Sync.LensTest do
   alias Hologram.Test.Fixtures.Entity.Module34
   alias Hologram.Test.Fixtures.Entity.Module39
   alias Hologram.Test.Fixtures.Entity.Module40
+  alias Hologram.Test.Fixtures.Policy.Module20, as: PolicyTask
+  alias Hologram.Test.Fixtures.Policy.Module21, as: PolicyTag
 
   # Op maps as `use Hologram.Migration` records them. The lens reads only the ops, so the modules
   # they name need not exist.
@@ -26,7 +28,7 @@ defmodule Hologram.Sync.LensTest do
 
   # The model term at the tab's point. Only server-only attributes and the user entity type are
   # read from it.
-  @model %{entities: %{}, roles: %{}, user_entity: nil}
+  @model %{Model.empty() | entities: %{}, roles: %{}, user_entity: nil}
 
   defp trip_entry(budget_opts) do
     %{
@@ -1026,6 +1028,29 @@ defmodule Hologram.Sync.LensTest do
       row = %Module40{players: [staff, guest]}
 
       assert servable_members(lens, row) == %Module40{players: [guest]}
+    end
+
+    test "a set new since is left empty" do
+      lens =
+        lens!([
+          %{op: :add_relationship, entity: Module40, name: :players, type: [Module39], opts: []}
+        ])
+
+      row = %Module40{players: [%Module39{id: @id_1, kind: :guest}]}
+
+      assert servable_members(lens, row) == %Module40{players: []}
+    end
+
+    test "an inverse of a to-many new since is left empty" do
+      lens =
+        lens!([
+          %{op: :add_relationship, entity: PolicyTask, name: :tags, type: [PolicyTag], opts: []}
+        ])
+
+      # Module21's `tasks` is the inverse of Module20's `tags`.
+      row = %PolicyTag{tasks: [%PolicyTask{id: @id_1}]}
+
+      assert servable_members(lens, row) == %PolicyTag{tasks: []}
     end
 
     test "a set not read with the row is left as it is" do

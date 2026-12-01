@@ -22,11 +22,9 @@ defmodule Hologram.Sync.Lens do
 
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB.Codec
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
   alias Hologram.Entity
   alias Hologram.Entity.Model
-  alias Hologram.Migration.Loader
+  alias Hologram.Migration.History
   alias Hologram.Migration.Value
 
   # `model_hash` is the hash of the running model the lens translates from, set by `for_hash/1`
@@ -49,13 +47,7 @@ defmodule Hologram.Sync.Lens do
   # modules.
   @new :"$new"
 
-  @type history :: %{
-          applied: %{String.t() => DateTime.t()},
-          migrations: list(%{atom => any}),
-          model_hash: String.t(),
-          positions: %{String.t() => list(String.t())},
-          recorded: %{String.t() => String.t()}
-        }
+  @type history :: History.t()
 
   # The lens in what a frame spells: labels, wire keys and encoded enum values (see `resolve/2`).
   @type resolved :: %{
@@ -76,15 +68,6 @@ defmodule Hologram.Sync.Lens do
         }
 
   @grant_label Codec.encode_enum_value(RoleGrant)
-
-  # How long a process waiting for another to work out a history or a lens sleeps between looks.
-  @wait_ms 5
-
-  # How long an answer not kept is shared with whoever asks for it.
-  @shared_ms 1_000
-
-  # How often a waiting process asks for the lock again.
-  @lock_ms 100
 
   # What a frame spells of a type the lens changes nothing of, bar its label.
   @untouched_wire %{edges: %{}, enums: %{}, keys: %{}, label: nil}
@@ -163,63 +146,21 @@ defmodule Hologram.Sync.Lens do
     current_hash = Model.hash()
     entity_types = Model.entity_types()
 
-    with {:ok, history} <- cached_history(current_hash),
-         {:ok, versions} <- positions(history, model_hash) do
+    with {:ok, history} <- History.read(current_hash),
+         {:ok, versions} <- History.positions(history, model_hash) do
       agreed(versions, &cached_lens(current_hash, &1, history, entity_types))
     end
   end
 
   @doc """
-  Returns the history `for_hash/3` reads, from every version the migration table records with its
-  model hash, the release's migrations as `Hologram.Migration.Loader.list!/0` gives them, and when
-  each recorded version was applied.
-
-  Each version stands for the hash the table records for it, and for the hash this Hologram works
-  out for the model its file leaves: a deploy of a Hologram whose model term differs from the one
-  that applied a file builds bundles under a hash the table never recorded. Only the running
-  Hologram's is worked out, so a bundle of a release in between whose Hologram spelled the term
-  another way still can't be placed. A hash can stand for several versions - a rename and back, or
-  two attributes swapping names - each listed, the latest first.
-
-  The history also holds the hash of the model all the files fold to, which is the running model's
-  when the release is consistent.
+  Returns the history `for_hash/3` reads (see `Hologram.Migration.History.build/3`).
   """
   @spec history(
           %{String.t() => String.t()},
           list(%{atom => any}),
           %{String.t() => DateTime.t()}
         ) :: history
-  def history(recorded, migrations, applied \\ %{}) do
-    {model, computed} =
-      Enum.reduce(migrations, {Model.empty(), []}, fn migration, {model, acc} ->
-        folded = Model.fold(model, migration.ops)
-
-        {folded, [{migration.version, Model.hash(folded)} | acc]}
-      end)
-
-    positions =
-      recorded
-      |> Enum.concat(computed)
-      |> Enum.group_by(fn {_version, model_hash} -> model_hash end, fn {version, _hash} ->
-        version
-      end)
-      |> Map.new(fn {model_hash, versions} ->
-        latest_first =
-          versions
-          |> Enum.uniq()
-          |> Enum.sort(:desc)
-
-        {model_hash, latest_first}
-      end)
-
-    %{
-      applied: applied,
-      migrations: migrations,
-      model_hash: Model.hash(model),
-      positions: positions,
-      recorded: recorded
-    }
-  end
+  defdelegate history(recorded, migrations, applied \\ %{}), to: History, as: :build
 
   @doc """
   Returns what `for_hash/1` answers for the given hash, given the history (see `history/3`) and the
@@ -240,16 +181,19 @@ defmodule Hologram.Sync.Lens do
   """
   @spec for_hash(String.t(), history, list(module)) :: {:ok, t} | :error
   def for_hash(model_hash, history, entity_types) do
-    with {:ok, versions} <- positions(history, model_hash) do
+    with {:ok, versions} <- History.positions(history, model_hash) do
       agreed(versions, &lens_at(&1, history, entity_types))
     end
   end
 
   @doc """
-  Drops what `for_hash/1` keeps, for tests that change the migration table.
+  Drops what `for_hash/1` keeps, the history it read included, for tests that change the
+  migration table.
   """
   @spec reset_cache() :: :ok
   def reset_cache do
+    History.reset_cache()
+
     for {key, _value} <- :persistent_term.get(),
         is_tuple(key) and tuple_size(key) > 1 and elem(key, 0) == __MODULE__ do
       :persistent_term.erase(key)
@@ -371,7 +315,8 @@ defmodule Hologram.Sync.Lens do
 
   @doc """
   Returns the given row with the rows of its to-many sets the tab can't be told about left out
-  (see `servable?/2`), so no set it is sent names a row it is kept from.
+  (see `servable?/2`), so no set it is sent names a row it is kept from. A set new since, which the
+  tab is never sent, is left empty, so it names no row either.
   """
   @spec servable_members(t, struct) :: struct
   def servable_members(lens, %entity_type{} = row) do
@@ -381,12 +326,24 @@ defmodule Hologram.Sync.Lens do
     Enum.reduce(to_many ++ inverses, row, fn name, acc ->
       case Map.get(acc, name) do
         members when is_list(members) ->
-          Map.put(acc, name, Enum.filter(members, &servable?(lens, &1)))
+          Map.put(acc, name, servable_set(lens, entity_type, name, members))
 
         _not_a_set ->
           acc
       end
     end)
+  end
+
+  # A to-many new since, or an inverse of one, is a set `resolve/2` drops from what the tab is
+  # sent.
+  defp servable_set(lens, entity_type, name, members) do
+    new? =
+      case Entity.inverse_relationship(entity_type, name) do
+        nil -> old_relationship(lens, entity_type, name) == @new
+        inverse -> old_relationship(lens, inverse.target, inverse.forward) == @new
+      end
+
+    if new?, do: [], else: Enum.filter(members, &servable?(lens, &1))
   end
 
   @doc """
@@ -687,23 +644,10 @@ defmodule Hologram.Sync.Lens do
   # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
   defp reference_key(name), do: :"#{name}_id"
 
-  # A history whose files fold to another model than the running one - a dev node between a model
-  # edit and the migration generated for it - places a tab at a point it may not hold, so it serves
-  # none. Not kept: the files can change while the model hash stays.
-  defp cached_history(current_hash) do
-    cached({__MODULE__, :history, current_hash}, current_hash, fn ->
-      case read_history() do
-        {:ok, %{model_hash: ^current_hash} = history} -> {:keep, {:ok, history}}
-        {:ok, _other_model} -> {:pass, :error}
-        :error -> {:pass, :error}
-      end
-    end)
-  end
-
   # Each point's lens, or that it can't be served, under a key of its own: one per version, and
   # never written again for the same current model.
   defp cached_lens(current_hash, version, history, entity_types) do
-    cached({__MODULE__, :lens, current_hash, version}, current_hash, fn ->
+    History.cached({__MODULE__, :lens, current_hash, version}, current_hash, fn ->
       case lens_at(version, history, entity_types) do
         {:ok, lens} -> {:keep, {:ok, %{lens | model_hash: current_hash}}}
         :error -> {:keep, :error}
@@ -711,209 +655,13 @@ defmodule Hologram.Sync.Lens do
     end)
   end
 
-  # Worked out by one process at a time: the others look again every few milliseconds, so a wave of
-  # old tabs reconnecting after a deploy reads the table once and finds the answer as soon as it is
-  # kept. Kept only while the model is the one it was worked out for: a live reload compiling
-  # between the two reads would otherwise keep a lens of one model under another's hash.
-  #
-  # An answer not kept for good - and a raise, a read the database failed - is shared for a moment
-  # with every caller, waiting or arriving, so a wave doesn't work it out again one process after
-  # another. Except one worked out across a model change, which is of a model no longer running. A
-  # tab whose stream a failed read ended greets again within that moment and is answered the same.
-  # Waiting processes look at the answer every few milliseconds and ask for the lock less often,
-  # since every ask is a call to the node's lock server.
-  defp cached(key, current_hash, compute) do
-    case fresh(key) do
-      nil -> compute_or_wait(key, current_hash, compute)
-      {:recent, outcome} -> replay(outcome)
-      answer -> answer
-    end
-  end
-
-  defp fresh(key) do
-    case :persistent_term.get(key, nil) do
-      {:recent, until, outcome} ->
-        if System.monotonic_time(:millisecond) < until, do: {:recent, outcome}
-
-      kept ->
-        kept
-    end
-  end
-
-  defp replay({:value, answer}), do: answer
-
-  defp replay({:raise, kind, reason, stacktrace}), do: :erlang.raise(kind, reason, stacktrace)
-
-  # Listing a release's migrations lists every module it has - in a big app more than a stream's
-  # process may hold (see `Hologram.Realtime.SSE.configure_backpressure_safety_net/0`), and the
-  # stream asking is killed. So that work runs in a process of its own, with no cap, and only its
-  # answer comes back. A raise in that process is raised again in the caller. The caller reads the
-  # database itself, through the connection its own process is routed to.
-  defp uncapped(fun) do
-    caller = self()
-    tag = make_ref()
-
-    {worker, monitor} =
-      Process.spawn(fn -> send(caller, {tag, outcome(fun)}) end, [:monitor, max_heap_size: 0])
-
-    receive do
-      {^tag, outcome} ->
-        Process.demonitor(monitor, [:flush])
-        replay(outcome)
-
-      {:DOWN, ^monitor, :process, ^worker, reason} ->
-        exit(reason)
-    end
-  end
-
-  defp outcome(fun) do
-    {:value, fun.()}
-  catch
-    kind, reason -> {:raise, kind, reason, __STACKTRACE__}
-  end
-
-  defp share(key, outcome) do
-    until = System.monotonic_time(:millisecond) + @shared_ms
-
-    :persistent_term.put(key, {:recent, until, outcome})
-  end
-
-  defp compute_or_wait(key, current_hash, compute) do
-    lock = {key, self()}
-
-    if :global.set_lock(lock, [node()], 0) do
-      try do
-        compute_once(key, current_hash, compute)
-      after
-        :global.del_lock(lock, [node()])
-      end
-    else
-      wait(key, current_hash, compute, div(@lock_ms, @wait_ms))
-    end
-  end
-
-  # A holder that dies keeps nothing, so a waiter asks for the lock again now and then.
-  defp wait(key, current_hash, compute, 0), do: cached(key, current_hash, compute)
-
-  defp wait(key, current_hash, compute, looks_left) do
-    Process.sleep(@wait_ms)
-
-    case fresh(key) do
-      nil -> wait(key, current_hash, compute, looks_left - 1)
-      {:recent, outcome} -> replay(outcome)
-      answer -> answer
-    end
-  end
-
-  defp compute_once(key, current_hash, compute) do
-    case fresh(key) do
-      nil -> kept(compute_outcome(compute), key, current_hash)
-      {:recent, outcome} -> replay(outcome)
-      answer -> answer
-    end
-  end
-
-  # A hold is never shared: a caller arriving after the model is released has to read it again.
-  defp compute_outcome(compute) do
-    {:value, compute.()}
-  rescue
-    error in Hologram.StaleModelError -> reraise error, __STACKTRACE__
-  catch
-    kind, reason -> {:raise, kind, reason, __STACKTRACE__}
-  end
-
-  # An answer worked out across a model change is neither kept nor shared: it is of a model that no
-  # longer runs, and the start of the session it was asked for checks the model again and starts
-  # over (see `Hologram.Realtime.SSE.read_sync_start/6`).
-  defp kept({:value, {:keep, answer}}, key, current_hash) do
-    if Model.hash() == current_hash, do: keep(key, current_hash, answer)
-
-    answer
-  end
-
-  defp kept({:value, {:pass, answer}}, key, _current_hash) do
-    share(key, {:value, answer})
-
-    answer
-  end
-
-  defp kept({:raise, kind, reason, stacktrace} = outcome, key, _current_hash) do
-    share(key, outcome)
-
-    :erlang.raise(kind, reason, stacktrace)
-  end
-
-  # One current model's history and lenses at a time: a dev node's model changes with every edit,
-  # and the ones kept for the models before are never asked for again.
-  defp keep({__MODULE__, :history, _current_hash} = key, current_hash, answer) do
-    for {{__MODULE__, _kind, kept_hash} = kept_key, _value} <- :persistent_term.get(),
-        kept_hash != current_hash do
-      :persistent_term.erase(kept_key)
-    end
-
-    for {{__MODULE__, :lens, kept_hash, _version} = kept_key, _value} <- :persistent_term.get(),
-        kept_hash != current_hash do
-      :persistent_term.erase(kept_key)
-    end
-
-    :persistent_term.put(key, answer)
-  end
-
-  defp keep(key, _current_hash, answer), do: :persistent_term.put(key, answer)
-
   defp lens_at(version, history, entity_types) do
-    versions = MapSet.new(history.migrations, & &1.version)
-    later_recorded = for {recorded, _hash} <- history.recorded, recorded > version, do: recorded
-
-    if MapSet.member?(versions, version) and
-         Enum.all?(later_recorded, &MapSet.member?(versions, &1)) do
-      {through, later} = Enum.split_with(history.migrations, &(&1.version <= version))
-
-      with {:ok, old_model} <- fold_through(through),
-           true <- model_at?(old_model, version, versions, history),
-           {:ok, lens} <- build(old_model, Enum.flat_map(later, & &1.ops)) do
-        {:ok, resolve(lens, entity_types)}
-      else
-        _unservable -> :error
-      end
+    with {:ok, old_model, later} <- History.model_at(version, history),
+         {:ok, lens} <- build(old_model, Enum.flat_map(later, & &1.ops)) do
+      {:ok, resolve(lens, entity_types)}
     else
-      :error
+      _unservable -> :error
     end
-  end
-
-  # Whether the files up to a point fold to the model a tab built there read. They do when they are
-  # the files the database had applied by then, whatever hash this Hologram works out for them.
-  # When one was since removed or applied out of order, the point is served only if they still fold
-  # to the hash it recorded. A tab built from those files later is then told to reload too, which
-  # is safe, where serving a tab that never held them would send it the wrong names.
-  defp model_at?(model, version, versions, history) do
-    Enum.all?(history.recorded, fn {recorded, _hash} ->
-      MapSet.member?(versions, recorded) and in_order?(recorded, version, history.applied)
-    end) or Model.hash(model) == Map.get(history.recorded, version)
-  end
-
-  # Files applied in one run share a time, and run in version order.
-  defp in_order?(other, version, applied) do
-    with %DateTime{} = other_at <- Map.get(applied, other),
-         %DateTime{} = version_at <- Map.get(applied, version) do
-      case DateTime.compare(other_at, version_at) do
-        :gt -> other >= version
-        :lt -> other <= version
-        :eq -> true
-      end
-    else
-      nil -> true
-    end
-  end
-
-  defp fold_through(migrations) do
-    {:ok, Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))}
-  rescue
-    Hologram.CompileError -> :error
-  end
-
-  defp positions(history, model_hash) do
-    Map.fetch(history.positions, model_hash)
   end
 
   # The lens of the latest of the points a hash stands for, when every one of them gives the same
@@ -968,29 +716,6 @@ defmodule Hologram.Sync.Lens do
   end
 
   defp changed(names), do: Map.reject(names, fn {name, old} -> name == old end)
-
-  defp read_history do
-    statement =
-      ~s(SELECT "version", "model_hash", "applied_at" FROM "#{Mapper.system_schema()}"."migration")
-
-    # A read the database fails raises, as every other read starting a stream does: the stream
-    # ends and the browser greets again, where an answer of `:error` would tell it never to expect
-    # sync from this page.
-    case Connection.query(statement) do
-      {:ok, %Postgrex.Result{rows: rows}} ->
-        recorded = Map.new(rows, fn [version, model_hash, _at] -> {version, model_hash} end)
-        applied = Map.new(rows, fn [version, _model_hash, at] -> {version, at} end)
-
-        {:ok, uncapped(fn -> history(recorded, Loader.list!(), applied) end)}
-
-      {:error, error} ->
-        raise error
-    end
-  rescue
-    # A dev build's files can hold a draft no fold takes (see `Hologram.Entity.Model.fold/3`), and
-    # an old tab is then told to reload rather than taking the stream down with it.
-    Hologram.CompileError -> :error
-  end
 
   # The walk keeps the user entity type under its name at each step, beside the lens: a file
   # renaming it can also designate it under its new name, which moves nothing (see

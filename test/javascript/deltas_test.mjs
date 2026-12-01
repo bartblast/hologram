@@ -683,6 +683,38 @@ describe("Deltas", () => {
         assert.deepEqual(written, new Set([`${TASK} t1`]));
       });
     });
+
+    // A first fill's set can name a row of a type read later that never reached the client, which
+    // the server then tells it to drop by id.
+    describe("a pair naming a row it doesn't hold", () => {
+      beforeEach(() => {
+        Deltas.apply({
+          put_entity: {
+            [PROJECT]: [{id: "p1", name: "Website", tasks: ["t1"]}],
+            [TASK]: [{done: false, id: "t1", owners: ["p1"], title: "One"}],
+          },
+        });
+
+        LocalDatabase.addFact(PROJECT, "tasks", "p1", "t3");
+      });
+
+      it("takes the pair out of the set", () => {
+        Deltas.apply({unsync_entity: {[TASK]: ["t3"]}});
+
+        assert.deepEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
+          new Set(["t1"]),
+        );
+      });
+
+      it("queues the pair to be taken out of the stored set", () => {
+        Deltas.apply({unsync_entity: {[TASK]: ["t3"]}});
+
+        assert.deepEqual(LocalDatabase.takeStoredFactRemovals(), [
+          {id: "p1", relationship: "tasks", targetIds: ["t3"], type: PROJECT},
+        ]);
+      });
+    });
   });
 
   describe("apply() - unsync_hashed", () => {
@@ -887,7 +919,8 @@ describe("Deltas", () => {
       });
     });
 
-    // A page's set is the fresher, so restoring leaves it, and the pair stays in the stored copy.
+    // A page's set is kept by a restore whose place isn't past the page's render, and the pair
+    // stays in the stored copy.
     describe("a pair only the stored copy of a set names", () => {
       const storedProject = {
         facts: {tasks: ["t1", "t2", "t3"]},
@@ -897,7 +930,14 @@ describe("Deltas", () => {
       };
 
       beforeEach(() => {
-        LocalDatabase.restore([storedProject]);
+        LocalDatabase.noteCarriedPoint("100", "log-1");
+        LocalDatabase.restore(
+          [storedProject],
+          null,
+          "100.7.1700000000000000.log-1.p0.t0",
+          true,
+          "log-1",
+        );
       });
 
       it("takes the pair out of the stored set", () => {
@@ -1106,15 +1146,22 @@ describe("Deltas", () => {
 
       it("takes a pair only the stored set names when the list leaves its row out", () => {
         LocalDatabase.deleteFact(PROJECT, "tasks", "p1", "t3");
+        LocalDatabase.noteCarriedPoint("100", "log-1");
 
-        LocalDatabase.restore([
-          {
-            facts: {tasks: ["t1", "t2", "t3"]},
-            id: "p1",
-            row: {id: "p1", name: "Website"},
-            type: PROJECT,
-          },
-        ]);
+        LocalDatabase.restore(
+          [
+            {
+              facts: {tasks: ["t1", "t2", "t3"]},
+              id: "p1",
+              row: {id: "p1", name: "Website"},
+              type: PROJECT,
+            },
+          ],
+          null,
+          "100.7.1700000000000000.log-1.p0.t0",
+          true,
+          "log-1",
+        );
 
         Deltas.apply(keepList(TASK, ["t1", "t2"]));
 

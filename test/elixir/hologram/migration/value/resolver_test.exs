@@ -16,6 +16,7 @@ defmodule Hologram.Migration.Value.ResolverTest do
 
   import Hologram.Migration.Value.Resolver
 
+  alias Hologram.Entity.Model
   alias Hologram.Migration.Value
   alias Hologram.Test.Fixtures.Migration.Module2
 
@@ -24,54 +25,55 @@ defmodule Hologram.Migration.Value.ResolverTest do
   @uuid "018f0000-0000-7000-8000-000000000000"
 
   @model %{
-    entities: %{
-      MyApp.Stop => %{
-        attributes: [
-          {:code, :integer, []},
-          {:currency, :string, []},
-          {:price, :float, []},
-          # Not in alphabetical order, so a test can tell the source's order from a sort.
-          {:state, :enum, [values: [:live, :draft]]}
-        ],
-        relationships: [{:guide, MyApp.User, []}, {:trip, MyApp.Trip, []}],
-        roles: [],
-        uniques: []
+    Model.empty()
+    | entities: %{
+        MyApp.Stop => %{
+          attributes: [
+            {:code, :integer, []},
+            {:currency, :string, []},
+            {:price, :float, []},
+            # Not in alphabetical order, so a test can tell the source's order from a sort.
+            {:state, :enum, [values: [:live, :draft]]}
+          ],
+          relationships: [{:guide, MyApp.User, []}, {:trip, MyApp.Trip, []}],
+          roles: [],
+          uniques: []
+        },
+        MyApp.Tag => %{
+          attributes: [{:name, :string, []}],
+          relationships: [],
+          roles: [],
+          uniques: []
+        },
+        MyApp.Trip => %{
+          attributes: [
+            {:budget, :float, []},
+            {:destination, :string, []},
+            {:external_id, :uuid, []},
+            {:kind, :enum, [values: [:draft, :live, :old]]},
+            {:nickname, :string, []},
+            {:seats, :integer, []},
+            {:state, :enum, [values: [:draft, :live]]},
+            {:wide_state, :enum, [values: [:archived, :draft, :live]]}
+          ],
+          relationships: [
+            {:owner, MyApp.User, []},
+            {:parent, MyApp.Trip, []},
+            {:stops, [MyApp.Stop], []},
+            {:tags, [MyApp.Tag], []}
+          ],
+          roles: [],
+          uniques: []
+        },
+        MyApp.User => %{
+          attributes: [{:name, :string, []}],
+          relationships: [{:manager, MyApp.User, []}],
+          roles: [],
+          uniques: []
+        }
       },
-      MyApp.Tag => %{
-        attributes: [{:name, :string, []}],
-        relationships: [],
-        roles: [],
-        uniques: []
-      },
-      MyApp.Trip => %{
-        attributes: [
-          {:budget, :float, []},
-          {:destination, :string, []},
-          {:external_id, :uuid, []},
-          {:kind, :enum, [values: [:draft, :live, :old]]},
-          {:nickname, :string, []},
-          {:seats, :integer, []},
-          {:state, :enum, [values: [:draft, :live]]},
-          {:wide_state, :enum, [values: [:archived, :draft, :live]]}
-        ],
-        relationships: [
-          {:owner, MyApp.User, []},
-          {:parent, MyApp.Trip, []},
-          {:stops, [MyApp.Stop], []},
-          {:tags, [MyApp.Tag], []}
-        ],
-        roles: [],
-        uniques: []
-      },
-      MyApp.User => %{
-        attributes: [{:name, :string, []}],
-        relationships: [{:manager, MyApp.User, []}],
-        roles: [],
-        uniques: []
-      }
-    },
-    roles: %{},
-    user_entity: nil
+      roles: %{},
+      user_entity: nil
   }
 
   defp attribute_target(type, opts \\ []) do

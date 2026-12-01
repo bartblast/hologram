@@ -17,6 +17,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
   alias Hologram.Test.Fixtures.Job.Module3, as: JobModule3
   alias Hologram.Test.Fixtures.Policy.Module2, as: PolicyModule2
 
+  @batch_id "4fXPgrMlrHtYA9xPEmAuCe"
   @granter_id "02y1zRviSAYGVwSyzxs4q9"
   @id "02y1zRviSAYGVwSyzxs4q7"
   @target_id "02y1zRviSAYGVwSyzxs4q8"
@@ -71,6 +72,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
 
   defp raw(writes) do
     %{
+      "batch_id" => @batch_id,
       "instance_id" => "i1",
       "replica_id" => "c1",
       "model_hash" => "h",
@@ -105,6 +107,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
       assert parse(raw([])) ==
                {:ok,
                 %Envelope{
+                  batch_id: @batch_id,
                   instance_id: "i1",
                   model_hash: "h",
                   replica_id: "c1",
@@ -201,6 +204,28 @@ defmodule Hologram.Mutation.EnvelopeTest do
 
       assert write.data == %{}
       assert write.deltas == %{count: -1}
+    end
+
+    test "reads an update's previous targets and leaves them out of the write" do
+      entry = update(Module3, %{"b_id" => nil, "c_id" => @target_id})
+
+      with_was = Map.put(entry, "was", %{"b_id" => @user_id, "c_id" => nil})
+
+      assert {:ok, %Envelope{writes: [write]}} = parse(raw([with_was]))
+
+      assert {:ok, %Envelope{writes: [^write]}} = parse(raw([entry]))
+    end
+
+    test "reads missing previous targets as none" do
+      for was <- [nil, %{}] do
+        entry =
+          Module3
+          |> update(%{"c_id" => @target_id})
+          |> Map.put("was", was)
+
+        assert {:ok, %Envelope{writes: [%Write{data: %{c_id: @target_id}}]}} =
+                 parse(raw([entry]))
+      end
     end
 
     test "parses an added edge into a write" do
@@ -408,6 +433,22 @@ defmodule Hologram.Mutation.EnvelopeTest do
 
       assert parse(raw([entry])) ==
                {:error, "write 0: a role grant's id is derived from the grant it names"}
+    end
+
+    test "refuses a batch with no batch id" do
+      batch =
+        []
+        |> raw()
+        |> Map.delete("batch_id")
+
+      assert parse(batch) == {:error, "batch_id must be an entity id"}
+    end
+
+    test "refuses a batch id that is not an entity id" do
+      for value <- [nil, 1, "", "nope", @batch_id <> "0", "zzzzzzzzzzzzzzzzzzzzzz"] do
+        assert parse(%{raw([]) | "batch_id" => value}) ==
+                 {:error, "batch_id must be an entity id"}
+      end
     end
 
     test "refuses an instance id that is not a string" do
@@ -625,14 +666,16 @@ defmodule Hologram.Mutation.EnvelopeTest do
       assert {:refused, envelope, 0, _violations} = parse(batch)
 
       assert %Envelope{
+               batch_id: batch_id,
                instance_id: instance_id,
                model_hash: model_hash,
                replica_id: replica_id,
                seq: seq
              } = envelope
 
-      assert {instance_id, model_hash, replica_id, seq} ==
-               {batch["instance_id"], batch["model_hash"], batch["replica_id"], batch["seq"]}
+      assert {batch_id, instance_id, model_hash, replica_id, seq} ==
+               {batch["batch_id"], batch["instance_id"], batch["model_hash"], batch["replica_id"],
+                batch["seq"]}
     end
 
     test "still answers a date or datetime that isn't text as a bad request" do
@@ -790,6 +833,89 @@ defmodule Hologram.Mutation.EnvelopeTest do
         |> Map.put("deltas", %{"count" => 1})
 
       assert parse(raw([entry])) == {:error, "write 0: only an update carries deltas"}
+    end
+
+    test "refuses previous targets that are not an object" do
+      entry =
+        Module3
+        |> update(%{"c_id" => @target_id})
+        |> Map.put("was", [@target_id])
+
+      assert parse(raw([entry])) == {:error, "write 0: was must be an object"}
+    end
+
+    test "refuses the previous target of a reference the update doesn't set" do
+      entry =
+        Module3
+        |> update(%{"c_id" => @target_id})
+        |> Map.put("was", %{"b_id" => @target_id})
+
+      assert parse(raw([entry])) ==
+               {:error, ~s[write 0: was."b_id" is not a to-one reference the update sets]}
+    end
+
+    test "refuses the previous target of a field that is no to-one reference" do
+      attribute_entry =
+        Module2
+        |> update(%{"c" => "x"})
+        |> Map.put("was", %{"c" => @target_id})
+
+      assert parse(raw([attribute_entry])) ==
+               {:error, ~s[write 0: was."c" is not a to-one reference the update sets]}
+
+      to_many_entry =
+        Module3
+        |> update(%{"c_id" => @target_id})
+        |> Map.put("was", %{"a" => @target_id})
+
+      assert parse(raw([to_many_entry])) ==
+               {:error, ~s[write 0: was."a" is not a to-one reference the update sets]}
+    end
+
+    test "refuses a previous target that isn't text or null" do
+      entry =
+        Module3
+        |> update(%{"c_id" => @target_id})
+        |> Map.put("was", %{"c_id" => 7})
+
+      assert parse(raw([entry])) ==
+               {:error, ~s[write 0: was."c_id" must be an entity id or null]}
+    end
+
+    test "answers a previous target that is text but no entity id as a refused value" do
+      entry =
+        Module3
+        |> update(%{"c_id" => @target_id})
+        |> Map.put("was", %{"c_id" => "nope"})
+
+      assert {:refused, %Envelope{writes: []}, 0, %{c_id: [{:type, :id}]}} = parse(raw([entry]))
+    end
+
+    test "refuses previous targets on a create" do
+      entry =
+        Module3
+        |> create(%{"c_id" => @target_id})
+        |> Map.put("was", %{"c_id" => nil})
+
+      assert parse(raw([entry])) == {:error, "write 0: only an update carries was"}
+    end
+
+    test "refuses previous targets on a delete" do
+      entry =
+        Module3
+        |> delete()
+        |> Map.put("was", %{"c_id" => @target_id})
+
+      assert parse(raw([entry])) == {:error, "write 0: only an update carries was"}
+    end
+
+    test "refuses previous targets on an edge" do
+      entry =
+        "add_relationship"
+        |> edge(Module16, "secrets")
+        |> Map.put("was", %{"c_id" => @target_id})
+
+      assert parse(raw([entry])) == {:error, "write 0: only an update carries was"}
     end
 
     test "refuses a delete carrying data" do

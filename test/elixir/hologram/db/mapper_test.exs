@@ -4,6 +4,7 @@ defmodule Hologram.DB.MapperTest do
   import Hologram.DB.Mapper
 
   alias Hologram.Auth.RoleGrant
+  alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Reflection
   alias Hologram.Test.Fixtures.Entity.Module1
@@ -744,18 +745,19 @@ defmodule Hologram.DB.MapperTest do
       ]
 
       model = %{
-        entities:
-          Map.new(relationships, fn {entity_type, relationship} ->
-            {entity_type,
-             %{
-               attributes: [],
-               relationships: [{relationship, [entity_type], []}],
-               roles: [],
-               uniques: []
-             }}
-          end),
-        roles: %{},
-        user_entity: nil
+        Model.empty()
+        | entities:
+            Map.new(relationships, fn {entity_type, relationship} ->
+              {entity_type,
+               %{
+                 attributes: [],
+                 relationships: [{relationship, [entity_type], []}],
+                 roles: [],
+                 uniques: []
+               }}
+            end),
+          roles: %{},
+          user_entity: nil
       }
 
       expected_msg =
@@ -775,17 +777,18 @@ defmodule Hologram.DB.MapperTest do
       entity_type = :"Elixir.ARelationshipNameLongerThanThirtyThreeBytes.9e7c7fc8"
 
       model = %{
-        entities: %{
-          Nonexistent.Post => %{
-            attributes: [],
-            relationships: [{relationship, [Nonexistent.Post], []}],
-            roles: [],
-            uniques: []
+        Model.empty()
+        | entities: %{
+            Nonexistent.Post => %{
+              attributes: [],
+              relationships: [{relationship, [Nonexistent.Post], []}],
+              roles: [],
+              uniques: []
+            },
+            entity_type => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
-          entity_type => %{attributes: [], relationships: [], roles: [], uniques: []}
-        },
-        roles: %{},
-        user_entity: nil
+          roles: %{},
+          user_entity: nil
       }
 
       expected_msg =
@@ -807,16 +810,17 @@ defmodule Hologram.DB.MapperTest do
 
     test "derives a unique index from a term's attribute options" do
       model = %{
-        entities: %{
-          Nonexistent.Ghost => %{
-            attributes: [{:name, :string, [unique: true]}],
-            relationships: [],
-            roles: [],
-            uniques: []
-          }
-        },
-        roles: %{},
-        user_entity: nil
+        Model.empty()
+        | entities: %{
+            Nonexistent.Ghost => %{
+              attributes: [{:name, :string, [unique: true]}],
+              relationships: [],
+              roles: [],
+              uniques: []
+            }
+          },
+          roles: %{},
+          user_entity: nil
       }
 
       mapping = derive_from_model!(model)
@@ -832,16 +836,17 @@ defmodule Hologram.DB.MapperTest do
 
     test "derives a unique index per key, over its fields' columns in declared order" do
       model = %{
-        entities: %{
-          Nonexistent.Ghost => %{
-            attributes: [{:name, :string, []}, {:rank, :integer, [optional: true]}],
-            relationships: [{:owner, Nonexistent.Ghost, [optional: true]}],
-            roles: [],
-            uniques: [[:owner, :name], [:rank, :owner]]
-          }
-        },
-        roles: %{},
-        user_entity: nil
+        Model.empty()
+        | entities: %{
+            Nonexistent.Ghost => %{
+              attributes: [{:name, :string, []}, {:rank, :integer, [optional: true]}],
+              relationships: [{:owner, Nonexistent.Ghost, [optional: true]}],
+              roles: [],
+              uniques: [[:owner, :name], [:rank, :owner]]
+            }
+          },
+          roles: %{},
+          user_entity: nil
       }
 
       mapping = derive_from_model!(model)
@@ -865,16 +870,17 @@ defmodule Hologram.DB.MapperTest do
       long = Atom.to_string(long_field)
 
       model = %{
-        entities: %{
-          Nonexistent.Ghost => %{
-            attributes: [{long_field, :string, []}, {:name, :string, []}],
-            relationships: [],
-            roles: [],
-            uniques: [[long_field, :name]]
-          }
-        },
-        roles: %{},
-        user_entity: nil
+        Model.empty()
+        | entities: %{
+            Nonexistent.Ghost => %{
+              attributes: [{long_field, :string, []}, {:name, :string, []}],
+              relationships: [],
+              roles: [],
+              uniques: [[long_field, :name]]
+            }
+          },
+          roles: %{},
+          user_entity: nil
       }
 
       [{name, index}] = Map.to_list(derive_from_model!(model)[Nonexistent.Ghost].indexes)
@@ -887,28 +893,29 @@ defmodule Hologram.DB.MapperTest do
 
     test "reports a key's index another entity type's unique attribute derives too" do
       model = %{
-        entities: %{
-          Nonexistent.Ghost => %{
-            attributes: [{:name, :string, []}, {:tag, :string, []}],
-            relationships: [],
-            roles: [],
-            uniques: [[:name, :tag]]
+        Model.empty()
+        | entities: %{
+            Nonexistent.Ghost => %{
+              attributes: [{:name, :string, []}, {:tag, :string, []}],
+              relationships: [],
+              roles: [],
+              uniques: [[:name, :tag]]
+            },
+            Nonexistent.GhostName => %{
+              attributes: [{:tag, :string, [unique: true]}],
+              relationships: [],
+              roles: [],
+              uniques: []
+            }
           },
-          Nonexistent.GhostName => %{
-            attributes: [{:tag, :string, [unique: true]}],
-            relationships: [],
-            roles: [],
-            uniques: []
-          }
-        },
-        roles: %{},
-        user_entity: nil
+          roles: %{},
+          user_entity: nil
       }
 
       expected_msg =
         normalize_newlines("""
         colliding derived names - rename the declarations so that every derived name is unique:
-          * index "nonexistent_ghost_name_tag_$uidx" is derived from attribute :tag in Nonexistent.GhostName, unique [:name, :tag] in Nonexistent.Ghost\
+          * index "nonexistent_ghost_name_tag_$uidx" is derived from attribute :tag in Nonexistent.GhostName, unique [name, tag] in Nonexistent.Ghost\
         """)
 
       assert_error Hologram.CompileError, expected_msg, fn -> derive_from_model!(model) end
@@ -916,16 +923,17 @@ defmodule Hologram.DB.MapperTest do
 
     test "derives a unique index from a term's to-one relationship options" do
       model = %{
-        entities: %{
-          Nonexistent.Ghost => %{
-            attributes: [],
-            relationships: [{:owner, Nonexistent.Ghost, [optional: true, unique: true]}],
-            roles: [],
-            uniques: []
-          }
-        },
-        roles: %{},
-        user_entity: nil
+        Model.empty()
+        | entities: %{
+            Nonexistent.Ghost => %{
+              attributes: [],
+              relationships: [{:owner, Nonexistent.Ghost, [optional: true, unique: true]}],
+              roles: [],
+              uniques: []
+            }
+          },
+          roles: %{},
+          user_entity: nil
       }
 
       mapping = derive_from_model!(model)
@@ -941,16 +949,17 @@ defmodule Hologram.DB.MapperTest do
 
     test "derives without consulting any module" do
       model = %{
-        entities: %{
-          Nonexistent.Ghost => %{
-            attributes: [{:name, :string, []}],
-            relationships: [],
-            roles: [],
-            uniques: []
-          }
-        },
-        roles: %{},
-        user_entity: nil
+        Model.empty()
+        | entities: %{
+            Nonexistent.Ghost => %{
+              attributes: [{:name, :string, []}],
+              relationships: [],
+              roles: [],
+              uniques: []
+            }
+          },
+          roles: %{},
+          user_entity: nil
       }
 
       mapping = derive_from_model!(model)
@@ -963,9 +972,10 @@ defmodule Hologram.DB.MapperTest do
     # this, the rename made the store vanish from every model preceding it.
     test "derives the grant store for the entity type the term designates" do
       model = %{
-        entities: %{Module1 => %{attributes: [], relationships: [], roles: [], uniques: []}},
-        roles: %{},
-        user_entity: Module1
+        Model.empty()
+        | entities: %{Module1 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+          roles: %{},
+          user_entity: Module1
       }
 
       mapping = derive_from_model!(model)
@@ -975,9 +985,10 @@ defmodule Hologram.DB.MapperTest do
 
     test "derives no grant store for a term designating no user entity type" do
       model = %{
-        entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
-        roles: %{},
-        user_entity: nil
+        Model.empty()
+        | entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+          roles: %{},
+          user_entity: nil
       }
 
       mapping = derive_from_model!(model)
@@ -987,11 +998,12 @@ defmodule Hologram.DB.MapperTest do
 
     test "derives the grant store's enum values from the term" do
       model = %{
-        entities: %{
-          Module14 => %{attributes: [], relationships: [], roles: [{:editor, []}], uniques: []}
-        },
-        roles: %{Nonexistent.Roles.Admin => %{extends: []}},
-        user_entity: Module14
+        Model.empty()
+        | entities: %{
+            Module14 => %{attributes: [], relationships: [], roles: [{:editor, []}], uniques: []}
+          },
+          roles: %{Nonexistent.Roles.Admin => %{extends: []}},
+          user_entity: Module14
       }
 
       mapping = derive_from_model!(model)
@@ -1005,6 +1017,137 @@ defmodule Hologram.DB.MapperTest do
       assert role_column.enum_values == ["Nonexistent.Roles.Admin", "editor"]
     end
 
+    test "derives a grant store column for an attribute the term's fixed shape adds" do
+      role_grant =
+        Map.update!(
+          RoleGrant.fixed_shape(),
+          :attributes,
+          &[{:expires_at, :datetime, [optional: true]} | &1]
+        )
+
+      model = %{
+        Model.empty()
+        | entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+          role_grant: role_grant,
+          user_entity: Module14
+      }
+
+      mapping = derive_from_model!(model)
+
+      column = Enum.find(mapping[RoleGrant].columns, &(&1.name == "expires_at"))
+
+      assert column.source == {:attribute, :expires_at}
+      assert column.type == :datetime
+      assert column.null == true
+    end
+
+    test "derives a system column for a system attribute the term adds" do
+      system_attributes =
+        Enum.sort([{:deleted_at, :datetime, []} | Entity.system_attributes()])
+
+      model = %{
+        Model.empty()
+        | entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+          system_attributes: system_attributes,
+          user_entity: Module14
+      }
+
+      mapping = derive_from_model!(model)
+
+      for entity_type <- [Module14, RoleGrant] do
+        system_column_names =
+          mapping[entity_type].columns
+          |> Enum.filter(&(&1.source == :system))
+          |> Enum.map(& &1.name)
+
+        assert system_column_names == [
+                 "id",
+                 "created_at",
+                 "deleted_at",
+                 "server_created_at",
+                 "server_created_seq",
+                 "server_updated_at",
+                 "server_updated_seq",
+                 "updated_at"
+               ]
+
+        column = Enum.find(mapping[entity_type].columns, &(&1.name == "deleted_at"))
+
+        assert column.type == :datetime
+        assert column.sql_type == "timestamptz"
+        assert column.null == false
+      end
+    end
+
+    test "derives a nullable system column for a system attribute the term makes optional" do
+      system_attributes =
+        Enum.map(Entity.system_attributes(), fn
+          {:updated_at, type, opts} -> {:updated_at, type, Keyword.put(opts, :optional, true)}
+          system_attribute -> system_attribute
+        end)
+
+      model = %{
+        Model.empty()
+        | entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+          system_attributes: system_attributes,
+          user_entity: Module14
+      }
+
+      mapping = derive_from_model!(model)
+
+      for entity_type <- [Module14, RoleGrant] do
+        columns = Enum.filter(mapping[entity_type].columns, &(&1.source == :system))
+
+        assert Enum.find(columns, &(&1.name == "updated_at")).null == true
+        assert Enum.find(columns, &(&1.name == "created_at")).null == false
+      end
+    end
+
+    test "derives a grant store reference from the options the term's fixed shape gives it" do
+      role_grant = %{
+        RoleGrant.fixed_shape()
+        | relationships: [
+            {:granted_by, :user_entity, [optional: true]},
+            {:user, :user_entity, [optional: true]}
+          ]
+      }
+
+      model = %{
+        Model.empty()
+        | entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+          role_grant: role_grant,
+          user_entity: Module14
+      }
+
+      mapping = derive_from_model!(model)
+
+      column = Enum.find(mapping[RoleGrant].columns, &(&1.name == "user_id"))
+
+      assert column.null == true
+      assert column.references == "test_fixtures_entity_module14"
+    end
+
+    test "derives the grant store's unique index from the identity the term's fixed shape gives it" do
+      role_grant = %{RoleGrant.fixed_shape() | identity: [:user, :role]}
+
+      model = %{
+        Model.empty()
+        | entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+          role_grant: role_grant,
+          user_entity: Module14
+      }
+
+      mapping = derive_from_model!(model)
+
+      assert mapping[RoleGrant].indexes == %{
+               "hologram_role_grant_user_id_role_$uidx" => %{
+                 columns: ["user_id", "role"],
+                 nulls_distinct: false,
+                 unique: true
+               }
+             }
+    end
+
     # The store's own check, and the only one either set gets: both are derived from the model
     # rather than declared, so Hologram.Entity.Validator - which refuses a declared enum value or
     # role name past the limit - never sees them. A label PostgreSQL truncates no longer decodes
@@ -1013,9 +1156,10 @@ defmodule Hologram.DB.MapperTest do
       entity_type = Nonexistent.Entities.NameOneByteLongerThanAnEnumLabelWillHoldXyz
 
       model = %{
-        entities: %{entity_type => %{attributes: [], relationships: [], roles: [], uniques: []}},
-        roles: %{},
-        user_entity: entity_type
+        Model.empty()
+        | entities: %{entity_type => %{attributes: [], relationships: [], roles: [], uniques: []}},
+          roles: %{},
+          user_entity: entity_type
       }
 
       expected_msg =
@@ -1029,9 +1173,10 @@ defmodule Hologram.DB.MapperTest do
       role_module = Nonexistent.Roles.NameOneByteLongerThanAnEnumLabelWillHoldAbcdef
 
       model = %{
-        entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
-        roles: %{role_module => %{extends: []}},
-        user_entity: Module14
+        Model.empty()
+        | entities: %{Module14 => %{attributes: [], relationships: [], roles: [], uniques: []}},
+          roles: %{role_module => %{extends: []}},
+          user_entity: Module14
       }
 
       expected_msg =
@@ -1045,9 +1190,10 @@ defmodule Hologram.DB.MapperTest do
       entity_type = Nonexistent.Entities.NameFillingTheEnumLabelToItsVeryLastByteAb
 
       model = %{
-        entities: %{entity_type => %{attributes: [], relationships: [], roles: [], uniques: []}},
-        roles: %{},
-        user_entity: entity_type
+        Model.empty()
+        | entities: %{entity_type => %{attributes: [], relationships: [], roles: [], uniques: []}},
+          roles: %{},
+          user_entity: entity_type
       }
 
       mapping = derive_from_model!(model)

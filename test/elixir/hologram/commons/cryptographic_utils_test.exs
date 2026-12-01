@@ -31,4 +31,23 @@ defmodule Hologram.Commons.CryptographicUtilsTest do
       assert_raise FunctionClauseError, fn -> short_digest("Hologram", 33) end
     end
   end
+
+  describe "short_hmac/3" do
+    test "keeps the given number of bytes of the HMAC-SHA256, spelled as lowercase hex" do
+      assert short_hmac("key", "Hologram", 4) == "411b22ac"
+    end
+
+    test "keeps the whole HMAC at 32 bytes" do
+      assert short_hmac("key", "Hologram", 32) ==
+               "411b22acaccd07fa009970ac8553b064af5166983d4d81b20272a95c10ab0013"
+    end
+
+    test "moves with the key" do
+      assert short_hmac("other key", "Hologram", 16) != short_hmac("key", "Hologram", 16)
+    end
+
+    test "raises for a width beyond the 32 bytes a SHA-256 holds" do
+      assert_raise FunctionClauseError, fn -> short_hmac("key", "Hologram", 33) end
+    end
+  end
 end

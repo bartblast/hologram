@@ -1249,7 +1249,11 @@ defmodule Hologram.DB.QueryCompilerTest do
         |> Stage.normalize()
 
       assert %{params: [], sql: sql} = compile(term, mapping)
-      assert String.ends_with?(sql, ~s( ORDER BY "b" DESC, "c_$sort" ASC, "c" ASC, "id" ASC))
+
+      assert String.ends_with?(
+               sql,
+               ~s( ORDER BY "b" DESC NULLS LAST, "c_$sort" ASC, "c" ASC, "id" ASC)
+             )
     end
 
     # A bound is a position in the list the attribute sorts into, so it compares by the same pair
@@ -1410,6 +1414,58 @@ defmodule Hologram.DB.QueryCompilerTest do
 
       assert %{params: [], sql: sql} = compile(term, mapping)
       assert String.ends_with?(sql, ~s( ORDER BY "c_$sort" DESC, "c" DESC, "id" ASC))
+    end
+
+    test "places NULL last when descending on an optional attribute" do
+      mapping = Mapper.derive!([Module10], [])
+
+      term =
+        Module10
+        |> sort(priority: :desc)
+        |> Stage.normalize()
+
+      assert %{params: [], sql: sql} = compile(term, mapping)
+      assert String.ends_with?(sql, ~s( ORDER BY "priority" DESC NULLS LAST, "id" ASC))
+    end
+
+    test "orders a required attribute descending without a NULL placement" do
+      mapping = Mapper.derive!([Module10], [])
+
+      term =
+        Module10
+        |> sort(count: :desc)
+        |> Stage.normalize()
+
+      assert %{params: [], sql: sql} = compile(term, mapping)
+      assert String.ends_with?(sql, ~s( ORDER BY "count" DESC, "id" ASC))
+    end
+
+    test "places NULL last on both columns of an optional string descending" do
+      mapping = Mapper.derive!([Module10], [])
+
+      term =
+        Module10
+        |> sort(username: :desc)
+        |> Stage.normalize()
+
+      assert %{params: [], sql: sql} = compile(term, mapping)
+
+      assert String.ends_with?(
+               sql,
+               ~s( ORDER BY "username_$sort" DESC NULLS LAST, "username" DESC NULLS LAST, "id" ASC)
+             )
+    end
+
+    test "orders an optional attribute ascending without a NULL placement" do
+      mapping = Mapper.derive!([Module10], [])
+
+      term =
+        Module10
+        |> sort(priority: :asc)
+        |> Stage.normalize()
+
+      assert %{params: [], sql: sql} = compile(term, mapping)
+      assert String.ends_with?(sql, ~s( ORDER BY "priority" ASC, "id" ASC))
     end
 
     test "compiles single-result queries with a zero take as zero" do
@@ -1815,7 +1871,7 @@ defmodule Hologram.DB.QueryCompilerTest do
 
       assert String.ends_with?(
                sql,
-               ~s| WHERE #{message_count} > $1 ORDER BY #{message_count} DESC, "id" ASC|
+               ~s| WHERE #{message_count} > $1 ORDER BY #{message_count} DESC NULLS LAST, "id" ASC|
              )
     end
 
@@ -2260,7 +2316,7 @@ defmodule Hologram.DB.QueryCompilerTest do
 
       assert String.ends_with?(
                sql,
-               ~s| ORDER BY array_position(ARRAY['gold', 'silver', 'bronze'], #{tier}) DESC, "id" ASC|
+               ~s| ORDER BY array_position(ARRAY['gold', 'silver', 'bronze'], #{tier}) DESC NULLS LAST, "id" ASC|
              )
     end
 
@@ -2418,7 +2474,7 @@ defmodule Hologram.DB.QueryCompilerTest do
 
       assert String.ends_with?(
                sql,
-               ~s| WHERE "score" > $1 ORDER BY array_position(ARRAY['gold', 'silver', 'bronze'], #{tier}) DESC, "id" ASC|
+               ~s| WHERE "score" > $1 ORDER BY array_position(ARRAY['gold', 'silver', 'bronze'], #{tier}) DESC NULLS LAST, "id" ASC|
              )
     end
 
@@ -2435,12 +2491,12 @@ defmodule Hologram.DB.QueryCompilerTest do
 
       assert String.contains?(
                sql,
-               ~s|ORDER BY COALESCE(("score" > $1 AND "score" < $2), false) DESC, "id" ASC) AS "$i1"|
+               ~s|ORDER BY COALESCE(("score" > $1 AND "score" < $2), false) DESC NULLS LAST, "id" ASC) AS "$i1"|
              )
 
       assert String.contains?(
                sql,
-               ~s|ORDER BY COALESCE(("$i1"."score" > $3 AND "$i1"."score" < $4), false) DESC, | <>
+               ~s|ORDER BY COALESCE(("$i1"."score" > $3 AND "$i1"."score" < $4), false) DESC NULLS LAST, | <>
                  ~s|"$i1"."id" ASC), '[]'::jsonb|
              )
     end
@@ -3892,6 +3948,34 @@ defmodule Hologram.DB.QueryCompilerTest do
     end
   end
 
+  describe "nullable_order_key?/2" do
+    test "follows an attribute's column" do
+      mapping = Mapper.derive!([Module10], [])[Module10]
+
+      assert nullable_order_key?(mapping, :priority)
+      refute nullable_order_key?(mapping, :count)
+    end
+
+    test "reads a required string as required, whatever its sort key companion's column says" do
+      mapping = Mapper.derive!([Module2], [])[Module2]
+
+      refute nullable_order_key?(mapping, :c)
+    end
+
+    test "reads a system column as required" do
+      mapping = Mapper.derive!([Module10], [])[Module10]
+
+      refute nullable_order_key?(mapping, :id)
+      refute nullable_order_key?(mapping, :server_created_seq)
+    end
+
+    test "reads a derived field as nullable" do
+      mapping = Mapper.derive!([Module39], [])[Module39]
+
+      assert nullable_order_key?(mapping, :tier)
+    end
+  end
+
   describe "nil_matches?/1" do
     test "holds where nil passes the comparison" do
       assert nil_matches?({:b, :==, nil})
@@ -4625,7 +4709,7 @@ defmodule Hologram.DB.QueryCompilerTest do
       relationship :cards, [Hologram.Test.Fixtures.Policy.Readers.Module16]
 
       allow :read
-      allow :update, except: [:name], when: none(cards)
+      allow :update, except: [name], when: none(cards)
     end
 
     # The title and the cards are covered by the one line, so their verdicts share a key, which the

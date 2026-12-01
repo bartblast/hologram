@@ -16,6 +16,10 @@ import SyncStream from "./sync_stream.mjs";
 import Tabs from "./tabs.mjs";
 import Type from "./type.mjs";
 
+// How long a tab that can't read the queue waits for its store writes and its messages to the other
+// tabs before it reads again (see Batches.flush).
+const HAND_OVER_PAUSE_MS = 10;
+
 // Which batch an action's writes go to, and what becomes of it when the action ends.
 //
 // An action opens one on the way in and closes it on the way out, so "the writes of one action"
@@ -37,8 +41,8 @@ export default class Batches {
   // Sealed and waiting to ship, oldest first.
   static pending = [];
 
-  // Refused by the server, holding what it said. The queue surface an app can list, and the
-  // devtools inspector, are the readers.
+  // Refused, holding the reason - the server's, or a 413's (see Mutations.send). The queue surface
+  // an app can list, and the devtools inspector, are the readers.
   //
   // TODO: filled when the sender loop records a refusal.
   static rejected = [];
@@ -98,10 +102,19 @@ export default class Batches {
   // while it runs, for a caller that has to know when it has finished.
   static #drain = null;
 
+  // Whether a request carrying a batch is out, unanswered (see isSending).
+  static #isRequestOut = false;
+
   // Batches let go of while their filing was still in flight (see disown).
   static #disowned = new WeakSet();
 
   static #seq = 0;
+
+  // The frames landed while a read of the queue is in flight, as `{appliedSeq, rowKeys}` - null
+  // when none is. A read created before a frame's transaction sees the record unmarked, and a
+  // frame handled before the read resolves finds no held batch to mark, so the read lands what it
+  // adopts against these (see #readQueue). One read at a time: the drain makes them all.
+  static #landings = null;
 
   // An action that awaits stops running, and another action may run to completion before it comes
   // back - so the batch it opened is taken out of the slot here and put back in the turn it
@@ -266,14 +279,17 @@ export default class Batches {
   // Every batch the store holds, let go: out of the queue, so this tab does not send it, and out
   // of the overlay, so nothing is shown that this tab can no longer learn the fate of.
   //
-  // For a tab whose group has DISSOLVED. Those batches were numbered under the group's identity,
-  // the tab that kept that identity is still sending them, and this one - which is moving to an
-  // identity of its own - would be sending a second copy of each under a number nothing has
-  // recorded against it. The server would apply them twice.
+  // For a tab that leaves the group's identity to another tab: its group DISSOLVED under it, or it
+  // led and stepped down (see Tabs.stepDown). Those batches were numbered under that identity, and
+  // they're the tab's that sends under it: the one already leading, or the next one to take the
+  // lead and read the queue. This tab has left the group the answers are told to. Kept, each would
+  // also go out from here, under the identity this tab is moving to, and stay on this screen until
+  // then whatever the other tab's send was answered.
   //
   // The rows go back to what the server last said, and come back when its answer to those batches
-  // does, through this tab's own stream, as an ordinary frame. That gap is what a store breaking
-  // mid-session costs a tab that was not the one sending.
+  // does, through this tab's own stream, as an ordinary frame. That gap is what leaving the group
+  // mid-session costs a tab that doesn't keep the identity. After a step-down it lasts at least
+  // until the next leader has read the queue, since nobody sends until then.
   //
   // A batch the store doesn't hold stays: it exists nowhere else, so no other tab will send it. One
   // whose filing is still in flight can go either way, so it's decided when the filing settles.
@@ -360,14 +376,15 @@ export default class Batches {
 
   // The landed marks the store records, taken into the batches this tab holds - for a tab taking
   // up rows from the store that a stored frame already wrote a batch's writes into (see
-  // Tabs.#takeStore). Only added, never taken away: a mark this tab set itself is as true as one
-  // the store holds. Nothing is written: the store holds these marks already.
+  // Tabs.#takeStore and DataLayer.#resume). Only added, never taken away: a mark this tab set itself
+  // is as true as one the store holds. Nothing is written: the store holds these marks already. A
+  // record stored before the marks were has none.
   static takeLanded(records) {
     for (const {landed, seq} of records) {
       const batch = Batches.pending.find((held) => held.seq === seq);
 
       if (batch !== undefined) {
-        for (const index of landed) {
+        for (const index of landed ?? []) {
           batch.landed.add(index);
         }
       }
@@ -412,6 +429,9 @@ export default class Batches {
   }
 
   static async #sendPending() {
+    // How many reads of the queue have failed in a row.
+    let failedReads = 0;
+
     try {
       while (true) {
         // The queue as the STORE holds it, before every send rather than once: any tab can file a
@@ -431,7 +451,78 @@ export default class Batches {
 
         await head?.recorded;
 
-        Batches.#takeUp(await Durability.queuedBatches(head?.seq ?? null));
+        if (await Batches.#readQueue(head?.seq ?? null)) {
+          failedReads = 0;
+        } else {
+          // A failed read is no answer: a lower batch may be waiting, and nothing above it can go
+          // ahead of it. Only a tab that still sends decides what to do about that. One that has
+          // stopped leaves it to the tab that sends now, or to its own next flush once it's ready.
+          if (!Tabs.sends()) {
+            return;
+          }
+
+          // Nothing left to read, and the queue of a tab with no store is what it holds.
+          if (Durability.mode === "memory") {
+            continue;
+          }
+
+          failedReads += 1;
+
+          // Read once more right away, on a transaction of its own.
+          if (failedReads < 2) {
+            continue;
+          }
+
+          // The next send reads twice again.
+          failedReads = 0;
+
+          const visit = Tabs.visit;
+          const someoneWaits = await Tabs.someoneWaitsToLead();
+
+          if (!Tabs.sends()) {
+            return;
+          }
+
+          // The tab left the group it asked about or lost its store meanwhile, so the answer is
+          // about a lead it no longer holds. A flush that came with that found this sender busy, so
+          // the loop goes on.
+          if (Tabs.visit !== visit || Durability.mode === "memory") {
+            continue;
+          }
+
+          // Nothing would go out anyway, so there's nothing to hand over, and the writes stay on the
+          // screen. What ends the hold wakes the sender. It returns rather than going on to the
+          // send, as a hold that ends on the way there would let one go out on a failed read.
+          if (SyncStream.holdsWrites()) {
+            return;
+          }
+
+          // A store write that fails after the store is let go of can't wipe the rows it left the
+          // store without. And a message still waiting behind one would be dropped by leaving the
+          // group, and it can carry an answer: the next leader would send that batch again. So both
+          // go first, and the queue is read again, which also notices that the tab moved to another
+          // group meanwhile. Only once a while has passed, as neither the reads nor the question have
+          // to leave the event loop any room, and the write needs it to finish.
+          if (someoneWaits && (Durability.inFlight > 0 || Tabs.hasQueued())) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, HAND_OVER_PAUSE_MS),
+            );
+
+            continue;
+          }
+
+          // Another tab takes the lead and reads the queue itself, so it sends from here on. This
+          // one keeps only the batches no store took (see Tabs.stepDown), and sends those under a
+          // pair of its own.
+          if (someoneWaits) {
+            Durability.readLost("the queue can't be read");
+
+            continue;
+          }
+
+          // Nobody would take the lead over, and the batches this tab holds would wait for a
+          // reload. So it sends them, as they're all it knows about.
+        }
 
         const batch = Batches.pending[0];
 
@@ -498,9 +589,9 @@ export default class Batches {
           }
         }
 
-        // A stored batch only ever goes out under the stored identity: under any other, the server
-        // has no record of it and would apply it a second time if it has already seen it. It stays
-        // in the store for the next page load, which takes up both.
+        // A stored batch only ever goes out under the stored identity: with no store this tab can't
+        // record another one, and another tab may be sending the batch. It stays in the store for
+        // the next page load, which takes up both.
         if (
           batch.filed &&
           Durability.mode === "memory" &&
@@ -579,8 +670,8 @@ export default class Batches {
         // behind it - a later batch may name a row this one created.
         //
         // Kept rather than discarded, because a failed send does NOT mean the batch did not land:
-        // a response can be lost after the server committed, and a resend of the same
-        // (replica_id, seq) is answered from the record rather than applied twice.
+        // a response can be lost after the server committed, and a resend, under this identity or
+        // another, is answered from the record the server finds by the batch's id.
         //
         // Three things wake it: the next action's close, the connection coming back, and - since
         // neither of those is coming when the stream stays up while the endpoint fails - a retry
@@ -595,8 +686,8 @@ export default class Batches {
           }
 
           // Refused with no store to record a new identity in, a stored batch can't move to one:
-          // if an earlier send landed, the server would apply it again. It waits in the store for
-          // the next page load.
+          // another tab may be sending it, and this tab would never hear that answer. It waits in
+          // the store for the next page load.
           if (
             answer.httpStatus === 403 &&
             batch.filed &&
@@ -617,7 +708,9 @@ export default class Batches {
           // The stream is restarted so the server serves the NEW replica - the one this stream was
           // opened for is the refused one, and its frames would name no watermark, which is what
           // stops this client applying its own writes twice. The batch keeps its number: nothing
-          // has been recorded against the new identity, so any number is free under it.
+          // has been recorded against a pair minted for this render. If an earlier send landed, the
+          // server finds its record by the batch's id, and its answer says the record is another
+          // replica's (see settle).
           //
           // Once per backoff: a batch refused again under the pair it switched to waits for the
           // retry timer, which lets it switch again (see #scheduleRetry). Every handshake hands the
@@ -683,11 +776,11 @@ export default class Batches {
         }
 
         // A refusal that judges the BUILD rather than the writes is no verdict about them. The
-        // server refused the batch because this bundle was built against another model, which is
-        // what a stop over the model says - and a send can reach the server before the stream
-        // does, since opening the stream is what wakes the queue. So it is taken as that stop: the
-        // batch goes back to waiting, nothing is forgotten, settled or told to the group as
-        // answered, and the drain stops, with no retry - a reload is what moves it on. The server
+        // server refused the batch because its history can't place the model this bundle was built
+        // against, which is what a stop over the model says - and a send can reach the server before
+        // the stream does, since opening the stream is what wakes the queue. So it is taken as that
+        // stop: the batch goes back to waiting, nothing is forgotten, settled or told to the group
+        // as answered, and the drain stops, with no retry - a reload is what moves it on. The server
         // records nothing for such a refusal, so a later send of the same batch is judged afresh.
         //
         // Kept while the tab lives, and no longer than that: after a reload the new bundle opens
@@ -768,18 +861,17 @@ export default class Batches {
       return;
     }
 
+    Batches.#landings?.push({appliedSeq, rowKeys});
+
+    // In memory only. The leader's frame transaction writes the same marks onto the stored records,
+    // beside the frame's rows (see Durability.persistFrame), and a follower hears the frame only
+    // once that has landed (see SyncStream.tell) - so a write of its own would add nothing, and
+    // could put a mark down ahead of rows that never did.
     for (const batch of Batches.pending) {
-      // Written down only where a mark actually moved. Most frames name rows no pending batch has
-      // anything to say about, and a batch whose marks are unchanged is already stored the way it
-      // stands - so `land` answering false is what keeps the ordinary frame off the disk entirely.
       // A batch still waiting for its number has not been sent, so nothing the server says can be
       // about it - and `null <= appliedSeq` is true, which is why this is spelled out.
-      if (
-        batch.seq !== null &&
-        batch.seq <= appliedSeq &&
-        batch.land(rowKeys)
-      ) {
-        Durability.persistLanded(batch);
+      if (batch.seq !== null && batch.seq <= appliedSeq) {
+        batch.land(rowKeys);
       }
     }
   }
@@ -843,6 +935,12 @@ export default class Batches {
     return Batches.pending[0]?.seq ?? null;
   }
 
+  // Whether a batch is on its way to the server right now. Not between two tries of one, while the
+  // retry waits out its backoff.
+  static isSending() {
+    return Batches.#isRequestOut;
+  }
+
   static pendingCount() {
     return Batches.pending.length;
   }
@@ -883,6 +981,7 @@ export default class Batches {
     Batches.#setAside.clear();
     Batches.#filingAside.clear();
     Batches.#asideOrder.clear();
+    Batches.#landings = null;
     Batches.pending = [];
     Batches.rejected = [];
     Batches.#answered = new Set();
@@ -917,13 +1016,23 @@ export default class Batches {
     // rather than from wherever the last run of failures left it.
     Batches.#retryAttempts = 0;
 
-    if (answer.status === "confirmed") {
+    if (answer.status === "confirmed" && answer.other_replica === true) {
+      // Recorded under another replica, so no frame or fill marker of this one's stream ever names
+      // the batch, and nothing says whether the base holds its writes already. Promoting would add
+      // a move a second time, or file a row nothing vouches for. The stream brings the rows.
+      //
+      // Two wrong displays are accepted. Before this answer, a move shows twice when the base held
+      // it already. After it, a write whose row the stream hasn't brought leaves the screen until
+      // it does, and in a tab the server stopped, until a reload.
+      Overlay.remove(batch);
+    } else if (answer.status === "confirmed") {
       // No place and not everything marked is a client waiting for a fill or part way through one,
       // or a tab the server stopped, whose row then just stays unstored.
       Overlay.promote(batch, answer.kept, {
         dropped: answer.dropped,
         fillPending:
           SyncStream.syncCursor === null && !LocalDatabase.isAllSynced(),
+        logId: answer.log_id,
       });
     } else {
       Batches.#reject(batch, answer);
@@ -934,15 +1043,14 @@ export default class Batches {
 
   // Where the previous page load's numbering got to, so this one counts on from there - or where the
   // store's got to, for a tab moving to another user's group (see DataLayer.followIdentity). Never
-  // backwards: a number is identified with its replica, and the server answers a repeat from its
-  // record of the first batch to carry it.
+  // backwards: a number is identified with its replica, and the server refuses a second batch that
+  // carries it.
   //
   // The counter moves in THIS tab's memory while being stored once per browser, so two tabs that
   // resume from the same number can hand out the same next one - and the server, seeing the pair
-  // twice, answers the second with the first one's verdict rather than applying it. Known and
-  // deliberate for as long as one identity per browser means an unlocked counter: the multi-tab
-  // work takes the number inside the same lock that puts the batch in the shared queue, which
-  // removes the case rather than detecting it.
+  // twice, refuses the second. Known and deliberate for as long as one identity per browser means
+  // an unlocked counter: the multi-tab work takes the number inside the same lock that puts the
+  // batch in the shared queue, which removes the case rather than detecting it.
   static resumeFrom(seq) {
     Batches.#seq = Math.max(Batches.#seq, seq);
   }
@@ -1012,8 +1120,8 @@ export default class Batches {
   // Except in a page that has had a store, until the server has minted it a pair of its own. Any
   // other pair it presents can be one the store holds, or is about to, and a number spent under it
   // would be recorded nowhere: the next load could spend it again on another write, and the server
-  // would answer that write from this one's record. So the batch waits, unnumbered and behind
-  // every stored batch, for that pair (see flush).
+  // would refuse that write. So the batch waits, unnumbered and behind every stored batch, for that
+  // pair (see flush).
   //
   // And under that pair it waits for the batches made before it, whose filings can still fail and
   // need a number too. Numbers are the order batches go out in, and a later batch may name a row an
@@ -1041,9 +1149,9 @@ export default class Batches {
     // take it up and send it under the new session.
     //
     // Nor one the store never got: its number was never written down, so the store can hand it
-    // to another batch, and a tab sending it under the group's pair would have the server answer
-    // that batch from this one's record. And this tab keeps it to send under its own pair (see
-    // disown), so the server would apply it twice.
+    // to another batch, and a tab sending it under the group's pair would have the server refuse
+    // that batch. And this tab keeps it to send under its own pair (see disown), so two tabs would
+    // be sending one batch.
     if (
       batch.filed !== false &&
       batch.actorUserId === (LocalDatabase.actorUserId ?? null)
@@ -1150,27 +1258,69 @@ export default class Batches {
   // What a read of the store found, taken up and told to the other tabs, which may never hear of
   // it from the tab that filed it. Only what's new, because a queue retrying while offline reads
   // the store every few seconds.
-  static #takeUp(records) {
+  //
+  // A batch the read newly adopted is landed against the frames handled while the read was in
+  // flight, by the same rule as `land`, and in memory only: each frame's own transaction already
+  // marked the stored record, after this read was created.
+  static #takeUp(records, landings) {
     const held = new Set(Batches.pending);
 
     Batches.adopt(records);
 
     for (const batch of Batches.pending) {
       if (!held.has(batch)) {
+        for (const {appliedSeq, rowKeys} of landings) {
+          if (batch.seq <= appliedSeq) {
+            batch.land(rowKeys);
+          }
+        }
+
         Tabs.postNow({kind: "sealed", record: batch.record()});
       }
     }
   }
 
-  // For a queue that is about to stop, which doesn't drain down to what's above its head.
+  // The frames are counted from the moment the read is created, and not before: one landed earlier
+  // has its marks in the store by then, or on a batch this tab already holds.
+  //
+  // Answers whether the read worked. One that failed found nothing and says nothing about what the
+  // queue holds.
+  static async #readQueue(below = null) {
+    const landings = [];
+
+    Batches.#landings = landings;
+
+    try {
+      const records = await Durability.queuedBatches(below);
+
+      if (records === null) {
+        return false;
+      }
+
+      // A reset during the read dropped what it counted.
+      Batches.#takeUp(records, Batches.#landings === landings ? landings : []);
+
+      return true;
+    } finally {
+      if (Batches.#landings === landings) {
+        Batches.#landings = null;
+      }
+    }
+  }
+
+  // For a queue that is about to stop, which doesn't drain down to what's above its head. A read
+  // that fails finds nothing: nothing is sent behind it, and the read ahead of the next send is the
+  // one that counts (see flush).
   static async #takeUpWhileHeld() {
-    Batches.#takeUp(await Durability.queuedBatches());
+    await Batches.#readQueue();
   }
 
   // A network failure and a status carrying no verdict are the same thing to this loop: nobody
   // said anything about the writes. A malformed envelope is NOT - that is this client's own bug,
   // and it is raised rather than retried forever.
   static async #answerFor(batch) {
+    Batches.#isRequestOut = true;
+
     try {
       return await Mutations.send(batch);
     } catch (error) {
@@ -1181,10 +1331,13 @@ export default class Batches {
       }
 
       return {httpStatus: error.message, status: "failed"};
+    } finally {
+      Batches.#isRequestOut = false;
     }
   }
 
-  // Whether the server refused a batch because this bundle was built against another model.
+  // Whether the server refused a batch because its history can't place the model this bundle was
+  // built against.
   static #refusesBuild(answer) {
     if (answer.status !== "rejected") {
       return false;
@@ -1249,9 +1402,8 @@ export default class Batches {
 
     batch.mark("rejected");
 
-    // Read HERE and nowhere earlier: the reason is a term the server serialized, and the answer
-    // carrying it stays a plain JSON value until it reaches the one reader that needs the term
-    // itself.
+    // Read HERE and nowhere earlier: the reason is a serialized term, and the answer carrying it
+    // stays a plain JSON value until it reaches the one reader that needs the term itself.
     batch.reason = Deserializer.deserialize(answer.reason);
 
     batch.write = answer.write;

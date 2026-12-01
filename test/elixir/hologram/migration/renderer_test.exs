@@ -24,7 +24,7 @@ defmodule Hologram.Migration.RendererTest do
 
     user_entity = if Map.has_key?(entries, UserEntity), do: UserEntity
 
-    %{entities: entries, roles: %{}, user_entity: user_entity}
+    %{Model.empty() | entities: entries, roles: %{}, user_entity: user_entity}
   end
 
   defp op_kinds(ops), do: Enum.map(ops, & &1.op)
@@ -2031,7 +2031,7 @@ defmodule Hologram.Migration.RendererTest do
                  join_table: "my_app_task_reviewer_$join"
                },
                %{op: :drop_foreign_key, constraint: "my_app_task_reviewer_id_$fk"},
-               %{op: :drop_column, table: "my_app_task", column: "reviewer_id"}
+               %{op: :drop_column, table: "my_app_task", column: "reviewer_id", revisions: true}
              ] = transactional
     end
 
@@ -2442,9 +2442,14 @@ defmodule Hologram.Migration.RendererTest do
       result = render(ops, pre)
 
       assert result.transactional == [
-               %{op: :drop_column, table: "my_app_task", column: "legacy"},
-               %{op: :drop_column, table: "my_app_task", column: "legacy_$search"},
-               %{op: :drop_column, table: "my_app_task", column: "legacy_$sort"}
+               %{op: :drop_column, table: "my_app_task", column: "legacy", revisions: true},
+               %{
+                 op: :drop_column,
+                 table: "my_app_task",
+                 column: "legacy_$search",
+                 revisions: true
+               },
+               %{op: :drop_column, table: "my_app_task", column: "legacy_$sort", revisions: true}
              ]
     end
 
@@ -3122,13 +3127,26 @@ defmodule Hologram.Migration.RendererTest do
       result = render(ops, pre)
 
       assert result.transactional == [
-               %{op: :rename_column, table: "my_app_task", from: "title", to: "name"},
-               %{op: :rename_column, table: "my_app_task", from: "title_$sort", to: "name_$sort"},
+               %{
+                 op: :rename_column,
+                 table: "my_app_task",
+                 from: "title",
+                 to: "name",
+                 revisions: true
+               },
+               %{
+                 op: :rename_column,
+                 table: "my_app_task",
+                 from: "title_$sort",
+                 to: "name_$sort",
+                 revisions: true
+               },
                %{
                  op: :rename_column,
                  table: "my_app_task",
                  from: "title_$search",
-                 to: "name_$search"
+                 to: "name_$search",
+                 revisions: true
                }
              ]
     end
@@ -3144,7 +3162,13 @@ defmodule Hologram.Migration.RendererTest do
       result = render(ops, pre)
 
       assert result.transactional == [
-               %{op: :rename_column, table: "my_app_task", from: "state", to: "status"},
+               %{
+                 op: :rename_column,
+                 table: "my_app_task",
+                 from: "state",
+                 to: "status",
+                 revisions: true
+               },
                %{
                  op: :rename_enum_type,
                  from: "my_app_task_state_$enum",
@@ -3164,7 +3188,13 @@ defmodule Hologram.Migration.RendererTest do
       result = render(ops, pre)
 
       assert result.transactional == [
-               %{op: :rename_column, table: "my_app_task", from: "author_id", to: "creator_id"},
+               %{
+                 op: :rename_column,
+                 table: "my_app_task",
+                 from: "author_id",
+                 to: "creator_id",
+                 revisions: true
+               },
                %{
                  op: :rename_constraint,
                  table: "my_app_task",
@@ -3204,7 +3234,13 @@ defmodule Hologram.Migration.RendererTest do
       result = render(ops, pre)
 
       assert result.transactional == [
-               %{op: :rename_column, table: "my_app_task", from: "author_id", to: "creator_id"},
+               %{
+                 op: :rename_column,
+                 table: "my_app_task",
+                 from: "author_id",
+                 to: "creator_id",
+                 revisions: true
+               },
                %{
                  op: :rename_constraint,
                  table: "my_app_task",
@@ -3235,7 +3271,13 @@ defmodule Hologram.Migration.RendererTest do
       assert result.tail == []
 
       assert result.transactional == [
-               %{op: :rename_column, table: "my_app_task", from: "slug", to: "handle"},
+               %{
+                 op: :rename_column,
+                 table: "my_app_task",
+                 from: "slug",
+                 to: "handle",
+                 revisions: true
+               },
                %{
                  op: :rename_index,
                  from: "my_app_task_kind_slug_$uidx",
@@ -3317,7 +3359,13 @@ defmodule Hologram.Migration.RendererTest do
       result = render(ops, pre)
 
       assert result.transactional == [
-               %{op: :rename_column, table: "my_app_task", from: "slug", to: "handle"},
+               %{
+                 op: :rename_column,
+                 table: "my_app_task",
+                 from: "slug",
+                 to: "handle",
+                 revisions: true
+               },
                %{
                  op: :rename_index,
                  from: "my_app_task_kind_slug_$uidx",
@@ -3378,18 +3426,26 @@ defmodule Hologram.Migration.RendererTest do
       result = render(ops, pre)
 
       assert result.transactional == [
-               %{op: :rename_column, table: "my_app_task", from: "slug", to: "handle"},
+               %{
+                 op: :rename_column,
+                 table: "my_app_task",
+                 from: "slug",
+                 to: "handle",
+                 revisions: true
+               },
                %{
                  op: :rename_column,
                  table: "my_app_task",
                  from: "slug_$sort",
-                 to: "handle_$sort"
+                 to: "handle_$sort",
+                 revisions: true
                },
                %{
                  op: :rename_column,
                  table: "my_app_task",
                  from: "slug_$search",
-                 to: "handle_$search"
+                 to: "handle_$search",
+                 revisions: true
                }
              ]
     end
@@ -3411,7 +3467,13 @@ defmodule Hologram.Migration.RendererTest do
       result = render(ops, pre)
 
       assert result.transactional == [
-               %{op: :rename_column, table: "my_app_task", from: "author_id", to: "creator_id"},
+               %{
+                 op: :rename_column,
+                 table: "my_app_task",
+                 from: "author_id",
+                 to: "creator_id",
+                 revisions: true
+               },
                %{
                  op: :rename_constraint,
                  table: "my_app_task",
@@ -3641,12 +3703,13 @@ defmodule Hologram.Migration.RendererTest do
 
     test "renders a global role rename as the grant store's value rename" do
       pre = %{
-        entities: %{
-          MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []},
-          UserEntity => %{attributes: [], relationships: [], roles: [], uniques: []}
-        },
-        roles: %{MyApp.Roles.Moderator => %{extends: []}},
-        user_entity: UserEntity
+        Model.empty()
+        | entities: %{
+            MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []},
+            UserEntity => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
+          roles: %{MyApp.Roles.Moderator => %{extends: []}},
+          user_entity: UserEntity
       }
 
       ops = [
@@ -4063,12 +4126,13 @@ defmodule Hologram.Migration.RendererTest do
 
     test "renders a global role addition as the grant store's value" do
       pre = %{
-        entities: %{
-          MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []},
-          UserEntity => %{attributes: [], relationships: [], roles: [], uniques: []}
-        },
-        roles: %{},
-        user_entity: UserEntity
+        Model.empty()
+        | entities: %{
+            MyApp.Task => %{attributes: [], relationships: [], roles: [], uniques: []},
+            UserEntity => %{attributes: [], relationships: [], roles: [], uniques: []}
+          },
+          roles: %{},
+          user_entity: UserEntity
       }
 
       ops = [%{op: :add_role, role: MyApp.Roles.Admin, opts: [], line: 3}]

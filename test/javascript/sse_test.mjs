@@ -1094,6 +1094,25 @@ describe("Sse", () => {
           sinon.assert.calledOnce(globalThis.window.location.reload);
         });
 
+        // A big batch can take longer to upload than the limit lasts.
+        it("waits past the limit for a send that is out", async () => {
+          const isSending = sinon
+            .stub(Hologram.dataLayer, "isSending")
+            .returns(true);
+
+          for (let i = 0; i <= Sse.MAX_RELOAD_DEFERRALS; i++) {
+            await Sse.connect();
+          }
+
+          sinon.assert.notCalled(globalThis.window.location.reload);
+
+          isSending.returns(false);
+
+          await Sse.connect();
+
+          sinon.assert.calledOnce(globalThis.window.location.reload);
+        });
+
         it("starts the count again after a handshake with live receipts", async () => {
           await Sse.connect();
 

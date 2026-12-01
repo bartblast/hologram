@@ -32,6 +32,7 @@ defmodule HologramFeatureTests.TaskRulesPage do
       <button $click={command: :hold_bare}> Hold bare </button>
       <button $click={command: :hold_carried}> Hold carried </button>
       <button $click={command: :hold_supervised}> Hold supervised </button>
+      <button $click={command: :nested_supervised}> Nested supervised </button>
       <button $click={command: :release_held}> Release held </button>
       <button $click={command: :sign_in_author}> Sign in author </button>
       <button $click={command: :sign_in_stranger}> Sign in stranger </button>
@@ -143,6 +144,30 @@ defmodule HologramFeatureTests.TaskRulesPage do
     put_action(server, :show_result, result: "holding_supervised")
   end
 
+  # The inner task reads once the supervised task that started it has ended, so only what it copied
+  # from that task leads back to this process.
+  def command(:nested_supervised, _params, server) do
+    memo_id = memo().id
+    command_pid = self()
+
+    {:ok, _task} =
+      Task.Supervisor.start_child(__MODULE__.TaskSupervisor, fn ->
+        starter = self()
+
+        Task.start(fn ->
+          await_ended(starter)
+          send(command_pid, {:nested_result, refusing(fn -> read(memo_id) end)})
+        end)
+      end)
+
+    receive do
+      {:nested_result, result} ->
+        put_action(server, :show_result, result: "nested_supervised_#{result}")
+    after
+      @await_timeout -> raise "the nested task didn't answer"
+    end
+  end
+
   # Lets the held task read while this request is served, for whoever it arrived as. Whether this
   # request comes over the connection the task was started from is the browser's choice, so a
   # unit test covers that case (see Hologram.Auth.ContextTest).
@@ -185,6 +210,14 @@ defmodule HologramFeatureTests.TaskRulesPage do
       |> Task.await(@await_timeout)
 
     put_action(server, :show_result, result: "trusted_read_#{result}")
+  end
+
+  defp await_ended(pid) do
+    monitor = Process.monitor(pid)
+
+    receive do
+      {:DOWN, ^monitor, :process, ^pid, _reason} -> :ok
+    end
   end
 
   defp await_held(task) do

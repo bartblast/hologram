@@ -364,9 +364,10 @@ defmodule Hologram.Test.FeatureHelpers do
   # handshake and every command go straight through, or holding a write would freeze the page.
   #
   # The abort race is not decoration: the sender gives a mutation request 30 seconds
-  # (`Config.mutationTimeoutMs`) and aborts it through the signal it passes here. A parked request
-  # that ignored the signal would wait on the gate forever, and the queue behind it with it - the
-  # test would then be holding something the browser had already given up on.
+  # (`Config.mutationTimeoutMs`) plus time to upload its body, and aborts it through the signal it
+  # passes here. A parked request that ignored the signal would wait on the gate forever, and the
+  # queue behind it with it - the test would then be holding something the browser had already given
+  # up on.
   #
   # fetch is bound to the global, because calling it as a method of anything else is an illegal
   # invocation in a browser.

@@ -140,6 +140,37 @@ defmodule Hologram.DB.SchemaTest do
       assert diff(actual, target) == [%{op: :drop_column, table: "task", column: "name"}]
     end
 
+    test "marks a drop_column for revisions on a table keeping its revisions column" do
+      revisions = %{type: "jsonb", collation: nil, null: false}
+      actual_columns = Map.put(@task_table.columns, "$revisions", revisions)
+      actual_task_table = %{@task_table | columns: actual_columns}
+      target_task_table = %{@task_table | columns: Map.delete(actual_columns, "name")}
+
+      actual = %{tables: %{"task" => actual_task_table}, enum_types: %{}}
+      target = %{tables: %{"task" => target_task_table}, enum_types: %{}}
+
+      assert diff(actual, target) == [
+               %{op: :drop_column, table: "task", column: "name", revisions: true}
+             ]
+    end
+
+    test "leaves a drop_column unmarked on a table gaining its revisions column" do
+      revisions = %{type: "jsonb", collation: nil, null: false}
+
+      target_columns =
+        @task_table.columns
+        |> Map.delete("name")
+        |> Map.put("$revisions", revisions)
+
+      actual = %{tables: %{"task" => @task_table}, enum_types: %{}}
+      target = %{tables: %{"task" => %{@task_table | columns: target_columns}}, enum_types: %{}}
+
+      assert [%{op: :drop_column, column: "name"} = drop_op, %{op: :add_column}] =
+               diff(actual, target)
+
+      refute Map.has_key?(drop_op, :revisions)
+    end
+
     test "emits alter_column with before and after for changed definitions" do
       target_task_table = %{
         @task_table
@@ -398,6 +429,66 @@ defmodule Hologram.DB.SchemaTest do
                  index: "task_project_id_$idx",
                  columns: ["project_id", "name"],
                  nulls_distinct: true,
+                 unique: false
+               }
+             ]
+    end
+
+    test "emits create_index carrying the nulls-first columns of a target-only index" do
+      actual = %{tables: %{"task" => @task_table}, enum_types: %{}}
+
+      index = %{
+        columns: ["project_id"],
+        nulls_distinct: true,
+        nulls_first: ["project_id"],
+        unique: false
+      }
+
+      target = %{
+        tables: %{"task" => with_indexes(@task_table, %{"task_project_id_$idx" => index})},
+        enum_types: %{}
+      }
+
+      assert diff(actual, target) == [
+               %{
+                 op: :create_index,
+                 table: "task",
+                 index: "task_project_id_$idx",
+                 columns: ["project_id"],
+                 nulls_distinct: true,
+                 nulls_first: ["project_id"],
+                 unique: false
+               }
+             ]
+    end
+
+    test "emits drop plus create for an index differing only by its nulls-first columns" do
+      actual = %{
+        tables: %{"task" => with_index(@task_table, "task_project_id_$idx", ["project_id"])},
+        enum_types: %{}
+      }
+
+      index = %{
+        columns: ["project_id"],
+        nulls_distinct: true,
+        nulls_first: ["project_id"],
+        unique: false
+      }
+
+      target = %{
+        tables: %{"task" => with_indexes(@task_table, %{"task_project_id_$idx" => index})},
+        enum_types: %{}
+      }
+
+      assert diff(actual, target) == [
+               %{op: :drop_index, index: "task_project_id_$idx"},
+               %{
+                 op: :create_index,
+                 table: "task",
+                 index: "task_project_id_$idx",
+                 columns: ["project_id"],
+                 nulls_distinct: true,
+                 nulls_first: ["project_id"],
                  unique: false
                }
              ]

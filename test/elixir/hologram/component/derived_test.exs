@@ -91,8 +91,8 @@ defmodule Hologram.Component.DerivedTest do
                    "derived field :rows in Hologram.Test.Fixtures.Component.Module37 filters or " <>
                      "sorts on server_only attributes (Hologram.Test.Fixtures.Entity.Module15 " <>
                      ":token) - the client never holds those values, so it could not evaluate the " <>
-                     "reference locally. Drop the reference, or read the rows through the trusted " <>
-                     "backend API.",
+                     "reference locally. Drop the reference, or read the rows in init/3 or a command, " <>
+                     "through the trusted backend API.",
                    fn ->
                      compute(entries, Module37, %{token: "t"}, %{}, %{}, query_opts(&no_query/3))
                    end

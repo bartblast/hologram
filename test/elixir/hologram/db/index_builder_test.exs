@@ -494,6 +494,32 @@ defmodule Hologram.DB.IndexBuilderTest do
       end)
     end
 
+    test "builds an index with nulls-first columns once and leaves it on the next pass", %{
+      chain: chain,
+      model: model,
+      scratch: scratch
+    } do
+      nulls_first_plan = put_in(plan(model), ["my_app_task", @index, :nulls_first], ["author_id"])
+
+      route(scratch, fn ->
+        assert converge(nulls_first_plan, chain, step_pause_ms: 0) == :ok
+
+        assert Introspection.schema().tables["my_app_task"].indexes[@index].nulls_first == [
+                 "author_id"
+               ]
+
+        oid = index_oid(@index)
+
+        log =
+          capture_info(fn ->
+            assert converge(nulls_first_plan, chain, step_pause_ms: 0) == :ok
+          end)
+
+        refute log =~ "Hologram:"
+        assert index_oid(@index) == oid
+      end)
+    end
+
     test "renames a renamed to-one's index and builds the one added under its old name", %{
       chain: chain,
       model: model,
@@ -905,6 +931,26 @@ defmodule Hologram.DB.IndexBuilderTest do
 
                  {statement_timeout, lock_timeout}
                end) == {"0", "0"}
+      end)
+    end
+
+    test "runs in UTC, with ISO dates and exact float text, whatever the database sets", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      database = Mapper.quote_identifier(scratch_opts[:database])
+
+      statement =
+        "SELECT current_setting('TimeZone'), current_setting('DateStyle'), current_setting('extra_float_digits')"
+
+      route(scratch, fn ->
+        query!("ALTER DATABASE #{database} SET timezone TO 'America/New_York'")
+        query!("ALTER DATABASE #{database} SET datestyle TO 'SQL, DMY'")
+        query!("ALTER DATABASE #{database} SET extra_float_digits TO 0")
+
+        # The input order is the database's own, which output in ISO ignores.
+        assert {:ok, %Postgrex.Result{rows: [["UTC", "ISO, DMY", "1"]]}} =
+                 Migrator.with_migration_connection(fn -> Connection.query(statement) end)
       end)
     end
 

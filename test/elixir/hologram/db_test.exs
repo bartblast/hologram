@@ -8,15 +8,18 @@ defmodule Hologram.DBTest do
   import Hologram.Test, only: [as_user: 2]
 
   alias Hologram.AccessDeniedError
+  alias Hologram.Auth.Context
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.IndexPlan
   alias Hologram.DB.Introspection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.Schema
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Entity.Validator
   alias Hologram.MisuseError
   alias Hologram.Query
   alias Hologram.Reflection
@@ -26,6 +29,7 @@ defmodule Hologram.DBTest do
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module10
   alias Hologram.Test.Fixtures.Entity.Module13
+  alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module19
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module26
@@ -35,12 +39,27 @@ defmodule Hologram.DBTest do
   alias Hologram.Test.Fixtures.Entity.Module32
   alias Hologram.Test.Fixtures.Entity.Module53
   alias Hologram.Test.Fixtures.Entity.Module54
+  alias Hologram.Test.Fixtures.Entity.Module59
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
   alias Hologram.Test.TCPProxy
   alias Hologram.Test.TLSProxy
   alias Hologram.WriteError
 
+  @rendering_sql_msg "DB.sql can't run while a template or a derived function is being evaluated: its rows aren't entities, so nothing hides their server-only values. Run it in init/3 or a command and pass the template what it may show."
+
   @stale_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
+
+  defp assert_user_delete_refused(user, fun) do
+    assert_error MisuseError, Validator.user_delete_message(Module14), fn -> fun.() end
+
+    assert read(Module14, user.id) != nil
+  end
+
+  defp create_user(email) do
+    [email: email]
+    |> Module14.new()
+    |> create!()
+  end
 
   # A server that answers every connection the way PostgreSQL does while it starts up: a FATAL
   # 57P03 in place of the authentication request. Returns its port.
@@ -399,11 +418,12 @@ defmodule Hologram.DBTest do
   end
 
   describe "reconciliation_context/0" do
-    test "carries the mapping, guard facts, and marker diagnostics" do
+    test "carries the mapping, the model, guard facts, and marker diagnostics" do
       context = reconciliation_context()
 
       assert context.mapping == mapping()
       assert context.plan == IndexPlan.plan(mapping())
+      assert context.model == Model.current()
       assert context.otp_app == "hologram"
       assert context.env == "test"
       assert context.hologram_version == Mix.Project.config()[:version]
@@ -422,6 +442,7 @@ defmodule Hologram.DBTest do
       log = capture_log(fn -> assert apply_session_settings(connection) == :ok end)
 
       assert log =~ "the database refused the session's keepalive settings"
+      assert log =~ "the database refused the session's conversion settings"
     end
   end
 
@@ -709,6 +730,42 @@ defmodule Hologram.DBTest do
 
       assert_error MisuseError, expected_msg, fn -> create(JobModule1.new()) end
     end
+
+    test "returns the server-only default it wrote outside a render" do
+      entity =
+        %{label: "a"}
+        |> Module59.new()
+        |> Entity.strip_server_only()
+
+      assert {:ok, %{token: "token-default"}} = create(entity)
+    end
+
+    test "returns the placeholder for a server-only default it wrote in a render" do
+      entity =
+        %{label: "a"}
+        |> Module59.new()
+        |> Entity.strip_server_only()
+
+      {:ok, created_entity} = Context.in_render(fn -> create(entity) end)
+
+      assert Entity.server_only?(created_entity.token)
+      assert created_entity.created_at
+      assert read(Module59, entity.id).token == "token-default"
+    end
+
+    test "returns the violations in a render" do
+      %{label: "a"}
+      |> Module59.new()
+      |> create!()
+
+      entity =
+        %{label: "a"}
+        |> Module59.new()
+        |> Entity.strip_server_only()
+
+      assert Context.in_render(fn -> create(entity) end) ==
+               {:error, %{label: [unique: [:label, :token]], token: [unique: [:label, :token]]}}
+    end
   end
 
   describe "create!/1" do
@@ -869,6 +926,57 @@ defmodule Hologram.DBTest do
         create!(Module13.new(parent_id: gone_id, title: nil))
       end
     end
+
+    test "returns the placeholder for a server-only default it wrote in a render" do
+      entity =
+        %{label: "a"}
+        |> Module59.new()
+        |> Entity.strip_server_only()
+
+      created_entity = Context.in_render(fn -> create!(entity) end)
+
+      assert Entity.server_only?(created_entity.token)
+    end
+
+    test "raises a write error printing a server-only default outside a render" do
+      %{label: "a"}
+      |> Module59.new()
+      |> create!()
+
+      entity =
+        %{label: "a"}
+        |> Module59.new()
+        |> Entity.strip_server_only()
+
+      expected_msg =
+        normalize_newlines("""
+        cannot create Hologram.Test.Fixtures.Entity.Module59:
+          * key [:label, :token] is already taken (label "a", token "token-default")\
+        """)
+
+      assert_error WriteError, expected_msg, fn -> create!(entity) end
+    end
+
+    test "raises a write error printing the placeholder for a server-only default in a render" do
+      %{label: "a"}
+      |> Module59.new()
+      |> create!()
+
+      entity =
+        %{label: "a"}
+        |> Module59.new()
+        |> Entity.strip_server_only()
+
+      expected_msg =
+        normalize_newlines("""
+        cannot create Hologram.Test.Fixtures.Entity.Module59:
+          * key [:label, :token] is already taken (label "a", token %Hologram.Entity.ServerOnly{__meta__: %{field: :token}})\
+        """)
+
+      assert_error WriteError, expected_msg, fn ->
+        Context.in_render(fn -> create!(entity) end)
+      end
+    end
   end
 
   describe "delete/2" do
@@ -879,6 +987,18 @@ defmodule Hologram.DBTest do
         delete(RoleGrant, "02wSyz8E9khZO82QLJOgGt")
       end
     end
+
+    test "refuses a user outside a session" do
+      user = create_user("delete-2-raw@example.com")
+
+      assert_user_delete_refused(user, fn -> delete(Module14, user.id) end)
+    end
+
+    test "refuses a user whose row does not exist" do
+      assert_error MisuseError, Validator.user_delete_message(Module14), fn ->
+        delete(Module14, Entity.generate_id())
+      end
+    end
   end
 
   describe "delete/1" do
@@ -887,6 +1007,53 @@ defmodule Hologram.DBTest do
 
       assert delete(entity) == :ok
       assert read(Module1, entity.id) == nil
+    end
+
+    test "refuses a user outside a session" do
+      user = create_user("delete-1-raw@example.com")
+
+      assert_user_delete_refused(user, fn -> delete(user) end)
+    end
+
+    test "refuses a user deleting itself in its session" do
+      user = create_user("delete-1-self@example.com")
+
+      assert_user_delete_refused(user, fn -> as_user(user.id, fn -> delete(user) end) end)
+    end
+
+    test "refuses a user in a session of another user" do
+      user = create_user("delete-1-other@example.com")
+      other = create_user("delete-1-other-session@example.com")
+
+      assert_user_delete_refused(user, fn -> as_user(other.id, fn -> delete(user) end) end)
+    end
+
+    test "refuses a user in an anonymous session" do
+      user = create_user("delete-1-anonymous@example.com")
+
+      assert_user_delete_refused(user, fn ->
+        Context.with_actor(nil, fn -> delete(user) end)
+      end)
+    end
+
+    test "refuses a trusted user struct" do
+      user = create_user("delete-1-trusted@example.com")
+
+      assert_user_delete_refused(user, fn ->
+        as_user(user.id, fn ->
+          user
+          |> Query.trust()
+          |> delete()
+        end)
+      end)
+    end
+
+    test "refuses a user struct whose row does not exist" do
+      assert_error MisuseError, Validator.user_delete_message(Module14), fn ->
+        [email: "delete-1-missing@example.com"]
+        |> Module14.new()
+        |> delete()
+      end
     end
   end
 
@@ -944,6 +1111,12 @@ defmodule Hologram.DBTest do
         transaction(fn -> delete!(target) end)
       end
     end
+
+    test "refuses a user" do
+      user = create_user("delete-bang-1@example.com")
+
+      assert_user_delete_refused(user, fn -> delete!(user) end)
+    end
   end
 
   describe "delete!/2" do
@@ -979,6 +1152,12 @@ defmodule Hologram.DBTest do
 
       assert error.reason == %{referenced_by: Module3, relationship: :c}
       assert unnumbered(read(Module1, target.id)) == target
+    end
+
+    test "refuses a user" do
+      user = create_user("delete-bang-2@example.com")
+
+      assert_user_delete_refused(user, fn -> delete!(Module14, user.id) end)
     end
   end
 
@@ -1072,6 +1251,16 @@ defmodule Hologram.DBTest do
       assert Introspection.schema() == Schema.from_mapping(mapping(), IndexPlan.plan(mapping()))
     end
 
+    test "records the data model" do
+      {:ok, _result} = Connection.query(~s(DELETE FROM "hologram_system"."model"))
+
+      {model_hash, model} = Model.identified()
+
+      assert reload(Reflection.list_entities(), Reflection.list_roles()) == :ok
+
+      assert {:ok, %{model: ^model}} = ModelHistory.fetch_model(model_hash)
+    end
+
     test "derives the mapping from the given modules" do
       expected_msg =
         normalize_newlines("""
@@ -1153,7 +1342,7 @@ defmodule Hologram.DBTest do
       {:ok, result} =
         transaction(fn ->
           {:ok, _result} = sql("SELECT pg_advisory_xact_lock($1)", [key])
-          sql!(count_statement, [key])
+          {:ok, sql!(count_statement, [key])}
         end)
 
       assert result == %{columns: ["count"], rows: [[1]]}
@@ -1183,6 +1372,16 @@ defmodule Hologram.DBTest do
       assert {:error, %SQLError{code: :read_only_sql_transaction}} =
                sql(~s|DELETE FROM "hologram_data"."test_fixtures_entity_module1"|)
     end
+
+    test "raises while rendering" do
+      statement = ~s|SELECT 1 AS "one"|
+
+      assert_error MisuseError, @rendering_sql_msg, fn ->
+        Context.in_render(fn -> sql(statement) end)
+      end
+
+      assert sql(statement) == {:ok, %{columns: ["one"], rows: [[1]]}}
+    end
   end
 
   describe "sql!/3" do
@@ -1208,6 +1407,16 @@ defmodule Hologram.DBTest do
                      sql!(~s|SELECT $1::uuid AS "id"|)
                    end
     end
+
+    test "raises while rendering" do
+      statement = ~s|SELECT 1 AS "one"|
+
+      assert_error MisuseError, @rendering_sql_msg, fn ->
+        Context.in_render(fn -> sql!(statement) end)
+      end
+
+      assert sql!(statement) == %{columns: ["one"], rows: [[1]]}
+    end
   end
 
   describe "table_name/1" do
@@ -1231,7 +1440,139 @@ defmodule Hologram.DBTest do
   end
 
   describe "transaction/2" do
-    test "completes a refused write's map inside a transaction" do
+    test "commits and returns :ok when the function returns :ok" do
+      result =
+        transaction(fn ->
+          {:ok, entity} = create(Module1.new())
+          Process.put(:entity_id, entity.id)
+          :ok
+        end)
+
+      assert result == :ok
+      assert read(Module1, Process.get(:entity_id))
+    end
+
+    test "commits and returns {:ok, value} when the function returns {:ok, value}" do
+      result = transaction(fn -> create(Module1.new()) end)
+
+      assert {:ok, %Module1{id: id}} = result
+      assert read(Module1, id)
+    end
+
+    test "rolls back and returns {:error, reason} when the function returns {:error, reason}" do
+      result =
+        transaction(fn ->
+          {:ok, entity} = create(Module1.new())
+          Process.put(:entity_id, entity.id)
+          {:error, :kept_out}
+        end)
+
+      assert result == {:error, :kept_out}
+      assert read(Module1, Process.get(:entity_id)) == nil
+    end
+
+    test "raises naming the value and rolls back when the function returns another value" do
+      expected_msg =
+        "DB.transaction/2 takes a function that returns :ok, {:ok, value} or {:error, reason} - " <>
+          "{:error, reason} rolls the transaction back and the other two commit it. " <>
+          "The function returned :done"
+
+      assert_error MisuseError, expected_msg, fn ->
+        transaction(fn ->
+          {:ok, entity} = create(Module1.new())
+          Process.put(:entity_id, entity.id)
+          :done
+        end)
+      end
+
+      assert read(Module1, Process.get(:entity_id)) == nil
+    end
+
+    test "raises and rolls back when the function returns an entity" do
+      assert_raise MisuseError,
+                   ~r/The function returned %Hologram\.Test\.Fixtures\.Entity\.Module1\{/,
+                   fn ->
+                     transaction(fn ->
+                       {:ok, entity} = create(Module1.new())
+                       Process.put(:entity_id, entity.id)
+                       entity
+                     end)
+                   end
+
+      assert read(Module1, Process.get(:entity_id)) == nil
+    end
+
+    test "raises when the function returns a bare :error" do
+      expected_msg =
+        "DB.transaction/2 takes a function that returns :ok, {:ok, value} or {:error, reason} - " <>
+          "{:error, reason} rolls the transaction back and the other two commit it. " <>
+          "The function returned :error"
+
+      assert_error MisuseError, expected_msg, fn ->
+        transaction(fn -> :error end)
+      end
+    end
+
+    test "a nested call returning {:error, reason} undoes only its own write" do
+      result =
+        transaction(fn ->
+          {:ok, outer} = create(Module1.new())
+
+          inner =
+            transaction(fn ->
+              {:ok, entity} = create(Module1.new())
+              Process.put(:inner_id, entity.id)
+              {:error, :kept_out}
+            end)
+
+          {:ok, {inner, outer.id}}
+        end)
+
+      assert {:ok, {{:error, :kept_out}, outer_id}} = result
+      assert read(Module1, outer_id)
+      assert read(Module1, Process.get(:inner_id)) == nil
+    end
+
+    test "rollback/1 rolls back and returns {:error, reason}" do
+      result =
+        transaction(fn ->
+          {:ok, entity} = create(Module1.new())
+          Process.put(:entity_id, entity.id)
+          rollback(:kept_out)
+        end)
+
+      assert result == {:error, :kept_out}
+      assert read(Module1, Process.get(:entity_id)) == nil
+    end
+
+    test "rolls back a write made before a refused write when the function returns {:error, reason}" do
+      {:ok, _entity} =
+        %{slug: "result_decides_held"}
+        |> Module19.new()
+        |> create()
+
+      result =
+        transaction(fn ->
+          {:ok, earlier} =
+            %{slug: "result_decides_earlier"}
+            |> Module19.new()
+            |> create()
+
+          Process.put(:earlier_id, earlier.id)
+
+          {:error, %{slug: [:unique]}} =
+            %{slug: "result_decides_held"}
+            |> Module19.new()
+            |> create()
+
+          {:error, :kept_out}
+        end)
+
+      assert result == {:error, :kept_out}
+      assert read(Module19, Process.get(:earlier_id)) == nil
+    end
+
+    test "rolls back and returns a refused write's completed map returned by the function" do
       {:ok, _entity} =
         %{code: "nested_taken", slug: "nested_taken"}
         |> Module19.new()
@@ -1244,7 +1585,7 @@ defmodule Hologram.DBTest do
           |> create()
         end)
 
-      assert result == {:ok, {:error, %{code: [:unique], slug: [:unique]}}}
+      assert result == {:error, %{code: [:unique], slug: [:unique]}}
     end
 
     test "returns a refused update's violations inside a transaction" do
@@ -1262,7 +1603,7 @@ defmodule Hologram.DBTest do
         transaction(fn ->
           refusal = update(Module19, second.id, slug: first.slug)
 
-          {refusal, update(Module19, second.id, slug: "nested_update_free")}
+          {:ok, {refusal, update(Module19, second.id, slug: "nested_update_free")}}
         end)
 
       assert result == {:ok, {{:error, %{slug: [:unique]}}, :ok}}
@@ -1286,7 +1627,7 @@ defmodule Hologram.DBTest do
             |> Module19.new()
             |> create()
 
-          {refusal, other.id}
+          {:ok, {refusal, other.id}}
         end)
 
       assert {:ok, {{:error, %{slug: [:unique]}}, other_id}} = result
@@ -1305,13 +1646,13 @@ defmodule Hologram.DBTest do
         transaction(fn ->
           refusal = delete(Module1, target.id)
 
-          {refusal, unnumbered(read(Module1, target.id))}
+          {:ok, {refusal, unnumbered(read(Module1, target.id))}}
         end)
 
       assert result == {:ok, {{:error, %{referenced_by: Module3, relationship: :c}}, target}}
     end
 
-    test "returns a value violation inside a transaction" do
+    test "rolls back and returns a value violation returned by the function" do
       result =
         transaction(fn ->
           %{b: "nope"}
@@ -1319,7 +1660,7 @@ defmodule Hologram.DBTest do
           |> create()
         end)
 
-      assert result == {:ok, {:error, %{b: [type: :integer], c: [:required]}}}
+      assert result == {:error, %{b: [type: :integer], c: [:required]}}
     end
 
     test "raises through the bang for a value violation inside a transaction" do

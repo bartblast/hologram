@@ -95,6 +95,7 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_entity_module56",
                "test_fixtures_entity_module57",
                "test_fixtures_entity_module58",
+               "test_fixtures_entity_module59",
                "test_fixtures_entity_module6",
                "test_fixtures_entity_module6_a_$join",
                "test_fixtures_entity_module7",
@@ -104,6 +105,7 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_job_module1",
                "test_fixtures_job_module2",
                "test_fixtures_job_module3",
+               "test_fixtures_mix_tasks_compile_hologram_module12",
                "test_fixtures_mutation_module1",
                "test_fixtures_mutation_module2",
                "test_fixtures_mutation_module3",
@@ -184,6 +186,7 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_policy_module62",
                "test_fixtures_policy_module62_members_$join",
                "test_fixtures_policy_module63",
+               "test_fixtures_policy_module64",
                "test_fixtures_policy_module7",
                "test_fixtures_policy_module8",
                "test_fixtures_policy_module9",
@@ -428,6 +431,59 @@ defmodule Hologram.DB.IntrospectionTest do
       assert definition.non_plain == [:sort_order]
     end
 
+    test "reads a non-unique index with an ascending nulls-first column as plain" do
+      definition =
+        index_definition(
+          ~s{INDEX "shaped_$idx" ON "hologram_data"."shaped" ("a", "b" NULLS FIRST)}
+        )
+
+      assert definition == %{
+               columns: ["a", "b"],
+               nulls_distinct: true,
+               nulls_first: ["b"],
+               unique: false
+             }
+    end
+
+    test "lists the nulls-first columns in index column order" do
+      definition =
+        index_definition(
+          ~s{INDEX "shaped_$idx" ON "hologram_data"."shaped" ("b" NULLS FIRST, "a" NULLS FIRST)}
+        )
+
+      assert definition.nulls_first == ["b", "a"]
+    end
+
+    test "aligns nulls-first marks with the key columns past an expression" do
+      definition =
+        index_definition(
+          ~s{INDEX "shaped_$idx" ON "hologram_data"."shaped" (lower("a") NULLS FIRST, "b")}
+        )
+
+      assert definition.non_plain == [:expression]
+      refute Map.has_key?(definition, :nulls_first)
+    end
+
+    test "marks a descending nulls-first column as a non-default sort order" do
+      definition =
+        index_definition(
+          ~s{INDEX "shaped_$idx" ON "hologram_data"."shaped" ("b" DESC NULLS FIRST)}
+        )
+
+      assert definition.non_plain == [:sort_order]
+      refute Map.has_key?(definition, :nulls_first)
+    end
+
+    test "marks a unique index with a nulls-first column as a non-default sort order" do
+      definition =
+        index_definition(
+          ~s{UNIQUE INDEX "shaped_$idx" ON "hologram_data"."shaped" ("b" NULLS FIRST)}
+        )
+
+      assert definition.non_plain == [:sort_order]
+      refute Map.has_key?(definition, :nulls_first)
+    end
+
     test "marks an index with a non-default operator class" do
       definition =
         index_definition(
@@ -627,6 +683,7 @@ defmodule Hologram.DB.IntrospectionTest do
                  "Hologram.Test.Fixtures.Entity.Module56",
                  "Hologram.Test.Fixtures.Entity.Module57",
                  "Hologram.Test.Fixtures.Entity.Module58",
+                 "Hologram.Test.Fixtures.Entity.Module59",
                  "Hologram.Test.Fixtures.Entity.Module6",
                  "Hologram.Test.Fixtures.Entity.Module7",
                  "Hologram.Test.Fixtures.Entity.Module8",
@@ -634,6 +691,7 @@ defmodule Hologram.DB.IntrospectionTest do
                  "Hologram.Test.Fixtures.Job.Module1",
                  "Hologram.Test.Fixtures.Job.Module2",
                  "Hologram.Test.Fixtures.Job.Module3",
+                 "Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module12",
                  "Hologram.Test.Fixtures.Mutation.Module1",
                  "Hologram.Test.Fixtures.Mutation.Module2",
                  "Hologram.Test.Fixtures.Mutation.Module3",
@@ -702,6 +760,7 @@ defmodule Hologram.DB.IntrospectionTest do
                  "Hologram.Test.Fixtures.Policy.Module61",
                  "Hologram.Test.Fixtures.Policy.Module62",
                  "Hologram.Test.Fixtures.Policy.Module63",
+                 "Hologram.Test.Fixtures.Policy.Module64",
                  "Hologram.Test.Fixtures.Policy.Module7",
                  "Hologram.Test.Fixtures.Policy.Module8",
                  "Hologram.Test.Fixtures.Policy.Module9",
@@ -770,6 +829,7 @@ defmodule Hologram.DB.IntrospectionTest do
                  "failed"
                ],
                "test_fixtures_job_module3_outcome_$enum" => [
+                 "create_allowed_row",
                  "create_next",
                  "create_row",
                  "delete_self",

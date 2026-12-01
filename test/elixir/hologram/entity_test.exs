@@ -29,6 +29,7 @@ defmodule Hologram.EntityTest do
   alias Hologram.Test.Fixtures.Entity.Module5
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
   alias Hologram.Test.Fixtures.Policy.Module11, as: PolicyModule11
+  alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersModule18
 
   defp fixture_file(name), do: Path.expand("test/elixir/support/fixtures/entity/#{name}")
 
@@ -432,8 +433,8 @@ defmodule Hologram.EntityTest do
       defmodule InlineEntityFixture174 do
         use Hologram.Entity
 
-        unique [:workspace, :slug]
-        unique [:position, :workspace]
+        unique [workspace, slug]
+        unique [position, workspace]
 
         attribute :position, :integer
         attribute :slug, :string
@@ -660,6 +661,26 @@ defmodule Hologram.EntityTest do
 
     test "returns the role name alone for entity type with no role declarations" do
       assert expand_role(Module1, :owner) == [:owner]
+    end
+  end
+
+  describe "fill_server_only/1" do
+    test "replaces a placeholder in a server-only attribute with its default, or nil with none" do
+      stripped = strip_server_only(new(ReadersModule18, reviewed: true))
+
+      assert %ReadersModule18{reviewed: false, steward_id: nil} = fill_server_only(stripped)
+    end
+
+    test "keeps a set value" do
+      entity = new(Module15, secret_note: "internal", token: "tok_1")
+
+      assert fill_server_only(entity) == entity
+    end
+
+    test "leaves a placeholder in another attribute" do
+      entity = new(Module15, label: %ServerOnly{__meta__: %{field: :label}}, token: "tok_1")
+
+      assert fill_server_only(entity) == entity
     end
   end
 
@@ -1371,6 +1392,24 @@ defmodule Hologram.EntityTest do
     end
   end
 
+  describe "server_only_placeholder_field/2" do
+    test "returns the attribute holding the placeholder" do
+      values = %{label: "Report", token: %ServerOnly{__meta__: %{field: :token}}}
+
+      assert server_only_placeholder_field(Module15, values) == :token
+    end
+
+    test "returns the reference field holding the placeholder in a struct" do
+      entity = new(Module3, b_id: %ServerOnly{__meta__: %{field: :b_id}})
+
+      assert server_only_placeholder_field(Module3, entity) == :b_id
+    end
+
+    test "returns nil when no field holds one" do
+      assert server_only_placeholder_field(Module15, new(Module15)) == nil
+    end
+  end
+
   describe "strip_server_only/1" do
     test "replaces every server-only value with the sentinel, leaving the rest untouched" do
       entity = new(Module15, label: "Report", secret_note: "internal", token: "tok_9xK2")
@@ -1687,6 +1726,27 @@ defmodule Hologram.EntityTest do
       entity = new(Module3)
 
       assert validate(entity) == {:error, %{c_id: [:required]}}
+    end
+
+    test "judges the placeholder in a server-only attribute as its default" do
+      entity = new(ReadersModule18)
+
+      assert validate(%{entity | reviewed: %ServerOnly{__meta__: %{field: :reviewed}}}) == :ok
+    end
+
+    test "judges the placeholder in a server-only attribute with no default as nil" do
+      entity = strip_server_only(new(Module15))
+
+      assert validate(entity) == {:error, %{token: [:required]}}
+    end
+
+    test "reports a server-only attribute the struct doesn't have as required" do
+      entity =
+        Module15
+        |> new(token: "tok_1")
+        |> Map.delete(:token)
+
+      assert validate(entity) == {:error, %{token: [:required]}}
     end
   end
 

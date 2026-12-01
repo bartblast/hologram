@@ -17,9 +17,46 @@ defmodule Hologram.Entity.ServerOnly do
   Your server code works with the real value. An entity that `init/3`, a command or a job reads
   through `DB` holds it, and you don't need to remove it yourself before putting the entity in
   state or passing it as a prop. A prop holds `%ServerOnly{}` in a component's `init/3` too, so
-  when `init/3` needs the real value, read the entity through `DB`.
+  when `init/3` needs the real value, read the entity through `DB`. A prop's `default:` and the props
+  a page's `layout` line spells out hold `%ServerOnly{}` too.
+
+  While a template or a derived function runs, or the `to_string/1` of a value a template prints,
+  `DB` hides server-only values on the server too:
+
+    * `DB.read` returns `%ServerOnly{}` in their place, and raises `Hologram.MisuseError` for a query
+      that filters or sorts on a server-only attribute, even a trusted one
+    * `DB.create` and `Job.create` return `%ServerOnly{}` in their place
+    * `DB.sql` raises `Hologram.MisuseError`
+
+  That includes a process the template starts, and a function it wraps with
+  `Hologram.Auth.as_current_user/1`.
+
+  Hologram can't hide a value in these cases:
+
+    * a struct a template builds itself, like `%Account{}` or `Account.new()`, holds the declared
+      defaults on the server, and the HTML shows them when the template prints them
+    * a trusted read in a process that was already running, or in a `Task.Supervisor` task, unless
+      the template wraps the function with `Hologram.Auth.as_current_user/1`
+    * the result of a write made in a template, like an error saying that a value is taken or that
+      a number passes its bound
+    * `can?/3` on the server, which checks the stored values, and an `allow :read` rule that checks
+      a server-only attribute, since the rows a read returns show what the rule found
 
   Browser code can't write a server-only attribute. Set it in a command or a job.
+
+  A declared `default:` stays on the server too. A struct built in the browser holds
+  `%ServerOnly{}` in every server-only attribute it was given no value for, whether the attribute
+  declares a default or not, and the server fills in the default when it creates the row.
+
+  In a create, `%ServerOnly{}` in a server-only attribute means that nobody set it. The server
+  writes the declared default, or nil with none, and refuses a required attribute that has no
+  default. So a command can create an entity built in the browser, and a copy of an entity loaded
+  in the browser gets the default, not the original's value.
+
+  `Hologram.DB` raises `Hologram.MisuseError` for an update that names a server-only attribute with
+  `%ServerOnly{}`, and for a create or an update that writes it to any other declared attribute or
+  to a to-one reference field. One that an entity holds in a field the update doesn't change is
+  left alone.
 
   `NotIncluded` means the query didn't ask for a field, and adding it to the query's `include`
   fixes that. `ServerOnly` means the value lives on the server and is never sent to the browser,

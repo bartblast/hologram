@@ -5680,6 +5680,254 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("mapUpdateOperator()", () => {
+    const callerFrame = () => ({
+      module: "MyModule",
+      function: "my_fun",
+      arityOrArgs: 1,
+      file: "lib/my_module.ex",
+      line: 17,
+      errorInfo: null,
+    });
+
+    const outerFrame = () => ({
+      module: "MyModule",
+      function: "my_outer_fun",
+      arityOrArgs: 0,
+      file: "lib/my_module.ex",
+      line: 5,
+      errorInfo: null,
+    });
+
+    const catchError = (fun) => {
+      try {
+        fun();
+      } catch (error) {
+        return error;
+      }
+    };
+
+    const map = Type.map([
+      [Type.atom("a"), Type.integer(1)],
+      [Type.atom("b"), Type.integer(2)],
+      [Type.atom("c"), Type.integer(3)],
+    ]);
+
+    beforeEach(() => {
+      CallStack.reset();
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("updates one key", () => {
+      const result = Interpreter.mapUpdateOperator(map, [
+        [Type.atom("b"), Type.integer(20)],
+      ]);
+
+      const expected = Type.map([
+        [Type.atom("a"), Type.integer(1)],
+        [Type.atom("b"), Type.integer(20)],
+        [Type.atom("c"), Type.integer(3)],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("updates several keys, keeping the rest", () => {
+      const result = Interpreter.mapUpdateOperator(map, [
+        [Type.atom("c"), Type.integer(30)],
+        [Type.atom("a"), Type.integer(10)],
+      ]);
+
+      const expected = Type.map([
+        [Type.atom("a"), Type.integer(10)],
+        [Type.atom("b"), Type.integer(2)],
+        [Type.atom("c"), Type.integer(30)],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("updates a key that is not an atom", () => {
+      const stringKeyMap = Type.map([[Type.bitstring("a"), Type.integer(1)]]);
+
+      const result = Interpreter.mapUpdateOperator(stringKeyMap, [
+        [Type.bitstring("a"), Type.integer(2)],
+      ]);
+
+      const expected = Type.map([[Type.bitstring("a"), Type.integer(2)]]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("doesn't mutate the given map", () => {
+      const original = Type.map([[Type.atom("a"), Type.integer(1)]]);
+
+      Interpreter.mapUpdateOperator(original, [
+        [Type.atom("a"), Type.integer(2)],
+      ]);
+
+      assert.deepStrictEqual(
+        original,
+        Type.map([[Type.atom("a"), Type.integer(1)]]),
+      );
+    });
+
+    it("a later duplicate key wins", () => {
+      const result = Interpreter.mapUpdateOperator(map, [
+        [Type.atom("a"), Type.integer(10)],
+        [Type.atom("a"), Type.integer(100)],
+      ]);
+
+      const expected = Type.map([
+        [Type.atom("a"), Type.integer(100)],
+        [Type.atom("b"), Type.integer(2)],
+        [Type.atom("c"), Type.integer(3)],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("raises BadMapError for a term that is not a map", () => {
+      assertBoxedError(
+        () =>
+          Interpreter.mapUpdateOperator(Type.integer(1), [
+            [Type.atom("a"), Type.integer(2)],
+          ]),
+        "BadMapError",
+        "expected a map, got:\n\n    1\n",
+      );
+    });
+
+    it("raises KeyError for a key the map doesn't have", () => {
+      assertBoxedError(
+        () =>
+          Interpreter.mapUpdateOperator(map, [
+            [Type.atom("x"), Type.integer(2)],
+          ]),
+        "KeyError",
+        "key :x not found",
+      );
+    });
+
+    it("names the first missing key in source order", () => {
+      assertBoxedError(
+        () =>
+          Interpreter.mapUpdateOperator(map, [
+            [Type.atom("a"), Type.integer(10)],
+            [Type.atom("z"), Type.integer(2)],
+            [Type.atom("y"), Type.integer(3)],
+          ]),
+        "KeyError",
+        "key :z not found",
+      );
+    });
+
+    it("throws the raw badkey reason for a key the map doesn't have", () => {
+      const caught = catchError(() =>
+        Interpreter.mapUpdateOperator(map, [[Type.atom("x"), Type.integer(2)]]),
+      );
+
+      assert.deepStrictEqual(
+        caught.value,
+        Type.tuple([Type.atom("badkey"), Type.atom("x")]),
+      );
+    });
+
+    it("normalizes the badkey reason to a KeyError with no term", () => {
+      CallStack.push(callerFrame());
+
+      const caught = catchError(() =>
+        Interpreter.mapUpdateOperator(
+          map,
+          [[Type.atom("x"), Type.integer(2)]],
+          16,
+        ),
+      );
+
+      const expected = Type.struct("KeyError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+        [Type.atom("key"), Type.atom("x")],
+        [Type.atom("message"), Type.nil()],
+        [Type.atom("term"), Type.nil()],
+      ]);
+
+      assert.deepStrictEqual(caught.struct, expected);
+    });
+
+    it("throws the raw badmap reason for a term that is not a map", () => {
+      const caught = catchError(() =>
+        Interpreter.mapUpdateOperator(Type.integer(1), [
+          [Type.atom("a"), Type.integer(2)],
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        caught.value,
+        Type.tuple([Type.atom("badmap"), Type.integer(1)]),
+      );
+    });
+
+    it("attributes the error to the function the update sits in", () => {
+      CallStack.push(outerFrame());
+      CallStack.push(callerFrame());
+
+      const caught = catchError(() =>
+        Interpreter.mapUpdateOperator(map, [[Type.atom("x"), Type.integer(2)]]),
+      );
+
+      assert.deepStrictEqual(caught.stacktrace, [callerFrame(), outerFrame()]);
+    });
+
+    it("reports the given line on the frame the update sits in", () => {
+      CallStack.push(outerFrame());
+      CallStack.push(callerFrame());
+
+      const caught = catchError(() =>
+        Interpreter.mapUpdateOperator(
+          map,
+          [[Type.atom("x"), Type.integer(2)]],
+          16,
+        ),
+      );
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {...callerFrame(), line: 16},
+        outerFrame(),
+      ]);
+    });
+
+    it("reports the given line on the frame for a term that is not a map", () => {
+      CallStack.push(callerFrame());
+
+      const caught = catchError(() =>
+        Interpreter.mapUpdateOperator(
+          Type.integer(1),
+          [[Type.atom("a"), Type.integer(2)]],
+          16,
+        ),
+      );
+
+      assert.deepStrictEqual(caught.stacktrace, [{...callerFrame(), line: 16}]);
+    });
+
+    it("leaves the live frame's line alone", () => {
+      CallStack.push(callerFrame());
+
+      catchError(() =>
+        Interpreter.mapUpdateOperator(
+          map,
+          [[Type.atom("x"), Type.integer(2)]],
+          16,
+        ),
+      );
+
+      assert.equal(CallStack.peek().line, 17);
+    });
+  });
+
   // IMPORTANT!
   // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/match_operator_test.exs
   // Always update both together.
@@ -10823,6 +11071,50 @@ describe("Interpreter", () => {
         );
       });
 
+      it("leaves the clauses out when one of the heads carries no rendered sources", () => {
+        // def my_fun(1)
+        const clauseHead = {
+          params: (_context) => [Type.integer(1)],
+          guards: [],
+        };
+
+        const blamedClauseHead = {
+          ...clauseHead,
+          blame: {params: ["1"], guards: []},
+        };
+
+        for (const clauseHeads of [
+          [blamedClauseHead, clauseHead],
+          [clauseHead, blamedClauseHead],
+        ]) {
+          Interpreter.defineFunctionClauseHeads(
+            "MyBlamedModule",
+            "my_fun",
+            1,
+            "public",
+            clauseHeads,
+          );
+
+          let caught;
+
+          try {
+            Interpreter.raiseFunctionClauseError(
+              "MyBlamedModule",
+              "my_fun",
+              1,
+              [Type.integer(2)],
+            );
+          } catch (e) {
+            caught = e;
+          }
+
+          assert.deepStrictEqual(
+            caught.value.data["atom(clauses)"][1],
+            Type.nil(),
+          );
+        }
+      });
+
       it("leaves the clauses out when the heads carry no rendered sources", () => {
         defineClauseHeads(false);
 
@@ -10885,6 +11177,41 @@ describe("Interpreter", () => {
       () => Interpreter.raiseMisuseError("abc"),
       "Hologram.MisuseError",
       "abc",
+    );
+  });
+
+  it("raiseServerOnlyCallError()", () => {
+    let caught;
+
+    try {
+      Interpreter.raiseServerOnlyCallError(
+        Type.alias("Hologram.DB"),
+        "sql!",
+        [Type.bitstring("select $1"), Type.list([Type.integer(1)])],
+        "String.Chars.Aaa.Bbb.to_string/1",
+      );
+    } catch (e) {
+      caught = e;
+    }
+
+    const message =
+      "String.Chars.Aaa.Bbb.to_string/1 calls Hologram.DB.sql!/2, which runs only on the server, so the browser can't run it. Call it from a command or a job instead, and send the client what it needs through an action.";
+
+    assert.deepStrictEqual(
+      caught.value,
+      Type.struct("UndefinedFunctionError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+        [Type.atom("arity"), Type.integer(2)],
+        [Type.atom("function"), Type.atom("sql!")],
+        [Type.atom("message"), Type.bitstring(message)],
+        [Type.atom("module"), Type.alias("Hologram.DB")],
+        [Type.atom("reason"), Type.atom("function not exported")],
+      ]),
+    );
+
+    assert.equal(
+      boxedErrorMessage(caught),
+      `(UndefinedFunctionError) ${message}`,
     );
   });
 

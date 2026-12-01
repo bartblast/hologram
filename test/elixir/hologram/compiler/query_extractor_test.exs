@@ -8,6 +8,9 @@ defmodule Hologram.Compiler.QueryExtractorTest do
   alias Hologram.Query
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module142
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module146
+  alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module147
+  alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module148
+  alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module150
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module53
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module54
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module55
@@ -19,6 +22,7 @@ defmodule Hologram.Compiler.QueryExtractorTest do
   alias Hologram.Test.Fixtures.Entity.Module33, as: Entity33
   alias Hologram.Test.Fixtures.Entity.Module36, as: Entity36
   alias Hologram.Test.Fixtures.Entity.Module43, as: Entity43
+  alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersReport
 
   # A frame opens with the application it came from, which carries the framework's version - the
   # one part of an expected message that cannot be spelled out and stay true across a release.
@@ -146,6 +150,29 @@ defmodule Hologram.Compiler.QueryExtractorTest do
                 }}
 
       assert read_modules == [Module74, Module75]
+    end
+
+    test "gives a query builder a struct with its server-only defaults", %{ir_plt: ir_plt} do
+      for name <- [:attribute_struct, :literal_struct] do
+        {definition, read_modules} = derived_definition(Module148, name, ir_plt)
+
+        assert definition ==
+                 {:query,
+                  %Query{
+                    entity: Entity33,
+                    sort: [position: :asc, id: :asc],
+                    source: {Entity36, [:channel, :messages]},
+                    take: 2
+                  }}
+
+        assert read_modules == [Module147, ReadersReport]
+      end
+    end
+
+    test "refuses a struct built of a field of the row", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r"derived field :row_struct in .+Module148 passes a field of the row to Enum.reduce/3",
+                   fn -> derived_definition(Module148, :row_struct, ir_plt) end
     end
 
     test "reports a module whose function a closure inside a query builder runs", %{
@@ -557,6 +584,143 @@ defmodule Hologram.Compiler.QueryExtractorTest do
       assert_raise Hologram.CompileError,
                    ~r/derived field :keyed_by_one in .+ reads nil off a map keyed by a field of the row/,
                    fn -> derived_definition(Module146, :keyed_by_one, ir_plt) end
+    end
+
+    test "changes the key a map update names and keeps the others", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module150, :update, ir_plt)
+
+      assert query.take == 13
+    end
+
+    test "follows a map update in a helper a builder calls", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module150, :in_helper, ir_plt)
+
+      assert query.take == 3
+    end
+
+    test "follows a map update in a function handed to a call the build runs", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module150, :in_closure, ir_plt)
+
+      assert query.take == 3
+    end
+
+    test "follows a map update of several pairs, with a key held in a variable", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module150, :several_pairs, ir_plt)
+
+      assert query.take == 23
+    end
+
+    test "keeps the last value of equal updated keys when the literal key is last", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module150, :equal_keys_literal_last, ir_plt)
+
+      assert query.take == 3
+    end
+
+    test "keeps the last value of equal updated keys when the variable key is last", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module150, :equal_keys_variable_last, ir_plt)
+
+      assert query.take == 3
+    end
+
+    test "changes the field a struct update names and keeps the rest of the struct", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} = derived_definition(Module150, :struct_update, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "keeps a variable bound in the map a map update changes", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module150, :variable_in_map, ir_plt)
+
+      assert query.take == 4
+    end
+
+    test "keeps a variable bound in a value of a map update", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module150, :variable_in_value, ir_plt)
+
+      assert query.take == 6
+    end
+
+    test "refuses a map update of a key the map doesn't have", %{ir_plt: ir_plt} do
+      fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_149.ex"
+      update_line = source_line(fixture, "%{wrap_term(opts) | limti: 3}")
+      call_line = source_line(fixture, "updated = with_misspelled_limit(opts)")
+
+      expected_msg =
+        normalize_newlines("""
+        #{fixture}:#{update_line}: derived field :missing_key in Hologram.Test.Fixtures.Compiler.QueryExtractor.Module150 updates key :limti of a value that has no such key - known keys: :limit, :other
+
+            #{@app} #{fixture}:#{update_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module149.with_misspelled_limit/1
+            #{@app} #{fixture}:#{call_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module149.missing_key/2
+            #{@app} lib/my_app/member.ex:6: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module150.__derived_definition__/1\
+        """)
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        derived_definition(Module150, :missing_key, ir_plt)
+      end
+    end
+
+    test "refuses a map update of a key a struct doesn't have", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :struct_missing_key in .+ updates key :limti of a value that has no such key - known keys: :__struct__, :limit, :other/,
+                   fn -> derived_definition(Module150, :struct_missing_key, ir_plt) end
+    end
+
+    test "names the first missing key of a map update in source order", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :missing_keys in .+ updates key :second of a value that has no such key/,
+                   fn -> derived_definition(Module150, :missing_keys, ir_plt) end
+    end
+
+    test "refuses a map update of a key equal only loosely to one the map has", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :loose_key in .+ updates key 1\.0 of a value that has no such key - known keys: 1/,
+                   fn -> derived_definition(Module150, :loose_key, ir_plt) end
+    end
+
+    test "refuses a map update of a value that is no map", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :not_a_map in .+ updates \[1\], which is not a map - the code raises BadMapError there/,
+                   fn -> derived_definition(Module150, :not_a_map, ir_plt) end
+    end
+
+    test "refuses a map update of a field of the row", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :row_field_map in .+ uses a field of the row in a map update - a field of the row reaches query stages and query builders only/,
+                   fn -> derived_definition(Module150, :row_field_map, ir_plt) end
+    end
+
+    test "refuses a map update of a key that is a field of the row", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :row_field_key in .+ uses a field of the row in a map update - a field of the row reaches query stages and query builders only/,
+                   fn -> derived_definition(Module150, :row_field_key, ir_plt) end
+    end
+
+    test "refuses a map update to a value that is a field of the row", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :row_field_value in .+ uses a field of the row in a map update - a field of the row reaches query stages and query builders only/,
+                   fn -> derived_definition(Module150, :row_field_value, ir_plt) end
+    end
+
+    test "refuses a map update to a value holding a field of the row", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :row_field_nested in .+ uses a field of the row in a map update/,
+                   fn -> derived_definition(Module150, :row_field_nested, ir_plt) end
+    end
+
+    test "refuses a map update of a map holding a field of the row under another key", %{
+      ir_plt: ir_plt
+    } do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :row_field_held in .+ uses a field of the row in a map update - a field of the row reaches query stages and query builders only/,
+                   fn -> derived_definition(Module150, :row_field_held, ir_plt) end
     end
 
     test "keeps a refusal inside a function when a helper the build runs rescues it", %{

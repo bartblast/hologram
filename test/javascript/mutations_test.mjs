@@ -10,6 +10,8 @@ import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Mutations from "../../assets/js/mutations.mjs";
 import Replica from "../../assets/js/replica.mjs";
+import Serializer from "../../assets/js/serializer.mjs";
+import Type from "../../assets/js/type.mjs";
 
 describe("Mutations", () => {
   describe("send()", () => {
@@ -17,6 +19,7 @@ describe("Mutations", () => {
 
     const batch = {
       actorUserId: "i42",
+      id: "4fXPgrMlrHtYA9xPEmAuCe",
       seq: 7,
       writes: [
         {
@@ -28,6 +31,26 @@ describe("Mutations", () => {
         },
       ],
     };
+
+    const sentBody = () =>
+      new TextDecoder().decode(fetchStub.firstCall.args[1].body);
+
+    // The body's upload time included.
+    const deadlineFor = (sentBatch) => {
+      const size = Mutations.encodePayload(sentBatch).length;
+
+      return Config.mutationTimeoutMs + Math.ceil(size / 4);
+    };
+
+    const hanging = () =>
+      (fetchStub = sinon.stub(globalThis, "fetch").callsFake(
+        (_url, opts) =>
+          new Promise((_resolve, reject) => {
+            opts.signal.addEventListener("abort", () =>
+              reject(opts.signal.reason),
+            );
+          }),
+      ));
 
     const responding = (body, status = 200, identityTag = null) =>
       (fetchStub = sinon.stub(globalThis, "fetch").resolves({
@@ -70,9 +93,21 @@ describe("Mutations", () => {
       assert.equal(fetchStub.firstCall.args[1].method, "POST");
 
       assert.deepStrictEqual(fetchStub.firstCall.args[1].headers, {
-        "Content-Type": "application/json",
         "X-Csrf-Token": "test-csrf-token-123",
       });
+    });
+
+    // A string body would go out as text/plain, which the host's Plug.Parsers could refuse.
+    it("sends the body as bytes", async () => {
+      responding({dropped: {}, status: "confirmed"});
+
+      await Mutations.send({...batch, writes: [{data: {title: "zażółć"}}]});
+
+      assert.instanceOf(fetchStub.firstCall.args[1].body, Uint8Array);
+
+      assert.deepStrictEqual(JSON.parse(sentBody()).writes, [
+        {data: {title: "zażółć"}},
+      ]);
     });
 
     // The identity is whatever pair the browser is presenting - the page's on a first visit, the
@@ -82,8 +117,9 @@ describe("Mutations", () => {
 
       await Mutations.send(batch);
 
-      assert.deepStrictEqual(JSON.parse(fetchStub.firstCall.args[1].body), {
+      assert.deepStrictEqual(JSON.parse(sentBody()), {
         actor_user_id: "i42",
+        batch_id: "4fXPgrMlrHtYA9xPEmAuCe",
         instance_id: "test-instance-id",
         model_hash: "test-model-hash",
         replica_id: "test-replica-id",
@@ -99,7 +135,7 @@ describe("Mutations", () => {
 
       await Mutations.send({...batch, actorUserId: null});
 
-      const body = JSON.parse(fetchStub.firstCall.args[1].body);
+      const body = JSON.parse(sentBody());
 
       assert.property(body, "actor_user_id");
       assert.isNull(body.actor_user_id);
@@ -115,10 +151,9 @@ describe("Mutations", () => {
         ],
       });
 
-      assert.deepStrictEqual(
-        JSON.parse(fetchStub.firstCall.args[1].body).writes,
-        [{data: {n: "9007199254740993"}, deltas: {m: "-9007199254740993"}}],
-      );
+      assert.deepStrictEqual(JSON.parse(sentBody()).writes, [
+        {data: {n: "9007199254740993"}, deltas: {m: "-9007199254740993"}},
+      ]);
     });
 
     // A batch queued before the browser mended these holds the surrogate as it was typed, and the
@@ -131,7 +166,7 @@ describe("Mutations", () => {
         writes: [{data: {title: "a\uD800b"}}],
       });
 
-      const {body} = fetchStub.firstCall.args[1];
+      const body = sentBody();
 
       assert.notInclude(body.toLowerCase(), "\\ud800");
 
@@ -215,6 +250,26 @@ describe("Mutations", () => {
       });
     });
 
+    // The same bytes would be refused again on every resend, so it is final. A proxy answers it with
+    // a page of its own, so nothing in the body is an answer.
+    it("answers a rejection of the whole batch for a 413, reading no body", async () => {
+      responding("<html>413 Request Entity Too Large</html>", 413);
+
+      const response = await globalThis.fetch();
+
+      response.json = sinon.spy();
+      response.text = sinon.spy();
+
+      assert.deepStrictEqual(await Mutations.send(batch), {
+        reason: Serializer.serialize(Type.atom("batch_too_large")),
+        status: "rejected",
+        write: null,
+      });
+
+      sinon.assert.notCalled(response.json);
+      sinon.assert.notCalled(response.text);
+    });
+
     it("clears the deadline once the answer is read", async () => {
       const timers = sinon.useFakeTimers();
 
@@ -232,7 +287,7 @@ describe("Mutations", () => {
       });
 
       await Mutations.send(batch);
-      await timers.tickAsync(Config.mutationTimeoutMs);
+      await timers.tickAsync(deadlineFor(batch));
 
       assert.isFalse(signal.aborted);
     });
@@ -306,6 +361,24 @@ describe("Mutations", () => {
         sinon.assert.calledOnce(catchingUp);
       });
 
+      it("checks on a 413, taking in the tag the server's carries", async () => {
+        responding({}, 413, "2.tag-2");
+
+        assert.equal((await Mutations.send(batch)).status, "rejected");
+
+        assert.equal(IdentityTracker.tag, "2.tag-2");
+        sinon.assert.calledOnce(catchingUp);
+      });
+
+      // A proxy's 413 names no identity.
+      it("keeps the identity it knows on a 413 with no tag", async () => {
+        responding({}, 413);
+
+        assert.equal((await Mutations.send(batch)).status, "rejected");
+
+        assert.equal(IdentityTracker.tag, "1.tag-1");
+      });
+
       it("checks on an envelope the endpoint could not parse", async () => {
         responding("seq must be a non-negative integer", 400, "2.tag-2");
 
@@ -376,14 +449,7 @@ describe("Mutations", () => {
     it("gives up on a request that never answers", async () => {
       const timers = sinon.useFakeTimers();
 
-      sinon.stub(globalThis, "fetch").callsFake(
-        (_url, opts) =>
-          new Promise((_resolve, reject) => {
-            opts.signal.addEventListener("abort", () =>
-              reject(opts.signal.reason),
-            );
-          }),
-      );
+      hanging();
 
       let errorThrown = false;
 
@@ -393,10 +459,46 @@ describe("Mutations", () => {
         return error;
       });
 
-      await timers.tickAsync(Config.mutationTimeoutMs);
+      await timers.tickAsync(deadlineFor(batch) - 1);
+
+      assert.isFalse(
+        errorThrown,
+        "Expected the request to still be waited for",
+      );
+
+      await timers.tickAsync(1);
 
       assert.isTrue(errorThrown, "Expected the deadline to end the request");
       assert.equal((await caught).name, "AbortError");
+    });
+
+    // At 4,000 bytes a second, so 1 MB takes 250 s.
+    it("gives a big body time to upload", async () => {
+      const timers = sinon.useFakeTimers();
+
+      hanging();
+
+      const empty = {...batch, writes: [{data: {title: ""}}]};
+      const envelopeSize = Mutations.encodePayload(empty).length;
+      const title = "a".repeat(1_000_000 - envelopeSize);
+
+      Mutations.send({...batch, writes: [{data: {title}}]}).catch(() => {});
+
+      const {body, signal} = fetchStub.firstCall.args[1];
+
+      assert.equal(body.length, 1_000_000);
+
+      await timers.tickAsync(60_000);
+
+      assert.isFalse(signal.aborted);
+
+      await timers.tickAsync(219_999);
+
+      assert.isFalse(signal.aborted);
+
+      await timers.tickAsync(1);
+
+      assert.isTrue(signal.aborted);
     });
 
     // A body that never streams is the same silence as a request that never answers, so the
@@ -419,7 +521,7 @@ describe("Mutations", () => {
 
       Mutations.send(batch);
 
-      await timers.tickAsync(Config.mutationTimeoutMs);
+      await timers.tickAsync(deadlineFor(batch));
 
       assert.isTrue(signal.aborted);
     });

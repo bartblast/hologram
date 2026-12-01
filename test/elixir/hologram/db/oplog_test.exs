@@ -4,8 +4,10 @@ defmodule Hologram.DB.OplogTest do
   import Hologram.DB.Oplog
 
   alias Hologram.Auth.Context
+  alias Hologram.DB.Authority
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
+  alias Hologram.DB.ModelHistory
   alias Hologram.Entity.Model
   alias Hologram.Mutation.Ref
   alias Hologram.Test.Fixtures.Entity.Module14
@@ -21,6 +23,11 @@ defmodule Hologram.DB.OplogTest do
       Connection.query(~s|SELECT "hologram_system"."next_seq"()|)
 
     seq
+  end
+
+  defp delete_model_row do
+    {:ok, %Postgrex.Result{num_rows: 1}} =
+      Connection.query(~s|DELETE FROM "hologram_system"."model" WHERE "hash" = $1|, [Model.hash()])
   end
 
   defp next_seqs(count) do
@@ -64,7 +71,7 @@ defmodule Hologram.DB.OplogTest do
   defp rows do
     statement = """
     SELECT "op", "type", "entity_id", "data", "model_hash", "mutation_ref", "actor_id",
-           "revisions", "old"
+           "authority", "revisions", "old"
     FROM "hologram_system"."oplog"
     ORDER BY "seq"
     """
@@ -79,11 +86,13 @@ defmodule Hologram.DB.OplogTest do
                         model_hash,
                         mutation_ref,
                         actor_id,
+                        authority,
                         revisions,
                         old
                       ] ->
       %{
         actor_id: Codec.decode(actor_id, :id),
+        authority: authority,
         data: data,
         entity_id: Codec.decode(entity_id, :id),
         model_hash: model_hash,
@@ -114,8 +123,9 @@ defmodule Hologram.DB.OplogTest do
        ) do
     statement = """
     INSERT INTO "hologram_system"."oplog"
-      ("op", "type", "entity_id", "data", "tx", "model_hash", "revisions", "mutation_ref", "old")
-    VALUES ($1, $2, $3, $4, $5, 'seeded', $6, $7, $8)
+      ("op", "type", "entity_id", "data", "tx", "model_hash", "authority", "revisions", "mutation_ref",
+       "old")
+    VALUES ($1, $2, $3, $4, $5, 'seeded', 'framework', $6, $7, $8)
     RETURNING "seq"
     """
 
@@ -236,6 +246,12 @@ defmodule Hologram.DB.OplogTest do
       {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."server_run"|)
 
       assert log_id() == nil
+    end
+
+    test "raises the error of a pool that turns the read away" do
+      assert_raise DBConnection.ConnectionError, fn ->
+        run_on_refusing_pool(fn -> log_id() end)
+      end
     end
   end
 
@@ -376,6 +392,12 @@ defmodule Hologram.DB.OplogTest do
 
       refute holds_place?({seq, tx + 1, inserted_at})
       refute holds_place?({seq, tx, inserted_at + 1})
+    end
+
+    test "raises the error of a pool that turns the read away" do
+      assert_raise DBConnection.ConnectionError, fn ->
+        run_on_refusing_pool(fn -> holds_place?({1, 1, 1}) end)
+      end
     end
   end
 
@@ -603,6 +625,12 @@ defmodule Hologram.DB.OplogTest do
       seq = seed(200, "del_entity", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
 
       assert count_after(seq, 10, "seeded") == {0, false}
+    end
+
+    test "raises the error of a pool that turns the read away" do
+      assert_raise DBConnection.ConnectionError, fn ->
+        run_on_refusing_pool(fn -> count_after(0, 10, "seeded") end)
+      end
     end
   end
 
@@ -866,8 +894,11 @@ defmodule Hologram.DB.OplogTest do
     # indifferent: what reads an op matches it against atoms and leaves an unknown one alone.
     test "keeps an op this build does not know as the label it was written with" do
       statement = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_hash")
-      VALUES ('op_from_a_newer_build', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'seeded')
+      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "tx", "model_hash", "authority")
+      VALUES (
+        'op_from_a_newer_build', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'seeded',
+        'framework'
+      )
       RETURNING "seq"
       """
 
@@ -959,6 +990,7 @@ defmodule Hologram.DB.OplogTest do
       assert rows() == [
                %{
                  actor_id: nil,
+                 authority: "framework",
                  data: %{"at" => "2026-01-02T03:04:05.000000Z", "state" => "live"},
                  entity_id: @entity_id,
                  model_hash: "abc",
@@ -987,9 +1019,12 @@ defmodule Hologram.DB.OplogTest do
           %{op: :patch_entity, entity_type: Module2, entity_id: @entity_id, data: %{b: index}}
         end)
 
-      assert append(effects) == :ok
+      assert Authority.with_authority(:trust, fn -> append(effects) end) == :ok
 
-      assert Enum.map(rows(), & &1.data["b"]) == Enum.to_list(1..7_300)
+      rows = rows()
+
+      assert Enum.map(rows, & &1.data["b"]) == Enum.to_list(1..7_300)
+      assert Enum.all?(rows, &(&1.authority == "trust"))
     end
 
     test "records an entity's attributes under the type's declared name" do
@@ -1066,6 +1101,66 @@ defmodule Hologram.DB.OplogTest do
       assert model_hash == Model.hash()
     end
 
+    test "records the model the values were written under when it isn't recorded" do
+      delete_model_row()
+
+      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+
+      assert append([effect]) == :ok
+
+      assert [%{model_hash: model_hash}] = rows()
+
+      assert ModelHistory.fetch_model(model_hash) ==
+               {:ok,
+                %{
+                  hologram_version: to_string(Application.spec(:hologram, :vsn)),
+                  model: Model.current()
+                }}
+    end
+
+    test "records the model in the caller's transaction" do
+      delete_model_row()
+
+      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+
+      assert {:error, :undo} =
+               Connection.transaction(fn ->
+                 append([effect])
+                 assert {:ok, _fetched} = ModelHistory.fetch_model(Model.hash())
+
+                 Connection.rollback(:undo)
+               end)
+
+      assert ModelHistory.fetch_model(Model.hash()) == :error
+      assert rows() == []
+
+      # The rollback took the row with it, and the next write puts it back.
+      assert append([effect]) == :ok
+      assert {:ok, _fetched} = ModelHistory.fetch_model(Model.hash())
+    end
+
+    test "leaves a recorded model as it is" do
+      {:ok, _result} =
+        Connection.query(
+          ~s|UPDATE "hologram_system"."model" SET "hologram_version" = '0.0.1' WHERE "hash" = $1|,
+          [Model.hash()]
+        )
+
+      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+
+      assert append([effect]) == :ok
+
+      assert {:ok, %{hologram_version: "0.0.1"}} = ModelHistory.fetch_model(Model.hash())
+    end
+
+    test "records no model for no effects" do
+      delete_model_row()
+
+      assert append([]) == :ok
+
+      assert ModelHistory.fetch_model(Model.hash()) == :error
+    end
+
     test "records the acting user" do
       user_id = "02y1zRviSAYGVwSyzxs4q9"
 
@@ -1089,6 +1184,40 @@ defmodule Hologram.DB.OplogTest do
       assert append([effect]) == :ok
 
       assert [%{actor_id: nil}] = rows()
+    end
+
+    test "records the authority the write was made under" do
+      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+
+      assert Authority.with_authority(:rules, fn -> append([effect]) end) == :ok
+
+      assert [%{authority: "rules"}] = rows()
+    end
+
+    test "records the framework's authority for a write made under none" do
+      effect = %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+
+      assert append([effect]) == :ok
+
+      assert [%{authority: "framework"}] = rows()
+    end
+
+    test "records the authority on every effect of one append" do
+      effects = [
+        %{op: :put_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "x"}},
+        %{
+          op: :add_relationship,
+          entity_type: Module3,
+          entity_id: @entity_id,
+          relationship: :a,
+          target_id: @target_id
+        },
+        %{op: :del_entity, entity_type: Module2, entity_id: @entity_id, data: %{c: "gone"}}
+      ]
+
+      assert Authority.with_authority(:trust, fn -> append(effects) end) == :ok
+
+      assert Enum.map(rows(), & &1.authority) == ["trust", "trust", "trust"]
     end
 
     test "records the batch an effect was written under" do

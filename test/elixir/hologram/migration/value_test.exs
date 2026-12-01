@@ -1,6 +1,7 @@
 defmodule Hologram.Migration.ValueTest do
   use Hologram.Test.BasicCase, async: true
 
+  alias Hologram.Entity.Model
   alias Hologram.Migration.Value
 
   defp backfill(expression) do
@@ -213,17 +214,18 @@ defmodule Hologram.Migration.ValueTest do
   describe "fills/2" do
     setup do
       pre_model = %{
-        entities: %{
-          MyApp.Trip => %{
-            attributes: [{:destination, :string, []}, {:notes, :string, [optional: true]}],
-            relationships: [{:owner, MyApp.User, [optional: true]}],
-            roles: [],
-            uniques: []
+        Model.empty()
+        | entities: %{
+            MyApp.Trip => %{
+              attributes: [{:destination, :string, []}, {:notes, :string, [optional: true]}],
+              relationships: [{:owner, MyApp.User, [optional: true]}],
+              roles: [],
+              uniques: []
+            },
+            MyApp.User => %{attributes: [], relationships: [], roles: [], uniques: []}
           },
-          MyApp.User => %{attributes: [], relationships: [], roles: [], uniques: []}
-        },
-        roles: %{},
-        user_entity: nil
+          roles: %{},
+          user_entity: nil
       }
 
       [pre_model: pre_model]
@@ -548,16 +550,17 @@ defmodule Hologram.Migration.ValueTest do
   describe "resolve!/4" do
     test "delegates to the resolver" do
       model = %{
-        entities: %{
-          MyApp.Trip => %{
-            attributes: [{:title, :string, []}],
-            relationships: [],
-            roles: [],
-            uniques: []
-          }
-        },
-        roles: %{},
-        user_entity: nil
+        Model.empty()
+        | entities: %{
+            MyApp.Trip => %{
+              attributes: [{:title, :string, []}],
+              relationships: [],
+              roles: [],
+              uniques: []
+            }
+          },
+          roles: %{},
+          user_entity: nil
       }
 
       target = %{kind: :attribute, line: 3, name: :value, opts: [], type: :string}

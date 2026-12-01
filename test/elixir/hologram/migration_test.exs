@@ -19,6 +19,37 @@ defmodule Hologram.MigrationTest do
 
   alias Hologram.Migration.Value
   alias Hologram.MigrationTest.AliasReferenceTracer
+  alias Hologram.Reflection
+
+  # Compiles a migration from a file holding the given body, and returns the module with the file's
+  # text.
+  defp compile_migration_file(body) do
+    app_dir = Path.join([Reflection.tmp_dir(), "tests", "migration", random_string()])
+    dir = Path.join([app_dir, "app", "migrations"])
+
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(app_dir) end)
+
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+    module = Module.concat(random_module(), V20260813091522)
+
+    source = """
+    defmodule #{inspect(module)} do
+      use Hologram.Migration
+
+      #{body}
+
+      create_entity MyApp.Task
+    end
+    """
+
+    path = Path.join(dir, "20260813091522.ex")
+    File.write!(path, source)
+
+    [{^module, _bytecode}] = Code.compile_file(path)
+
+    {module, source}
+  end
 
   defp ops(body) do
     "20260813091522"
@@ -43,6 +74,38 @@ defmodule Hologram.MigrationTest do
       assert_error Hologram.CompileError, expected_msg, fn ->
         compile_migration("20260813091522", body)
       end
+    end
+
+    test "refuses an op holding a value the database can't keep" do
+      body = """
+      create_entity MyApp.Task
+
+      change_entity MyApp.Task do
+        add_attribute :title, :string, default: hd([fn -> "a" end])
+      end
+      """
+
+      error = catch_error(compile_migration("20260813091522", body))
+
+      assert %Hologram.CompileError{file: "app/migrations/20260813091522.ex", line: 7} = error
+
+      assert error.message =~
+               "an op holds a value that can't be stored in the database - can't encode #Function"
+    end
+
+    test "refuses an op holding a struct of fields its type doesn't take" do
+      body = """
+      change_entity MyApp.Task do
+        add_attribute :due_on, :date, default: due_on()
+      end
+
+      defp due_on, do: %{__struct__: Date, calendar: Calendar.ISO, year: nil, month: 1, day: 1}
+      """
+
+      error = catch_error(compile_migration("20260813091522", body))
+
+      assert %Hologram.CompileError{file: "app/migrations/20260813091522.ex", line: 5} = error
+      assert error.message =~ "an op holds a value that can't be stored in the database - "
     end
 
     test "refuses a backfill naming a function of the module the backfill didn't generate" do
@@ -198,8 +261,22 @@ defmodule Hologram.MigrationTest do
                    line: 5
                  },
                  %{op: :delete_entity, entity: MyApp.Archive, line: 8}
-               ]
+               ],
+               source: nil
              }
+    end
+
+    test "returns the text of the file the module is in" do
+      {module, source} = compile_migration_file("# Żółty: the comments are kept too.")
+
+      assert module.__hologram_migration__().source == source
+    end
+
+    test "returns no text of a file holding a NUL, which the database refuses" do
+      {module, source} = compile_migration_file(~s(@moduledoc "a) <> <<0>> <> ~s("))
+
+      assert source =~ <<0>>
+      assert module.__hologram_migration__().source == nil
     end
 
     test "returns no ops for a module without any" do
@@ -1544,6 +1621,97 @@ defmodule Hologram.MigrationTest do
       end
     end
 
+    test "rejects a bare name naming an attribute op" do
+      body = """
+      change_entity MyApp.Task do
+        delete_attribute status
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522.ex:5: delete_attribute names a field with an atom, got: status - write :status"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522", body)
+      end
+    end
+
+    test "rejects a bare name naming the new name of a rename" do
+      body = """
+      change_entity MyApp.Task do
+        rename_attribute :name, title
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522.ex:5: rename_attribute names a field with an atom, got: title - write :title"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522", body)
+      end
+    end
+
+    test "locates a bare name refusal at the bare name" do
+      body = """
+      change_entity MyApp.Task do
+        rename_attribute :name,
+                         title
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522.ex:6: rename_attribute names a field with an atom, got: title - write :title"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522", body)
+      end
+    end
+
+    test "rejects a bare name naming a relationship op" do
+      body = """
+      change_entity MyApp.Task do
+        add_relationship author, MyApp.User
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522.ex:5: add_relationship names a field with an atom, got: author - write :author"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522", body)
+      end
+    end
+
+    test "rejects a bare name naming the attribute of an enum value op" do
+      body = """
+      change_entity MyApp.Task do
+        reorder_enum_values status, [:todo, :done]
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522.ex:5: reorder_enum_values names a field with an atom, got: status - write :status"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522", body)
+      end
+    end
+
+    test "rejects a bare name naming a field of a unique key" do
+      body = """
+      change_entity MyApp.Task do
+        add_unique [workspace, slug]
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522.ex:5: add_unique names a field with an atom, got: workspace - write :workspace"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522", body)
+      end
+    end
+
     test "rejects a statement that is not an op call" do
       body = """
       change_entity MyApp.Task do
@@ -1652,6 +1820,21 @@ defmodule Hologram.MigrationTest do
 
       assert [create_op] = result
       assert create_op == %{op: :create_entity, entity: MyApp.Marker, line: 4}
+    end
+
+    test "rejects a bare name where a member op takes a field name" do
+      body = """
+      create_entity MyApp.Task do
+        add_attribute title, :string
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522.ex:5: add_attribute names a field with an atom, got: title - write :title"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522", body)
+      end
     end
   end
 

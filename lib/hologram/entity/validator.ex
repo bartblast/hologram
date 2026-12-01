@@ -6,6 +6,7 @@ defmodule Hologram.Entity.Validator do
   alias Hologram.Entity
   alias Hologram.MisuseError
   alias Hologram.Policy
+  alias Hologram.Query.Expression, as: QueryExpression
   alias Hologram.Query.Stage
   alias Hologram.Reflection
 
@@ -298,6 +299,11 @@ defmodule Hologram.Entity.Validator do
 
   def requirement_description({:max_bytes, max_bytes}),
     do: "must hold at most #{max_bytes} bytes (the most its unique index can carry)"
+
+  # A value a write built against an older model carried for an attribute retyped since.
+  def requirement_description({:cast, type}), do: "can't be cast to #{inspect(type)}"
+
+  def requirement_description({:counter, _type}), do: "can't be moved by a counter"
 
   @doc """
   Returns the violations of the given attribute's type and constraints by the given value, each a
@@ -677,6 +683,38 @@ defmodule Hologram.Entity.Validator do
     end)
 
     validate_role_extension_cycles!(module, roles, declarations)
+
+    :ok
+  end
+
+  @doc """
+  Returns why a row of the user entity type can't be deleted, and what to do instead.
+  """
+  @spec user_delete_explanation() :: String.t()
+  def user_delete_explanation do
+    "deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign out each of their sessions with delete_user_id"
+  end
+
+  @doc """
+  Returns the message that refuses deleting a row of the given user entity type. It names no row, so
+  it says nothing about whether one exists.
+  """
+  # WARNING: must match the message of the client's DB.delete (elixir/hologram/db.mjs).
+  @spec user_delete_message(module) :: String.t()
+  def user_delete_message(user_entity_type) do
+    "cannot delete #{inspect(user_entity_type)} - #{user_delete_explanation()}"
+  end
+
+  @doc """
+  Validates that entities of the given type can be deleted.
+
+  Returns :ok, or raises Hologram.MisuseError for the user entity type.
+  """
+  @spec validate_deletable!(module) :: :ok
+  def validate_deletable!(entity_type) do
+    if Reflection.user_entity?(entity_type) do
+      raise MisuseError, user_delete_message(entity_type)
+    end
 
     :ok
   end
@@ -1162,7 +1200,8 @@ defmodule Hologram.Entity.Validator do
     raise Hologram.CompileError,
       file: file,
       line: line,
-      message: "invalid unique #{inspect(fields)} in #{inspect(module)} - #{reason}"
+      message:
+        "invalid unique #{QueryExpression.source_names(fields)} in #{inspect(module)} - #{reason}"
   end
 
   defp raise_sort_misplaced!(module, name) do
@@ -1308,7 +1347,7 @@ defmodule Hologram.Entity.Validator do
     do: "#{inspect(field)} is a derived field, which has no column"
 
   defp unique_field_refusal(_module, field, {:reference, referenced}) do
-    "#{inspect(field)} is the reference field of relationship #{inspect(referenced)} - name the relationship, #{inspect(referenced)}"
+    "#{inspect(field)} is the reference field of relationship #{inspect(referenced)} - name the relationship, #{referenced}"
   end
 
   defp unique_field_refusal(module, field, :unknown),
@@ -1981,7 +2020,7 @@ defmodule Hologram.Entity.Validator do
     with [key] <- Enum.filter([:only, :except], &Keyword.has_key?(spec, &1)),
          fields = Keyword.fetch!(spec, key),
          true <- field_list?(fields) do
-      ", #{key}: #{inspect(fields)}"
+      ", #{key}: #{QueryExpression.source_names(fields)}"
     else
       _other -> ""
     end
@@ -2089,7 +2128,7 @@ defmodule Hologram.Entity.Validator do
     if not field_list?(fields) do
       raise Hologram.CompileError,
         message:
-          "invalid #{key} option #{inspect(fields)} for #{line} in #{inspect(module)} - the #{key} option must be a non-empty list of field names"
+          "invalid #{key} option #{QueryExpression.source_names(fields)} for #{line} in #{inspect(module)} - the #{key} option must be a non-empty list of field names"
     end
 
     :ok
@@ -2389,7 +2428,7 @@ defmodule Hologram.Entity.Validator do
       raise_invalid_unique!(
         module,
         fields,
-        "unique #{inspect(repeated)} already covers these fields",
+        "unique #{QueryExpression.source_names(repeated)} already covers these fields",
         location
       )
     end

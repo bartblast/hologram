@@ -4,7 +4,9 @@ defmodule Hologram.DB.Mapper do
   alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.CryptographicUtils
   alias Hologram.DB.Codec
+  alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Query.Expression, as: QueryExpression
   alias Hologram.Reflection
 
   # Bytes of the digest a shortened identifier carries - each spells as two hex characters.
@@ -20,16 +22,6 @@ defmodule Hologram.DB.Mapper do
   # The two columns holding a row's place in the server's order. Taken from the oplog's sequence by
   # the statement writing the row, so an entity never supplies them.
   @sequence_columns ["server_created_seq", "server_updated_seq"]
-
-  # The system columns every row carries beside its id.
-  @stamp_columns [
-    {"created_at", :datetime, "timestamptz"},
-    {"server_created_at", :datetime, "timestamptz"},
-    {"server_created_seq", :integer, "int8"},
-    {"server_updated_at", :datetime, "timestamptz"},
-    {"server_updated_seq", :integer, "int8"},
-    {"updated_at", :datetime, "timestamptz"}
-  ]
 
   @doc """
   Returns the column definitions derived from the given entity type module, in physical order:
@@ -75,7 +67,7 @@ defmodule Hologram.DB.Mapper do
       relationships: entity_type.__relationships__()
     }
 
-    columns_from_entry(entity_type, entry)
+    columns_from_entry(entity_type, entry, Entity.system_attributes())
   end
 
   @doc """
@@ -141,7 +133,7 @@ defmodule Hologram.DB.Mapper do
         entity_mapping = %{
           table: table_name(entity_type),
           pk_constraint: fit_identifier(segments, [], "$pk"),
-          columns: columns_from_entry(entity_type, entry),
+          columns: columns_from_entry(entity_type, entry, model.system_attributes),
           indexes:
             Map.new(index_entries, fn {name, definition, _declaration} -> {name, definition} end),
           join_tables: join_tables_from_entry(entity_type, entry)
@@ -389,7 +381,7 @@ defmodule Hologram.DB.Mapper do
     end
   end
 
-  defp columns_from_entry(entity_type, entry) do
+  defp columns_from_entry(entity_type, entry, system_attributes) do
     segments = table_segments(entity_type)
 
     attribute_columns =
@@ -434,7 +426,8 @@ defmodule Hologram.DB.Mapper do
     columns =
       [id_column() | attribute_columns] ++
         to_one_columns ++
-        stamp_columns() ++ [revisions_column()] ++ sort_columns ++ search_columns
+        stamp_columns(system_attributes, segments) ++
+        [revisions_column()] ++ sort_columns ++ search_columns
 
     validate_column_names!(entity_type, columns)
 
@@ -460,7 +453,7 @@ defmodule Hologram.DB.Mapper do
 
       {fit_identifier(segments, columns, "$uidx"),
        %{columns: columns, nulls_distinct: true, unique: true},
-       "unique #{inspect(fields)} in #{inspect(entity_type)}"}
+       "unique #{QueryExpression.source_names(fields)} in #{inspect(entity_type)}"}
     end)
   end
 
@@ -572,7 +565,7 @@ defmodule Hologram.DB.Mapper do
 
     attribute_entries ++
       reference_entries ++
-      key_entries(entity_type, entry, segments) ++ framework_index_entries(entity_type)
+      key_entries(entity_type, entry, segments) ++ framework_index_entries(entity_type, entry)
   end
 
   defp enum_values(:enum, opts) do
@@ -625,19 +618,19 @@ defmodule Hologram.DB.Mapper do
   # The unique one is over the grant fact, with nulls compared as values - entity_type and
   # entity_id nils encode the type-wide and global grant shapes, so identical rows with nils must
   # still collide. Its columns are the store's own identity list, which its id derivation reads
-  # too - one list, so the two cannot disagree on what a grant is. It leads with user_id, which
-  # serves asking whether one user holds a role.
-  defp framework_index_entries(Hologram.Auth.RoleGrant) do
+  # too - one list, so the two cannot disagree on what a grant is. The list comes from the shape
+  # the term carries (see role_grant_entry/2), so a stored term derives the index it was written
+  # under. It leads with user_id, which serves asking whether one user holds a role.
+  defp framework_index_entries(Hologram.Auth.RoleGrant, entry) do
     segments = table_segments(RoleGrant)
 
     [
-      {fit_identifier(segments, RoleGrant.identity_columns(), "$uidx"),
-       %{columns: RoleGrant.identity_columns(), nulls_distinct: false, unique: true},
-       "the role grant store"}
+      {fit_identifier(segments, entry.identity, "$uidx"),
+       %{columns: entry.identity, nulls_distinct: false, unique: true}, "the role grant store"}
     ]
   end
 
-  defp framework_index_entries(_entity_type), do: []
+  defp framework_index_entries(_entity_type, _entry), do: []
 
   defp id_column do
     %{
@@ -728,7 +721,7 @@ defmodule Hologram.DB.Mapper do
   # Which entity type is the user one comes from the term, not from reflection: a replayed
   # history states the designation as it stood at that point, so a history spanning a
   # rename of the user entity type derives the store at every point rather than losing it
-  # until the rename lands.
+  # until the rename lands. The store's fixed part comes from the term too (its :role_grant).
   defp put_role_grant(%{entities: entities} = model) do
     user_entity = model.user_entity
 
@@ -739,9 +732,12 @@ defmodule Hologram.DB.Mapper do
     end
   end
 
-  # The grant store is derived, never declared: its enum values are the model's entity type
-  # modules and role names, and its relationships point at the designated user entity type - so a
-  # replayed history derives the store as it stood at that point, with no op declaring it.
+  # The grant store is derived, never declared: its fixed part - the fields, their options and its
+  # identity - comes from the shape the term carries, and the rest from the term's other facts: its
+  # enum values are the model's entity type modules and role names, and its relationships point at
+  # the designated user entity type. So a replayed history, or a stored term, derives the store as
+  # it stood at that point, with no op declaring it. The identity rides on this entry alone, for
+  # the store's unique index (see framework_index_entries/2).
   defp role_grant_entry(model, user_entity) do
     entity_types = Map.keys(model.entities)
     global_role_modules = Map.keys(model.roles)
@@ -762,13 +758,13 @@ defmodule Hologram.DB.Mapper do
       |> Enum.uniq()
       |> Enum.sort_by(&Codec.encode(&1, :enum))
 
+    shape =
+      RoleGrant.fill_shape(model.role_grant, entity_type_values, role_values, user_entity)
+
     %{
-      attributes: [
-        {:entity_id, :id, [optional: true]},
-        {:entity_type, :enum, [optional: true, values: entity_type_values]},
-        {:role, :enum, [values: role_values]}
-      ],
-      relationships: [{:granted_by, user_entity, [optional: true]}, {:user, user_entity, []}],
+      attributes: shape.attributes,
+      identity: shape.identity_columns,
+      relationships: shape.relationships,
       roles: [],
       uniques: []
     }
@@ -878,16 +874,20 @@ defmodule Hologram.DB.Mapper do
 
   defp strip_root(segments, _root), do: segments
 
-  defp stamp_columns do
-    Enum.map(@stamp_columns, fn {name, type, sql_type} ->
+  # The system columns every row carries beside its id, in the system attributes' order. The id
+  # column stays the mapper's own (id_column/0).
+  defp stamp_columns(system_attributes, segments) do
+    system_attributes
+    |> Enum.reject(fn {name, _type, _opts} -> name == :id end)
+    |> Enum.map(fn {name, type, opts} ->
       %{
-        name: name,
+        name: Atom.to_string(name),
         type: type,
-        sql_type: sql_type,
+        sql_type: sql_type(type, segments, name),
         collation: nil,
         enum_values: nil,
         default: nil,
-        null: false,
+        null: Keyword.get(opts, :optional) == true,
         references: nil,
         fk_constraint: nil,
         source: :system

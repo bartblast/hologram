@@ -94,6 +94,7 @@ defmodule Hologram.Entity do
         @doc """
         Builds a new entity struct of this entity type from the given values (a map or a keyword list).
         The id is generated unless provided, declared attribute defaults are applied to absent attributes, and system timestamps are nil.
+        In the browser, an absent server-only attribute holds `%Hologram.Entity.ServerOnly{}` whether it declares a default or not, and the server fills in the default when it creates the row.
         To-one references are set via their `<name>_id` fields - relationship values themselves cannot be assigned at construction.
         """
         @spec new(%{optional(atom) => any} | keyword) :: t
@@ -209,6 +210,8 @@ defmodule Hologram.Entity do
   An allow line grants the given operation, one of the framework's: `:create`, `:read`,
   `:update`, `:delete`, `:grant_role`, `:revoke_role` or `:read_roles`. A word of the app's own,
   like `:archive`, is a name on a line (`as:`), not an operation - any other atom fails the build.
+  A `:delete` line on the user entity type fails the build too, since deleting users is not
+  supported yet.
   Every key on the line is an option:
 
     * `as:` - a name for the line, an atom: `allow :update, as: :archive, to: :owner`. The line
@@ -218,10 +221,12 @@ defmodule Hologram.Entity do
       its other options allow. Several lines of one operation may share a name, and `can?` is true
       when any of them holds. A name can't be a framework operation, and one name can't label lines
       of two operations (`allow :grant_role` and `allow {:grant_role, role}` are one operation).
-    * `only:` / `except:` - on an update line, the fields it covers: `only: [:topic]` covers the
-      listed fields, `except: [:project]` every field but the listed ones, fields added to the
+    * `only:` / `except:` - on an update line, the fields it covers: `only: [topic]` covers the
+      listed fields, `except: [project]` every field but the listed ones, fields added to the
       entity type later included. A field is an attribute or a relationship, a to-one by its
-      relationship name (`:project`, not `:project_id`). An update passes when every field it
+      relationship name (`project`, not `project_id`), written as a bare name - an atom never names
+      a field on an allow line. A list from the surrounding code is pinned (`only: ^fields`), and so
+      is a field name (`only: [title, ^field]`). An update passes when every field it
       changes is covered by some update line that holds - a line without either option covers
       every field. `can?(user, :update, row)` and `via: {:update, relationship}` count only the
       lines without either. A line covering a relationship lets its holders point the row at any
@@ -418,11 +423,12 @@ defmodule Hologram.Entity do
   Declares a key: a set of fields whose values, taken together, no two rows of the entity type
   share.
 
-      unique [:workspace, :slug]
+      unique [workspace, slug]
 
-  The fields are attributes and to-one relationships, two or more, named as they are declared,
-  and an entity type takes any number of keys. A single field is unique through its own option,
-  `attribute :slug, :string, unique: true`.
+  The fields are attributes and to-one relationships, two or more, named as they are declared and
+  written as bare names, and an entity type takes any number of keys. A list from the surrounding
+  code is pinned (`unique ^@key`), and so is a field name (`unique [workspace, ^field]`). A single
+  field is unique through its own option, `attribute :slug, :string, unique: true`.
 
   A create or an update that would leave a row sharing a key with another row is refused, and
   every field of the key carries the reason, `{:unique, fields}`, a to-one named by its
@@ -442,12 +448,13 @@ defmodule Hologram.Entity do
   when the key is taken by then: on the client a row the batch created goes away and one it
   updated goes back to what it held, and the app is told the reason. Two devices creating the same key offline have the second one's batch refused.
   """
-  @spec unique(list(atom)) :: Macro.t()
+  @spec unique(Macro.t()) :: Macro.t()
   defmacro unique(fields) do
     location = {__CALLER__.file, __CALLER__.line}
+    lowered_fields = Expression.unique_fields(fields, __CALLER__)
 
     quote do
-      Module.put_attribute(__MODULE__, :__uniques__, {unquote(fields), unquote(location)})
+      Module.put_attribute(__MODULE__, :__uniques__, {unquote(lowered_fields), unquote(location)})
     end
   end
 
@@ -463,6 +470,20 @@ defmodule Hologram.Entity do
       end)
 
     expand_role_names(MapSet.new([role_name]), extends_by_name)
+  end
+
+  # The server-only placeholder in a server-only attribute of an entity being created means nobody
+  # set the attribute, so it takes its declared default, or nil with none.
+  @doc false
+  @spec fill_server_only(t) :: t
+  def fill_server_only(entity) do
+    Enum.reduce(entity.__struct__.__attributes__(), entity, fn {name, _type, opts}, filled ->
+      if opts[:server_only] == true and server_only?(Map.get(filled, name)) do
+        %{filled | name => opts[:default]}
+      else
+        filled
+      end
+    end)
   end
 
   @doc """
@@ -509,6 +530,7 @@ defmodule Hologram.Entity do
   @doc """
   Builds a new entity struct of the given entity type from the given values (a map or a keyword list).
   The id is generated unless provided, declared attribute defaults are applied to absent attributes, and system timestamps are nil.
+  In the browser, an absent server-only attribute holds `%Hologram.Entity.ServerOnly{}` whether it declares a default or not, and the server fills in the default when it creates the row.
   To-one references are set via their `<name>_id` fields - relationship values themselves cannot be assigned at construction.
   This is the form for an entity type held in a variable - a type written by name has its own generated new/1, which delegates here.
   """
@@ -1011,6 +1033,17 @@ defmodule Hologram.Entity do
 
   def strip_server_only_deep(term), do: term
 
+  # The declared attribute or to-one reference field holding the server-only placeholder in the
+  # given values, or nil when none does - the first one, attributes before references, when several
+  # do. A struct's values can be given as the struct itself.
+  @doc false
+  @spec server_only_placeholder_field(module, %{atom => any}) :: atom | nil
+  def server_only_placeholder_field(entity_type, values) do
+    entity_type
+    |> validated_field_names()
+    |> Enum.find(&server_only?(Map.get(values, &1)))
+  end
+
   @doc """
   Returns the attributes every entity type has beside the ones it declares, in the shape
   `__attributes__/0` returns.
@@ -1069,11 +1102,16 @@ defmodule Hologram.Entity do
   @doc """
   Validates the given entity struct against its entity type's declarations - attribute types, enum values, required presence, the declared constraint options, and to-one references (required presence, canonical entity id format).
   Returns :ok, or {:error, violations} where violations maps each violating field name to the list of its violation reasons, all violations accumulated.
+  On the server, a server-only attribute holding `%Hologram.Entity.ServerOnly{}` is judged as its declared default, or as nil with none - the value `Hologram.DB.create/1` writes for it. In the browser, which never gets a server-only value, a server-only attribute isn't judged at all.
   """
   @spec validate(t) :: :ok | {:error, %{atom => list(atom | {atom, any})}}
   def validate(entity) when is_struct(entity) do
     entity_type = entity.__struct__
-    data = Map.take(entity, validated_field_names(entity_type))
+
+    data =
+      entity
+      |> fill_server_only()
+      |> Map.take(validated_field_names(entity_type))
 
     entity_type
     |> Validator.validate(data)

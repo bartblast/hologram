@@ -4,6 +4,7 @@ defmodule Hologram.Sync.Lens.ForHashTest do
 
   alias Hologram.DB.Connection
   alias Hologram.Entity.Model
+  alias Hologram.Migration.History
   alias Hologram.Migrator
   alias Hologram.Realtime.SSE
   alias Hologram.Sync.Lens
@@ -20,9 +21,24 @@ defmodule Hologram.Sync.Lens.ForHashTest do
   # change.
   defp kept_keys do
     for {key, value} <- :persistent_term.get(),
-        is_tuple(key) and tuple_size(key) > 1 and elem(key, 0) == Lens,
+        is_tuple(key) and tuple_size(key) > 1 and elem(key, 0) in [History, Lens],
         not match?({:recent, _until, _outcome}, value),
         do: key
+  end
+
+  # Records a migration as applied, and returns the hash of the model it produces.
+  defp record_migration do
+    ops = [%{op: :create_entity, entity: MyApp.Task, line: 4}]
+    model = Model.fold(Model.empty(), ops)
+
+    Migrator.record_applied(
+      %{version: "20260101000000", ops: ops},
+      DateTime.utc_now(),
+      "0.5.0",
+      model
+    )
+
+    Model.hash(model)
   end
 
   # The suite's release holds no migration, so its files fold to an empty model, not the suite's:
@@ -30,15 +46,15 @@ defmodule Hologram.Sync.Lens.ForHashTest do
   # placed only along a history that leads to the running model, and nothing is kept, since
   # generating the migration changes the files without changing the model.
   test "serves nothing and keeps nothing while the release's files fold to another model" do
-    Migrator.record_applied("20260101000000", DateTime.utc_now(), "h1")
+    model_hash = record_migration()
 
-    assert Lens.for_hash("h1") == :error
+    assert Lens.for_hash(model_hash) == :error
     assert Lens.for_hash("made-up") == :error
     assert kept_keys() == []
   end
 
   test "shares an answer not kept for a moment, then works it out again" do
-    key = {Lens, :history, Model.hash()}
+    key = {History, :history, Model.hash()}
 
     assert Lens.for_hash("h1") == :error
     assert {:recent, _until, {:value, :error}} = :persistent_term.get(key)
@@ -63,7 +79,7 @@ defmodule Hologram.Sync.Lens.ForHashTest do
   # An old tab is answered by its stream's process, whose heap is capped, and reading a history
   # lists every module of the release.
   test "answers a stream running under the heap cap" do
-    Migrator.record_applied("20260101000000", DateTime.utc_now(), "h1")
+    model_hash = record_migration()
 
     test_pid = self()
 
@@ -72,7 +88,7 @@ defmodule Hologram.Sync.Lens.ForHashTest do
         Process.put(:"$callers", [test_pid])
         :ok = SSE.configure_backpressure_safety_net()
 
-        send(test_pid, {:answer, Lens.for_hash("h1")})
+        send(test_pid, {:answer, Lens.for_hash(model_hash)})
       end)
 
     assert_receive {:DOWN, ^ref, :process, ^stream, reason}, 5_000
@@ -87,5 +103,13 @@ defmodule Hologram.Sync.Lens.ForHashTest do
       Connection.query(~s(ALTER TABLE "hologram_system"."migration" RENAME TO "migration_away"))
 
     assert_raise Postgrex.Error, fn -> Lens.for_hash("h1") end
+  end
+
+  test "drops the history it read on a reset" do
+    :persistent_term.put({History, :history, Model.hash()}, {:ok, %{}})
+
+    Lens.reset_cache()
+
+    assert :persistent_term.get({History, :history, Model.hash()}, nil) == nil
   end
 end

@@ -7,6 +7,7 @@ defmodule Hologram.DB do
   require Logger
 
   alias Hologram.Auth.Context
+  alias Hologram.Component.Derived.QueryCheck
   alias Hologram.DB.Clock
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
@@ -31,10 +32,6 @@ defmodule Hologram.DB do
   alias Hologram.WriteError
 
   @mapping_key {__MODULE__, :mapping}
-
-  # Set while a template or a derived function runs, so what it reads holds its server-only
-  # attributes as placeholders, as what the template is handed does.
-  @strip_server_only_key {__MODULE__, :strip_server_only}
 
   # The index plan the last reconciliation this node ran converged the database to.
   @plan_key {__MODULE__, :plan}
@@ -134,8 +131,17 @@ defmodule Hologram.DB do
   Inside a caller's transaction the deadlock error propagates instead, and the caller's
   transaction is the one to retry.
 
+  A server-only attribute holding `%Hologram.Entity.ServerOnly{}`, which stands for a server-only
+  value in an entity sent to the browser, counts as not set: the server writes it as its declared
+  default, or as nil with none, and the policies and the checks above see that value there, as does
+  the returned entity. In the browser, which doesn't know the default, the returned entity keeps the
+  placeholder. While a template or a derived function is being evaluated, the returned entity holds
+  the placeholder in every server-only attribute. A refused write still tells something about the
+  values, like a uniqueness error that says one is taken.
+
   Misuse raises rather than returning - a role grant, which is written only through
-  grant_role/revoke_role, and a job, which is created through Job.create/2 - as does a
+  grant_role/revoke_role, a job, which is created through Job.create/2, and
+  `%Hologram.Entity.ServerOnly{}` in any other declared attribute or to-one reference field - as does a
   constraint violation the mapping does not explain.
   """
   @spec create(Entity.t()) :: {:ok, Entity.t()} | {:error, %{atom => list(atom | {atom, any})}}
@@ -143,7 +149,9 @@ defmodule Hologram.DB do
     validate_not_job!(entity.__struct__)
     Validator.validate_writable!(entity.__struct__)
 
-    Writer.create(entity)
+    entity
+    |> Writer.create()
+    |> hide_in_render()
   end
 
   @doc """
@@ -165,7 +173,7 @@ defmodule Hologram.DB do
         raise WriteError,
           message:
             "cannot create #{inspect(entity_type)}:\n" <>
-              refusal_lines(entity_type, violations, Map.from_struct(entity)),
+              refusal_lines(entity_type, violations, create_values(entity)),
           reason: violations
     end
   end
@@ -178,6 +186,12 @@ defmodule Hologram.DB do
   type and relationship that still reference the row, with nothing deleted. PostgreSQL
   reports the first such reference only. This is the one translated constraint error - any
   other constraint violation raises. Deleting a nonexistent id is a no-op. Returns :ok.
+
+  A user can't be deleted yet: for a row of the user entity type this raises Hologram.MisuseError,
+  in a session or not, trusted or not, and whether or not the row exists. To close an account,
+  overwrite its personal fields with update/1, revoke the roles the user holds with
+  Auth.revoke_role and sign out each of their sessions with delete_user_id, which signs out only the
+  session it runs in.
 
   In a session, the delete is evaluated against the session user's policies for :delete, an
   anonymous session's for a signed-out visitor, against the row as it stands, read FOR UPDATE -
@@ -197,6 +211,7 @@ defmodule Hologram.DB do
           :ok | {:error, %{referenced_by: module, relationship: atom}}
   def delete(entity_type, id) do
     Validator.validate_writable!(entity_type)
+    Validator.validate_deletable!(entity_type)
 
     Writer.delete(entity_type, id)
   end
@@ -207,6 +222,12 @@ defmodule Hologram.DB do
   an incoming reference restricts it the same way, returning
   {:error, %{referenced_by: entity_type, relationship: name}}, and a struct whose id names no
   row is a no-op.
+
+  A user can't be deleted yet: for a row of the user entity type this raises Hologram.MisuseError,
+  in a session or not, trusted or not, and whether or not the row exists. To close an account,
+  overwrite its personal fields with update/1, revoke the roles the user holds with
+  Auth.revoke_role and sign out each of their sessions with delete_user_id, which signs out only the
+  session it runs in.
 
   In a session, the delete is evaluated against the session user's policies for :delete, an
   anonymous session's for a signed-out visitor, against the row as it stands, read FOR UPDATE, and
@@ -227,6 +248,7 @@ defmodule Hologram.DB do
   @spec delete(Entity.t()) :: :ok | {:error, %{referenced_by: module, relationship: atom}}
   def delete(entity) when is_struct(entity) do
     Validator.validate_writable!(entity.__struct__)
+    Validator.validate_deletable!(entity.__struct__)
 
     Writer.delete(entity)
   end
@@ -327,12 +349,21 @@ defmodule Hologram.DB do
 
   A query marked with trust/1 is read raw in a session too, signed in or not - the server's own
   authority, the spelling for a read that must see past the acting user's policies.
+
+  While a template or a derived function is being evaluated, the rows hold their server-only
+  attributes as placeholders, and a query filtering or sorting on one raises Hologram.MisuseError,
+  as it does in the browser, since its answer would tell what the value is. A trusted query is
+  treated the same. Read in init/3 or a command for the real values. Hologram.Entity.ServerOnly lists
+  what this doesn't cover.
   """
   @spec read(module | Query.t()) :: list(Entity.t()) | Entity.t() | integer | nil
   def read(query) do
     term = Stage.normalize(query)
 
     assert_not_sourced!(term)
+
+    rendering? = Context.rendering?()
+    if rendering?, do: assert_no_server_only_references!(term)
 
     result =
       if term.trust or not Context.session?() do
@@ -341,7 +372,7 @@ defmodule Hologram.DB do
         QueryRunner.run_policied(term, mapping(), Context.actor_user_id())
       end
 
-    if Process.get(@strip_server_only_key) do
+    if rendering? do
       Entity.strip_server_only_deep(result)
     else
       result
@@ -430,6 +461,10 @@ defmodule Hologram.DB do
   string, `boolean`, `date` as a Date, `time` as a Time, `timestamptz` as a DateTime, an enum as
   its label string and `jsonb` as a map.
 
+  The statement runs with the time zone UTC, ISO dates and exact float text, whatever the server
+  sets, so a datetime's `due::date` is its UTC day - for another zone's day, name the zone with
+  `AT TIME ZONE`.
+
   `server_created_seq` and `server_updated_seq` come back as stored, and a stored number may not be
   final yet, so take a cursor or a read marker from a query, which hides a number until it is.
 
@@ -452,7 +487,9 @@ defmodule Hologram.DB do
   Runs only on the server: a page whose client code reaches it fails the build. Call it from a
   command, a job, a seed or a script, and hand an action what the client needs. A row is not an
   entity, so nothing strips server-only attribute values from it - a selected `password_hash` put
-  in state reaches the client. Select what the client may see.
+  in state reaches the client. Select what the client may see. That's also why it raises while a
+  template or a derived function is being evaluated. Run it in init/3 or a command, and pass the
+  template what it may show.
 
   The one option is `timeout:`, the milliseconds the statement may run as a positive integer up
   to 2_147_483_647, the largest PostgreSQL accepts, or `:infinity` - fifteen seconds by default.
@@ -469,11 +506,14 @@ defmodule Hologram.DB do
   releases an advisory lock, which the read could not undo, and for one that takes a
   transaction-level advisory lock outside a transaction, where the lock would end with the read.
   Raises it as well for an option other than `timeout:`, an invalid timeout, a number of
-  params that differs from the statement's placeholders, and a param that does not fit its
-  placeholder's type. None of these runs the statement.
+  params that differs from the statement's placeholders, a param that does not fit its
+  placeholder's type, and for any statement while a template or a derived function is being
+  evaluated. None of these runs the statement.
   """
   @spec sql(String.t(), list, keyword) :: {:ok, sql_result} | {:error, SQLError.t()}
   def sql(statement, params \\ [], opts \\ []) do
+    assert_not_rendering!()
+
     SQLQuery.run(statement, params, opts)
   end
 
@@ -509,17 +549,34 @@ defmodule Hologram.DB do
   end
 
   @doc """
-  Runs the given zero-arity function inside a database transaction and returns
-  {:ok, result}, or {:error, reason} when the function aborts the transaction with a reason.
+  Runs the given zero-arity function inside a database transaction and returns what the function
+  returns, which has to be :ok, {:ok, value} or {:error, reason}. :ok and {:ok, value} commit the
+  transaction, {:error, reason} rolls it back. Any other value raises Hologram.MisuseError naming
+  it, and the transaction rolls back.
 
-  A nested call opens a savepoint: its own abort or exception undoes what it wrote and nothing
-  more, and the enclosing transaction continues. The write verbs answer the
-  same way inside a transaction as outside it - a refused write returns {:error,
-  violations} or raises through its bang, and the transaction stays usable. In the browser only
-  the server judges the value a counter move lands on, so a move past a bound still answers :ok,
-  as update/1 says. An exception rolls the transaction back and re-raises. A write verb called
-  inside it is not run again when PostgreSQL aborts the transaction as a deadlock victim - the
-  error propagates, and this transaction is the one to retry.
+  So a `with` over the write verbs is all or nothing - the first refused write falls through
+  as the function's result and undoes the writes before it:
+
+      DB.transaction(fn ->
+        with {:ok, order} <- DB.create(%Order{customer_id: customer.id}),
+             {:ok, _line} <- DB.create(%OrderLine{order_id: order.id, product_id: product.id}) do
+          {:ok, order}
+        end
+      end)
+
+  DB.rollback/1 leaves the transaction from deep inside the function, making it return
+  {:error, reason} just the same.
+
+  A nested call opens a savepoint and follows the same rule for it: its {:error, reason}, abort or
+  exception undoes what it wrote and nothing more, and the enclosing transaction continues. The
+  write verbs answer the same way inside a transaction as outside it - a refused write returns
+  {:error, violations} or raises through its bang, and the transaction stays usable. Only the
+  function's result decides whether the transaction commits, so a refused write the function
+  goes past doesn't undo the writes around it. In the browser only the server judges the value a
+  counter move lands on, so a move past a bound still answers :ok, as update/1 says. An exception
+  rolls the transaction back and re-raises. A write verb called inside it is not run again when
+  PostgreSQL aborts the transaction as a deadlock victim - the error propagates, and this
+  transaction is the one to retry.
 
   The `timeout:` option is the milliseconds from this call until the transaction has to be done,
   the wait for a free connection included, or `:infinity`, and is fifteen seconds by default. Past
@@ -545,8 +602,14 @@ defmodule Hologram.DB do
   that overrides its telemetry event, and a preload of several associations may or may not be
   caught, because Ecto runs it in parallel tasks when more than one association needs a query.
   """
-  @spec transaction((-> any), keyword) :: {:ok, any} | {:error, any}
-  defdelegate transaction(fun, opts \\ []), to: Connection
+  @spec transaction((-> :ok | {:ok, any} | {:error, any}), keyword) ::
+          :ok | {:ok, any} | {:error, any}
+  def transaction(fun, opts \\ []) do
+    case Connection.transaction(fn -> settle_transaction(fun.()) end, opts) do
+      {:ok, result} -> result
+      {:error, _reason} = error -> error
+    end
+  end
 
   @doc """
   Updates the entity of the given type with the given id, setting exactly the changed
@@ -555,8 +618,9 @@ defmodule Hologram.DB do
   reference fields
   (`<relationship name>_id`) - a to-one reference is set, reassigned, or cleared (nil) through
   its reference field. Changing any other name, system attributes and the attributes the framework
-  sets on a job included, raises Hologram.MisuseError - as do empty changes and an id that names no
-  entity.
+  sets on a job included, raises Hologram.MisuseError - as do empty changes, an id that names no
+  entity and a change to `%Hologram.Entity.ServerOnly{}`, which stands for a server-only value and
+  isn't one.
 
   Returns :ok, or {:error, violations} - the map Entity.validate/2 returns, naming each
   field the changes leave breaking a declaration: the declared constraints a changed value
@@ -610,8 +674,10 @@ defmodule Hologram.DB do
   add_relationship and delete_relationship - in one transaction, and returns :ok.
 
   Only recorded changes are written: a field set directly on the struct is not among them, and a
-  struct carrying nothing recorded raises Hologram.MisuseError, as do an id that names no entity
-  and a change to an attribute the framework sets on a job, whatever the claim.
+  struct carrying nothing recorded raises Hologram.MisuseError, as do an id that names no entity,
+  a change to an attribute the framework sets on a job and a put of
+  `%Hologram.Entity.ServerOnly{}`, which stands for a server-only value and isn't one, whatever the
+  claim. One the entity holds in a field the update doesn't change is left alone.
   The attribute changes go first and the edges follow, so a refused value leaves the edges unapplied
   and an edge that raises takes the values with it.
 
@@ -719,23 +785,32 @@ defmodule Hologram.DB do
   and a session caught claiming a job holds that job's row locked meanwhile, so no other node can
   claim it.
 
-  Best effort: a server refusing them - one compatible with PostgreSQL that lacks a setting - is
-  warned about (see Hologram.DB.Config.warn_keepalives_refused/1) and the connection used as it
-  is. Raising would leave the pool without a connection it could use, for good.
+  And the time zone UTC, ISO dates and exact float text (see
+  Hologram.DB.Config.conversion_statement/0). An included entity is read as JSON the server builds,
+  where the server's own settings could cost a float digits and give an early datetime an offset
+  that can't be parsed, and an SQL read would convert by them.
+
+  Best effort: a server refusing either - one compatible with PostgreSQL that lacks a setting - is
+  warned about (see Hologram.DB.Config.warn_keepalives_refused/1 and
+  Hologram.DB.Config.warn_conversions_refused/1) and the connection used as it is. Raising would
+  leave the pool without a connection it could use, for good. They are sent as two statements, so
+  that refusing one leaves the other in place.
   """
   @spec apply_session_settings(DBConnection.conn()) :: :ok
   def apply_session_settings(connection) do
-    case Postgrex.query(connection, Config.keepalive_statement(), []) do
-      {:ok, _result} ->
-        :ok
+    apply_settings(
+      connection,
+      Config.keepalive_statement(),
+      [],
+      &Config.warn_keepalives_refused/1
+    )
 
-      # The connection is gone, which the pool logs, and its replacement runs this again.
-      {:error, %DBConnection.ConnectionError{}} ->
-        :ok
-
-      {:error, error} ->
-        Config.warn_keepalives_refused(error)
-    end
+    apply_settings(
+      connection,
+      Config.conversion_statement(),
+      [false],
+      &Config.warn_conversions_refused/1
+    )
   end
 
   @doc """
@@ -799,6 +874,32 @@ defmodule Hologram.DB do
     end
   end
 
+  # The values a refused create's message prints. The write judged the filled ones, and in a render a
+  # filled default is the value the template's placeholder hides.
+  @doc false
+  @spec create_values(Entity.t()) :: %{atom => any}
+  def create_values(entity) do
+    printed = if Context.rendering?(), do: entity, else: Entity.fill_server_only(entity)
+
+    Map.from_struct(printed)
+  end
+
+  # The written entity holds the defaults the write filled in, so a render gets placeholders in their
+  # place, as the browser does.
+  @doc false
+  @spec hide_in_render({:ok, Entity.t()} | {:error, violations}) ::
+          {:ok, Entity.t()} | {:error, violations}
+        when violations: %{atom => list(atom | {atom, any})}
+  def hide_in_render({:ok, entity} = result) do
+    if Context.rendering?() do
+      {:ok, Entity.strip_server_only_deep(entity)}
+    else
+      result
+    end
+  end
+
+  def hide_in_render({:error, _violations} = result), do: result
+
   @doc """
   Runs the migration applier as a one-shot supervision child after the pool starts and
   returns :ignore (no process stays running). Waits for the database first (see
@@ -853,8 +954,9 @@ defmodule Hologram.DB do
 
   @doc """
   Returns the context for a schema reconciliation run: the cached mapping, the index plan
-  over it (see `Hologram.DB.IndexPlan.plan/2`), the guard facts (otp_app and env as strings),
-  and the marker diagnostics (the Hologram version and the current UTC timestamp).
+  over it (see `Hologram.DB.IndexPlan.plan/2`), the term of the data model (see
+  `Hologram.Entity.Model.current/0`), the guard facts (otp_app and env as strings), and the marker
+  diagnostics (the Hologram version and the current UTC timestamp).
   """
   @spec reconciliation_context() :: %{atom => any}
   def reconciliation_context do
@@ -863,6 +965,7 @@ defmodule Hologram.DB do
     %{
       mapping: mapping,
       plan: IndexPlan.plan(mapping),
+      model: Model.current(),
       otp_app: Atom.to_string(Reflection.otp_app()),
       env: Atom.to_string(Hologram.env()),
       hologram_version: to_string(Application.spec(:hologram, :vsn)),
@@ -937,35 +1040,15 @@ defmodule Hologram.DB do
     :ok
   end
 
-  # Runs the function with every read/1 and read/2 it makes returning its rows with their
-  # server-only attributes replaced by placeholders. The renderer runs templates and derived
-  # functions through it: a row one reads itself would otherwise reach the HTML with values the
-  # browser never gets. A call inside another leaves the outer one's setting as it was.
-  @doc false
-  @spec with_server_only_stripped((-> result)) :: result when result: any
-  def with_server_only_stripped(fun) do
-    outer = Process.put(@strip_server_only_key, true)
-
-    try do
-      fun.()
-    after
-      if outer do
-        Process.put(@strip_server_only_key, outer)
-      else
-        Process.delete(@strip_server_only_key)
-      end
-    end
-  end
-
   @doc """
   Starts the database: derives and caches the mapping, then starts the connection pool -
   in dev, schema reconciliation runs as a one-shot boot step right after the pool is up,
   and outside dev and test the migration applier runs there instead.
   The given opts override the resolved connection options - the test helper's ownership pool
-  among them, and :after_connect, which replaces the session settings rather than adding to them
-  (see apply_session_settings/1). The database is a VM-wide
-  singleton - starting while an instance is already running yields :ignore instead of
-  failing the caller's supervision tree.
+  among them, and :after_connect, which replaces the session settings, the keepalives and the
+  conversion settings alike, rather than adding to them (see apply_session_settings/1). The
+  database is a VM-wide singleton - starting while an instance is already running yields
+  :ignore instead of failing the caller's supervision tree.
   """
   @spec start_link(keyword) :: Supervisor.on_start()
   def start_link(opts \\ []) do
@@ -1017,6 +1100,44 @@ defmodule Hologram.DB do
       end
 
     Supervisor.init(children, strategy: :one_for_one)
+  end
+
+  defp apply_settings(connection, statement, params, warn_refused) do
+    case Postgrex.query(connection, statement, params) do
+      {:ok, _result} ->
+        :ok
+
+      # The connection is gone, which the pool logs, and its replacement runs this again.
+      {:error, %DBConnection.ConnectionError{}} ->
+        :ok
+
+      {:error, error} ->
+        warn_refused.(error)
+    end
+  end
+
+  # Which rows a filter keeps and the order a sort gives tell the value the rows' placeholders hide,
+  # so the query is refused rather than its result stripped.
+  #
+  # WARNING: must match the message of the client's DB.read (elixir/hologram/db.mjs).
+  defp assert_no_server_only_references!(term) do
+    if refusal = QueryCheck.server_only_refusal(term) do
+      raise MisuseError, message: "DB.read can't answer the query: it #{refusal}"
+    end
+
+    :ok
+  end
+
+  # A result's rows are plain values the statement put together, with no type that says which of them
+  # are server-only, so the statement is refused rather than its result stripped.
+  defp assert_not_rendering! do
+    if Context.rendering?() do
+      raise MisuseError,
+        message:
+          "DB.sql can't run while a template or a derived function is being evaluated: its rows aren't entities, so nothing hides their server-only values. Run it in init/3 or a command and pass the template what it may show."
+    end
+
+    :ok
   end
 
   # A derived field's query reads a set reached from a row of its owning type, and compares with
@@ -1143,6 +1264,19 @@ defmodule Hologram.DB do
     end
 
     raise error
+  end
+
+  defp settle_transaction(:ok), do: :ok
+
+  defp settle_transaction({:ok, _value} = result), do: result
+
+  defp settle_transaction({:error, reason}), do: Connection.rollback(reason)
+
+  defp settle_transaction(other) do
+    raise MisuseError,
+          "DB.transaction/2 takes a function that returns :ok, {:ok, value} or {:error, reason} - " <>
+            "{:error, reason} rolls the transaction back and the other two commit it. " <>
+            "The function returned #{inspect(other)}"
   end
 
   # A unique field is a declared attribute or the reference field of a unique to-one, and the line

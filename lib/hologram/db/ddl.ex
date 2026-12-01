@@ -489,11 +489,16 @@ defmodule Hologram.DB.DDL do
 
   :add_foreign_key renders a named ADD CONSTRAINT referencing the target table's id
   column with the delete action - :drop_foreign_key and :rename_constraint render
-  their ALTER TABLE forms. :create_index renders a named index over its columns -
-  :drop_index renders the schema-qualified drop (indexes are schema-level objects). Both
-  render their CONCURRENTLY form for an op carrying `concurrently: true`. :drop_index and
+  their ALTER TABLE forms. :create_index renders a named index over its columns, with
+  NULLS FIRST after each one the op's optional :nulls_first lists - :drop_index renders
+  the schema-qualified drop (indexes are schema-level objects). Both render their
+  CONCURRENTLY form for an op carrying `concurrently: true`. :drop_index and
   :rename_index render their IF EXISTS form for an op carrying `if_exists: true`, which
   skips an index that is not there instead of failing on it.
+
+  An entity table's :drop_column and :rename_column carry `revisions: true`, and then also move
+  the column's key in the row's revisions: a drop removes it first, a rename moves it to the new
+  name after. Rows not holding the key are left alone.
 
   The rename ops - :rename_table, :rename_column, :rename_index, :rename_enum_type -
   render their one-statement forms, and :widen_to_many moves the reference values of a
@@ -584,7 +589,14 @@ defmodule Hologram.DB.DDL do
   # applier's tail, run after their file commits, and the migrator's index repair runs its
   # own on the migration lock's session, rather than this being a property of the statement.
   def statements(%{op: :create_index} = op) do
-    columns = Enum.map_join(op.columns, ", ", &Mapper.quote_identifier/1)
+    nulls_first = op[:nulls_first] || []
+
+    columns =
+      Enum.map_join(op.columns, ", ", fn column ->
+        nulls_first_sql = if column in nulls_first, do: " NULLS FIRST", else: ""
+        Mapper.quote_identifier(column) <> nulls_first_sql
+      end)
+
     unique_sql = if op.unique, do: "UNIQUE ", else: ""
     nulls_sql = if op.nulls_distinct, do: "", else: " NULLS NOT DISTINCT"
     concurrently_sql = if op[:concurrently], do: "CONCURRENTLY ", else: ""
@@ -618,7 +630,20 @@ defmodule Hologram.DB.DDL do
   end
 
   def statements(%{op: :drop_column} = op) do
-    ["ALTER TABLE #{qualified(op.table)} DROP COLUMN #{Mapper.quote_identifier(op.column)}"]
+    drop_statement =
+      "ALTER TABLE #{qualified(op.table)} DROP COLUMN #{Mapper.quote_identifier(op.column)}"
+
+    if op[:revisions] do
+      key = literal(op.column)
+
+      [
+        ~s|UPDATE #{qualified(op.table)} SET "$revisions" = "$revisions" - #{key} | <>
+          ~s|WHERE "$revisions" ? #{key}|,
+        drop_statement
+      ]
+    else
+      [drop_statement]
+    end
   end
 
   def statements(%{op: :drop_enum_type} = op) do
@@ -680,11 +705,23 @@ defmodule Hologram.DB.DDL do
   end
 
   def statements(%{op: :rename_column} = op) do
-    [
+    rename_statement =
       "ALTER TABLE #{qualified(op.table)} " <>
         "RENAME COLUMN #{Mapper.quote_identifier(op.from)} " <>
         "TO #{Mapper.quote_identifier(op.to)}"
-    ]
+
+    if op[:revisions] do
+      from = literal(op.from)
+
+      [
+        rename_statement,
+        ~s|UPDATE #{qualified(op.table)} SET "$revisions" = ("$revisions" - #{from}) | <>
+          ~s/|| jsonb_build_object(#{literal(op.to)}, "$revisions" -> #{from}) / <>
+          ~s|WHERE "$revisions" ? #{from}|
+      ]
+    else
+      [rename_statement]
+    end
   end
 
   def statements(%{op: :rename_enum_type} = op) do

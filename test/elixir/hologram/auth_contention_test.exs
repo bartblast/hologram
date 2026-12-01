@@ -15,10 +15,13 @@ defmodule Hologram.AuthContentionTest do
   #
   # Every other write under an acting user reads the grants its policy rests on through the same
   # hold, wherever the policy reads them - a role on the row, on its whole type, or on a related
-  # row - and a create evaluates inside the transaction its insert runs in. Such a write is parked
-  # on the parent row it names: a third session holds that row FOR UPDATE, and the write's foreign
-  # key check, which share-locks the row it references, waits there - past the evaluation, before
-  # the write.
+  # row - and a create evaluates inside the transaction its insert runs in. An update is parked on
+  # the parent row it moves the row to: a third session holds that row FOR UPDATE, and the update's
+  # foreign key check, which share-locks the row it references, waits there - past the evaluation,
+  # before the write. A create key-share-locks every row it references before it evaluates, so a
+  # held parent would park it too early. It is parked on its own id instead: a third session inserts
+  # a row under that id and holds it uncommitted, and the create's insert waits on it - past the
+  # evaluation, before the write - and lands once the third session rolls back.
   #
   # A delegated write reads the related row its `via:` rule hands the question to, and holds that
   # row the same way, every hop of a chain - a trusted change to it waits for the write to commit.
@@ -78,6 +81,7 @@ defmodule Hologram.AuthContentionTest do
   # A browser's batch carrying the given writes, as the wire carries it.
   defp batch(writes) do
     %{
+      "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
       "model_hash" => Model.hash(),
       "replica_id" => Entity.generate_id(),
@@ -133,6 +137,19 @@ defmodule Hologram.AuthContentionTest do
       |> Module14.new()
       |> DB.create!()
     end)
+  end
+
+  # The insert of the given row, rolled back once the test lets go.
+  defp hold_rolled_back_insert(entity, test_pid) do
+    fn ->
+      DB.create!(entity)
+
+      send(test_pid, :holding)
+
+      receive do
+        :release -> Connection.rollback(:released)
+      end
+    end
   end
 
   # A gated write crossing a batch that revokes its actor's role. The gated write under alice parks
@@ -354,6 +371,17 @@ defmodule Hologram.AuthContentionTest do
     end)
   end
 
+  # A third session inserting a row under the id of the row a create is about to insert, holding it
+  # uncommitted until the test lets go and then rolling it back - so the create's insert parks on
+  # it, past its evaluation, and then lands. It answers {:error, :released}.
+  defp start_insert_holder(scratch_opts, entity, test_pid) do
+    Task.async(fn ->
+      on_own_session(scratch_opts, fn ->
+        Connection.transaction(hold_rolled_back_insert(entity, test_pid))
+      end)
+    end)
+  end
+
   # A write under the acting user resting on a set, on a session of its own and inside a transaction
   # the test holds open: it sends {:resting, result} once the write has run, and commits when the
   # test lets it, answering {:ok, result}.
@@ -373,8 +401,9 @@ defmodule Hologram.AuthContentionTest do
     end)
   end
 
-  # A third session holding a row FOR UPDATE, so that a write naming it parks on its foreign key
-  # check - after its evaluation, before its row lands.
+  # A third session holding a row FOR UPDATE, so that a write reaching for it parks there - an
+  # update moving a row to it on its foreign key check, after its evaluation, before its write
+  # lands.
   defp start_row_holder(scratch_opts, row, test_pid) do
     lock = fn -> EntityOperations.get(row.__struct__, row.id, lock: :update) end
 
@@ -647,7 +676,7 @@ defmodule Hologram.AuthContentionTest do
     # Module40's :create is granted by :editor on the whole type.
     entity = Module40.new(%{parent_id: parent.id})
 
-    holder = start_row_holder(scratch_opts, parent, self())
+    holder = start_insert_holder(scratch_opts, entity, self())
     assert_receive :holding, 5_000
 
     gated = start_gated_write(scratch_opts, alice, fn -> DB.create(entity) end)
@@ -658,7 +687,7 @@ defmodule Hologram.AuthContentionTest do
     wait_for_blocked_sessions(scratch_opts, 2)
 
     send(holder.pid, :release)
-    assert {:ok, :ok} = Task.await(holder)
+    assert {:error, :released} = Task.await(holder)
     entity_id = entity.id
     assert {:ok, %Module40{id: ^entity_id}} = Task.await(gated)
     assert Task.await(revoker) == :ok
@@ -712,7 +741,7 @@ defmodule Hologram.AuthContentionTest do
     # resource, which no gate reads.
     entity = Module40.new(%{parent_id: parent.id})
 
-    holder = start_row_holder(scratch_opts, parent, self())
+    holder = start_insert_holder(scratch_opts, entity, self())
     assert_receive :holding, 5_000
 
     gated = start_gated_write(scratch_opts, alice, fn -> DB.create(entity) end)
@@ -723,7 +752,7 @@ defmodule Hologram.AuthContentionTest do
     wait_for_blocked_sessions(scratch_opts, 2)
 
     send(holder.pid, :release)
-    assert {:ok, :ok} = Task.await(holder)
+    assert {:error, :released} = Task.await(holder)
     entity_id = entity.id
     assert {:ok, %Module40{id: ^entity_id}} = Task.await(gated)
     assert Task.await(revoker) == :ok
@@ -917,13 +946,13 @@ defmodule Hologram.AuthContentionTest do
     # Module40's :create is granted by :admin on the parent row, a grant a batch can revoke.
     entity = Module40.new(%{parent_id: parent.id})
 
-    # A create's first lock is its evaluation's share lock on alice's grant row, and its second the
-    # foreign key check's on the parent. The batch takes them the other way round: it updates the
-    # parent, then revokes alice's :admin on it. With the holder on the grant row, the create parks
-    # on its evaluation first and the batch's revocation queues behind it, its parent already
-    # locked. When the holder lets go the create evaluates, inserts and waits on the parent, and the
-    # batch waits on the create's share lock.
-    holder = start_row_holder(scratch_opts, alice_grant, self())
+    # A create's first lock is the key share lock it takes on the parent before it evaluates, and its
+    # second its evaluation's share lock on alice's grant row. The batch takes them the other way
+    # round: it revokes alice's :admin on the parent, then updates the parent. With the holder on the
+    # parent, the create parks on its key share lock first and the batch's update queues behind it,
+    # the grant row already locked. When the holder lets go the create takes the parent and waits on
+    # the grant row, and the batch waits on the create's key share lock.
+    holder = start_row_holder(scratch_opts, parent, self())
     assert_receive :holding, 5_000
 
     gated =
@@ -932,8 +961,8 @@ defmodule Hologram.AuthContentionTest do
     wait_for_blocked_sessions(scratch_opts, 1)
 
     writes = [
-      update_write(parent, %{"public" => true}),
-      revocation_write(alice.id, :admin, parent, alice_grant)
+      revocation_write(alice.id, :admin, parent, alice_grant),
+      update_write(parent, %{"public" => true})
     ]
 
     by_bob = start_batch(scratch_opts, bob, batch(writes))

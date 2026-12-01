@@ -53,11 +53,18 @@ import StringOrder from "./string_order.mjs";
 // take that rule - an ordering operator holds only for a number final here or shown - while an
 // equality judges the field as it reads. With nothing waiting it is the plain order.
 //
+// A sort puts null at the end, whether it is ascending or descending, as the database does. A row's
+// server_created_at or server_updated_at reading null is the exception: it is a write the server
+// hasn't confirmed, so a sort by one puts the row at the newest end - at the end when ascending, at
+// the start when descending - its id ordering it among such rows. On the server the two are never
+// null.
+//
 // What comes back is what the database holds, arranged - never boxed. A result row is a node
 // pairing the stored row with what the query included of it, which is the shape the boxing
 // boundary reads: entity structs are built from these, once per row, when a result leaves for
 // a template.
 const ORDERING_OPERATORS = ["<", "<=", ">", ">="];
+const SERVER_TIMESTAMPS = ["server_created_at", "server_updated_at"];
 
 export default class QueryKernel {
   // Runs the term over the database and returns what it evaluates to: nodes for a set, one node
@@ -237,15 +244,21 @@ export default class QueryKernel {
       : leftValue === rightValue;
   }
 
-  // Missing values are placed the way the database places them - last when ascending, first when
-  // descending - so a page reading its own rows shows them where the server put them.
+  // Missing values go at the end, whether the sort is ascending or descending, the way the database
+  // places them, so a page reading its own rows shows them where the server put them, and a
+  // descending sort taking the first few rows reads the highest values rather than the rows without
+  // one.
   static #compareKeys(left, right, name, direction, order) {
     const leftValue = left[name] ?? null;
     const rightValue = right[name] ?? null;
 
-    // An ordering key (see #sort) is never missing: its rank places what has no number.
+    // An ordering key (see #sort) is never missing: its rank places what has no value.
     if (Array.isArray(leftValue)) {
-      const result = QueryKernel.#compareOrderingKeys(leftValue, rightValue);
+      const result = QueryKernel.#compareOrderingKeys(
+        leftValue,
+        rightValue,
+        order,
+      );
 
       return direction === "desc" ? -result : result;
     }
@@ -255,9 +268,7 @@ export default class QueryKernel {
         return 0;
       }
 
-      const nullsLast = direction === "asc" ? 1 : -1;
-
-      return leftValue === null ? nullsLast : -nullsLast;
+      return leftValue === null ? 1 : -1;
     }
 
     const result = QueryKernel.#compareValues(left, right, name, order);
@@ -265,9 +276,13 @@ export default class QueryKernel {
     return direction === "desc" ? -result : result;
   }
 
+  // Two keys of one rank compare their second places: a value by the field's order when it has
+  // one, as a server timestamp does, and anything else - a number, an id standing in for one - as
+  // it is.
   static #compareOrderingKeys(
     [leftRank, leftNumber],
     [rightRank, rightNumber],
+    order,
   ) {
     if (leftRank !== rightRank) {
       return leftRank < rightRank ? -1 : 1;
@@ -275,6 +290,10 @@ export default class QueryKernel {
 
     if (leftNumber === null || rightNumber === null) {
       return 0;
+    }
+
+    if (leftRank === 0 && order) {
+      return order(leftNumber, rightNumber);
     }
 
     if (leftNumber < rightNumber) {
@@ -1019,8 +1038,18 @@ export default class QueryKernel {
         !Model.derivedField(entityType, name),
     );
 
+    const timestampNames = names.filter(
+      (name) =>
+        SERVER_TIMESTAMPS.includes(name) &&
+        !Model.derivedField(entityType, name),
+    );
+
     const views = rows.map((row) => {
-      if (derivedNames.length === 0 && sequenceNames.length === 0) {
+      if (
+        derivedNames.length === 0 &&
+        sequenceNames.length === 0 &&
+        timestampNames.length === 0
+      ) {
         return {row, view: row};
       }
 
@@ -1035,6 +1064,13 @@ export default class QueryKernel {
       for (const name of sequenceNames) {
         const key = LocalDatabase.orderingKey(entityType, row, name);
         view[name] = key[0] === 3 ? [3, row.id] : key;
+      }
+
+      // A server timestamp a row reads as null is one the server hasn't set yet, so the row goes at
+      // the newest end, with its id standing in among such rows the way it does for a number.
+      for (const name of timestampNames) {
+        const value = row[name] ?? null;
+        view[name] = value === null ? [1, row.id] : [0, value];
       }
 
       return {row, view};

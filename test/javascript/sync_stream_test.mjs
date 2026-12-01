@@ -79,6 +79,8 @@ describe("SyncStream", () => {
 
     globalThis.window = originalWindow;
 
+    Durability.writeId = null;
+
     SyncStream.awaitingIdentity = false;
     SyncStream.awaitingPair = false;
     SyncStream.followedTag = null;
@@ -107,8 +109,8 @@ describe("SyncStream", () => {
         protocol_version: 1,
       });
 
-    const resyncFrame = () =>
-      JSON.stringify({protocol_version: 1, reason: "retention"});
+    const resyncFrame = (reason = "retention") =>
+      JSON.stringify({protocol_version: 1, reason});
 
     const syncedFrame = () =>
       JSON.stringify({protocol_version: 1, scope: "all"});
@@ -151,6 +153,60 @@ describe("SyncStream", () => {
       Model.reset();
 
       delete globalThis.Hologram.sync;
+    });
+
+    // Rules changed only where the browser can't see keep their verdict keys, so a verdict held
+    // from before would grant what the server may now refuse.
+    it("forgets held verdicts on a resync for other rules until the refill sends the row again", () => {
+      LocalDatabase.putRow(TASK, {
+        id: "t1",
+        title: "sent again",
+        $verdicts: {"delete:aa": true},
+      });
+
+      LocalDatabase.putRow(TASK, {
+        id: "t2",
+        title: "not sent yet",
+        $verdicts: {"delete:aa": true},
+      });
+
+      eventSource.listeners.sync_resync({data: resyncFrame("policy_hash")});
+
+      assert.deepStrictEqual(LocalDatabase.baseRow(TASK, "t1"), {
+        id: "t1",
+        title: "sent again",
+      });
+
+      assert.deepStrictEqual(LocalDatabase.baseRow(TASK, "t2"), {
+        id: "t2",
+        title: "not sent yet",
+      });
+
+      eventSource.listeners.sync_deltas({
+        data: deltasFrame([
+          {id: "t1", title: "sent again", $verdicts: {"delete:aa": false}},
+        ]),
+      });
+
+      assert.deepStrictEqual(LocalDatabase.baseRow(TASK, "t1").$verdicts, {
+        "delete:aa": false,
+      });
+
+      assert.notProperty(LocalDatabase.baseRow(TASK, "t2"), "$verdicts");
+    });
+
+    it("keeps held verdicts on a resync for another reason", () => {
+      LocalDatabase.putRow(TASK, {
+        id: "t1",
+        title: "held",
+        $verdicts: {"delete:aa": true},
+      });
+
+      eventSource.listeners.sync_resync({data: resyncFrame()});
+
+      assert.deepStrictEqual(LocalDatabase.baseRow(TASK, "t1").$verdicts, {
+        "delete:aa": true,
+      });
     });
 
     // The base takes the server's copy and the pending edit still shows on top of it, which is
@@ -1182,6 +1238,19 @@ describe("SyncStream", () => {
       assert.equal(persisting.firstCall.args[1], "Nzc4LjA");
     });
 
+    // The marks the frame puts on this browser's own batches go down with its rows, onto the
+    // stored records, whether or not this tab still holds the batch.
+    it("writes the frame's landing with its rows", () => {
+      const persisting = sinon.stub(Durability, "persistFrame");
+
+      eventSource.listeners.sync_deltas({data: frame({applied_seq: 7})});
+
+      assert.deepStrictEqual(persisting.firstCall.args[4], {
+        appliedSeq: 7,
+        rowKeys: new Set([`${TASK} t1`]),
+      });
+    });
+
     // Mid-fill frames name no place, and the adapter leaves the stored one standing rather than
     // clearing it - so the null is passed on rather than filtered out here.
     it("passes a frame naming no place straight through", () => {
@@ -1548,6 +1617,7 @@ describe("SyncStream", () => {
       actor_entity_id: "entity-2",
       actor_user_id: "u2",
       identity_tag: "2.tag-2",
+      log_id: "log-1",
       user_row: {put_entity: {"MyApp.User": [{id: "entity-2"}]}},
     };
 
@@ -1581,6 +1651,7 @@ describe("SyncStream", () => {
         actorEntityId: "entity-2",
         actorUserId: "u2",
         identityTag: "2.tag-2",
+        logId: "log-1",
         userRow: frame.user_row,
       });
     });
@@ -1922,7 +1993,7 @@ describe("SyncStream", () => {
       }
     });
 
-    // The write endpoint refuses a batch built against another model.
+    // The write endpoint refuses a batch built against a model its history can't place.
     it("is true when the model stopped the tab", () => {
       SyncStream.stopReason = "model_hash";
 
@@ -2581,6 +2652,185 @@ describe("SyncStream", () => {
       assert.isNull(created(TASK, "t1"));
     });
 
+    describe("naming its log", () => {
+      const waiting = (type, id) => LocalDatabase.waitingNumbers(type, id);
+
+      // A row of the log held, with a number filed and one that waits.
+      const holdFromFirstLog = () => {
+        LocalDatabase.enterLog("log-1");
+        LocalDatabase.raiseFinal(1000);
+
+        LocalDatabase.putRow(
+          TASK,
+          LocalDatabase.holdNumbers(TASK, {
+            ...row("t1", 900),
+            server_updated_seq: 1005,
+          }),
+        );
+      };
+
+      for (const reason of ["policy_hash", "gap_too_large"]) {
+        it(`shows no number and drops the held ones when a refill comes from another log (${reason})`, () => {
+          holdFromFirstLog();
+
+          SyncStream.receiveFrame("sync_resync", {reason});
+
+          assert.equal(created(TASK, "t1"), 900);
+
+          SyncStream.receiveFrame("sync_deltas", {
+            ...chunk(TASK, [row("t2", 5)]),
+            log_id: "log-2",
+          });
+
+          assert.equal(LocalDatabase.logId(), "log-2");
+          assert.isNull(LocalDatabase.finalSeq());
+          assert.isNull(created(TASK, "t1"));
+          assert.isNull(waiting(TASK, "t1"));
+          assert.isNull(created(TASK, "t2"));
+
+          SyncStream.receiveFrame("synced", {
+            ...typeMarker(TASK, 10),
+            log_id: "log-2",
+          });
+
+          assert.equal(created(TASK, "t2"), 5);
+        });
+      }
+
+      it("keeps the point and the numbers when a refill comes from the same log", () => {
+        holdFromFirstLog();
+
+        SyncStream.receiveFrame("sync_resync", {reason: "gap_too_large"});
+
+        SyncStream.receiveFrame("sync_deltas", {
+          ...chunk(TASK, [row("t2", 5)]),
+          log_id: "log-1",
+        });
+
+        assert.equal(LocalDatabase.finalSeq(), 1000);
+        assert.equal(created(TASK, "t1"), 900);
+        assert.equal(waiting(TASK, "t1").numbers.server_updated_seq, 1005);
+        assert.equal(created(TASK, "t2"), 5);
+      });
+
+      it("keeps restored numbers when the stream goes on in the stored log", () => {
+        LocalDatabase.restore(
+          [
+            {
+              facts: {},
+              id: "t1",
+              row: row("t1", 8),
+              type: TASK,
+              waiting: {numbers: {server_updated_seq: 15}, own: false},
+            },
+          ],
+          10,
+          "Nzc4LjA",
+          true,
+          "log-1",
+        );
+
+        SyncStream.receiveFrame("sync_deltas", {
+          ...chunk(TASK, [row("t2", 12)]),
+          log_id: "log-1",
+        });
+
+        assert.equal(LocalDatabase.finalSeq(), 10);
+        assert.equal(created(TASK, "t1"), 8);
+        assert.equal(waiting(TASK, "t1").numbers.server_updated_seq, 15);
+      });
+
+      for (const [event, frame] of [
+        ["sync_deltas", chunk(TASK, [row("t2", 5)])],
+        ["synced", allMarker(null)],
+      ]) {
+        it(`keeps the log, the point and the numbers for a frame naming no log (${event})`, () => {
+          holdFromFirstLog();
+
+          SyncStream.receiveFrame(event, frame);
+
+          assert.equal(LocalDatabase.logId(), "log-1");
+          assert.equal(LocalDatabase.finalSeq(), 1000);
+          assert.equal(created(TASK, "t1"), 900);
+          assert.equal(waiting(TASK, "t1").numbers.server_updated_seq, 1005);
+        });
+      }
+
+      for (const reason of ["retention", "cursor"]) {
+        it(`enters the log a refill names after the held one was forgotten (${reason})`, () => {
+          holdFromFirstLog();
+
+          SyncStream.receiveFrame("sync_resync", {reason});
+
+          SyncStream.receiveFrame("sync_deltas", {
+            ...chunk(TASK, [row("t2", 5)]),
+            log_id: "log-2",
+          });
+
+          assert.isNull(created(TASK, "t1"));
+
+          SyncStream.receiveFrame("synced", {
+            ...typeMarker(TASK, 10),
+            log_id: "log-2",
+          });
+
+          assert.equal(LocalDatabase.logId(), "log-2");
+          assert.equal(created(TASK, "t2"), 5);
+        });
+      }
+
+      for (const [event, frame] of [
+        ["sync_deltas", chunk(TASK, [row("t2", 5)])],
+        ["synced", allMarker(10)],
+      ]) {
+        it(`enters the log before the frame is stored (${event})`, () => {
+          LocalDatabase.enterLog("log-1");
+
+          const held = [];
+
+          sinon
+            .stub(Durability, "persistFrame")
+            .callsFake(() => held.push(LocalDatabase.logId()));
+
+          eventSource.listeners[event]({
+            data: JSON.stringify({
+              ...frame,
+              log_id: "log-2",
+              protocol_version: 1,
+            }),
+          });
+
+          assert.deepStrictEqual(held, ["log-2"]);
+        });
+      }
+
+      it("forgets the point and the numbers of another log in a tab that follows", () => {
+        holdFromFirstLog();
+
+        Tabs.receive({
+          event: "sync_deltas",
+          frame: {...chunk(TASK, [row("t2", 5)]), log_id: "log-2"},
+          kind: "frame",
+        });
+
+        assert.equal(LocalDatabase.logId(), "log-2");
+        assert.isNull(LocalDatabase.finalSeq());
+        assert.isNull(created(TASK, "t1"));
+        assert.isNull(created(TASK, "t2"));
+      });
+
+      it("takes the point of a marker naming another log in place of the one held", () => {
+        holdFromFirstLog();
+
+        SyncStream.receiveFrame("synced", {...allMarker(60), log_id: "log-2"});
+
+        assert.equal(LocalDatabase.logId(), "log-2");
+        assert.equal(LocalDatabase.finalSeq(), 60);
+        assert.isNull(created(TASK, "t1"));
+        assert.isNull(waiting(TASK, "t1"));
+      });
+    });
+
     // A follower is handed the leader's frames, and has to hold back what the leader does.
     it("holds the same numbers back in a tab that follows", () => {
       const relay = (event, frame) =>
@@ -2619,7 +2869,25 @@ describe("SyncStream", () => {
         event: "sync_deltas",
         frame: JSON.parse(frame()),
         kind: "frame",
+        writeId: Durability.writeId,
       });
+
+      assert.isString(Durability.writeId);
+    });
+
+    it("names the write a completeness marker was stored under", () => {
+      const posting = sinon.stub(Tabs, "post");
+
+      eventSource.listeners.synced({
+        data: JSON.stringify({
+          cursor: "Nzc4LjA",
+          protocol_version: 1,
+          scope: "all",
+        }),
+      });
+
+      assert.isString(Durability.writeId);
+      assert.equal(posting.firstCall.args[0].writeId, Durability.writeId);
     });
 
     // The order is the whole reason a tab joining the group cannot miss a frame: the message goes
@@ -2674,6 +2942,8 @@ describe("SyncStream", () => {
     });
 
     it("hands over a completeness marker, a resync, a stale-bundle notice and the rules too", () => {
+      Durability.writeId = "write-1";
+
       globalThis.Hologram.sync = {model: {}, policyHash: "0123456789abcdef"};
 
       const posting = sinon.stub(Tabs, "post");
@@ -2720,6 +2990,11 @@ describe("SyncStream", () => {
       assert.isNull(posting.args[1][1]);
       assert.isNull(posting.args[2][1]);
       assert.isNull(posting.args[3][1]);
+
+      // And none of them names a write.
+      posting.args.forEach(([message]) =>
+        assert.notProperty(message, "writeId"),
+      );
     });
   });
 });

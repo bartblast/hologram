@@ -188,12 +188,21 @@ defmodule Hologram.DB.Schema do
     end)
   end
 
+  # A column of a table that keeps its revisions column takes its revision key with it, so a
+  # member added again under the same name starts from no revision.
   defp column_drop_ops(table, actual_columns, target_columns) do
+    revisions? =
+      Map.has_key?(actual_columns, "$revisions") and Map.has_key?(target_columns, "$revisions")
+
     actual_columns
     |> Map.keys()
     |> Enum.reject(&Map.has_key?(target_columns, &1))
     |> Enum.sort()
-    |> Enum.map(&%{op: :drop_column, table: table, column: &1})
+    |> Enum.map(fn column ->
+      op = %{op: :drop_column, table: table, column: column}
+
+      if revisions?, do: Map.put(op, :revisions, true), else: op
+    end)
   end
 
   defp column_ops(actual_tables, target_tables) do
@@ -281,7 +290,7 @@ defmodule Hologram.DB.Schema do
 
   # The role grant store's user references never rewrite rows: a cascade or set-null fired
   # by the database would change synced rows without an oplog event, stranding stale grants
-  # on clients - deleting a user revokes their grants through the framework path instead.
+  # on clients - the framework refuses to delete a user instead.
   defp delete_action(Hologram.Auth.RoleGrant), do: :no_action
 
   defp delete_action(_entity_type), do: :restrict
@@ -431,14 +440,9 @@ defmodule Hologram.DB.Schema do
       actual_definition.indexes[name] == target_index
     end)
     |> Enum.map(fn {name, target_index} ->
-      %{
-        op: :create_index,
-        table: table,
-        index: name,
-        columns: target_index.columns,
-        nulls_distinct: target_index.nulls_distinct,
-        unique: target_index.unique
-      }
+      target_index
+      |> Map.take([:columns, :nulls_distinct, :nulls_first, :unique])
+      |> Map.merge(%{op: :create_index, table: table, index: name})
     end)
   end
 

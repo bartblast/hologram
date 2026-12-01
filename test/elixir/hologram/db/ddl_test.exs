@@ -658,6 +658,23 @@ defmodule Hologram.DB.DDLTest do
              ]
     end
 
+    test "renders NULLS FIRST after each column the op lists as nulls-first" do
+      op = %{
+        op: :create_index,
+        table: "task",
+        index: "task_project_id_score_rank_$idx",
+        columns: ["project_id", "score", "rank"],
+        nulls_distinct: true,
+        nulls_first: ["score", "rank"],
+        unique: false
+      }
+
+      assert statements(op) == [
+               ~s(CREATE INDEX "task_project_id_score_rank_$idx" ) <>
+                 ~s{ON "hologram_data"."task" ("project_id", "score" NULLS FIRST, "rank" NULLS FIRST)}
+             ]
+    end
+
     test "renders unique indexes comparing nulls as values" do
       op = %{
         op: :create_index,
@@ -774,6 +791,16 @@ defmodule Hologram.DB.DDLTest do
       op = %{op: :drop_column, table: "task", column: "name"}
 
       assert statements(op) == [~s(ALTER TABLE "hologram_data"."task" DROP COLUMN "name")]
+    end
+
+    test "removes the column's revision key first when the op carries revisions" do
+      op = %{op: :drop_column, table: "task", column: "name", revisions: true}
+
+      assert statements(op) == [
+               ~s|UPDATE "hologram_data"."task" SET "$revisions" = "$revisions" - 'name' | <>
+                 ~s|WHERE "$revisions" ? 'name'|,
+               ~s(ALTER TABLE "hologram_data"."task" DROP COLUMN "name")
+             ]
     end
   end
 
@@ -994,6 +1021,17 @@ defmodule Hologram.DB.DDLTest do
 
       assert statements(op) == [
                ~s(ALTER TABLE "hologram_data"."task" RENAME COLUMN "name" TO "title")
+             ]
+    end
+
+    test "moves the column's revision key after when the op carries revisions" do
+      op = %{op: :rename_column, table: "task", from: "name", to: "title", revisions: true}
+
+      assert statements(op) == [
+               ~s(ALTER TABLE "hologram_data"."task" RENAME COLUMN "name" TO "title"),
+               ~s|UPDATE "hologram_data"."task" SET "$revisions" = ("$revisions" - 'name') | <>
+                 ~s/|| jsonb_build_object('title', "$revisions" -> 'name') / <>
+                 ~s|WHERE "$revisions" ? 'name'|
              ]
     end
   end

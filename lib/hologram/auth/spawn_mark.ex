@@ -12,6 +12,10 @@ defmodule Hologram.Auth.SpawnMark do
   # is all it can read. It can't live in the process dictionary: Bandit clears that between the
   # requests of a keep-alive connection.
   #
+  # A process evaluating a template or a derived function also holds monotonic_timestamp, so a
+  # process it starts counts as rendering for its whole life. set_on_spawn is what passes it on, so
+  # only what a marked process starts inherits it.
+  #
   # The trace session has no event flags, so the tracer never receives a message, and being a
   # session of its own, it neither sees nor disturbs an app's own tracing.
   #
@@ -20,11 +24,16 @@ defmodule Hologram.Auth.SpawnMark do
   # unmarked. Processes already running when that happens lose their mark, and what a request
   # already in flight starts afterwards, plain or through a supervisor, carries none. That's why
   # this process is supervised apart from the database unit, whose restarts would otherwise take it
-  # down.
+  # down. Marks are then lost only when this process ends, like when it's killed or stopped, or the
+  # Hologram app is stopped and started by hand while requests run, since a restart storm past
+  # Hologram.Supervisor's intensity stops the database too.
 
   use GenServer
 
+  require Logger
+
   @mark_flag :set_on_spawn
+  @rendering_flag :monotonic_timestamp
   @served_flag :timestamp
   @session_key {__MODULE__, :trace_session}
 
@@ -72,6 +81,37 @@ defmodule Hologram.Auth.SpawnMark do
     end
 
     :ok
+  end
+
+  @doc """
+  Sets or clears the calling process' rendering flag, which the processes it starts from then on
+  inherit while it holds the mark. Doesn't check that a set took: the rendering process itself
+  relies on its process dictionary, and the flag is only for what it starts.
+  """
+  @spec put_rendering(boolean, :trace.session() | nil) :: :ok
+  def put_rendering(rendering?, session \\ trace_session())
+
+  def put_rendering(_rendering?, nil), do: :ok
+
+  def put_rendering(rendering?, session) do
+    :trace.process(session, self(), rendering?, [@rendering_flag])
+
+    :ok
+  end
+
+  @doc """
+  Returns true when the calling process holds the rendering flag, set by itself or inherited. An
+  app with no data model runs no trace session, so it's false there.
+  """
+  @spec rendering?(:trace.session() | nil) :: boolean
+  def rendering?(session \\ trace_session())
+
+  def rendering?(nil), do: false
+
+  def rendering?(session) do
+    {:flags, flags} = :trace.info(session, self(), :flags)
+
+    @rendering_flag in flags
   end
 
   @doc """
@@ -131,10 +171,29 @@ defmodule Hologram.Auth.SpawnMark do
   # tracer and refuses until the restart replaces it, rather than finding no session and passing.
   @impl GenServer
   def init(nil) do
+    # Only a supervisor's restart finds a handle, since an app's start forgets it first.
+    if trace_session() != nil do
+      Logger.warning(
+        "Hologram.Auth.SpawnMark restarted, so requests running at that moment may have lost their marks, and work they start from now on runs as server code"
+      )
+    end
+
     session = :trace.session_create(__MODULE__, self(), [])
     :persistent_term.put(@session_key, session)
 
     {:ok, session}
+  end
+
+  # The default callbacks raise on a message they don't know, and a raise here would clear every
+  # process' mark.
+  @impl GenServer
+  def handle_call(_message, _from, session) do
+    {:reply, {:error, :unknown_call}, session}
+  end
+
+  @impl GenServer
+  def handle_cast(_message, session) do
+    {:noreply, session}
   end
 
   defp trace_session do

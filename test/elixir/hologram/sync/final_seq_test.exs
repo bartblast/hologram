@@ -5,6 +5,10 @@ defmodule Hologram.Sync.FinalSeqTest do
   import Hologram.Sync.FinalSeq
 
   alias Hologram.DB.Connection
+  alias Hologram.Sync.FinalSeq
+
+  @log_id "0123456789abcdef0123456789abcdef"
+  @other_log_id "fedcba9876543210fedcba9876543210"
 
   # Runs the function in a process of its own marked as a test's sandbox, as the database case
   # marks the test process.
@@ -19,7 +23,9 @@ defmodule Hologram.Sync.FinalSeqTest do
 
   setup do
     published_before = current()
-    on_exit(fn -> publish(published_before) end)
+    log_id_before = log_id()
+
+    on_exit(fn -> publish(published_before, log_id_before) end)
   end
 
   describe "all_final/0" do
@@ -60,6 +66,51 @@ defmodule Hologram.Sync.FinalSeqTest do
     end
   end
 
+  describe "log_id/0" do
+    test "returns the published log id" do
+      :ok = publish(4_216, @log_id)
+
+      assert log_id() == @log_id
+    end
+
+    test "returns the published log id in every process" do
+      :ok = publish(4_216, @log_id)
+
+      task = Task.async(fn -> log_id() end)
+
+      assert Task.await(task) == @log_id
+    end
+
+    test "returns nil when nothing was published" do
+      :persistent_term.erase({FinalSeq, :published})
+
+      assert log_id() == nil
+      assert current() == 0
+    end
+
+    test "returns the pinned log id while a pin is set" do
+      :ok = publish(4_216, @log_id)
+
+      assert with_pinned(17, @other_log_id, fn -> log_id() end) == @other_log_id
+    end
+
+    test "returns nil while a pin with no log id is set" do
+      :ok = publish(4_216, @log_id)
+
+      assert with_pinned(17, fn -> log_id() end) == nil
+    end
+
+    test "returns nil in a test's sandbox" do
+      :ok = publish(4_216, @log_id)
+
+      assert sandboxed(fn -> log_id() end) == nil
+    end
+
+    test "returns the pinned log id in a test's sandbox" do
+      assert sandboxed(fn -> with_pinned(17, @log_id, fn -> log_id() end) end) == @log_id
+    end
+  end
+
   describe "publish/1" do
     test "replaces the published limit" do
       :ok = publish(4_216)
@@ -74,6 +125,70 @@ defmodule Hologram.Sync.FinalSeqTest do
 
       assert current() == 0
     end
+
+    test "keeps the published log id" do
+      :ok = publish(4_216, @log_id)
+      :ok = publish(4_217)
+
+      assert current() == 4_217
+      assert log_id() == @log_id
+    end
+
+    test "publishes no log id when nothing was published" do
+      :persistent_term.erase({FinalSeq, :published})
+
+      :ok = publish(4_216)
+
+      assert current() == 4_216
+      assert log_id() == nil
+    end
+  end
+
+  describe "publish/2" do
+    test "publishes the limit with its log id" do
+      :ok = publish(4_216, @log_id)
+
+      assert {current(), log_id()} == {4_216, @log_id}
+    end
+
+    test "moves the limit in the same log" do
+      :ok = publish(4_216, @log_id)
+      :ok = publish(4_217, @log_id)
+
+      assert {current(), log_id()} == {4_217, @log_id}
+    end
+
+    test "replaces both with another log's" do
+      :ok = publish(4_216, @log_id)
+      :ok = publish(17, @other_log_id)
+
+      assert {current(), log_id()} == {17, @other_log_id}
+    end
+
+    test "leaves the limit of the log before in its own cell" do
+      :ok = publish(4_216, @log_id)
+      {ref, @log_id} = :persistent_term.get({FinalSeq, :published})
+
+      :ok = publish(17, @other_log_id)
+
+      assert :atomics.get(ref, 1) == 4_216
+    end
+
+    test "publishes nothing final with no log id" do
+      :ok = publish(4_216, @log_id)
+      :ok = publish(0, nil)
+
+      assert {current(), log_id()} == {0, nil}
+    end
+  end
+
+  describe "published/0" do
+    test "returns the published limit with no pin or sandbox in the way" do
+      :ok = publish(4_216, @log_id)
+
+      assert with_pinned(17, fn -> published() end) == 4_216
+      assert sandboxed(fn -> published() end) == 4_216
+    end
   end
 
   describe "with_pinned/1" do
@@ -84,6 +199,19 @@ defmodule Hologram.Sync.FinalSeqTest do
                :ok = publish(4_217)
                current()
              end) == 4_216
+    end
+
+    test "pins the log id published when it starts" do
+      :ok = publish(4_216, @log_id)
+
+      assert with_pinned(fn ->
+               :ok = publish(17, @other_log_id)
+               {current(), log_id()}
+             end) == {4_216, @log_id}
+    end
+
+    test "keeps the log id of a pin already set" do
+      assert with_pinned(17, @log_id, fn -> with_pinned(fn -> log_id() end) end) == @log_id
     end
 
     test "keeps a pin already set" do
@@ -119,6 +247,29 @@ defmodule Hologram.Sync.FinalSeqTest do
       assert_raise RuntimeError, fn -> with_pinned(17, fn -> raise "failed" end) end
 
       assert current() == 4_216
+    end
+  end
+
+  describe "with_pinned/3" do
+    test "returns what the function returns" do
+      assert with_pinned(17, @log_id, fn -> :done end) == :done
+    end
+
+    test "restores the pin it replaced once the function returns" do
+      assert with_pinned(17, @log_id, fn ->
+               with_pinned(18, @other_log_id, fn -> :done end)
+               {current(), log_id()}
+             end) == {17, @log_id}
+    end
+
+    test "restores the published pair once the function raises" do
+      :ok = publish(4_216, @log_id)
+
+      assert_raise RuntimeError, fn ->
+        with_pinned(17, @other_log_id, fn -> raise "failed" end)
+      end
+
+      assert {current(), log_id()} == {4_216, @log_id}
     end
   end
 end

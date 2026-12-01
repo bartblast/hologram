@@ -19,16 +19,24 @@ defmodule Hologram.Migration do
   14 UTC timestamp digits like `20260813091500.ex`, and the module name ends in `V` followed
   by the same digits. The build refuses a migration module that breaks any of these.
 
-  The module's `__hologram_migration__/0` returns the version, the file path, and the ops
-  as a plain list of op maps: each flat op produces one map, and each entity block one map
-  per member op. Every op map carries :op, :line, and the op's payload. Entity types are
-  referenced by fully-qualified module name as spelled at that point in history - the name
-  stays a valid reference after the module is renamed or deleted.
+  The module's `__hologram_migration__/0` returns the version, the file path, the file's text -
+  nil when the build couldn't read it as text a database can hold - and the ops as a plain list
+  of op maps: each flat op produces one map, and each entity block one map per member op. Every
+  op map carries :op, :line, and the op's payload. Entity types are referenced by
+  fully-qualified module name as spelled at that point in history - the name stays a valid
+  reference after the module is renamed or deleted.
+
+  Once a database has run a migration, its file stays as it is: that database never runs it
+  again, so an edit would reach only the databases that haven't run it yet. The database keeps
+  the ops and the file's text, and each boot warns of an applied migration whose file no longer
+  matches them or is gone. Comments, docs, specs and types may change, and so may the layout,
+  as `mix format` changes it.
 
   Ops are declarations, recorded where they are written: aliases in an op resolve at that
   line, and an op inside an `if`, a comprehension or other module-body code is recorded
-  regardless of it, and cannot read the module body's variables. Op arguments may call the
-  module's own functions and guards, though not its other macros, and may read its
+  regardless of it, and cannot read the module body's variables - a field is named by its atom,
+  like `delete_attribute :status`, and a bare name where an op takes one is refused. Op arguments
+  may call the module's own functions and guards, though not its other macros, and may read its
   attributes, an attribute read giving the value it holds at the op's line. In `backfill:`
   such a call or read is pinned, like `^my_fun()` or `^@x`, since a bare name there is a
   field of the row.
@@ -272,6 +280,7 @@ defmodule Hologram.Migration do
   field it names, and stands in the way of deleting one - the file deletes the key first.
   """
 
+  alias Hologram.DB.TermCodec
   alias Hologram.Migration.CallCheck
   alias Hologram.Migration.FieldAccess
   alias Hologram.Migration.FieldAccess.Definitions
@@ -281,6 +290,25 @@ defmodule Hologram.Migration do
 
   # A migration module's file name is its version - 14 UTC timestamp digits, nothing else.
   @file_name_regex ~r/^\d{14}\.ex$/
+
+  # The arguments of each member op that name a field, by position, and the ops whose first
+  # argument is a list of field names.
+  @field_name_positions %{
+    add_attribute: [0],
+    add_enum_value: [0],
+    add_relationship: [0],
+    change_attribute: [0],
+    change_relationship: [0],
+    delete_attribute: [0],
+    delete_enum_value: [0],
+    delete_relationship: [0],
+    rename_attribute: [0, 1],
+    rename_enum_value: [0],
+    rename_relationship: [0, 1],
+    reorder_enum_values: [0]
+  }
+
+  @field_list_ops [:add_unique, :delete_unique]
 
   @ops_attribute :__hologram_migration_ops__
 
@@ -439,13 +467,19 @@ defmodule Hologram.Migration do
 
     version = Path.basename(env.file, ".ex")
     path = Path.relative_to_cwd(env.file)
+    source = read_source(env.file)
 
     quote do
       unquote_splicing(functions)
 
       @doc false
       def __hologram_migration__ do
-        %{version: unquote(version), path: unquote(path), ops: List.flatten(unquote(ops))}
+        %{
+          version: unquote(version),
+          path: unquote(path),
+          ops: List.flatten(unquote(ops)),
+          source: unquote(source)
+        }
       end
     end
   end
@@ -463,6 +497,7 @@ defmodule Hologram.Migration do
     backfill_functions = Module.get_attribute(env.module, @backfill_functions_attribute)
 
     Value.validate_ops!(migration.ops, migration.path, env.module, backfill_functions)
+    validate_storable!(migration.ops, migration.path)
     Loader.verify_rename_order!(migration.ops, migration.path)
     Loader.validate_resolved!([migration], build_env())
   end
@@ -497,7 +532,11 @@ defmodule Hologram.Migration do
 
     block
     |> block_statements()
-    |> Enum.map(&member_op(&1, entity_type, __CALLER__))
+    |> Enum.map(
+      &(&1
+        |> refuse_bare_field_names!(__CALLER__)
+        |> member_op(entity_type, __CALLER__))
+    )
     |> register(__CALLER__)
   end
 
@@ -552,7 +591,11 @@ defmodule Hologram.Migration do
     member_ops =
       block
       |> block_statements()
-      |> Enum.map(&member_op(&1, entity_type, __CALLER__))
+      |> Enum.map(
+        &(&1
+          |> refuse_bare_field_names!(__CALLER__)
+          |> member_op(entity_type, __CALLER__))
+      )
 
     register([create_op | member_ops], __CALLER__)
   end
@@ -1201,6 +1244,47 @@ defmodule Hologram.Migration do
           "entity blocks contain only member ops"
   end
 
+  # An op can't read the module body's variables, so a bare name where it takes a field name is
+  # always the field's atom written without its colon - refused with the atom, rather than left to
+  # Elixir's undefined variable error. Located at the bare name.
+  defp refuse_bare_field_names!({op, _meta, args} = statement, caller) when is_list(args) do
+    names =
+      cond do
+        op in @field_list_ops and match?([fields] when is_list(fields), args) ->
+          hd(args)
+
+        Map.has_key?(@field_name_positions, op) ->
+          @field_name_positions
+          |> Map.fetch!(op)
+          |> Enum.flat_map(&Enum.slice(args, &1, 1))
+
+        true ->
+          []
+      end
+
+    Enum.each(names, fn
+      {name, meta, context} when is_atom(name) and is_atom(context) ->
+        if not special_form_name?(name) do
+          raise Hologram.CompileError,
+            message: "#{op} names a field with an atom, got: #{name} - write #{inspect(name)}",
+            file: caller.file,
+            line: statement_line(meta, caller)
+        end
+
+      _name ->
+        :ok
+    end)
+
+    statement
+  end
+
+  defp refuse_bare_field_names!(statement, _caller), do: statement
+
+  defp special_form_name?(name) do
+    name_string = Atom.to_string(name)
+    String.starts_with?(name_string, "__") and String.ends_with?(name_string, "__")
+  end
+
   defp module_body?(caller) do
     caller.module != nil and caller.function == nil
   end
@@ -1216,6 +1300,18 @@ defmodule Hologram.Migration do
     Module.put_attribute(caller.module, @fn_backfills_attribute, {index, reading})
 
     {:__hologram_fn_backfill__, [], [index, Value.fn_value(reading), reading.body]}
+  end
+
+  # The text of the migration's file, which the database keeps once the migration is applied. A
+  # compile of code that is in no file has none. A NUL, which Elixir takes in a literal, PostgreSQL
+  # refuses in text, so the deploy would fail on it.
+  defp read_source(file) do
+    with {:ok, text} <- File.read(file),
+         true <- String.valid?(text) and not String.contains?(text, <<0>>) do
+      text
+    else
+      _unreadable -> nil
+    end
   end
 
   # The function an op is compiled into splices in the code an unquote outside a quote returns, so
@@ -1565,6 +1661,28 @@ defmodule Hologram.Migration do
             "op would record nil for it - ops are recorded wherever they are written, so " <>
             "write them outside if, case and the like:\n" <> lines
     end
+  end
+
+  # What the database couldn't keep of an op fails the build here, rather than the deploy that
+  # applies it. A struct built by hand with fields its type doesn't take raises what reading them
+  # raises.
+  defp validate_storable!(ops, file) do
+    Enum.each(ops, fn op ->
+      try do
+        TermCodec.encode(op)
+      rescue
+        error ->
+          reraise Hologram.CompileError,
+                  [
+                    message:
+                      "an op holds a value that can't be stored in the database - " <>
+                        Exception.message(error),
+                    file: file,
+                    line: op.line
+                  ],
+                  __STACKTRACE__
+      end
+    end)
   end
 
   # A fn's body is judged on its own once it's known to be Elixir - inside query(...) its calls are

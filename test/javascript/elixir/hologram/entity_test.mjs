@@ -270,6 +270,23 @@ describe("Elixir_Hologram_Entity", () => {
 
   const structField = field;
 
+  // A default the model would hold of DOC's server-only attribute, as a build before it was left
+  // out of the model baked it.
+  const putServerOnlyDefault = () => {
+    globalThis.Hologram.sync.model[DOC].defaults = {
+      api_token: Type.bitstring("token-default"),
+    };
+
+    Model.reset();
+  };
+
+  // A constraint the model would hold of DOC's server-only attribute, as a build before it was left
+  // out of the model baked it.
+  const putServerOnlyConstraint = () => {
+    globalThis.Hologram.sync.model[DOC].constraints.api_token = {max_length: 3};
+    Model.reset();
+  };
+
   describe("generate_id/0", () => {
     it("returns a boxed entity id of 22 base62 characters", () => {
       const result = Elixir_Hologram_Entity["generate_id/0"]();
@@ -384,6 +401,22 @@ describe("Elixir_Hologram_Entity", () => {
         );
       });
 
+      it("holds the sentinel for a server-only attribute", () => {
+        assert.deepEqual(
+          field(struct0(DOC), "api_token"),
+          Model.serverOnly("api_token"),
+        );
+      });
+
+      it("holds the sentinel for a server-only attribute the model has a default of", () => {
+        putServerOnlyDefault();
+
+        assert.deepEqual(
+          field(struct0(DOC), "api_token"),
+          Model.serverOnly("api_token"),
+        );
+      });
+
       it("holds the empty metadata", () => {
         assert.deepEqual(
           field(struct0(ACCOUNT), "__meta__"),
@@ -437,6 +470,28 @@ describe("Elixir_Hologram_Entity", () => {
         const values = Type.map([[Type.atom("public"), Type.boolean(true)]]);
 
         assert.deepEqual(field(struct1(ACCOUNT, values), "id"), Type.nil());
+      });
+
+      it("leaves a server-only attribute at its sentinel", () => {
+        putServerOnlyDefault();
+
+        const values = Type.map([[Type.atom("title"), Type.bitstring("x")]]);
+
+        assert.deepEqual(
+          field(struct1(DOC, values), "api_token"),
+          Model.serverOnly("api_token"),
+        );
+      });
+
+      it("keeps a given value of a server-only attribute", () => {
+        const values = Type.map([
+          [Type.atom("api_token"), Type.bitstring("secret")],
+        ]);
+
+        assert.deepEqual(
+          field(struct1(DOC, values), "api_token"),
+          Type.bitstring("secret"),
+        );
       });
 
       it("raises KeyError on an unknown key", () => {
@@ -550,6 +605,38 @@ describe("Elixir_Hologram_Entity", () => {
       assert.deepEqual(field(entity, "constructor"), Type.nil());
     });
 
+    // The server fills in the default or nil when it makes the row, so the browser's struct holds
+    // what a row from the server does.
+    it("holds the sentinel for an absent server-only attribute", () => {
+      const entity = newEntity(Type.alias(DOC));
+
+      assert.deepEqual(
+        field(entity, "api_token"),
+        Model.serverOnly("api_token"),
+      );
+    });
+
+    it("holds the sentinel for an absent server-only attribute the model has a default of", () => {
+      putServerOnlyDefault();
+
+      const entity = newEntity(Type.alias(DOC));
+
+      assert.deepEqual(
+        field(entity, "api_token"),
+        Model.serverOnly("api_token"),
+      );
+    });
+
+    it("keeps a given value of a server-only attribute", () => {
+      const values = Type.map([
+        [Type.atom("api_token"), Type.bitstring("secret")],
+      ]);
+
+      const entity = newEntityWithValues(Type.alias(DOC), values);
+
+      assert.deepEqual(field(entity, "api_token"), Type.bitstring("secret"));
+    });
+
     it("keeps given attribute values over declared defaults", () => {
       const values = Type.map([[Type.atom("public"), Type.boolean(true)]]);
       const entity = newEntityWithValues(Type.alias(ACCOUNT), values);
@@ -601,7 +688,7 @@ describe("Elixir_Hologram_Entity", () => {
       assert.deepEqual(field(job, "status"), Type.atom("queued"));
       assert.deepEqual(field(job, "actor_id"), Type.nil());
       assert.deepEqual(field(job, "attempt"), Type.integer(0));
-      assert.deepEqual(field(job, "error"), Type.nil());
+      assert.deepEqual(field(job, "error"), Model.serverOnly("error"));
       assert.deepEqual(field(job, "scheduled_at"), Type.nil());
     });
 
@@ -1080,9 +1167,6 @@ describe("Elixir_Hologram_Entity", () => {
       );
     });
 
-    // Ruled 2026-08-28: a sentinel is not a value that failed a check, it is the absence of this
-    // client's permission to see one, so it is passed over. What the client can still judge is a
-    // server-only attribute that is required and simply empty, which the case below pins.
     it("passes over a server-only value the client may not have", () => {
       const entity = doc();
       const sentinel = Type.struct(SERVER_ONLY, [
@@ -1101,15 +1185,57 @@ describe("Elixir_Hologram_Entity", () => {
       assert.deepEqual(validate(withSentinel), Type.atom("ok"));
     });
 
-    it("reports a required server-only attribute the struct leaves empty", () => {
+    it("reports the sentinel in an attribute that isn't server-only", () => {
       assert.deepEqual(
-        validate(doc({api_token: Type.nil()})),
+        validate(doc({title: Model.serverOnly("title")})),
         Type.tuple([
           Type.atom("error"),
           Type.map([
-            [Type.atom("api_token"), Type.list([Type.atom("required")])],
+            [
+              Type.atom("title"),
+              Type.list([Type.tuple([Type.atom("type"), Type.atom("string")])]),
+            ],
           ]),
         ]),
+      );
+    });
+
+    // The model carries no constraints of a server-only attribute, so only the server judges one.
+    it("passes over a server-only attribute the struct leaves empty", () => {
+      assert.deepEqual(validate(doc({api_token: Type.nil()})), Type.atom("ok"));
+    });
+
+    it("passes over a server-only attribute the struct doesn't have", () => {
+      const withoutToken = Type.map(
+        Object.values(doc().data).filter(([key]) => key.value !== "api_token"),
+      );
+
+      assert.deepEqual(validate(withoutToken), Type.atom("ok"));
+    });
+
+    it("passes over a server-only value of another type", () => {
+      assert.deepEqual(
+        validate(doc({api_token: Type.integer(1)})),
+        Type.atom("ok"),
+      );
+    });
+
+    it("passes over an undeclared value of a server-only enum", () => {
+      globalThis.Hologram.sync.model[DOC].serverOnly = ["state"];
+      Model.reset();
+
+      assert.deepEqual(
+        validate(doc({state: Type.atom("gone")})),
+        Type.atom("ok"),
+      );
+    });
+
+    it("passes over a server-only value failing a constraint the model has of it", () => {
+      putServerOnlyConstraint();
+
+      assert.deepEqual(
+        validate(doc({api_token: Type.bitstring("too long")})),
+        Type.atom("ok"),
       );
     });
 
@@ -1314,14 +1440,54 @@ describe("Elixir_Hologram_Entity", () => {
       );
     });
 
-    // A form never produces a sentinel, so a present pair is judged like any other - the write is
-    // what refuses a client naming a server-only field, by name rather than by value.
-    it("judges a server-only pair like any other", () => {
-      const changes = Type.map([[Type.atom("api_token"), Type.bitstring("t")]]);
+    // Only the server judges a server-only value. The write is what refuses a client naming a
+    // server-only field, by name rather than by value.
+    it("passes over a server-only pair whatever its value", () => {
+      putServerOnlyConstraint();
+
+      const values = [
+        Model.serverOnly("api_token"),
+        Type.bitstring("t"),
+        Type.bitstring("too long"),
+        Type.integer(1),
+        Type.nil(),
+      ];
+
+      for (const value of values) {
+        assert.deepEqual(
+          validateChanges(
+            Type.alias(DOC),
+            Type.map([[Type.atom("api_token"), value]]),
+          ),
+          Type.atom("ok"),
+        );
+      }
+    });
+
+    it("passes over an undeclared value of a server-only enum", () => {
+      globalThis.Hologram.sync.model[DOC].serverOnly = ["state"];
+      Model.reset();
+
+      const changes = Type.map([[Type.atom("state"), Type.atom("gone")]]);
 
       assert.deepEqual(
         validateChanges(Type.alias(DOC), changes),
         Type.atom("ok"),
+      );
+    });
+
+    it("reports the other names beside a server-only one", () => {
+      const changes = Type.map([
+        [Type.atom("api_token"), Type.integer(1)],
+        [Type.atom("title"), Type.nil()],
+      ]);
+
+      assert.deepEqual(
+        validateChanges(Type.alias(DOC), changes),
+        Type.tuple([
+          Type.atom("error"),
+          Type.map([[Type.atom("title"), Type.list([Type.atom("required")])]]),
+        ]),
       );
     });
 

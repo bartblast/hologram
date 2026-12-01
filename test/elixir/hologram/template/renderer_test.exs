@@ -14,6 +14,7 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Server
   alias Hologram.Server.Broadcast
   alias Hologram.Server.Metadata
+  alias Hologram.Sync.FinalSeq
   alias Hologram.Template.Renderer
   alias Hologram.Template.TrustedHTML
   alias Hologram.Test.Fixtures.Entity.Module15, as: ServerOnlyEntity
@@ -57,7 +58,11 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module188
   alias Hologram.Test.Fixtures.Template.Renderer.Module19
   alias Hologram.Test.Fixtures.Template.Renderer.Module190
+  alias Hologram.Test.Fixtures.Template.Renderer.Module198
+  alias Hologram.Test.Fixtures.Template.Renderer.Module199
   alias Hologram.Test.Fixtures.Template.Renderer.Module2
+  alias Hologram.Test.Fixtures.Template.Renderer.Module200
+  alias Hologram.Test.Fixtures.Template.Renderer.Module201
   alias Hologram.Test.Fixtures.Template.Renderer.Module21
   alias Hologram.Test.Fixtures.Template.Renderer.Module24
   alias Hologram.Test.Fixtures.Template.Renderer.Module25
@@ -3228,6 +3233,8 @@ defmodule Hologram.Template.RendererTest do
                :page_params,
                :sync_count_types,
                :sync_counts,
+               :sync_log_id,
+               :sync_point,
                :sync_rows
              ]
 
@@ -3238,6 +3245,58 @@ defmodule Hologram.Template.RendererTest do
       assert mount_data.sync_counts == %{}
       assert mount_data.sync_rows == %{}
       assert %{"page" => %{module: Module48}} = mount_data.component_registry
+    end
+
+    # The browser tells from it whether the place it stored is past what the render read, so it is
+    # the limit the render's queries read under, as text a JavaScript number can't round.
+    test "carries the final limit the render read under as the sync point" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module48,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      %{mount_data: mount_data} =
+        FinalSeq.with_pinned(9_007_199_254_740_993, fn ->
+          render_page(Module48, @params, @server, @opts)
+        end)
+
+      assert mount_data.sync_point == "9007199254740993"
+    end
+
+    # A point says nothing of another log, so the browser reads it by the log the page names.
+    test "carries the id of the log the sync point is from" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module48,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      log_id = "0123456789abcdef0123456789abcdef"
+
+      %{mount_data: mount_data} =
+        FinalSeq.with_pinned(4_216, log_id, fn ->
+          render_page(Module48, @params, @server, @opts)
+        end)
+
+      assert mount_data.sync_log_id == log_id
+      assert mount_data.sync_point == "4216"
+    end
+
+    test "carries no log id when the sync point comes from no log" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module48,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      %{mount_data: mount_data} =
+        FinalSeq.with_pinned(4_216, fn ->
+          render_page(Module48, @params, @server, @opts)
+        end)
+
+      assert mount_data.sync_log_id == nil
+      assert mount_data.sync_point == "4216"
     end
   end
 
@@ -3345,6 +3404,77 @@ defmodule Hologram.Template.RendererTest do
 
       assert html == "child init = true"
       assert component_registry["parent"].struct.state.row.token == "tok_parent_secret"
+    end
+
+    test "a stateless component's template reads a prop default with its server-only attributes as placeholders" do
+      node = {:component, Module198, [], []}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.starts_with?(html, "stateless = #{@token_placeholder};")
+      refute String.contains?(html, "tok_default_secret")
+    end
+
+    test "a stateless component's derived field reads a prop default's server-only attributes as placeholders" do
+      node = {:component, Module198, [], []}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.ends_with?(html, "derived = true")
+    end
+
+    test "a stateful component's template reads a prop default with its server-only attributes as placeholders" do
+      node = {:component, Module199, [{"cid", [text: "my_component"]}], []}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.starts_with?(html, "stateful = #{@token_placeholder};")
+      refute String.contains?(html, "tok_default_secret")
+    end
+
+    test "a stateful component's derived field computed before init reads a prop default's server-only attributes as placeholders" do
+      node = {:component, Module199, [{"cid", [text: "my_component"]}], []}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.contains?(html, "derived = true;")
+    end
+
+    test "init/3 reads a prop default with its server-only attributes as placeholders" do
+      node = {:component, Module199, [{"cid", [text: "my_component"]}], []}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert String.ends_with?(html, "init = true")
+    end
+
+    test "a component's struct stores a prop default with its server-only attributes as placeholders" do
+      node = {:component, Module199, [{"cid", [text: "my_component"]}], []}
+
+      {_html, component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert component_registry["my_component"].struct.props.row.token ==
+               %Hologram.Entity.ServerOnly{__meta__: %{field: :token}}
+    end
+
+    test "a prop default is checked against the declared values as declared" do
+      node = {:component, Module201, [], []}
+
+      assert render_dom(node, @env, @server) ==
+               {"limited = #{@token_placeholder}", %{}, @server}
+    end
+
+    test "a layout reads a literal prop with its server-only attributes as placeholders" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module200, :dummy_module_200_digest)
+
+      {html, component_registry, _server_struct} =
+        render_page_without_tree(Module200, @params, @server, @opts)
+
+      assert String.contains?(html, "layout = #{@token_placeholder};")
+      refute String.contains?(html, "tok_layout_secret")
+
+      assert component_registry["layout"].struct.props.row.token ==
+               %Hologram.Entity.ServerOnly{__meta__: %{field: :token}}
     end
   end
 

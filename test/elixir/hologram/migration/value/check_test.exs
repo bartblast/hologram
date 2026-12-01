@@ -111,6 +111,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
   import Hologram.Migration.Value.Check
 
+  alias Hologram.Entity.Model
   alias Hologram.Migration.Value
   alias Hologram.Test.Fixtures.Migration.Module2
 
@@ -119,25 +120,26 @@ defmodule Hologram.Migration.Value.CheckTest do
   @uuid "018f0000-0000-7000-8000-000000000000"
 
   @model %{
-    entities: %{
-      MyApp.Task => %{
-        attributes: [
-          {:code, :string, [optional: true]},
-          {:rank, :integer, []},
-          {:title, :string, []}
-        ],
-        relationships: [
-          {:owner, MyApp.User, [optional: true]},
-          {:reviewer, MyApp.User, []},
-          {:tags, [MyApp.User], []}
-        ],
-        roles: [],
-        uniques: []
+    Model.empty()
+    | entities: %{
+        MyApp.Task => %{
+          attributes: [
+            {:code, :string, [optional: true]},
+            {:rank, :integer, []},
+            {:title, :string, []}
+          ],
+          relationships: [
+            {:owner, MyApp.User, [optional: true]},
+            {:reviewer, MyApp.User, []},
+            {:tags, [MyApp.User], []}
+          ],
+          roles: [],
+          uniques: []
+        },
+        MyApp.User => %{attributes: [], relationships: [], roles: [], uniques: []}
       },
-      MyApp.User => %{attributes: [], relationships: [], roles: [], uniques: []}
-    },
-    roles: %{},
-    user_entity: nil
+      roles: %{},
+      user_entity: nil
   }
 
   defp add_attribute(type, opts) do
@@ -1669,16 +1671,17 @@ defmodule Hologram.Migration.Value.CheckTest do
   describe "validate_ops!/2, the rules of a computed fill" do
     test "refuses a rule its type can't take" do
       pre_model = %{
-        entities: %{
-          MyApp.Task => %{
-            attributes: [{:seats, :integer, []}],
-            relationships: [],
-            roles: [],
-            uniques: []
-          }
-        },
-        roles: %{},
-        user_entity: nil
+        Model.empty()
+        | entities: %{
+            MyApp.Task => %{
+              attributes: [{:seats, :integer, []}],
+              relationships: [],
+              roles: [],
+              uniques: []
+            }
+          },
+          roles: %{},
+          user_entity: nil
       }
 
       op = %{

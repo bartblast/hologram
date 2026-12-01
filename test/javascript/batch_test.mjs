@@ -3,6 +3,7 @@
 import {assert} from "./support/helpers.mjs";
 
 import Batch from "../../assets/js/batch.mjs";
+import Config from "../../assets/js/config.mjs";
 
 describe("Batch", () => {
   const NOTE = "MyApp.Note";
@@ -22,11 +23,132 @@ describe("Batch", () => {
         ["n1", "n2"],
       );
     });
+
+    describe("the size limit", () => {
+      const maxBatchSize = Config.maxBatchSize;
+
+      const sizeOf = (writes) => Buffer.byteLength(JSON.stringify(writes));
+
+      afterEach(() => {
+        Config.maxBatchSize = maxBatchSize;
+      });
+
+      it("adds writes that take it exactly to the limit", () => {
+        const batch = new Batch("notes");
+        const writes = [create("n1"), create("n2")];
+        Config.maxBatchSize = sizeOf(writes);
+
+        assert.isNull(batch.append(writes[0]));
+        assert.isNull(batch.append(writes[1]));
+
+        assert.deepStrictEqual(batch.writes, writes);
+      });
+
+      it("answers the size of writes that take it one byte over, and adds nothing", () => {
+        const batch = new Batch("notes");
+        const writes = [create("n1"), create("n2")];
+        Config.maxBatchSize = sizeOf(writes) - 1;
+
+        assert.isNull(batch.append(writes[0]));
+        assert.equal(batch.append(writes[1]), sizeOf(writes));
+
+        assert.deepStrictEqual(batch.writes, [writes[0]]);
+      });
+
+      it("adds all the writes of one call or none", () => {
+        const batch = new Batch("notes");
+        const writes = [create("n1"), create("n2")];
+        Config.maxBatchSize = sizeOf(writes) - 1;
+
+        assert.equal(batch.append(writes), sizeOf(writes));
+        assert.deepStrictEqual(batch.writes, []);
+
+        assert.isNull(batch.append(writes[0]));
+        assert.deepStrictEqual(batch.writes, [writes[0]]);
+      });
+
+      // More than the engine can spread into one call.
+      it("adds and refuses a call of any number of writes", () => {
+        const batch = new Batch("notes");
+        const writes = Array.from({length: 150_000}, () => create("n1"));
+        Config.maxBatchSize = sizeOf(writes) - 1;
+
+        assert.equal(batch.append(writes), sizeOf(writes));
+        assert.equal(batch.writes.length, 0);
+
+        Config.maxBatchSize = sizeOf(writes);
+
+        assert.isNull(batch.append(writes));
+        assert.equal(batch.writes.length, 150_000);
+      });
+
+      it("counts the bytes of a text, not its characters", () => {
+        const batch = new Batch("notes");
+        const write = {...create("n1"), data: {title: "zażółć 😀"}};
+        Config.maxBatchSize = sizeOf([write]) - 1;
+
+        assert.equal(batch.append(write), sizeOf([write]));
+
+        Config.maxBatchSize = sizeOf([write]);
+
+        assert.isNull(batch.append(write));
+      });
+
+      it("counts a lone surrogate as the replacement character sent for it", () => {
+        const batch = new Batch("notes");
+        const write = {...create("n1"), data: {title: "a\ud800"}};
+
+        Config.maxBatchSize = sizeOf([
+          {...create("n1"), data: {title: "a\ufffd"}},
+        ]);
+
+        assert.isNull(batch.append(write));
+      });
+
+      it("counts a BigInt as the string sent for it", () => {
+        const batch = new Batch("notes");
+        const write = {...create("n1"), deltas: {stock: 9007199254740993n}};
+
+        const size = sizeOf([
+          {...create("n1"), deltas: {stock: "9007199254740993"}},
+        ]);
+
+        Config.maxBatchSize = size - 1;
+
+        assert.equal(batch.append(write), size);
+      });
+
+      it("gives back the room of writes cut off the end", () => {
+        const batch = new Batch("notes");
+        const writes = [create("n1"), create("n2")];
+        Config.maxBatchSize = sizeOf(writes);
+
+        batch.append(writes);
+        assert.isNotNull(batch.append(create("n3")));
+
+        batch.writes.length = 1;
+
+        assert.isNull(batch.append(create("n3")));
+        assert.isNotNull(batch.append(create("n4")));
+
+        assert.deepStrictEqual(batch.writes, [writes[0], create("n3")]);
+      });
+    });
+  });
+
+  describe("constructor()", () => {
+    it("gives each batch an id of its own", () => {
+      const batch = new Batch("notes");
+
+      assert.match(batch.id, /^[0-9A-Za-z]{22}$/);
+      assert.notEqual(batch.id, new Batch("notes").id);
+    });
   });
 
   describe("fromRecord()", () => {
     const record = {
       actorUserId: "u1",
+      id: "4fXPgrMlrHtYA9xPEmAuCe",
       landed: [1],
       seq: 4,
       writes: [create("n1"), create("n2")],
@@ -36,6 +158,7 @@ describe("Batch", () => {
       const batch = Batch.fromRecord(record);
 
       assert.equal(batch.actorUserId, "u1");
+      assert.equal(batch.id, "4fXPgrMlrHtYA9xPEmAuCe");
       assert.equal(batch.seq, 4);
       assert.equal(batch.state, "pending");
       assert.deepStrictEqual(batch.writes, [create("n1"), create("n2")]);
@@ -160,10 +283,20 @@ describe("Batch", () => {
 
       assert.deepStrictEqual(Object.keys(batch.record()), [
         "actorUserId",
+        "id",
         "landed",
         "seq",
         "writes",
       ]);
+    });
+
+    it("keeps the id", () => {
+      const batch = new Batch("notes");
+
+      batch.id = "4fXPgrMlrHtYA9xPEmAuCe";
+      batch.seal(4);
+
+      assert.equal(batch.record().id, "4fXPgrMlrHtYA9xPEmAuCe");
     });
 
     it("lists the landed indices in order", () => {

@@ -3,6 +3,7 @@ defmodule HologramFeatureTests.ServerOnlyHtmlPage do
   use Hologram.DB
 
   alias HologramFeatureTests.Components.ServerOnlyHtml.Component1
+  alias HologramFeatureTests.Components.ServerOnlyHtml.Component2
   alias HologramFeatureTests.Entities.Document
 
   route "/server-only-html"
@@ -33,6 +34,7 @@ defmodule HologramFeatureTests.ServerOnlyHtmlPage do
       Page API token: <strong id="page_api_token"><code>{%if server_only?(@document.api_token)}server_only{%else}{@document.api_token}{/if}</code></strong>
     </p>
     <Component1 document={@document} />
+    <Component2 cid="component_2" />
     <p>
       Derived API token: <strong id="derived_api_token"><code>{@derived_api_token}</code></strong>
     </p>
