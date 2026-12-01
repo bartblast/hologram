@@ -391,6 +391,39 @@ describe("QueryCheck", () => {
       assert.deepStrictEqual(QueryCheck.includeTypes(query), []);
     });
 
+    it("leaves out the row an included derived field reads its own attributes of", () => {
+      globalThis.Hologram.sync.model[OWNER].derived = {
+        shown: {
+          definition: {condition: [["label", "==", "x"]]},
+          kind: "scalar",
+        },
+      };
+
+      Model.reset();
+
+      const query = term(OWNER, {include: {shown: null}});
+
+      assert.deepStrictEqual(QueryCheck.includeTypes(query), []);
+    });
+
+    it("lists the type of the row itself when an included derived field reaches it from that row", () => {
+      globalThis.Hologram.sync.model[OWNER].derived = {
+        shown: {
+          definition: {condition: [[["secret", "owner", "label"], "==", "x"]]},
+          kind: "scalar",
+        },
+      };
+
+      Model.reset();
+
+      const query = term(OWNER, {include: {shown: null}});
+
+      assert.deepStrictEqual(QueryCheck.includeTypes(query).sort(), [
+        OWNER,
+        SECRET,
+      ]);
+    });
+
     it("lists nothing for a type the bundle's model doesn't hold", () => {
       assert.deepStrictEqual(QueryCheck.includeTypes(term("MyApp.Nope")), []);
     });

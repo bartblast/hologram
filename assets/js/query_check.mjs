@@ -338,12 +338,15 @@ export default class QueryCheck {
       : {chain: [], name};
   }
 
-  // What clauses read on a row of the given type, like a derived field's condition.
+  // What clauses read from a row of the given type, like a derived field's condition. The row itself
+  // isn't counted: whatever led to it was.
   static #rowClauseTypes(clauses, type, seen) {
-    return QueryCheck.#readTypes(
+    const [_rowType, ...types] = QueryCheck.#readTypes(
       {entity: type, filter: clauses, include: {}, sort: []},
       seen,
     );
+
+    return types;
   }
 
   // The type of the rows a relationship or a derived field holding rows leads to.
