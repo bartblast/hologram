@@ -1,0 +1,285 @@
+defmodule Hologram.DB.TableLockContentionTest do
+  # Locks other sessions wait for and hold, which takes several sessions with transactions of their
+  # own.
+  #
+  # async: false - every test of the tier opens raw sessions beside its scratch connection,
+  # several in the contention suites, so the tier's modules run one at a time to keep the
+  # server's connection count bounded.
+  use Hologram.Test.ScratchDatabaseCase, async: false
+
+  import Hologram.DB.TableLock
+
+  alias Hologram.DB.Connection
+
+  # Holds the write lock of b, and once told to go on runs the given function, then commits.
+  defp hold_b(scratch_opts, test_pid, fun) do
+    in_own_transaction(scratch_opts, fn ->
+      insert!("b")
+      send(test_pid, :holding)
+
+      receive do
+        :go_on -> fun.()
+      end
+    end)
+  end
+
+  defp hold_b_then_write_a(scratch_opts, test_pid) do
+    hold_b(scratch_opts, test_pid, fn -> insert!("a") end)
+  end
+
+  # Runs the given function in a transaction of a session of its own.
+  defp in_own_transaction(scratch_opts, fun) do
+    Task.async(fn ->
+      {:ok, session} = Postgrex.start_link(scratch_opts)
+
+      route(session, fn -> Connection.transaction(fun) end)
+    end)
+  end
+
+  defp insert!(table) do
+    {:ok, _result} = Connection.query(~s[INSERT INTO "hologram_data"."#{table}" VALUES (1)])
+
+    :ok
+  end
+
+  defp lock_timeout do
+    {:ok, %{rows: [[lock_timeout]]}} = Connection.query("SHOW lock_timeout")
+
+    lock_timeout
+  end
+
+  # What the calling session holds on the tables, weaker locks it took on the way included.
+  defp locked_modes do
+    for table <- ["a", "b", "c", "d"], into: %{} do
+      {table, relation_lock_modes(table)}
+    end
+  end
+
+  defp start_locker(scratch_opts, plan) do
+    in_own_transaction(scratch_opts, fn -> lock!(plan) end)
+  end
+
+  setup %{scratch: scratch} do
+    # The waits below are timed against it. A session started later gets it from the database.
+    %Postgrex.Result{rows: [[database]]} =
+      Postgrex.query!(scratch, "SELECT quote_ident(current_database())", [])
+
+    Postgrex.query!(scratch, "ALTER DATABASE #{database} SET deadlock_timeout = '1s'", [])
+    Postgrex.query!(scratch, "SET deadlock_timeout = '1s'", [])
+
+    Postgrex.query!(scratch, ~s(CREATE SCHEMA "hologram_data"), [])
+
+    for table <- ["a", "b", "c", "d"] do
+      Postgrex.query!(scratch, ~s[CREATE TABLE "hologram_data"."#{table}" ("id" int8)], [])
+    end
+
+    :ok
+  end
+
+  describe "lock!/1" do
+    test "runs no query for an empty plan" do
+      # Nothing is routed, so a query would meet the pool without an owner and raise.
+      assert lock!(%{}) == :ok
+    end
+
+    test "locks each table in its mode", %{scratch: scratch} do
+      plan = %{
+        "a" => :share,
+        "b" => :share_row_exclusive,
+        "c" => :exclusive,
+        "d" => :access_exclusive
+      }
+
+      modes =
+        route(scratch, fn ->
+          {:ok, modes} =
+            Connection.transaction(fn ->
+              assert lock!(plan) == :ok
+
+              locked_modes()
+            end)
+
+          modes
+        end)
+
+      assert modes == %{
+               "a" => ["ShareLock"],
+               "b" => ["ShareRowExclusiveLock"],
+               "c" => ["ExclusiveLock"],
+               "d" => ["AccessExclusiveLock"]
+             }
+    end
+
+    test "locks nothing beside the plan", %{scratch: scratch} do
+      modes =
+        route(scratch, fn ->
+          {:ok, modes} =
+            Connection.transaction(fn ->
+              lock!(%{"b" => :exclusive})
+
+              locked_modes()
+            end)
+
+          modes
+        end)
+
+      assert modes == %{"a" => [], "b" => ["ExclusiveLock"], "c" => [], "d" => []}
+    end
+
+    test "waits for a writer on the only table past the time the further ones get", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      Postgrex.query!(scratch, "BEGIN", [])
+      Postgrex.query!(scratch, ~s[INSERT INTO "hologram_data"."a" VALUES (1)], [])
+
+      locker = start_locker(scratch_opts, %{"a" => :share})
+      wait_for_blocked_sessions(scratch_opts, 1)
+
+      refute Task.yield(locker, 700)
+
+      Postgrex.query!(scratch, "COMMIT", [])
+
+      assert Task.await(locker) == {:ok, :ok}
+    end
+
+    test "finishes beside a session taking the same tables in the other order", %{
+      scratch_opts: scratch_opts
+    } do
+      writer = hold_b_then_write_a(scratch_opts, self())
+      assert_receive :holding, 2_000
+
+      log =
+        capture_info_log(fn ->
+          locker = start_locker(scratch_opts, %{"a" => :exclusive, "b" => :exclusive})
+
+          # Past the half second the wait for b may take, when the locker has let a go and waits for
+          # b holding nothing.
+          refute Task.yield(locker, 900)
+
+          send(writer.pid, :go_on)
+
+          assert Task.await(writer) == {:ok, :ok}
+          assert Task.await(locker) == {:ok, :ok}
+        end)
+
+      assert [_before, _after] =
+               String.split(
+                 log,
+                 ~s(Hologram: table "b" is in use, starting the table locks again with it first)
+               )
+    end
+
+    test "gives the further tables one wait in all", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      writer = hold_b(scratch_opts, self(), fn -> :ok end)
+      assert_receive :holding, 2_000
+
+      Postgrex.query!(scratch, "BEGIN", [])
+      Postgrex.query!(scratch, ~s[INSERT INTO "hologram_data"."c" VALUES (1)], [])
+
+      locker = start_locker(scratch_opts, %{"a" => :share, "b" => :share, "c" => :share})
+      wait_for_blocked_sessions(scratch_opts, 1)
+
+      # Most of the half second goes to b, so the rest of it is up long before c had one of its own.
+      refute Task.yield(locker, 300)
+      send(writer.pid, :go_on)
+      assert Task.await(writer) == {:ok, :ok}
+      refute Task.yield(locker, 350)
+
+      Postgrex.query!(scratch, "SET LOCAL lock_timeout = '50ms'", [])
+      Postgrex.query!(scratch, ~s[INSERT INTO "hologram_data"."a" VALUES (1)], [])
+      Postgrex.query!(scratch, "COMMIT", [])
+
+      assert Task.await(locker) == {:ok, :ok}
+    end
+
+    test "starts again each time a further table stays busy, and logs the first time only", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      writer = hold_b_then_write_a(scratch_opts, self())
+      assert_receive :holding, 2_000
+
+      log =
+        capture_info_log(fn ->
+          locker = start_locker(scratch_opts, %{"a" => :share, "b" => :share})
+          refute Task.yield(locker, 700)
+
+          # The locker waits for b by now, so a is free to write.
+          Postgrex.query!(scratch, "BEGIN", [])
+          Postgrex.query!(scratch, ~s[INSERT INTO "hologram_data"."a" VALUES (1)], [])
+
+          # The writer lets b go, and the locker finds a busy.
+          send(writer.pid, :go_on)
+          assert Task.await(writer) == {:ok, :ok}
+          refute Task.yield(locker, 700)
+
+          # It let b go again, or this would wait for it.
+          Postgrex.query!(scratch, ~s[INSERT INTO "hologram_data"."b" VALUES (1)], [])
+          Postgrex.query!(scratch, "COMMIT", [])
+
+          assert Task.await(locker) == {:ok, :ok}
+        end)
+
+      assert [_before, _after] = String.split(log, "is in use")
+      assert log =~ ~s(table "b" is in use)
+    end
+
+    test "leaves lock_timeout as it was", %{scratch: scratch, scratch_opts: scratch_opts} do
+      plan = %{"a" => :share, "b" => :share, "c" => :share}
+
+      writer = hold_b_then_write_a(scratch_opts, self())
+      assert_receive :holding, 2_000
+
+      spawn_link(fn ->
+        Process.sleep(700)
+        send(writer.pid, :go_on)
+      end)
+
+      route(scratch, fn ->
+        {:ok, _result} = Connection.query("SET lock_timeout = '7s'")
+
+        assert {:ok, "7s"} =
+                 Connection.transaction(fn ->
+                   lock!(plan)
+
+                   lock_timeout()
+                 end)
+      end)
+
+      assert Task.await(writer) == {:ok, :ok}
+    end
+
+    test "raises the timeout of the first table", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      writer = hold_b_then_write_a(scratch_opts, self())
+      assert_receive :holding, 2_000
+
+      route(scratch, fn ->
+        {:ok, _result} = Connection.query("SET lock_timeout = '50ms'")
+
+        assert_raise MatchError, ~r/lock_not_available/, fn ->
+          Connection.transaction(fn -> lock!(%{"b" => :share, "c" => :share}) end)
+        end
+      end)
+
+      send(writer.pid, :go_on)
+      assert Task.await(writer) == {:ok, :ok}
+    end
+
+    test "raises any other error, on the first table and on a further one", %{scratch: scratch} do
+      route(scratch, fn ->
+        for plan <- [%{"0" => :share, "a" => :share}, %{"a" => :share, "z" => :share}] do
+          assert_raise MatchError, ~r/undefined_table/, fn ->
+            Connection.transaction(fn -> lock!(plan) end)
+          end
+        end
+      end)
+    end
+  end
+end
