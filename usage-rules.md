@@ -93,7 +93,7 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - `init/3` receives URL params, not props. Use `param :name, :type` to declare typed route parameters.
 - Supported param types: `:atom`, `:float`, `:integer`, `:string`.
 - `param` takes no options yet - passing one is a compile error.
-- A page's `init/3` can end the request instead of rendering: set a status with `put_status` or `put_redirect` on `server`. The template and layout then don't run. Write your own body for an error (`put_response_header` with a `content-type`, `put_response_body`, then `put_status(server, :not_found)`). **Never** do this in a component's or layout's `init/3` or in a command, where a status raises - use the page's `init/3` or middleware.
+- A page's `init/3` can end the request instead of rendering: set a status with `put_status` or `put_redirect` on `server`. The template and layout then don't run. Write your own body for an error (`put_response_header` with a `content-type`, `put_response_body`, then `put_status(server, :not_found)`). **Never** do this in a component's or layout's `init/3`, where a status raises - use the page's `init/3` or middleware. A status raises in a command too. To deny a single command, check in the command and put an action that shows the user why or navigates. Use middleware for a check that covers all of a page's or component's commands.
 - A page's params are its props, so an action reads a URL param with `component.props.name`, the same way a component reads a prop.
 - Declare page state with `state :name, :type`, the same way as in a component. A state key can't share a param's name.
 - The page's component ID (cid) is always `"page"`. Use `target: "page"` to target actions at it.

@@ -2198,7 +2198,7 @@ Commands receive three arguments:
 
 Commands must return a `%Server{}` struct. This struct not only manages server-side state (session and cookies) but also includes instructions for what happens next through functions that can be called on it. These functions are pure - they don't cause any side effects and simply return a new modified `%Server{}` struct. Since these functions return the modified `%Server{}` struct, they can be chained together using the pipe operator `|>`, allowing for a clean and composable way to combine multiple state changes and behaviors.
 
-A command's reply is Hologram's own, so a command can't set the response status. A status set there with `put_status` or `put_redirect` raises. To deny a command, set the status in middleware. To take the visitor to another page, put an action that navigates (see the Navigation documentation).
+A command's reply is Hologram's own, so a command can't set the response status. A status set there with `put_status` or `put_redirect` raises. To deny a single command, check in the command and put an action that shows the user why. To take the visitor to another page, put an action that navigates (see the Navigation documentation). Use middleware for a check that covers all of a page's or component's commands.
 
 Within a command, you can:
 

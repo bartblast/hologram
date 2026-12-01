@@ -2344,7 +2344,7 @@ defmodule Hologram.ControllerTest do
 
     test "raises when the command set a status" do
       assert_error RuntimeError,
-                   "Hologram.Test.Fixtures.Controller.Module58 set the response status to 403 in command/3, but a command's reply is Hologram's own. Set the status in middleware, or put an action that navigates.",
+                   "Hologram.Test.Fixtures.Controller.Module58 set the response status to 403 in command/3, but a command's reply is Hologram's own. Put an action that shows the denial or navigates, or set the status in middleware for a check that covers all of the module's commands.",
                    fn ->
                      execute_command_request(%{
                        module: Module58,
@@ -2357,7 +2357,7 @@ defmodule Hologram.ControllerTest do
 
     test "raises when the command set a redirect" do
       assert_error RuntimeError,
-                   "Hologram.Test.Fixtures.Controller.Module58 set the response status to 302 in command/3, but a command's reply is Hologram's own. Set the status in middleware, or put an action that navigates.",
+                   "Hologram.Test.Fixtures.Controller.Module58 set the response status to 302 in command/3, but a command's reply is Hologram's own. Put an action that shows the denial or navigates, or set the status in middleware for a check that covers all of the module's commands.",
                    fn ->
                      execute_command_request(%{
                        module: Module58,
@@ -2370,7 +2370,7 @@ defmodule Hologram.ControllerTest do
 
     test "raises about the status when the command set a content type with it" do
       assert_error RuntimeError,
-                   "Hologram.Test.Fixtures.Controller.Module58 set the response status to 403 in command/3, but a command's reply is Hologram's own. Set the status in middleware, or put an action that navigates.",
+                   "Hologram.Test.Fixtures.Controller.Module58 set the response status to 403 in command/3, but a command's reply is Hologram's own. Put an action that shows the denial or navigates, or set the status in middleware for a check that covers all of the module's commands.",
                    fn ->
                      execute_command_request(%{
                        module: Module58,
@@ -2385,7 +2385,7 @@ defmodule Hologram.ControllerTest do
       instance_id = subscribe_to_identity_channel(:instance)
 
       assert_error RuntimeError,
-                   "Hologram.Test.Fixtures.Controller.Module58 set the response status to 403 in command/3, but a command's reply is Hologram's own. Set the status in middleware, or put an action that navigates.",
+                   "Hologram.Test.Fixtures.Controller.Module58 set the response status to 403 in command/3, but a command's reply is Hologram's own. Put an action that shows the denial or navigates, or set the status in middleware for a check that covers all of the module's commands.",
                    fn ->
                      execute_command_request(%{
                        instance_id: instance_id,

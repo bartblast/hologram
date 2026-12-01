@@ -846,7 +846,7 @@ defmodule Hologram.Controller do
   defp ensure_no_status!(%Server{status: nil}, _module), do: :ok
 
   defp ensure_no_status!(%Server{status: status}, module) do
-    raise "#{Reflection.module_name(module)} set the response status to #{status} in command/3, but a command's reply is Hologram's own. Set the status in middleware, or put an action that navigates."
+    raise "#{Reflection.module_name(module)} set the response status to #{status} in command/3, but a command's reply is Hologram's own. Put an action that shows the denial or navigates, or set the status in middleware for a check that covers all of the module's commands."
   end
 
   # Reads the Hologram-serialized JSON body produced by `Client.fetchPage` and
