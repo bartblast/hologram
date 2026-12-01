@@ -65,7 +65,8 @@ defmodule Hologram.Migration.Diff do
     Enum.sort(type_changes ++ opts_delta(old_opts, new_opts, excluded_keys))
   end
 
-  # The to-ones the target gains to the given type, with those it had to another type.
+  # The to-ones the target gains to the given type, with those it had to another type. A job's actor
+  # is left out, since the framework sets it.
   defp arriving_links(entity_type, target, replayed, current) do
     old_links =
       case replayed.entities[target] do
@@ -73,7 +74,10 @@ defmodule Hologram.Migration.Diff do
         old_entry -> Enum.map(old_entry.relationships, &{elem(&1, 0), elem(&1, 1)})
       end
 
+    framework_names = framework_names(target)
+
     for {name, ^entity_type, _opts} <- current.entities[target].relationships,
+        name not in framework_names,
         {name, entity_type} not in old_links,
         do: name
   end
@@ -574,13 +578,14 @@ defmodule Hologram.Migration.Diff do
   defp extends_delta(%{extends: extends}), do: extends
 
   # The created rows hold what the source rows hold in the attributes both types declare, and
-  # point back at them through the to-ones the target gains.
+  # point back at them through the to-ones the target gains. The framework fields of a job take no
+  # values, since the framework sets them.
   defp extract_moves(op, entity_type, target, deleted_members, replayed, current) do
     with %{attributes: target_members} <- current.entities[target],
          [_name | _names] = names <-
            deleted_members
            |> shared_names(target_members)
-           |> Enum.filter(&readable?/1) do
+           |> Enum.filter(&(readable?(&1) and &1 not in framework_names(target))) do
       links = back_links(entity_type, target, replayed, current)
       pairs = Enum.map(names, &{&1, &1}) ++ Enum.map(links, &{&1, :id})
 
@@ -605,7 +610,8 @@ defmodule Hologram.Migration.Diff do
   end
 
   # The type a create backfill on the op would make rows of. A to-one turning required takes one
-  # for its rows holding nil, and is withheld whenever it can.
+  # for its rows holding nil, and is withheld whenever it can. A job's actor takes none, since the
+  # framework sets it.
   defp extract_target(%{op: :add_relationship, type: type}, _new_entry, _withheld?)
        when not is_list(type),
        do: type
@@ -762,9 +768,11 @@ defmodule Hologram.Migration.Diff do
     new_entry = current.entities[entity_type]
     new_names = attribute_names(new_entry)
     deleted_members = Enum.reject(old_entry.attributes, &(elem(&1, 0) in new_names))
+    framework_names = framework_names(entity_type)
 
     moves_fun = fn op, withheld? ->
-      target = extract_target(op, new_entry, withheld?)
+      target =
+        if op[:name] not in framework_names, do: extract_target(op, new_entry, withheld?)
 
       extract_moves(op, entity_type, target, deleted_members, replayed, current)
     end

@@ -844,6 +844,87 @@ defmodule Hologram.Migration.DiffTest do
              } = diff(replayed, current)
     end
 
+    test "asks about no move through a job's actor" do
+      email = {:email, :string, []}
+
+      replayed =
+        model(%{JobModule1 => %{attributes: [email]}, MyApp.Account => %{attributes: [email]}})
+
+      current =
+        %{
+          JobModule1 => %{relationships: [{:actor, MyApp.Account, [optional: true]}]},
+          MyApp.Account => %{attributes: [email]}
+        }
+        |> model()
+        |> Map.put(:user_entity, MyApp.Account)
+
+      assert %{questions: []} = diff(replayed, current)
+    end
+
+    test "asks about no move to a job gaining the actor" do
+      email = {:email, :string, []}
+
+      replayed =
+        model(%{JobModule1 => %{attributes: [email]}, MyApp.Account => %{attributes: [email]}})
+
+      current =
+        %{
+          JobModule1 => %{
+            attributes: [email],
+            relationships: [{:actor, MyApp.Account, [optional: true]}]
+          },
+          MyApp.Account => %{}
+        }
+        |> model()
+        |> Map.put(:user_entity, MyApp.Account)
+
+      assert %{questions: []} = diff(replayed, current)
+    end
+
+    test "points the rows of a job back through no actor, and gives them no framework field" do
+      email = {:email, :string, []}
+      error = {:error, :string, [optional: true]}
+
+      replayed =
+        model(%{
+          JobModule1 => %{attributes: [email, error]},
+          MyApp.Account => %{attributes: [email, error]}
+        })
+
+      current =
+        %{
+          JobModule1 => %{
+            attributes: [email, error],
+            relationships: [
+              {:actor, MyApp.Account, [optional: true]},
+              {:owner, MyApp.Account, [optional: true]}
+            ]
+          },
+          MyApp.Account => %{}
+        }
+        |> model()
+        |> Map.put(:user_entity, MyApp.Account)
+
+      assert %{questions: [%{kind: :move, moves: [move]}]} = diff(replayed, current)
+      assert move.value == {:create, [email: :email, owner: :id]}
+    end
+
+    test "asks about a move through an actor of an entity type that is no job" do
+      email = {:email, :string, []}
+
+      replayed =
+        model(%{MyApp.Task => %{attributes: [email]}, MyApp.Account => %{attributes: [email]}})
+
+      current =
+        model(%{
+          MyApp.Task => %{relationships: [{:actor, MyApp.Account, [optional: true]}]},
+          MyApp.Account => %{attributes: [email]}
+        })
+
+      assert %{questions: [%{kind: :move, moves: [%{value: {:create, [email: :email]}}]}]} =
+               diff(replayed, current)
+    end
+
     test "asks nothing about an attribute the target declares under another type" do
       replayed = model(%{MyApp.Trip => %{attributes: [{:rank, :integer, []}]}})
 
