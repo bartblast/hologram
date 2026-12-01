@@ -123,7 +123,7 @@ describe("Durability", () => {
     const databases = await globalThis.indexedDB.databases();
 
     for (const {name} of databases) {
-      if (name.startsWith("hologram.")) {
+      if (/^x?hologram|^myapp/.test(name)) {
         await new Promise((resolve) => {
           const request = globalThis.indexedDB.deleteDatabase(name);
 
@@ -197,8 +197,8 @@ describe("Durability", () => {
   const readPair = async (owner = LocalDatabase.actorUserId ?? null) =>
     readMeta(`replica:${owner ?? "anonymous"}`);
 
-  const writeMeta = async (entries) => {
-    const {db} = await rawOpen();
+  const writeMeta = async (entries, name = DATABASE_NAME) => {
+    const {db} = await rawOpen(undefined, name);
 
     return new Promise((resolve, reject) => {
       const transaction = db.transaction("meta", "readwrite");
@@ -251,8 +251,8 @@ describe("Durability", () => {
     return batch;
   };
 
-  const writeBatches = async (records) => {
-    const {db} = await rawOpen();
+  const writeBatches = async (records, name = DATABASE_NAME) => {
+    const {db} = await rawOpen(undefined, name);
 
     return new Promise((resolve, reject) => {
       const transaction = db.transaction("queue", "readwrite");
@@ -282,9 +282,9 @@ describe("Durability", () => {
   // The seed writes before this page has opened the adapter, so it creates the schema itself.
   // Deliberately NOT folded into rawOpen, which has to stay dumb: a reader that created stores
   // would let the open() test pass against an upgrade that created none.
-  const createSchema = () =>
+  const createSchema = (name = DATABASE_NAME) =>
     new Promise((resolve, reject) => {
-      const request = globalThis.indexedDB.open(DATABASE_NAME, 1);
+      const request = globalThis.indexedDB.open(name, 1);
 
       request.onupgradeneeded = () => {
         const db = request.result;
@@ -1382,6 +1382,557 @@ describe("Durability", () => {
 
       assert.equal(Durability.mode, "indexeddb");
       assert.isFalse(await isLockFree());
+    });
+  });
+
+  describe("old databases", () => {
+    const OLD_NAME = "hologram.1.7.a1";
+    const OTHER_NAME = "hologram.1.6.b2";
+
+    // Opens this page's database with the given time, and lets nothing else move it.
+    const openAt = async (time) => {
+      const now = sinon.stub(Date, "now").returns(time);
+
+      await Durability.open();
+      now.restore();
+    };
+
+    const seedOld = async (name, {meta = {}, records = []} = {}) => {
+      await createSchema(name);
+      await writeMeta({openedAt: 1_000, ...meta}, name);
+      await writeBatches(records, name);
+    };
+
+    const deleteDatabase = (name) =>
+      new Promise((resolve, reject) => {
+        const request = globalThis.indexedDB.deleteDatabase(name);
+
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => resolve();
+      });
+
+    const closeRaw = () => {
+      raw.forEach((db) => db.close());
+      raw = [];
+    };
+
+    const databaseNames = async () =>
+      (await globalThis.indexedDB.databases()).map(({name}) => name);
+
+    const listedNames = async (owner = "u1") =>
+      (await Durability.oldDatabases(owner)).map(({name}) => name);
+
+    const stampedRecord = (seq, stamp, actorUserId = "u1") => ({
+      ...batchRecord(seq, actorUserId),
+      writes: [{id: "t1", op: "delete", stamp, type: "MyApp.Task"}],
+    });
+
+    const queuedSeqs = async (name) =>
+      (await readAll("queue", name)).map(({seq}) => seq);
+
+    describe("oldDatabases()", () => {
+      it("lists a database opened before this page opened its own", async () => {
+        await seedOld(OLD_NAME, {meta: {clock: 5}});
+        await openAt(2_000);
+
+        assert.deepStrictEqual(await Durability.oldDatabases("u1"), [
+          {clock: 5, modelHash: "a1", name: OLD_NAME},
+        ]);
+      });
+
+      it("lists databases of any sync protocol", async () => {
+        await seedOld(OLD_NAME, {meta: {clock: 1}});
+        await seedOld(OTHER_NAME, {meta: {clock: 2}});
+        await openAt(2_000);
+
+        assert.deepStrictEqual(await listedNames(), [OLD_NAME, OTHER_NAME]);
+      });
+
+      it("leaves out a database opened after this page's", async () => {
+        await seedOld(OLD_NAME, {meta: {openedAt: 3_000}});
+        await openAt(2_000);
+
+        assert.deepStrictEqual(await listedNames(), []);
+      });
+
+      it("leaves out a database opened in the same millisecond", async () => {
+        await seedOld(OLD_NAME, {meta: {openedAt: 2_000}});
+        await openAt(2_000);
+
+        assert.deepStrictEqual(await listedNames(), []);
+      });
+
+      // A device clock set back leaves the stored time later than the one this page opened at.
+      it("compares against this page's own time, not the one stored", async () => {
+        await createSchema();
+        await writeMeta({openedAt: 4_000});
+        await seedOld(OLD_NAME, {meta: {openedAt: 3_000}});
+        await openAt(2_000);
+
+        assert.deepStrictEqual(await listedNames(), []);
+      });
+
+      it("counts a database with no time written down as old", async () => {
+        await createSchema(OLD_NAME);
+        await openAt(2_000);
+
+        assert.deepStrictEqual(await Durability.oldDatabases("u1"), [
+          {clock: 0, modelHash: "a1", name: OLD_NAME},
+        ]);
+      });
+
+      it("leaves out this page's own database", async () => {
+        globalThis.Hologram.sync.modelHash = "a1";
+
+        await openAt(2_000);
+        await writeMeta({openedAt: 1_000}, OLD_NAME);
+
+        assert.deepStrictEqual(await listedNames(), []);
+      });
+
+      for (const name of [
+        "hologram.2.7.a1",
+        "hologram.1.7.a1.b2",
+        "hologram.1.7",
+        "hologram.1.x.a1",
+        "hologram.1.7.A1",
+        "myapp.1.7.a1",
+        "xhologram.1.7.a1",
+        "hologram-1.7.a1",
+        "hologram.1-7.a1",
+        "hologram.1.7-a1",
+      ]) {
+        it(`leaves out a database named ${name}`, async () => {
+          await seedOld(name);
+          await openAt(2_000);
+
+          const opening = sinon.spy(globalThis.indexedDB, "open");
+          const listed = await listedNames();
+
+          sinon.assert.notCalled(opening);
+          assert.deepStrictEqual(listed, []);
+        });
+      }
+
+      it("leaves out a database it can't read", async () => {
+        const {db} = await rawOpen(undefined, OTHER_NAME);
+        db.close();
+
+        await seedOld(OLD_NAME);
+        await openAt(2_000);
+
+        assert.deepStrictEqual(await listedNames(), [OLD_NAME]);
+      });
+
+      it("leaves out a database deleted since it was listed, and doesn't bring it back", async () => {
+        await seedOld(OLD_NAME);
+        await openAt(2_000);
+
+        const listed = await globalThis.indexedDB.databases();
+        sinon.stub(globalThis.indexedDB, "databases").resolves(listed);
+
+        closeRaw();
+        await deleteDatabase(OLD_NAME);
+
+        assert.deepStrictEqual(await listedNames(), []);
+
+        globalThis.indexedDB.databases.restore();
+
+        assert.notInclude(await databaseNames(), OLD_NAME);
+      });
+
+      it("orders them by the first stamp of the owner's first batch", async () => {
+        await seedOld(OLD_NAME, {
+          meta: {clock: 1},
+          records: [stampedRecord(1, 20), stampedRecord(2, 5)],
+        });
+
+        await seedOld(OTHER_NAME, {
+          meta: {clock: 99},
+          records: [stampedRecord(1, 90, "u2"), stampedRecord(2, 10)],
+        });
+
+        await openAt(2_000);
+
+        assert.deepStrictEqual(await listedNames("u1"), [OTHER_NAME, OLD_NAME]);
+        assert.deepStrictEqual(await listedNames("u2"), [OLD_NAME, OTHER_NAME]);
+      });
+
+      it("passes over a write with no stamp for the next one of the batch", async () => {
+        await seedOld(OLD_NAME, {
+          meta: {clock: 1},
+          records: [
+            {
+              ...batchRecord(1),
+              writes: [
+                {id: "t1", op: "add_fact", type: "MyApp.Task"},
+                {id: "t1", op: "delete", stamp: 20, type: "MyApp.Task"},
+              ],
+            },
+          ],
+        });
+
+        await seedOld(OTHER_NAME, {records: [stampedRecord(1, 10)]});
+        await openAt(2_000);
+
+        assert.deepStrictEqual(await listedNames(), [OTHER_NAME, OLD_NAME]);
+      });
+
+      it("orders by the clock when no write of the batch has a stamp", async () => {
+        await seedOld(OLD_NAME, {
+          meta: {clock: 15},
+          records: [batchRecord(1)],
+        });
+
+        await seedOld(OTHER_NAME, {
+          meta: {clock: 99},
+          records: [stampedRecord(1, 10)],
+        });
+
+        await openAt(2_000);
+
+        assert.deepStrictEqual(await listedNames(), [OTHER_NAME, OLD_NAME]);
+      });
+
+      it("lists none while this page has opened no database", async () => {
+        await createSchema(OLD_NAME);
+
+        assert.deepStrictEqual(await listedNames(), []);
+      });
+
+      it("lists none, saying so once, where the browser can't list its databases", async () => {
+        await seedOld(OLD_NAME);
+        await openAt(2_000);
+
+        // Put back here, since the cleanup after each test lists the databases.
+        const listing = sinon
+          .stub(globalThis.indexedDB, "databases")
+          .value(undefined);
+
+        const first = await listedNames();
+        const second = await listedNames();
+        listing.restore();
+
+        assert.deepStrictEqual([first, second], [[], []]);
+
+        const lines = Logger.getLogs()
+          .split("\n")
+          .filter((line) => line.includes("can't list its databases"));
+
+        assert.equal(lines.length, 1);
+      });
+
+      it("lists none when the listing fails", async () => {
+        await seedOld(OLD_NAME);
+        await openAt(2_000);
+
+        const listing = sinon
+          .stub(globalThis.indexedDB, "databases")
+          .rejects(new DOMException("denied", "SecurityError"));
+
+        const listed = await listedNames();
+        listing.restore();
+
+        assert.deepStrictEqual(listed, []);
+      });
+
+      it("closes the connections it opened", async () => {
+        await seedOld(OLD_NAME);
+        await seedOld(OTHER_NAME);
+        await openAt(2_000);
+
+        closeRaw();
+        const closing = sinon.spy(FDBDatabase.prototype, "close");
+
+        await Durability.oldDatabases("u1");
+
+        sinon.assert.calledTwice(closing);
+      });
+    });
+
+    describe("oldBatch()", () => {
+      it("reads the owner's first batch and their pair", async () => {
+        const pair = {id: "r-old", token: "statement-old"};
+
+        await seedOld(OLD_NAME, {
+          meta: {
+            "replica:u1": pair,
+            "replica:u2": {id: "r-other", token: "statement-other"},
+          },
+          records: [
+            batchRecord(1, "u2"),
+            batchRecord(2, null),
+            batchRecord(3),
+            batchRecord(4),
+          ],
+        });
+
+        const {record, replica} = await Durability.oldBatch(OLD_NAME, "u1");
+
+        assert.equal(record.seq, 3);
+        assert.equal(record.actorUserId, "u1");
+        assert.deepStrictEqual(replica, pair);
+      });
+
+      it("reads a visitor's", async () => {
+        const pair = {id: "r-old", token: "statement-old"};
+
+        await seedOld(OLD_NAME, {
+          meta: {"replica:anonymous": pair},
+          records: [batchRecord(1), batchRecord(2, null)],
+        });
+
+        const {record, replica} = await Durability.oldBatch(OLD_NAME, null);
+
+        assert.equal(record.seq, 2);
+        assert.deepStrictEqual(replica, pair);
+      });
+
+      it("reads none for an owner with no batch and no pair", async () => {
+        await seedOld(OLD_NAME, {records: [batchRecord(1, "u2")]});
+
+        assert.deepStrictEqual(await Durability.oldBatch(OLD_NAME, "u1"), {
+          record: null,
+          replica: null,
+        });
+      });
+
+      it("answers null for a database that is gone, and doesn't bring it back", async () => {
+        assert.isNull(await Durability.oldBatch(OLD_NAME, "u1"));
+        assert.notInclude(await databaseNames(), OLD_NAME);
+      });
+
+      it("answers null for a database it can't read", async () => {
+        const {db} = await rawOpen(undefined, OLD_NAME);
+        db.close();
+
+        assert.isNull(await Durability.oldBatch(OLD_NAME, "u1"));
+      });
+
+      it("yields to a tab deleting the database", async () => {
+        await seedOld(OLD_NAME);
+        closeRaw();
+
+        // A read that never ends, so that nothing but the delete closes its connection.
+        const reading = sinon
+          .stub(FDBObjectStore.prototype, "openCursor")
+          .returns({});
+
+        const opening = sinon.spy(globalThis.indexedDB, "open");
+
+        Durability.oldBatch(OLD_NAME, "u1");
+
+        const deleting = deleteDatabase(OLD_NAME);
+        await waitForEventLoop();
+
+        // Closed with the rest in the cleanup, which would otherwise hang had it not yielded.
+        raw.push(opening.firstCall.returnValue.result);
+
+        await deleting;
+
+        sinon.assert.calledOnce(reading);
+        assert.notInclude(await databaseNames(), OLD_NAME);
+      });
+
+      it("gives up on a database that doesn't open in time", async () => {
+        sinon.stub(Durability, "CONNECT_TIMEOUT_MS").value(10);
+
+        await seedOld(OLD_NAME);
+
+        // The seed's own connections hold the delete up, and the delete the open.
+        const deleting = deleteDatabase(OLD_NAME);
+
+        assert.isNull(await Durability.oldBatch(OLD_NAME, "u1"));
+
+        closeRaw();
+        await deleting;
+      });
+
+      it("closes a connection that comes too late", async () => {
+        sinon.stub(Durability, "CONNECT_TIMEOUT_MS").value(10);
+
+        const request = {result: {close: sinon.spy()}};
+        const opening = sinon
+          .stub(globalThis.indexedDB, "open")
+          .returns(request);
+
+        assert.isNull(await Durability.oldBatch(OLD_NAME, "u1"));
+        sinon.assert.notCalled(request.result.close);
+
+        request.onsuccess();
+        await waitForEventLoop();
+
+        sinon.assert.calledOnce(request.result.close);
+        opening.restore();
+      });
+
+      it("closes the connection it opened", async () => {
+        await seedOld(OLD_NAME);
+
+        closeRaw();
+        const closing = sinon.spy(FDBDatabase.prototype, "close");
+
+        await Durability.oldBatch(OLD_NAME, "u1");
+
+        sinon.assert.calledOnce(closing);
+      });
+    });
+
+    describe("forgetOldBatch()", () => {
+      it("takes the batch out of the queue", async () => {
+        const record = batchRecord(1);
+
+        await seedOld(OLD_NAME, {records: [record, batchRecord(2)]});
+
+        assert.isTrue(await Durability.forgetOldBatch(OLD_NAME, record));
+        assert.deepStrictEqual(await queuedSeqs(OLD_NAME), [2]);
+      });
+
+      it("leaves another batch under the same number", async () => {
+        await seedOld(OLD_NAME, {records: [batchRecord(1)]});
+
+        assert.isTrue(
+          await Durability.forgetOldBatch(OLD_NAME, batchRecord(1)),
+        );
+
+        assert.deepStrictEqual(await queuedSeqs(OLD_NAME), [1]);
+      });
+
+      it("answers true for a batch already gone", async () => {
+        await seedOld(OLD_NAME);
+
+        assert.isTrue(
+          await Durability.forgetOldBatch(OLD_NAME, batchRecord(1)),
+        );
+      });
+
+      it("answers false for a database that is gone, and doesn't bring it back", async () => {
+        assert.isFalse(
+          await Durability.forgetOldBatch(OLD_NAME, batchRecord(1)),
+        );
+
+        assert.notInclude(await databaseNames(), OLD_NAME);
+      });
+
+      it("answers false when the delete fails", async () => {
+        const record = batchRecord(1);
+
+        await seedOld(OLD_NAME, {records: [record]});
+
+        const deleting = sinon
+          .stub(FDBObjectStore.prototype, "delete")
+          .callsFake(function () {
+            this.transaction.abort();
+          });
+
+        assert.isFalse(await Durability.forgetOldBatch(OLD_NAME, record));
+        sinon.assert.calledOnce(deleting);
+        deleting.restore();
+
+        assert.deepStrictEqual(await queuedSeqs(OLD_NAME), [1]);
+      });
+    });
+
+    describe("observeOldClock()", () => {
+      const NOW = 1_756_100_000_000;
+
+      // The last stamp of the furthest millisecond the server takes.
+      const FURTHEST = (NOW + 300_000) * 1024 + 1023;
+
+      beforeEach(() => {
+        sinon.stub(Date, "now").returns(NOW);
+      });
+
+      it("takes up a clock within the server's allowance", () => {
+        Durability.observeOldClock(FURTHEST);
+
+        assert.equal(Clock.last(), FURTHEST);
+      });
+
+      it("passes over a clock further ahead", () => {
+        Durability.observeOldClock(FURTHEST + 1);
+
+        assert.equal(Clock.last(), 0);
+      });
+
+      it("never moves the clock back", () => {
+        Clock.observe(FURTHEST);
+        Durability.observeOldClock(NOW * 1024);
+
+        assert.equal(Clock.last(), FURTHEST);
+      });
+    });
+
+    describe("observeOldClocks()", () => {
+      it("moves the clock past every other database's", async () => {
+        const ahead = (Date.now() + 60_000) * 1024;
+
+        await seedOld(OLD_NAME, {meta: {clock: ahead + 1}});
+        await seedOld(OTHER_NAME, {meta: {clock: ahead}});
+        await openAt(2_000);
+
+        await Durability.observeOldClocks();
+
+        assert.equal(Clock.last(), ahead + 1);
+        assert.equal(Clock.stamp(), ahead + 2);
+      });
+
+      // The server would refuse every write stamped above it.
+      it("passes over a clock too far ahead, and takes the rest", async () => {
+        await seedOld(OLD_NAME, {
+          meta: {clock: (Date.now() + 3_600_000) * 1024},
+        });
+
+        await seedOld(OTHER_NAME, {meta: {clock: 5}});
+        await openAt(2_000);
+
+        await Durability.observeOldClocks();
+
+        assert.equal(Clock.last(), 5);
+      });
+
+      // A device clock set back leaves both the time and the stamps later than this page's.
+      it("takes a database opened after this page's too", async () => {
+        await seedOld(OLD_NAME, {meta: {clock: 5, openedAt: 3_000}});
+        await openAt(2_000);
+
+        await Durability.observeOldClocks();
+
+        assert.equal(Clock.last(), 5);
+      });
+
+      it("takes none from a database of another layout", async () => {
+        await seedOld("hologram.2.7.a1", {meta: {clock: 5}});
+        await openAt(2_000);
+
+        await Durability.observeOldClocks();
+
+        assert.equal(Clock.last(), 0);
+      });
+
+      it("reads the rest when one can't be read", async () => {
+        await seedOld(OLD_NAME, {meta: {clock: 5}});
+        await rawOpen(undefined, OTHER_NAME);
+
+        await Durability.observeOldClocks();
+
+        assert.equal(Clock.last(), 5);
+      });
+
+      it("never throws when there is no storage", async () => {
+        const indexedDB = globalThis.indexedDB;
+
+        globalThis.indexedDB = undefined;
+
+        try {
+          await Durability.open();
+          await Durability.observeOldClocks();
+        } finally {
+          globalThis.indexedDB = indexedDB;
+        }
+
+        assert.equal(Clock.last(), 0);
+      });
     });
   });
 

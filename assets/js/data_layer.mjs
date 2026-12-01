@@ -170,6 +170,11 @@ export default class DataLayer {
     // write cannot land ahead of what a previous page load left.
     await Durability.load();
 
+    // The stamps of the writes still waiting in other bundles' databases, for this tab's own to be
+    // above once they are read. Not awaited, since the page doesn't wait for those databases, so a
+    // write made in its first moments can be stamped without them.
+    Durability.observeOldClocks();
+
     // A store that opened and then could not be read, or that another tab took away while it was
     // being read, leaves nothing to share - so the tab leads itself, as it would had the open
     // failed. A store failure another tab reported has already ended the group (see Tabs.dissolve).

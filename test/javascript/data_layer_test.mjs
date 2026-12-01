@@ -505,6 +505,18 @@ describe("DataLayer", () => {
       sinon.assert.notCalled(joining);
     });
 
+    // The page doesn't wait for other bundles' databases.
+    it("takes up the clocks of other bundles' databases without waiting", async () => {
+      const observing = sinon
+        .stub(Durability, "observeOldClocks")
+        .returns(new Promise(() => {}));
+
+      await DataLayer.boot(identity());
+
+      sinon.assert.calledOnceWithExactly(observing);
+      assert.isTrue(observing.calledAfter(loading));
+    });
+
     // The store opened, the group was joined, and then the read failed: nothing is left to share,
     // so the tab leads itself as it would had the open failed.
     it("leaves the group when the store could not be read", async () => {
