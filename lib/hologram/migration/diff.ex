@@ -237,7 +237,8 @@ defmodule Hologram.Migration.Diff do
   end
 
   # What a create with the given pairs needs besides them. A create can't write an enum value that
-  # the file adds, so the values have to be in the history first.
+  # the file adds, as a value it gives or as the default of an attribute it leaves out, so the values
+  # have to be in the history first.
   defp create_notes(pairs, source_members, old_target, new_target) do
     required =
       for {name, _type, opts} <- new_target.attributes,
@@ -253,12 +254,19 @@ defmodule Hologram.Migration.Diff do
 
     gives = Enum.reject(required ++ required_links, &(&1 in given))
 
+    given_enums =
+      for {name, :enum, opts} <- source_members, name in given, do: {name, opts[:values]}
+
+    default_enums =
+      for {name, :enum, opts} <- new_target.attributes,
+          name not in given and opts[:default] != nil,
+          do: {name, [opts[:default]]}
+
     values_first =
-      for {name, :enum, opts} <- source_members,
-          name in given,
+      for {name, written} <- given_enums ++ default_enums,
           old_target != nil,
           {_name, :enum, old_opts} <- [List.keyfind(old_target.attributes, name, 0)],
-          Keyword.fetch!(opts, :values) -- Keyword.fetch!(old_opts, :values) != [],
+          written -- Keyword.fetch!(old_opts, :values) != [],
           do: name
 
     Enum.reject([gives: gives, values_first: values_first], &match?({_note, []}, &1))

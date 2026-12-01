@@ -797,6 +797,34 @@ defmodule Hologram.Migration.DiffTest do
       assert move.notes == [values_first: [:kind]]
     end
 
+    test "notes the enums of the target whose default is a value it gains" do
+      address = fn values, default ->
+        %{
+          attributes: [
+            {:kind, :enum, [default: :home, values: values]},
+            {:state, :enum, [default: default, values: values]},
+            {:street, :string, []}
+          ]
+        }
+      end
+
+      replayed =
+        model(%{
+          MyApp.Address => address.([:home], :home),
+          MyApp.Trip => %{attributes: [{:street, :string, []}]}
+        })
+
+      current =
+        model(%{
+          MyApp.Address => address.([:home, :work], :work),
+          MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
+        })
+
+      assert %{questions: [%{kind: :move, moves: [move]}]} = diff(replayed, current)
+      assert move.value == {:create, [street: :street]}
+      assert move.notes == [values_first: [:state]]
+    end
+
     test "leaves out the attributes a backfill can't name" do
       attributes = [{:end, :date, []}, {nil, :date, []}, {:start, :date, []}]
 
