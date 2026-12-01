@@ -404,7 +404,9 @@ defmodule Hologram.Migration.ExtractTest do
       route(scratch, fn ->
         insert_trip("a", street: "Main")
 
+        started_at = DateTime.utc_now()
         assert apply_file(context, ops) == :ok
+        finished_at = DateTime.utc_now()
 
         [[created, updated, server_created, server_updated, created_seq, updated_seq, revisions]] =
           rows(
@@ -415,7 +417,8 @@ defmodule Hologram.Migration.ExtractTest do
           )
 
         assert [updated, server_created, server_updated] == [created, created, created]
-        assert abs(DateTime.diff(DateTime.utc_now(), created, :second)) < 60
+        refute DateTime.before?(created, started_at)
+        refute DateTime.after?(created, finished_at)
         assert created_seq == updated_seq
         assert created_seq > 0
 
