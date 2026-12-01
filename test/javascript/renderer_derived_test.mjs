@@ -2254,7 +2254,12 @@ describe("Renderer derived fields", () => {
 
         raises = true;
         record = reads("ripe");
-        assert.throw(() => renderParent("MyApp.PropRaisingParent"));
+
+        assertBoxedError(
+          () => renderParent("MyApp.PropRaisingParent"),
+          "ArgumentError",
+          "my message",
+        );
 
         raises = false;
         Renderer.refreshDerived(CID);
@@ -2292,7 +2297,12 @@ describe("Renderer derived fields", () => {
 
         raises = true;
         record = reads("label");
-        assert.throw(() => renderParent("MyApp.PropKeptParent"));
+
+        assertBoxedError(
+          () => renderParent("MyApp.PropKeptParent"),
+          "ArgumentError",
+          "my message",
+        );
 
         assert.deepStrictEqual(
           structUnreadyNames(ComponentRegistry.getComponentStruct(CID)),

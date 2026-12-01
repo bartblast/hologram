@@ -860,10 +860,11 @@ describe("LocalDatabase", () => {
 
       LocalDatabase.readyQuery("my_key", [], 3);
 
-      assert.deepStrictEqual(
-        LocalDatabase.uncoveredBatches("my_key", ["MyApp.Task"]),
-        [higher, unnumbered],
-      );
+      const batches = LocalDatabase.uncoveredBatches("my_key", ["MyApp.Task"]);
+
+      assert.lengthOf(batches, 2);
+      assert.strictEqual(batches[0], higher);
+      assert.strictEqual(batches[1], unnumbered);
     });
 
     it("answers every batch of a carried query", () => {
@@ -871,10 +872,10 @@ describe("LocalDatabase", () => {
 
       LocalDatabase.carryQueries({my_key: []});
 
-      assert.deepStrictEqual(
-        LocalDatabase.uncoveredBatches("my_key", ["MyApp.Task"]),
-        [batch],
-      );
+      const batches = LocalDatabase.uncoveredBatches("my_key", ["MyApp.Task"]);
+
+      assert.lengthOf(batches, 1);
+      assert.strictEqual(batches[0], batch);
     });
 
     it("leaves out the batches writing other types", () => {

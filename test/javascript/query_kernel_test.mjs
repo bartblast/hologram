@@ -1064,6 +1064,15 @@ describe("QueryKernel", () => {
 
     const update = (id, data) => pushed({data, id, op: "update"});
 
+    // Batches are told apart by identity, which a deep comparison doesn't check.
+    const assertSameBatches = (actual, expected) => {
+      assert.lengthOf(actual, expected.length);
+
+      expected.forEach((batch, index) =>
+        assert.strictEqual(actual[index], batch),
+      );
+    };
+
     const changes = (queried, ids, ...batches) =>
       [...QueryKernel.ownChanges(queried, ids, batches).keys()].sort();
 
@@ -1188,8 +1197,8 @@ describe("QueryKernel", () => {
         [first, second],
       );
 
-      assert.deepEqual(changed.get("t1"), [first]);
-      assert.deepEqual(changed.get("t3"), [second]);
+      assertSameBatches(changed.get("t1"), [first]);
+      assertSameBatches(changed.get("t3"), [second]);
     });
 
     it("answers the first of the batches making the same change, and no unrelated one", () => {
@@ -1203,13 +1212,9 @@ describe("QueryKernel", () => {
         [first, second, third],
       );
 
-      assert.deepEqual(
-        changed,
-        new Map([
-          ["t1", [third]],
-          ["t3", [first]],
-        ]),
-      );
+      assert.deepEqual([...changed.keys()].sort(), ["t1", "t3"]);
+      assertSameBatches(changed.get("t1"), [third]);
+      assertSameBatches(changed.get("t3"), [first]);
     });
 
     it("answers a batch moving a row that a later one moves again", () => {
@@ -1225,7 +1230,7 @@ describe("QueryKernel", () => {
 
       const changed = QueryKernel.ownChanges(term(), ["t1", "t2"], batches);
 
-      assert.deepEqual(changed.get("t1"), batches);
+      assertSameBatches(changed.get("t1"), batches);
     });
 
     it("answers a row a write to a related row changes", () => {

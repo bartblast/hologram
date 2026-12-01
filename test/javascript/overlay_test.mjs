@@ -106,17 +106,21 @@ describe("Overlay", () => {
       pushed({...createWrite(), type: "MyApp.Note"});
       const third = pushed({...createWrite({id: "p1"}), type: "MyApp.Project"});
 
-      assert.deepStrictEqual(Overlay.batchesOf([TODO, "MyApp.Project"]), [
-        first,
-        third,
-      ]);
+      const batches = Overlay.batchesOf([TODO, "MyApp.Project"]);
+
+      assert.lengthOf(batches, 2);
+      assert.strictEqual(batches[0], first);
+      assert.strictEqual(batches[1], third);
     });
 
     it("answers a batch whose write's frame has come back", () => {
       const batch = pushed(createWrite());
       batch.landed.add(0);
 
-      assert.deepStrictEqual(Overlay.batchesOf([TODO]), [batch]);
+      const batches = Overlay.batchesOf([TODO]);
+
+      assert.lengthOf(batches, 1);
+      assert.strictEqual(batches[0], batch);
     });
   });
 
