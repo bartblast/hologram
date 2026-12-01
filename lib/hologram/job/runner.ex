@@ -18,6 +18,7 @@ defmodule Hologram.Job.Runner do
   alias Hologram.DB.EntityOperations
   alias Hologram.Job
   alias Hologram.Job.RunLock
+  alias Hologram.Reflection
   alias Hologram.Sync.FinalSeq
 
   # What the row of a run cut short says. Nothing recorded how far run/1 got, so it claims nothing
@@ -72,7 +73,8 @@ defmodule Hologram.Job.Runner do
   The claim is the framework's own write, made without an acting user: a job type grants no
   operation for it, and whose job it is has already been decided by whoever enqueued it.
   """
-  @spec claim(module, String.t(), GenServer.server()) :: {:claimed, struct} | :taken | :locked
+  @spec claim(module, String.t(), GenServer.server() | nil) ::
+          {:claimed, struct} | :taken | :locked
   def claim(job_type, id, run_lock) do
     {:ok, result} = Connection.transaction(fn -> claim_row(job_type, id, run_lock) end)
 
@@ -123,7 +125,8 @@ defmodule Hologram.Job.Runner do
   even when another worker has since claimed the job's next attempt, and a row that is gone has
   nothing to record it on. The answer is what run/1 did either way.
   """
-  @spec process(module, String.t(), GenServer.server()) :: :done | :failed | :taken | :locked
+  @spec process(module, String.t(), GenServer.server() | nil) ::
+          :done | :failed | :taken | :locked
   def process(job_type, id, run_lock) do
     case claim(job_type, id, run_lock) do
       not_claimed when not_claimed in [:taken, :locked] ->
@@ -140,6 +143,22 @@ defmodule Hologram.Job.Runner do
           release_quietly(run_lock, lock_name(job_type, id))
         end
     end
+  end
+
+  @doc """
+  Returns the job types of the app's model, in module order.
+
+  They come off the mapping rather than from a sweep of the loaded modules: a sweep costs tens of
+  milliseconds and the worker asks on every write, while the mapping is derived once at boot and
+  re-derived exactly when the model changes. They are also the right set - a look reads tables, and
+  the mapping is what says which tables there are.
+  """
+  @spec job_types() :: list(module)
+  def job_types do
+    DB.mapping()
+    |> Map.keys()
+    |> Enum.filter(&Reflection.job?/1)
+    |> Enum.sort()
   end
 
   @doc """

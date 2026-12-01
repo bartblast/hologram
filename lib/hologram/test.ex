@@ -1,11 +1,17 @@
 defmodule Hologram.Test do
   alias Hologram.Auth
   alias Hologram.DB
+  alias Hologram.DB.Connection
+  alias Hologram.DB.Instance
   alias Hologram.DB.SchemaReconciler
+  alias Hologram.Job.Runner
   alias Hologram.MisuseError
   alias Hologram.Sync.Dispatcher
   alias Hologram.Test.DatabaseBootstrap
   alias Hologram.Test.Databases
+
+  # How many jobs of a type one look reads.
+  @job_batch_size 1_000
 
   @doc """
   Runs the rest of the calling process as the given user and returns that user unchanged,
@@ -66,6 +72,49 @@ defmodule Hologram.Test do
     user_id = actor_user_id(user_or_id)
 
     Auth.Context.with_actor(user_id, fun)
+  end
+
+  @doc """
+  Runs the queued jobs that are due, in a test that uses `Hologram.Test.DatabaseCase`, where no worker
+  runs them:
+
+      test "notifies the members" do
+        Job.create!(NotifyMembers, project_id: project.id)
+
+        assert [{NotifyMembers, _id, :done}] = run_jobs()
+
+        # ...
+      end
+
+  The jobs run one after another in the calling process, the longest due first, each as whoever
+  enqueued it. The jobs they enqueue run as well, until none is due. Time limits don't apply, and a
+  job that always enqueues another one makes the call run forever.
+
+  Returns the runs in order, each as `{job_type, id, :done}` or `{job_type, id, :failed}`. A job that
+  failed keeps the error on its row and, while it has attempts left, stays queued for its retry time,
+  as in production. The same call doesn't run it again.
+
+  Raises Hologram.MisuseError anywhere but in a test of `Hologram.Test.DatabaseCase` and its processes,
+  and inside a transaction.
+  """
+  @spec run_jobs() :: list({module, Hologram.Entity.id(), :done | :failed})
+  def run_jobs do
+    instance = Instance.current!()
+
+    if instance.mode != :sandbox do
+      raise MisuseError,
+        message:
+          "run_jobs/0 works only in a test that uses Hologram.Test.DatabaseCase. Elsewhere the worker runs the jobs by itself once they are committed."
+    end
+
+    if Connection.in_transaction?() do
+      raise MisuseError,
+        message:
+          "run_jobs/0 can't be called inside a transaction, since jobs run once the transaction that enqueued them has committed. Call it after the transaction."
+    end
+
+    # As a worker, which has no session: what the run itself writes is then recorded as nobody's.
+    Auth.Context.without_session(fn -> run_due_jobs(instance, []) end)
   end
 
   @doc """
@@ -132,6 +181,38 @@ defmodule Hologram.Test do
     end
 
     :ok
+  end
+
+  # The queued jobs that are due and not among the given runs, the longest due first. Each type's are
+  # its longest due ones, so the batch is the longest due of all.
+  defp due_jobs(runs) do
+    Runner.job_types()
+    |> Enum.flat_map(fn job_type ->
+      skip_ids = for {^job_type, id, _status} <- runs, into: MapSet.new(), do: id
+
+      Runner.queued(job_type, skip_ids, @job_batch_size)
+    end)
+    |> Enum.sort_by(& &1.scheduled_at, DateTime)
+    |> Enum.take(@job_batch_size)
+  end
+
+  # In rounds, each running what is due as it starts, since a job a run enqueues is due after all of
+  # them. Takes the runs so far, the last one first. A job runs once, so one whose retry comes due
+  # while the others run isn't run again.
+  defp run_due_jobs(instance, runs) do
+    case due_jobs(runs) do
+      [] -> Enum.reverse(runs)
+      jobs -> run_due_jobs(instance, Enum.reduce(jobs, runs, &run_job(&1, instance, &2)))
+    end
+  end
+
+  # A job that is taken was run, rescheduled or deleted since the look, by a job before it or by
+  # another process of the test, so no look lists it until it's due again.
+  defp run_job(%job_type{id: id}, instance, runs) do
+    case Runner.process(job_type, id, instance.run_lock) do
+      :taken -> runs
+      status when status in [:done, :failed] -> [{job_type, id, status} | runs]
+    end
   end
 
   # The test env starts the pool and nothing else - dev converges at boot and every other env

@@ -20,7 +20,7 @@ defmodule Hologram.Test.DatabaseCase do
   Each test starts with an empty database and sees only its own rows, so tests can run at the same
   time. A test runs in a transaction that is rolled back when the test ends, whether it passes,
   fails or crashes. Real live sync isn't covered, nor is the worker picking jobs up by itself, since
-  both work on committed rows only.
+  both work on committed rows only. `Hologram.Test.run_jobs/0` runs the jobs a test enqueued.
 
   The processes the test starts use the same database, in the test's transaction: tasks, spawned
   processes, those `start_supervised!/1` starts and the ones these start. One still running after

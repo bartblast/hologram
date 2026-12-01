@@ -26,8 +26,11 @@ defmodule Hologram.Test.Fixtures.Job.Module3 do
       :exit,
       :garbage,
       :hang,
+      :make_due,
       :ok,
       :ok_tuple,
+      :postpone,
+      :postpone_then_make_due,
       :raise,
       :record_actor,
       :recreated,
@@ -76,9 +79,29 @@ defmodule Hologram.Test.Fixtures.Job.Module3 do
 
   def run(%{outcome: :hang}), do: Process.sleep(:infinity)
 
+  # Makes every queued job of its type due, standing for the retry time of a failed one coming while
+  # other jobs run.
+  def run(%{outcome: :make_due}), do: schedule_queued(DateTime.utc_now())
+
   def run(%{outcome: :ok}), do: :ok
 
   def run(%{outcome: :ok_tuple}), do: {:ok, :sent}
+
+  # Makes every queued job of its type wait, after another worker's look may have listed them.
+  def run(%{outcome: :postpone}) do
+    DateTime.utc_now()
+    |> DateTime.add(1, :hour)
+    |> schedule_queued()
+  end
+
+  # Makes every queued job of its type wait, and has another job make them due again.
+  def run(%{outcome: :postpone_then_make_due} = job) do
+    :ok = run(%{job | outcome: :postpone})
+
+    Hologram.Job.create!(__MODULE__, [outcome: :make_due], trust: true)
+
+    :ok
+  end
 
   def run(%{outcome: :raise}), do: raise("boom")
 
@@ -135,4 +158,12 @@ defmodule Hologram.Test.Fixtures.Job.Module3 do
   end
 
   def run(%{outcome: :throw}), do: throw(:boom)
+
+  defp schedule_queued(scheduled_at) do
+    for %{id: id, status: :queued} <- Hologram.DB.read(__MODULE__) do
+      :ok = EntityOperations.update(__MODULE__, id, %{scheduled_at: scheduled_at})
+    end
+
+    :ok
+  end
 end

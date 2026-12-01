@@ -6,8 +6,8 @@ defmodule Hologram.DB.Instance do
   # on a database of its own, so that tests using different databases run at the same time.
   #
   # A test run can also start an instance that is a sandbox: no unit, only a connection its owner
-  # process checked out of a pool, in a transaction that never commits. Its pool is that pool, and
-  # its other names resolve to nobody.
+  # process checked out of a pool, in a transaction that never commits. Its pool is that pool, it has
+  # no run lock, and its other names resolve to nobody.
   #
   # What the code reads and writes goes through the calling process's current instance. Anywhere
   # but in a test run that has started Hologram.DB.Instance.Store, that's the default one.
@@ -74,7 +74,7 @@ defmodule Hologram.DB.Instance do
           owner: pid | nil,
           pool: name,
           read_edge: name,
-          run_lock: name,
+          run_lock: name | nil,
           runs: name,
           sessions: atom,
           sync_notifications: name,
@@ -183,11 +183,12 @@ defmodule Hologram.DB.Instance do
   Returns a new sandbox instance on the given database: its pool is the given ownership pool, and its
   processes share the connection the given owner checked out of it, in a transaction it opened.
 
-  The other names are as in `new/1`, with nobody under them.
+  It has no run lock, as no other session sees its jobs (see `Hologram.Job.RunLock.acquire/2`). The
+  other names are as in `new/1`, with nobody under them.
   """
   @spec new_sandbox(String.t(), name, pid) :: t
   def new_sandbox(database, pool, owner) do
-    %{new(database) | mode: :sandbox, owner: owner, pool: pool}
+    %{new(database) | mode: :sandbox, owner: owner, pool: pool, run_lock: nil}
   end
 
   @doc """

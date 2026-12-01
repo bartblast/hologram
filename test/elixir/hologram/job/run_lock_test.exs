@@ -168,6 +168,14 @@ defmodule Hologram.Job.RunLockTest do
       release(holder, id)
       assert acquire(other, id)
     end
+
+    test "grants every lock when there is no connection" do
+      name = Entity.generate_id()
+
+      assert acquire(nil, name)
+      assert acquire(nil, name)
+      assert acquire(start_session(), name)
+    end
   end
 
   describe "await_connected/1" do
@@ -342,6 +350,15 @@ defmodule Hologram.Job.RunLockTest do
 
       assert release(start_session(), id) == :ok
       refute acquire(start_session(), id)
+    end
+
+    test "gives nothing up when there is no connection" do
+      name = Entity.generate_id()
+      holder = start_session()
+
+      assert acquire(holder, name)
+      assert release(nil, name) == :ok
+      refute acquire(start_session(), name)
     end
   end
 

@@ -590,6 +590,17 @@ defmodule Hologram.Job.RunnerTest do
     end
   end
 
+  describe "job_types/0" do
+    test "returns the model's job types alone, in module order" do
+      job_types = job_types()
+
+      assert Module1 in job_types
+      assert Module3 in job_types
+      refute Entity2 in job_types
+      assert job_types == Enum.sort(job_types)
+    end
+  end
+
   describe "lock_name/2" do
     # A browser picks the id of a row it creates, so two job types can hold one id - and two runs
     # sharing a lock would stack on one session, where the release for one frees the other's.

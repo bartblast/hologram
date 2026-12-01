@@ -619,6 +619,10 @@ defmodule Hologram.DB.InstanceTest do
       assert first.id != second.id
     end
 
+    test "has no run lock" do
+      assert new_sandbox("my_db", :my_pool, self()).run_lock == nil
+    end
+
     test "has nobody under its other names" do
       start_supervised!(Store)
       instance = new_sandbox("my_db", :my_pool, self())

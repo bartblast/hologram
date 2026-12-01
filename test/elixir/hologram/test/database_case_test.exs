@@ -218,6 +218,21 @@ defmodule Hologram.Test.DatabaseCaseTest do
     end
   end
 
+  defmodule RunJobsModule do
+    use DatabaseCase, async: true, register: false
+
+    alias Hologram.Job
+    alias Hologram.Test.DatabaseCaseTest
+    alias Hologram.Test.Fixtures.Job.Module3
+
+    test "runs its jobs" do
+      job = Job.create!(Module3, [outcome: :create_row], trust: true)
+
+      assert run_jobs() == [{Module3, job.id, :done}]
+      assert DatabaseCaseTest.values() == ["by job"]
+    end
+  end
+
   defmodule SetupAllModule do
     use DatabaseCase, async: true, register: false
 
@@ -493,6 +508,10 @@ defmodule Hologram.Test.DatabaseCaseTest do
     assert_received {:unowned, ["a"]}
     assert_received {:unowned, ["a"]}
     assert {:raised, "this process belongs to no test" <> _rest} = read_in_unowned()
+  end
+
+  test "runs the jobs of a test with run_jobs/0" do
+    assert_pass([RunJobsModule])
   end
 
   test "refuses a setup_all block" do

@@ -16,14 +16,12 @@ defmodule Hologram.Job.Worker do
 
   require Logger
 
-  alias Hologram.DB
   alias Hologram.DB.Instance
   alias Hologram.DB.Listener
   alias Hologram.DB.Oplog
   alias Hologram.Job
   alias Hologram.Job.RunLock
   alias Hologram.Job.Runner
-  alias Hologram.Reflection
 
   # How long a queued job can wait when the announcements stop arriving - a listener whose
   # connection died, or a pooler that drops them - and how long a run cut short on another node
@@ -135,7 +133,7 @@ defmodule Hologram.Job.Worker do
     # each is only an earlier go at what the first poll does and logs: a worker can start before
     # the job tables are there - in a test env, whose test helper converges the schema after the
     # app starts - and an error logged then would only be noise.
-    with {:ok, job_types} <- guard(&job_types/0, :quiet),
+    with {:ok, job_types} <- guard(&Runner.job_types/0, :quiet),
          :ok <- sweep_types(state, job_types, :quiet) do
       {:noreply, fill(state, job_types, :quiet)}
     else
@@ -364,17 +362,6 @@ defmodule Hologram.Job.Worker do
       :skip
   end
 
-  # The job types come off the mapping rather than from a sweep of the loaded modules: a sweep
-  # costs tens of milliseconds and this runs on every write, while the mapping is derived once at
-  # boot and re-derived exactly when the model changes. They are also the right set - a worker
-  # scans tables, and the mapping is what says which tables there are.
-  defp job_types do
-    DB.mapping()
-    |> Map.keys()
-    |> Enum.filter(&Reflection.job?/1)
-    |> Enum.sort()
-  end
-
   # Synchronous, and untrappable, since the runs are started with :brutal_kill: once this returns
   # no run of a predecessor is left. A run that ended meanwhile is not found, which is fine.
   defp kill_runs(runs_supervisor) do
@@ -487,7 +474,7 @@ defmodule Hologram.Job.Worker do
 
     # A sweep that fails for a reason of one type's own still lets the look run (see
     # sweep_types/3).
-    with {:ok, job_types} <- guard(&job_types/0),
+    with {:ok, job_types} <- guard(&Runner.job_types/0),
          :ok <- sweep_if(state, job_types, look_or_sweep) do
       fill(state, job_types)
     else
