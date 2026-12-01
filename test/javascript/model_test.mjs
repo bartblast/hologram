@@ -1720,6 +1720,41 @@ describe("Model", () => {
     });
   });
 
+  describe("jobActor()", () => {
+    const USER_ID = "0aGJ5mNcXSwoOBqfO8DkYM";
+
+    it("answers the given user", () => {
+      declareActorRelationship();
+
+      assert.deepStrictEqual(Model.jobActor(NOTIFY, USER_ID), {
+        actor_id: USER_ID,
+        actor_kind: "user",
+      });
+    });
+
+    it("answers a visitor for no user", () => {
+      declareActorRelationship();
+
+      assert.deepStrictEqual(Model.jobActor(NOTIFY, null), {
+        actor_id: null,
+        actor_kind: "visitor",
+      });
+    });
+
+    it("answers a visitor when the app has no user entity type", () => {
+      declareAbsentActor();
+
+      assert.deepStrictEqual(Model.jobActor(NOTIFY, USER_ID), {
+        actor_id: null,
+        actor_kind: "visitor",
+      });
+    });
+
+    it("answers nothing for a type that isn't a job", () => {
+      assert.deepStrictEqual(Model.jobActor(TASK, USER_ID), {});
+    });
+  });
+
   describe("notIncluded()", () => {
     // Equal to what boxing leaves in place of a relationship nobody asked for - the same sentinel
     // from both directions, so a struct built here reads like one built from a row.

@@ -384,6 +384,28 @@ export default class Model {
     );
   }
 
+  // Who a job of the given type runs as when the given actor enqueues it, as a row spells the two
+  // fields, or nothing for a type that isn't a job. Null is a visitor, and so is every actor where the
+  // app has no user entity type. A browser's job is never the server's.
+  //
+  // WARNING: must match stamp_job/1 in Hologram.DB.Writer.
+  static jobActor(type, actorEntityId) {
+    const entry = Model.entry(type);
+
+    if (!entry.frameworkFields.includes("actor_kind")) {
+      return {};
+    }
+
+    const actorId = Object.hasOwn(entry.relationships, "actor")
+      ? actorEntityId
+      : null;
+
+    return {
+      actor_id: actorId,
+      actor_kind: actorId === null ? "visitor" : "user",
+    };
+  }
+
   static relationships(type) {
     return Model.entry(type).relationships;
   }

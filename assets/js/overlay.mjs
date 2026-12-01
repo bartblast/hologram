@@ -371,6 +371,8 @@ export default class Overlay {
   // Every settable field takes that stamp as its revision, which is what the server's insert does
   // with the same number. A job's framework fields aren't in the write, so the ones with a
   // default take it here: an absent attempt would box to nil, which compares above every number.
+  // Who the job runs as is the current user, whose batches are the only ones folded. The server
+  // decides it for itself.
   //
   // Reached only while the base holds no such row - once one is there, it is the server's own
   // copy and stands on its own.
@@ -385,6 +387,7 @@ export default class Overlay {
       {id: write.id},
       Overlay.#frameworkDefaults(type),
       write.data,
+      Model.jobActor(type, LocalDatabase.actorEntityId),
       {
         created_at: timestamp,
         server_created_at: null,

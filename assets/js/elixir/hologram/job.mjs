@@ -9,6 +9,7 @@ import {
 import Elixir_Hologram_Entity from "./entity.mjs";
 import Elixir_Hologram_Query_Stage from "./query/stage.mjs";
 import Interpreter from "../../interpreter.mjs";
+import LocalDatabase from "../../local_database.mjs";
 import Model from "../../model.mjs";
 import Type from "../../type.mjs";
 
@@ -36,15 +37,18 @@ function applyClaim(job, claim) {
   return Elixir_Hologram_Query_Stage["trust/1"](job);
 }
 
-// The job the enqueue writes: constructed the way any entity is. Built here rather than in each
-// verb so the bang has the job in hand and can name the values a refusal objected to.
+// The job the enqueue writes: constructed the way any entity is, and stamped with who it runs as.
+// Built here rather than in each verb so the bang has the job in hand and can name the values a
+// refusal objected to.
 function build(jobType, values, opts) {
-  validateJobType(jobType);
+  const type = validateJobType(jobType);
 
-  return applyClaim(
+  const job = applyClaim(
     Elixir_Hologram_Entity["new/2"](jobType, values),
     parseClaim(opts),
   );
+
+  return stampActor(job, type);
 }
 
 // null for no claim, or "trust".
@@ -64,6 +68,27 @@ function parseClaim(opts) {
   Interpreter.raiseMisuseError(
     `Job.create takes trust: true as its only option, got: ${Interpreter.inspect(opts)}`,
   );
+}
+
+// The stamp only shows who the job will run as. The write carries no framework field, so it isn't
+// sent, and the server decides for itself.
+function stampActor(job, type) {
+  const stamped = Type.cloneMap(job);
+
+  const {actor_id: actorId, actor_kind: actorKind} = Model.jobActor(
+    type,
+    LocalDatabase.actorEntityId,
+  );
+
+  for (const [name, value] of [
+    ["actor_id", Model.boxValue(actorId, "id")],
+    ["actor_kind", Model.boxValue(actorKind, "enum")],
+  ]) {
+    const key = Type.atom(name);
+    stamped.data[Type.encodeMapKey(key)] = [key, value];
+  }
+
+  return stamped;
 }
 
 // A job type is one the build baked framework fields for - the ones only the framework sets.
