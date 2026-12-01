@@ -288,7 +288,7 @@ defmodule Hologram.DB.ResetTest do
       assert existing_databases(scratch_opts, [run_database]) == []
     end
 
-    test "drops the unmarked template and slots of a run, with its database and without", %{
+    test "drops the unmarked copies of a run, with its database and without", %{
       database_opts: database_opts,
       scratch_opts: scratch_opts
     } do
@@ -298,8 +298,10 @@ defmodule Hologram.DB.ResetTest do
         [
           DatabaseBootstrap.run_database_name(base, "0123abcd"),
           DatabaseBootstrap.template_database_name(base, "0123abcd"),
+          DatabaseBootstrap.sandbox_database_name(base, "0123abcd"),
           DatabaseBootstrap.slot_database_name(base, "0123abcd", 1),
           DatabaseBootstrap.template_database_name(base, "4567cdef"),
+          DatabaseBootstrap.sandbox_database_name(base, "4567cdef"),
           DatabaseBootstrap.slot_database_name(base, "4567cdef", 12)
         ]
         |> Enum.map(&create_database(scratch_opts, &1))
@@ -313,7 +315,7 @@ defmodule Hologram.DB.ResetTest do
       assert existing_databases(scratch_opts, databases) == []
     end
 
-    test "drops the template and slots of a base long enough for their names to be cut", %{
+    test "drops the copies of a run whose base is long enough for their names to be cut", %{
       database_opts: database_opts,
       scratch_opts: scratch_opts
     } do
@@ -323,6 +325,7 @@ defmodule Hologram.DB.ResetTest do
       databases =
         [
           DatabaseBootstrap.template_database_name(base, "0123abcd"),
+          DatabaseBootstrap.sandbox_database_name(base, "0123abcd"),
           DatabaseBootstrap.slot_database_name(base, "0123abcd", 1)
         ]
         |> Enum.map(&create_database(scratch_opts, &1))
@@ -336,7 +339,7 @@ defmodule Hologram.DB.ResetTest do
       assert existing_databases(scratch_opts, databases) == []
     end
 
-    test "skips the template and slots of a run whose database has a session", %{
+    test "skips the copies of a run whose database has a session", %{
       database_opts: database_opts,
       scratch_opts: scratch_opts
     } do
@@ -347,6 +350,9 @@ defmodule Hologram.DB.ResetTest do
 
       template =
         create_database(scratch_opts, DatabaseBootstrap.template_database_name(base, "0123abcd"))
+
+      sandbox_database =
+        create_database(scratch_opts, DatabaseBootstrap.sandbox_database_name(base, "0123abcd"))
 
       slot =
         create_database(scratch_opts, DatabaseBootstrap.slot_database_name(base, "0123abcd", 1))
@@ -362,11 +368,16 @@ defmodule Hologram.DB.ResetTest do
         assert drop_leftovers!(database_opts, own_leftovers(scratch_opts)) == %{
                  dropped: [other_template],
                  skipped:
-                   Enum.sort([{run_database, :in_use}, {slot, :in_use}, {template, :in_use}])
+                   Enum.sort([
+                     {run_database, :in_use},
+                     {sandbox_database, :in_use},
+                     {slot, :in_use},
+                     {template, :in_use}
+                   ])
                }
       end)
 
-      databases = Enum.sort([run_database, slot, template])
+      databases = Enum.sort([run_database, sandbox_database, slot, template])
 
       assert existing_databases(scratch_opts, databases) == databases
     end
@@ -384,10 +395,12 @@ defmodule Hologram.DB.ResetTest do
             base <> "_run_0123abc",
             base <> "_run_0123abcd_s",
             base <> "_run_0123abcd_s01",
+            base <> "_run_0123abcd_sb1",
             base <> "_run_0123abcd_t1",
             base <> "_run_0123abcd_x",
             base <> "x_run_0123abcd",
             DatabaseBootstrap.run_database_name(base <> "_other", "0123abcd"),
+            DatabaseBootstrap.sandbox_database_name(base <> "_other", "0123abcd"),
             DatabaseBootstrap.slot_database_name(base <> "_other", "0123abcd", 1),
             DatabaseBootstrap.template_database_name(base <> "_other", "0123abcd")
           ],

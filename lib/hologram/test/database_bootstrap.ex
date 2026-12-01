@@ -70,9 +70,9 @@ defmodule Hologram.Test.DatabaseBootstrap do
   end
 
   @doc """
-  Creates the given slot database as a copy of the given template database, with a log of its own
-  (see Hologram.DB.Oplog.log_id/0) and the mark (see mark/0), and returns the pid of a connection to
-  it, linked to the caller. While that one is open, no later run drops the database.
+  Creates the given slot or sandbox database as a copy of the given template database, with a log of
+  its own (see Hologram.DB.Oplog.log_id/0) and the mark (see mark/0), and returns the pid of a
+  connection to it, linked to the caller. While that one is open, no later run drops the database.
 
   The caller passes the resolved database options. When the copy can't be finished, it's dropped and
   the error raised. A caller that ends meanwhile, as one that doesn't trap exits does when the
@@ -292,6 +292,15 @@ defmodule Hologram.Test.DatabaseBootstrap do
     end
 
     :ok
+  end
+
+  @doc """
+  Returns the name of the sandbox database of the run with the given id, for the given configured
+  database.
+  """
+  @spec sandbox_database_name(String.t(), String.t()) :: String.t()
+  def sandbox_database_name(database, run_id) do
+    Mapper.fit_identifier([database], [], "run_#{run_id}_sb")
   end
 
   @doc """

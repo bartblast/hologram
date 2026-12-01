@@ -1,15 +1,21 @@
 defmodule Hologram.Test.Databases do
   @moduledoc false
 
-  # Leases the databases of a test run to its tests, so that tests that commit run at the same time,
-  # each on a database that starts empty. Nothing is made until the first lease. That one makes the
-  # run's template database, with the app's schema, which the others are copies of. A copy is made
-  # when a test asks for a database and none is free, up to a limit, and used again by later tests. A
-  # later test run drops them all (see Hologram.Test.DatabaseBootstrap).
+  # Leases the databases of a test run to its tests, so that they run at the same time. A test that
+  # commits gets a database of its own, which starts empty. The other ones get a sandbox: a transaction
+  # on a database they share, where nothing is ever committed.
   #
-  # Each lease is a process of its own (see Hologram.Test.Databases.Lease), which starts the unit on
-  # the database, and stops it and empties the database at the end. This one makes and drops the
-  # databases, one at a time, and decides who gets which.
+  # Nothing is made until the first lease. That one makes the run's template database, with the app's
+  # schema, which the others are copies of. A copy is made when a test asks for a database and none is
+  # free, up to a limit, and used again by later tests. A later test run drops them all (see
+  # Hologram.Test.DatabaseBootstrap).
+  #
+  # Each lease of a database is a process of its own (see Hologram.Test.Databases.Lease), which starts
+  # the unit on the database, and stops it and empties the database at the end. This one makes and
+  # drops the databases, one at a time, and decides who gets which.
+  #
+  # The sandbox database and the pool to it are made when a test first asks for a sandbox. A sandbox is
+  # a connection of the pool, owned by a process of its own (see Hologram.Test.SandboxOwner).
   #
   # It starts Hologram.DB.Instance.Store, which has to outlive every unit.
 
@@ -18,13 +24,17 @@ defmodule Hologram.Test.Databases do
 
   require Logger
 
+  alias DBConnection.Ownership
+  alias Hologram.DB
   alias Hologram.DB.Config
   alias Hologram.DB.Instance
   alias Hologram.DB.Instance.Store
   alias Hologram.DB.Mapper
+  alias Hologram.DB.Protocol
   alias Hologram.Test.DatabaseBootstrap
   alias Hologram.Test.DatabaseBootstrap.Connection
   alias Hologram.Test.Databases.Lease
+  alias Hologram.Test.SandboxOwner
 
   # What a database takes of the server's connections: its unit's 4 of the pool, its 2 listeners and
   # its run lock connection, and the one that holds it.
@@ -33,8 +43,42 @@ defmodule Hologram.Test.Databases do
   # However few connections the server has left, so that two leases at once always fit.
   @min_slots 2
 
+  # How long after its test has ended a sandbox is released when nothing else released it, as with the
+  # lease of a database (see Hologram.Test.Databases.Lease).
+  @owner_grace_ms 60_000
+
+  # What the sandbox pool sets its queue by, so that a test waits as long as the other ones take.
+  @sandbox_queue_ms :timer.hours(24)
+
+  # The sandbox pool gets one in so many of the connections the server has left.
+  @sandbox_share 3
+
   # What is left of the server's connections for what the tests connect by themselves.
   @spare_connections 10
+
+  @doc """
+  Returns how many sandboxes and how many databases may be leased at once, when the server has the
+  given number of connections left and the given number of tests run at once. Each has its part of the
+  connections whether or not the other one is used.
+  """
+  @spec budget(integer, pos_integer) :: %{sandboxes: pos_integer, slots: pos_integer}
+  def budget(free, max_cases) do
+    usable = free - @spare_connections
+
+    sandboxes =
+      usable
+      |> div(@sandbox_share)
+      |> min(max_cases)
+      |> max(1)
+
+    slots =
+      (usable - sandboxes)
+      |> div(@connections_per_slot)
+      |> min(max_cases)
+      |> max(@min_slots)
+
+    %{sandboxes: sandboxes, slots: slots}
+  end
 
   @doc """
   Leases a database to the calling process, its owner, and returns the instance of the unit running on
@@ -42,8 +86,8 @@ defmodule Hologram.Test.Databases do
   Waits while none is free, as long as it takes, behind those that asked before. Raises when no
   database can be made or its unit can't be started.
 
-  A test can have two leases when no other test takes two at that time. Tests that each have one and
-  wait for a second one can wait for each other forever.
+  A test can have two leases, of databases or sandboxes, when no other test takes two at that time.
+  Tests that each have one and wait for a second one can wait for each other forever.
 
   A test registers `release/2` before it calls this, so that its lease ends however the test does.
   The calling process gets the instance's relay as its group leader (see
@@ -51,29 +95,36 @@ defmodule Hologram.Test.Databases do
   """
   @spec lease(GenServer.server()) :: Instance.t()
   def lease(server \\ __MODULE__) do
-    case GenServer.call(server, {:lease, Process.group_leader()}, :infinity) do
-      {:ok, instance} ->
-        Process.group_leader(self(), Store.relay(instance.id))
-
-        instance
-
-      {:error, error} ->
-        raise error
-    end
+    request_lease(server, :lease)
   end
 
   @doc """
-  Ends every lease of the given process, and its wait for one. Returns once their units have stopped.
-  Their databases are emptied after that. Returns :ok also for a process that has none.
+  Leases a sandbox to the calling process, its owner, and returns its instance: a connection to the
+  run's sandbox database, in a transaction that is rolled back when the lease is released. Waits while
+  none is free, as long as it takes. Raises when the sandbox database can't be made.
+
+  As with `lease/1`, a test can have two leases only when no other test takes two, registers `release/2`
+  before it calls this, and gets the instance's relay as its group leader.
+  """
+  @spec lease_sandbox(GenServer.server()) :: Instance.t()
+  def lease_sandbox(server \\ __MODULE__) do
+    request_lease(server, :lease_sandbox)
+  end
+
+  @doc """
+  Ends every lease of the given process, and its wait for one. Returns once its units have stopped and
+  its sandbox's connection was given back. The units' databases are emptied and the sandbox is rolled
+  back after that. Returns :ok also for a process that has none.
 
   For an `on_exit` callback, where the owner has ended and so have the processes the test supervisor
   started. With Wallaby running, the owner's browser sessions are waited for first.
   """
   @spec release(pid, GenServer.server()) :: :ok
   def release(owner, server \\ __MODULE__) do
-    server
-    |> GenServer.call({:release, owner}, :infinity)
-    |> Enum.each(&Lease.release/1)
+    {sandbox_owners, leases} = GenServer.call(server, {:release, owner}, :infinity)
+
+    Enum.each(sandbox_owners, &SandboxOwner.await_released/1)
+    Enum.each(leases, &Lease.release/1)
   end
 
   @doc """
@@ -103,12 +154,15 @@ defmodule Hologram.Test.Databases do
       {:ok, store} ->
         {:ok,
          %{
+           budget: nil,
            idle: [],
            leases: %{},
-           max_slots: nil,
            next: 1,
            opts: opts,
            queue: :queue.new(),
+           sandbox_database: nil,
+           sandbox_pool: nil,
+           sandboxes: %{},
            store: store,
            template?: false
          }}
@@ -125,24 +179,89 @@ defmodule Hologram.Test.Databases do
     {:noreply, serve(%{state | queue: :queue.in(waiter, state.queue)})}
   end
 
+  def handle_call({:lease_sandbox, group_leader}, {owner, _tag} = from, state) do
+    case start_sandbox_pool(state) do
+      {:ok, new_state} ->
+        {sandbox_owner, _ref} =
+          new_state
+          |> sandbox_pool_name()
+          |> SandboxOwner.start()
+
+        Process.monitor(owner)
+
+        sandbox = %{from: from, group_leader: group_leader, instance: nil, owner: owner}
+
+        {:noreply, put_in(new_state.sandboxes[sandbox_owner], sandbox)}
+
+      {:error, error, new_state} ->
+        {:reply, {:error, error}, new_state}
+    end
+  end
+
   def handle_call({:release, owner}, _from, state) do
     {released, queue} =
       state.queue
       |> :queue.to_list()
       |> Enum.split_with(&(&1.owner == owner))
 
-    for waiter <- released do
-      error = RuntimeError.exception("the lease was released before it was given")
-      GenServer.reply(waiter.from, {:error, error})
-    end
+    for waiter <- released, do: refuse_released(waiter.from)
 
     leases = for {lease, %{owner: ^owner}} <- state.leases, do: lease
 
-    {:reply, leases, %{state | queue: :queue.from_list(queue)}}
+    for {sandbox_owner, %{owner: ^owner} = sandbox} <- state.sandboxes do
+      end_sandbox(sandbox_owner, sandbox)
+    end
+
+    # One that still waits for its connection isn't waited for.
+    sandbox_owners =
+      for {sandbox_owner, %{instance: %Instance{}, owner: ^owner}} <- state.sandboxes do
+        sandbox_owner
+      end
+
+    new_state = %{
+      state
+      | queue: :queue.from_list(queue),
+        sandboxes: Map.reject(state.sandboxes, fn {_pid, sandbox} -> sandbox.owner == owner end)
+    }
+
+    {:reply, {sandbox_owners, leases}, new_state}
   end
 
+  # A sandbox's owner that crashed. One that was released isn't known anymore.
   @impl GenServer
+  def handle_info({:DOWN, _ref, :process, pid, reason}, %{sandboxes: sandboxes} = state)
+      when is_map_key(sandboxes, pid) do
+    {sandbox, rest} = Map.pop!(sandboxes, pid)
+
+    if sandbox.instance do
+      Store.end_lease(sandbox.instance)
+    else
+      GenServer.reply(sandbox.from, {:error, error(:exit, reason)})
+    end
+
+    {:noreply, %{state | sandboxes: rest}}
+  end
+
+  # The test of a sandbox. Not released at once, as with the lease of a database, unless the test still
+  # waited for it.
+  def handle_info({:DOWN, _ref, :process, pid, _reason}, state) do
+    grace_ms = state.opts[:owner_grace_ms] || @owner_grace_ms
+
+    for {sandbox_owner, %{owner: ^pid} = sandbox} <- state.sandboxes do
+      delay_ms = if sandbox.instance, do: grace_ms, else: 0
+
+      Process.send_after(self(), {:sandbox_ended, sandbox_owner}, delay_ms)
+    end
+
+    {:noreply, state}
+  end
+
   def handle_info({:EXIT, store, reason}, %{store: store} = state), do: {:stop, reason, state}
+
+  # The next sandbox has it started again.
+  def handle_info({:EXIT, pool, _reason}, %{sandbox_pool: pool} = state) do
+    {:noreply, %{state | sandbox_pool: nil}}
+  end
 
   # A lease that ended without reporting its database, or a connection that held a database no lease
   # has. One that holds a leased database is left to the lease, which can't empty it then.
@@ -184,22 +303,75 @@ defmodule Hologram.Test.Databases do
     end
   end
 
+  def handle_info({:sandbox_ended, sandbox_owner}, state) do
+    {sandbox, sandboxes} = Map.pop(state.sandboxes, sandbox_owner)
+
+    if sandbox, do: end_sandbox(sandbox_owner, sandbox)
+
+    {:noreply, %{state | sandboxes: sandboxes}}
+  end
+
+  # A test that was released meanwhile has been told, and its sandbox's owner too.
+  def handle_info({:sandbox_ready, sandbox_owner}, %{sandboxes: sandboxes} = state)
+      when is_map_key(sandboxes, sandbox_owner) do
+    sandbox = sandboxes[sandbox_owner]
+
+    instance =
+      Instance.new_sandbox(
+        state.sandbox_database.database,
+        sandbox_pool_name(state),
+        sandbox_owner
+      )
+
+    Store.start_relay(instance, sandbox.group_leader)
+    Store.put_owner(sandbox.owner, instance)
+    GenServer.reply(sandbox.from, {:ok, instance})
+
+    {:noreply, put_in(state.sandboxes[sandbox_owner].instance, instance)}
+  end
+
   def handle_info(_message, state), do: {:noreply, state}
 
-  # The leases first, since their units need the store.
+  # The leases first, since their units need the store, and the sandboxes need their pool.
   @impl GenServer
   def terminate(_reason, state) do
+    for {sandbox_owner, sandbox} <- state.sandboxes do
+      SandboxOwner.release(sandbox_owner)
+      if sandbox.instance, do: SandboxOwner.await_released(sandbox_owner)
+    end
+
     for {lease, _entry} <- state.leases, do: stop(lease)
     for slot <- state.idle, do: stop(slot.hold)
+    if state.sandbox_pool, do: stop(state.sandbox_pool)
+    if state.sandbox_database, do: stop(state.sandbox_database.hold)
 
     stop(state.store)
   end
 
-  defp create_slot(maintenance_pid, state) do
-    run = run(state.opts)
+  # Makes a database as a copy of the template, which is made first when there is none, with the name
+  # the function returns for the run.
+  defp copy_template(state, name_fun) do
+    with_maintenance_connection(state.opts, fn pid ->
+      prepared = create_template(pid, put_budget(pid, state))
 
-    database =
-      DatabaseBootstrap.slot_database_name(run.database, run.run_id, state.next)
+      try do
+        database =
+          state.opts
+          |> run()
+          |> name_fun.()
+
+        {:ok, create_copy(pid, prepared, database), prepared}
+      catch
+        kind, reason -> {:error, error(kind, reason), prepared}
+      end
+    end)
+  catch
+    kind, reason -> {:error, error(kind, reason), state}
+  end
+
+  # A copy of the template, held by a connection to it.
+  defp create_copy(maintenance_pid, state, database) do
+    run = run(state.opts)
 
     hold =
       DatabaseBootstrap.create_slot!(
@@ -235,10 +407,40 @@ defmodule Hologram.Test.Databases do
     end)
   end
 
-  # Whether as many databases are leased as may be.
-  defp full?(%{max_slots: nil}), do: false
+  # Marked ended first, since what its processes ask for after the rollback is refused then. One that
+  # isn't given yet is taken back.
+  defp end_sandbox(sandbox_owner, sandbox) do
+    if sandbox.instance do
+      Store.end_lease(sandbox.instance)
+    else
+      refuse_released(sandbox.from)
+    end
 
-  defp full?(state), do: map_size(state.leases) >= state.max_slots
+    SandboxOwner.release(sandbox_owner)
+  end
+
+  # How many connections the server has left.
+  defp free_connections(maintenance_pid) do
+    statement = """
+    SELECT current_setting('max_connections')::int
+      - current_setting('superuser_reserved_connections')::int
+      - coalesce(current_setting('reserved_connections', true), '0')::int
+      - (
+        SELECT count(*) FROM pg_catalog.pg_stat_activity
+        WHERE "backend_type" = 'client backend'
+          OR ("backend_type" IS NULL AND "usesysid" IS NOT NULL)
+      )
+    """
+
+    %{rows: [[free]]} = Connection.query!(maintenance_pid, statement)
+
+    String.to_integer(free)
+  end
+
+  # Whether as many databases are leased as may be.
+  defp full?(%{budget: nil}), do: false
+
+  defp full?(state), do: map_size(state.leases) >= state.budget.slots
 
   defp held(slot, :ok) do
     if Process.alive?(slot.hold) do
@@ -276,41 +478,45 @@ defmodule Hologram.Test.Databases do
     |> RuntimeError.exception()
   end
 
-  # As many databases as tests run at once, when the server's connections are enough for them.
-  defp max_slots(maintenance_pid, opts) do
-    statement = """
-    SELECT current_setting('max_connections')::int
-      - current_setting('superuser_reserved_connections')::int
-      - coalesce(current_setting('reserved_connections', true), '0')::int
-      - (
-        SELECT count(*) FROM pg_catalog.pg_stat_activity
-        WHERE "backend_type" = 'client backend'
-          OR ("backend_type" IS NULL AND "usesysid" IS NOT NULL)
-      )
-    """
-
-    %{rows: [[free]]} = Connection.query!(maintenance_pid, statement)
-
-    by_connections = div(String.to_integer(free) - @spare_connections, @connections_per_slot)
-
+  # Worked out once, by the first lease of either kind, so that neither counts the other's connections
+  # as in use.
+  defp put_budget(maintenance_pid, %{budget: nil} = state) do
     max_cases =
-      Keyword.get_lazy(opts, :max_cases, fn -> ExUnit.configuration()[:max_cases] end)
+      Keyword.get_lazy(state.opts, :max_cases, fn -> ExUnit.configuration()[:max_cases] end)
 
-    by_connections
-    |> min(max_cases)
-    |> max(@min_slots)
+    free = free_connections(maintenance_pid)
+
+    %{state | budget: budget(free, max_cases)}
   end
 
-  defp put_max_slots(maintenance_pid, %{max_slots: nil} = state) do
-    %{state | max_slots: max_slots(maintenance_pid, state.opts)}
+  defp put_budget(_maintenance_pid, state), do: state
+
+  defp refuse_released(from) do
+    error = RuntimeError.exception("the lease was released before it was given")
+
+    GenServer.reply(from, {:error, error})
   end
 
-  defp put_max_slots(_maintenance_pid, state), do: state
+  defp request_lease(server, kind) do
+    case GenServer.call(server, {kind, Process.group_leader()}, :infinity) do
+      {:ok, instance} ->
+        Process.group_leader(self(), Store.relay(instance.id))
+
+        instance
+
+      {:error, error} ->
+        raise error
+    end
+  end
 
   defp run(opts) do
     opts[:run] || DatabaseBootstrap.run() ||
       raise "no database can be leased: the test run has none. An app with entities gets one from " <>
               "Hologram.Test.setup/0, called from its test helper"
+  end
+
+  defp sandbox_pool_name(state) do
+    {:via, Registry, {Store.registry(), {state.sandbox_database.database, :sandbox_pool}}}
   end
 
   # Gives those that wait what is free, in the order they asked. One that has ended is passed over.
@@ -345,7 +551,7 @@ defmodule Hologram.Test.Databases do
               Exception.message(error)
           )
 
-          %{new_state | max_slots: map_size(leases)}
+          put_in(new_state.budget.slots, map_size(leases))
         else
           GenServer.reply(waiter.from, {:error, error})
 
@@ -373,6 +579,42 @@ defmodule Hologram.Test.Databases do
     %{state | leases: Map.put(state.leases, pid, lease)}
   end
 
+  # The pool a run's sandboxes are connections of, on a database of its own. What goes wrong with its
+  # connections is logged by them, while they go on trying.
+  defp start_sandbox_pool(%{sandbox_database: nil} = state) do
+    name_fun = &DatabaseBootstrap.sandbox_database_name(&1.database, &1.run_id)
+
+    case copy_template(state, name_fun) do
+      {:ok, database, new_state} ->
+        start_sandbox_pool(%{new_state | sandbox_database: database})
+
+      {:error, error, new_state} ->
+        {:error, error, new_state}
+    end
+  end
+
+  defp start_sandbox_pool(%{sandbox_pool: nil} = state) do
+    {:ok, pool} =
+      state.opts
+      |> database_opts()
+      |> Config.postgrex_opts()
+      |> Keyword.merge(
+        after_connect: {DB, :apply_session_settings, []},
+        database: state.sandbox_database.database,
+        name: sandbox_pool_name(state),
+        ownership_mode: :manual,
+        pool: Ownership,
+        pool_size: state.budget.sandboxes,
+        queue_interval: @sandbox_queue_ms,
+        queue_target: @sandbox_queue_ms
+      )
+      |> Protocol.start_link()
+
+    {:ok, %{state | sandbox_pool: pool}}
+  end
+
+  defp start_sandbox_pool(state), do: {:ok, state}
+
   # Whatever it is may have ended by itself.
   defp stop(pid) do
     GenServer.stop(pid, :shutdown)
@@ -382,18 +624,9 @@ defmodule Hologram.Test.Databases do
 
   # A number is never used again, so a database that couldn't be dropped isn't in the way.
   defp take_new_slot(state) do
-    with_maintenance_connection(state.opts, fn pid ->
-      prepared = create_template(pid, put_max_slots(pid, state))
-      next = %{prepared | next: prepared.next + 1}
-
-      try do
-        {:ok, create_slot(pid, prepared), next}
-      catch
-        kind, reason -> {:error, error(kind, reason), next}
-      end
+    copy_template(%{state | next: state.next + 1}, fn run ->
+      DatabaseBootstrap.slot_database_name(run.database, run.run_id, state.next)
     end)
-  catch
-    kind, reason -> {:error, error(kind, reason), state}
   end
 
   defp template(run), do: DatabaseBootstrap.template_database_name(run.database, run.run_id)

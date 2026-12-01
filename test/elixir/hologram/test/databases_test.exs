@@ -5,6 +5,7 @@ defmodule Hologram.Test.DatabasesTest do
   import ExUnit.CaptureLog
   import Hologram.Test.Databases, except: [start_link: 1]
 
+  alias DBConnection.Ownership
   alias Hologram.DB
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
@@ -112,7 +113,45 @@ defmodule Hologram.Test.DatabasesTest do
     start_supervised!({Databases, Keyword.merge([max_cases: 4, run: run], opts)})
   end
 
+  # Starts a process that holds the sandbox's connection in a transaction until it's killed. Returns once
+  # it has written.
+  defp start_transaction(instance) do
+    test_pid = self()
+
+    pid =
+      spawn(fn ->
+        Instance.put_current(instance)
+
+        Connection.transaction(fn ->
+          %{c: "left"}
+          |> Module2.new()
+          |> DB.create!()
+
+          send(test_pid, {:written, self()})
+          Process.sleep(:infinity)
+        end)
+      end)
+
+    on_exit(fn -> Process.exit(pid, :kill) end)
+    assert_receive {:written, ^pid}, @timeout_ms
+
+    pid
+  end
+
   defp table(module), do: ~s("hologram_data"."#{Mapper.table_name(module)}")
+
+  # Waits until the sandbox's pool has the given number of connections, one of which is leased.
+  defp wait_until_connected(sandbox, count) do
+    wait_until(
+      fn ->
+        [%{ready_conn_count: ready} | _proxies] =
+          DBConnection.get_connection_metrics(sandbox.pool, pool: Ownership)
+
+        ready == count - 1
+      end,
+      @timeout_ms
+    )
+  end
 
   defp wait_until_reset(databases) do
     wait_until(fn -> :sys.get_state(databases).leases == %{} end, @timeout_ms)
@@ -136,6 +175,23 @@ defmodule Hologram.Test.DatabasesTest do
       |> Module2.new()
       |> DB.create!()
     end)
+  end
+
+  describe "budget/2" do
+    test "gives each kind its part of the connections" do
+      # 100 - 10 spare: a third for sandboxes, the rest by 8.
+      assert budget(100, 64) == %{sandboxes: 30, slots: 7}
+    end
+
+    test "gives each kind no more than the tests that run at once" do
+      assert budget(100, 5) == %{sandboxes: 5, slots: 5}
+      assert budget(100, 1) == %{sandboxes: 1, slots: 2}
+    end
+
+    test "gives 1 sandbox and 2 databases when there are no connections left" do
+      assert budget(10, 8) == %{sandboxes: 1, slots: 2}
+      assert budget(-5, 8) == %{sandboxes: 1, slots: 2}
+    end
   end
 
   describe "lease/1" do
@@ -369,6 +425,195 @@ defmodule Hologram.Test.DatabasesTest do
     end
   end
 
+  describe "lease_sandbox/1" do
+    test "returns a sandbox on a database of its own", %{run: run, scratch: scratch} do
+      start_databases!(run)
+
+      assert copies(scratch, run.database) == []
+
+      instance = lease_sandbox()
+
+      assert instance.database == run.database <> "_run_0123abcd_sb"
+      assert instance.mode == :sandbox
+
+      assert copies(scratch, run.database) ==
+               [run.database <> "_run_0123abcd_sb", run.database <> "_run_0123abcd_t"]
+
+      assert within(instance, fn ->
+               Connection.query!("SELECT current_database()::text", []).rows
+             end) ==
+               [[instance.database]]
+
+      write(instance, "x")
+
+      assert within(instance, fn -> count(table(Module2)) end) == 1
+    end
+
+    test "records the owner, and gives it the relay as its group leader", %{run: run} do
+      start_databases!(run)
+
+      instance = lease_sandbox()
+
+      assert Store.owned(self()) == instance
+      assert Store.leased(instance.id) == instance
+      assert Instance.current!() == instance
+      assert Process.group_leader() == Store.relay(instance.id)
+    end
+
+    test "has the database marked and held", %{run: run, scratch: scratch} do
+      start_databases!(run, max_cases: 1)
+      instance = lease_sandbox()
+
+      comment_statement = """
+      SELECT pg_catalog.shobj_description("oid", 'pg_database')
+      FROM pg_catalog.pg_database WHERE "datname" = $1
+      """
+
+      assert Postgrex.query!(scratch, comment_statement, [instance.database]).rows ==
+               [[DatabaseBootstrap.mark()]]
+
+      sessions_statement =
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND backend_type = 'client backend'"
+
+      # The pool's connection and the one that holds it.
+      assert Postgrex.query!(scratch, sessions_statement, [instance.database]).rows == [[2]]
+    end
+
+    test "gives leases at the same time transactions of their own", %{run: run} do
+      start_databases!(run)
+
+      instances =
+        for _n <- 1..3 do
+          owner = start_owner(&lease_sandbox/0)
+          assert_receive {^owner, instance}, @timeout_ms
+
+          instance
+        end
+
+      write(hd(instances), "x")
+
+      assert Enum.map(instances, fn instance ->
+               within(instance, fn -> count(table(Module2)) end)
+             end) == [1, 0, 0]
+    end
+
+    test "passes over a waiting process that has ended", %{run: run} do
+      databases = start_databases!(run, max_cases: 1)
+
+      first = start_owner(&lease_sandbox/0)
+      assert_receive {^first, _instance}, @timeout_ms
+
+      ended = start_owner(&lease_sandbox/0)
+      refute_receive {^ended, _instance}, 200
+      Process.exit(ended, :kill)
+      wait_until(fn -> map_size(:sys.get_state(databases).sandboxes) == 1 end)
+
+      waiting = start_owner(&lease_sandbox/0)
+      refute_receive {^waiting, _instance}, 200
+
+      release(first)
+
+      assert_receive {^waiting, _instance}, @timeout_ms
+    end
+
+    test "waits for a release while every connection is leased, in the order asked", %{run: run} do
+      start_databases!(run, max_cases: 1)
+
+      first = start_owner(&lease_sandbox/0)
+      assert_receive {^first, _instance}, @timeout_ms
+
+      second = start_owner(&lease_sandbox/0)
+      refute_receive {^second, _instance}, 200
+
+      third = start_owner(&lease_sandbox/0)
+      refute_receive {^third, _instance}, 200
+
+      release(first)
+
+      assert_receive {^second, _instance}, @timeout_ms
+      refute_received {^third, _instance}
+
+      release(second)
+
+      assert_receive {^third, _instance}, @timeout_ms
+    end
+
+    test "isn't held up by tests that wait for a database", %{run: run} do
+      start_databases!(run, max_cases: 2)
+
+      for _n <- 1..2 do
+        owner = start_owner(&lease/0)
+        assert_receive {^owner, _instance}, @timeout_ms
+      end
+
+      waiting = start_owner(&lease/0)
+      refute_receive {^waiting, _instance}, 200
+
+      assert lease_sandbox().mode == :sandbox
+    end
+
+    test "has the budget the first lease worked out, when that is a database's", %{run: run} do
+      # So many tests at once that the server's connections decide.
+      databases = start_databases!(run, max_cases: 1_000)
+
+      lease()
+      budget = :sys.get_state(databases).budget
+      sandbox = lease_sandbox()
+
+      assert :sys.get_state(databases).budget == budget
+
+      wait_until_connected(sandbox, budget.sandboxes)
+    end
+
+    test "has the budget the first lease worked out, when that is a sandbox's", %{run: run} do
+      databases = start_databases!(run, max_cases: 1_000)
+
+      sandbox = lease_sandbox()
+      budget = :sys.get_state(databases).budget
+
+      # By then the server has fewer free connections than when the budget was worked out.
+      wait_until_connected(sandbox, budget.sandboxes)
+
+      lease()
+
+      assert :sys.get_state(databases).budget == budget
+    end
+
+    test "raises when the sandbox database can't be made, and goes on", %{
+      run: run,
+      scratch: scratch
+    } do
+      start_databases!(run)
+
+      # Its name is taken.
+      database = run.database <> "_run_0123abcd_sb"
+      quoted_database = Mapper.quote_identifier(database)
+      Postgrex.query!(scratch, "CREATE DATABASE #{quoted_database} TEMPLATE template0", [])
+
+      assert_raise Postgrex.Error, ~r/already exists/, fn -> lease_sandbox() end
+
+      Postgrex.query!(scratch, "DROP DATABASE #{quoted_database}", [])
+
+      assert lease_sandbox().database == database
+    end
+
+    test "starts the pool again when it stopped", %{run: run} do
+      databases = start_databases!(run)
+      first = lease_sandbox()
+      %{sandbox_pool: pool} = :sys.get_state(databases)
+
+      GenServer.stop(pool, :shutdown)
+      wait_until(fn -> :sys.get_state(databases).sandbox_pool == nil end)
+
+      second = lease_sandbox()
+      write(second, "x")
+
+      assert within(second, fn -> count(table(Module2)) end) == 1
+      assert release(self()) == :ok
+      assert Store.ended?(first.id)
+    end
+  end
+
   describe "release/2" do
     test "empties the database, which a later lease then gets", %{run: run} do
       databases = start_databases!(run)
@@ -590,6 +835,186 @@ defmodule Hologram.Test.DatabasesTest do
     end
   end
 
+  describe "release/2 of a sandbox" do
+    test "rolls back what was written, and gives its connection to a later lease", %{run: run} do
+      start_databases!(run, max_cases: 1)
+
+      first = lease_sandbox()
+      write(first, "x")
+
+      backend = fn -> Connection.query!("SELECT pg_backend_pid()", []).rows end
+      first_backend = within(first, backend)
+
+      assert release(self()) == :ok
+      assert Store.ended?(first.id)
+      refute Process.alive?(first.owner)
+      assert_raise MisuseError, ~r/has ended/, fn -> Instance.current!() end
+
+      second = lease_sandbox()
+
+      assert second.id != first.id
+      assert within(second, fn -> count(table(Module2)) end) == 0
+      assert within(second, backend) == first_backend
+    end
+
+    test "ends the sharing", %{run: run} do
+      start_databases!(run)
+      instance = lease_sandbox()
+      Store.put_shared(instance)
+
+      release(self())
+
+      assert Store.shared() == nil
+    end
+
+    test "disconnects a connection that a process left in a transaction, without waiting for it",
+         %{run: run} do
+      start_databases!(run, max_cases: 1)
+      first = lease_sandbox()
+      leftover = start_transaction(first)
+
+      capture_log(fn ->
+        assert release(self()) == :ok
+
+        assert Process.alive?(leftover)
+        refute Process.alive?(first.owner)
+
+        # It waits for the connection to be made again, so the disconnection has been logged by then.
+        send(self(), {:second, lease_sandbox()})
+      end)
+
+      assert_received {:second, second}
+
+      assert within(second, fn -> count(table(Module2)) end) == 0
+    end
+
+    test "doesn't wait for a connection when the sandbox lost its own", %{
+      run: run,
+      scratch: scratch
+    } do
+      start_databases!(run, max_cases: 1)
+
+      first = start_owner(&lease_sandbox/0)
+      assert_receive {^first, instance}, @timeout_ms
+
+      [[backend]] =
+        within(instance, fn -> Connection.query!("SELECT pg_backend_pid()", []).rows end)
+
+      second = start_owner(&lease_sandbox/0)
+      refute_receive {^second, _instance}, 200
+
+      capture_log(fn ->
+        Postgrex.query!(scratch, "SELECT pg_terminate_backend($1)", [backend])
+
+        # Its connection goes to the one that waits.
+        spawn(fn ->
+          try do
+            Postgrex.query(instance.pool, "SELECT 1", [], caller: instance.owner)
+          catch
+            :exit, _reason -> :ok
+          end
+        end)
+
+        assert_receive {^second, _instance}, @timeout_ms
+
+        assert release(first) == :ok
+      end)
+
+      assert Store.ended?(instance.id)
+      refute Process.alive?(instance.owner)
+    end
+
+    test "refuses a process left from the test", %{run: run} do
+      start_databases!(run, max_cases: 1)
+      instance = lease_sandbox()
+      test_pid = self()
+
+      leftover =
+        spawn(fn ->
+          write(instance, "x")
+          Instance.put_current(instance)
+          send(test_pid, {self(), :written})
+
+          receive do
+            :go_on -> :ok
+          end
+
+          result =
+            try do
+              Connection.query!("SELECT 1", [])
+            rescue
+              error -> error
+            end
+
+          send(test_pid, {self(), result})
+        end)
+
+      assert_receive {^leftover, :written}, @timeout_ms
+
+      release(self())
+      send(leftover, :go_on)
+
+      assert_receive {^leftover, %MisuseError{message: message}}, @timeout_ms
+      assert message =~ "has ended"
+
+      # What got past that.
+      assert {:error, %DBConnection.OwnershipError{}} =
+               Postgrex.query(instance.pool, "SELECT 1", [], caller: instance.owner)
+    end
+
+    test "returns :ok when a process was killed in a transaction", %{run: run} do
+      start_databases!(run, max_cases: 1)
+      first = lease_sandbox()
+      holder = start_transaction(first)
+
+      capture_log(fn ->
+        Process.exit(holder, :kill)
+        wait_until(fn -> not Process.alive?(holder) end)
+
+        assert release(self()) == :ok
+      end)
+
+      refute Process.alive?(first.owner)
+
+      second = lease_sandbox()
+
+      assert within(second, fn -> count(table(Module2)) end) == 0
+    end
+
+    test "ends the process's wait for one, and the connection goes to the next", %{run: run} do
+      databases = start_databases!(run, max_cases: 1)
+
+      first = start_owner(&lease_sandbox/0)
+      assert_receive {^first, _instance}, @timeout_ms
+
+      waiting = start_owner(fn -> catch_error(lease_sandbox()) end)
+      wait_until(fn -> map_size(:sys.get_state(databases).sandboxes) == 2 end)
+
+      assert release(waiting) == :ok
+
+      assert_receive {^waiting, %RuntimeError{message: message}}
+      assert message == "the lease was released before it was given"
+
+      next = start_owner(&lease_sandbox/0)
+      refute_receive {^next, _instance}, 200
+
+      release(first)
+
+      assert_receive {^next, _instance}, @timeout_ms
+    end
+
+    test "ends the process's lease of a database too", %{run: run} do
+      start_databases!(run)
+      sandbox = lease_sandbox()
+      own = lease()
+
+      assert release(self()) == :ok
+
+      assert Store.ended?(sandbox.id)
+      assert Store.ended?(own.id)
+    end
+  end
+
   describe "an owner that ended without a release" do
     test "has its lease released after the grace", %{run: run} do
       databases = start_databases!(run, owner_grace_ms: 0)
@@ -631,6 +1056,42 @@ defmodule Hologram.Test.DatabasesTest do
     end
   end
 
+  describe "a sandbox's owner that ended without a release" do
+    test "has it released after the grace", %{run: run} do
+      databases = start_databases!(run, max_cases: 1, owner_grace_ms: 0)
+
+      owner = start_owner(&lease_sandbox/0)
+      assert_receive {^owner, instance}, @timeout_ms
+      write(instance, "x")
+
+      Process.exit(owner, :kill)
+
+      wait_until(fn -> :sys.get_state(databases).sandboxes == %{} end)
+
+      assert Store.ended?(instance.id)
+
+      second = lease_sandbox()
+
+      assert within(second, fn -> count(table(Module2)) end) == 0
+    end
+
+    test "keeps it during the grace", %{run: run} do
+      start_databases!(run)
+
+      owner = start_owner(&lease_sandbox/0)
+      assert_receive {^owner, instance}, @timeout_ms
+
+      Process.exit(owner, :kill)
+      wait_until(fn -> not Process.alive?(owner) end)
+
+      # Long enough for a release at once to have begun.
+      Process.sleep(100)
+
+      refute Store.ended?(instance.id)
+      write(instance, "x")
+    end
+  end
+
   describe "a database whose connection breaks as its lease reports it empty" do
     test "is dropped", %{run: run, scratch: scratch} do
       databases = start_databases!(run)
@@ -654,6 +1115,51 @@ defmodule Hologram.Test.DatabasesTest do
 
       assert log =~ "the connection that holds it broke"
       assert :sys.get_state(databases).idle == []
+    end
+  end
+
+  describe "a sandbox whose connection's owner crashed" do
+    test "has ended", %{run: run} do
+      databases = start_databases!(run, max_cases: 1)
+      first = lease_sandbox()
+      write(first, "x")
+
+      capture_log(fn ->
+        Process.exit(first.owner, :kill)
+        wait_until(fn -> :sys.get_state(databases).sandboxes == %{} end)
+
+        assert Store.ended?(first.id)
+
+        second = lease_sandbox()
+
+        assert within(second, fn -> count(table(Module2)) end) == 0
+      end)
+    end
+  end
+
+  describe "a sandbox whose store crashed" do
+    test "has its owner end without a crash", %{run: run} do
+      databases =
+        start_supervised!(
+          Supervisor.child_spec({Databases, max_cases: 1, run: run}, restart: :temporary)
+        )
+
+      instance = lease_sandbox()
+      %{store: store} = :sys.get_state(databases)
+      databases_ref = Process.monitor(databases)
+      owner_ref = Process.monitor(instance.owner)
+
+      capture_log(fn ->
+        # Held back until the registry is gone too, since the owner is released right after.
+        :sys.suspend(databases)
+        Process.exit(store, :kill)
+        wait_until(fn -> Process.whereis(Store.registry()) == nil end, @timeout_ms)
+        :sys.resume(databases)
+
+        assert_receive {:DOWN, ^owner_ref, :process, _pid, reason}, @timeout_ms
+        assert reason == :normal
+        assert_receive {:DOWN, ^databases_ref, :process, ^databases, :killed}, @timeout_ms
+      end)
     end
   end
 
@@ -705,6 +1211,19 @@ defmodule Hologram.Test.DatabasesTest do
       stop_supervised!(Databases)
 
       refute Process.alive?(supervisor)
+      refute Store.running?()
+    end
+
+    test "ends the sandboxes and stops their pool when it's stopped", %{run: run} do
+      databases = start_databases!(run)
+      instance = lease_sandbox()
+      %{sandbox_database: %{hold: hold}, sandbox_pool: pool} = :sys.get_state(databases)
+
+      stop_supervised!(Databases)
+
+      refute Process.alive?(instance.owner)
+      refute Process.alive?(pool)
+      refute Process.alive?(hold)
       refute Store.running?()
     end
   end
@@ -762,12 +1281,28 @@ defmodule Hologram.Test.DatabasesTest do
       assert within(second, fn -> Oplog.log_id() end) != log_id
     end
 
+    test "leases sandboxes", %{role: role, run: run} do
+      start_databases!(run, max_cases: 1)
+
+      first = lease_sandbox()
+
+      assert within(first, fn -> Connection.query!("SELECT current_user::text", []).rows end) ==
+               [[role]]
+
+      write(first, "x")
+      release(self())
+
+      second = lease_sandbox()
+
+      assert within(second, fn -> count(table(Module2)) end) == 0
+    end
+
     test "has a database another role is connected to dropped", %{
       run: run,
       scratch: scratch,
       scratch_opts: scratch_opts
     } do
-      start_databases!(run)
+      databases = start_databases!(run)
       first = lease()
 
       {:ok, connection} =
@@ -783,6 +1318,9 @@ defmodule Hologram.Test.DatabasesTest do
 
           # It can't end the other role's session, so it can't drop the database either.
           assert lease().database == run.database <> "_run_0123abcd_s2"
+
+          # The drop comes with the end of the first lease.
+          wait_until(fn -> map_size(:sys.get_state(databases).leases) == 1 end, @timeout_ms)
         end)
 
       assert log =~ "the test database #{first.database} can't be used again"

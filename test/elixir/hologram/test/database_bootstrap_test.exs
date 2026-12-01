@@ -1150,6 +1150,22 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
     end
   end
 
+  describe "sandbox_database_name/2" do
+    test "names the sandbox database after the configured database and the run" do
+      assert sandbox_database_name("my_app_test", "0123abcd") == "my_app_test_run_0123abcd_sb"
+    end
+
+    test "keeps the run's id of a name that has to be cut" do
+      name =
+        "a"
+        |> String.duplicate(63)
+        |> sandbox_database_name("0123abcd")
+
+      assert byte_size(name) == 63
+      assert String.ends_with?(name, "_run_0123abcd_sb")
+    end
+  end
+
   describe "slot_database_name/3" do
     test "names the slot after the configured database and the run" do
       assert slot_database_name("my_app_test", "0123abcd", 12) == "my_app_test_run_0123abcd_s12"

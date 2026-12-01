@@ -1,10 +1,13 @@
 defmodule Hologram.Test.SandboxOwnerTest do
   # async: true - each test works on an owner and rows of its own.
   use Hologram.Test.BasicCase, async: true
+
   import Hologram.Test.SandboxOwner
 
   alias DBConnection.Ownership
   alias Hologram.DB
+  alias Hologram.DB.Config
+  alias Hologram.DB.Protocol
 
   @moduletag :database
 
@@ -16,6 +19,151 @@ defmodule Hologram.Test.SandboxOwnerTest do
     %{rows: [[regclass]]} = query!("SELECT to_regclass('public.#{name}')")
 
     regclass != nil
+  end
+
+  # Starts an owner the way Hologram.Test.Databases does, on a pool of one connection.
+  defp start_leased(pool) do
+    {owner_pid, _ref} = start(pool)
+    assert_receive {:sandbox_ready, ^owner_pid}, 5_000
+
+    owner_pid
+  end
+
+  defp start_pool! do
+    [
+      ownership_mode: :manual,
+      pool: Ownership,
+      pool_size: 1,
+      queue_interval: 60_000,
+      queue_target: 60_000
+    ]
+    |> Config.connection_opts()
+    |> Protocol.child_spec()
+    |> Supervisor.child_spec(id: :pool)
+    |> start_supervised!()
+  end
+
+  defp transaction_status(pool, owner_pid) do
+    DBConnection.run(pool, &DBConnection.status/1, caller: owner_pid)
+  end
+
+  describe "release/1" do
+    test "rolls the transaction back, checks the connection in and ends the owner" do
+      pool = start_pool!()
+      owner_pid = start_leased(pool)
+      opts = [caller: owner_pid]
+
+      %{rows: [[backend]]} = Postgrex.query!(pool, "SELECT pg_backend_pid()", [], opts)
+      Postgrex.query!(pool, "CREATE TABLE sandbox_owner_test_release (id integer)", [], opts)
+
+      assert release(owner_pid) == :ok
+      assert await_released(owner_pid) == :ok
+      refute Process.alive?(owner_pid)
+
+      next_pid = start_leased(pool)
+
+      assert Postgrex.query!(
+               pool,
+               "SELECT pg_backend_pid(), to_regclass('public.sandbox_owner_test_release')::text",
+               [],
+               caller: next_pid
+             ).rows == [[backend, nil]]
+    end
+
+    test "has an owner that waits for a connection end once it got it" do
+      pool = start_pool!()
+      first_pid = start_leased(pool)
+
+      {waiting_pid, ref} = start(pool)
+      refute_receive {:sandbox_ready, ^waiting_pid}, 200
+
+      release(waiting_pid)
+      refute_receive {:DOWN, ^ref, :process, ^waiting_pid, _reason}, 200
+
+      release(first_pid)
+
+      assert_receive {:DOWN, ^ref, :process, ^waiting_pid, :normal}, 5_000
+      assert transaction_status(pool, start_leased(pool)) == :transaction
+    end
+
+    test "ends an owner whose pool has stopped" do
+      pool = start_pool!()
+      owner_pid = start_leased(pool)
+
+      stop_supervised!(:pool)
+      release(owner_pid)
+
+      assert await_released(owner_pid) == :ok
+    end
+  end
+
+  describe "start/1" do
+    test "has a process wait for another's use of the connection" do
+      pool = start_pool!()
+      opts = [caller: start_leased(pool)]
+      test_pid = self()
+
+      DBConnection.run(
+        pool,
+        fn _connection ->
+          task = Task.async(fn -> Postgrex.query!(pool, "SELECT 1", [], opts) end)
+
+          # By default it would be dropped from the queue after about 1 s.
+          send(test_pid, {:waiting, task, Task.yield(task, 2_500)})
+        end,
+        opts
+      )
+
+      assert_received {:waiting, task, nil}
+      assert Task.await(task).rows == [[1]]
+    end
+
+    test "releases the owner when the process that started it ends" do
+      pool = start_pool!()
+      test_pid = self()
+
+      {starter_pid, _ref} =
+        spawn_monitor(fn ->
+          {owner_pid, _owner_ref} = start(pool)
+
+          receive do
+            {:sandbox_ready, ^owner_pid} -> send(test_pid, {:owner, owner_pid})
+          end
+
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive {:owner, owner_pid}, 5_000
+
+      Process.exit(starter_pid, :kill)
+
+      assert await_released(owner_pid) == :ok
+      assert transaction_status(pool, start_leased(pool)) == :transaction
+    end
+
+    test "has the transaction of an owner that was killed rolled back" do
+      pool = start_pool!()
+      owner_pid = start_leased(pool)
+
+      %{rows: [[backend]]} =
+        Postgrex.query!(pool, "SELECT pg_backend_pid()", [], caller: owner_pid)
+
+      Postgrex.query!(
+        pool,
+        "CREATE TABLE sandbox_owner_test_killed (id integer)",
+        [],
+        caller: owner_pid
+      )
+
+      Process.exit(owner_pid, :kill)
+
+      assert Postgrex.query!(
+               pool,
+               "SELECT pg_backend_pid(), to_regclass('public.sandbox_owner_test_killed')::text",
+               [],
+               caller: start_leased(pool)
+             ).rows == [[backend, nil]]
+    end
   end
 
   describe "start!/1" do
