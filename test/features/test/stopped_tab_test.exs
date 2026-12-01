@@ -106,6 +106,15 @@ defmodule HologramFeatureTests.StoppedTabTest do
     |> assert_same_page_load()
 
     assert DB.read(Todo) == []
+
+    # What the browser holds is what outlives the page.
+    session
+    |> mark_document()
+    |> click(button("Reload"))
+    |> wait_for_unmarked_document()
+    |> assert_page(StoppedTabPage)
+
+    assert [%Todo{title: "alpha"}, %Todo{title: "alpha"}] = await_server_todos(2)
   end
 
   # The write reaches the server before the stream does, and the refusal is what stops the tab.
