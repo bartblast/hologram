@@ -46,4 +46,27 @@ defmodule HologramFeatureTests.JobActorsTest do
 
     assert [%OpenRun{actor_id: nil, actor_kind: :visitor, status: :done}] = DB.read(OpenRun)
   end
+
+  # The browser shows the delete before the server has it, so the server's rows are checked only
+  # once a job created later has run. That job also shows that the write queue goes on.
+  feature "deletes a job that ran", %{session: session} do
+    session
+    |> visit(JobActorsPage)
+    |> click(button("Create job"))
+    |> assert_text(css("#jobs"), ~r/^a:done:visitor:none$/)
+
+    assert [%OpenRun{id: deleted_id}] = DB.read(OpenRun)
+
+    session
+    |> click(button("Delete job"))
+    |> assert_text(css("#result"), "deleted")
+    |> assert_text(css("#jobs"), ~r/^$/)
+    |> click(button("Create job"))
+    |> assert_text(css("#result"), "created_visitor")
+    |> assert_text(css("#jobs"), ~r/^a:done:visitor:none$/)
+
+    assert [%OpenRun{id: id, status: :done}] = DB.read(OpenRun)
+
+    assert id != deleted_id
+  end
 end

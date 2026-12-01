@@ -12,6 +12,7 @@ import Type from "../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 describe("Overlay", () => {
+  const JOB = "MyApp.Jobs.Notify";
   const TODO = "MyApp.Todo";
 
   // The instant every stamp below is taken at, so an expected timestamp is a value rather than
@@ -84,6 +85,47 @@ describe("Overlay", () => {
       },
       overrides,
     );
+
+  const declareJob = () => {
+    globalThis.Hologram.sync.model[JOB] = {
+      attributes: {
+        actor_kind: "enum",
+        attempt: "integer",
+        created_at: "datetime",
+        error: "string",
+        id: "id",
+        label: "string",
+        scheduled_at: "datetime",
+        status: "enum",
+        updated_at: "datetime",
+      },
+      constraints: {},
+      defaults: {
+        actor_kind: Type.atom("visitor"),
+        attempt: Type.integer(0),
+        status: Type.atom("queued"),
+      },
+      enumValues: {
+        actor_kind: ["user", "visitor", "server"],
+        status: ["queued", "running", "done", "failed"],
+      },
+      frameworkFields: [
+        "actor",
+        "actor_id",
+        "actor_kind",
+        "attempt",
+        "error",
+        "scheduled_at",
+        "status",
+      ],
+      relationships: {
+        actor: {optional: true, toMany: false, type: "MyApp.User"},
+      },
+      serverOnly: ["error"],
+    };
+
+    Model.reset();
+  };
 
   const updateWrite = (overrides = {}) =>
     Object.assign({id: "t1", op: "update", stamp, type: TODO}, overrides);
@@ -269,47 +311,8 @@ describe("Overlay", () => {
     });
 
     describe("of a created job", () => {
-      const JOB = "MyApp.Jobs.Notify";
-
       beforeEach(() => {
-        globalThis.Hologram.sync.model[JOB] = {
-          attributes: {
-            actor_kind: "enum",
-            attempt: "integer",
-            created_at: "datetime",
-            error: "string",
-            id: "id",
-            scheduled_at: "datetime",
-            status: "enum",
-            updated_at: "datetime",
-          },
-          constraints: {},
-          defaults: {
-            actor_kind: Type.atom("visitor"),
-            attempt: Type.integer(0),
-            status: Type.atom("queued"),
-          },
-          enumValues: {
-            actor_kind: ["user", "visitor", "server"],
-            status: ["queued", "running", "done", "failed"],
-          },
-          frameworkFields: [
-            "actor",
-            "actor_id",
-            "actor_kind",
-            "attempt",
-            "error",
-            "scheduled_at",
-            "status",
-          ],
-          relationships: {
-            actor: {optional: true, toMany: false, type: "MyApp.User"},
-          },
-          serverOnly: ["error"],
-        };
-
-        Model.reset();
-
+        declareJob();
         pushed(createWrite({data: {}, id: "j1", type: JOB}));
       });
 
@@ -605,6 +608,55 @@ describe("Overlay", () => {
       pushed({id: "t1", op: "delete", stamp, type: TODO});
 
       assert.isNull(Overlay.foldRow(TODO, "t1", base({$revisions: {}})));
+    });
+
+    describe("of a deleted job", () => {
+      const job = (revisions) => ({
+        attempt: 1,
+        id: "j1",
+        label: "a",
+        status: "done",
+        $revisions: {
+          actor_id: 10,
+          actor_kind: 10,
+          attempt: 10,
+          label: 10,
+          scheduled_at: 10,
+          status: 10,
+          ...revisions,
+        },
+      });
+
+      beforeEach(() => {
+        declareJob();
+        pushed({id: "j1", op: "delete", stamp, type: JOB});
+      });
+
+      it("answers nothing when the framework's fields moved past the stamp", () => {
+        const row = job({
+          actor_id: stamp + 1,
+          actor_kind: stamp + 1,
+          attempt: stamp + 1,
+          scheduled_at: stamp + 1,
+          status: stamp + 1,
+        });
+
+        assert.isNull(Overlay.foldRow(JOB, "j1", row));
+      });
+
+      it("keeps the row when an app's field moved past the stamp", () => {
+        const row = job({label: stamp + 1});
+
+        assert.strictEqual(Overlay.foldRow(JOB, "j1", row), row);
+      });
+    });
+
+    it("keeps a row whose own field, named like a job's framework field, moved past the delete's stamp", () => {
+      pushed({id: "t1", op: "delete", stamp, type: TODO});
+
+      const row = base({$revisions: {status: stamp + 1, title: 10}});
+
+      assert.strictEqual(Overlay.foldRow(TODO, "t1", row), row);
     });
 
     it("leaves the row as it was for an edge, which changes no column", () => {

@@ -21,6 +21,7 @@ defmodule HologramFeatureTests.JobActorsPage do
     ~HOLO"""
     <p>
       <button $click={action: :create_job}> Create job </button>
+      <button $click={action: :delete_job}> Delete job </button>
       <button $click={command: :log_in}> Log in </button>
     </p>
     <Jobs cid="jobs" />
@@ -35,6 +36,16 @@ defmodule HologramFeatureTests.JobActorsPage do
     job = Job.create!(OpenRun, label: "a")
 
     put_state(component, :result, "created_#{job.actor_kind}")
+  end
+
+  # Runs in the browser, on the row it holds, so the delete is based on the revisions that row has.
+  def action(:delete_job, _params, component) do
+    OpenRun
+    |> one()
+    |> DB.read()
+    |> DB.delete()
+
+    put_state(component, :result, "deleted")
   end
 
   def action(:show_result, params, component) do

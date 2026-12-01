@@ -40,6 +40,7 @@ defmodule Hologram.Mutation do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Entity.Validator
+  alias Hologram.Job
   alias Hologram.Migration.History
   alias Hologram.Mutation.Envelope
   alias Hologram.Mutation.Record
@@ -164,8 +165,10 @@ defmodule Hologram.Mutation do
     end
   end
 
+  # A job's framework fields don't count when its delete is weighed: no app code can write them, so
+  # there's no edit to keep, and a job kept for one of them could run again after a retry.
   defp apply_delete(write, row, index) do
-    case Merge.resolve_delete(write.based_on, write.stamp, row.__meta__.revisions) do
+    case Merge.resolve_delete(write.based_on, write.stamp, weighed_revisions(row)) do
       :delete -> {run_delete(write, index), nil}
       :drop -> {lost_values(write, stored_columns(row)), :row}
     end
@@ -1329,6 +1332,15 @@ defmodule Hologram.Mutation do
     end
 
     :ok
+  end
+
+  # The revisions a delete of the row is weighed against.
+  defp weighed_revisions(%{__struct__: entity_type, __meta__: %{revisions: revisions}}) do
+    if Reflection.job?(entity_type) do
+      Map.drop(revisions, Job.framework_field_names())
+    else
+      revisions
+    end
   end
 
   # An answer's row, keyed the way a frame keys one, for the lens to read. A key naming no field
