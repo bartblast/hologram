@@ -1288,13 +1288,16 @@ describe("Durability", () => {
       const release = await holdLock("exclusive");
 
       const opened = Durability.open();
-      await waitForEventLoop();
 
-      sinon.assert.notCalled(opening);
-      assert.equal(Durability.mode, "memory");
+      try {
+        await waitForEventLoop();
 
-      release();
-      await opened;
+        sinon.assert.notCalled(opening);
+        assert.equal(Durability.mode, "memory");
+      } finally {
+        release();
+        await opened;
+      }
 
       sinon.assert.calledOnce(opening);
       assert.equal(Durability.mode, "indexeddb");
