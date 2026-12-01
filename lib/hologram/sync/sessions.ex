@@ -29,10 +29,10 @@ defmodule Hologram.Sync.Sessions do
   end
 
   @doc """
-  Cuts every session on this node with the given reason. Each one stops once it has read what was
-  queued ahead of the cut, and its client comes back through the doors. A reason other than
-  `:normal` or `{:shutdown, term}` is stopped with as `{:shutdown, reason}`, since a cut is on
-  purpose.
+  Cuts every session of the calling process's instance on this node with the given reason. Each one
+  stops once it has read what was queued ahead of the cut, and its client comes back through the
+  doors. A reason other than `:normal` or `{:shutdown, term}` is stopped with as
+  `{:shutdown, reason}`, since a cut is on purpose.
   """
   @spec cut_all(term) :: :ok
   def cut_all(reason) do
@@ -40,9 +40,9 @@ defmodule Hologram.Sync.Sessions do
   end
 
   @doc """
-  Returns every session on this node, each with the user it serves: an id in the spelling
-  Hologram generates, or nil for an anonymous one - and for a user id in any other spelling, which
-  names no user entity (see `Hologram.Auth.canonical_id/1`).
+  Returns every session of the calling process's instance on this node, each with the user it
+  serves: an id in the spelling Hologram generates, or nil for an anonymous one - and for a user id
+  in any other spelling, which names no user entity (see `Hologram.Auth.canonical_id/1`).
   """
   @spec list() :: list({pid, String.t() | nil})
   def list do
@@ -50,9 +50,9 @@ defmodule Hologram.Sync.Sessions do
   end
 
   @doc """
-  Adds the calling process to the sessions on this node, serving the given user - nil for an
-  anonymous one. A process registers once: a second registration raises, since it would have every
-  batch judged and sent to it twice.
+  Adds the calling process to the sessions of its instance on this node, serving the given user -
+  nil for an anonymous one. A process registers once: a second registration raises, since it would
+  have every batch judged and sent to it twice.
   """
   @spec register(any) :: :ok
   def register(user_id) do
