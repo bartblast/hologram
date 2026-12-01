@@ -839,11 +839,15 @@ describe("Tabs", () => {
     it("wakes the sender of the old databases", async () => {
       let storePair;
 
-      sinon.stub(Durability, "persistReplica").returns(
-        new Promise((resolve) => {
-          storePair = resolve;
-        }),
-      );
+      const storing = new Promise((started) => {
+        sinon.stub(Durability, "persistReplica").callsFake(() => {
+          started();
+
+          return new Promise((resolve) => {
+            storePair = resolve;
+          });
+        });
+      });
 
       const sends = [];
 
@@ -852,6 +856,7 @@ describe("Tabs", () => {
         .callsFake(() => sends.push(Tabs.sends()));
 
       await succeed(nextGroup());
+      await storing;
 
       sinon.assert.notCalled(draining);
 
