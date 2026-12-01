@@ -3,7 +3,7 @@ defmodule Hologram.Test.Databases.Lease do
 
   # One lease of a test database (see Hologram.Test.Databases), from the start of the unit on it to the
   # database being empty again. Its lessor, linked to it, learns from it whether the database was
-  # emptied, as the last thing it does.
+  # emptied, as the last thing it does, and before that whether the unit could be started.
 
   use GenServer
 
@@ -28,7 +28,7 @@ defmodule Hologram.Test.Databases.Lease do
 
   @poll_ms 5
 
-  # How long the unit may take to have all of its connections.
+  # How long the unit may take to have all of its connections, unless told otherwise.
   @ready_ms 30_000
 
   @doc """
@@ -42,7 +42,9 @@ defmodule Hologram.Test.Databases.Lease do
   end
 
   @doc """
-  Starts the lease, whose owner is told the instance once its unit is ready.
+  Starts the lease, whose owner is told the instance once its unit is ready, after the lessor was sent
+  `{:unit_ready, lease}`. When it can't be started, the lessor is sent `{:unit_failed, lease, error}`,
+  and the owner is left to it.
 
   ## Options
 
@@ -54,6 +56,7 @@ defmodule Hologram.Test.Databases.Lease do
     * `:owner` - the process the database is leased to
     * `:owner_grace_ms` - how long after its owner has ended the lease is released when nothing else
       released it, 60 seconds by default
+    * `:ready_ms` - how long the unit may take to have all of its connections, 30 seconds by default
   """
   @spec start_link(keyword) :: GenServer.on_start()
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
@@ -67,6 +70,7 @@ defmodule Hologram.Test.Databases.Lease do
     state =
       opts
       |> Map.new()
+      |> Map.put(:ready_ms, opts[:ready_ms] || @ready_ms)
       |> Map.put(:unit, nil)
 
     {:ok, state, {:continue, :start}}
@@ -91,16 +95,17 @@ defmodule Hologram.Test.Databases.Lease do
     # For what looks an instance up here, when the lease ends.
     Instance.put_current(instance)
 
-    case start_unit(instance) do
+    case start_unit(instance, state.ready_ms) do
       {:ok, unit} ->
         Store.put_owner(state.owner, instance)
+        send(state.lessor, {:unit_ready, self()})
         GenServer.reply(state.from, {:ok, instance})
 
         {:noreply, %{state | unit: unit}}
 
       {:error, error} ->
         Store.end_lease(instance)
-        GenServer.reply(state.from, {:error, error})
+        send(state.lessor, {:unit_failed, self(), error})
 
         {:noreply, state, {:continue, :reset}}
     end
@@ -145,12 +150,12 @@ defmodule Hologram.Test.Databases.Lease do
 
   # Past their connecting, the unit's connections can be stopped without a word, and a write is heard by
   # its dispatcher and its worker at once. Those two answer once they have started listening.
-  defp await_ready(instance) do
+  defp await_ready(instance, ready_ms) do
     for {role, notifications} <- [
           {instance.dispatcher, instance.sync_notifications},
           {instance.worker, instance.job_notifications}
         ] do
-      :sys.get_state(role, @ready_ms)
+      :sys.get_state(role, ready_ms)
 
       poll_until(fn ->
         match?({:ok, _ref}, Listener.listen(notifications, Oplog.channel()))
@@ -223,33 +228,33 @@ defmodule Hologram.Test.Databases.Lease do
   end
 
   # What waits for the unit is a process of its own, so that its listens end with it.
-  defp start_unit(instance) do
+  defp start_unit(instance, ready_ms) do
     case Instance.Supervisor.start_link(instance: instance) do
       {:ok, unit} ->
-        waiting = Task.async(fn -> await_ready(instance) end)
+        waiting = Task.async(fn -> await_ready(instance, ready_ms) end)
 
-        case Task.yield(waiting, @ready_ms) || Task.shutdown(waiting, :brutal_kill) do
+        case Task.yield(waiting, ready_ms) || Task.shutdown(waiting, :brutal_kill) do
           {:ok, _result} ->
             {:ok, unit}
 
           other ->
             stop_unit(unit)
 
-            {:error, start_error(instance, other)}
+            {:error, start_error(instance, ready_ms, other)}
         end
 
       {:error, reason} ->
-        {:error, start_error(instance, {:exit, reason})}
+        {:error, start_error(instance, ready_ms, {:exit, reason})}
     end
   end
 
-  defp start_error(instance, nil) do
+  defp start_error(instance, ready_ms, nil) do
     RuntimeError.exception(
-      "the test database #{instance.database} wasn't connected to within #{@ready_ms} ms"
+      "the test database #{instance.database} wasn't connected to within #{ready_ms} ms"
     )
   end
 
-  defp start_error(instance, {:exit, reason}) do
+  defp start_error(instance, _ready_ms, {:exit, reason}) do
     RuntimeError.exception(
       "the test database #{instance.database} couldn't be used: " <> Exception.format_exit(reason)
     )

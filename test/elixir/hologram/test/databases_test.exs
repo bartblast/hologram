@@ -84,6 +84,16 @@ defmodule Hologram.Test.DatabasesTest do
 
   defp pool_running?(instance), do: GenServer.whereis(instance.pool) != nil
 
+  defp put_allow_connections(connection, database, allow?) do
+    quoted_database = Mapper.quote_identifier(database)
+
+    Postgrex.query!(
+      connection,
+      "ALTER DATABASE #{quoted_database} ALLOW_CONNECTIONS #{allow?}",
+      []
+    )
+  end
+
   defp put_env_until_exit(key, value) do
     outer_env = Application.fetch_env(:hologram, key)
     Application.put_env(:hologram, key, value)
@@ -386,6 +396,216 @@ defmodule Hologram.Test.DatabasesTest do
       assert log =~ "already exists"
     end
 
+    test "waits for a free database once a unit can't be started", %{run: run, scratch: scratch} do
+      databases = start_databases!(run, ready_ms: 3_000)
+
+      first = start_owner(&lease/0)
+      assert_receive {^first, first_instance}, @timeout_ms
+
+      second = start_owner(&lease/0)
+      assert_receive {^second, second_instance}, @timeout_ms
+
+      third = start_owner(&lease/0)
+      assert_receive {^third, third_instance}, @timeout_ms
+
+      release(third)
+      wait_until(fn -> map_size(:sys.get_state(databases).leases) == 2 end, @timeout_ms)
+      put_allow_connections(scratch, third_instance.database, false)
+
+      log =
+        capture_log(fn ->
+          waiting = start_owner(&lease/0)
+
+          wait_until(fn -> :sys.get_state(databases).budget.slots == 2 end, @timeout_ms)
+          wait_until(fn -> map_size(:sys.get_state(databases).leases) == 2 end, @timeout_ms)
+          refute_receive {^waiting, _instance}, 200
+
+          release(first)
+
+          assert_receive {^waiting, instance}, @timeout_ms
+          assert instance.database == first_instance.database
+          assert within(second_instance, fn -> count(table(Module2)) end) == 0
+        end)
+
+      assert log =~ "no more than 2 test databases are used at once"
+      assert log =~ third_instance.database
+    end
+
+    test "has those whose units can't be started wait in the order asked", %{
+      run: run,
+      scratch: scratch
+    } do
+      databases = start_databases!(run, ready_ms: 3_000)
+
+      [first, second | rest] =
+        for _n <- 1..4 do
+          owner = start_owner(&lease/0)
+          assert_receive {^owner, instance}, @timeout_ms
+
+          {owner, instance}
+        end
+
+      for {owner, _instance} <- rest, do: release(owner)
+      wait_until(fn -> map_size(:sys.get_state(databases).leases) == 2 end, @timeout_ms)
+
+      for {_owner, instance} <- rest do
+        put_allow_connections(scratch, instance.database, false)
+      end
+
+      capture_log(fn ->
+        asked =
+          for count <- 3..4 do
+            owner = start_owner(&lease/0)
+
+            wait_until(
+              fn -> map_size(:sys.get_state(databases).leases) == count end,
+              @timeout_ms
+            )
+
+            owner
+          end
+
+        wait_until(
+          fn ->
+            %{queue: queue} = :sys.get_state(databases)
+
+            queue
+            |> :queue.to_list()
+            |> Enum.map(& &1.owner) == asked
+          end,
+          @timeout_ms
+        )
+
+        wait_until(fn -> map_size(:sys.get_state(databases).leases) == 2 end, @timeout_ms)
+
+        for {{owner, instance}, waiting} <- Enum.zip([first, second], asked) do
+          release(owner)
+
+          assert_receive {^waiting, waiting_instance}, @timeout_ms
+          assert waiting_instance.database == instance.database
+        end
+      end)
+    end
+
+    test "uses the database of a unit that couldn't be started last", %{run: run} do
+      databases = start_databases!(run)
+
+      first = start_owner(&lease/0)
+      assert_receive {^first, first_instance}, @timeout_ms
+
+      second = start_owner(&lease/0)
+      assert_receive {^second, second_instance}, @timeout_ms
+
+      release(first)
+      wait_until(fn -> length(:sys.get_state(databases).idle) == 1 end, @timeout_ms)
+
+      # As if the unit of the second one had failed, whose reset ends after the first one's.
+      :sys.replace_state(databases, fn state ->
+        [lease] = Map.keys(state.leases)
+
+        put_in(state.leases[lease].status, :failed)
+      end)
+
+      release(second)
+      wait_until(fn -> length(:sys.get_state(databases).idle) == 2 end, @timeout_ms)
+
+      assert Enum.map(:sys.get_state(databases).idle, & &1.database) == [
+               first_instance.database,
+               second_instance.database
+             ]
+
+      assert lease().database == first_instance.database
+    end
+
+    test "raises when a unit can't be started while one other database is leased", %{
+      run: run,
+      scratch: scratch
+    } do
+      databases = start_databases!(run, ready_ms: 3_000)
+
+      first = start_owner(&lease/0)
+      assert_receive {^first, _instance}, @timeout_ms
+
+      second = start_owner(&lease/0)
+      assert_receive {^second, second_instance}, @timeout_ms
+
+      release(second)
+      wait_until(fn -> map_size(:sys.get_state(databases).leases) == 1 end, @timeout_ms)
+      put_allow_connections(scratch, second_instance.database, false)
+
+      capture_log(fn ->
+        assert_raise RuntimeError, ~r/#{second_instance.database}/, fn -> lease() end
+      end)
+
+      put_allow_connections(scratch, second_instance.database, true)
+      wait_until(fn -> map_size(:sys.get_state(databases).leases) == 1 end, @timeout_ms)
+
+      assert lease().database == second_instance.database
+    end
+
+    test "raises when no unit can be started", %{run: run, scratch: scratch} do
+      databases = start_databases!(run, ready_ms: 3_000)
+
+      leases =
+        for _n <- 1..3 do
+          owner = start_owner(&lease/0)
+          assert_receive {^owner, instance}, @timeout_ms
+
+          {owner, instance}
+        end
+
+      for {owner, _instance} <- leases, do: release(owner)
+      wait_until_reset(databases)
+
+      for {_owner, instance} <- leases do
+        put_allow_connections(scratch, instance.database, false)
+      end
+
+      log =
+        capture_log(fn ->
+          owners = for _n <- 1..3, do: start_owner(fn -> catch_error(lease()) end)
+
+          for owner <- owners do
+            assert_receive {^owner, %RuntimeError{message: message}}, @timeout_ms
+            assert message =~ "wasn't connected to within 3000 ms"
+          end
+        end)
+
+      refute log =~ "test databases are used at once"
+      assert :sys.get_state(databases).budget.slots == 4
+    end
+
+    test "raises when a unit can't be started for a process released meanwhile", %{
+      run: run,
+      scratch: scratch
+    } do
+      databases = start_databases!(run, ready_ms: 3_000)
+
+      for _n <- 1..2 do
+        owner = start_owner(&lease/0)
+        assert_receive {^owner, _instance}, @timeout_ms
+      end
+
+      third = start_owner(&lease/0)
+      assert_receive {^third, third_instance}, @timeout_ms
+
+      release(third)
+      wait_until(fn -> map_size(:sys.get_state(databases).leases) == 2 end, @timeout_ms)
+      put_allow_connections(scratch, third_instance.database, false)
+
+      capture_log(fn ->
+        released = start_owner(fn -> catch_error(lease()) end)
+        wait_until(fn -> map_size(:sys.get_state(databases).leases) == 3 end, @timeout_ms)
+        release(released)
+
+        assert_receive {^released, %RuntimeError{message: message}}, @timeout_ms
+        assert message =~ third_instance.database
+      end)
+
+      assert :queue.is_empty(:sys.get_state(databases).queue)
+      assert :sys.get_state(databases).budget.slots == 4
+    end
+
     test "raises in an app without entities, before it connects" do
       Model.put_facts([], [], nil)
       on_exit(&Model.reset_caches/0)
@@ -645,6 +865,112 @@ defmodule Hologram.Test.DatabasesTest do
       assert within(second, fn -> count(table(Module2)) end) == 1
       assert release(self()) == :ok
       assert Store.ended?(first.id)
+    end
+
+    test "raises when the pool gets no connection, and goes on", %{run: run, scratch: scratch} do
+      databases = start_databases!(run, connect_grace_ms: 200, ready_ms: 200)
+      first = lease_sandbox()
+      %{sandbox_pool: pool} = :sys.get_state(databases)
+
+      GenServer.stop(pool, :shutdown)
+      wait_until(fn -> :sys.get_state(databases).sandbox_pool == nil end)
+      put_allow_connections(scratch, first.database, false)
+
+      log =
+        capture_log(fn ->
+          waiting =
+            for _n <- 1..2, do: start_owner(fn -> catch_error(lease_sandbox()) end)
+
+          for owner <- waiting do
+            assert_receive {^owner, %Postgrex.Error{postgres: %{message: message}}}, @timeout_ms
+            assert message =~ "is not currently accepting connections"
+          end
+        end)
+
+      refute log =~ "terminating"
+      assert %{sandbox_pool: nil, sandboxes: sandboxes} = :sys.get_state(databases)
+      assert Map.keys(sandboxes) == [first.owner]
+
+      put_allow_connections(scratch, first.database, true)
+      second = lease_sandbox()
+      write(second, "x")
+
+      assert within(second, fn -> count(table(Module2)) end) == 1
+    end
+
+    test "waits for a pool that connects after another connection couldn't", %{
+      run: run,
+      scratch: scratch
+    } do
+      databases = start_databases!(run, connect_grace_ms: 60_000, ready_ms: 200)
+      test_pid = self()
+
+      first = lease_sandbox()
+      %{sandbox_pool: first_pool} = :sys.get_state(databases)
+
+      GenServer.stop(first_pool, :shutdown)
+      wait_until(fn -> :sys.get_state(databases).sandbox_pool == nil end)
+      put_allow_connections(scratch, first.database, false)
+
+      :sys.install(
+        databases,
+        {fn
+           checked, {:in, {:check_sandbox_pool, pool}}, _process when pool != first_pool ->
+             send(test_pid, {:checked, pool})
+             checked
+
+           checked, _event, _process ->
+             checked
+         end, nil}
+      )
+
+      capture_log(fn ->
+        waiting = start_owner(&lease_sandbox/0)
+        assert_receive {:checked, pool}, @timeout_ms
+
+        # Answered once the check is done.
+        assert %{sandbox_connected?: false, sandbox_pool: ^pool} = :sys.get_state(databases)
+
+        put_allow_connections(scratch, first.database, true)
+        assert_receive {^waiting, %Instance{}}, @timeout_ms
+
+        # The grace's end.
+        send(databases, {:sandbox_pool_failed, pool, RuntimeError.exception("failed")})
+        assert %{sandbox_pool: ^pool} = :sys.get_state(databases)
+        assert Process.alive?(pool)
+      end)
+    end
+
+    test "counts a pool as connected by the sandboxes started on it", %{
+      run: run,
+      scratch: scratch
+    } do
+      databases = start_databases!(run)
+      first = lease_sandbox()
+
+      GenServer.stop(:sys.get_state(databases).sandbox_pool, :shutdown)
+      wait_until(fn -> :sys.get_state(databases).sandbox_pool == nil end)
+      put_allow_connections(scratch, first.database, false)
+
+      capture_log(fn ->
+        released = start_owner(fn -> catch_error(lease_sandbox()) end)
+        wait_until(fn -> map_size(:sys.get_state(databases).sandboxes) == 2 end)
+
+        # As from one of the earlier pool that was released while it waited.
+        send(databases, {:sandbox_ready, self()})
+        refute :sys.get_state(databases).sandbox_connected?
+
+        # Its connection comes after it was released.
+        release(released)
+        put_allow_connections(scratch, first.database, true)
+        wait_until(fn -> :sys.get_state(databases).sandbox_connected? end, @timeout_ms)
+      end)
+    end
+
+    test "waits when the pool is only slow to connect", %{run: run} do
+      databases = start_databases!(run, ready_ms: 1)
+
+      assert lease_sandbox().owner in Map.keys(:sys.get_state(databases).sandboxes)
     end
 
     test "raises in an app without entities, before it connects" do
@@ -1271,6 +1597,23 @@ defmodule Hologram.Test.DatabasesTest do
   end
 
   describe "a lease whose process crashed" do
+    test "has its streams closed", %{run: run, scratch: scratch} do
+      wait_for_process_cleanup(Hologram.PubSub)
+      start_supervised!({Phoenix.PubSub, name: Hologram.PubSub})
+      databases = start_databases!(run)
+      instance = lease()
+      Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.streams_topic(instance))
+
+      [lease] = Map.keys(:sys.get_state(databases).leases)
+
+      capture_log(fn ->
+        Process.exit(lease, :kill)
+
+        assert_receive {:close, :lease_ended}, @timeout_ms
+        wait_until(fn -> instance.database not in copies(scratch, run.database) end, @timeout_ms)
+      end)
+    end
+
     test "has ended, and its database is dropped", %{run: run, scratch: scratch} do
       databases = start_databases!(run)
       instance = lease()
@@ -1461,6 +1804,21 @@ defmodule Hologram.Test.DatabasesTest do
       second = lease_sandbox()
 
       assert within(second, fn -> count(table(Module2)) end) == 0
+    end
+
+    test "has the budget its connection limit leaves", %{
+      role: role,
+      run: run,
+      scratch: scratch
+    } do
+      quoted_role = Mapper.quote_identifier(role)
+      Postgrex.query!(scratch, "ALTER ROLE #{quoted_role} CONNECTION LIMIT 26", [])
+      databases = start_databases!(run, max_cases: 1_000)
+
+      lease_sandbox()
+
+      # The connection that asks is one of them, and 10 are spare.
+      assert :sys.get_state(databases).budget == %{sandboxes: 5, slots: 2}
     end
 
     test "has a database another role is connected to dropped", %{

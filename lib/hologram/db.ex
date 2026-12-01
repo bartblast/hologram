@@ -1087,8 +1087,20 @@ defmodule Hologram.DB do
     Supervisor.init(children, strategy: :one_for_one)
   end
 
+  # A connection that is stopped while it runs the statement has the statement cancelled first, which
+  # the server can answer before the connection goes. So a cancelled statement is sent once more: a
+  # connection that is gone answers that it is, and one that isn't gets its settings.
   defp apply_settings(connection, statement, params, warn_refused) do
-    case Postgrex.query(connection, statement, params) do
+    result =
+      case Postgrex.query(connection, statement, params) do
+        {:error, %Postgrex.Error{postgres: %{code: :query_canceled}}} ->
+          Postgrex.query(connection, statement, params)
+
+        result ->
+          result
+      end
+
+    case result do
       {:ok, _result} ->
         :ok
 

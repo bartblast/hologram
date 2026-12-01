@@ -3,6 +3,7 @@ defmodule Hologram.DB.ConnectionTest do
   # layer just as it stops would find its table gone.
   use Hologram.Test.BasicCase, async: false
 
+  import ExUnit.CaptureLog
   import Hologram.DB.Connection
 
   alias DBConnection.Ownership
@@ -329,6 +330,10 @@ defmodule Hologram.DB.ConnectionTest do
   end
 
   describe "a sandbox instance" do
+    defp assert_connection_lost(fun) do
+      assert_raise MisuseError, ~r/^the test's database connection was lost/, fun
+    end
+
     # Runs the function in a process that uses the default instance, so on a connection that doesn't
     # see what the sandbox's transaction wrote.
     defp in_default_instance(fun) do
@@ -396,7 +401,7 @@ defmodule Hologram.DB.ConnectionTest do
       instance = Instance.new_sandbox("my_db", pool, owner)
       Store.put_owner(self(), instance)
 
-      :ok
+      [instance: instance]
     end
 
     test "has the processes of its test share its transaction" do
@@ -671,6 +676,121 @@ defmodule Hologram.DB.ConnectionTest do
       end
 
       assert transaction(fn -> :ok end) == {:ok, :ok}
+    end
+
+    @tag :capture_log
+    test "says that the connection was lost once a process was killed in a query" do
+      test_pid = self()
+
+      pid =
+        spawn(fn ->
+          send(test_pid, :started)
+          query("SELECT pg_sleep(30)")
+        end)
+
+      assert_receive :started, 5_000
+      Process.sleep(200)
+      Process.exit(pid, :kill)
+
+      assert_connection_lost(&insert_row/0)
+      assert_connection_lost(fn -> transaction(&insert_row/0) end)
+    end
+
+    @tag :capture_log
+    test "says that the connection was lost once a transaction's process was killed" do
+      test_pid = self()
+
+      pid =
+        spawn(fn ->
+          transaction(fn ->
+            send(test_pid, :started)
+            Process.sleep(:infinity)
+          end)
+        end)
+
+      assert_receive :started, 5_000
+      Process.exit(pid, :kill)
+
+      assert_connection_lost(fn -> transaction(&insert_row/0) end)
+    end
+
+    test "says that the connection was lost once a query timed out" do
+      capture_log(fn ->
+        assert {:error, _error} = query("SELECT pg_sleep(30)", [], timeout: 50)
+      end)
+
+      assert_connection_lost(fn -> query("SELECT 1") end)
+      assert_connection_lost(fn -> prepare("SELECT 1") end)
+      assert_connection_lost(fn -> transaction(&insert_row/0) end)
+    end
+
+    @tag :capture_log
+    test "says that the connection was lost to a process that waited for it" do
+      {transaction, _id} = start_transaction(fn -> Process.sleep(:infinity) end)
+      Process.unlink(transaction.pid)
+
+      waiting = Task.async(fn -> assert_connection_lost(&insert_row/0) end)
+      Process.sleep(200)
+      Process.exit(transaction.pid, :kill)
+
+      Task.await(waiting)
+    end
+
+    @tag :capture_log
+    test "says that the lease has ended when the connection was lost with it", %{
+      instance: instance
+    } do
+      {transaction, _id} = start_transaction(fn -> Process.sleep(:infinity) end)
+      Process.unlink(transaction.pid)
+
+      waiting =
+        Task.async(fn ->
+          assert_raise MisuseError, ~r/has ended/, fn -> insert_row() end
+        end)
+
+      Process.sleep(200)
+      Store.end_lease(instance)
+      Process.exit(transaction.pid, :kill)
+
+      Task.await(waiting)
+    end
+
+    @tag :capture_log
+    test "says that the test has ended to a process that only worked for it", %{
+      instance: instance
+    } do
+      {transaction, _id} = start_transaction(fn -> Process.sleep(:infinity) end)
+      Process.unlink(transaction.pid)
+
+      test_pid = self()
+
+      # Started by the timer server, so it belongs to no test.
+      :timer.apply_after(1, fn ->
+        Store.claim(self(), instance)
+        send(test_pid, {:result, catch_error(insert_row())})
+      end)
+
+      Process.sleep(200)
+      Store.end_lease(instance)
+      Process.exit(transaction.pid, :kill)
+
+      assert_receive {:result, %MisuseError{message: message}}, 5_000
+      assert message =~ "the test this process worked for has ended"
+    end
+
+    test "leaves another pool's errors inside a transaction as they are", %{instance: instance} do
+      assert_raise DBConnection.OwnershipError, fn ->
+        transaction(fn -> raise DBConnection.OwnershipError, message: "boom" end)
+      end
+
+      reason = {:noproc, {DBConnection.Holder, :checkout, [instance.owner, []]}}
+
+      assert catch_exit(transaction(fn -> exit(reason) end)) == reason
+
+      error = %DBConnection.OwnershipError{message: "boom"}
+
+      assert transaction(fn -> rollback(error) end) == {:error, error}
+      assert query!("SELECT 1").rows == [[1]]
     end
   end
 

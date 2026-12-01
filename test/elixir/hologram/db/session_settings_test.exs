@@ -9,6 +9,7 @@ defmodule Hologram.DB.SessionSettingsTest do
   use Hologram.Test.ScratchDatabaseCase, async: false
   use Hologram.DB
 
+  import ExUnit.CaptureLog
   import Hologram.DB.EntityOperations, only: [create: 1]
   import Hologram.DB.QueryRunner
 
@@ -31,6 +32,38 @@ defmodule Hologram.DB.SessionSettingsTest do
     hologram_version: "0.5.0",
     timestamp: ~U[2026-08-13 09:15:22.000000Z]
   }
+
+  # A connection whose set_config is a function of its own, which cancels the statement as often as the
+  # given number says, from its first call on. A sequence counts the calls, as it's never rolled back.
+  defp start_cancelling_connection!(scratch_opts, cancels) do
+    connection =
+      start_supervised!(
+        {Postgrex, Keyword.put(scratch_opts, :pool_size, 1)},
+        id: :cancelling_connection
+      )
+
+    for statement <- [
+          "CREATE SCHEMA cancelling",
+          "CREATE SEQUENCE cancelling.calls",
+          """
+          CREATE FUNCTION cancelling.set_config(name text, value text, is_local boolean)
+          RETURNS text LANGUAGE plpgsql AS $$
+          BEGIN
+            IF nextval('cancelling.calls') <= #{cancels} THEN
+              RAISE EXCEPTION 'cancelled' USING ERRCODE = 'query_canceled';
+            END IF;
+
+            RETURN pg_catalog.set_config(name, value, is_local);
+          END
+          $$
+          """,
+          "SET search_path TO cancelling, pg_catalog"
+        ] do
+      Postgrex.query!(connection, statement, [])
+    end
+
+    connection
+  end
 
   # Runs the function on a connection with the pool's session settings.
   defp on_pool_connection(scratch_opts, fun) do
@@ -146,6 +179,24 @@ defmodule Hologram.DB.SessionSettingsTest do
 
         assert %Module25{f: %Module4{b: ^stamp, d: 0.30000000000000004}} = run(term, mapping)
       end)
+    end
+
+    test "sends a cancelled statement once more", %{scratch_opts: scratch_opts} do
+      connection = start_cancelling_connection!(scratch_opts, 1)
+
+      assert capture_log(fn -> DB.apply_session_settings(connection) end) == ""
+
+      assert Postgrex.query!(connection, "SHOW tcp_keepalives_idle", []).rows == [["30"]]
+      assert Postgrex.query!(connection, "SHOW timezone", []).rows == [["UTC"]]
+    end
+
+    test "warns when a statement is cancelled twice", %{scratch_opts: scratch_opts} do
+      connection = start_cancelling_connection!(scratch_opts, 2)
+
+      log = capture_log(fn -> assert DB.apply_session_settings(connection) == :ok end)
+
+      assert log =~ "the database refused the session's keepalive settings"
+      refute log =~ "conversion settings"
     end
   end
 end

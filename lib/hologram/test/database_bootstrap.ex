@@ -532,14 +532,16 @@ defmodule Hologram.Test.DatabaseBootstrap do
 
   # Only the databases the configured role owns, since it can drop no others. A database
   # someone is connected to is left out: dropping one waits several seconds for its sessions
-  # before it fails.
+  # before it fails. An autovacuum worker, which has no user, isn't counted, since dropping the
+  # database ends it.
   defp list_leftover_databases(maintenance_pid) do
     statement = """
     SELECT "datname" FROM pg_catalog.pg_database AS "d"
     WHERE pg_catalog.shobj_description("d"."oid", 'pg_database') = '#{@mark}'
       AND "d"."datdba" = (SELECT "oid" FROM pg_catalog.pg_roles WHERE "rolname" = current_user)
       AND NOT EXISTS (
-        SELECT 1 FROM pg_catalog.pg_stat_activity AS "a" WHERE "a"."datid" = "d"."oid"
+        SELECT 1 FROM pg_catalog.pg_stat_activity AS "a"
+        WHERE "a"."datid" = "d"."oid" AND "a"."usesysid" IS NOT NULL
       )
     """
 
@@ -565,7 +567,8 @@ defmodule Hologram.Test.DatabaseBootstrap do
         WHERE "r"."datname" = substr("c"."comment", length(#{prefix}) + 1)
       )
       AND NOT EXISTS (
-        SELECT 1 FROM pg_catalog.pg_stat_activity AS "a" WHERE "a"."datid" = "t"."oid"
+        SELECT 1 FROM pg_catalog.pg_stat_activity AS "a"
+        WHERE "a"."datid" = "t"."oid" AND "a"."usesysid" IS NOT NULL
       )
     """
 

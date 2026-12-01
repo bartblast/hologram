@@ -16,6 +16,8 @@ defmodule Hologram.DB.Connection do
   # abort the sandbox's transaction. An outermost transaction holds the connection until it ends, so
   # the savepoints of two processes never interleave. The other processes wait meanwhile.
 
+  alias DBConnection.Holder
+  alias DBConnection.OwnershipError
   alias Hologram.DB
   alias Hologram.DB.EctoGuard
   alias Hologram.DB.Instance
@@ -28,6 +30,8 @@ defmodule Hologram.DB.Connection do
   @ecto_statement_shown_length 200
 
   @ecto_transaction_statements ["begin", "commit", "rollback"]
+
+  @failed_block_throw {__MODULE__, :failed_block}
 
   @rollback_throw {__MODULE__, :rollback}
 
@@ -61,9 +65,7 @@ defmodule Hologram.DB.Connection do
   def execute(query, params, opts \\ []) do
     refuse_nesting!()
 
-    {connection, statement_opts} = statement_target(opts)
-
-    Postgrex.execute(connection, query, params, statement_opts)
+    run_statement(opts, &Postgrex.execute(&1, query, params, &2))
   end
 
   @doc """
@@ -100,9 +102,7 @@ defmodule Hologram.DB.Connection do
   def prepare(statement, opts \\ []) do
     refuse_nesting!()
 
-    {connection, statement_opts} = statement_target(opts)
-
-    Postgrex.prepare(connection, "", statement, statement_opts)
+    run_statement(opts, &Postgrex.prepare(&1, "", statement, &2))
   end
 
   @doc false
@@ -110,9 +110,7 @@ defmodule Hologram.DB.Connection do
   def query(statement, params \\ [], opts \\ []) do
     refuse_nesting!()
 
-    {connection, statement_opts} = statement_target(opts)
-
-    Postgrex.query(connection, statement, params, statement_opts)
+    run_statement(opts, &Postgrex.query(&1, statement, params, &2))
   end
 
   # A connection error answers the statement too, the pool turning its checkout away included, so
@@ -290,6 +288,21 @@ defmodule Hologram.DB.Connection do
     end
   end
 
+  # A sandbox's connection goes for good when a process is killed or timed out while it uses it, and
+  # the sandbox's transaction with it. What the pool answers then names the sandbox's owner, which the
+  # test never started, or exits while it's still going.
+  #
+  # Not for a process in enter_sandbox/0's mode, which owns its connection itself or is allowed on it.
+  defp on_sandbox_connection(owner, fun) do
+    fun.()
+  rescue
+    error in OwnershipError -> refuse_lost_sandbox!(owner, :error, error, __STACKTRACE__)
+  catch
+    # The one process asked is what stood for the connection. The pool is asked by its name.
+    :exit, {_reason, {Holder, :checkout, [proxy, _opts]}} = reason when is_pid(proxy) ->
+      refuse_lost_sandbox!(owner, :exit, reason, __STACKTRACE__)
+  end
+
   # Where the calling process's next statement runs, and in what:
   #
   # - {:pool, connection} - outside any transaction, on the connection the process is routed to, else
@@ -331,6 +344,23 @@ defmodule Hologram.DB.Connection do
               "#{inspect(repo)} ran #{call} inside a data layer transaction - Ecto commits on " <>
                 "a connection of its own, so anything it wrote may already be committed while " <>
                 "this transaction rolls back. Run Ecto calls before or after the transaction."
+    end
+  end
+
+  # A lease that has ended meanwhile is refused as such. A process it only let use it, as one it has
+  # claimed, can have another instance by then.
+  defp refuse_lost_sandbox!(owner, kind, reason, stacktrace) do
+    if Process.get(@transaction_key), do: :erlang.raise(kind, reason, stacktrace)
+
+    case Instance.current!() do
+      %Instance{owner: ^owner} ->
+        raise MisuseError,
+              "the test's database connection was lost, and everything the test wrote with it. A " <>
+                "process was probably killed or ran into a timeout while it used the connection. " <>
+                "Have the test wait for such a process to finish, or give its query more time."
+
+      _other ->
+        raise MisuseError, "the test this process worked for has ended, and its database with it."
     end
   end
 
@@ -384,13 +414,25 @@ defmodule Hologram.DB.Connection do
   end
 
   # The connection is the process's until the outermost block ends, so that no other process of the
-  # test runs a statement between its savepoint and the end of it.
+  # test runs a statement between its savepoint and the end of it. What goes wrong inside the block
+  # passes by what looks for a lost connection, since it can be another pool's checkout.
   defp run_sandbox_transaction(fun, pool, owner) do
-    DBConnection.run(
-      pool,
-      fn connection -> run_savepoint(fun, {:sandbox_transaction, connection, 1}) end,
-      sandbox_opts([], owner)
-    )
+    on_sandbox_connection(owner, fn ->
+      DBConnection.run(
+        pool,
+        fn connection ->
+          try do
+            run_savepoint(fun, {:sandbox_transaction, connection, 1})
+          catch
+            kind, reason -> throw({@failed_block_throw, kind, reason, __STACKTRACE__})
+          end
+        end,
+        sandbox_opts([], owner)
+      )
+    end)
+  catch
+    :throw, {@failed_block_throw, kind, reason, stacktrace} ->
+      :erlang.raise(kind, reason, stacktrace)
   end
 
   # A nested transaction is a savepoint named by its depth, the externally managed sandbox
@@ -442,6 +484,33 @@ defmodule Hologram.DB.Connection do
     end
   end
 
+  defp run_statement(opts, fun) do
+    opts = with_timeout_opt(opts)
+
+    case mode() do
+      {:sandbox, pool, owner} ->
+        statement_opts =
+          opts
+          |> sandbox_opts(owner)
+          |> Keyword.put(:mode, :savepoint)
+
+        result = on_sandbox_connection(owner, fn -> fun.(pool, statement_opts) end)
+
+        with {:error, %OwnershipError{} = error} <- result,
+             nil <- Process.get(@transaction_key) do
+          refuse_lost_sandbox!(owner, :error, error, [])
+        else
+          _other -> result
+        end
+
+      {:pool, connection} ->
+        fun.(connection, opts)
+
+      {_transaction_kind, connection, _depth} ->
+        fun.(connection, opts)
+    end
+  end
+
   defp run_transaction(connection, fun, opts) do
     result =
       Postgrex.transaction(
@@ -478,26 +547,6 @@ defmodule Hologram.DB.Connection do
     opts
     |> Keyword.put(:caller, owner)
     |> Keyword.put_new(:timeout, :infinity)
-  end
-
-  defp statement_target(opts) do
-    opts = with_timeout_opt(opts)
-
-    case mode() do
-      {:sandbox, pool, owner} ->
-        statement_opts =
-          opts
-          |> sandbox_opts(owner)
-          |> Keyword.put(:mode, :savepoint)
-
-        {pool, statement_opts}
-
-      {:pool, connection} ->
-        {connection, opts}
-
-      {_transaction_kind, connection, _depth} ->
-        {connection, opts}
-    end
   end
 
   defp with_timeout_opt(opts) do
