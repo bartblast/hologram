@@ -1163,6 +1163,173 @@ describe("Elixir_Hologram_DB", () => {
       assert.equal(LocalDatabase.getRow(TASK, ID_1).title, "Second");
     });
 
+    describe("the previous target of a to-one reference", () => {
+      const BOARD_1 = "02wLIRxqmq3AUo6vl2OW3H";
+      const BOARD_2 = "02wLIRxqmq3AUo6vl2OW3I";
+      const OWNER_1 = "02wLIRxqmq3AUo6vl2OW3J";
+
+      beforeEach(() => {
+        Object.assign(globalThis.Hologram.sync.model[TASK].relationships, {
+          board: {optional: true, toMany: false, type: "MyApp.Board"},
+          owner: {optional: true, toMany: false, type: "MyApp.User"},
+        });
+
+        Model.reset();
+
+        LocalDatabase.putRow(TASK, {
+          board_id: BOARD_1,
+          done: false,
+          id: ID_1,
+          owner_id: null,
+          title: "Draft copy",
+          $revisions: {board_id: 10, done: 10, title: 11},
+        });
+      });
+
+      const put = (values) => update(putAttribute(held(), pairs(values)));
+
+      const was = () => Batches.current().writes.map((write) => write.was);
+
+      it("sends it for a reference the update sets", () => {
+        put([["board_id", Type.bitstring(BOARD_2)]]);
+
+        assert.deepStrictEqual(Batches.current().writes, [
+          {
+            based_on: {board_id: 10},
+            data: {board_id: BOARD_2},
+            id: ID_1,
+            op: "update",
+            stamp: STAMP,
+            type: TASK,
+            was: {board_id: BOARD_1},
+          },
+        ]);
+      });
+
+      it("sends it for a reference the update clears", () => {
+        put([["board_id", Type.nil()]]);
+
+        assert.deepStrictEqual(was(), [{board_id: BOARD_1}]);
+      });
+
+      it("sends null for a reference that was unset", () => {
+        put([["owner_id", Type.bitstring(OWNER_1)]]);
+
+        assert.deepStrictEqual(was(), [{owner_id: null}]);
+      });
+
+      it("sends only the references the update sets", () => {
+        put([
+          ["board_id", Type.bitstring(BOARD_2)],
+          ["owner_id", Type.bitstring(OWNER_1)],
+          ["title", Type.bitstring("Ship it")],
+        ]);
+
+        assert.deepStrictEqual(was(), [{board_id: BOARD_1, owner_id: null}]);
+      });
+
+      it("sends none when the update sets no reference", () => {
+        put([["title", Type.bitstring("Ship it")]]);
+
+        assert.notProperty(Batches.current().writes[0], "was");
+      });
+
+      it("sends none for a reference the held row has no value for", () => {
+        LocalDatabase.putRow(TASK, {done: false, id: ID_1, title: "x"});
+
+        // Only the row under the struct lacks the field, the struct reads it as nil.
+        put([["board_id", Type.bitstring(BOARD_2)]]);
+
+        assert.notProperty(Batches.current().writes[0], "was");
+      });
+
+      it("sends what an earlier update of the action set", () => {
+        put([["board_id", Type.bitstring(BOARD_2)]]);
+        put([["board_id", Type.nil()]]);
+        put([["board_id", Type.bitstring(BOARD_1)]]);
+
+        assert.deepStrictEqual(was(), [
+          {board_id: BOARD_1},
+          {board_id: BOARD_2},
+          {board_id: null},
+        ]);
+      });
+
+      it("sends what an unsent update of an earlier action set", () => {
+        const earlier = Batches.current();
+
+        put([["board_id", Type.bitstring(BOARD_2)]]);
+        earlier.seal(1);
+        Batches.open("todos");
+        put([["board_id", Type.nil()]]);
+
+        assert.deepStrictEqual(was(), [{board_id: BOARD_2}]);
+      });
+
+      it("sends what the held row has, not what the struct was read with", () => {
+        const stale = held();
+
+        put([["board_id", Type.bitstring(BOARD_2)]]);
+        update(putAttribute(stale, pairs([["board_id", Type.nil()]])));
+
+        assert.deepStrictEqual(was(), [
+          {board_id: BOARD_1},
+          {board_id: BOARD_2},
+        ]);
+      });
+
+      it("sends it once for a call that changes an edge too", () => {
+        const entity = addRelationship(
+          held(),
+          Type.atom("tags"),
+          Type.bitstring(TAG_1),
+        );
+
+        update(
+          putAttribute(entity, pairs([["board_id", Type.bitstring(BOARD_2)]])),
+        );
+
+        assert.deepStrictEqual(was(), [{board_id: BOARD_1}, undefined]);
+      });
+
+      it("sends it for an update by id", () => {
+        updateById(
+          task,
+          Type.bitstring(ID_1),
+          Type.map([[Type.atom("board_id"), Type.bitstring(BOARD_2)]]),
+        );
+
+        assert.deepStrictEqual(was(), [{board_id: BOARD_1}]);
+      });
+
+      it("sends null for a row the action created without it", () => {
+        const created = Model.box(TASK, {
+          board_id: null,
+          done: false,
+          id: ID_2,
+          owner_id: null,
+          title: "New",
+        });
+
+        create(created);
+
+        update(
+          putAttribute(
+            Model.box(TASK, LocalDatabase.getRow(TASK, ID_2)),
+            pairs([["board_id", Type.bitstring(BOARD_1)]]),
+          ),
+        );
+
+        assert.deepStrictEqual(was(), [undefined, {board_id: null}]);
+      });
+
+      it("sends none with a delete", () => {
+        deleteEntity(held());
+
+        assert.notProperty(Batches.current().writes[0], "was");
+      });
+    });
+
     it("shows the edges it recorded", () => {
       update(addRelationship(held(), Type.atom("tags"), Type.bitstring(TAG_1)));
 

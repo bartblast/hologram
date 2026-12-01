@@ -458,6 +458,10 @@ defmodule Hologram.DB.DDL do
   :rename_index render their IF EXISTS form for an op carrying `if_exists: true`, which
   skips an index that is not there instead of failing on it.
 
+  An entity table's :drop_column and :rename_column carry `revisions: true`, and then also move
+  the column's key in the row's revisions: a drop removes it first, a rename moves it to the new
+  name after. Rows not holding the key are left alone.
+
   The rename ops - :rename_table, :rename_column, :rename_index, :rename_enum_type -
   render their one-statement forms, and :widen_to_many moves the reference values of a
   relationship that became to-many into its new join table. A migration carries them as
@@ -588,7 +592,20 @@ defmodule Hologram.DB.DDL do
   end
 
   def statements(%{op: :drop_column} = op) do
-    ["ALTER TABLE #{qualified(op.table)} DROP COLUMN #{Mapper.quote_identifier(op.column)}"]
+    drop_statement =
+      "ALTER TABLE #{qualified(op.table)} DROP COLUMN #{Mapper.quote_identifier(op.column)}"
+
+    if op[:revisions] do
+      key = literal(op.column)
+
+      [
+        ~s|UPDATE #{qualified(op.table)} SET "$revisions" = "$revisions" - #{key} | <>
+          ~s|WHERE "$revisions" ? #{key}|,
+        drop_statement
+      ]
+    else
+      [drop_statement]
+    end
   end
 
   def statements(%{op: :drop_enum_type} = op) do
@@ -650,11 +667,23 @@ defmodule Hologram.DB.DDL do
   end
 
   def statements(%{op: :rename_column} = op) do
-    [
+    rename_statement =
       "ALTER TABLE #{qualified(op.table)} " <>
         "RENAME COLUMN #{Mapper.quote_identifier(op.from)} " <>
         "TO #{Mapper.quote_identifier(op.to)}"
-    ]
+
+    if op[:revisions] do
+      from = literal(op.from)
+
+      [
+        rename_statement,
+        ~s|UPDATE #{qualified(op.table)} SET "$revisions" = ("$revisions" - #{from}) | <>
+          ~s/|| jsonb_build_object(#{literal(op.to)}, "$revisions" -> #{from}) / <>
+          ~s|WHERE "$revisions" ? #{from}|
+      ]
+    else
+      [rename_statement]
+    end
   end
 
   def statements(%{op: :rename_enum_type} = op) do

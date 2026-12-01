@@ -4,6 +4,7 @@ defmodule Hologram.Sync.Lens.ForHashTest do
 
   alias Hologram.DB.Connection
   alias Hologram.Entity.Model
+  alias Hologram.Migration.History
   alias Hologram.Migrator
   alias Hologram.Realtime.SSE
   alias Hologram.Sync.Lens
@@ -20,7 +21,7 @@ defmodule Hologram.Sync.Lens.ForHashTest do
   # change.
   defp kept_keys do
     for {key, value} <- :persistent_term.get(),
-        is_tuple(key) and tuple_size(key) > 1 and elem(key, 0) == Lens,
+        is_tuple(key) and tuple_size(key) > 1 and elem(key, 0) in [History, Lens],
         not match?({:recent, _until, _outcome}, value),
         do: key
   end
@@ -53,7 +54,7 @@ defmodule Hologram.Sync.Lens.ForHashTest do
   end
 
   test "shares an answer not kept for a moment, then works it out again" do
-    key = {Lens, :history, Model.hash()}
+    key = {History, :history, Model.hash()}
 
     assert Lens.for_hash("h1") == :error
     assert {:recent, _until, {:value, :error}} = :persistent_term.get(key)
@@ -102,5 +103,13 @@ defmodule Hologram.Sync.Lens.ForHashTest do
       Connection.query(~s(ALTER TABLE "hologram_system"."migration" RENAME TO "migration_away"))
 
     assert_raise Postgrex.Error, fn -> Lens.for_hash("h1") end
+  end
+
+  test "drops the history it read on a reset" do
+    :persistent_term.put({History, :history, Model.hash()}, {:ok, %{}})
+
+    Lens.reset_cache()
+
+    assert :persistent_term.get({History, :history, Model.hash()}, nil) == nil
   end
 end

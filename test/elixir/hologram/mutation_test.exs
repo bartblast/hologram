@@ -3274,7 +3274,7 @@ defmodule Hologram.MutationTest do
       assert EntityOperations.get(MutationModule1, row.id).priority == 5
     end
 
-    test "refuses a batch built against another model" do
+    test "refuses a batch built against a model the history can't place" do
       id = Entity.generate_id()
       replica_id = Entity.generate_id()
       write = create_write(Module2, id, %{"c" => "x"})
