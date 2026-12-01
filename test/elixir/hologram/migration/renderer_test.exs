@@ -173,6 +173,58 @@ defmodule Hologram.Migration.RendererTest do
       refute Map.has_key?(fill_op, :mapping)
     end
 
+    test "names the tables the fill reads", %{pre_model: pre_model} do
+      ops = [
+        computed(:copy, {:name, [:seats]}),
+        computed(:tag_count, {:count, {:relationship, [:tags]}})
+      ]
+
+      fills = Enum.filter(render(ops, pre_model).transactional, &(&1.op == :fill_column))
+
+      assert Enum.map(fills, &{&1.column, &1.reads}) == [
+               {"copy", []},
+               {"tag_count", ["my_app_task_tags_$join"]}
+             ]
+    end
+
+    test "names the tables the fill reads as they stand at the op", %{pre_model: pre_model} do
+      ops = [
+        %{op: :rename_entity, from: MyApp.Tag, to: MyApp.Label, line: 5},
+        %{
+          op: :add_attribute,
+          entity: MyApp.Task,
+          name: :top,
+          type: :integer,
+          opts: [
+            optional: true,
+            backfill: %Value{term: {:most_common, {:relationship, [:tags]}, :rank}}
+          ],
+          line: 7
+        },
+        %{op: :rename_entity, from: MyApp.Label, to: MyApp.Mark, line: 8}
+      ]
+
+      fill_op = Enum.find(render(ops, pre_model).transactional, &(&1.op == :fill_column))
+
+      assert fill_op.reads == ["my_app_label", "my_app_task_tags_$join"]
+    end
+
+    test "names no tables for an Elixir fn", %{pre_model: pre_model} do
+      op =
+        add(:copy,
+          optional: true,
+          backfill: %Value{
+            args: [:seats],
+            term: {:function, MyApp.Migration, :fill_copy, [:seats]}
+          }
+        )
+
+      fill_op = Enum.find(render([op], pre_model).transactional, &(&1.op == :fill_column))
+
+      assert fill_op.function == {MyApp.Migration, :fill_copy}
+      assert fill_op.reads == []
+    end
+
     test "adds a required column nullable and tightens it after the fill, with no default", %{
       pre_model: pre_model
     } do
@@ -387,6 +439,30 @@ defmodule Hologram.Migration.RendererTest do
       refute Map.has_key?(create_op, :enum_uses)
       refute Map.has_key?(create_op, :mapping)
       refute Map.has_key?(create_op, :sort_keys)
+    end
+
+    test "names the tables the values of all the columns read, each once",
+         %{pre_model: pre_model} do
+      ops =
+        address_ops([
+          extract(
+            street: {:name, [:owner, :name]},
+            city: {:name, [:owner, :name]},
+            level: {:count, {:referencing, MyApp.Stop, :trip}}
+          )
+        ])
+
+      create_op = Enum.find(render(ops, pre_model).transactional, &(&1.op == :create_rows))
+
+      assert Enum.sort(create_op.reads) == ["my_app_stop", "my_app_user"]
+    end
+
+    test "names no tables when the values are the row's own", %{pre_model: pre_model} do
+      ops = address_ops([extract(street: {:name, [:street]})])
+
+      create_op = Enum.find(render(ops, pre_model).transactional, &(&1.op == :create_rows))
+
+      assert create_op.reads == []
     end
 
     test "renders the given values alone when an optional to-one skips rows",
@@ -1917,6 +1993,22 @@ defmodule Hologram.Migration.RendererTest do
 
       assert %{op: :alter_column, column: "notes", filled: true} = alter
       refute Map.has_key?(alter, :fill)
+    end
+
+    test "names the tables a computed tightening reads" do
+      pre_model =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:notes, :string, [optional: true]}],
+            relationships: [{:owner, MyApp.User, [optional: true]}]
+          },
+          MyApp.User => %{attributes: [{:name, :string, []}]}
+        })
+
+      op = tighten(:notes, %Value{term: {:name, [:owner, :name]}})
+
+      assert %{transactional: [%{op: :fill_column, reads: ["my_app_user"]}, _alter]} =
+               render([op], pre_model)
     end
 
     test "fills a relationship whose op states the target it has" do

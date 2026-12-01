@@ -497,6 +497,118 @@ defmodule Hologram.Migration.Value.SQLTest do
     end
   end
 
+  describe "read_tables/3" do
+    defp tables_read(term), do: read_tables(%{term: term}, MyApp.Trip, mapping())
+
+    test "names nothing for a value of the row itself" do
+      assert tables_read({:name, [:title], :string}) == []
+      assert tables_read({:name, [:owner_id], {:reference, MyApp.User}}) == []
+    end
+
+    test "names nothing for a literal" do
+      assert tables_read({:value, "a", :string}) == []
+    end
+
+    test "names nothing for an Elixir fn" do
+      assert tables_read({:function, MyApp.Migration, :fill, [:title], :string}) == []
+    end
+
+    test "names the table a path goes through" do
+      assert tables_read({:name, [:owner, :name], :string}) == ["my_app_user"]
+    end
+
+    test "names the table of the row a path reads a reference of" do
+      assert tables_read({:name, [:parent, :owner_id], {:reference, MyApp.User}}) ==
+               ["my_app_trip"]
+    end
+
+    test "names the table of each hop" do
+      assert tables_read({:name, [:parent, :owner, :name], :string}) ==
+               ["my_app_trip", "my_app_user"]
+    end
+
+    test "names a table two hops go through once" do
+      assert tables_read({:name, [:parent, :parent, :title], :string}) == ["my_app_trip"]
+    end
+
+    test "names the table of the rows counted" do
+      assert tables_read({:count, {:referencing, MyApp.Address, :trip}}) == ["my_app_address"]
+    end
+
+    test "names the table of the rows a most_common reads" do
+      term = {:most_common, {:referencing, MyApp.Address, :trip}, :city, :string, nil}
+
+      assert tables_read(term) == ["my_app_address"]
+    end
+
+    test "names the row's own table for the rows of it pointing at the row" do
+      assert tables_read({:count, {:referencing, MyApp.Trip, :parent}}) == ["my_app_trip"]
+    end
+
+    test "names the join table of a to-many counted" do
+      assert tables_read({:count, {:relationship, [:tags]}}) == ["my_app_trip_tags_$join"]
+    end
+
+    test "names the join table and the target of a to-many a most_common reads" do
+      term = {:most_common, {:relationship, [:tags]}, :label, :string, nil}
+
+      assert tables_read(term) == ["my_app_tag", "my_app_trip_tags_$join"]
+    end
+
+    test "leaves out the last hop in front of a to-many, whose row isn't read" do
+      assert tables_read({:count, {:relationship, [:parent, :tags]}}) ==
+               ["my_app_trip_tags_$join"]
+    end
+
+    test "names the hops before the last one in front of a to-many" do
+      term = {:most_common, {:relationship, [:parent, :parent, :tags]}, :rank, :integer, nil}
+
+      assert tables_read(term) == ["my_app_tag", "my_app_trip_tags_$join", "my_app_trip"]
+    end
+
+    test "reads the hops in front of a to-many from the given entity type" do
+      term = {:count, {:relationship, [:trip, :parent, :tags]}}
+
+      assert read_tables(%{term: term}, MyApp.Address, mapping()) ==
+               ["my_app_trip_tags_$join", "my_app_trip"]
+    end
+
+    test "names what each operand of a concat reads" do
+      term =
+        {:concat,
+         [
+           {:name, [:owner, :name], :string},
+           {:value, " ", :string},
+           {:name, [:parent, :title], :string}
+         ]}
+
+      assert tables_read(term) == ["my_app_user", "my_app_trip"]
+    end
+
+    test "names a table two operands of a coalesce read once" do
+      term =
+        {:coalesce, [{:name, [:owner, :name], :string}, {:name, [:owner, :name], :string}]}
+
+      assert tables_read(term) == ["my_app_user"]
+    end
+
+    test "names what the text of a split reads" do
+      term =
+        {:at, {:split, {:name, [:owner, :name], :string}, {:value, ", ", :string}},
+         {:value, 1, :integer}}
+
+      assert tables_read(term) == ["my_app_user"]
+    end
+
+    test "names what words inside other words read" do
+      count = {:count, {:referencing, MyApp.Address, :trip}}
+      path = {:name, [:parent, :owner, :name], :string}
+
+      assert tables_read({:coalesce, [{:concat, [path, count]}, {:value, "a", :string}]}) ==
+               ["my_app_trip", "my_app_user", "my_app_address"]
+    end
+  end
+
   describe "sort_keys/3" do
     test "names the sort key a most_common of a string orders by" do
       term = {:most_common, {:relationship, [:tags]}, :label, :string, nil}

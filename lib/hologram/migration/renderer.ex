@@ -1018,6 +1018,10 @@ defmodule Hologram.Migration.Renderer do
       mapping: mapping,
       member: op.name,
       nulls_only: fill.nulls_only,
+      reads:
+        columns
+        |> Enum.flat_map(&SQL.read_tables(&1.value, op.entity, mapping))
+        |> Enum.uniq(),
       sort_keys:
         columns
         |> Enum.flat_map(&SQL.sort_keys(&1.value, op.entity, mapping))
@@ -1099,6 +1103,7 @@ defmodule Hologram.Migration.Renderer do
       column_type: filled.type,
       enum_uses: Enum.map(filled.enum_values || [], &{filled.sql_type, &1}),
       function: {module, function},
+      reads: [],
       sort_keys: []
     }
   end
@@ -1106,6 +1111,7 @@ defmodule Hologram.Migration.Renderer do
   defp fill_source(value, op, mapping, _column, target) do
     %{
       enum_uses: SQL.enum_uses(value, op.entity, mapping, target),
+      reads: SQL.read_tables(value, op.entity, mapping),
       sort_keys: SQL.sort_keys(value, op.entity, mapping),
       sql: SQL.render(value, op.entity, mapping, target)
     }
