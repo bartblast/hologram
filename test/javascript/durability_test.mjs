@@ -1933,6 +1933,25 @@ describe("Durability", () => {
         assert.isTrue(await isLockFree());
       });
 
+      it("flushes the clock to the disk before the delete", async () => {
+        await seedClosed();
+        await openAt(2_000);
+
+        const starting = sinon.spy(FDBDatabase.prototype, "transaction");
+        const deleting = sinon.spy(globalThis.indexedDB, "deleteDatabase");
+
+        await Durability.deleteOldDatabase(OLD_NAME);
+        await deleteDone();
+
+        const writing = starting
+          .getCalls()
+          .filter(({args}) => args[1] === "readwrite");
+
+        assert.equal(writing.length, 1);
+        assert.deepStrictEqual(writing[0].args[2], {durability: "strict"});
+        assert.isTrue(writing[0].calledBefore(deleting.firstCall));
+      });
+
       it("deletes a database with no time written down", async () => {
         await createSchema(OLD_NAME);
         closeRaw();

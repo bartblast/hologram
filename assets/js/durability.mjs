@@ -2144,7 +2144,8 @@ export default class Durability {
 
   // Answers whether the clock was written down. In a transaction of its own rather than through
   // #write, as a failure there turns the storage off, and here it only keeps an old database for a
-  // later run.
+  // later run. Strict, unlike the rest: the delete that follows takes the only other copy with it, and
+  // a power loss must not keep that and lose this.
   static async #storeClock() {
     if (Durability.mode === "memory") {
       return false;
@@ -2154,7 +2155,7 @@ export default class Durability {
 
     try {
       const transaction = Durability.#db.transaction([META], "readwrite", {
-        durability: "relaxed",
+        durability: "strict",
       });
 
       Durability.#putClock(transaction.objectStore(META));
