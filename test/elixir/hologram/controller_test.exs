@@ -67,6 +67,10 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module48
   alias Hologram.Test.Fixtures.Controller.Module49
   alias Hologram.Test.Fixtures.Controller.Module5
+  alias Hologram.Test.Fixtures.Controller.Module50
+  alias Hologram.Test.Fixtures.Controller.Module51
+  alias Hologram.Test.Fixtures.Controller.Module53
+  alias Hologram.Test.Fixtures.Controller.Module54
   alias Hologram.Test.Fixtures.Controller.Module6
   alias Hologram.Test.Fixtures.Controller.Module8
   alias Hologram.Test.Fixtures.Controller.Module9
@@ -1023,6 +1027,63 @@ defmodule Hologram.ControllerTest do
                serialized_term(%Component.Action{
                  name: :my_action,
                  params: %{marker: :injected_by_middleware},
+                 target: "my_target_1"
+               })
+    end
+
+    test "passes the params of a page's command to middleware" do
+      conn =
+        execute_command_request(%{
+          module: Module53,
+          name: :my_command,
+          params: %{a: 1, b: 2},
+          target: "page"
+        })
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert response["action"] ==
+               serialized_term(%Component.Action{
+                 name: :my_action,
+                 params: %{middleware_params: %{a: 1, b: 2}},
+                 target: "page"
+               })
+    end
+
+    test "passes the params of a component's command to middleware" do
+      conn =
+        execute_command_request(%{
+          module: Module54,
+          name: :my_command_a,
+          params: %{a: 3, b: 4},
+          target: "my_target_1"
+        })
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert response["action"] ==
+               serialized_term(%Component.Action{
+                 name: :my_action_a,
+                 params: %{middleware_params: %{a: 3, b: 4}},
+                 target: "my_target_1"
+               })
+    end
+
+    test "exposes the command's params as server.params for the command handler" do
+      conn =
+        execute_command_request(%{
+          module: Module54,
+          name: :my_command_b,
+          params: %{a: 5, b: 6},
+          target: "my_target_1"
+        })
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert response["action"] ==
+               serialized_term(%Component.Action{
+                 name: :my_action_b,
+                 params: %{params: %{a: 5, b: 6}, server_params: %{a: 5, b: 6}},
                  target: "my_target_1"
                })
     end
@@ -2718,6 +2779,32 @@ defmodule Hologram.ControllerTest do
       assert conn.resp_body == "param_a = hello world, param_b = foo/bar"
     end
 
+    test "passes the cast page params to middleware" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module50, :dummy_module_50_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module50/111/abc")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module50)
+
+      assert conn.resp_body == inspect(%{aaa: 111, bbb: "abc"})
+    end
+
+    test "passes server struct with the cast page params to the init/3 of the page and of a component" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module51, :dummy_module_51_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module51/111/222")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module51)
+
+      expected_params = inspect(%{aaa: 111, bbb: 222})
+
+      assert conn.resp_body == "page = #{expected_params}, component = #{expected_params}"
+    end
+
     test "passes server struct with session to page init/3" do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module9, :dummy_module_9_digest)
 
@@ -3699,6 +3786,17 @@ defmodule Hologram.ControllerTest do
 
       serialized_params = Serializer.serialize!(%{aaa: 111, bbb: 222})
       assert response["pageParams"] == Jason.decode!(serialized_params)
+    end
+
+    test "passes the cast page params to middleware" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module50, :dummy_module_50_digest)
+
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module50?aaa=333&bbb=def"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module50)
+
+      assert conn.resp_body == inspect(%{aaa: 333, bbb: "def"})
     end
 
     test "carries the render as a tree holding no mount data script" do
