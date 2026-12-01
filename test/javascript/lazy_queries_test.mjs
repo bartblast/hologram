@@ -1064,6 +1064,63 @@ describe("LazyQueries", () => {
       assert.deepStrictEqual(posted()[2], [subscribe("a")]);
     });
 
+    it("presents again only the rows the session didn't answer about meanwhile", async () => {
+      let fail;
+
+      putTasks(LazyQueries.PAGE_SIZE + 1);
+
+      posting.onFirstCall().returns(
+        new Promise((resolve) => {
+          fail = resolve;
+        }),
+      );
+
+      LazyQueries.started("token_1");
+      await settle();
+
+      const [first, second, ...others] = Object.keys(
+        LocalDatabase.baseTable(TASK),
+      ).slice(0, LazyQueries.PAGE_SIZE);
+
+      LazyQueries.held({[TASK]: others});
+      fail(null);
+      await clock.tickAsync(LazyQueries.RETRY_DELAY_MS);
+
+      assert.deepStrictEqual(
+        posted()[1][0][1][TASK].map(([id]) => id),
+        [first, second],
+      );
+    });
+
+    it("presents the next page when the session answered about the whole one", async () => {
+      let fail;
+
+      putTasks(LazyQueries.PAGE_SIZE + 1);
+
+      posting.onFirstCall().returns(
+        new Promise((resolve) => {
+          fail = resolve;
+        }),
+      );
+
+      LazyQueries.started("token_1");
+      await settle();
+
+      LazyQueries.held({
+        [TASK]: Object.keys(LocalDatabase.baseTable(TASK)).slice(
+          0,
+          LazyQueries.PAGE_SIZE,
+        ),
+      });
+      fail(null);
+      await clock.tickAsync(LazyQueries.RETRY_DELAY_MS);
+
+      assert.deepStrictEqual(
+        posted()[1][0][1][TASK].map(([id]) => id),
+        [`t${LazyQueries.PAGE_SIZE}`],
+      );
+    });
+
     it("isn't made again when the server refused it", async () => {
       putTasks(LazyQueries.PAGE_SIZE + 1);
       posting.onFirstCall().resolves(400);

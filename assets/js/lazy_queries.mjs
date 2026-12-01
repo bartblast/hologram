@@ -853,11 +853,19 @@ export default class LazyQueries {
 
   // Undoes what the request recorded, whose POST may have reached the session or not. An open key
   // is asked for again, which the session answers again, and a closed one is closed again,
-  // which it takes for nothing when it isn't open.
+  // which it takes for nothing when it isn't open. Of the page, only the rows the session didn't
+  // vouch for by now are presented again.
   static #takeBack({page, released, subscribed}) {
     if (page !== null) {
       $.#awaited = null;
-      $.#pages.unshift(page);
+
+      $.#pages.unshift(
+        page.filter(
+          ([type, id]) =>
+            $.#unverified.has(`${type} ${id}`) ||
+            LocalDatabase.isCarried(type, id),
+        ),
+      );
     }
 
     for (const key of [...released, ...subscribed.keys()]) {
