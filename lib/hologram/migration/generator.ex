@@ -685,7 +685,7 @@ defmodule Hologram.Migration.Generator do
 
         "#{inspect(target)}, which #{inspect(link)} points at, declares the " <>
           "#{name_list(move.attributes)} disappearing here - the create line moves their " <>
-          "values#{rows}, any other drops them."
+          "values#{rows}, any other leaves them, and a deleted attribute takes its values with it."
 
       {{:path, link, target}, moves} ->
         names = Enum.flat_map(moves, & &1.attributes)

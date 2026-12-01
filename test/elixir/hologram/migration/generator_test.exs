@@ -2599,7 +2599,7 @@ defmodule Hologram.Migration.GeneratorTest do
       expected = """
       change_entity MyApp.Trip do
         # RESOLVE: :address is required, and MyApp.Trip already holds rows - they need a value.
-        # MyApp.Address, which :address points at, declares the :street disappearing here - the create line moves their values, any other drops them.
+        # MyApp.Address, which :address points at, declares the :street disappearing here - the create line moves their values, any other leaves them, and a deleted attribute takes its values with it.
         # Write the op with one of these, then delete the resolve! line. API:
         #   add_relationship :address, MyApp.Address, backfill: create(street: street)  - each row gets a MyApp.Address of its own, with what it reads deleted below
         #   add_relationship :address, MyApp.Address, backfill: <id or expression>  - existing rows receive it, once, computed from each row when it names the row's fields
