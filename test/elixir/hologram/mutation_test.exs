@@ -14,6 +14,7 @@ defmodule Hologram.MutationTest do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Entity.Validator
+  alias Hologram.Job
   alias Hologram.Mutation.Record
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
@@ -90,6 +91,11 @@ defmodule Hologram.MutationTest do
 
   defp create_source do
     DB.create!(Module16.new())
+  end
+
+  # A queued job of the given user, with a value for its app's own field.
+  defp create_job(user) do
+    Context.with_actor(user.id, fn -> Job.create!(JobModule4, label: "a") end)
   end
 
   # A row Mutation.Module6's rule lets anyone update while it's open and holds no locked tag.
@@ -2625,6 +2631,96 @@ defmodule Hologram.MutationTest do
                run(envelope(writes), server(user.id))
 
       assert EntityOperations.get(JobModule1, job_id) == nil
+    end
+
+    test "applies a delete of a job based on the app's fields alone" do
+      user = create_user("job-remover@example.com")
+      job = create_job(user)
+
+      write =
+        delete_write(JobModule4, job.id,
+          based_on: %{"label" => job.__meta__.revisions.label},
+          stamp: stamp_above(job)
+        )
+
+      assert run(envelope([write]), server(user.id)) ==
+               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+      assert EntityOperations.get(JobModule4, job.id) == nil
+    end
+
+    test "applies a delete of a job whose framework fields moved past it" do
+      user = create_user("job-remover-moved@example.com")
+      job = create_job(user)
+      revision = job.__meta__.revisions.label
+      newer = revision + 1_000_000
+
+      set_revisions(JobModule4, job.id, %{
+        "actor_id" => newer,
+        "actor_kind" => newer,
+        "attempt" => newer,
+        "error" => newer,
+        "label" => revision,
+        "scheduled_at" => newer,
+        "status" => newer
+      })
+
+      write =
+        delete_write(JobModule4, job.id,
+          based_on: %{"label" => revision},
+          stamp: newer - 1
+        )
+
+      assert run(envelope([write]), server(user.id)) ==
+               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+      assert EntityOperations.get(JobModule4, job.id) == nil
+    end
+
+    test "drops a delete of a job when an app's field moved past it, answering the row" do
+      user = create_user("job-remover-blocked@example.com")
+      job = create_job(user)
+      revision = job.__meta__.revisions.label
+      newer = revision + 1_000_000
+
+      set_revisions(JobModule4, job.id, %{"label" => newer, "status" => revision})
+
+      write =
+        delete_write(JobModule4, job.id,
+          based_on: %{"label" => revision},
+          stamp: newer - 1
+        )
+
+      assert {:ok, answer} = run(envelope([write]), server(user.id))
+
+      assert answer["dropped"] == %{"0" => %{"label" => nil, "status" => nil}}
+      assert answer["kept"]["0"]["id"] == job.id
+      assert answer["kept"]["0"]["label"] == "a"
+      assert answer["kept"]["0"]["status"] == "queued"
+      assert answer["kept"]["0"]["$revisions"] == %{"label" => newer, "status" => revision}
+
+      assert EntityOperations.get(JobModule4, job.id) != nil
+    end
+
+    # The browser may not have seen the job start, so the rule is judged on the row as it is now.
+    test "refuses a delete of a job its rules refuse as it stands" do
+      user = create_user("job-remover-refused@example.com")
+      job = create_job(user)
+
+      :ok = EntityOperations.update(JobModule4, job.id, %{status: :running})
+
+      write =
+        delete_write(JobModule4, job.id,
+          based_on: %{"label" => job.__meta__.revisions.label},
+          stamp: stamp_above(job)
+        )
+
+      assert {:ok, %{"status" => "rejected", "reason" => reason, "write" => 0}} =
+               run(envelope([write]), server(user.id))
+
+      assert reason =~ "not allowed to delete Hologram.Test.Fixtures.Job.Module4"
+
+      assert EntityOperations.get(JobModule4, job.id) != nil
     end
 
     test "refuses a value the declarations refuse" do

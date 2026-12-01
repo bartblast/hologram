@@ -86,6 +86,12 @@ defmodule Hologram.Job do
   app's user entity whose reference is `actor_id`. The names are taken, so a job type can't declare
   its own attribute or relationship under one of them.
 
+  Deleting a job removes its row and doesn't stop a run in progress, though no retry follows. To
+  make a delete a cancel, allow it only while the job is queued, which refuses it once the job has
+  started:
+
+      allow :delete, when: status == :queued
+
   `actor_kind` says who the job runs as: `:user` for the user in `actor`, `:visitor` for a
   signed-out visitor, or `:server` for the server. There is no `actor` for the last two.
 

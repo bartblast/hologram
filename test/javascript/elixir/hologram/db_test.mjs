@@ -2786,6 +2786,40 @@ describe("Elixir_Hologram_DB", () => {
       ]);
     });
 
+    // The server refuses a write naming a field the framework sets, so a delete can't say it was
+    // based on one.
+    it("leaves the fields the framework sets out of a job's revision map", () => {
+      declareActorRelationship();
+
+      LocalDatabase.putRow(NOTIFY, {
+        actor_id: null,
+        actor_kind: "visitor",
+        id: ID_2,
+        reason: "created",
+        status: "done",
+        $revisions: {
+          actor_id: 10,
+          actor_kind: 10,
+          attempt: 12,
+          reason: 11,
+          scheduled_at: 10,
+          status: 13,
+        },
+      });
+
+      deleteById(Type.alias(NOTIFY), Type.bitstring(ID_2));
+
+      assert.deepStrictEqual(Batches.current().writes, [
+        {
+          based_on: {reason: 11},
+          id: ID_2,
+          op: "delete",
+          stamp: STAMP,
+          type: NOTIFY,
+        },
+      ]);
+    });
+
     it("answers alike whether given a struct or a type and an id", () => {
       deleteEntity(held());
 

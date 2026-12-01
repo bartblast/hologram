@@ -690,8 +690,22 @@ function updateEntry(entity, entityType, id, held, data, deltas) {
   return entry;
 }
 
+// The held row's revisions less those of the fields the framework sets on a job, which is none of
+// them on any other type.
+function deleteBasedOn(entityType, held) {
+  const frameworkFields = Model.entry(entityType).frameworkFields;
+
+  return Object.fromEntries(
+    Object.entries(held["$revisions"] ?? {}).filter(
+      ([field]) => !frameworkFields.includes(field),
+    ),
+  );
+}
+
 // A delete says it was based on the row's WHOLE revision map, because it touches every column -
-// the server keeps it only if none of them moved since this client last saw the row.
+// the server keeps it only if none of them moved since this client last saw the row. A job's
+// framework fields are left out: no client can write them, so the server doesn't weigh them and
+// refuses a write naming them.
 function deleteRow(entityType, id) {
   if (entityType === ROLE_GRANT) {
     Interpreter.raiseMisuseError(
@@ -711,7 +725,7 @@ function deleteRow(entityType, id) {
   const batch = currentBatch("delete");
 
   appendWrites(batch, {
-    based_on: {...(held["$revisions"] ?? {})},
+    based_on: deleteBasedOn(entityType, held),
     id: rowId,
     op: "delete",
     stamp: Clock.stamp(),

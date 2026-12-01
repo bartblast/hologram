@@ -396,7 +396,7 @@ export default class Overlay {
       // to keep the row - so it keeps standing here too, rather than being gone until an answer
       // says it never went.
       case "delete":
-        return Overlay.#deleteWins(row, write) ? null : row;
+        return Overlay.#deleteWins(type, row, write) ? null : row;
 
       // A row the client no longer holds cannot be updated onto anything - the write still ships,
       // and the server answers for it against the row it has.
@@ -450,16 +450,23 @@ export default class Overlay {
   // Whether a delete still stands against the base - the mirror of the server's rule for one,
   // which takes the row only when the write wins against EVERY revision it holds. One column
   // moved past the stamp is enough to keep the whole row, because a delete is a claim about all
-  // of them at once.
+  // of them at once. A job's framework fields don't count, since no app code can write them and so
+  // there's no edit to keep.
   //
   // A row holding no revisions has nothing that could have moved, and a row that is already gone
   // has nothing to keep - both answer that the delete stands.
-  static #deleteWins(row, write) {
-    return (
-      row === null ||
-      Object.keys(row["$revisions"] ?? {}).every((field) =>
-        Overlay.#wins(row, write, field),
-      )
+  static #deleteWins(type, row, write) {
+    if (row === null) {
+      return true;
+    }
+
+    const frameworkFields = Model.isEntityType(type)
+      ? Model.entry(type).frameworkFields
+      : [];
+
+    return Object.keys(row["$revisions"] ?? {}).every(
+      (field) =>
+        frameworkFields.includes(field) || Overlay.#wins(row, write, field),
     );
   }
 
