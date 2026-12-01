@@ -1249,6 +1249,13 @@ defmodule Hologram.Migration.Value.CheckTest do
         %{create_place() | name: :other}
       ]
 
+      assert %{created_max_bytes: other_bounds} =
+               ops
+               |> born_ops()
+               |> put_byte_bounds(@model)
+               |> Enum.find(&(&1.op == :add_relationship and &1.name == :other))
+
+      assert other_bounds == %{}
       assert fill_bound(born_ops(ops)) == nil
     end
 
