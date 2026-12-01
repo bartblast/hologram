@@ -4,6 +4,7 @@ defmodule HologramFeatureTests.Jobs.OpenRun do
   attribute :label, :string
 
   allow :create
+  allow :delete
 
   # Open to anyone, so a visitor reads the row of a job they created, which has no actor to match.
   allow :read
