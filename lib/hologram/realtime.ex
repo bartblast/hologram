@@ -106,8 +106,10 @@ defmodule Hologram.Realtime do
 
   # Invoked by the framework (controller) when middleware or a page's init/3 ended the
   # request with a status. Like flush_broadcasts/1, but the originator's instance is not
-  # excluded: a terminal response carries no self_echoes, so the originator's copy comes
-  # over its live connection.
+  # excluded, since a terminal response carries no self_echoes. The originator's copy reaches
+  # it only where it has a live connection that still holds the subscription: a first load
+  # has no connection yet, and an identity change drops the bindings the previous user
+  # authorized.
   @doc false
   @spec flush_terminal_broadcasts(Server.t()) :: Server.t()
   def flush_terminal_broadcasts(%Server{} = server) do

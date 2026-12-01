@@ -187,8 +187,10 @@ defmodule Hologram.Component do
 
   The subscription is scoped to the component whose handler is running - the
   page in a page handler, the layout in a layout handler, or the component in a
-  component handler. Takes effect after the handler returns successfully; if the
-  handler raises, it is discarded along with the rest of the changes.
+  component handler. Takes effect after the handler returns successfully. If the
+  handler raises, it is discarded along with the rest of the changes. It is also
+  discarded when middleware or a page's `init/3` ends a page request with a
+  status, since the page never opens.
 
   Idempotent: removing a channel that is not subscribed is a no-op.
   """

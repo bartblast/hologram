@@ -603,7 +603,8 @@ defmodule Hologram.Server do
   Sets a custom response body to be sent to the client.
 
   The body is iodata (a binary or an iolist). Combine with `put_status/2` to build a
-  custom response (the status is what marks the response as terminal).
+  custom response (the status is what marks the response as terminal). Both middleware
+  and a page's `init/3` can end the request this way.
 
   ## Parameters
 
