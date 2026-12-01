@@ -76,6 +76,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Jobs.FlakyRun
   alias HologramFeatureTests.Jobs.HoldRun
   alias HologramFeatureTests.Jobs.KillRun
+  alias HologramFeatureTests.Jobs.OpenRun
   alias HologramFeatureTests.Jobs.RestockItem
   alias HologramFeatureTests.Jobs.SlowRun
   alias HologramFeatureTests.Jobs.UpdateMemo
@@ -1759,6 +1760,7 @@ defmodule HologramFeatureTests.Helpers do
         Milestone,
         Note,
         Notice,
+        OpenRun,
         Pantry,
         Parcel,
         Permit,

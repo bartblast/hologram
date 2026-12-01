@@ -565,7 +565,9 @@ defmodule HologramFeatureTests.MutationsTest do
     |> assert_text(css("#jobs"), "1:done")
     |> assert_same_page_load()
 
-    assert [%RestockItem{status: :done, error: nil, actor_id: actor_id}] = DB.read(RestockItem)
+    assert [%RestockItem{status: :done, error: nil, actor_id: actor_id, actor_kind: :user}] =
+             DB.read(RestockItem)
+
     assert actor_id == session_user().id
   end
 
@@ -714,7 +716,9 @@ defmodule HologramFeatureTests.MutationsTest do
     |> assert_text(css("#jobs"), "1:done")
     |> assert_same_page_load()
 
-    assert [%RestockItem{status: :done, actor_id: actor_id}] = DB.read(RestockItem)
+    assert [%RestockItem{status: :done, actor_id: actor_id, actor_kind: :user}] =
+             DB.read(RestockItem)
+
     assert actor_id == session_user().id
   end
 
