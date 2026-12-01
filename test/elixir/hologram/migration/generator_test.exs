@@ -2718,6 +2718,46 @@ defmodule Hologram.Migration.GeneratorTest do
                  "or column it takes.\n    resolve! :attributes"
     end
 
+    test "says how to move a value whose column the line takes" do
+      rendered_fun = fn op, value ->
+        move = %{
+          op: Map.put(op, :opts, optional: true),
+          value: value,
+          target: MyApp.Address,
+          attributes: [:street],
+          later_ops: [],
+          notes: []
+        }
+
+        question = %{
+          kind: :attributes,
+          entity: MyApp.Trip,
+          deleted: [:code],
+          added: [:street],
+          hints: [],
+          moves: [move],
+          withheld_ops: []
+        }
+
+        render(%{ops: [], questions: [question]}, @module)
+      end
+
+      to_one = %{op: :add_relationship, name: :address, type: MyApp.Address}
+      attribute = %{op: :add_attribute, name: :address_id, type: :string}
+
+      note =
+        "or column it takes.\n    # To read what has the column the line takes, rename that member " <>
+          "above it, read it by the new name and delete it below.\n    resolve! :attributes"
+
+      assert rendered_fun.(to_one, {:create, [address_id: :address_id]}) =~ note
+      assert rendered_fun.(attribute, {:path, [:address, :address_id]}) =~ note
+
+      refute rendered_fun.(to_one, {:create, [street: :street]}) =~ "rename that member above it"
+
+      refute rendered_fun.(attribute, {:path, [:place, :address_id]}) =~
+               "rename that member above it"
+    end
+
     test "renders every entity-scoped op kind" do
       plan = %{
         ops: [

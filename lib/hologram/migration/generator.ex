@@ -1,6 +1,7 @@
 defmodule Hologram.Migration.Generator do
   @moduledoc false
 
+  alias Hologram.DB.Mapper
   alias Hologram.Entity.Model
   alias Hologram.Migration
   alias Hologram.Migration.Diff
@@ -1196,15 +1197,40 @@ defmodule Hologram.Migration.Generator do
 
   defp order_note(question), do: Map.get(question, :order_lines, [])
 
-  # The question's other ops can take away what the backfill reads, or free what its op takes.
-  defp place_note(%{moves: _moves}) do
+  # The question's other ops can take away what the backfill reads, or free what its op takes. One
+  # can do both, when what the backfill reads has the column its op takes.
+  defp place_note(%{moves: moves}) do
+    rename_lines =
+      if Enum.any?(moves, &takes_read_column?/1),
+        do: [
+          "To read what has the column the line takes, rename that member above it, read it by " <>
+            "the new name and delete it below."
+        ],
+        else: []
+
     [
       "A line moving values goes above the ones taking away what it reads, which it calls by " <>
         "the name it has there, and below the ones freeing the name or column it takes."
+      | rename_lines
     ]
   end
 
   defp place_note(_question), do: []
+
+  defp takes_read_column?(%{op: %{op: :add_relationship, name: name}, value: {:create, pairs}}) do
+    column = Mapper.reference_column_name(name)
+
+    Enum.any?(pairs, fn {_target_name, field} -> Atom.to_string(field) == column end)
+  end
+
+  defp takes_read_column?(%{
+         op: %{op: :add_attribute, name: name},
+         value: {:path, [link, _field]}
+       }) do
+    Atom.to_string(name) == Mapper.reference_column_name(link)
+  end
+
+  defp takes_read_column?(_move), do: false
 
   defp render_comment_block(lines, question) do
     lines
