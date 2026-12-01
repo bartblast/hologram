@@ -477,6 +477,55 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
     end
   end
 
+  describe "drop_copies!/1" do
+    test "drops the run's template, slots and sandbox database only", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      database = scratch_opts[:database]
+
+      # Random, since the copies of every database with the id are dropped, other runs' tests' too.
+      [run_id, other_run_id] =
+        for _n <- 1..2 do
+          4
+          |> :crypto.strong_rand_bytes()
+          |> Base.encode16(case: :lower)
+        end
+
+      run_database = database <> "_run_" <> run_id
+      run = %{database: database, run_database: run_database, run_id: run_id}
+
+      copies = for suffix <- ["sb", "s1", "s12", "t"], do: run_database <> "_" <> suffix
+
+      others = [
+        run_database,
+        run_database <> "_s1x",
+        database <> "_run_" <> other_run_id <> "_t"
+      ]
+
+      for other <- copies ++ others do
+        drop_database_on_exit(scratch_opts, other)
+        create_database(scratch, other)
+      end
+
+      session =
+        start_supervised!({Postgrex, Keyword.put(scratch_opts, :database, hd(copies))},
+          id: :session
+        )
+
+      Postgrex.query!(session, "SELECT 1", [])
+
+      capture_log(fn ->
+        assert drop_copies!(run) == :ok
+
+        # The session's connection logs that it was ended.
+        stop_supervised!(:session)
+      end)
+
+      assert Enum.filter(copies ++ others, &database_exists?(scratch, &1)) == others
+    end
+  end
+
   describe "empty_slot!/1" do
     setup %{scratch_opts: scratch_opts} do
       base = scratch_opts[:database]
@@ -1120,6 +1169,21 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
       assert run_once!() == :ok
 
       assert Application.get_env(:hologram, :database) == [database: scratch_opts[:database]]
+    end
+
+    test "drops the copies of the run's database when this VM made it already", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      run_and_drop!(scratch_opts)
+      %{database: database, run_id: run_id} = run()
+      template = template_database_name(database, run_id)
+      drop_database_on_exit(scratch_opts, template)
+      create_database(scratch, template)
+
+      assert run_once!() == :ok
+
+      refute database_exists?(scratch, template)
     end
 
     test "creates no database when the app declares no entities", %{

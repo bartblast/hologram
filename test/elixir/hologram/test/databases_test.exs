@@ -13,6 +13,7 @@ defmodule Hologram.Test.DatabasesTest do
   alias Hologram.DB.Instance.Store
   alias Hologram.DB.Mapper
   alias Hologram.DB.Oplog
+  alias Hologram.Entity.Model
   alias Hologram.Job
   alias Hologram.MisuseError
   alias Hologram.Realtime
@@ -82,6 +83,18 @@ defmodule Hologram.Test.DatabasesTest do
   end
 
   defp pool_running?(instance), do: GenServer.whereis(instance.pool) != nil
+
+  defp put_env_until_exit(key, value) do
+    outer_env = Application.fetch_env(:hologram, key)
+    Application.put_env(:hologram, key, value)
+
+    on_exit(fn ->
+      case outer_env do
+        {:ok, outer_value} -> Application.put_env(:hologram, key, outer_value)
+        :error -> Application.delete_env(:hologram, key)
+      end
+    end)
+  end
 
   # Releases the owner's leases and waits until their databases are free, since until then a lease is
   # given a new one.
@@ -388,6 +401,15 @@ defmodule Hologram.Test.DatabasesTest do
       assert_error RuntimeError, expected_msg, fn -> lease() end
     end
 
+    test "raises when no lessor runs" do
+      expected_msg =
+        "no database can be leased: the process that leases them isn't running. " <>
+          "Either the test helper doesn't call Hologram.Test.setup/0, which starts it, or " <>
+          "it crashed, which its log tells"
+
+      assert_error RuntimeError, expected_msg, fn -> lease() end
+    end
+
     test "raises when no database can be made, and goes on", %{run: run, scratch: scratch} do
       start_databases!(run)
 
@@ -653,7 +675,7 @@ defmodule Hologram.Test.DatabasesTest do
         within(instance, fn -> EntityOperations.get(Module3, job.id).status end) == :running
       end)
 
-      [{_id, run_pid, _type, _modules}] = DynamicSupervisor.which_children(instance.runs)
+      [{_id, run_pid, _type, _modules}] = Supervisor.which_children(instance.runs)
 
       release(self())
 
@@ -1225,6 +1247,84 @@ defmodule Hologram.Test.DatabasesTest do
       refute Process.alive?(pool)
       refute Process.alive?(hold)
       refute Store.running?()
+    end
+  end
+
+  describe "start_under!/2" do
+    setup do
+      %{
+        supervisor:
+          start_supervised!(%{
+            id: :supervisor,
+            start: {Supervisor, :start_link, [[], [strategy: :one_for_one]]},
+            type: :supervisor
+          })
+      }
+    end
+
+    test "starts the lessor under the supervisor, with the options", %{
+      run: run,
+      supervisor: supervisor
+    } do
+      assert start_under!(supervisor, name: :my_lessor, run: run) == :ok
+
+      lessor = Process.whereis(:my_lessor)
+
+      assert [{_id, ^lessor, :worker, _modules}] = Supervisor.which_children(supervisor)
+      assert :sys.get_state(lessor).opts[:run] == run
+    end
+
+    test "has a process that belongs to no test refused", %{run: run, supervisor: supervisor} do
+      assert Instance.current!() == Instance.default()
+
+      start_under!(supervisor, run: run)
+
+      assert_raise MisuseError, ~r/^this process belongs to no test/, fn ->
+        Instance.current!()
+      end
+    end
+
+    test "has no process refused with the :shared_test_database setting", %{
+      run: run,
+      supervisor: supervisor
+    } do
+      put_env_until_exit(:shared_test_database, true)
+
+      start_under!(supervisor, run: run)
+
+      assert Store.running?()
+      refute Store.refusing?()
+    end
+
+    test "has processes refused when the setting isn't true", %{run: run, supervisor: supervisor} do
+      put_env_until_exit(:shared_test_database, false)
+
+      start_under!(supervisor, run: run)
+
+      assert Store.refusing?()
+    end
+
+    test "has no process refused in an app without entities", %{run: run, supervisor: supervisor} do
+      Model.put_facts([], [], nil)
+      on_exit(&Model.reset_caches/0)
+
+      start_under!(supervisor, run: run)
+
+      assert Store.running?()
+      refute Store.refusing?()
+    end
+
+    test "has the lessor not started again when it ends", %{run: run, supervisor: supervisor} do
+      start_under!(supervisor, run: run)
+      lessor = Process.whereis(Databases)
+      ref = Process.monitor(lessor)
+
+      capture_log(fn ->
+        GenServer.stop(lessor, :crash)
+        assert_receive {:DOWN, ^ref, :process, ^lessor, :crash}
+      end)
+
+      assert Supervisor.which_children(supervisor) == []
     end
   end
 

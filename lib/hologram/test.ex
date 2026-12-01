@@ -5,6 +5,7 @@ defmodule Hologram.Test do
   alias Hologram.MisuseError
   alias Hologram.Sync.Dispatcher
   alias Hologram.Test.DatabaseBootstrap
+  alias Hologram.Test.Databases
 
   @doc """
   Runs the rest of the calling process as the given user and returns that user unchanged,
@@ -68,12 +69,11 @@ defmodule Hologram.Test do
   end
 
   @doc """
-  Starts Hologram for feature/browser tests.
+  Starts Hologram for tests that use the data layer or Hologram pages.
 
   Runs the Hologram compiler, restarts the application with the full supervisor
   tree, and converges the database schema to the app's model. Call this in your
-  `test_helper.exs`, after `ExUnit.start()`, before running tests that need Hologram
-  pages served in the browser.
+  `test_helper.exs`, after `ExUnit.start()`.
 
       # test_helper.exs
       ExUnit.start()
@@ -84,6 +84,10 @@ defmodule Hologram.Test do
   never touch each other's tables, and the configured database itself is never created or
   written to. The configured role must be allowed to create databases. Each run drops the
   databases earlier runs left behind that nothing is connected to anymore.
+
+  A test that uses the data layer then needs `Hologram.Test.DatabaseCase`. From this call on, a
+  process that belongs to no test gets Hologram.MisuseError when it uses the data layer, unless a test
+  of that case that isn't async runs, whose database it uses then.
   """
   @spec setup() :: :ok
   def setup do
@@ -101,6 +105,8 @@ defmodule Hologram.Test do
     {:ok, _started} = Application.ensure_all_started(:hologram)
 
     converge_schema()
+
+    Databases.start_under!(Hologram.Supervisor)
   end
 
   # A bare nil asks for a signed-out visitor deliberately, but a user struct carrying a nil id asks

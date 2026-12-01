@@ -19,8 +19,9 @@ defmodule Hologram.Test.Databases do
   #
   # It starts Hologram.DB.Instance.Store, which has to outlive every unit.
 
-  # Longer than the default, as it stops the leases and their units first.
-  use GenServer, shutdown: 60_000
+  # Not restarted, since the databases it made are there already. Shut down longer than by default, as
+  # it stops the leases and their units first.
+  use GenServer, restart: :temporary, shutdown: 60_000
 
   require Logger
 
@@ -31,6 +32,7 @@ defmodule Hologram.Test.Databases do
   alias Hologram.DB.Instance.Store
   alias Hologram.DB.Mapper
   alias Hologram.DB.Protocol
+  alias Hologram.Entity.Model
   alias Hologram.Test.DatabaseBootstrap
   alias Hologram.Test.DatabaseBootstrap.Connection
   alias Hologram.Test.Databases.Lease
@@ -142,6 +144,25 @@ defmodule Hologram.Test.Databases do
   @spec start_link(keyword) :: GenServer.on_start()
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+  end
+
+  @doc """
+  Starts the lessor under the given supervisor, with the options of `start_link/1`. From then on a
+  process that belongs to no test is refused the data layer (see
+  `Hologram.DB.Instance.current!/0`), unless the app declares no entities.
+
+  The `:shared_test_database` setting, for Hologram's own test apps, has such a process use the run's
+  database instead.
+  """
+  @spec start_under!(Supervisor.supervisor(), keyword) :: :ok
+  def start_under!(supervisor, opts \\ []) do
+    {:ok, _databases} = Supervisor.start_child(supervisor, {__MODULE__, opts})
+
+    shared? = Application.get_env(:hologram, :shared_test_database, false) == true
+
+    if Model.exists?() and not shared?, do: Store.refuse_unowned()
+
+    :ok
   end
 
   # Trapping exits keeps it going when a connection to a database breaks, and has terminate/2 run when
@@ -498,6 +519,12 @@ defmodule Hologram.Test.Databases do
   end
 
   defp request_lease(server, kind) do
+    if is_nil(GenServer.whereis(server)) do
+      raise "no database can be leased: the process that leases them isn't running. " <>
+              "Either the test helper doesn't call Hologram.Test.setup/0, which starts it, or " <>
+              "it crashed, which its log tells"
+    end
+
     case GenServer.call(server, {kind, Process.group_leader()}, :infinity) do
       {:ok, instance} ->
         Process.group_leader(self(), Store.relay(instance.id))

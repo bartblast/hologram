@@ -121,6 +121,42 @@ defmodule Hologram.Test.DatabaseBootstrap do
   end
 
   @doc """
+  Drops the template, slot and sandbox databases of the given run (see run/0), with the sessions they
+  have.
+  """
+  @spec drop_copies!(%{database: String.t(), run_database: String.t(), run_id: String.t()}) :: :ok
+  # A name ends with the run's id and what the database is to the run, however the name was cut. The id
+  # is random, so it says alone whose the database is.
+  def drop_copies!(%{run_id: run_id}) do
+    maintenance_pid =
+      :hologram
+      |> Application.get_env(:database, [])
+      |> Config.resolve!(:test)
+      |> start_maintenance_connection!()
+
+    try do
+      %{rows: rows} =
+        Connection.query!(maintenance_pid, """
+        SELECT "datname" FROM pg_catalog.pg_database
+        WHERE "datname" ~ '_run_#{run_id}_(t|sb|s[1-9][0-9]*)$'
+        """)
+
+      for [database] <- rows do
+        quoted_database = Mapper.quote_identifier(database)
+
+        Connection.query!(
+          maintenance_pid,
+          "DROP DATABASE IF EXISTS #{quoted_database} WITH (FORCE)"
+        )
+      end
+    after
+      Connection.stop(maintenance_pid)
+    end
+
+    :ok
+  end
+
+  @doc """
   Empties the database the given connection reaches, made by create_slot!/4, and gives it a log of its
   own again. Every other client's session of the database is ended first. The sequences go on counting.
   """
@@ -272,7 +308,8 @@ defmodule Hologram.Test.DatabaseBootstrap do
   @doc """
   Runs run!/1 with no extra databases when the app declares entities and this VM hasn't run it
   yet, so a test helper that ran it first, for databases of its own beside the configured one,
-  keeps the ones it got.
+  keeps the ones it got. When it has run, the copies made of the run's database are dropped, as the
+  apps of an umbrella, whose helpers run one after another in one VM, can have different models.
 
   An app without entities starts no database, so it needs no server.
 
@@ -281,17 +318,25 @@ defmodule Hologram.Test.DatabaseBootstrap do
   """
   @spec run_once!() :: :ok
   def run_once! do
-    if Model.exists?() and is_nil(run()) do
-      refuse_outside_test!(
-        "Hologram.Test.setup/0 gives an app with entities a database of its own for the test " <>
-          "run, which it creates and points the database config at",
-        "setup/0"
-      )
+    ran = run()
 
-      run!()
+    cond do
+      not Model.exists?() ->
+        :ok
+
+      ran ->
+        drop_copies!(ran)
+
+      true ->
+        refuse_outside_test!(
+          "Hologram.Test.setup/0 gives an app with entities a database of its own for the test " <>
+            "run, which it creates and points the database config at",
+          "setup/0"
+        )
+
+        run!()
+        :ok
     end
-
-    :ok
   end
 
   @doc """
