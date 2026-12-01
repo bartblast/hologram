@@ -35,7 +35,7 @@ describe("Overlay", () => {
           constraints: {},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {
             project: {optional: true, toMany: false, type: "MyApp.Project"},
           },
@@ -169,7 +169,7 @@ describe("Overlay", () => {
           actor_kind: ["user", "visitor", "server"],
           status: ["queued", "running", "done", "failed"],
         },
-        frameworkAttributes: [
+        frameworkFields: [
           "actor_id",
           "actor_kind",
           "attempt",
@@ -687,7 +687,7 @@ describe("Overlay", () => {
         constraints: {},
         defaults: {},
         enumValues: {},
-        frameworkAttributes: [],
+        frameworkFields: [],
         inverses: {
           todos: {
             forward: "labels",
@@ -1098,7 +1098,7 @@ describe("Overlay", () => {
           constraints: {},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           inverses: {
             todos: {
               forward: "labels",

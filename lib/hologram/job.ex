@@ -308,10 +308,10 @@ defmodule Hologram.Job do
   def timeout(job_type), do: job_type.__job_timeout__()
 
   @doc """
-  Returns the names of the attributes every job type carries and only the framework sets, sorted: the acting user at the enqueue, who the job runs as, how many runs have started, the failure record, when the job is next due, and the status.
+  Returns the names of the fields every job type carries and only the framework sets, sorted: the acting user at the enqueue, who the job runs as, how many runs have started, the failure record, when the job is next due, and the status.
   """
-  @spec framework_attribute_names() :: list(atom)
-  def framework_attribute_names do
+  @spec framework_field_names() :: list(atom)
+  def framework_field_names do
     [:actor_id, :actor_kind, :attempt, :error, :scheduled_at, :status]
   end
 

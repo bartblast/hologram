@@ -66,7 +66,7 @@ function parseClaim(opts) {
   );
 }
 
-// A job type is one the build baked framework attributes for - the ones only the framework sets.
+// A job type is one the build baked framework fields for - the ones only the framework sets.
 // Nothing else carries them, which is the client's whole notion of Reflection.job?/1.
 function validateJobType(jobType) {
   const type = Type.isAlias(jobType)
@@ -79,7 +79,7 @@ function validateJobType(jobType) {
     );
   }
 
-  if (Model.entry(type).frameworkAttributes.length === 0) {
+  if (Model.entry(type).frameworkFields.length === 0) {
     Interpreter.raiseMisuseError(
       `${type} is not a job type - Job.create takes a module defined with use Hologram.Job`,
     );
@@ -122,7 +122,7 @@ const Elixir_Hologram_Job = {
 
   // Sorted, the way every job type's are - the acting user at the enqueue, who the job runs as, how
   // many runs have started, the failure record, when the job is next due, and the status.
-  "framework_attribute_names/0": () =>
+  "framework_field_names/0": () =>
     Type.list([
       Type.atom("actor_id"),
       Type.atom("actor_kind"),

@@ -125,7 +125,7 @@ defmodule Hologram.DB.Writer do
 
     entity_type = entity.__struct__
 
-    refuse_framework_attributes!(entity_type, Map.keys(attribute_ops))
+    refuse_framework_fields!(entity_type, Map.keys(attribute_ops))
 
     {attribute_changes, attribute_deltas} = split_attribute_ops(attribute_ops)
 
@@ -177,7 +177,7 @@ defmodule Hologram.DB.Writer do
 
     names = Enum.map(changes, fn {name, _value} -> name end)
 
-    refuse_framework_attributes!(entity_type, names)
+    refuse_framework_fields!(entity_type, names)
     refuse_server_only_placeholder!(entity_type, Map.new(changes))
 
     authority = Authority.resolve(nil)
@@ -509,10 +509,10 @@ defmodule Hologram.DB.Writer do
   # What a job records decides who it runs as, so no update may set it, whatever the claim: request
   # code forwarding params could otherwise choose the user a job runs as, or make it run as the
   # server. The worker records a job's progress through EntityOperations, below this check.
-  defp refuse_framework_attributes!(entity_type, names) do
+  defp refuse_framework_fields!(entity_type, names) do
     framework_name =
       if Reflection.job?(entity_type) do
-        Enum.find(Job.framework_attribute_names(), &(&1 in names))
+        Enum.find(Job.framework_field_names(), &(&1 in names))
       end
 
     if framework_name do

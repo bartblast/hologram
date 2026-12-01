@@ -889,7 +889,7 @@ describe("DataLayer", () => {
           "create/1",
           "create/2",
           "create/3",
-          "framework_attribute_names/0",
+          "framework_field_names/0",
         ]),
       );
 

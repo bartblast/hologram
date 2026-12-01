@@ -3266,7 +3266,7 @@ defmodule Hologram.CompilerTest do
                  ~s/"server_created_at":"datetime","server_created_seq":"integer","server_updated_at":"datetime","server_updated_seq":"integer",/ <>
                  ~s/"updated_at":"datetime"},"constraints":{},"creatorRoles":[],/ <>
                  ~s/"defaults":{"c":Type.atom("x")},"derived":{},/ <>
-                 ~s/"enumValues":{"c":["x","y"]},"expandedRoles":{},"frameworkAttributes":[],"inverses":{},/ <>
+                 ~s/"enumValues":{"c":["x","y"]},"expandedRoles":{},"frameworkFields":[],"inverses":{},/ <>
                  ~s/"operations":["create","delete","grant_role","read","read_roles",/ <>
                  ~s/"revoke_role","update"],"policy":{},/ <>
                  ~s/"relationships":{},"roles":[],"serverOnly":[],"verdicts":{}}}/
@@ -3570,7 +3570,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/"frameworkAttributes":["actor_id","actor_kind","attempt","error","scheduled_at","status"]/
+               ~s/"frameworkFields":["actor_id","actor_kind","attempt","error","scheduled_at","status"]/
              )
     end
 
@@ -4286,7 +4286,7 @@ defmodule Hologram.CompilerTest do
 
       js = build_sync_constants_js(sync_constants)
 
-      assert String.contains?(js, ~s/"frameworkAttributes":[],/)
+      assert String.contains?(js, ~s/"frameworkFields":[],/)
     end
   end
 

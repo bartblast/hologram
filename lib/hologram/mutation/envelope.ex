@@ -364,7 +364,7 @@ defmodule Hologram.Mutation.Envelope do
   # stamps the actor, the worker records the rest - so a client is refused them by name, the way it
   # is refused a server-only attribute.
   defp framework_owned(entity_type) do
-    if Reflection.job?(entity_type), do: Job.framework_attribute_names(), else: []
+    if Reflection.job?(entity_type), do: Job.framework_field_names(), else: []
   end
 
   # A grant row is put in whole by grant_role and taken out whole by revoke_role, so those are the

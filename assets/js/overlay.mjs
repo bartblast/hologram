@@ -369,7 +369,7 @@ export default class Overlay {
   // server's pair is nil: it is the moment the row reaches the server, which has not happened
   // yet, and the server's own row brings it.
   // Every settable field takes that stamp as its revision, which is what the server's insert does
-  // with the same number. A job's framework attributes aren't in the write, so the ones with a
+  // with the same number. A job's framework fields aren't in the write, so the ones with a
   // default take it here: an absent attempt would box to nil, which compares above every number.
   //
   // Reached only while the base holds no such row - once one is there, it is the server's own
@@ -456,12 +456,12 @@ export default class Overlay {
     return sourceIds;
   }
 
-  // The defaults of the given type's framework attributes, as a row spells them.
+  // The defaults of the given type's framework fields, as a row spells them.
   static #frameworkDefaults(type) {
     const entry = Model.entry(type);
 
     return Object.fromEntries(
-      entry.frameworkAttributes
+      entry.frameworkFields
         .filter((name) => Object.hasOwn(entry.defaults, name))
         .map((name) => [
           name,

@@ -108,7 +108,7 @@ describe("Elixir_Hologram_Entity", () => {
           constraints: {rank: {optional: true}},
           defaults: {public: Type.boolean(false)},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {},
           serverOnly: [],
         },
@@ -125,7 +125,7 @@ describe("Elixir_Hologram_Entity", () => {
             },
           },
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           inverses: {
             messages: {
               forward: "channel",
@@ -155,7 +155,7 @@ describe("Elixir_Hologram_Entity", () => {
           },
           defaults: {},
           enumValues: {state: ["draft", "live"]},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {},
           serverOnly: ["api_token"],
         },
@@ -164,7 +164,7 @@ describe("Elixir_Hologram_Entity", () => {
           constraints: {},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {},
           serverOnly: [],
         },
@@ -188,7 +188,7 @@ describe("Elixir_Hologram_Entity", () => {
             actor_kind: ["user", "visitor", "server"],
             status: ["queued", "running", "done", "failed"],
           },
-          frameworkAttributes: [
+          frameworkFields: [
             "actor_id",
             "actor_kind",
             "attempt",
@@ -250,7 +250,7 @@ describe("Elixir_Hologram_Entity", () => {
           },
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {},
           serverOnly: [],
         },
@@ -259,7 +259,7 @@ describe("Elixir_Hologram_Entity", () => {
           constraints: {},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {
             author: {optional: false, toMany: false, type: ACCOUNT},
             editor: {optional: true, toMany: false, type: ACCOUNT},
@@ -835,9 +835,78 @@ describe("Elixir_Hologram_Entity", () => {
       );
     });
 
+    describe("a relationship the framework sets", () => {
+      beforeEach(() => {
+        const entry = globalThis.Hologram.sync.model[NOTIFY];
+
+        delete entry.attributes.actor_id;
+
+        entry.frameworkFields = ["actor", ...entry.frameworkFields];
+
+        entry.relationships = {
+          actor: {optional: true, toMany: false, type: "MyApp.User"},
+        };
+
+        Model.reset();
+      });
+
+      it("raises on an assigned value", () => {
+        const values = Type.map([[Type.atom("actor"), Type.nil()]]);
+
+        assertBoxedError(
+          () => newEntityWithValues(Type.alias(NOTIFY), values),
+          "Hologram.MisuseError",
+          `:actor of ${NOTIFY} is set by the framework - a job is enqueued as queued, and the worker records the rest`,
+        );
+      });
+
+      it("raises on an assigned reference", () => {
+        const values = Type.map([
+          [Type.atom("actor_id"), Type.bitstring("02wTiQpCtbKJxz7pUTfNFB")],
+        ]);
+
+        assertBoxedError(
+          () => newEntityWithValues(Type.alias(NOTIFY), values),
+          "Hologram.MisuseError",
+          `:actor_id of ${NOTIFY} is set by the framework - a job is enqueued as queued, and the worker records the rest`,
+        );
+      });
+    });
+
+    it("raises for a framework field before a relationship and an inverse", () => {
+      const entry = globalThis.Hologram.sync.model[NOTIFY];
+
+      entry.inverses = {
+        logs: {
+          forward: "job",
+          reference: true,
+          toMany: true,
+          type: "MyApp.Log",
+        },
+      };
+
+      entry.relationships = {
+        project: {optional: true, toMany: false, type: "MyApp.Project"},
+      };
+
+      Model.reset();
+
+      const values = Type.map([
+        [Type.atom("logs"), Type.list()],
+        [Type.atom("project"), Type.nil()],
+        [Type.atom("status"), Type.atom("done")],
+      ]);
+
+      assertBoxedError(
+        () => newEntityWithValues(Type.alias(NOTIFY), values),
+        "Hologram.MisuseError",
+        `:status of ${NOTIFY} is set by the framework - a job is enqueued as queued, and the worker records the rest`,
+      );
+    });
+
     // The model lists them in the order the server's own search walks, so a construction naming
     // two of them is refused for the same one on both tiers.
-    it("raises for the framework attribute the model lists first", () => {
+    it("raises for the framework field the model lists first", () => {
       const values = Type.map([
         [Type.atom("error"), Type.bitstring("boom")],
         [Type.atom("status"), Type.atom("done")],

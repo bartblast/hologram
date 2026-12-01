@@ -1453,6 +1453,10 @@ defmodule Hologram.Entity do
         message: Derived.read_only_message(entity_type, assigned_derived_name)
     end
 
+    # Before the relationships, so that a relationship the framework sets isn't answered with advice
+    # to set its reference, which is refused too.
+    validate_framework_values!(entity_type, values_map)
+
     assigned_inverse_name =
       entity_type.__inverse_relationships__()
       |> Enum.map(fn {name, _type, _opts} -> name end)
@@ -1475,18 +1479,16 @@ defmodule Hologram.Entity do
           "relationship #{inspect(assigned_relationship_name)} of #{inspect(entity_type)} cannot be assigned at construction - set a to-one reference via the :#{assigned_relationship_name}_id field, to-many edges via add_relationship"
     end
 
-    validate_framework_values!(entity_type, values_map)
-
     :ok
   end
 
   # A job is enqueued as queued, by whoever is acting, and what happens to it afterwards is the
-  # worker's to record - so the attributes carrying that are refused here rather than silently
+  # worker's to record - so the fields carrying that are refused here rather than silently
   # overwritten at the write.
   defp validate_framework_values!(entity_type, values_map) do
     framework_name =
       if Reflection.job?(entity_type) do
-        Enum.find(Job.framework_attribute_names(), &Map.has_key?(values_map, &1))
+        Enum.find(Job.framework_field_names(), &Map.has_key?(values_map, &1))
       end
 
     if framework_name do

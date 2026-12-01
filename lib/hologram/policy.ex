@@ -782,7 +782,7 @@ defmodule Hologram.Policy do
 
   @doc """
   Returns the fields an allow line can cover on the given entity type, sorted: its declared
-  attributes, but a job type's framework-owned ones (`Hologram.Job.framework_attribute_names/0`),
+  attributes, but a job type's framework-owned ones (`Hologram.Job.framework_field_names/0`),
   and its relationships, a to-one by its relationship name - the names `only:` and `except:` take
   and `can?(user, {:update, field}, row)` asks about. Inverses, derived fields and system
   attributes are left out, since no update sets them, and so are a job's framework-owned
@@ -791,7 +791,7 @@ defmodule Hologram.Policy do
   @spec update_fields(module) :: list(atom)
   def update_fields(entity_type) do
     framework_names =
-      if Reflection.job?(entity_type), do: Hologram.Job.framework_attribute_names(), else: []
+      if Reflection.job?(entity_type), do: Hologram.Job.framework_field_names(), else: []
 
     attribute_names =
       for {name, _type, _opts} <- entity_type.__attributes__(),

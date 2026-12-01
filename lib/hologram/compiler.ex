@@ -6053,7 +6053,7 @@ defmodule Hologram.Compiler do
       {"derived", render_derived(entity_type)},
       {"enumValues", render_enum_values(entity_type)},
       {"expandedRoles", render_expanded_roles(entity_type)},
-      {"frameworkAttributes", render_framework_attributes(entity_type)},
+      {"frameworkFields", render_framework_fields(entity_type)},
       {"inverses", render_inverses(entity_type)},
       {"operations", render_operations(entity_type)},
       {"policy", render_policy(entity_type)},
@@ -6107,15 +6107,15 @@ defmodule Hologram.Compiler do
     |> render_json_object()
   end
 
-  # The attributes of a job that the framework owns and nobody else writes - the ones construction
+  # The fields of a job that the framework owns and nobody else writes - the ones construction
   # refuses by name, so that a client refuses them for the same reason and in the same words.
   #
   # They travel in the order the refusal walks rather than sorted, because a construction naming
   # two of them reports the FIRST, and a client reporting the other would answer a question the
   # server was never asked. Every other entity type carries an empty list, which is what makes
   # this a fact about the type rather than a rule the reader has to know jobs by.
-  defp render_framework_attributes(entity_type) do
-    names = if Reflection.job?(entity_type), do: Job.framework_attribute_names(), else: []
+  defp render_framework_fields(entity_type) do
+    names = if Reflection.job?(entity_type), do: Job.framework_field_names(), else: []
 
     names
     |> Enum.map(&Atom.to_string/1)

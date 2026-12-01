@@ -201,9 +201,9 @@ defmodule Hologram.JobTest do
     end
   end
 
-  describe "framework_attribute_names/0" do
-    test "names the attributes only the framework sets" do
-      assert framework_attribute_names() ==
+  describe "framework_field_names/0" do
+    test "names the fields only the framework sets" do
+      assert framework_field_names() ==
                [:actor_id, :actor_kind, :attempt, :error, :scheduled_at, :status]
     end
   end

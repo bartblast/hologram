@@ -167,7 +167,7 @@ defmodule Hologram.DBTest do
 
           def executor, do: DB.pool_name()
 
-          def job_fields, do: Job.framework_attribute_names()
+          def job_fields, do: Job.framework_field_names()
         end
         """)
 

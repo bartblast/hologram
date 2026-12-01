@@ -136,7 +136,7 @@ describe("SyncStream", () => {
             constraints: {},
             defaults: {},
             enumValues: {},
-            frameworkAttributes: [],
+            frameworkFields: [],
             relationships: {},
             serverOnly: [],
           },

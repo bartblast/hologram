@@ -80,7 +80,7 @@ describe("Elixir_Hologram_Job", () => {
             actor_kind: ["user", "visitor", "server"],
             status: ["queued", "running", "done", "failed"],
           },
-          frameworkAttributes: [
+          frameworkFields: [
             "actor_id",
             "actor_kind",
             "attempt",
@@ -105,7 +105,7 @@ describe("Elixir_Hologram_Job", () => {
           constraints: {},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {},
           serverOnly: [],
         },
@@ -290,10 +290,10 @@ describe("Elixir_Hologram_Job", () => {
     });
   });
 
-  describe("framework_attribute_names/0", () => {
+  describe("framework_field_names/0", () => {
     it("answers the ones only the framework sets, sorted", () => {
       assert.deepStrictEqual(
-        Elixir_Hologram_Job["framework_attribute_names/0"](),
+        Elixir_Hologram_Job["framework_field_names/0"](),
         Type.list([
           Type.atom("actor_id"),
           Type.atom("actor_kind"),

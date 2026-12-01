@@ -24,6 +24,22 @@ describe("Model", () => {
   const PROJECT = "MyApp.Project";
   const TASK = "MyApp.Task";
 
+  // Gives the job type a relationship the framework sets, beside one of the app's own.
+  const declareActorRelationship = () => {
+    const entry = globalThis.Hologram.sync.model[NOTIFY];
+
+    delete entry.attributes.actor_id;
+
+    entry.frameworkFields = ["actor", ...entry.frameworkFields];
+
+    entry.relationships = {
+      actor: {optional: true, toMany: false, type: "MyApp.User"},
+      project: {optional: true, toMany: false, type: PROJECT},
+    };
+
+    Model.reset();
+  };
+
   // A derived field's query over a project's tasks, as the build bakes one.
   const taskQuery = (overrides = {}) =>
     Object.assign(
@@ -120,7 +136,7 @@ describe("Model", () => {
             },
           },
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           operations: [
             "archive",
             "create",
@@ -155,7 +171,7 @@ describe("Model", () => {
             reason: ["created"],
             status: ["queued", "running"],
           },
-          frameworkAttributes: [
+          frameworkFields: [
             "actor_id",
             "actor_kind",
             "attempt",
@@ -201,7 +217,7 @@ describe("Model", () => {
           },
           defaults: {done: Type.boolean(false), position: Type.integer(7)},
           enumValues: {status: ["open", "done"]},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {
             project: {optional: false, toMany: false, type: "MyApp.Project"},
             tags: {optional: true, toMany: true, type: "MyApp.Tag"},
@@ -1573,7 +1589,7 @@ describe("Model", () => {
     });
 
     it("returns the framework-owned attribute names", () => {
-      assert.deepEqual(Model.entry(TASK).frameworkAttributes, []);
+      assert.deepEqual(Model.entry(TASK).frameworkFields, []);
     });
 
     it("returns whether a relationship is optional", () => {
@@ -1785,6 +1801,15 @@ describe("Model", () => {
 
     it("leaves out the attributes a job's framework fills", () => {
       assert.deepStrictEqual(Model.settableFields(NOTIFY), ["reason"]);
+    });
+
+    it("leaves out the reference of a relationship a job's framework fills", () => {
+      declareActorRelationship();
+
+      assert.deepStrictEqual(Model.settableFields(NOTIFY), [
+        "project_id",
+        "reason",
+      ]);
     });
   });
 
@@ -2511,6 +2536,20 @@ describe("Model", () => {
           ),
         "Hologram.MisuseError",
         "unknown operation {:update, []} for MyApp.Task - {:update, fields} names at least one field",
+      );
+    });
+
+    it("raises on an update tuple naming a relationship a job's framework fills", () => {
+      declareActorRelationship();
+
+      assertBoxedError(
+        () =>
+          Model.validateOperation(
+            NOTIFY,
+            Type.tuple([Type.atom("update"), Type.atom("actor")]),
+          ),
+        "Hologram.MisuseError",
+        `unknown field :actor in {:update, :actor} for ${NOTIFY} - the fields an update sets are :project, :reason`,
       );
     });
 

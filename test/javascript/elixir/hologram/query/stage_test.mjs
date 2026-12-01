@@ -1239,6 +1239,39 @@ describe("Elixir_Hologram_Query_Stage", () => {
       );
     });
 
+    it("raises on a to-one relationship the framework sets", () => {
+      globalThis.Hologram.sync.model[PROJECT].frameworkFields = [
+        "owner",
+        "owner_id",
+      ];
+
+      Model.reset();
+
+      assertBoxedError(
+        () =>
+          putAttribute(entity(PROJECT), predicates([["owner", Type.nil()]])),
+        "Hologram.MisuseError",
+        ":owner of MyApp.Project is set by the framework - an update can't change it",
+      );
+    });
+
+    // The reference is settable here: the update is what refuses it.
+    it("records a put of the reference of a relationship the framework sets", () => {
+      globalThis.Hologram.sync.model[PROJECT].frameworkFields = [
+        "owner",
+        "owner_id",
+      ];
+
+      Model.reset();
+
+      const result = putAttribute(
+        entity(PROJECT),
+        predicates([["owner_id", Type.bitstring("u1")]]),
+      );
+
+      assert.deepStrictEqual(field(result, "owner_id"), Type.bitstring("u1"));
+    });
+
     it("raises on an unknown name", () => {
       assertBoxedError(
         () =>

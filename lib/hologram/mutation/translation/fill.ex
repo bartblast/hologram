@@ -48,7 +48,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   # The ops that change what an enum attribute's values are called.
   @label_ops [:add_enum_value, :delete_enum_value, :rename_enum_value]
 
-  @framework_owned Enum.map(Job.framework_attribute_names(), &Atom.to_string/1)
+  @framework_owned Enum.map(Job.framework_field_names(), &Atom.to_string/1)
 
   @system_fields Enum.map(Entity.system_attributes(), &elem(&1, 0))
 

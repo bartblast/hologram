@@ -33,7 +33,7 @@ defmodule Hologram.Mutation.Translation do
   # fill a member.
   @fill_ops [:add_attribute, :add_relationship]
 
-  @framework_owned Enum.map(Job.framework_attribute_names(), &Atom.to_string/1)
+  @framework_owned Enum.map(Job.framework_field_names(), &Atom.to_string/1)
 
   @grant_label Codec.encode_enum_value(RoleGrant)
 

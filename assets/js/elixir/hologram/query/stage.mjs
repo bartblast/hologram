@@ -2165,6 +2165,17 @@ function validatePutName(name, entityType) {
 
   const spelled = Interpreter.inspect(name);
 
+  // Before the relationships, so that one the framework sets isn't answered with advice to set its
+  // reference, which the update refuses too.
+  if (
+    named !== null &&
+    Model.entry(entityType).frameworkFields.includes(named)
+  ) {
+    Interpreter.raiseMisuseError(
+      Model.frameworkFieldUpdateMessage(entityType, named),
+    );
+  }
+
   if (named !== null && toOneRelationshipNames(entityType).includes(named)) {
     Interpreter.raiseMisuseError(
       `${spelled} is a relationship in ${entityType} - only attributes can be put - set its reference via :${named}_id`,

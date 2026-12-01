@@ -254,6 +254,12 @@ export default class Model {
     return `:${name} is a derived field of ${type} - it's computed from its definition, so it's read-only`;
   }
 
+  // The words an update naming a field the framework sets is refused in - the server's
+  // Hologram.DB.Writer spells them alike.
+  static frameworkFieldUpdateMessage(type, name) {
+    return `${Interpreter.inspect(Type.atom(name))} of ${type} is set by the framework - an update can't change it`;
+  }
+
   static inverses(type) {
     return Model.entry(type).inverses;
   }
@@ -293,7 +299,7 @@ export default class Model {
       defaults: baked.defaults ?? {},
       derived: Model.#withIntegerLiterals(baked.derived ?? {}),
       enumValues: baked.enumValues,
-      frameworkAttributes: baked.frameworkAttributes ?? [],
+      frameworkFields: baked.frameworkFields ?? [],
       inverses: baked.inverses ?? {},
       policy: Model.readPolicy(baked.policy),
       relationships: baked.relationships,
@@ -400,8 +406,8 @@ export default class Model {
   // Hologram.Mutation.Envelope.settable_fields/1 admits - the declared attributes plus a to-one's
   // reference field. Three kinds are left out and each for its own reason: the system attributes
   // are the framework's to fill, a server-only attribute is one this client was never shown, and a
-  // job's framework attributes are what the worker records. A to-many is not a field at all - its
-  // edges travel as their own writes.
+  // job's framework fields are who it runs as and what the worker records. A to-many is not a field
+  // at all - its edges travel as their own writes.
   //
   // Sorted, so a batch built twice from one struct spells its data the same way both times.
   static settableFields(type) {
@@ -409,16 +415,17 @@ export default class Model {
 
     const attributes = Object.keys(entry.attributes).filter(
       (name) =>
-        !Model.systemAttributes.includes(name) &&
-        !entry.serverOnly.has(name) &&
-        !entry.frameworkAttributes.includes(name),
+        !Model.systemAttributes.includes(name) && !entry.serverOnly.has(name),
     );
 
     const references = Object.entries(entry.relationships)
       .filter(([_name, relationship]) => !relationship.toMany)
       .map(([name]) => `${name}_id`);
 
-    return attributes.concat(references).sort();
+    return attributes
+      .concat(references)
+      .filter((name) => !entry.frameworkFields.includes(name))
+      .sort();
   }
 
   // The row field a string attribute's sort key is filed under. A declared name can't contain $, so
@@ -1268,18 +1275,19 @@ export default class Model {
   }
 
   // The client's Hologram.Policy.update_fields/1, read off the raw baked entry: the declared
-  // attributes but the system ones and a job's framework-owned ones, and every forward
-  // relationship, a to-one by its relationship name - sorted, as the server sorts atoms.
+  // attributes but the system ones, and every forward relationship, a to-one by its relationship
+  // name, with a job's framework fields left out of both - sorted, as the server sorts atoms.
   static #updateFields(baked) {
-    const frameworkAttributes = baked?.frameworkAttributes ?? [];
+    const frameworkFields = baked?.frameworkFields ?? [];
 
     const attributes = Object.keys(baked?.attributes ?? {}).filter(
-      (name) =>
-        !Model.systemAttributes.includes(name) &&
-        !frameworkAttributes.includes(name),
+      (name) => !Model.systemAttributes.includes(name),
     );
 
-    return attributes.concat(Object.keys(baked?.relationships ?? {})).sort();
+    return attributes
+      .concat(Object.keys(baked?.relationships ?? {}))
+      .filter((name) => !frameworkFields.includes(name))
+      .sort();
   }
 
   static #validateUpdateFields(type, baked, operation) {

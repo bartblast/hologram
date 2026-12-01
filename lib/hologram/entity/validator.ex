@@ -1337,7 +1337,7 @@ defmodule Hologram.Entity.Validator do
   defp unique_framework_field?(module, field) do
     field in @reserved_names or
       (Module.defines?(module, {:__is_hologram_job__, 0}) and
-         field in Hologram.Job.framework_attribute_names())
+         field in Hologram.Job.framework_field_names())
   end
 
   # The stored to-one whose reference field the given name spells, nil when there is none.
