@@ -1630,6 +1630,8 @@ defmodule Hologram.Template.Renderer do
     server_struct = %{server_struct | cid: props.cid}
     {component_struct, mutated_server_struct} = init_component(module, props, server_struct)
 
+    validate_no_status(mutated_server_struct.status, module)
+
     vars = Map.merge(props, component_struct.state)
     merged_context = Map.merge(context, component_struct.emitted_context)
 
@@ -1897,6 +1899,17 @@ defmodule Hologram.Template.Renderer do
 
         raise Hologram.StateError, message: message
     end
+  end
+
+  # Only a page's init/3 ends the request. A component is initialized after it, in template order,
+  # and one started on the client has no request to end. Ignoring the status would show a page it
+  # was meant to withhold, so it raises.
+  defp validate_no_status(nil, _module), do: :ok
+
+  defp validate_no_status(status, module) do
+    raise Hologram.MisuseError,
+      message:
+        "#{Reflection.module_name(module)} set the response status to #{status} in init/3, but a component or layout is rendered as part of a page, so it can't end the request. Set the status in the page's init/3 or in its middleware."
   end
 
   # Runs last in the props pipeline, so the map it sees is exactly what the component's template

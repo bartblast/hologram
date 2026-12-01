@@ -48,6 +48,9 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module126
   alias Hologram.Test.Fixtures.Template.Renderer.Module127
   alias Hologram.Test.Fixtures.Template.Renderer.Module128
+  alias Hologram.Test.Fixtures.Template.Renderer.Module130
+  alias Hologram.Test.Fixtures.Template.Renderer.Module131
+  alias Hologram.Test.Fixtures.Template.Renderer.Module132
   alias Hologram.Test.Fixtures.Template.Renderer.Module14
   alias Hologram.Test.Fixtures.Template.Renderer.Module16
   alias Hologram.Test.Fixtures.Template.Renderer.Module17
@@ -1488,6 +1491,22 @@ defmodule Hologram.Template.RendererTest do
       assert_raise Hologram.MisuseError, expected_msg, fn ->
         render_dom(node, @env, @server)
       end
+    end
+
+    test "raises when init/3 sets a status" do
+      node = {:component, Module130, [{"cid", [text: "my_component"]}], []}
+
+      assert_error Hologram.MisuseError,
+                   "Hologram.Test.Fixtures.Template.Renderer.Module130 set the response status to 404 in init/3, but a component or layout is rendered as part of a page, so it can't end the request. Set the status in the page's init/3 or in its middleware.",
+                   fn -> render_dom(node, @env, @server) end
+    end
+
+    test "raises when a nested component's init/3 sets a status" do
+      node = {:component, Module131, [{"cid", [text: "my_component"]}], []}
+
+      assert_error Hologram.MisuseError,
+                   "Hologram.Test.Fixtures.Template.Renderer.Module130 set the response status to 404 in init/3, but a component or layout is rendered as part of a page, so it can't end the request. Set the status in the page's init/3 or in its middleware.",
+                   fn -> render_dom(node, @env, @server) end
     end
 
     test "framework sets server.cid to the component's cid during init/3" do
@@ -3021,6 +3040,14 @@ defmodule Hologram.Template.RendererTest do
     test "returns the server struct alone when init/3 sets a status and returns only the server struct" do
       assert render_page(Module128, @params, @server, @opts) ==
                {:terminal, %{@server | status: 403}}
+    end
+
+    test "raises when the layout's init/3 sets a status" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module132, :dummy_module_132_digest)
+
+      assert_error Hologram.MisuseError,
+                   "Hologram.Test.Fixtures.Template.Renderer.Module130 set the response status to 404 in init/3, but a component or layout is rendered as part of a page, so it can't end the request. Set the status in the page's init/3 or in its middleware.",
+                   fn -> render_page(Module132, @params, @server, @opts) end
     end
 
     test "keeps the props out of the mount data the client is sent" do

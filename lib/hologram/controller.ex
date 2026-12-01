@@ -15,6 +15,7 @@ defmodule Hologram.Controller do
   alias Hologram.Realtime.SSE
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
+  alias Hologram.Reflection
   alias Hologram.Router.PageModuleResolver
   alias Hologram.Runtime.ContentSecurityPolicy
   alias Hologram.Runtime.Cookie
@@ -381,6 +382,8 @@ defmodule Hologram.Controller do
       {processed_server_struct, next_action} =
         process_command_result(command_result, middleware_server_struct, target)
 
+      # Goes first, since the messages of the other checks are for a response without a status.
+      ensure_no_status!(processed_server_struct, module)
       ensure_no_content_security_policy!(processed_server_struct)
       ensure_no_content_type!(processed_server_struct)
 
@@ -832,6 +835,15 @@ defmodule Hologram.Controller do
   end
 
   defp ensure_no_content_type!(_server), do: :ok
+
+  # A status marks a response as terminal, and a command has none of its own: its reply is data the
+  # client reads. Raising is what tells the author, since ignoring the status would hide that the
+  # redirect or the denial never happened.
+  defp ensure_no_status!(%Server{status: nil}, _module), do: :ok
+
+  defp ensure_no_status!(%Server{status: status}, module) do
+    raise "#{Reflection.module_name(module)} set the response status to #{status} in command/3, but a command's reply is Hologram's own. Set the status in middleware, or put an action that navigates."
+  end
 
   # Reads the Hologram-serialized JSON body produced by `Client.fetchPage` and
   # pulls out the two fields the page-render path needs from the client:

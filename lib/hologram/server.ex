@@ -546,7 +546,8 @@ defmodule Hologram.Server do
 
   @doc """
   Sets a temporary (302) redirect to the given target, marking the response as terminal.
-  Both middleware and a page's `init/3` can end the request this way.
+  Both middleware and a page's `init/3` can end the request this way. A component's or layout's
+  `init/3` and a command can't: a redirect set there raises.
 
   The target is either a URL string, used as-is, or a page module, resolved to its path.
   For a page with params, use `put_redirect/3`. For a different status code, follow with
@@ -577,6 +578,7 @@ defmodule Hologram.Server do
   @doc """
   Sets a temporary (302) redirect to the given page module with params, marking the
   response as terminal. Both middleware and a page's `init/3` can end the request this way.
+  A component's or layout's `init/3` and a command can't: a redirect set there raises.
 
   For a different status code, follow with `put_status/2`.
 
@@ -717,6 +719,9 @@ defmodule Hologram.Server do
   Both middleware and a page's `init/3` can end the request this way. A status set by
   middleware skips the rest of the middleware and the handler. A status set by a page's
   `init/3` skips the render: neither the page's template nor its layout runs.
+
+  A component's or layout's `init/3` and a command can't end the request: a status set there
+  raises.
 
   Accepts an integer status code in the `100..599` range (e.g. `403`) or an atom
   alias (e.g. `:forbidden`), which is resolved to its numeric code. Raises for an
