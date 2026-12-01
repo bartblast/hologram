@@ -3158,8 +3158,9 @@ export default class Hologram {
   // middleware wrote itself, a target outside the app, a page whose held code a live reload has
   // replaced, or any page once the server stopped serving this tab after a deploy or serves it
   // across models, the next page being another build's code. Only a stopped tab shows the reload
-  // notice and holds its writes. Nothing the person was doing is lost, once what they wrote is in
-  // the store, which is waited for first. A navigation begun meanwhile takes over.
+  // notice. Nothing the person was doing is lost, once what they wrote is in the store, which is
+  // waited for first, up to a deadline (see DataLayer.saved). A navigation begun meanwhile takes
+  // over.
   //
   // A page meant for the history entry the browser is on goes into that entry rather than a new
   // one, so the browser lands where the server sent it rather than asking for a redirect again.

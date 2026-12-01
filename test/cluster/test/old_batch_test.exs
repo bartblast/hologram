@@ -11,6 +11,9 @@ defmodule HologramClusterTests.OldBatchTest do
   alias HologramClusterTests.Entities.Item
   alias HologramClusterTests.HTTPClient
 
+  # The point before the file that deletes Item's `memo`.
+  @memo_version "20260820120000"
+
   # The point before the history's last file, which renames Item's `parent` to `container`.
   @old_version "20260901120000"
 
@@ -38,16 +41,16 @@ defmodule HologramClusterTests.OldBatchTest do
     %{boot_data: Jason.decode!(boot_data_json), cookie: cookie}
   end
 
-  # Posts the writes as a tab of the old model does, and returns the answer, without the log its
-  # rows are numbered by, which a peer may or may not know yet.
-  defp post_old_batch(peer, writes) do
+  # Posts the writes as a tab of the model at the given point does, and returns the answer, without
+  # the log its rows are numbered by, which a peer may or may not know yet.
+  defp post_old_batch(peer, writes, version \\ @old_version) do
     %{boot_data: boot_data, cookie: cookie} = load_tab(peer)
 
     batch = %{
       "actor_user_id" => nil,
       "batch_id" => Entity.generate_id(),
       "instance_id" => boot_data["instanceId"],
-      "model_hash" => recorded_hash(@old_version),
+      "model_hash" => recorded_hash(version),
       "replica_id" => boot_data["replicaId"],
       "replica_token" => boot_data["replicaToken"],
       "seq" => 1,
@@ -183,5 +186,33 @@ defmodule HologramClusterTests.OldBatchTest do
     refute Map.has_key?(answer["kept"]["0"], "container_id")
 
     assert stored_item(peer, toy_id).container_id == box_id
+  end
+
+  test "an old create lands without a deleted attribute, whose value the answer gives back" do
+    peer = start_migration_peer(1)
+
+    toy_id = Entity.generate_id()
+
+    toy = %{
+      "op" => "create",
+      "type" => inspect(Item),
+      "id" => toy_id,
+      "data" => %{
+        "memo" => "From the attic",
+        "parent_id" => nil,
+        "slug" => "toy",
+        "title" => "Toy"
+      },
+      "stamp" => stamp()
+    }
+
+    assert post_old_batch(peer, [toy], @memo_version) == %{
+             "status" => "confirmed",
+             "dropped" => %{},
+             "kept" => %{},
+             "left_out" => %{"0" => %{"memo" => "From the attic"}}
+           }
+
+    assert %Item{slug: "toy", title: "Toy"} = stored_item(peer, toy_id)
   end
 end

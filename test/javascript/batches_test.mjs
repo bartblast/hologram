@@ -147,6 +147,7 @@ describe("Batches", () => {
       sinon.restore();
       LocalDatabase.reset();
 
+      SyncStream.buildRefused = false;
       SyncStream.stopReason = null;
     });
 
@@ -423,7 +424,7 @@ describe("Batches", () => {
         written();
         await flushing;
 
-        assert.isTrue(sendStub.calledOnceWithExactly(second));
+        assert.isTrue(sendStub.calledOnceWithExactly(second, undefined));
       });
 
       // A later batch may name a row this one created, and a frame naming the later number marks
@@ -571,10 +572,9 @@ describe("Batches", () => {
       });
     });
 
-    // The server would refuse them over a mismatch the person did not cause, and roll back what
-    // they did.
-    it("holds every batch while the server stopped the tab over its model", async () => {
-      SyncStream.stopReason = "model_hash";
+    // Every one would be refused the same way.
+    it("holds every batch once the server refused one over the tab's model", async () => {
+      SyncStream.buildRefused = true;
 
       sealed(creating("t1", "first"));
 
@@ -614,7 +614,21 @@ describe("Batches", () => {
       assert.equal(Batches.pending.length, 0);
     });
 
-    // The write endpoint compares the model and nothing else, so these still land.
+    // The server translates a batch of an older model its history places.
+    it("sends while the server stopped the tab over its model", async () => {
+      SyncStream.stopReason = "model_hash";
+
+      sendStub.resolves(confirmed());
+      sealed(creating("t1", "first"));
+
+      await Batches.flush();
+
+      assert.isTrue(sendStub.calledOnce);
+      assert.deepStrictEqual(Batches.pending, []);
+      assert.equal(LocalDatabase.getRow(TODO, "t1").title, "first");
+    });
+
+    // The write endpoint doesn't compare protocols, so these still land.
     it("sends while the server stopped the tab over its protocol", async () => {
       SyncStream.stopReason = "protocol_version";
 
@@ -626,12 +640,28 @@ describe("Batches", () => {
       assert.isTrue(sendStub.calledOnce);
     });
 
-    it("stops a drain in flight behind the batch it was sending when the tab is stopped", async () => {
+    it("goes on with a drain in flight when the tab is stopped over its model", async () => {
       sealed(creating("t1", "first"));
       sealed(creating("t2", "second"));
 
       sendStub.callsFake(async () => {
         SyncStream.stopReason = "model_hash";
+
+        return confirmed();
+      });
+
+      await Batches.flush();
+
+      assert.isTrue(sendStub.calledTwice);
+      assert.deepStrictEqual(Batches.pending, []);
+    });
+
+    it("stops a drain in flight behind the batch it was sending when a hold starts", async () => {
+      sealed(creating("t1", "first"));
+      sealed(creating("t2", "second"));
+
+      sendStub.callsFake(async () => {
+        SyncStream.buildRefused = true;
 
         return confirmed();
       });
@@ -648,7 +678,7 @@ describe("Batches", () => {
     // Held only after the store is read, so a batch another tab filed is on this tab's screen too.
     it("takes up what the store holds while holding it", async () => {
       Durability.mode = "indexeddb";
-      SyncStream.stopReason = "model_hash";
+      SyncStream.buildRefused = true;
 
       sinon.stub(Durability, "queuedBatches").resolves([
         {
@@ -666,8 +696,8 @@ describe("Batches", () => {
       assert.equal(Overlay.durability(TODO, "t3"), "applied");
     });
 
-    // The stop can arrive while the batch is still being written down.
-    it("holds a batch the tab was stopped while recording", async () => {
+    // The hold can start while the batch is still being written down.
+    it("holds a batch recorded while a hold starts", async () => {
       const batch = sealed(creating("t1", "first"));
 
       let record;
@@ -680,7 +710,7 @@ describe("Batches", () => {
 
       await waitForEventLoop();
 
-      SyncStream.stopReason = "model_hash";
+      SyncStream.buildRefused = true;
       record();
 
       await flushing;
@@ -762,8 +792,33 @@ describe("Batches", () => {
         assert.equal(Batches.pending.length, 2);
       });
 
+      // A stop says nothing about whether the server can place the model, so one write asks.
+      it("sends once from a tab stopped over its model, and holds its writes from then on", async () => {
+        SyncStream.stopReason = "model_hash";
+
+        sealed(creating("t1", "first"));
+        sealed(creating("t2", "second"));
+
+        await Batches.flush();
+
+        sealed(creating("t3", "third"));
+
+        await Batches.flush();
+
+        assert.isTrue(SyncStream.buildRefused);
+        assert.isTrue(sendStub.calledOnce);
+        assert.deepStrictEqual(
+          Batches.pending.map((batch) => [batch.seq, batch.state]),
+          [
+            [1, "pending"],
+            [2, "pending"],
+            [3, "pending"],
+          ],
+        );
+      });
+
       // The server checks the protocol before the model, so a deploy changing both stops the tab
-      // over the protocol - which lets writes through, and the refusal is what says the model moved.
+      // over the protocol, and the refusal is what says the model moved.
       it("holds the writes of a tab stopped over its protocol from then on", async () => {
         SyncStream.stopReason = "protocol_version";
 
@@ -783,6 +838,7 @@ describe("Batches", () => {
 
         await Batches.flush();
 
+        SyncStream.buildRefused = false;
         SyncStream.stopReason = null;
         sendStub.resolves(confirmed());
 
@@ -863,7 +919,7 @@ describe("Batches", () => {
     it("announces nothing while the tab holds its writes", async () => {
       const announcing = sinon.stub(Tabs, "postNow");
 
-      SyncStream.stopReason = "model_hash";
+      SyncStream.buildRefused = true;
 
       sealed(creating("t1", "first"));
 
@@ -877,7 +933,7 @@ describe("Batches", () => {
     it("sends the queue when the hold ends while the queue is read", async () => {
       sendStub.resolves(confirmed());
 
-      SyncStream.stopReason = "model_hash";
+      SyncStream.buildRefused = true;
 
       sealed(creating("t1", "first"));
 
@@ -887,7 +943,7 @@ describe("Batches", () => {
         reads += 1;
 
         if (reads === 2) {
-          SyncStream.stopReason = null;
+          SyncStream.buildRefused = false;
           Batches.flush();
         }
 
@@ -1090,7 +1146,7 @@ describe("Batches", () => {
 
       // Held, the queue never drains down to it, and the batch would stay off this tab's screen.
       it("takes up a higher batch nobody announced while holding its writes", async () => {
-        SyncStream.stopReason = "model_hash";
+        SyncStream.buildRefused = true;
 
         const held = await filedElsewhere("t1");
 
@@ -1134,7 +1190,7 @@ describe("Batches", () => {
       it("tells the group about a batch it took up while holding its writes", async () => {
         const announcing = sinon.stub(Tabs, "postNow");
 
-        SyncStream.stopReason = "model_hash";
+        SyncStream.buildRefused = true;
 
         const held = await filedElsewhere("t1");
         const unannounced = await filedElsewhere("t2");
@@ -1152,7 +1208,7 @@ describe("Batches", () => {
       it("announces a batch it took up while holding its writes only once", async () => {
         const announcing = sinon.stub(Tabs, "postNow");
 
-        SyncStream.stopReason = "model_hash";
+        SyncStream.buildRefused = true;
 
         const held = await filedElsewhere("t1");
 
@@ -1170,7 +1226,7 @@ describe("Batches", () => {
       it("tells the group about a lower batch it found while holding its writes", async () => {
         const announcing = sinon.stub(Tabs, "postNow");
 
-        SyncStream.stopReason = "model_hash";
+        SyncStream.buildRefused = true;
 
         const unannounced = await filedElsewhere("t1");
         const announced = await filedElsewhere("t2");
@@ -1485,7 +1541,7 @@ describe("Batches", () => {
           await announcedAboveUnannounced();
           await anotherTabWaits();
 
-          SyncStream.stopReason = "model_hash";
+          SyncStream.buildRefused = true;
 
           failReads(Infinity);
 
@@ -1499,7 +1555,7 @@ describe("Batches", () => {
             [2],
           );
 
-          SyncStream.stopReason = null;
+          SyncStream.buildRefused = false;
 
           await Batches.flush();
 
@@ -2932,6 +2988,165 @@ describe("Batches", () => {
       assert.deepStrictEqual(Batches.pending, [batch]);
     });
 
+    // The sender of the old databases takes the fresh pair (see Replica.takeSpare), and without a
+    // new handshake there would be none to switch to for as long as the stream stays up.
+    describe("a 403 with no fresh pair to switch to", () => {
+      let awaitedFresh, hasStream, persisting, reconnecting, timers;
+
+      beforeEach(() => {
+        timers = sinon.useFakeTimers();
+
+        hasStream = sinon.stub(Sse, "hasStream").returns(true);
+        persisting = sinon.stub(Durability, "persistReplica");
+
+        sinon.stub(Sse, "computeReconnectDelay").returns(60_000);
+
+        reconnecting = sinon.stub(Sse, "reconnect").callsFake(() => {
+          awaitedFresh = Replica.awaitingFresh;
+
+          Replica.keepFresh({id: "r-next", token: "statement-next"});
+        });
+
+        Replica.adopt({id: "r-stored", token: "statement-stored"});
+        Replica.keepFresh({id: "r-spare", token: "statement-spare"});
+        Replica.takeSpare();
+
+        sendStub.callsFake(async () =>
+          Replica.id === "r-stored"
+            ? {httpStatus: 403, status: "failed"}
+            : confirmed(),
+        );
+      });
+
+      afterEach(() => {
+        timers.restore();
+      });
+
+      it("asks for a handshake and waits out the backoff", async () => {
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.calledOnce(reconnecting);
+        sinon.assert.calledOnce(sendStub);
+        assert.isTrue(awaitedFresh);
+        assert.equal(Replica.id, "r-stored");
+        assert.equal(batch.state, "pending");
+        assert.deepStrictEqual(Batches.pending, [batch]);
+      });
+
+      it("switches to the pair the handshake hands once the backoff ends", async () => {
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+        await timers.tickAsync(59_999);
+
+        assert.equal(Replica.id, "r-stored");
+
+        await timers.tickAsync(1);
+
+        assert.equal(Replica.id, "r-next");
+
+        sinon.assert.calledOnceWithExactly(persisting, {
+          id: "r-next",
+          token: "statement-next",
+        });
+
+        // Refused, refused again by the retry, then confirmed under the new pair.
+        sinon.assert.calledThrice(sendStub);
+        assert.equal(sendStub.thirdCall.args[0].seq, 1);
+        assert.deepStrictEqual(Batches.pending, []);
+
+        // The switch opens a stream under the new pair.
+        sinon.assert.calledTwice(reconnecting);
+      });
+
+      // The new stream's opening and the user's actions flush the queue meanwhile.
+      it("still switches once the backoff ends, through flushes that come before it", async () => {
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+        await Batches.flush();
+        await timers.tickAsync(30_000);
+        await Batches.flush();
+
+        assert.equal(Replica.id, "r-stored");
+        sinon.assert.calledOnce(reconnecting);
+
+        await timers.tickAsync(30_000);
+
+        assert.equal(Replica.id, "r-next");
+        assert.deepStrictEqual(Batches.pending, []);
+      });
+
+      it("asks again once the backoff ends, when the handshake handed none", async () => {
+        reconnecting.callsFake(() => {});
+
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+        await Batches.flush();
+
+        sinon.assert.calledOnce(reconnecting);
+
+        await timers.tickAsync(60_000);
+
+        sinon.assert.calledTwice(reconnecting);
+        assert.deepStrictEqual(Batches.pending, [batch]);
+      });
+
+      it("asks for none when the fresh pair is the one in use", async () => {
+        Replica.offer({id: "r-stored", token: "statement-stored"});
+
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+        await timers.tickAsync(60_000);
+
+        sinon.assert.calledTwice(sendStub);
+        sinon.assert.notCalled(reconnecting);
+        assert.isFalse(batch.switchedPair);
+      });
+
+      it("asks for none after another failure", async () => {
+        sendStub.callsFake(async () => ({httpStatus: 503, status: "failed"}));
+
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.notCalled(reconnecting);
+      });
+
+      // The stream's opening flushes the queue, with the pair its handshake handed.
+      it("asks for none while one is coming, and switches as soon as it has come", async () => {
+        const limiting = sinon.spy(Sse, "limitHandshake");
+
+        hasStream.returns(false);
+
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        // The one coming is given up on if it never answers, and so is the next one.
+        sinon.assert.calledOnce(limiting);
+        assert.isTrue(Replica.awaitingFresh);
+
+        await timers.tickAsync(60_000);
+
+        sinon.assert.calledTwice(sendStub);
+        sinon.assert.notCalled(reconnecting);
+        assert.isFalse(batch.switchedPair);
+
+        Replica.keepFresh({id: "r-next", token: "statement-next"});
+
+        await Batches.flush();
+
+        assert.equal(Replica.id, "r-next");
+        assert.deepStrictEqual(Batches.pending, []);
+      });
+    });
+
     // Every handshake hands the tab a new pair, so a refusal no pair cures would otherwise switch
     // and send again for as long as it lasts, with no pause.
     describe("a 403 of a batch sent under the pair it switched to", () => {
@@ -3136,6 +3351,440 @@ describe("Batches", () => {
 
         assert.deepStrictEqual(Batches.pending, [batch]);
         assert.isFalse(batch.switchedPair);
+      });
+    });
+
+    // Two loads of one page out of the browser's cache take up the same pair and each count from 1.
+    // The server finds a record by the batch's own id first, so the refused batch was never applied.
+    describe("a number another load took under the same pair", () => {
+      const NEXT = {id: "r-next", token: "statement-next"};
+      const PAGE = {id: "r-page", token: "statement-page"};
+
+      const numberTaken = () => ({
+        reason: Serializer.serialize(Type.atom("number_taken")),
+        status: "rejected",
+        write: null,
+      });
+
+      let forgetting,
+        hasStream,
+        persisting,
+        posting,
+        reconnecting,
+        sent,
+        telling,
+        timers,
+        warning,
+        wasStarted;
+
+      beforeEach(() => {
+        timers = sinon.useFakeTimers();
+        wasStarted = Sse.isStarted;
+
+        Sse.isStarted = true;
+
+        forgetting = sinon.stub(Durability, "forgetBatch");
+        persisting = sinon.stub(Durability, "persistReplica");
+        posting = sinon.stub(Tabs, "post");
+        telling = sinon.stub(Tabs, "postState");
+        warning = sinon.stub(console, "warn");
+
+        sinon.stub(Sse, "computeReconnectDelay").returns(60_000);
+
+        hasStream = sinon.stub(Sse, "hasStream").returns(true);
+        reconnecting = sinon.stub(Sse, "reconnect");
+
+        sent = [];
+
+        sendStub.callsFake(async (batch) => {
+          sent.push(`${Replica.id}:${batch.seq}`);
+
+          return Replica.id === "r-page" ? numberTaken() : confirmed();
+        });
+
+        // A cached page's pair, taken up and offered alike.
+        Replica.offer(PAGE);
+      });
+
+      afterEach(() => {
+        Sse.isStarted = wasStarted;
+        Durability.noteStoredReplica({id: null});
+        timers.restore();
+      });
+
+      it("sends the batch again under the fresh pair, with its number", async () => {
+        Replica.keepFresh(NEXT);
+
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(sent, ["r-page:1", "r-next:1"]);
+        assert.deepStrictEqual(Batches.pending, []);
+        assert.equal(LocalDatabase.getRow(TODO, "t1").title, "first");
+      });
+
+      // The server translates the batch, so it can refuse its number too.
+      it("sends the batch again in a tab stopped over its model", async () => {
+        SyncStream.stopReason = "model_hash";
+
+        Replica.keepFresh(NEXT);
+
+        sealed(creating("t1", "first"));
+        sealed(creating("t2", "second"));
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(sent, ["r-page:1", "r-next:1", "r-next:2"]);
+        assert.deepStrictEqual(Batches.pending, []);
+        sinon.assert.calledOnceWithExactly(persisting, NEXT);
+        sinon.assert.calledOnce(reconnecting);
+      });
+
+      // The handshake hands a pair before the stream is greeted, which is where a stop comes from.
+      it("asks for a handshake and switches to its pair in a tab stopped over its model", async () => {
+        SyncStream.stopReason = "model_hash";
+
+        reconnecting.callsFake(() => Replica.keepFresh(NEXT));
+
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.calledOnce(reconnecting);
+
+        await timers.tickAsync(60_000);
+
+        assert.equal(sent.at(-1), "r-next:1");
+        assert.deepStrictEqual(Batches.pending, []);
+      });
+
+      it("records the new pair, tells the group and opens a new stream", async () => {
+        Replica.keepFresh(NEXT);
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.calledOnceWithExactly(persisting, NEXT);
+        sinon.assert.calledOnce(telling);
+        sinon.assert.calledOnce(reconnecting);
+      });
+
+      it("refuses no write and tells the group of no refusal", async () => {
+        Replica.keepFresh(NEXT);
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        const answers = posting
+          .getCalls()
+          .map((call) => call.args[0])
+          .filter((message) => message.kind === "answered");
+
+        assert.deepStrictEqual(answers, [
+          {answer: confirmed(), kind: "answered", seq: 1},
+        ]);
+
+        assert.deepStrictEqual(Batches.rejected, []);
+      });
+
+      it("sends later batches under the new pair only", async () => {
+        Replica.keepFresh(NEXT);
+        sealed(creating("t1", "first"));
+        sealed(creating("t2", "second"));
+
+        await Batches.flush();
+
+        sealed(creating("t3", "third"));
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(sent, [
+          "r-page:1",
+          "r-next:1",
+          "r-next:2",
+          "r-next:3",
+        ]);
+      });
+
+      it("keeps the batch pending while the fresh pair is the one in use", async () => {
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(sent, ["r-page:1"]);
+        assert.equal(batch.state, "pending");
+        assert.deepStrictEqual(Batches.pending, [batch]);
+        assert.deepStrictEqual(Batches.rejected, []);
+        assert.equal(Overlay.durability(TODO, "t1"), "applied");
+        sinon.assert.notCalled(forgetting);
+        sinon.assert.notCalled(persisting);
+        sinon.assert.calledOnceWithMatch(warning, "(number_taken)");
+      });
+
+      it("asks for a handshake, and switches to its pair once the backoff ends", async () => {
+        reconnecting.callsFake(() => Replica.keepFresh(NEXT));
+
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.calledOnce(reconnecting);
+
+        // The new stream's opening flushes the queue.
+        await Batches.flush();
+        await timers.tickAsync(59_999);
+
+        assert.equal(Replica.id, "r-page");
+
+        await timers.tickAsync(1);
+
+        assert.equal(Replica.id, "r-next");
+        assert.equal(sent.at(-1), "r-next:1");
+        assert.deepStrictEqual(Batches.pending, []);
+      });
+
+      it("asks for a handshake once per backoff", async () => {
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+        await Batches.flush();
+
+        sinon.assert.calledOnce(reconnecting);
+
+        await timers.tickAsync(60_000);
+
+        sinon.assert.calledTwice(reconnecting);
+        assert.deepStrictEqual(Batches.pending, [batch]);
+      });
+
+      // The stream's opening flushes the queue, with the pair its handshake handed.
+      it("asks for none while one is coming, and switches as soon as it has come", async () => {
+        hasStream.returns(false);
+
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.notCalled(reconnecting);
+
+        Replica.keepFresh(NEXT);
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(sent, ["r-page:1", "r-page:1", "r-next:1"]);
+        assert.deepStrictEqual(Batches.pending, []);
+      });
+
+      it("asks for a handshake where there is no fresh pair", async () => {
+        Replica.keepFresh(NEXT);
+        Replica.takeSpare();
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        assert.isNull(Replica.fresh);
+        sinon.assert.calledOnce(reconnecting);
+      });
+
+      it("switches once per backoff", async () => {
+        Replica.keepFresh(NEXT);
+
+        sendStub.callsFake(async () => numberTaken());
+
+        reconnecting.callsFake(() =>
+          Replica.keepFresh({id: "r-third", token: "statement-third"}),
+        );
+
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+        await Batches.flush();
+
+        assert.equal(Replica.id, "r-next");
+        assert.deepStrictEqual(Batches.pending, [batch]);
+        sinon.assert.calledOnce(reconnecting);
+
+        await timers.tickAsync(60_000);
+
+        assert.equal(Replica.id, "r-third");
+      });
+
+      it("lets a stored batch wait in the store in a tab that has lost it", async () => {
+        Replica.keepFresh(NEXT);
+        Durability.noteStoredReplica(PAGE);
+
+        Batches.adopt([
+          {
+            actorUserId: null,
+            landed: [],
+            seq: 3,
+            writes: [creating("t1", "stored")],
+          },
+        ]);
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(sent, ["r-page:3"]);
+        assert.deepStrictEqual(Batches.pending, []);
+        assert.deepStrictEqual(Batches.rejected, []);
+        sinon.assert.notCalled(forgetting);
+        sinon.assert.notCalled(persisting);
+      });
+
+      it("leaves a batch let go of while it was out alone", async () => {
+        Replica.keepFresh(NEXT);
+
+        const batch = sealed(creating("t1", "first"));
+
+        sendStub.callsFake(async () => {
+          Batches.releaseForeign("u2");
+
+          return numberTaken();
+        });
+
+        await Batches.flush();
+
+        sinon.assert.calledOnce(sendStub);
+        sinon.assert.notCalled(persisting);
+        assert.equal(Replica.id, "r-page");
+
+        Batches.releaseForeign(batch.actorUserId);
+
+        assert.deepStrictEqual(Batches.pending, [batch]);
+      });
+
+      // The pair's watermark counts the other load's batches too.
+      describe("a batch landed by the other load's number", () => {
+        it("puts its row in the base once it is answered", async () => {
+          Replica.keepFresh(NEXT);
+          sealed(creating("t1", "first"));
+          Batches.land(1, new Set([`${TODO} t1`]));
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(sent, ["r-page:1", "r-next:1"]);
+          assert.equal(LocalDatabase.baseRow(TODO, "t1")?.title, "first");
+        });
+
+        it("shows its row again while its new send is out", async () => {
+          Replica.keepFresh(NEXT);
+
+          const batch = sealed(creating("t1", "first"));
+
+          Batches.land(1, new Set([`${TODO} t1`]));
+
+          assert.isTrue(batch.isLanded(0));
+
+          let hasLandedWhileOut, hasRenderedBeforeAnswer, titleWhileOut;
+
+          sendStub.callsFake(async () => {
+            if (Replica.id === "r-page") {
+              return numberTaken();
+            }
+
+            hasLandedWhileOut = batch.isLanded(0);
+            hasRenderedBeforeAnswer = renderStub.called;
+            titleWhileOut = LocalDatabase.getRow(TODO, "t1")?.title;
+
+            return confirmed();
+          });
+
+          renderStub.resetHistory();
+
+          await Batches.flush();
+
+          assert.isFalse(hasLandedWhileOut);
+          assert.isTrue(hasRenderedBeforeAnswer);
+          assert.equal(titleWhileOut, "first");
+        });
+
+        it("takes the marks off the batches behind it too", async () => {
+          Replica.keepFresh(NEXT);
+          sealed(creating("t1", "first"));
+          sealed(creating("t2", "second"));
+          Batches.land(5, new Set([`${TODO} t2`]));
+
+          await Batches.flush();
+
+          assert.equal(LocalDatabase.baseRow(TODO, "t2")?.title, "second");
+        });
+
+        // The old stream can deliver a frame until it is closed.
+        it("takes off a mark made while the new pair is recorded", async () => {
+          Replica.keepFresh(NEXT);
+          sealed(creating("t1", "first"));
+
+          persisting.callsFake(async () => {
+            Batches.land(1, new Set([`${TODO} t1`]));
+          });
+
+          await Batches.flush();
+
+          assert.equal(LocalDatabase.baseRow(TODO, "t1")?.title, "first");
+        });
+
+        // The batches in the queue by then are that user's, marked under another pair.
+        it("keeps the marks of a user the tab followed while the new pair was recorded", async () => {
+          LocalDatabase.actorUserId = "u1";
+
+          const returning = sealed(creating("t1", "first"));
+
+          Batches.land(1, new Set([`${TODO} t1`]));
+
+          LocalDatabase.actorUserId = "u2";
+          Batches.releaseForeign("u2");
+
+          Replica.keepFresh(NEXT);
+
+          const refused = sealed(creating("t2", "second"));
+
+          persisting.callsFake(async () => {
+            LocalDatabase.actorUserId = "u1";
+            Batches.releaseForeign("u1");
+          });
+
+          await Batches.flush();
+
+          assert.equal(sendStub.firstCall.args[0], refused);
+          assert.equal(sendStub.secondCall.args[0], returning);
+          assert.isTrue(returning.isLanded(0));
+        });
+
+        it("takes off the marks where a 403 comes before the switch", async () => {
+          reconnecting.callsFake(() => Replica.keepFresh(NEXT));
+
+          sealed(creating("t1", "first"));
+          Batches.land(1, new Set([`${TODO} t1`]));
+
+          sendStub.resetBehavior();
+          sendStub.onFirstCall().resolves(numberTaken());
+          sendStub.onSecondCall().resolves({httpStatus: 403, status: "failed"});
+          sendStub.onThirdCall().resolves(confirmed());
+
+          await Batches.flush();
+          await timers.tickAsync(60_000);
+
+          sinon.assert.calledThrice(sendStub);
+          assert.equal(LocalDatabase.baseRow(TODO, "t1")?.title, "first");
+        });
+
+        // The refused pair's numbers are this tab's own there.
+        it("keeps its marks through a 403", async () => {
+          Replica.keepFresh(NEXT);
+
+          const batch = sealed(creating("t1", "first"));
+
+          Batches.land(1, new Set([`${TODO} t1`]));
+
+          sendStub.resetBehavior();
+          sendStub.onFirstCall().resolves({httpStatus: 403, status: "failed"});
+          sendStub.onSecondCall().resolves(confirmed());
+
+          await Batches.flush();
+
+          assert.isTrue(batch.isLanded(0));
+        });
       });
     });
 
@@ -4012,6 +4661,137 @@ describe("Batches", () => {
 
       assert.deepStrictEqual(Batches.pending, [first]);
       assert.equal(LocalDatabase.baseRow(TODO, "t2").title, "made elsewhere");
+    });
+  });
+
+  describe("answerFor()", () => {
+    const origin = {modelHash: "a1", replica: {id: "r1", token: "t1"}};
+
+    it("answers what the server answers, to a batch sent under the given origin", async () => {
+      const batch = new Batch();
+      const answer = {dropped: {}, kept: {}, status: "confirmed"};
+      const sendStub = sinon.stub(Mutations, "send").resolves(answer);
+
+      assert.equal(await Batches.answerFor(batch, origin), answer);
+      sinon.assert.calledOnceWithExactly(sendStub, batch, origin);
+    });
+
+    it("answers a failure with nobody's answer", async () => {
+      sinon.stub(Mutations, "send").rejects(new Error("offline"));
+
+      assert.deepStrictEqual(await Batches.answerFor(new Batch(), origin), {
+        httpStatus: "offline",
+        status: "failed",
+      });
+    });
+
+    it("raises over a malformed batch, and leaves it pending", async () => {
+      const batch = new Batch();
+      const error = new HologramRuntimeError("mutation failed: nope");
+
+      batch.mark("sending");
+      sinon.stub(Mutations, "send").rejects(error);
+
+      let raised = null;
+
+      try {
+        await Batches.answerFor(batch, origin);
+      } catch (caught) {
+        raised = caught;
+      }
+
+      assert.equal(raised, error);
+      assert.equal(batch.state, "pending");
+    });
+
+    it("doesn't count as sending this tab's own queue", async () => {
+      let sending = null;
+
+      sinon.stub(Mutations, "send").callsFake(async () => {
+        sending = Batches.isSending();
+
+        return {dropped: {}, kept: {}, status: "confirmed"};
+      });
+
+      await Batches.answerFor(new Batch(), origin);
+
+      assert.isFalse(sending);
+    });
+  });
+
+  describe("listRejected()", () => {
+    it("lists the batch with the reason and the write the answer gives", () => {
+      const batch = new Batch();
+      const reason = Type.atom("not_found");
+
+      Batches.listRejected(batch, {
+        reason: Serializer.serialize(reason),
+        status: "rejected",
+        write: 2,
+      });
+
+      assert.deepStrictEqual(Batches.rejected, [batch]);
+      assert.equal(batch.state, "rejected");
+      assert.deepStrictEqual(batch.reason, reason);
+      assert.equal(batch.write, 2);
+    });
+  });
+
+  describe("refusalAtom()", () => {
+    it("is the atom a batch is refused with", () => {
+      const answer = {
+        reason: Serializer.serialize(Type.atom("stale_build")),
+        status: "rejected",
+        write: 0,
+      };
+
+      assert.equal(Batches.refusalAtom(answer), "stale_build");
+    });
+
+    it("is null where the reason is another term", () => {
+      const answer = {
+        reason: Serializer.serialize(Type.bitstring("stale_build")),
+        status: "rejected",
+        write: 0,
+      };
+
+      assert.isNull(Batches.refusalAtom(answer));
+    });
+
+    it("is null where nothing is refused", () => {
+      assert.isNull(
+        Batches.refusalAtom({dropped: {}, kept: {}, status: "confirmed"}),
+      );
+    });
+  });
+
+  describe("refusesPair()", () => {
+    const rejected = (atom) => ({
+      reason: Serializer.serialize(Type.atom(atom)),
+      status: "rejected",
+      write: 0,
+    });
+
+    it("is true for a 403", () => {
+      assert.isTrue(Batches.refusesPair({httpStatus: 403, status: "failed"}));
+    });
+
+    it("is true where the number is taken", () => {
+      assert.isTrue(Batches.refusesPair(rejected("number_taken")));
+    });
+
+    it("is false for another failure", () => {
+      assert.isFalse(Batches.refusesPair({httpStatus: 500, status: "failed"}));
+    });
+
+    it("is false for another refusal", () => {
+      assert.isFalse(Batches.refusesPair(rejected("stale_build")));
+    });
+
+    it("is false where nothing is refused", () => {
+      assert.isFalse(
+        Batches.refusesPair({dropped: {}, kept: {}, status: "confirmed"}),
+      );
     });
   });
 

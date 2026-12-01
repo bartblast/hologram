@@ -17,6 +17,7 @@ import LazyQueries from "../../assets/js/lazy_queries.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Logger from "../../assets/js/logger.mjs";
 import Model from "../../assets/js/model.mjs";
+import OldDatabases from "../../assets/js/old_databases.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Sse from "../../assets/js/sse.mjs";
@@ -835,6 +836,37 @@ describe("Tabs", () => {
       assert.isTrue(reconnecting.calledOnce);
       assert.isTrue(flushing.calledOnce);
       assert.isTrue(Tabs.postState.calledOnce);
+    });
+
+    it("wakes the sender of the old databases", async () => {
+      let storePair;
+
+      const storing = new Promise((started) => {
+        sinon.stub(Durability, "persistReplica").callsFake(() => {
+          started();
+
+          return new Promise((resolve) => {
+            storePair = resolve;
+          });
+        });
+      });
+
+      const sends = [];
+
+      const draining = sinon
+        .stub(OldDatabases, "drain")
+        .callsFake(() => sends.push(Tabs.sends()));
+
+      await succeed(nextGroup());
+      await storing;
+
+      sinon.assert.notCalled(draining);
+
+      storePair(true);
+      await waitForEventLoop();
+
+      sinon.assert.calledOnceWithExactly(draining);
+      assert.deepStrictEqual(sends, [true]);
     });
 
     // The tab that was leading can have written something down and closed before telling the group,

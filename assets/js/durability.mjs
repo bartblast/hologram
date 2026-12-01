@@ -51,8 +51,13 @@ import Utils from "./utils.mjs";
 // lens code ships to the browser to translate them. Named apart, they cannot meet: every tab is
 // durable the whole time, in its own bundle's shape, and nothing has to decide which of them
 // yields. The price is one refill per model change, which is what a model change costs anyway.
-// (Draining an old model's database and deleting it once its tabs are gone is version skew's to
-// build - what this step owes is only that the two never share.)
+//
+// What an older bundle's database can still hold that is nobody else's copy is its queue, which the
+// bundle that replaced it reads (see oldDatabases). Once that is empty, the database is deleted
+// (see deleteOldDatabase), or every model change would leave one behind for good. Such a database
+// can be told from one in use by two marks, neither of which the database itself would give. A tab
+// holds a lock named for its database from before it opens it until it lets go of it (see
+// #holdOpenLock), and each page load writes down when it opened it (see #recordOpening).
 //
 // Where the browser offers no durable storage - private browsing, an odd embedder, a failed
 // transaction - the whole thing degrades to memory mode: fully functional, and honest about it
@@ -68,6 +73,9 @@ const ENTITIES = "entities";
 // browser that a person opened by hand before the queue existed holds a two-store database and
 // drops to memory mode on the missing store - clearing site data is the whole of the fix, and
 // nothing automated is in that position, since every driven browser starts from an empty profile.
+//
+// A bundle reads the queues of older databases of its own layout only (see oldDatabases), so a
+// change that moves the number has to say how the queue of the layout before it is read.
 const LAYOUT = 1;
 
 const META = "meta";
@@ -81,12 +89,26 @@ const REPLICA_PREFIX = "replica:";
 const VERSION = 1;
 
 export default class Durability {
+  // How far ahead of the device clock another bundle's clock may be and still be taken up. The
+  // number is the server's, which refuses a write stamped further ahead of its own clock: see
+  // @clock_allowance_ms in Hologram.Mutation.
+  static CLOCK_ALLOWANCE_MS = 300_000;
+
+  // How long a piece of work waits for a connection to another bundle's database.
+  static CONNECT_TIMEOUT_MS = 5_000;
+
+  // How long a page load waits for the lock that marks its database as open.
+  static OPEN_LOCK_TIMEOUT_MS = 5_000;
+
   // Transactions started and not yet complete. A test waits on it, a devtools panel reads it, and a
   // tab that can't read the queue hands its group's lead over only once it's 0 (see Batches.flush).
   static inFlight = 0;
 
   // "indexeddb" once a database is open, "memory" before that and after anything goes wrong.
   static mode = "memory";
+
+  // When this page load opened its database, or null when it has opened none (see #recordOpening).
+  static openedAt = null;
 
   // Whether the browser has agreed to keep this origin's storage rather than evicting it under
   // pressure, and nothing until it has been asked or where it cannot be. A devtools read; nothing
@@ -110,6 +132,13 @@ export default class Durability {
 
   static #db = null;
 
+  // The names of the old databases this tab has asked the browser to delete, until it's done. A
+  // connection to one would only wait behind the delete.
+  static #deleting = new Set();
+
+  // Lets go of the lock that marks the database as open, or null when this tab holds none.
+  static #releaseOpenLock = null;
+
   // What load() read, held until restore() consumes it. Read before the mount so that restore has
   // nothing to await: it runs after the page has mounted, and everything after the mount happens
   // in one continuation, before an action could dispatch and write.
@@ -125,6 +154,9 @@ export default class Durability {
 
   // The id of the identity the store holds, as far as this tab knows (see holdsIdentity).
   static #storedReplicaId = null;
+
+  // Whether this page load has already said that the browser can't list its databases.
+  static #listingMissingLogged = false;
 
   // Whether this page load has already put the question to the browser. Flipped BEFORE the asking
   // starts, which is what stops two batches stored in the same turn from both asking.
@@ -256,9 +288,10 @@ export default class Durability {
   }
 
   // The group of the given user's tabs over this database, so that two owners the store tells apart
-  // are two groups.
-  static groupName(owner) {
-    return `${Durability.databaseName()}.${Durability.#ownerKey(owner)}`;
+  // are two groups. Over another bundle's database, given its name, it's the group of that bundle's
+  // tabs.
+  static groupName(owner, databaseName = Durability.databaseName()) {
+    return `${databaseName}.${Durability.#ownerKey(owner)}`;
   }
 
   // Makes the store the given user's, with the given replica pair. The stored rows and place go
@@ -306,6 +339,55 @@ export default class Durability {
     });
 
     return Durability.#replicaWrite;
+  }
+
+  // Deletes an old database no tab has open and no batch waits in, of any user's. Answers whether
+  // the delete was asked for, without waiting for it: a connection made for one piece of work by a
+  // tab that can't answer, like a frozen one, holds it up for as long as that tab stays so.
+  //
+  // Under the lock every tab on the database holds (see #holdOpenLock), so no tab is using it, none
+  // starts to, and the delete closes it under nobody. Never queued for: a request waiting for the
+  // exclusive lock would hold up every tab that opens the database after it.
+  //
+  // What the caller saw of the database is from before the lock, so it's all read again under it. A
+  // tab can have come and gone since, and left a batch, or an opening time that makes the database
+  // no longer an old one.
+  //
+  // This tab's clock goes down in this page's database first, moved up to the one stored there (see
+  // observeOldClock). Until now every page load read it there (see observeOldClocks), and the rows
+  // that carry the stamps may not have come back yet.
+  //
+  // The lock is held until the browser is done with the delete, also while that is blocked. Let go
+  // before, a tab could open the database meanwhile, only to wait behind the delete with no end.
+  static deleteOldDatabase(name) {
+    return new Promise((resolve) => {
+      navigator.locks
+        .request(`${name}.open`, {ifAvailable: true}, async (lock) => {
+          if (
+            lock === null ||
+            !(await Durability.#isSpentDatabase(name)) ||
+            !(await Durability.#storeClock())
+          ) {
+            resolve(false);
+
+            return;
+          }
+
+          const request = globalThis.indexedDB.deleteDatabase(name);
+
+          Durability.#deleting.add(name);
+          resolve(true);
+
+          // Not #request, which takes a blocked request for a failed one.
+          await new Promise((settle) => {
+            request.onerror = settle;
+            request.onsuccess = settle;
+          });
+
+          Durability.#deleting.delete(name);
+        })
+        .catch(() => resolve(false));
+    });
   }
 
   // Lets go of the database without touching what it holds. For a tab told that the tab leading its
@@ -553,21 +635,12 @@ export default class Durability {
   // it doesn't, the next load sends the batch again and that risk stands.
   //
   // Only while the store still names this identity. Under another one, the same number can be a
-  // different batch. And a database deleted meanwhile stays deleted: opening it would otherwise
-  // bring it back with no stores in it, and every later load would fall to memory mode.
+  // different batch.
   static async #forgetWithoutStore(seq, owner, replicaId) {
     let db = null;
 
     try {
-      const request = globalThis.indexedDB.open(
-        Durability.databaseName(),
-        VERSION,
-      );
-
-      request.onupgradeneeded = () => request.transaction.abort();
-
-      db = await Durability.#request(request);
-      db.onversionchange = () => db.close();
+      db = await Durability.#connect(Durability.databaseName());
 
       const transaction = db.transaction([META, QUEUE], "readwrite");
       const stored = transaction
@@ -586,6 +659,32 @@ export default class Durability {
     } finally {
       db?.close();
     }
+  }
+
+  // An answered batch, gone from the queue of an old database. Answers whether the queue was seen
+  // without it, since sent again it would be judged afresh (see #forgetWithoutStore). False when the
+  // delete failed or the database couldn't be reached, also because it is gone.
+  //
+  // Only the record that was sent, told by its id: a number says which batch it is only under one
+  // identity, and the database can have been dropped and made again meanwhile.
+  static async forgetOldBatch(name, {id, seq}) {
+    const forgotten = await Durability.#overConnection(name, async (db) => {
+      const transaction = db.transaction([QUEUE], "readwrite");
+      const queue = transaction.objectStore(QUEUE);
+      const stored = queue.get(seq);
+
+      stored.onsuccess = () => {
+        if (stored.result?.id === id) {
+          queue.delete(seq);
+        }
+      };
+
+      await Durability.#complete(transaction);
+
+      return true;
+    });
+
+    return forgotten === true;
   }
 
   // Everything the previous page load left, read in one go and held for restore() - apart from
@@ -634,8 +733,8 @@ export default class Durability {
     Durability.storedBatches = loaded.queue.length;
   }
 
-  // Opens the database and reads nothing from it - load() does that, once the tab has joined the
-  // group sharing it (see DataLayer.boot).
+  // Opens the database, marks it as open and takes up nothing from it - load() does that, once the
+  // tab has joined the group sharing it (see DataLayer.boot).
   //
   // Answers nothing, and never throws: a browser that cannot store is a browser that carries on
   // from memory. Every way that can happen is named, because the reason is what a developer needs
@@ -665,6 +764,9 @@ export default class Durability {
       if (!globalThis.navigator?.locks) {
         return Durability.#memoryMode("no Web Locks");
       }
+
+      // Before the database is opened, so that this page never uses it before holding the lock.
+      await Durability.#holdOpenLock();
 
       const request = globalThis.indexedDB.open(
         Durability.databaseName(),
@@ -701,6 +803,11 @@ export default class Durability {
 
     Durability.hadStore = true;
     Durability.mode = "indexeddb";
+
+    // Not awaited: it waits behind whatever other tabs are writing, and the tab has to join its group
+    // without waiting for them (see DataLayer.boot). What this page asks of the store afterwards still
+    // comes after it, since the transaction is created here.
+    Durability.#recordOpening();
   }
 
   // One frame, one transaction: the rows it wrote, the place those rows are dated at, and where
@@ -920,6 +1027,127 @@ export default class Durability {
     });
 
     return Durability.#replicaWrite;
+  }
+
+  // Moves this tab's clock up to one read from another bundle's database, unless it is too far ahead
+  // of the device clock. Taken up, it would have every write made here refused until real time
+  // caught up, where left alone it costs at most a write waiting there winning over a later one.
+  static observeOldClock(clock) {
+    if (
+      Clock.wallClockMs(clock) <=
+      Date.now() + Durability.CLOCK_ALLOWANCE_MS
+    ) {
+      Clock.observe(clock);
+    }
+  }
+
+  // Moves this tab's clock up to the clock of every other bundle's database of this store layout,
+  // which no stamp of the writes queued there is above: a write made here is later than those and
+  // has to win over them. The clock goes down with every filed batch, so the stamps themselves
+  // aren't scanned. One too far ahead is passed over (see observeOldClock).
+  //
+  // Whenever the database was opened, unlike what is listed as old. A device clock set back leaves
+  // both the opening time and the stamps there later than this page's, which is when the stamps have
+  // to be cleared.
+  //
+  // Never throws, since nothing waits for it.
+  static async observeOldClocks() {
+    const names = await Durability.#otherNames();
+
+    await Promise.all(
+      names.map(({name}) =>
+        Durability.#overConnection(name, async (db) => {
+          const meta = db.transaction([META], "readonly").objectStore(META);
+
+          Durability.observeOldClock(
+            (await Durability.#request(meta.get("clock"))) ?? 0,
+          );
+        }),
+      ),
+    );
+  }
+
+  // The databases of older bundles this browser still holds, as `{clock, modelHash, name}`, in the
+  // order the given owner's batches are to be sent: by the first stamp of the first batch waiting,
+  // or by the clock where nothing waits or no write of the batch carries a stamp (an edge doesn't).
+  //
+  // Old is last opened before this page opened its own. One opened later can be a newer bundle's,
+  // and is left alone by a tab still on this bundle, also once the newer bundle's tabs are closed.
+  // So is one opened in the same millisecond, since a database left too long is the safe mistake.
+  // One with no time written down counts as old, since its page died before writing it.
+  //
+  // Only of this bundle's store layout, whose records this code can read. And of any sync protocol,
+  // since a batch is judged by the model it was written under alone.
+  //
+  // A database gone or unreadable is left out, and so is everything where the browser can't list
+  // its databases: there is no other list of their names. Never throws.
+  static async oldDatabases(owner) {
+    if (Durability.openedAt === null) {
+      return [];
+    }
+
+    const names = await Durability.#otherNames();
+
+    const found = await Promise.all(
+      names.map(({modelHash, name}) =>
+        Durability.#overConnection(name, async (db) => {
+          const transaction = db.transaction([META, QUEUE], "readonly");
+          const meta = transaction.objectStore(META);
+
+          const [clock, openedAt, first] = await Promise.all([
+            Durability.#request(meta.get("clock")),
+            Durability.#request(meta.get("openedAt")),
+            Durability.#firstQueued(transaction.objectStore(QUEUE), owner),
+          ]);
+
+          if (!Durability.#isOlder(openedAt)) {
+            return null;
+          }
+
+          const stamped = first?.writes.find(({stamp}) => stamp !== undefined);
+
+          return {
+            database: {clock: clock ?? 0, modelHash, name},
+            order: stamped?.stamp ?? clock ?? 0,
+          };
+        }),
+      ),
+    );
+
+    return found
+      .filter((entry) => entry !== null)
+      .sort((left, right) => left.order - right.order)
+      .map(({database}) => database);
+  }
+
+  // The given owner's first batch in the queue of an old database, and the replica pair stored there
+  // for them, which is what its own bundle would send it under, as `{record, replica}` with null for
+  // each that isn't there. Null when the database is gone or can't be read, and when it was opened
+  // since it was listed, so it isn't an old one anymore (see oldDatabases). Takes up the database's
+  // clock (see observeOldClock), which goes down with every batch filed there.
+  //
+  // The first alone, since a sender reads the queue afresh before each batch.
+  static oldBatch(name, owner) {
+    return Durability.#overConnection(name, async (db) => {
+      const transaction = db.transaction([META, QUEUE], "readonly");
+
+      const meta = transaction.objectStore(META);
+
+      const [clock, openedAt, replica, record] = await Promise.all([
+        Durability.#request(meta.get("clock")),
+        Durability.#request(meta.get("openedAt")),
+        Durability.#request(meta.get(Durability.#pairKey(owner))),
+        Durability.#firstQueued(transaction.objectStore(QUEUE), owner),
+      ]);
+
+      Durability.observeOldClock(clock ?? 0);
+
+      if (!Durability.#isOlder(openedAt)) {
+        return null;
+      }
+
+      return {record, replica: replica ?? null};
+    });
   }
 
   // The write of the stored rows that a frame another tab told of went down with (see
@@ -1365,7 +1593,7 @@ export default class Durability {
   }
 
   // Drops the database entirely and puts this module back as it starts. For tests - nothing in the
-  // framework throws away what a browser has kept.
+  // framework throws away the database of its own bundle.
   static async reset() {
     Durability.#close();
 
@@ -1378,10 +1606,13 @@ export default class Durability {
 
     Durability.hadStore = false;
     Durability.inFlight = 0;
+    Durability.openedAt = null;
     Durability.persisted = null;
     Durability.storedBatches = 0;
     Durability.writeId = null;
 
+    Durability.#deleting.clear();
+    Durability.#listingMissingLogged = false;
     Durability.#loaded = null;
     Durability.#lastFiling = null;
     Durability.#persistenceAsked = false;
@@ -1408,6 +1639,11 @@ export default class Durability {
       Durability.#db = null;
     }
 
+    if (Durability.#releaseOpenLock !== null) {
+      Durability.#releaseOpenLock();
+      Durability.#releaseOpenLock = null;
+    }
+
     Durability.mode = "memory";
   }
 
@@ -1416,6 +1652,42 @@ export default class Durability {
       transaction.onabort = () => reject(transaction.error);
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+    });
+  }
+
+  // A connection of its own to a database that exists, for one piece of work. One deleted meanwhile
+  // stays deleted: opening it would otherwise bring it back with no stores in it, and every later
+  // load of its bundle would fall to memory mode. And it yields to whoever deletes the database or
+  // moves it to another version.
+  static async #connect(name) {
+    const request = globalThis.indexedDB.open(name, VERSION);
+
+    request.onupgradeneeded = () => request.transaction.abort();
+
+    const db = await Durability.#request(request);
+
+    db.onversionchange = () => db.close();
+
+    return db;
+  }
+
+  // The same, given up on after a while. An open waits its turn behind a delete of the same name,
+  // with no event to say so, and a delete waits for as long as a tab that can't answer it, like a
+  // frozen one, has the database open. A connection that comes after all is closed.
+  static #connectInTime(name) {
+    return new Promise((resolve, reject) => {
+      const connecting = Durability.#connect(name);
+
+      const timer = setTimeout(() => {
+        reject(new Error("the database didn't open in time"));
+
+        connecting.then(
+          (db) => db.close(),
+          () => {},
+        );
+      }, Durability.CONNECT_TIMEOUT_MS);
+
+      connecting.then(resolve, reject).finally(() => clearTimeout(timer));
     });
   }
 
@@ -1485,6 +1757,100 @@ export default class Durability {
     Tabs.storeLost();
   }
 
+  // The lowest numbered batch of the given owner in a queue, or null. One record at a time, so that
+  // a long queue isn't read whole for its first.
+  static #firstQueued(queue, owner) {
+    return new Promise((resolve, reject) => {
+      const request = queue.openCursor();
+
+      request.onerror = () => reject(request.error);
+
+      request.onsuccess = () => {
+        const cursor = request.result;
+
+        if (cursor === null || cursor.value.actorUserId === owner) {
+          resolve(cursor?.value ?? null);
+        } else {
+          cursor.continue();
+        }
+      };
+    });
+  }
+
+  // Marks this tab's database as open, for tabs on any bundle, until #close lets go of the lock or
+  // the tab dies. Shared, so every tab on the database holds it at once, and one that asks for it
+  // exclusively gets it only while no tab has the database open. Except for the connections made for
+  // one piece of work, by a tab that has let go of it (see #forgetWithoutStore) or a tab of another
+  // bundle (see oldDatabases), which yield to whoever deletes the database. And for transactions
+  // still running when a tab let go, which IndexedDB finishes before a delete.
+  //
+  // An exclusive holder is a tab deleting the database, which is brief unless the delete is blocked
+  // (see deleteOldDatabase). The page load waits for this, so it gives up after a while and goes on
+  // from memory rather than never mounting.
+  static #holdOpenLock() {
+    const waiting = new AbortController();
+
+    const timer = setTimeout(
+      () => waiting.abort(new Error("the open lock is held elsewhere")),
+      Durability.OPEN_LOCK_TIMEOUT_MS,
+    );
+
+    return new Promise((resolve, reject) => {
+      // The request's own promise settles only once the lock is let go, so the grant is answered
+      // from inside the callback.
+      navigator.locks
+        .request(
+          `${Durability.databaseName()}.open`,
+          {mode: "shared", signal: waiting.signal},
+          () => {
+            clearTimeout(timer);
+
+            return new Promise((release) => {
+              Durability.#releaseOpenLock = release;
+
+              resolve();
+            });
+          },
+        )
+        .catch((error) => {
+          clearTimeout(timer);
+          reject(error);
+        });
+    });
+  }
+
+  // Whether a database last opened at the given time, undefined when none is written down, was last
+  // opened before this page opened its own (see oldDatabases).
+  static #isOlder(openedAt) {
+    return (
+      Durability.openedAt !== null &&
+      (openedAt === undefined || openedAt < Durability.openedAt)
+    );
+  }
+
+  // Whether another bundle's database is an old one with nothing queued in it. Takes up its clock
+  // (see observeOldClock). False when it can't be read. The connection is closed by the time this
+  // answers.
+  static async #isSpentDatabase(name) {
+    const isSpent = await Durability.#overConnection(name, async (db) => {
+      const transaction = db.transaction([META, QUEUE], "readonly");
+
+      const meta = transaction.objectStore(META);
+
+      const [clock, openedAt, queued] = await Promise.all([
+        Durability.#request(meta.get("clock")),
+        Durability.#request(meta.get("openedAt")),
+        Durability.#request(transaction.objectStore(QUEUE).count()),
+      ]);
+
+      Durability.observeOldClock(clock ?? 0);
+
+      return queued === 0 && Durability.#isOlder(openedAt);
+    });
+
+    return isSpent === true;
+  }
+
   // Closes the store for the rest of this page. A tab that has taken up nothing from it, and now
   // never will, counts from 1 under whatever pair it presents, so it asks for one of its own. Every
   // way a boot can end without a store comes through here.
@@ -1502,6 +1868,43 @@ export default class Durability {
     );
 
     Durability.#letGo();
+  }
+
+  // Writes down when this page load opened its database, so that another bundle's tab can tell a
+  // database last opened before its own from one opened later.
+  //
+  // Never earlier than the time already stored, which a device clock set back would otherwise make
+  // it. Only the stored time is raised like that. The one this page keeps is what it compares other
+  // databases against, and raised, it would make a newer one pass for older.
+  //
+  // Not through #write, since a failure here isn't a failure of the store: it would wipe the rows
+  // before this tab has joined its group and learned whether it leads. With the time not written,
+  // this database can pass for an older one once no tab has it open, and nothing stored becomes
+  // untrue.
+  static async #recordOpening() {
+    const openedAt = Date.now();
+
+    Durability.inFlight += 1;
+    Durability.openedAt = openedAt;
+
+    try {
+      const transaction = Durability.#db.transaction([META], "readwrite", {
+        durability: "relaxed",
+      });
+
+      const meta = transaction.objectStore(META);
+      const stored = meta.get("openedAt");
+
+      stored.onsuccess = () => {
+        meta.put(Math.max(stored.result ?? 0, openedAt), "openedAt");
+      };
+
+      await Durability.#complete(transaction);
+      // eslint-disable-next-line no-empty
+    } catch {
+    } finally {
+      Durability.inFlight -= 1;
+    }
   }
 
   // Asks the browser to exempt this origin from eviction - and NEVER puts a dialog in front of
@@ -1625,6 +2028,64 @@ export default class Durability {
     };
   }
 
+  // The databases of other bundles of this store layout, by the name databaseName gives them: the
+  // protocol is an integer and the model hash lowercase hex.
+  static async #otherNames() {
+    let databases;
+
+    // Reaching the API is inside the try too, since it can throw (see open).
+    try {
+      if (!globalThis.indexedDB) {
+        return [];
+      }
+
+      if (!globalThis.indexedDB.databases) {
+        if (!Durability.#listingMissingLogged) {
+          Durability.#listingMissingLogged = true;
+
+          Logger.debug(
+            "Hologram: this browser can't list its databases, so writes left in older ones are not sent",
+          );
+        }
+
+        return [];
+      }
+
+      databases = await globalThis.indexedDB.databases();
+    } catch {
+      return [];
+    }
+
+    const ownName = Durability.databaseName();
+    const pattern = new RegExp(`^hologram\\.${LAYOUT}\\.\\d+\\.([0-9a-f]+)$`);
+
+    return databases
+      .filter(
+        ({name}) =>
+          name !== ownName &&
+          pattern.test(name) &&
+          !Durability.#deleting.has(name),
+      )
+      .map(({name}) => ({modelHash: pattern.exec(name)[1], name}));
+  }
+
+  // Runs the given work over a connection of its own to another bundle's database, and answers what
+  // it answers. Null when the work fails in any way: the database can be gone, on its way to being
+  // deleted, closed under the work by a tab deleting it, or of a shape this bundle doesn't know.
+  static async #overConnection(name, work) {
+    let db = null;
+
+    try {
+      db = await Durability.#connectInTime(name);
+
+      return await work(db);
+    } catch {
+      return null;
+    } finally {
+      db?.close();
+    }
+  }
+
   // Why the stored rows cannot be used, or nothing when they can.
   //
   // No place is the sharper of the two: rows were written by a fill that never finished, and a
@@ -1739,6 +2200,33 @@ export default class Durability {
     db.createObjectStore(ENTITIES, {keyPath: ["type", "id"]});
     db.createObjectStore(META);
     db.createObjectStore(QUEUE, {keyPath: "seq"});
+  }
+
+  // Answers whether the clock was written down. In a transaction of its own rather than through
+  // #write, as a failure there turns the storage off, and here it only keeps an old database for a
+  // later run. Strict, unlike the rest: the delete that follows takes the only other copy with it, and
+  // a power loss must not keep that and lose this.
+  static async #storeClock() {
+    if (Durability.mode === "memory") {
+      return false;
+    }
+
+    Durability.inFlight += 1;
+
+    try {
+      const transaction = Durability.#db.transaction([META], "readwrite", {
+        durability: "strict",
+      });
+
+      Durability.#putClock(transaction.objectStore(META));
+      await Durability.#complete(transaction);
+
+      return true;
+    } catch {
+      return false;
+    } finally {
+      Durability.inFlight -= 1;
+    }
   }
 
   // Where this tab's clock stands, unless the store's already stands further. Every user's tabs

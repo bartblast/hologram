@@ -6,6 +6,7 @@ import Durability from "./durability.mjs";
 import LazyQueries from "./lazy_queries.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Logger from "./logger.mjs";
+import OldDatabases from "./old_databases.mjs";
 import Replica from "./replica.mjs";
 import Sse from "./sse.mjs";
 import SyncStream from "./sync_stream.mjs";
@@ -1042,6 +1043,9 @@ export default class Tabs {
 
       // Whatever the wait held back goes out now, even after a lead that failed to settle.
       Batches.flush();
+
+      // And what older bundles left queued, which the tab that leads sends.
+      OldDatabases.drain();
     }
   }
 
