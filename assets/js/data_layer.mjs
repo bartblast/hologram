@@ -17,6 +17,7 @@ import ManuallyPortedElixirHologramEntity, {
 import ManuallyPortedElixirHologramJob from "./elixir/hologram/job.mjs";
 import ManuallyPortedElixirHologramQueryStage from "./elixir/hologram/query/stage.mjs";
 import Model from "./model.mjs";
+import OldDatabases from "./old_databases.mjs";
 import Overlay from "./overlay.mjs";
 import QueryCheck from "./query_check.mjs";
 import QueryKernel from "./query_kernel.mjs";
@@ -244,6 +245,11 @@ export default class DataLayer {
     // synchronous - everything from the mount onwards runs in one continuation, so the first local
     // write cannot land ahead of what a previous page load left.
     await Durability.load();
+
+    // The stamps of the writes still waiting in other bundles' databases, for this tab's own to be
+    // above once they are read. Not awaited, since the page doesn't wait for those databases, so a
+    // write made in its first moments can be stamped without them.
+    Durability.observeOldClocks();
 
     // A store that opened and then could not be read, or that another tab took away while it was
     // being read, leaves nothing to share - so the tab leads itself, as it would had the open
@@ -763,8 +769,8 @@ export default class DataLayer {
   }
 
   // Whether this tab holds writes only in its memory that it can still send, which a reload would
-  // lose. A tab stopped over its model, or refused an identity, is left out: only a reload moves it
-  // on.
+  // lose. A tab refused a batch over its model, or refused an identity, is left out: only a reload
+  // moves it on.
   static holdsUnsentWrites() {
     return (
       Durability.mode === "memory" &&
@@ -817,10 +823,26 @@ export default class DataLayer {
       LocalDatabase.actorEntityId = mountData.actorEntityId ?? null;
 
       const logId = mountData.syncLogId ?? null;
+      const rebuildSeq = mountData.syncRebuildSeq ?? 0;
+
+      // A page of a node behind the rebuild this tab did can have been rendered by the code the
+      // rebuild repaired, and nothing would take a wrong row of its away again. None of it is
+      // filed: a tab holding a place holds every row of a type that isn't lazy the server lets it
+      // see, the stream brings the rest, and the session is asked for the lazy queries. A tab with no
+      // place files it, and the fill's markers sweep what it doesn't send. Its rows of lazy types,
+      // which no fill sends, are judged by the session (see #markFiledRefilled).
+      if (rebuildSeq < LocalDatabase.rebuildSeqOf(SyncStream.syncCursor)) {
+        return;
+      }
 
       // After the follow above, whose reset would clear it: the store read judges the page's rows
-      // by the point its render read at and the log it is in (see LocalDatabase.restore).
-      LocalDatabase.noteCarriedPoint(mountData.syncPoint ?? null, logId);
+      // by the point its render read at, the log it is in and the rebuild its node knew (see
+      // LocalDatabase.restore).
+      LocalDatabase.noteCarriedPoint(
+        mountData.syncPoint ?? null,
+        logId,
+        rebuildSeq,
+      );
 
       // Only while no log is known. A page can be of an older log than the one the tab holds, so a
       // known log is never left on its word: its rows go in without their numbers. With no log
@@ -829,7 +851,14 @@ export default class DataLayer {
         LocalDatabase.enterLog(logId);
       }
 
-      Deltas.apply(mountData.syncRows, {insertOnly: true, logId});
+      const filed = Deltas.apply(mountData.syncRows, {
+        insertOnly: true,
+        logId,
+      });
+
+      if (SyncStream.syncCursor === null) {
+        $.#markFiledRefilled(filed);
+      }
 
       // The lazy queries this render answered, each with the rows it answered it with, which are
       // the whole answer. Not one the session keeps current, which has its changes since the
@@ -936,7 +965,10 @@ export default class DataLayer {
       // left no log known.
       if (userRow) {
         LocalDatabase.enterLog(logId);
-        Deltas.apply(userRow, {insertOnly: true, logId});
+
+        // The tab gives up its place below.
+        $.#markFiledRefilled(Deltas.apply(userRow, {insertOnly: true, logId}));
+
         LocalDatabase.noteCarriedPoint(null, null);
       }
 
@@ -1075,7 +1107,7 @@ export default class DataLayer {
     }
 
     if (replica?.id) {
-      Replica.fresh = {id: replica.id, token: replica.token};
+      Replica.keepFresh(replica);
 
       // A leader sends only under a pair it has written down, and a slot that belongs to another
       // user isn't its to write.
@@ -1098,6 +1130,25 @@ export default class DataLayer {
     }
 
     return true;
+  }
+
+  // Marks the given rows, as Deltas.apply answers them, filed in a tab with no place, refilled when
+  // they are of a lazy type (see LocalDatabase.markRefilled). Nothing says yet which rebuild the place
+  // to come names, so any of them can be from before it. Not before the store is read, whose place
+  // says it (see LocalDatabase.restore).
+  static #markFiledRefilled(rowKeys) {
+    if (!$.isStoreRestored) {
+      return;
+    }
+
+    for (const rowKey of rowKeys) {
+      const separator = rowKey.indexOf(" ");
+      const type = rowKey.slice(0, separator);
+
+      if (LocalDatabase.isLazyType(type)) {
+        LocalDatabase.markRefilled(type, rowKey.slice(separator + 1));
+      }
+    }
   }
 
   // Holds no pair, and writes wait for the one the next handshake hands (see takeHandshake).
@@ -1421,6 +1472,12 @@ export default class DataLayer {
     return SyncStream.laggingCookie;
   }
 
+  // Whether the server refused this tab's pair, and writes wait for a handshake to bring one to
+  // switch to (see Replica.requestFresh).
+  static awaitsFreshPair() {
+    return Replica.awaitingFresh;
+  }
+
   // Whether this tab followed a change of user and waits for a handshake to bring the new user's
   // pair: it dropped the previous user's, so it has none to show (see replicaToReplace).
   static awaitsPair() {
@@ -1472,6 +1529,12 @@ export default class DataLayer {
   // What a tab does with what its restore took up, at its first visit and after moving to another
   // user's group (see #moveGroup).
   static #resume(resumed) {
+    // Nothing says which rebuild the pages mounted so far are to be judged by, as for one mounted
+    // later with no place (see #markFiledRefilled). Before the tab that leads is told of the rows.
+    if (resumed.cursor === null) {
+      LocalDatabase.markCarriedRefilled();
+    }
+
     Batches.resumeFrom(resumed.seq);
     Batches.adopt(resumed.batches);
 
@@ -1494,6 +1557,9 @@ export default class DataLayer {
     // Tabs.sends), so an action the mount ran flushed nothing, and the stream opens only after
     // this. Without it these batches would wait for the user to do something.
     Batches.flush();
+
+    // And the sender of what older bundles left queued for this user.
+    OldDatabases.drain();
   }
 
   // A page is about to be mounted from its snapshot, with the last ready answers the snapshot saved,
@@ -1584,8 +1650,12 @@ export default class DataLayer {
 
   // The one signal that actually means the network is worth trying again. A batch whose send got
   // no answer is still pending, and this is what wakes the queue that stopped behind it.
+  //
+  // The handshake before it can have brought the pair a batch of an old database waits for, so this
+  // wakes their sender too.
   static streamOpened() {
     Batches.flush();
+    OldDatabases.drain();
   }
 
   // A batch whose tab closed before saying it filed one has nothing to wake the sender, so with
@@ -1593,12 +1663,16 @@ export default class DataLayer {
   // already has, and it stops while offline, where there is nothing to send to anyway.
   //
   // Only with an empty queue, so a beat can never send a batch a second time. A queue holding one
-  // may be sending it, waiting out a retry's backoff, holding it for a stopped tab, or stopped by
-  // a send that raised.
+  // may be sending it, waiting out a retry's backoff, holding it (see SyncStream.holdsWrites), or
+  // stopped by a send that raised.
   static streamBeat() {
     if (Batches.pendingCount() === 0) {
       Batches.flush();
     }
+
+    // Whatever the own queue holds, as it says nothing about the old databases. A run of theirs
+    // never starts beside another, so a beat can't send a batch of theirs twice either.
+    OldDatabases.beat();
   }
 
   // Takes up the identity a stream handshake brought, if this tab asked for one, and wakes the

@@ -6,6 +6,7 @@ import ComponentRegistry from "./component_registry.mjs";
 import LocalDatabase from "./local_database.mjs";
 import QuerySpelling from "./query_spelling.mjs";
 import Serializer from "./serializer.mjs";
+import SyncStream from "./sync_stream.mjs";
 import Tabs from "./tabs.mjs";
 import Type from "./type.mjs";
 
@@ -256,9 +257,9 @@ export default class LazyQueries {
   // Takes what another tab of the group this tab leads keeps open now, as [key, {args, field, module,
   // size}], and the rows its pages carried, as LocalDatabase.records gives them. A key it didn't
   // keep open before that the session answered already is answered from here, and any when the tab
-  // asks anew. A row that the session keeps current already is handed back as it stands. Answers
-  // whether the tab is a new one.
-  static takeTab(tab, queries, records, anew = false) {
+  // asks anew. A row that the session keeps current already is handed back as it stands. The given
+  // rebuild seq is that of the place the tab held, 0 for none. Answers whether the tab is a new one.
+  static takeTab(tab, queries, records, anew = false, rebuildSeq = 0) {
     const before = $.#others.get(tab);
     const after = new Map(queries);
 
@@ -276,7 +277,7 @@ export default class LazyQueries {
       }
     }
 
-    $.#takeRows(records);
+    $.#takeRows(records, rebuildSeq);
     $.#closeLeft(before ?? new Map());
     $.#send();
 
@@ -978,8 +979,16 @@ export default class LazyQueries {
   // tab's own. A row held here already stays as it is. One the session keeps current is handed back,
   // since nothing else would tell it to that tab: the session knows the client to hold it. One an
   // earlier session vouched for can be older than that tab's, so it waits for this one's word.
-  static #takeRows(records) {
+  //
+  // A tab of an earlier rebuild than this one's (see LocalDatabase.rebuildSeqOf) can have sent them
+  // before it heard of the rebuild, and with no place here the fill under way can be one. So they
+  // are presented with no number, as the ones that tab marked refilled are.
+  static #takeRows(records, rebuildSeq) {
     const current = [];
+
+    const isBehind =
+      SyncStream.syncCursor === null ||
+      rebuildSeq < LocalDatabase.rebuildSeqOf(SyncStream.syncCursor);
 
     for (const record of records) {
       const {id, type} = record;
@@ -992,12 +1001,17 @@ export default class LazyQueries {
         $.#fileRecord(record);
         LocalDatabase.markCarried(type, id);
 
-        if (record.refilled) {
+        if (record.refilled || isBehind) {
           LocalDatabase.markRefilled(type, id);
         }
 
         $.#carriedDue = true;
-      } else if (!LocalDatabase.isCarried(type, id)) {
+      } else if (LocalDatabase.isCarried(type, id)) {
+        // The row held can be the one that tab handed over before it marked it.
+        if (record.refilled) {
+          LocalDatabase.markRefilled(type, id);
+        }
+      } else {
         const rowKey = `${type} ${id}`;
 
         if ($.#token === null || $.#unverified.has(rowKey)) {

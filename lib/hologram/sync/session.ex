@@ -138,6 +138,10 @@ defmodule Hologram.Sync.Session do
   a type added since, and one filled under another model holds rows a migration may have changed
   since.
 
+  `:rebuild_seq` is the number of the last rebuild of its local database the client has done (see
+  `Hologram.Sync.Rebuild.seq/0`), 0 for none, taken where the session is started and stamped on
+  every place beside the types hash.
+
   `:replica_id` is the browser's own copy of the data, when the client presented one this stream
   could vouch for - it is what tells this session's frames which of the effects they carry are
   that browser's own doing. Absent for a client that presented none, and then no frame names a
@@ -167,7 +171,7 @@ defmodule Hologram.Sync.Session do
   passed over: the fill holds it, and its rows can be older than the fill's.
 
   `:read_gap` reads what a returning client missed - absent for one arriving with nothing, in which
-  case every row it may see is sent. It answers what `Hologram.Sync.Catchup.gap/4` answers: the
+  case every row it may see is sent. It answers what `Hologram.Sync.Catchup.gap/5` answers: the
   effects since the client's place, or why it has to be sent everything again. Given the effects,
   the client keeps what it already holds and is told what the gap changed of it. Given a reason,
   the client is sent `{:sync_refill, session, reason}`, the session tells nothing more, and it
@@ -285,6 +289,7 @@ defmodule Hologram.Sync.Session do
       read_applied_seq: Keyword.get(opts, :read_applied_seq, &Record.highest_confirmed_seq/1),
       read_part: Keyword.get(opts, :read_part, &Live.part/6),
       read_query: Keyword.get(opts, :read_query, &Subscription.read/3),
+      rebuild_seq: Keyword.fetch!(opts, :rebuild_seq),
       replica_id: Keyword.get(opts, :replica_id),
       # The numbers of the client's requests that others it made were taken in place of, the highest
       # ones first, up to a limit (see `Hologram.Sync.Request.replaced/1`).
@@ -1672,7 +1677,13 @@ defmodule Hologram.Sync.Session do
   defp cursor(state) do
     case {holds_a_whole_pot?(state), state.place} do
       {true, {_seq, _tx, _at} = place} ->
-        Cursor.encode(place, state.log_id, state.policy_hash, state.types_hash)
+        Cursor.encode(
+          place,
+          state.log_id,
+          state.policy_hash,
+          state.types_hash,
+          state.rebuild_seq
+        )
 
       _no_place ->
         nil

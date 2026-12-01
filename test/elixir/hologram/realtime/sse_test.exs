@@ -539,7 +539,13 @@ defmodule Hologram.Realtime.SSETest do
     @types_hash "00112233445566778899aabbccddeeff"
 
     defp sync_start(cursor) do
-      %{cursor: cursor, cursor_hash: @cursor_hash, rules: nil, types_hash: @types_hash}
+      %{
+        cursor: cursor,
+        cursor_hash: @cursor_hash,
+        rebuild_seq: 4,
+        rules: nil,
+        types_hash: @types_hash
+      }
     end
 
     defp connection do
@@ -552,6 +558,12 @@ defmodule Hologram.Realtime.SSETest do
 
       assert opts[:types_hash] == @types_hash
       assert opts[:policy_hash] == @cursor_hash
+    end
+
+    test "hands the session the rebuild the start read decided" do
+      opts = sync_session_opts(nil, MyApp.Page, sync_start(nil), connection())
+
+      assert opts[:rebuild_seq] == 4
     end
 
     test "hands no gap reader to a client arriving with nothing" do

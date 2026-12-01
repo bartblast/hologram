@@ -24,6 +24,7 @@ defmodule Hologram.Realtime.SSE do
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Handshake, as: SyncHandshake
+  alias Hologram.Sync.Rebuild
   alias Hologram.Sync.Request, as: SyncRequest
   alias Hologram.Sync.Rules
   alias Hologram.Sync.Session, as: SyncSession
@@ -666,16 +667,24 @@ defmodule Hologram.Realtime.SSE do
 
     resumes = resume? and cursor != nil
 
+    # Read once, so the door and the places name the same number.
+    rebuild_seq = Rebuild.seq()
+
     {check_refused?, resync_reason} =
-      if resumes, do: check_place(cursor, cursor_hash, types_hash), else: {false, nil}
+      if resumes,
+        do: check_place(cursor, cursor_hash, types_hash, rebuild_seq),
+        else: {false, nil}
+
+    resumed_cursor = if resumes and resync_reason == nil, do: cursor
 
     # Only whether the client resumes at all, from where, and whether the pool turned the check away
     # travels on: the session reads the gap for itself, once its turn comes.
     start = %{
       check_refused?: check_refused?,
-      cursor: if(resumes and resync_reason == nil, do: cursor),
+      cursor: resumed_cursor,
       cursor_hash: cursor_hash,
       lens: serving.lens,
+      rebuild_seq: start_rebuild_seq(resumed_cursor, rebuild_seq),
       resync_reason: resync_reason,
       rules: rules,
       synced_types: serving.types,
@@ -687,6 +696,20 @@ defmodule Hologram.Realtime.SSE do
       else: :rules_changed
   rescue
     StaleModelError -> :held
+  end
+
+  # The number of the last rebuild the places the session hands over name: the node's, or the one
+  # the client resumes with when it's higher. Two nodes of one deploy can hold different numbers, and
+  # naming the lower one would rebuild a browser each time it moves from one node to the other. A
+  # client that's filled again, or whose cursor can't be read and so will be, has done the node's.
+  defp start_rebuild_seq(resumed_cursor, node_seq) do
+    case Cursor.decode(resumed_cursor) do
+      {:ok, _place, _log_id, _policy_hash, _types_hash, rebuild_seq} ->
+        max(rebuild_seq, node_seq)
+
+      :error ->
+        node_seq
+    end
   end
 
   # Whether the rules are still the ones the start was read under, both by the hash the client
@@ -717,7 +740,13 @@ defmodule Hologram.Realtime.SSE do
     cursor = start.cursor
     cursor_hash = start.cursor_hash
     types_hash = start.types_hash
-    read_gap = cursor && fn -> Catchup.gap(cursor, user_id, cursor_hash, types_hash) end
+
+    # The higher of the cursor's number and the node's (see `read_sync_start/6`), which a cursor is
+    # below only when it's below the node's.
+    rebuild_seq = start.rebuild_seq
+
+    read_gap =
+      cursor && fn -> Catchup.gap(cursor, user_id, cursor_hash, types_hash, rebuild_seq) end
 
     [
       actor_user_id: user_id,
@@ -727,6 +756,7 @@ defmodule Hologram.Realtime.SSE do
       page: page,
       policy_hash: cursor_hash,
       read_gap: read_gap,
+      rebuild_seq: rebuild_seq,
       replica_id: connection.replica_id,
       synced_types: start[:synced_types],
       types_hash: types_hash
@@ -1271,7 +1301,7 @@ defmodule Hologram.Realtime.SSE do
   # way a first arrival is. Deciding it here rather than in the session puts the answer beside the
   # reload notice it stands next to, both sent before the session's first frame.
   #
-  # Asked without reading what the client missed (see `Hologram.Sync.Catchup.check/3`): a wave of
+  # Asked without reading what the client missed (see `Hologram.Sync.Catchup.check/4`): a wave of
   # clients coming back after a deploy asks this once each, all at once, before any of them waits
   # its turn to be caught up. A few indexed statements, so on the app's own pool rather than
   # queued behind the fills and catch-ups on sync's.
@@ -1284,8 +1314,8 @@ defmodule Hologram.Realtime.SSE do
   # answers the same doors, and has the stream fill it again from nothing when it can't be caught up.
   # A pool that's down exits rather than raises, and stays a crash: it is the supervisor's to
   # restart, where an overloaded pool is a moment to wait out.
-  defp check_place(cursor, cursor_hash, types_hash) do
-    case Catchup.check(cursor, cursor_hash, types_hash) do
+  defp check_place(cursor, cursor_hash, types_hash, rebuild_seq) do
+    case Catchup.check(cursor, cursor_hash, types_hash, rebuild_seq) do
       :ok -> {false, nil}
       {:full_resync, reason} -> {false, reason}
     end

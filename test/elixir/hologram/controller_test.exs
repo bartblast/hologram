@@ -611,6 +611,7 @@ defmodule Hologram.ControllerTest do
           sync_lazy_keys: %{"{\"entity\":\"MyApp.Post\"}" => ["p1"]},
           sync_log_id: "0123456789abcdef0123456789abcdef",
           sync_point: "9007199254740993",
+          sync_rebuild_seq: 3,
           sync_rows: %{"posts" => []}
         },
         page_digest: "abcdef1234567890",
@@ -655,6 +656,7 @@ defmodule Hologram.ControllerTest do
                :syncLazyKeys,
                :syncLogId,
                :syncPoint,
+               :syncRebuildSeq,
                :syncRows
              ]
     end
@@ -713,6 +715,7 @@ defmodule Hologram.ControllerTest do
       assert decoded["syncLazyKeys"] == %{~S|{"entity":"MyApp.Post"}| => ["p1"]}
       assert decoded["syncLogId"] == "0123456789abcdef0123456789abcdef"
       assert decoded["syncPoint"] == "9007199254740993"
+      assert decoded["syncRebuildSeq"] == 3
       assert decoded["syncRows"] == %{"posts" => []}
     end
   end
@@ -731,6 +734,7 @@ defmodule Hologram.ControllerTest do
           sync_lazy_keys: %{"{\"entity\":\"MyApp.Post\"}" => ["p1"]},
           sync_log_id: "0123456789abcdef0123456789abcdef",
           sync_point: "9007199254740993",
+          sync_rebuild_seq: 3,
           sync_rows: %{"posts" => []}
         },
         page_digest: "abcdef1234567890",
@@ -799,6 +803,7 @@ defmodule Hologram.ControllerTest do
       assert decoded["syncLazyKeys"] == %{~S|{"entity":"MyApp.Post"}| => ["p1"]}
       assert decoded["syncLogId"] == "0123456789abcdef0123456789abcdef"
       assert decoded["syncPoint"] == "9007199254740993"
+      assert decoded["syncRebuildSeq"] == 3
       assert decoded["syncRows"] == %{"posts" => []}
     end
 
@@ -868,6 +873,7 @@ defmodule Hologram.ControllerTest do
                :syncLazyKeys,
                :syncLogId,
                :syncPoint,
+               :syncRebuildSeq,
                :syncRows,
                :tree,
                :type

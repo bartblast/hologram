@@ -32,6 +32,7 @@ import ManuallyPortedElixirHologramEntity from "../../assets/js/elixir/hologram/
 import ManuallyPortedElixirHologramJob from "../../assets/js/elixir/hologram/job.mjs";
 import ManuallyPortedElixirHologramQueryStage from "../../assets/js/elixir/hologram/query/stage.mjs";
 import Model from "../../assets/js/model.mjs";
+import OldDatabases from "../../assets/js/old_databases.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import QueryCheck from "../../assets/js/query_check.mjs";
 import QueryKernel from "../../assets/js/query_kernel.mjs";
@@ -155,7 +156,7 @@ describe("DataLayer", () => {
       const visitPages = (term) => {
         const key = `MyApp.Tasks/total/${QuerySpelling.spell(term)}`;
 
-        sinon.stub(Deltas, "apply");
+        sinon.stub(Deltas, "apply").returns(new Set());
 
         DataLayer.ingestMountData({
           actorUserId: null,
@@ -1766,6 +1767,18 @@ describe("DataLayer", () => {
       sinon.assert.notCalled(joining);
     });
 
+    // The page doesn't wait for other bundles' databases.
+    it("takes up the clocks of other bundles' databases without waiting", async () => {
+      const observing = sinon
+        .stub(Durability, "observeOldClocks")
+        .returns(new Promise(() => {}));
+
+      await DataLayer.boot(identity());
+
+      sinon.assert.calledOnceWithExactly(observing);
+      assert.isTrue(observing.calledAfter(loading));
+    });
+
     // The store opened, the group was joined, and then the read failed: nothing is left to share,
     // so the tab leads itself as it would had the open failed.
     it("leaves the group when the store could not be read", async () => {
@@ -2271,7 +2284,18 @@ describe("DataLayer", () => {
       assert.isFalse(DataLayer.holdsUnsentWrites());
     });
 
-    it("is false for a tab stopped over its model", () => {
+    it("is true for a tab stopped over its model, which still sends", () => {
+      SyncStream.holdsWrites.callThrough();
+      SyncStream.stopReason = "model_hash";
+
+      try {
+        assert.isTrue(DataLayer.holdsUnsentWrites());
+      } finally {
+        SyncStream.stopReason = null;
+      }
+    });
+
+    it("is false for a tab that holds its writes", () => {
       SyncStream.holdsWrites.returns(true);
 
       assert.isFalse(DataLayer.holdsUnsentWrites());
@@ -2305,7 +2329,7 @@ describe("DataLayer", () => {
     let originalPeriod;
 
     beforeEach(() => {
-      applying = sinon.stub(Deltas, "apply");
+      applying = sinon.stub(Deltas, "apply").returns(new Set());
 
       originalPeriod = IdentityTracker.period;
       IdentityTracker.period = null;
@@ -2384,17 +2408,18 @@ describe("DataLayer", () => {
       assert.equal(LocalDatabase.queryState('{"a":1}'), "carried");
     });
 
-    it("notes the point the page's render read at, with the log it is in", () => {
+    it("notes the point the page's render read at, with the log it is in and its node's rebuild seq", () => {
       const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
 
       DataLayer.ingestMountData({
         actorUserId: null,
         syncLogId: "log-1",
         syncPoint: "42",
+        syncRebuildSeq: 3,
         syncRows: {},
       });
 
-      sinon.assert.calledOnceWithExactly(noting, "42", "log-1");
+      sinon.assert.calledOnceWithExactly(noting, "42", "log-1", 3);
       sinon.assert.callOrder(noting, applying);
     });
 
@@ -2403,7 +2428,178 @@ describe("DataLayer", () => {
 
       DataLayer.ingestMountData({actorUserId: null, syncRows: {}});
 
-      sinon.assert.calledOnceWithExactly(noting, null, null);
+      sinon.assert.calledOnceWithExactly(noting, null, null, 0);
+    });
+
+    describe("a page rendered before a rebuild", () => {
+      const key = "MyApp.Counting/count/";
+      const rows = {put_entity: {"MyApp.Task": [{id: "t1"}]}};
+
+      let originalCursor;
+
+      beforeEach(() => {
+        originalCursor = SyncStream.syncCursor;
+      });
+
+      afterEach(() => {
+        SyncStream.syncCursor = originalCursor;
+      });
+
+      const mount = (cursor, syncRebuildSeq) => {
+        SyncStream.syncCursor = cursor;
+
+        DataLayer.ingestMountData({
+          actorEntityId: "u1",
+          actorUserId: "u1",
+          syncCountTypes: {[key]: ["MyApp.Task"]},
+          syncCounts: {[key]: 3},
+          syncLogId: "log-1",
+          syncPoint: "42",
+          syncRebuildSeq,
+          syncRows: rows,
+        });
+      };
+
+      const rebuilt = "12.7.1700000000000000.log-1.p0.t0.2";
+      const neverRebuilt = "12.7.1700000000000000.log-1.p0.t0";
+
+      for (const [name, seq] of [
+        ["lower than the held place's", 1],
+        ["missing", undefined],
+      ]) {
+        it(`files no rows and no counts of a page whose seq is ${name}`, () => {
+          const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
+
+          mount(rebuilt, seq);
+
+          sinon.assert.notCalled(applying);
+          sinon.assert.notCalled(noting);
+          assert.deepStrictEqual(LocalDatabase.syncCounts, {});
+          assert.deepStrictEqual(LocalDatabase.syncCountTypes, {});
+
+          // Who the page is for is the session's, which no rebuild repairs.
+          assert.equal(LocalDatabase.actorEntityId, "u1");
+          assert.equal(LocalDatabase.actorUserId, "u1");
+        });
+      }
+
+      for (const [name, cursor, seq] of [
+        ["equal to the held place's", rebuilt, 2],
+        ["higher than the held place's", rebuilt, 3],
+        ["0, with a place of no rebuild held", neverRebuilt, 0],
+        ["0, with no place held", null, 0],
+      ]) {
+        it(`files the rows and the counts of a page whose seq is ${name}`, () => {
+          mount(cursor, seq);
+
+          sinon.assert.calledOnceWithExactly(applying, rows, {
+            insertOnly: true,
+            logId: "log-1",
+          });
+
+          assert.deepStrictEqual(LocalDatabase.syncCounts, {[key]: 3});
+        });
+      }
+    });
+
+    // Nothing says yet which rebuild the place to come names.
+    describe("the lazy rows of a page", () => {
+      const PROJECT = "MyApp.Project";
+      const TASK = "MyApp.Task";
+
+      const mount = () =>
+        DataLayer.ingestMountData({
+          actorUserId: null,
+          syncLogId: "log-1",
+          syncPoint: "42",
+          syncRebuildSeq: 1,
+          syncRows: {
+            put_entity: {
+              [PROJECT]: [{id: "p1"}],
+              [TASK]: [{id: "t_held"}, {id: "t_page", server_updated_seq: 5}],
+            },
+          },
+        });
+
+      const refilled = () =>
+        [
+          [PROJECT, "p1"],
+          [TASK, "t_held"],
+          [TASK, "t_page"],
+        ]
+          .filter(([type, id]) => LocalDatabase.isRefilled(type, id))
+          .map(([_type, id]) => id);
+
+      beforeEach(() => {
+        applying.restore();
+
+        const definition = {
+          attributes: {id: "id", server_updated_seq: "integer"},
+          relationships: {},
+          serverOnly: [],
+        };
+
+        globalThis.Hologram.sync = {
+          lazyTypes: [TASK],
+          model: {[PROJECT]: definition, [TASK]: definition},
+        };
+
+        Model.reset();
+        LocalDatabase.reset();
+
+        DataLayer.isStoreRestored = true;
+        SyncStream.syncCursor = null;
+      });
+
+      afterEach(() => {
+        DataLayer.isStoreRestored = false;
+        SyncStream.syncCursor = null;
+
+        LocalDatabase.reset();
+        delete globalThis.Hologram.sync;
+        Model.reset();
+      });
+
+      it("are presented with no number when filed during a first fill", () => {
+        LocalDatabase.putRow(TASK, {id: "t_held"});
+        LocalDatabase.markCarried(TASK, "t_held");
+
+        mount();
+
+        assert.deepStrictEqual(refilled(), ["t_page"]);
+        assert.isNull(LocalDatabase.presentedSeq(TASK, "t_page"));
+      });
+
+      it("are presented with no number when filed during a refill", () => {
+        // The session vouched for the held row since the refill began, and a write was promoted
+        // onto it, which marks it carried again.
+        LocalDatabase.putRow(TASK, {id: "t_held"});
+        LocalDatabase.beginRefill();
+        LocalDatabase.unmarkCarried(TASK, "t_held");
+        LocalDatabase.markCarried(TASK, "t_held");
+
+        mount();
+
+        assert.deepStrictEqual(refilled(), ["t_page"]);
+      });
+
+      it("keep their numbers before the store is read", () => {
+        DataLayer.isStoreRestored = false;
+
+        mount();
+
+        assert.deepStrictEqual(refilled(), []);
+        assert.equal(LocalDatabase.presentedSeq(TASK, "t_page"), "5");
+      });
+
+      it("keep their numbers in a tab that holds a place", () => {
+        SyncStream.syncCursor = "12.7.1700000000000000.log-1.p0.t0.1";
+
+        mount();
+
+        assert.deepStrictEqual(refilled(), []);
+        assert.equal(LocalDatabase.presentedSeq(TASK, "t_page"), "5");
+      });
     });
 
     describe("the log the page names", () => {
@@ -2819,7 +3015,7 @@ describe("DataLayer", () => {
       reconnecting = sinon.stub(Sse, "reconnect");
 
       // A follow to another user starts the tab over.
-      sinon.stub(Deltas, "apply");
+      sinon.stub(Deltas, "apply").returns(new Set());
       sinon.stub(SyncStream, "scheduleRender");
 
       IdentityTracker.init("1.tag-1");
@@ -3265,7 +3461,7 @@ describe("DataLayer", () => {
       });
 
       it("takes in the new user's own row", () => {
-        const applying = sinon.stub(Deltas, "apply");
+        const applying = sinon.stub(Deltas, "apply").returns(new Set());
         const userRow = {put_entity: {"MyApp.User": [{id: "entity-2"}]}};
 
         followToSecondUser({userRow});
@@ -3275,6 +3471,32 @@ describe("DataLayer", () => {
           logId: null,
         });
       });
+
+      for (const [title, isStoreRestored] of [
+        ["presents the new user's row of a lazy type with no number", true],
+        ["leaves that row to the store read when it comes", false],
+      ]) {
+        it(title, () => {
+          globalThis.Hologram.sync.lazyTypes = [TASK];
+          DataLayer.isStoreRestored = isStoreRestored;
+
+          try {
+            followToSecondUser({
+              logId: "log-1",
+              userRow: {put_entity: {[TASK]: [{id: "entity-2"}]}},
+            });
+
+            assert.isNotNull(LocalDatabase.baseRow(TASK, "entity-2"));
+
+            assert.equal(
+              LocalDatabase.isRefilled(TASK, "entity-2"),
+              isStoreRestored,
+            );
+          } finally {
+            DataLayer.isStoreRestored = false;
+          }
+        });
+      }
 
       describe("the log the user row's message names", () => {
         const userRow = {
@@ -3621,6 +3843,18 @@ describe("DataLayer", () => {
           sinon.assert.calledOnce(flushing);
 
           assert.equal(SyncStream.syncCursor, "place-2");
+        });
+
+        it("wakes the sender of the old databases once it has moved", async () => {
+          const draining = sinon.stub(OldDatabases, "drain");
+
+          followToSecondUser();
+          sinon.assert.notCalled(draining);
+
+          await settle();
+
+          sinon.assert.calledOnceWithExactly(draining);
+          assert.isTrue(draining.calledAfter(readying));
         });
 
         // A store of another user's gives no place, and the tab readies as one that read it.
@@ -4078,7 +4312,7 @@ describe("DataLayer", () => {
           syncRows: {},
         });
 
-        sinon.assert.calledOnceWithExactly(noting, "42", "log-1");
+        sinon.assert.calledOnceWithExactly(noting, "42", "log-1", 0);
         sinon.assert.callOrder(resetting, noting);
       });
 
@@ -4264,7 +4498,7 @@ describe("DataLayer", () => {
       LocalDatabase.putRow(TASK, {id: "t1", title: "the first user's"});
       SyncStream.followedTag = "1.tag-1";
 
-      applying = sinon.stub(Deltas, "apply");
+      applying = sinon.stub(Deltas, "apply").returns(new Set());
       reconnecting = sinon.stub(Sse, "reconnect");
       sinon.stub(SyncStream, "scheduleRender");
     });
@@ -4739,6 +4973,14 @@ describe("DataLayer", () => {
         });
       });
 
+      it("can be taken as a spare", () => {
+        Replica.adopt({id: "replica-1", token: "token-1"});
+
+        DataLayer.takeHandshake(answer());
+
+        assert.deepStrictEqual(Replica.takeSpare(), pair);
+      });
+
       it("is taken up by a tab in no group that holds none", () => {
         DataLayer.takeHandshake(answer());
 
@@ -4949,7 +5191,7 @@ describe("DataLayer", () => {
       LocalDatabase.carryCounts({[key]: 42}, {[key]: [TASK]});
       answer();
 
-      sinon.stub(Deltas, "apply");
+      sinon.stub(Deltas, "apply").returns(new Set());
       DataLayer.ingestMountData({actorUserId: null, syncRows: {}});
 
       assert.deepStrictEqual(DataLayer.pageCounts(), []);
@@ -4971,7 +5213,7 @@ describe("DataLayer", () => {
     });
 
     it("gives the counts the page arrived with before its first render", () => {
-      sinon.stub(Deltas, "apply");
+      sinon.stub(Deltas, "apply").returns(new Set());
 
       DataLayer.ingestMountData({
         actorUserId: null,
@@ -5058,7 +5300,7 @@ describe("DataLayer", () => {
       it("lets them go at the next page's mount data", () => {
         DataLayer.restoreCounts([[key, 42, [TASK]]]);
 
-        sinon.stub(Deltas, "apply");
+        sinon.stub(Deltas, "apply").returns(new Set());
         DataLayer.ingestMountData({actorUserId: null, syncRows: {}});
 
         assert.deepStrictEqual(DataLayer.pageCounts(), []);
@@ -5504,6 +5746,19 @@ describe("DataLayer", () => {
       assert.isTrue(flushing.calledAfter(adopting));
     });
 
+    it("wakes the sender of the old databases once the tab is ready", () => {
+      const draining = sinon.stub(OldDatabases, "drain");
+
+      sinon
+        .stub(Durability, "restore")
+        .returns({batches: [], cursor: null, seq: 1});
+
+      DataLayer.restore();
+
+      sinon.assert.calledOnceWithExactly(draining);
+      assert.isTrue(draining.calledAfter(readying));
+    });
+
     it("takes up the store as one that leads from its place when it led from the join", () => {
       const restoring = sinon.stub(Durability, "restore").returns(null);
 
@@ -5547,6 +5802,40 @@ describe("DataLayer", () => {
 
       sinon.assert.calledOnce(restoring);
     });
+
+    for (const [title, cursor, refilled] of [
+      ["with no number when it took up no place", null, true],
+      ["with their numbers when it took up one", "Nzc4LjA", false],
+    ]) {
+      it(`presents the lazy rows of the page ${title}`, () => {
+        const originalSync = globalThis.Hologram.sync;
+
+        globalThis.Hologram.sync = {lazyTypes: ["MyApp.Task"], model: {}};
+
+        LocalDatabase.reset();
+        LocalDatabase.putRow("MyApp.Task", {id: "t1"});
+        LocalDatabase.markCarried("MyApp.Task", "t1");
+
+        sinon
+          .stub(Durability, "restore")
+          .returns({batches: [], cursor, seq: 0, tookRows: true});
+
+        let wasRefilled;
+
+        readying.callsFake(() => {
+          wasRefilled = LocalDatabase.isRefilled("MyApp.Task", "t1");
+        });
+
+        try {
+          DataLayer.restore();
+
+          assert.equal(wasRefilled, refilled);
+        } finally {
+          LocalDatabase.reset();
+          globalThis.Hologram.sync = originalSync;
+        }
+      });
+    }
 
     // A row taken up can hold the writes the store says have landed, and one refused doesn't.
     it("takes the landed marks of the stored batches with rows it takes up, before it says it is ready", () => {
@@ -6287,6 +6576,16 @@ describe("DataLayer", () => {
 
       sinon.assert.calledOnceWithExactly(flushing);
     });
+
+    it("wakes the sender of the old databases", () => {
+      sinon.stub(Batches, "flush");
+
+      const draining = sinon.stub(OldDatabases, "drain");
+
+      DataLayer.streamOpened();
+
+      sinon.assert.calledOnceWithExactly(draining);
+    });
   });
 
   describe("streamBeat()", () => {
@@ -6310,6 +6609,18 @@ describe("DataLayer", () => {
       DataLayer.streamBeat();
 
       sinon.assert.notCalled(flushing);
+    });
+
+    it("counts the beat for the old databases, whatever the queue holds", () => {
+      const beating = sinon.stub(OldDatabases, "beat");
+
+      sinon.stub(Batches, "flush");
+      sinon.stub(Batches, "pendingCount").onFirstCall().returns(0).returns(1);
+
+      DataLayer.streamBeat();
+      DataLayer.streamBeat();
+
+      sinon.assert.calledTwice(beating);
     });
   });
 });

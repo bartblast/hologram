@@ -17,6 +17,9 @@ export default class Replica {
   // The pair last offered, by the page or a handshake, held whether or not it is the one in use.
   static fresh = null;
 
+  // Whether the fresh pair is one a handshake minted for this tab, never put in use (see takeSpare).
+  static freshIsSpare = false;
+
   static id = null;
 
   // The user the pair in use was taken up for, once this document's restore has said (see
@@ -24,6 +27,9 @@ export default class Replica {
   static owner = undefined;
 
   static token = null;
+
+  // Whether this tab is waiting for a handshake to bring a fresh pair (see requestFresh).
+  static awaitingFresh = false;
 
   // Whether this tab is waiting for the server to mint it a pair of its own (see requestMint).
   static awaitingMint = false;
@@ -36,6 +42,10 @@ export default class Replica {
   static mintRefused = false;
 
   static adopt(replica) {
+    if (replica.id === Replica.fresh?.id) {
+      Replica.freshIsSpare = false;
+    }
+
     Replica.id = replica.id;
     Replica.token = replica.token;
   }
@@ -43,6 +53,13 @@ export default class Replica {
   // The pair in use, as one value - what gets written down, and what a batch presents.
   static current() {
     return {id: Replica.id, token: Replica.token};
+  }
+
+  // Keeps the pair a handshake minted for this tab as the fresh one (see DataLayer.takeHandshake).
+  static keepFresh(replica) {
+    Replica.awaitingFresh = false;
+    Replica.fresh = {id: replica.id, token: replica.token};
+    Replica.freshIsSpare = true;
   }
 
   // What the page hands over. Taken into use only when nothing is in use yet, which is a browser
@@ -53,6 +70,7 @@ export default class Replica {
   // "an absent identity is null" true here rather than leaving undefined to travel.
   static offer(replica) {
     Replica.fresh = {id: replica.id ?? null, token: replica.token ?? null};
+    Replica.freshIsSpare = false;
 
     if (Replica.id === null) {
       Replica.adopt(Replica.fresh);
@@ -70,6 +88,12 @@ export default class Replica {
     Replica.adopt(Replica.fresh);
 
     return true;
+  }
+
+  // Says that the pair in use was refused with none to switch to, so that a handshake that never
+  // answers is given up on (see Sse.connect). The next one that answers brings the pair.
+  static requestFresh() {
+    Replica.awaitingFresh = true;
   }
 
   // Asks for a pair no other tab can hold, for a tab that counts its batches in memory. The pair in
@@ -96,6 +120,23 @@ export default class Replica {
     Replica.adopt(replica);
 
     return true;
+  }
+
+  // Hands over a pair to number batches under apart from the pair in use, or null when there's none.
+  // Only a pair a handshake minted for this tab, and never one put in use, since numbers may be spent
+  // under it. The page's pair is never one: a browser can serve one cached page to two tabs (see
+  // requestMint). Handed over for good, so refresh() can't switch to it.
+  static takeSpare() {
+    if (!Replica.fresh || !Replica.freshIsSpare) {
+      return null;
+    }
+
+    const spare = Replica.fresh;
+
+    Replica.fresh = null;
+    Replica.freshIsSpare = false;
+
+    return spare;
   }
 
   // The server won't mint for the owner of the pair this tab showed. A stored pair can simply be
@@ -143,8 +184,10 @@ export default class Replica {
   }
 
   static reset() {
+    Replica.awaitingFresh = false;
     Replica.awaitingMint = false;
     Replica.fresh = null;
+    Replica.freshIsSpare = false;
     Replica.id = null;
     Replica.minted = false;
     Replica.mintRefused = false;

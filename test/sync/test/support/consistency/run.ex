@@ -330,8 +330,8 @@ defmodule HologramSyncTests.Consistency.Run do
 
   # A client away until the writers were done has to have been told to start over when its gap
   # outgrew a replay - counted from the place it came back with, in the log as it stands. The
-  # server checks the place's log, rules and types before the gap, so a start over for any reason
-  # answers it.
+  # server checks the place's log, rebuild, rules and types before the gap, so a start over for any
+  # reason answers it.
   @doc false
   # The client's return is the first connect after its cut: nothing reconnects it while it's away,
   # and a reconnect of its own, or the run's last connect, comes later, from a later place. What
@@ -369,7 +369,7 @@ defmodule HologramSyncTests.Consistency.Run do
 
   defp gap_too_large?(%{cursor: cursor}) when is_binary(cursor) do
     case Cursor.decode(cursor) do
-      {:ok, {seq, _tx, _at}, _log_id, _policy_hash, _types_hash} ->
+      {:ok, {seq, _tx, _at}, _log_id, _policy_hash, _types_hash, _rebuild_seq} ->
         limit = Catchup.gap_limit()
         {count, _other_model?} = Oplog.count_after(seq, limit + 1, EntityModel.hash())
 

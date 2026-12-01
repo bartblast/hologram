@@ -8,11 +8,17 @@ defmodule Hologram.Sync.Catchup do
   # what it HOLDS. A client away for five minutes holding forty rows is told about the two that
   # moved, which is why the gap is the routine and the resync is the fallback.
   #
-  # Six doors lead to that fallback, and each is a thing that cannot usefully be answered rather
-  # than a thing that went wrong: a place that cannot be read, a place judged under other rules, a
-  # place filled with other entity types, a place the log no longer holds, a gap too big to be worth
-  # replaying, and a gap spanning a change of model. All of them are decided before a single ROW is
-  # looked at - the effects name which rows to read, and none is read here.
+  # Seven doors lead to that fallback, and each is a thing that cannot usefully be answered rather
+  # than a thing that went wrong: a place that cannot be read, a place from before a rebuild, a
+  # place judged under other rules, a place filled with other entity types, a place the log no
+  # longer holds, a gap too big to be worth replaying, and a gap spanning a change of model. All of
+  # them are decided before a single ROW is looked at - the effects name which rows to read, and
+  # none is read here.
+  #
+  # A rebuild is asked for because the rows clients hold can be wrong, with nothing in the log to
+  # say which (see `Hologram.Sync.Rebuild`). It's asked about first once the place is read: the
+  # client told of it lets go of all it would for any door after it, so whichever of those the place
+  # would have met as well loses nothing.
   #
   # Rules are a change no gap can hold at all: a deploy that narrows or widens who may read a row
   # moves no row and writes no effect, so what the client holds was decided by rules that no longer
@@ -85,7 +91,7 @@ defmodule Hologram.Sync.Catchup do
 
   @doc """
   Returns whether a client coming back with the given cursor can be caught up, answering `:ok`, or
-  why everything must be sent again, answering as `gap/4` does - without reading the gap: the
+  why everything must be sent again, answering as `gap/5` does - without reading the gap: the
   effects are counted rather than read, and the model they were written under is asked about
   rather than compared one by one.
 
@@ -94,10 +100,11 @@ defmodule Hologram.Sync.Catchup do
   deploy pays for this once each, all at once. The session's own read answers again, since the log
   can move in between.
   """
-  @spec check(term, String.t(), String.t()) :: :ok | {:full_resync, atom}
-  def check(cursor, policy_hash, types_hash) do
-    with {:ok, {seq, _tx, _at} = place, log_id, cursor_policy_hash, cursor_types_hash} <-
-           decode_place(cursor),
+  @spec check(term, String.t(), String.t(), non_neg_integer) :: :ok | {:full_resync, atom}
+  def check(cursor, policy_hash, types_hash, rebuild_seq) do
+    with {:ok, {seq, _tx, _at} = place, log_id, cursor_policy_hash, cursor_types_hash,
+          cursor_rebuild_seq} <- decode_place(cursor),
+         :ok <- check_rebuild(cursor_rebuild_seq, rebuild_seq),
          :ok <- check_rules(cursor_policy_hash, policy_hash),
          :ok <- check_types(cursor_types_hash, types_hash),
          :ok <- check_retention(place, log_id) do
@@ -114,9 +121,9 @@ defmodule Hologram.Sync.Catchup do
   @doc """
   Returns the effects written since the given cursor, in seq order and without their payloads (see
   `Hologram.DB.Oplog.read_after/2`) - or why everything must be sent again: a cursor judged under
-  rules other than the given policy hash's (see `Hologram.Policy.cursor_hash/0`), and one filled
-  with entity types other than the given types hash's (see `Hologram.Sync.Cursor.types_hash/4`),
-  among the reasons.
+  rules other than the given policy hash's (see `Hologram.Policy.cursor_hash/0`), one filled with
+  entity types other than the given types hash's (see `Hologram.Sync.Cursor.types_hash/4`), and one
+  naming a rebuild before the given one (see `Hologram.Sync.Rebuild.seq/0`), among the reasons.
 
   What comes back names WHICH rows moved, never what they now hold - the values come from reading
   those rows as they stand. That is what makes the log safe to read as history: its order is not
@@ -128,11 +135,17 @@ defmodule Hologram.Sync.Catchup do
   commit after, so a place past the limit would have a client cut off right then come back past
   changes it never got. Every effect at or below the limit is among the ones returned.
   """
-  @spec gap(term, Hologram.Server.identity_id() | nil, String.t(), String.t()) ::
-          {:ok, list(map)} | {:full_resync, atom}
-  def gap(cursor, _actor_user_id, policy_hash, types_hash) do
-    with {:ok, {seq, _tx, _at} = place, log_id, cursor_policy_hash, cursor_types_hash} <-
-           decode_place(cursor),
+  @spec gap(
+          term,
+          Hologram.Server.identity_id() | nil,
+          String.t(),
+          String.t(),
+          non_neg_integer
+        ) :: {:ok, list(map)} | {:full_resync, atom}
+  def gap(cursor, _actor_user_id, policy_hash, types_hash, rebuild_seq) do
+    with {:ok, {seq, _tx, _at} = place, log_id, cursor_policy_hash, cursor_types_hash,
+          cursor_rebuild_seq} <- decode_place(cursor),
+         :ok <- check_rebuild(cursor_rebuild_seq, rebuild_seq),
          :ok <- check_rules(cursor_policy_hash, policy_hash),
          :ok <- check_types(cursor_types_hash, types_hash),
          :ok <- check_retention(place, log_id) do
@@ -163,6 +176,13 @@ defmodule Hologram.Sync.Catchup do
       {:full_resync, :model_hash}
     end
   end
+
+  # A client can have done a rebuild this node doesn't know of, started by a node that booted after
+  # it, and has done this node's as well.
+  defp check_rebuild(cursor_rebuild_seq, rebuild_seq) when cursor_rebuild_seq < rebuild_seq,
+    do: {:full_resync, :rebuild}
+
+  defp check_rebuild(_cursor_rebuild_seq, _rebuild_seq), do: :ok
 
   # A client judged under other rules is sent everything again like any other resync, so the rows
   # it holds stay on screen until the marker ending the refill takes away the ones the current
@@ -198,11 +218,8 @@ defmodule Hologram.Sync.Catchup do
 
   defp decode_place(cursor) do
     case Cursor.decode(cursor) do
-      {:ok, place, log_id, policy_hash, types_hash} ->
-        {:ok, place, log_id, policy_hash, types_hash}
-
-      :error ->
-        {:full_resync, :cursor}
+      :error -> {:full_resync, :cursor}
+      decoded -> decoded
     end
   end
 

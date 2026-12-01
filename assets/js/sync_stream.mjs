@@ -33,6 +33,13 @@ export default class SyncStream {
   // write goes out under.
   static awaitingPair = false;
 
+  // Whether the server refused a batch of this tab because its history can't place the model this
+  // bundle was built against (see Batches.flush). It would refuse every other batch the same way,
+  // so the tab holds its writes. Kept for the life of the page, like stopReason, but not shared
+  // with the group: a tab that leads after this one asks once for itself, as a server of a rolling
+  // deploy may place a model another one can't.
+  static buildRefused = false;
+
   // The identity tag this tab last followed, so the start-over the server sends for the same change
   // isn't taken as another one.
   static followedTag = null;
@@ -83,7 +90,7 @@ export default class SyncStream {
   // with the stream that delivered it: the listeners are registered again on every new stream,
   // and a place held with them would be dropped exactly when the client needs it to say what it
   // already has. What it is made of is the server's business - it is kept and handed back, and only
-  // the seq at its front is read (see LocalDatabase.restore).
+  // the seq at its front and the rebuild it names are read (see LocalDatabase.restore).
   static syncCursor = null;
 
   // What the client tells the server so it can be kept up to date: the wire format this bundle
@@ -517,8 +524,8 @@ export default class SyncStream {
       //
       // Stopped once, rendered once: a second notice is about the same bundle. Except that the
       // model outranks any other reason. The server checks the protocol first, so a deploy
-      // changing both stops the tab over the protocol - and it is the model that the write
-      // endpoint refuses by, which a refused write then says (see holdsWrites).
+      // changing both stops the tab over the protocol - and a write refused over the model then
+      // says that it changed too. The stop itself holds no writes (see holdsWrites).
       case "sync_reload":
         Logger.debug(`Hologram: bundle behind the server (${frame.reason})`);
 
@@ -562,14 +569,26 @@ export default class SyncStream {
           // until its markers say which go - unless the log they came from is gone, or the place
           // naming it can't be read: a log claimed again numbers its saves from the start. A refill
           // of any other reason that turns out to come from another log says so with its first
-          // frame (see LocalDatabase.enterLog).
-          if (frame.reason === "retention" || frame.reason === "cursor") {
+          // frame (see LocalDatabase.enterLog). A rebuild forgets the point too, since the point or
+          // a number below it can be among what went wrong, and a held number or point would be
+          // kept over the one the refill sends.
+          if (
+            frame.reason === "retention" ||
+            frame.reason === "cursor" ||
+            frame.reason === "rebuild"
+          ) {
             LocalDatabase.forgetFinal();
           }
 
           // Rules changed only where the browser can't see keep their verdict keys, so a held
-          // row's verdicts would go on granting what the server may now refuse.
-          if (frame.reason === "policy_hash") {
+          // row's verdicts would go on granting what the server may now refuse. So can a rebuild's,
+          // which repairs what the server sent, and those of a place that can't be read, since the
+          // server can't tell whether either happened since.
+          if (
+            frame.reason === "policy_hash" ||
+            frame.reason === "cursor" ||
+            frame.reason === "rebuild"
+          ) {
             LocalDatabase.forgetVerdicts();
           }
 
@@ -962,16 +981,17 @@ export default class SyncStream {
     }
   }
 
-  // Whether this tab has to hold its writes: the server would refuse them. That is a stop over the
-  // model rather than the protocol, because the write endpoint compares only the model - under a
-  // protocol stop, writes still land. Or the tab moved to another user and has no pair for them
-  // yet. Any pair it holds after the move ends the wait: the one the store keeps for the new user,
-  // the one the new user's group hands it, or a handshake's. All are the new user's, since the move
-  // dropped the previous user's. Or the session's cookie still names the previous user (see
-  // laggingCookie).
+  // Whether this tab has to hold its writes: the server would refuse them. It refused one already,
+  // because it can't place this bundle's model (see buildRefused). A stop alone says nothing about
+  // that, whatever its reason: the write endpoint doesn't compare protocols, and it translates a
+  // batch of an older model its history places. Or the tab moved to another user and has no pair
+  // for them yet. Any pair it holds after the move ends the wait: the one the store keeps for the
+  // new user, the one the new user's group hands it, or a handshake's. All are the new user's, since
+  // the move dropped the previous user's. Or the session's cookie still names the previous user
+  // (see laggingCookie).
   static holdsWrites() {
     return (
-      $.stopReason === "model_hash" ||
+      $.buildRefused ||
       ($.awaitingPair && Replica.id === null) ||
       $.laggingCookie
     );

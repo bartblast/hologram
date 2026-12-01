@@ -62,6 +62,6 @@ defmodule HologramSyncTests.Consistency.RunTest do
 
     entry
     |> Oplog.place()
-    |> Cursor.encode(Oplog.log_id(), @hash, @hash)
+    |> Cursor.encode(Oplog.log_id(), @hash, @hash, 0)
   end
 end

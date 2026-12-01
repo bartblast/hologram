@@ -85,6 +85,7 @@ describe("SyncStream", () => {
 
     SyncStream.awaitingIdentity = false;
     SyncStream.awaitingPair = false;
+    SyncStream.buildRefused = false;
     SyncStream.followedTag = null;
     SyncStream.heldSync = false;
     SyncStream.renderScheduled = false;
@@ -196,6 +197,68 @@ describe("SyncStream", () => {
       });
 
       assert.notProperty(LocalDatabase.baseRow(TASK, "t2"), "$verdicts");
+    });
+
+    // The reason a place can't be read hides whether the rules changed or a rebuild started since.
+    for (const reason of ["cursor", "rebuild"]) {
+      it(`forgets held verdicts until the refill sends the row again (${reason})`, () => {
+        LocalDatabase.putRow(TASK, {
+          id: "t1",
+          title: "held",
+          $verdicts: {"delete:aa": true},
+        });
+
+        eventSource.listeners.sync_resync({data: resyncFrame(reason)});
+
+        assert.deepStrictEqual(LocalDatabase.baseRow(TASK, "t1"), {
+          id: "t1",
+          title: "held",
+        });
+
+        eventSource.listeners.sync_deltas({
+          data: deltasFrame([
+            {id: "t1", title: "held", $verdicts: {"delete:aa": false}},
+          ]),
+        });
+
+        assert.deepStrictEqual(LocalDatabase.baseRow(TASK, "t1").$verdicts, {
+          "delete:aa": false,
+        });
+      });
+    }
+
+    // The rows a rebuild repairs stay on screen until the markers, and a write this browser made
+    // over one of them is its own.
+    it("keeps the rows until the marker and the pending writes over a rebuild", () => {
+      LocalDatabase.putRow(TASK, {id: "t1", title: "wrong"});
+      LocalDatabase.putRow(TASK, {id: "t2", title: "gone on the server"});
+
+      pending({
+        data: {title: "my own title"},
+        id: "t1",
+        op: "update",
+        stamp: 1,
+        type: TASK,
+      });
+
+      eventSource.listeners.sync_resync({data: resyncFrame("rebuild")});
+
+      assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "wrong");
+
+      assert.equal(
+        LocalDatabase.baseRow(TASK, "t2").title,
+        "gone on the server",
+      );
+
+      eventSource.listeners.sync_deltas({
+        data: deltasFrame([{id: "t1", title: "right"}]),
+      });
+
+      eventSource.listeners.synced({data: syncedFrame()});
+
+      assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "right");
+      assert.isNull(LocalDatabase.baseRow(TASK, "t2"));
+      assert.equal(LocalDatabase.getRow(TASK, "t1").title, "my own title");
     });
 
     it("keeps held verdicts on a resync for another reason", () => {
@@ -2250,7 +2313,7 @@ describe("SyncStream", () => {
       assert.isTrue(SyncStream.servedAcrossModels());
     });
 
-    // Its writes still go: only a stop over the model holds them.
+    // Its writes still go, as those of a stopped tab do.
     it("holds no writes", () => {
       SyncStream.noteServedModel("b7e1d4");
 
@@ -2661,11 +2724,19 @@ describe("SyncStream", () => {
       }
     });
 
-    // The write endpoint refuses a batch built against a model its history can't place.
-    it("is true when the model stopped the tab", () => {
-      SyncStream.stopReason = "model_hash";
+    // Every other batch would be refused the same way.
+    it("is true once the server refused a batch over its model", () => {
+      SyncStream.buildRefused = true;
 
       assert.isTrue(SyncStream.holdsWrites());
+    });
+
+    // The write endpoint translates a batch of an older model its history places.
+    it("is false when the model stopped the tab", () => {
+      SyncStream.receiveFrame("sync_reload", {reason: "model_hash"});
+
+      assert.equal(SyncStream.stopReason, "model_hash");
+      assert.isFalse(SyncStream.holdsWrites());
     });
 
     // The write endpoint does not compare protocols, so writes still land.
@@ -2764,9 +2835,9 @@ describe("SyncStream", () => {
       assert.equal(LocalDatabase.finalSeq(), 10);
     });
 
-    // A log claimed again numbers its saves from the start.
-    for (const reason of ["retention", "cursor"]) {
-      it(`forgets the final point when the log it came from is gone (${reason})`, () => {
+    // A log claimed again numbers its saves from the start, and a rebuild's point can be wrong.
+    for (const reason of ["retention", "cursor", "rebuild"]) {
+      it(`forgets the final point when it can't be relied on (${reason})`, () => {
         LocalDatabase.raiseFinal(10);
 
         LocalDatabase.putRow(
@@ -3520,6 +3591,26 @@ describe("SyncStream", () => {
         assert.isNull(created(TASK, "t1"));
         assert.isNull(waiting(TASK, "t1"));
       });
+    });
+
+    // A follower is handed the frame with its reason, and forgets what the leader does.
+    it("forgets the point, the numbers and the verdicts on a rebuild in a tab that follows", () => {
+      LocalDatabase.raiseFinal(1000);
+
+      LocalDatabase.putRow(TASK, {
+        ...row("t1", 900),
+        $verdicts: {"delete:aa": true},
+      });
+
+      Tabs.receive({
+        event: "sync_resync",
+        frame: {reason: "rebuild"},
+        kind: "frame",
+      });
+
+      assert.isNull(LocalDatabase.finalSeq());
+      assert.isNull(created(TASK, "t1"));
+      assert.notProperty(LocalDatabase.baseRow(TASK, "t1"), "$verdicts");
     });
 
     // A follower is handed the leader's frames, and has to hold back what the leader does.
