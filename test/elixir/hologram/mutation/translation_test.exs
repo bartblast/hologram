@@ -806,6 +806,55 @@ defmodule Hologram.Mutation.TranslationTest do
              {:rejected, 0, :unfillable}
   end
 
+  test "lands an old create whose fill raised when a later one gives it the required field" do
+    size = add(:size, :integer, backfill: computed({:function, String, :to_integer, [:stage]}))
+    rename = %{op: :rename_attribute, entity: Task, from: :size, to: :weight}
+
+    change = fn name, changes ->
+      %{op: :change_attribute, entity: Task, line: 1, name: name, changes: changes}
+    end
+
+    required_again = fn name ->
+      [
+        change.(name, optional: true),
+        change.(name, optional: false, backfill: 7)
+      ]
+    end
+
+    write = create(%{"stage" => "many"})
+
+    for {field, ops} <- [
+          {"size", [size | required_again.(:size)]},
+          {"weight", [size, rename | required_again.(:weight)]}
+        ] do
+      assert {:ok, %{"writes" => [created]}, _info} = translate(batch([write]), steps(ops))
+
+      assert created["data"] == %{"stage" => "many", field => 7}
+    end
+
+    # Filled again for nothing, it still lacks the field.
+    failed = change.(:size, optional: false, backfill: size.opts[:backfill])
+    ops = [size, change.(:size, optional: true), failed]
+
+    assert translate(batch([write]), steps(ops)) == {:rejected, 0, :unfillable}
+  end
+
+  test "refuses a batch for its first write, whether a fill or a deleted type refuses it" do
+    ops = [
+      add(:size, :integer, backfill: computed({:function, String, :to_integer, [:stage]})),
+      %{op: :delete_entity, entity: Label}
+    ]
+
+    task = create(%{"stage" => "many"})
+    label = create_label(%{}, "9")
+
+    assert translate(batch([task, label]), steps(ops, titled_model())) ==
+             {:rejected, 0, :unfillable}
+
+    assert translate(batch([label, task]), steps(ops, titled_model())) ==
+             {:rejected, 0, :deleted_type}
+  end
+
   test "fills an old create with the declared default of a required attribute added since" do
     ops = [
       add(:level, :integer, default: 3),

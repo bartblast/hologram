@@ -106,7 +106,8 @@ defmodule Hologram.Mutation.Translation do
   pointed at then, whatever became of the relationship since. A write whose fill can't read its
   source, like a field of another row gone since, or whose fill raises, lands without the value,
   except a create of a member that was required when it was added or made required and still is,
-  and that a write may still set, which answers `{:rejected, index, :unfillable}`.
+  that a write may still set and that no later fill gives a value, which answers
+  `{:rejected, index, :unfillable}`.
 
   A field a fill was tried for and couldn't give the write, or that holds a value no cast took, is
   one the later fills of the write can't read either, whatever an update's row holds of it at rest,
@@ -142,6 +143,7 @@ defmodule Hologram.Mutation.Translation do
           renamed: %{},
           taken_read: %{},
           uncast: %{},
+          unfillable: %{},
           unfilled: %{},
           widened: MapSet.new(),
           writes: Enum.with_index(entries)
@@ -156,7 +158,7 @@ defmodule Hologram.Mutation.Translation do
           |> leave_out_withheld(steps)
           |> leave_out_unheld()
 
-        case first_refused(walked.refused, first_uncast(walked)) do
+        case refused(walked) do
           {index, reason} ->
             {:rejected, elem(call_starts, index), reason}
 
@@ -711,6 +713,24 @@ defmodule Hologram.Mutation.Translation do
     }
   end
 
+  # The first write the batch is refused for. One a fill couldn't give a required field is judged
+  # when the walk ends, as a later fill can give it the field, and so is one holding a value no cast
+  # took.
+  defp refused(walked) do
+    walked
+    |> first_unfillable()
+    |> first_refused(walked.refused)
+    |> first_refused(first_uncast(walked))
+  end
+
+  defp first_unfillable(walked) do
+    Enum.find_value(walked.writes, fn {_entry, index} ->
+      unfillable = Map.get(walked.unfillable, index, MapSet.new())
+
+      if MapSet.size(unfillable) > 0, do: {index, :unfillable}
+    end)
+  end
+
   defp first_refused({index, _reason} = earlier, {later_index, _later_reason})
        when index < later_index,
        do: earlier
@@ -877,7 +897,7 @@ defmodule Hologram.Mutation.Translation do
     walked = put_unfilled(walked, index, fill.field)
 
     if failed == :unfillable and not withheld_fill?(fill, context),
-      do: %{walked | refused: first_refused(walked.refused, {index, :unfillable})},
+      do: put_member(walked, :unfillable, index, fill.field),
       else: walked
   end
 
@@ -997,16 +1017,25 @@ defmodule Hologram.Mutation.Translation do
 
   defp forget_hidden(walked, _index, _field), do: walked
 
-  defp put_unfilled(walked, index, field) do
-    update_in(walked.unfilled[index], &MapSet.put(&1 || MapSet.new(), field))
+  defp put_unfilled(walked, index, field), do: put_member(walked, :unfilled, index, field)
+
+  defp put_member(walked, key, index, field) do
+    update_in(walked[key][index], &MapSet.put(&1 || MapSet.new(), field))
   end
 
-  defp forget_unfilled(%{unfilled: unfilled} = walked, index, field)
-       when is_map_key(unfilled, index) do
-    update_in(walked.unfilled[index], &MapSet.delete(&1, field))
+  # A field a step gives a value to, or deletes, is no reason to refuse the write either.
+  defp forget_unfilled(walked, index, field) do
+    walked
+    |> delete_member(:unfilled, index, field)
+    |> delete_member(:unfillable, index, field)
   end
 
-  defp forget_unfilled(walked, _index, _field), do: walked
+  defp delete_member(walked, key, index, field) do
+    case walked[key] do
+      %{^index => fields} -> put_in(walked, [key, index], MapSet.delete(fields, field))
+      _none -> walked
+    end
+  end
 
   defp forget_uncast(%{uncast: uncast} = walked, index, field) when is_map_key(uncast, index) do
     update_in(walked.uncast[index], &Map.delete(&1, field))
@@ -1047,6 +1076,7 @@ defmodule Hologram.Mutation.Translation do
     |> move_member(:filled, index, from, to)
     |> move_member(:hidden, index, from, to)
     |> move_member(:unfilled, index, from, to)
+    |> move_member(:unfillable, index, from, to)
     |> move_key(:holds, index, from, to)
     |> move_key(:uncast, index, from, to)
   end
