@@ -2102,13 +2102,16 @@ describe("Durability", () => {
           .stub(globalThis.indexedDB, "deleteDatabase")
           .returns(request);
 
-        assert.isTrue(await Durability.deleteOldDatabase(OLD_NAME));
-        deleting.restore();
+        // Settled also after a failed assertion, since the lock would hold up the tests that follow.
+        try {
+          assert.isTrue(await Durability.deleteOldDatabase(OLD_NAME));
+          assert.isFalse(await isLockFree());
+        } finally {
+          deleting.restore();
+          request.onerror?.();
 
-        assert.isFalse(await isLockFree());
-
-        request.onerror();
-        await deleteDone();
+          await deleteDone();
+        }
 
         assert.isTrue(await isLockFree());
         assert.deepStrictEqual(await listedNames(), [OLD_NAME]);
