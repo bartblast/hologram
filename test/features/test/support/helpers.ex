@@ -559,6 +559,33 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Polls until the server runs one sync session for `replica_id` and it has `count` lazy queries open,
+  and returns its pid. A session given as `previous` isn't the one to wait for.
+
+  A query is open once the server read it and sent its answer.
+  """
+  @spec await_open_queries(String.t(), non_neg_integer, pid | nil, integer | nil) :: pid
+  def await_open_queries(replica_id, count, previous \\ nil, start_time \\ nil) do
+    start_time = start_time || current_time()
+    sessions = sync_sessions(replica_id)
+
+    with [pid] when pid != previous <- sessions,
+         ^count <- open_query_count(pid) do
+      pid
+    else
+      found ->
+        if timed_out?(start_time) do
+          raise Wallaby.ExpectationNotMetError,
+                "Timed out waiting for #{count} open queries of replica #{replica_id}, " <>
+                  "found #{inspect(found)}"
+        end
+
+        :timer.sleep(50)
+        await_open_queries(replica_id, count, previous, start_time)
+    end
+  end
+
+  @doc """
   Blocks until the given page has mounted in this browser - the client's first render of it done -
   then returns the `session`.
 
@@ -1601,7 +1628,9 @@ defmodule HologramFeatureTests.Helpers do
   """
   @spec sync_session_count(String.t()) :: non_neg_integer
   def sync_session_count(replica_id) do
-    Enum.count(Process.list(), &(sync_session_replica_id(&1) == replica_id))
+    replica_id
+    |> sync_sessions()
+    |> length()
   end
 
   @doc """
@@ -2457,6 +2486,13 @@ defmodule HologramFeatureTests.Helpers do
     |> Enum.any?(fn {_instance_id, entry} -> MapSet.member?(listening, entry.sse_pid) end)
   end
 
+  # How many lazy queries a sync session has open, or nothing for one that dies before it is asked.
+  defp open_query_count(pid) do
+    map_size(:sys.get_state(pid).queries)
+  catch
+    :exit, _reason -> nil
+  end
+
   # credo:disable-for-lines:9 Credo.Check.Refactor.IoPuts
   defp registry_entry(session) do
     instance_id = current_instance_id(session)
@@ -2516,6 +2552,10 @@ defmodule HologramFeatureTests.Helpers do
       {:ok, element_text} -> element_text =~ ~r/#{Regex.escape(text)}/
       {:error, _reason} -> false
     end
+  end
+
+  defp sync_sessions(replica_id) do
+    Enum.filter(Process.list(), &(sync_session_replica_id(&1) == replica_id))
   end
 
   # The replica a sync session is serving, or nothing for any other process - including a session

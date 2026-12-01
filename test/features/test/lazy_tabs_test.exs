@@ -20,6 +20,10 @@ defmodule HologramFeatureTests.LazyTabsTest do
 
   defp create_shoes(category, names), do: Enum.map(names, &create_shoe(category, &1))
 
+  defp replica_id(session) do
+    script_result(session, "return globalThis.Hologram.durability.replicaId();")
+  end
+
   # Opens the running shoes and waits until the browser stored the rows on screen, so the session
   # knows which rows it holds and keeps the list and the total current.
   defp visit_leading_tab(session, held_shoes) do
@@ -107,18 +111,31 @@ defmodule HologramFeatureTests.LazyTabsTest do
     |> assert_text(css("#totals"), ~r/^3 of 4$/)
   end
 
+  # The closing tab shows a query of its own too, so the row is created once the server has closed
+  # what the leading tab let go of for it: a list and a total. The ones of the leading tab are left.
   feature "keeps a query current in one tab after the other that showed it closes",
           %{session: session} do
     shoes = create_shoes("running", ~w(b c d e))
+    create_shoes("hiking", ~w(f g h i))
 
     {leading, first} = visit_leading_tab(session, Enum.take(shoes, 3))
     {following, _second} = open_following_tab(leading)
+
+    following
+    |> click(button("Show hiking"))
+    |> assert_text(css("#shoes"), ~r/^f,g,h$/)
+    |> assert_text(css("#totals"), ~r/^3 of 4$/)
+
+    replica = replica_id(following)
+    await_open_queries(replica, 4)
 
     survivor =
       following
       |> await_watched_tabs(1)
       |> close_tab(first)
       |> await_watched_tabs(0)
+
+    await_open_queries(replica, 2)
 
     create_shoe("running", "a")
 
@@ -127,7 +144,8 @@ defmodule HologramFeatureTests.LazyTabsTest do
     |> assert_text(css("#totals"), ~r/^3 of 5$/)
   end
 
-  # The tab that closes held the stream, so the query has to be asked for anew by the one left.
+  # The tab that closes held the stream, so the query has to be asked for anew by the one left. The
+  # row is created once the server answered it there, so it can only come as an update.
   feature "keeps a query current in the following tab after the leading one closes",
           %{session: session} do
     running = create_shoes("running", ~w(a b c d))
@@ -136,14 +154,21 @@ defmodule HologramFeatureTests.LazyTabsTest do
     {leading, first} = visit_leading_tab(session, Enum.take(running, 3))
     {following, second} = open_following_tab(leading)
 
+    following
+    |> click(button("Show hiking"))
+    |> assert_text(css("#shoes"), ~r/^f,g,h$/)
+    |> assert_text(css("#totals"), ~r/^3 of 4$/)
+
+    replica = replica_id(following)
+    closing = await_open_queries(replica, 4)
+
     survivor =
       following
-      |> click(button("Show hiking"))
-      |> assert_text(css("#shoes"), ~r/^f,g,h$/)
-      |> assert_text(css("#totals"), ~r/^3 of 4$/)
       |> focus_tab(first)
       |> close_tab(second)
       |> await_leader()
+
+    await_open_queries(replica, 4, closing)
 
     create_shoe("hiking", "e")
 
