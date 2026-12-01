@@ -807,6 +807,43 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Blocks until `count` tabs of this browser follow the one leading their group with the leading tab
+  watching each of them, then returns the `session`. Read from any tab of the browser, as locks are
+  scoped to the origin.
+
+  A tab that follows holds a presence lock, and the leading tab waits for it and handles the tab's
+  leaving while it holds it. So once a lock is neither held nor waited for, the tab that left has
+  been handled. Raises if the count is not reached in time.
+  """
+  @spec await_watched_tabs(Wallaby.Session.t(), non_neg_integer, integer | nil) ::
+          Wallaby.Session.t()
+  def await_watched_tabs(session, count, start_time \\ nil) do
+    start_time = start_time || current_time()
+
+    script = """
+    return navigator.locks.query().then((locks) =>
+      [locks.held, locks.pending].map(
+        (group) => group.filter((lock) => lock.name.includes(".tab.")).length
+      )
+    );
+    """
+
+    case script_result(session, script) do
+      [^count, ^count] ->
+        session
+
+      [held, pending] ->
+        if timed_out?(start_time) do
+          raise Wallaby.ExpectationNotMetError,
+                "Timed out waiting for #{count} watched tabs, there are #{held} held and #{pending} pending presence locks"
+        end
+
+        :timer.sleep(50)
+        await_watched_tabs(session, count, start_time)
+    end
+  end
+
+  @doc """
   Holds every read and write of this browser's local store that touches its rows or its place, in
   every tab, until `unblock_store/1`, then returns the `session`. Armed again while it holds, it
   holds on as it is.

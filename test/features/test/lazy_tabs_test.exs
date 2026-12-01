@@ -116,8 +116,9 @@ defmodule HologramFeatureTests.LazyTabsTest do
 
     survivor =
       following
+      |> await_watched_tabs(1)
       |> close_tab(first)
-      |> await_leader_locks(:pending, 0)
+      |> await_watched_tabs(0)
 
     create_shoe("running", "a")
 
