@@ -248,7 +248,7 @@ defmodule Hologram.Mutation.OldModelTest do
     assert {:ok, %Postgrex.Result{rows: [[1]]}} = Connection.query(statement, params)
   end
 
-  test "carries the revision an old update was based on and its stamp to the renamed column" do
+  test "carries the stamp of an old update to the renamed column" do
     task = create_task()
     newer = task.__meta__.revisions.phase + 1_000_000
 
@@ -264,6 +264,19 @@ defmodule Hologram.Mutation.OldModelTest do
 
     assert row.phase == "review"
     assert row.__meta__.revisions.phase == newer + 1
+  end
+
+  # A stamp not above a revision the write was based on is refused, and lost when it was based on none.
+  test "carries the revision an old update was based on to the renamed column" do
+    task = create_task()
+    newer = task.__meta__.revisions.phase + 1_000_000
+
+    set_revisions(Task, task.id, %{"phase" => newer})
+
+    write =
+      update_write(task, %{"stage" => "review"}, based_on: %{"stage" => newer}, stamp: newer - 1)
+
+    assert run(envelope([write]), server()) == rejected(0, :clock)
   end
 
   # Settled 1: what stands goes back through the lens the old tab is served by.
