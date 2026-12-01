@@ -13,6 +13,7 @@ defmodule Hologram.Test.E2ECaseTest do
   alias Hologram.DB.Instance.Request
   alias Hologram.Job
   alias Hologram.MisuseError
+  alias Hologram.Test.Databases
   alias Hologram.Test.E2ECase
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module2
@@ -76,10 +77,13 @@ defmodule Hologram.Test.E2ECaseTest do
   defmodule EmptyModule do
     use E2ECase, async: true, register: false
 
+    alias Hologram.DB.Instance
     alias Hologram.Test.E2ECaseTest
 
     for n <- 1..2 do
       test "starts with no rows, #{n}" do
+        E2ECaseTest.tell_outer({:empty, Instance.current!().database})
+
         assert E2ECaseTest.counts() == [0, 0, 0, 0]
 
         E2ECaseTest.write_all()
@@ -119,18 +123,19 @@ defmodule Hologram.Test.E2ECaseTest do
   defmodule FailingModule do
     use E2ECase, async: true, register: false
 
+    alias Hologram.DB.Instance
     alias Hologram.Test.E2ECaseTest
 
     test "fails" do
       E2ECaseTest.write_all()
-      E2ECaseTest.tell_outer({:wrote, "fails"})
+      E2ECaseTest.tell_outer({:wrote, "fails", Instance.current!().database})
 
       flunk("on purpose")
     end
 
     test "crashes" do
       E2ECaseTest.write_all()
-      E2ECaseTest.tell_outer({:wrote, "crashes"})
+      E2ECaseTest.tell_outer({:wrote, "crashes", Instance.current!().database})
 
       Process.exit(self(), :kill)
     end
@@ -441,10 +446,16 @@ defmodule Hologram.Test.E2ECaseTest do
   test "leaves nothing of a test that fails or crashes" do
     assert %{failures: 2, total: 2} = run_tests([FailingModule])
 
-    assert_received {:wrote, "fails"}
-    assert_received {:wrote, "crashes"}
+    assert_received {:wrote, "fails", failed_database}
+    assert_received {:wrote, "crashes", crashed_database}
+
+    # The database made ready last is the next one leased.
+    wait_until(fn -> :sys.get_state(Databases).leases == %{} end, @timeout_ms)
 
     assert_pass([EmptyModule])
+
+    assert_received {:empty, database}
+    assert database in [failed_database, crashed_database]
   end
 
   test "has the processes and the requests of a test use its database" do
