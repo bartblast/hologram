@@ -800,8 +800,8 @@ defmodule Hologram.Migration.GeneratorTest do
            [
              String.replace(
                create_trip,
-               "create_entity MyApp.Trip do\n",
-               "create_entity MyApp.Trip do\n  add_attribute :address_id, :string\n"
+               "create_entity MyApp.Trip do",
+               "create_entity MyApp.Trip do\n  add_attribute :address_id, :string"
              )
            ], extracted, ["    delete_attribute :address_id\n\n    # RESOLVE: "],
            [
