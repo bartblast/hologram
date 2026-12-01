@@ -1769,7 +1769,13 @@ describe("Durability", () => {
         // Closed with the rest in the cleanup, which would otherwise hang had it not yielded.
         raw.push(opening.firstCall.returnValue.result);
 
-        await deleteDatabase(OLD_NAME);
+        await new Promise((resolve, reject) => {
+          const request = globalThis.indexedDB.deleteDatabase(OLD_NAME);
+
+          request.onblocked = () => reject(new Error("the delete is blocked"));
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => resolve();
+        });
 
         sinon.assert.calledOnce(reading);
         assert.notInclude(await databaseNames(), OLD_NAME);
