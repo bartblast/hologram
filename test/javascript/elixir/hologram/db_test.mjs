@@ -2,6 +2,7 @@
 
 import {
   assert,
+  assertBatchLimit,
   assertBoxedError,
   contextFixture,
   defineRuntimeGlobals,
@@ -9,9 +10,11 @@ import {
 } from "../../support/helpers.mjs";
 
 import Batches from "../../../../assets/js/batches.mjs";
+import HologramBoxedError from "../../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
 import Bitstring from "../../../../assets/js/bitstring.mjs";
 import Clock from "../../../../assets/js/clock.mjs";
+import Config from "../../../../assets/js/config.mjs";
 import Deltas from "../../../../assets/js/deltas.mjs";
 import Elixir_Hologram_DB from "../../../../assets/js/elixir/hologram/db.mjs";
 import Elixir_Hologram_Entity from "../../../../assets/js/elixir/hologram/entity.mjs";
@@ -33,6 +36,7 @@ describe("Elixir_Hologram_DB", () => {
   const NOTIFY = "MyApp.Jobs.Notify";
   const ROLE_GRANT = "Hologram.Auth.RoleGrant";
   const TASK = "MyApp.Task";
+  const USER = "MyApp.User";
   const VAULT = "MyApp.Vault";
 
   const task = Type.alias(TASK);
@@ -44,6 +48,7 @@ describe("Elixir_Hologram_DB", () => {
   const transaction = Elixir_Hologram_DB["transaction/2"];
   const createBang = Elixir_Hologram_DB["create!/1"];
   const deleteBang = Elixir_Hologram_DB["delete!/2"];
+  const deleteEntityBang = Elixir_Hologram_DB["delete!/1"];
   const updateBang = Elixir_Hologram_DB["update!/1"];
   const updateByIdBang = Elixir_Hologram_DB["update!/3"];
   const decrement = Elixir_Hologram_Query_Stage["decrement/3"];
@@ -200,6 +205,15 @@ describe("Elixir_Hologram_DB", () => {
           relationships: {
             tags: {optional: true, toMany: true, type: "MyApp.Tag"},
           },
+          serverOnly: [],
+        },
+        [USER]: {
+          attributes: {id: "id", name: "string"},
+          constraints: {},
+          defaults: {},
+          enumValues: {},
+          frameworkAttributes: [],
+          relationships: {},
           serverOnly: [],
         },
         // A counter the client is never shown, so a move naming it is refused by name the way a
@@ -1158,6 +1172,173 @@ describe("Elixir_Hologram_DB", () => {
       assert.deepStrictEqual(first.based_on, {title: 11});
       assert.deepStrictEqual(second.based_on, {title: first.stamp});
       assert.equal(LocalDatabase.getRow(TASK, ID_1).title, "Second");
+    });
+
+    describe("the previous target of a to-one reference", () => {
+      const BOARD_1 = "02wLIRxqmq3AUo6vl2OW3H";
+      const BOARD_2 = "02wLIRxqmq3AUo6vl2OW3I";
+      const OWNER_1 = "02wLIRxqmq3AUo6vl2OW3J";
+
+      beforeEach(() => {
+        Object.assign(globalThis.Hologram.sync.model[TASK].relationships, {
+          board: {optional: true, toMany: false, type: "MyApp.Board"},
+          owner: {optional: true, toMany: false, type: "MyApp.User"},
+        });
+
+        Model.reset();
+
+        LocalDatabase.putRow(TASK, {
+          board_id: BOARD_1,
+          done: false,
+          id: ID_1,
+          owner_id: null,
+          title: "Draft copy",
+          $revisions: {board_id: 10, done: 10, title: 11},
+        });
+      });
+
+      const put = (values) => update(putAttribute(held(), pairs(values)));
+
+      const was = () => Batches.current().writes.map((write) => write.was);
+
+      it("sends it for a reference the update sets", () => {
+        put([["board_id", Type.bitstring(BOARD_2)]]);
+
+        assert.deepStrictEqual(Batches.current().writes, [
+          {
+            based_on: {board_id: 10},
+            data: {board_id: BOARD_2},
+            id: ID_1,
+            op: "update",
+            stamp: STAMP,
+            type: TASK,
+            was: {board_id: BOARD_1},
+          },
+        ]);
+      });
+
+      it("sends it for a reference the update clears", () => {
+        put([["board_id", Type.nil()]]);
+
+        assert.deepStrictEqual(was(), [{board_id: BOARD_1}]);
+      });
+
+      it("sends null for a reference that was unset", () => {
+        put([["owner_id", Type.bitstring(OWNER_1)]]);
+
+        assert.deepStrictEqual(was(), [{owner_id: null}]);
+      });
+
+      it("sends only the references the update sets", () => {
+        put([
+          ["board_id", Type.bitstring(BOARD_2)],
+          ["owner_id", Type.bitstring(OWNER_1)],
+          ["title", Type.bitstring("Ship it")],
+        ]);
+
+        assert.deepStrictEqual(was(), [{board_id: BOARD_1, owner_id: null}]);
+      });
+
+      it("sends none when the update sets no reference", () => {
+        put([["title", Type.bitstring("Ship it")]]);
+
+        assert.notProperty(Batches.current().writes[0], "was");
+      });
+
+      it("sends none for a reference the held row has no value for", () => {
+        LocalDatabase.putRow(TASK, {done: false, id: ID_1, title: "x"});
+
+        // Only the row under the struct lacks the field, the struct reads it as nil.
+        put([["board_id", Type.bitstring(BOARD_2)]]);
+
+        assert.notProperty(Batches.current().writes[0], "was");
+      });
+
+      it("sends what an earlier update of the action set", () => {
+        put([["board_id", Type.bitstring(BOARD_2)]]);
+        put([["board_id", Type.nil()]]);
+        put([["board_id", Type.bitstring(BOARD_1)]]);
+
+        assert.deepStrictEqual(was(), [
+          {board_id: BOARD_1},
+          {board_id: BOARD_2},
+          {board_id: null},
+        ]);
+      });
+
+      it("sends what an unsent update of an earlier action set", () => {
+        const earlier = Batches.current();
+
+        put([["board_id", Type.bitstring(BOARD_2)]]);
+        earlier.seal(1);
+        Batches.open("todos");
+        put([["board_id", Type.nil()]]);
+
+        assert.deepStrictEqual(was(), [{board_id: BOARD_2}]);
+      });
+
+      it("sends what the held row has, not what the struct was read with", () => {
+        const stale = held();
+
+        put([["board_id", Type.bitstring(BOARD_2)]]);
+        update(putAttribute(stale, pairs([["board_id", Type.nil()]])));
+
+        assert.deepStrictEqual(was(), [
+          {board_id: BOARD_1},
+          {board_id: BOARD_2},
+        ]);
+      });
+
+      it("sends it once for a call that changes an edge too", () => {
+        const entity = addRelationship(
+          held(),
+          Type.atom("tags"),
+          Type.bitstring(TAG_1),
+        );
+
+        update(
+          putAttribute(entity, pairs([["board_id", Type.bitstring(BOARD_2)]])),
+        );
+
+        assert.deepStrictEqual(was(), [{board_id: BOARD_1}, undefined]);
+      });
+
+      it("sends it for an update by id", () => {
+        updateById(
+          task,
+          Type.bitstring(ID_1),
+          Type.map([[Type.atom("board_id"), Type.bitstring(BOARD_2)]]),
+        );
+
+        assert.deepStrictEqual(was(), [{board_id: BOARD_1}]);
+      });
+
+      it("sends null for a row the action created without it", () => {
+        const created = Model.box(TASK, {
+          board_id: null,
+          done: false,
+          id: ID_2,
+          owner_id: null,
+          title: "New",
+        });
+
+        create(created);
+
+        update(
+          putAttribute(
+            Model.box(TASK, LocalDatabase.getRow(TASK, ID_2)),
+            pairs([["board_id", Type.bitstring(BOARD_1)]]),
+          ),
+        );
+
+        assert.deepStrictEqual(was(), [undefined, {board_id: null}]);
+      });
+
+      it("sends none with a delete", () => {
+        deleteEntity(held());
+
+        assert.notProperty(Batches.current().writes[0], "was");
+      });
     });
 
     it("shows the edges it recorded", () => {
@@ -2625,6 +2806,84 @@ describe("Elixir_Hologram_DB", () => {
     });
   });
 
+  describe("a delete of a user", () => {
+    const REFUSAL =
+      "cannot delete MyApp.User - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign out each of their sessions with delete_user_id";
+
+    const user = Type.alias(USER);
+
+    beforeEach(() => {
+      globalThis.Hologram.sync.userEntity = USER;
+      Batches.open("todos");
+
+      LocalDatabase.putRow(USER, {
+        id: ID_1,
+        name: "Ann",
+        $revisions: {name: 10},
+      });
+    });
+
+    const held = () => Model.box(USER, LocalDatabase.getRow(USER, ID_1));
+
+    const assertRefused = (fun) => {
+      assertBoxedError(fun, "Hologram.MisuseError", REFUSAL);
+      assert.deepStrictEqual(Batches.current().writes, []);
+      assert.isNotNull(LocalDatabase.getRow(USER, ID_1));
+    };
+
+    it("is refused by delete/1", () => {
+      assertRefused(() => deleteEntity(held()));
+    });
+
+    it("is refused by delete/2", () => {
+      assertRefused(() => deleteById(user, Type.bitstring(ID_1)));
+    });
+
+    it("is refused by delete!/1", () => {
+      assertRefused(() => deleteEntityBang(held()));
+    });
+
+    it("is refused by delete!/2", () => {
+      assertRefused(() => deleteBang(user, Type.bitstring(ID_1)));
+    });
+
+    it("is refused the same way for a row this client does not hold", () => {
+      assertRefused(() => deleteById(user, Type.bitstring(ID_2)));
+    });
+
+    it("is refused the same way when no action is open", () => {
+      Batches.reset();
+
+      assertBoxedError(
+        () => deleteById(user, Type.bitstring(ID_1)),
+        "Hologram.MisuseError",
+        REFUSAL,
+      );
+    });
+
+    const assertDeleted = () => {
+      assert.deepStrictEqual(
+        deleteById(user, Type.bitstring(ID_1)),
+        Type.atom("ok"),
+      );
+
+      assert.strictEqual(Batches.current().writes[0].type, USER);
+      assert.isNull(LocalDatabase.getRow(USER, ID_1));
+    };
+
+    it("passes for a type that isn't the user entity type", () => {
+      globalThis.Hologram.sync.userEntity = NOTE;
+
+      assertDeleted();
+    });
+
+    it("passes when the client has no user entity type", () => {
+      globalThis.Hologram.sync.userEntity = null;
+
+      assertDeleted();
+    });
+  });
+
   describe("transaction/2 and rollback/1", () => {
     let timers;
 
@@ -2947,6 +3206,218 @@ describe("Elixir_Hologram_DB", () => {
         () => rollback(Type.atom("locked")),
         "Hologram.MisuseError",
         "cannot rollback - not inside a transaction",
+      );
+    });
+  });
+
+  describe("a write that takes the batch over its size limit", () => {
+    const ACTOR = "02wLIRxqmq3AUo6vl2OW3G";
+
+    const maxBatchSize = Config.maxBatchSize;
+
+    const creating = (id, title) =>
+      create(Model.box(TASK, {done: false, id, title}));
+
+    const held = () => Model.box(TASK, LocalDatabase.getRow(TASK, ID_2));
+
+    const fun = (body) =>
+      Type.anonymousFunction(
+        0,
+        [{params: (_context) => [], guards: [], body}],
+        contextFixture(),
+      );
+
+    beforeEach(() => {
+      LocalDatabase.actorUserId = ACTOR;
+      LocalDatabase.actorEntityId = ACTOR;
+      LocalDatabase.putRow(
+        TASK,
+        row(ID_2, {$revisions: {done: 10, title: 11}}),
+      );
+
+      Batches.open("todos");
+      creating(ID_1, "before");
+    });
+
+    afterEach(() => {
+      Config.maxBatchSize = maxBatchSize;
+    });
+
+    // Leaves room for half of the long title.
+    const limitToShortWrites = () => {
+      Config.maxBatchSize =
+        Buffer.byteLength(JSON.stringify(Batches.current().writes)) + 500;
+    };
+
+    const longTitle = "x".repeat(1_000);
+
+    it("refuses a create", () => {
+      assertBatchLimit(() => creating(TAG_1, "alpha"));
+    });
+
+    it("refuses a create together with the grants its creator takes", () => {
+      const before = Batches.current().writes.length;
+
+      assertBatchLimit(() =>
+        create(Model.box(NOTE, {id: TAG_1, title: "alpha"})),
+      );
+
+      assert.equal(Batches.current().writes.length, before + 2);
+    });
+
+    it("refuses an update together with its edges", () => {
+      const before = Batches.current().writes.length;
+
+      assertBatchLimit(() =>
+        update(
+          addRelationship(
+            putAttribute(
+              held(),
+              predicates([["title", Type.bitstring("alpha")]]),
+            ),
+            Type.atom("tags"),
+            Type.bitstring(TAG_1),
+          ),
+        ),
+      );
+
+      assert.equal(Batches.current().writes.length, before + 2);
+    });
+
+    // More edges than the engine can spread into one call.
+    it("raises the error for an update of any number of edges", () => {
+      const entity = addRelationship(
+        held(),
+        Type.atom("tags"),
+        Type.bitstring(TAG_1),
+      );
+
+      const ops = field(field(entity, "__meta__"), "relationship_ops");
+
+      // Filled directly, since each stage call copies the struct.
+      for (let index = 0; index < 150_000; index += 1) {
+        const id = Type.bitstring(`02w${String(index).padStart(19, "0")}`);
+        const key = Type.tuple([Type.atom("tags"), id]);
+
+        ops.data[Type.encodeMapKey(key)] = [key, Type.atom("add")];
+      }
+
+      const before = [...Batches.current().writes];
+
+      assert.throws(
+        () => update(entity),
+        HologramBoxedError,
+        /too big to send/,
+      );
+      assert.deepStrictEqual(Batches.current().writes, before);
+    });
+
+    it("refuses an update by id", () => {
+      assertBatchLimit(() =>
+        updateById(
+          task,
+          Type.bitstring(ID_2),
+          predicates([["title", Type.bitstring("alpha")]]),
+        ),
+      );
+    });
+
+    it("refuses a delete", () => {
+      assertBatchLimit(() => deleteById(task, Type.bitstring(ID_2)));
+    });
+
+    it("refuses a delete of a struct", () => {
+      const entity = held();
+
+      assertBatchLimit(() => deleteEntity(entity));
+    });
+
+    it("raises the same error from the bangs", () => {
+      assertBatchLimit(() =>
+        createBang(Model.box(TASK, {done: false, id: TAG_1, title: "alpha"})),
+      );
+
+      assertBatchLimit(() =>
+        updateBang(
+          putAttribute(
+            held(),
+            predicates([["title", Type.bitstring("alpha")]]),
+          ),
+        ),
+      );
+
+      assertBatchLimit(() =>
+        updateByIdBang(
+          task,
+          Type.bitstring(ID_2),
+          predicates([["title", Type.bitstring("alpha")]]),
+        ),
+      );
+
+      assertBatchLimit(() => deleteBang(task, Type.bitstring(ID_2)));
+    });
+
+    it("leaves no trace of the refused write in the database", () => {
+      limitToShortWrites();
+
+      assert.throws(() => creating(TAG_1, longTitle));
+
+      assert.isNull(LocalDatabase.getRow(TASK, TAG_1));
+      assert.isNotNull(LocalDatabase.getRow(TASK, ID_1));
+    });
+
+    it("lets a smaller write through once the error is rescued", () => {
+      limitToShortWrites();
+
+      assert.throws(() => creating(TAG_1, longTitle));
+      creating(TAG_2, "short");
+
+      assert.deepStrictEqual(
+        Batches.current().writes.map((write) => write.id),
+        [ID_1, TAG_2],
+      );
+    });
+
+    it("rolls back the transaction it raises out of", () => {
+      limitToShortWrites();
+
+      assert.throws(() =>
+        transaction(
+          fun(() => {
+            creating(TAG_1, "short");
+            creating(TAG_2, longTitle);
+
+            return Type.atom("ok");
+          }),
+          Type.list([]),
+        ),
+      );
+
+      assert.deepStrictEqual(
+        Batches.current().writes.map((write) => write.id),
+        [ID_1],
+      );
+    });
+
+    it("has the room back after a rollback", () => {
+      limitToShortWrites();
+
+      const title = "x".repeat(300);
+
+      transaction(
+        fun(() => {
+          creating(TAG_1, title);
+
+          return rollback(Type.atom("locked"));
+        }),
+        Type.list([]),
+      );
+
+      creating(TAG_2, title);
+
+      assert.deepStrictEqual(
+        Batches.current().writes.map((write) => write.id),
+        [ID_1, TAG_2],
       );
     });
   });
@@ -3287,7 +3758,7 @@ describe("Elixir_Hologram_DB", () => {
         () =>
           read(filter(doc, predicates([["api_token", Type.bitstring("x")]]))),
         "Hologram.MisuseError",
-        `DB.read can't answer the query: it filters or sorts on server_only attributes (${DOC} :api_token) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows through the trusted backend API.`,
+        `DB.read can't answer the query: it filters or sorts on server_only attributes (${DOC} :api_token) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows in init/3 or a command, through the trusted backend API.`,
       );
     });
 

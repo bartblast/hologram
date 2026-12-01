@@ -7,6 +7,7 @@ defmodule Hologram.DB do
   require Logger
 
   alias Hologram.Auth.Context
+  alias Hologram.Component.Derived.QueryCheck
   alias Hologram.DB.Clock
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
@@ -31,10 +32,6 @@ defmodule Hologram.DB do
   alias Hologram.WriteError
 
   @mapping_key {__MODULE__, :mapping}
-
-  # Set while a template or a derived function runs, so what it reads holds its server-only
-  # attributes as placeholders, as what the template is handed does.
-  @strip_server_only_key {__MODULE__, :strip_server_only}
 
   # The index plan the last reconciliation this node ran converged the database to.
   @plan_key {__MODULE__, :plan}
@@ -138,7 +135,9 @@ defmodule Hologram.DB do
   value in an entity sent to the browser, counts as not set: the server writes it as its declared
   default, or as nil with none, and the policies and the checks above see that value there, as does
   the returned entity. In the browser, which doesn't know the default, the returned entity keeps the
-  placeholder.
+  placeholder. While a template or a derived function is being evaluated, the returned entity holds
+  the placeholder in every server-only attribute. A refused write still tells something about the
+  values, like a uniqueness error that says one is taken.
 
   Misuse raises rather than returning - a role grant, which is written only through
   grant_role/revoke_role, a job, which is created through Job.create/2, and
@@ -150,7 +149,9 @@ defmodule Hologram.DB do
     validate_not_job!(entity.__struct__)
     Validator.validate_writable!(entity.__struct__)
 
-    Writer.create(entity)
+    entity
+    |> Writer.create()
+    |> hide_in_render()
   end
 
   @doc """
@@ -168,12 +169,11 @@ defmodule Hologram.DB do
 
       {:error, violations} ->
         entity_type = entity.__struct__
-        filled = Entity.fill_server_only(entity)
 
         raise WriteError,
           message:
             "cannot create #{inspect(entity_type)}:\n" <>
-              refusal_lines(entity_type, violations, Map.from_struct(filled)),
+              refusal_lines(entity_type, violations, create_values(entity)),
           reason: violations
     end
   end
@@ -186,6 +186,12 @@ defmodule Hologram.DB do
   type and relationship that still reference the row, with nothing deleted. PostgreSQL
   reports the first such reference only. This is the one translated constraint error - any
   other constraint violation raises. Deleting a nonexistent id is a no-op. Returns :ok.
+
+  A user can't be deleted yet: for a row of the user entity type this raises Hologram.MisuseError,
+  in a session or not, trusted or not, and whether or not the row exists. To close an account,
+  overwrite its personal fields with update/1, revoke the roles the user holds with
+  Auth.revoke_role and sign out each of their sessions with delete_user_id, which signs out only the
+  session it runs in.
 
   In a session, the delete is evaluated against the session user's policies for :delete, an
   anonymous session's for a signed-out visitor, against the row as it stands, read FOR UPDATE -
@@ -205,6 +211,7 @@ defmodule Hologram.DB do
           :ok | {:error, %{referenced_by: module, relationship: atom}}
   def delete(entity_type, id) do
     Validator.validate_writable!(entity_type)
+    Validator.validate_deletable!(entity_type)
 
     Writer.delete(entity_type, id)
   end
@@ -215,6 +222,12 @@ defmodule Hologram.DB do
   an incoming reference restricts it the same way, returning
   {:error, %{referenced_by: entity_type, relationship: name}}, and a struct whose id names no
   row is a no-op.
+
+  A user can't be deleted yet: for a row of the user entity type this raises Hologram.MisuseError,
+  in a session or not, trusted or not, and whether or not the row exists. To close an account,
+  overwrite its personal fields with update/1, revoke the roles the user holds with
+  Auth.revoke_role and sign out each of their sessions with delete_user_id, which signs out only the
+  session it runs in.
 
   In a session, the delete is evaluated against the session user's policies for :delete, an
   anonymous session's for a signed-out visitor, against the row as it stands, read FOR UPDATE, and
@@ -235,6 +248,7 @@ defmodule Hologram.DB do
   @spec delete(Entity.t()) :: :ok | {:error, %{referenced_by: module, relationship: atom}}
   def delete(entity) when is_struct(entity) do
     Validator.validate_writable!(entity.__struct__)
+    Validator.validate_deletable!(entity.__struct__)
 
     Writer.delete(entity)
   end
@@ -335,12 +349,21 @@ defmodule Hologram.DB do
 
   A query marked with trust/1 is read raw in a session too, signed in or not - the server's own
   authority, the spelling for a read that must see past the acting user's policies.
+
+  While a template or a derived function is being evaluated, the rows hold their server-only
+  attributes as placeholders, and a query filtering or sorting on one raises Hologram.MisuseError,
+  as it does in the browser, since its answer would tell what the value is. A trusted query is
+  treated the same. Read in init/3 or a command for the real values. Hologram.Entity.ServerOnly lists
+  what this doesn't cover.
   """
   @spec read(module | Query.t()) :: list(Entity.t()) | Entity.t() | integer | nil
   def read(query) do
     term = Stage.normalize(query)
 
     assert_not_sourced!(term)
+
+    rendering? = Context.rendering?()
+    if rendering?, do: assert_no_server_only_references!(term)
 
     result =
       if term.trust or not Context.session?() do
@@ -349,7 +372,7 @@ defmodule Hologram.DB do
         QueryRunner.run_policied(term, mapping(), Context.actor_user_id())
       end
 
-    if Process.get(@strip_server_only_key) do
+    if rendering? do
       Entity.strip_server_only_deep(result)
     else
       result
@@ -464,7 +487,9 @@ defmodule Hologram.DB do
   Runs only on the server: a page whose client code reaches it fails the build. Call it from a
   command, a job, a seed or a script, and hand an action what the client needs. A row is not an
   entity, so nothing strips server-only attribute values from it - a selected `password_hash` put
-  in state reaches the client. Select what the client may see.
+  in state reaches the client. Select what the client may see. That's also why it raises while a
+  template or a derived function is being evaluated. Run it in init/3 or a command, and pass the
+  template what it may show.
 
   The one option is `timeout:`, the milliseconds the statement may run as a positive integer up
   to 2_147_483_647, the largest PostgreSQL accepts, or `:infinity` - fifteen seconds by default.
@@ -481,11 +506,14 @@ defmodule Hologram.DB do
   releases an advisory lock, which the read could not undo, and for one that takes a
   transaction-level advisory lock outside a transaction, where the lock would end with the read.
   Raises it as well for an option other than `timeout:`, an invalid timeout, a number of
-  params that differs from the statement's placeholders, and a param that does not fit its
-  placeholder's type. None of these runs the statement.
+  params that differs from the statement's placeholders, a param that does not fit its
+  placeholder's type, and for any statement while a template or a derived function is being
+  evaluated. None of these runs the statement.
   """
   @spec sql(String.t(), list, keyword) :: {:ok, sql_result} | {:error, SQLError.t()}
   def sql(statement, params \\ [], opts \\ []) do
+    assert_not_rendering!()
+
     SQLQuery.run(statement, params, opts)
   end
 
@@ -846,6 +874,32 @@ defmodule Hologram.DB do
     end
   end
 
+  # The values a refused create's message prints. The write judged the filled ones, and in a render a
+  # filled default is the value the template's placeholder hides.
+  @doc false
+  @spec create_values(Entity.t()) :: %{atom => any}
+  def create_values(entity) do
+    printed = if Context.rendering?(), do: entity, else: Entity.fill_server_only(entity)
+
+    Map.from_struct(printed)
+  end
+
+  # The written entity holds the defaults the write filled in, so a render gets placeholders in their
+  # place, as the browser does.
+  @doc false
+  @spec hide_in_render({:ok, Entity.t()} | {:error, violations}) ::
+          {:ok, Entity.t()} | {:error, violations}
+        when violations: %{atom => list(atom | {atom, any})}
+  def hide_in_render({:ok, entity} = result) do
+    if Context.rendering?() do
+      {:ok, Entity.strip_server_only_deep(entity)}
+    else
+      result
+    end
+  end
+
+  def hide_in_render({:error, _violations} = result), do: result
+
   @doc """
   Runs the migration applier as a one-shot supervision child after the pool starts and
   returns :ignore (no process stays running). Waits for the database first (see
@@ -986,26 +1040,6 @@ defmodule Hologram.DB do
     :ok
   end
 
-  # Runs the function with every read/1 and read/2 it makes returning its rows with their
-  # server-only attributes replaced by placeholders. The renderer runs templates and derived
-  # functions through it: a row one reads itself would otherwise reach the HTML with values the
-  # browser never gets. A call inside another leaves the outer one's setting as it was.
-  @doc false
-  @spec with_server_only_stripped((-> result)) :: result when result: any
-  def with_server_only_stripped(fun) do
-    outer = Process.put(@strip_server_only_key, true)
-
-    try do
-      fun.()
-    after
-      if outer do
-        Process.put(@strip_server_only_key, outer)
-      else
-        Process.delete(@strip_server_only_key)
-      end
-    end
-  end
-
   @doc """
   Starts the database: derives and caches the mapping, then starts the connection pool -
   in dev, schema reconciliation runs as a one-shot boot step right after the pool is up,
@@ -1080,6 +1114,30 @@ defmodule Hologram.DB do
       {:error, error} ->
         warn_refused.(error)
     end
+  end
+
+  # Which rows a filter keeps and the order a sort gives tell the value the rows' placeholders hide,
+  # so the query is refused rather than its result stripped.
+  #
+  # WARNING: must match the message of the client's DB.read (elixir/hologram/db.mjs).
+  defp assert_no_server_only_references!(term) do
+    if refusal = QueryCheck.server_only_refusal(term) do
+      raise MisuseError, message: "DB.read can't answer the query: it #{refusal}"
+    end
+
+    :ok
+  end
+
+  # A result's rows are plain values the statement put together, with no type that says which of them
+  # are server-only, so the statement is refused rather than its result stripped.
+  defp assert_not_rendering! do
+    if Context.rendering?() do
+      raise MisuseError,
+        message:
+          "DB.sql can't run while a template or a derived function is being evaluated: its rows aren't entities, so nothing hides their server-only values. Run it in init/3 or a command and pass the template what it may show."
+    end
+
+    :ok
   end
 
   # A derived field's query reads a set reached from a row of its owning type, and compares with

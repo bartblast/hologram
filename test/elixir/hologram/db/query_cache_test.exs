@@ -11,7 +11,7 @@ defmodule Hologram.DB.QueryCacheTest do
   alias Hologram.Reflection
   alias Hologram.Test.Fixtures.Entity.Module2, as: Entity2
   alias Hologram.Test.Fixtures.Entity.Module33
-  alias Hologram.Test.Fixtures.Entity.Module59
+  alias Hologram.Test.Fixtures.Entity.Module62
 
   use_module_stub :query_cache
 
@@ -73,16 +73,16 @@ defmodule Hologram.DB.QueryCacheTest do
   end
 
   test "lazy_types/0" do
-    dump_query_cache(QueryCacheStub, false, [Entity2, Module33, Module59], [Entity2, Module59])
+    dump_query_cache(QueryCacheStub, false, [Entity2, Module33, Module62], [Entity2, Module62])
 
     init(nil)
 
-    assert lazy_types() == [Entity2, Module59]
+    assert lazy_types() == [Entity2, Module62]
   end
 
   describe "lazy?/1" do
     setup do
-      dump_query_cache(QueryCacheStub, false, [Entity2, Module59], [Module59])
+      dump_query_cache(QueryCacheStub, false, [Entity2, Module62], [Module62])
 
       init(nil)
 
@@ -90,7 +90,7 @@ defmodule Hologram.DB.QueryCacheTest do
     end
 
     test "returns true for a type the build syncs lazily" do
-      assert lazy?(Module59)
+      assert lazy?(Module62)
     end
 
     test "returns false for a type the build syncs whole" do

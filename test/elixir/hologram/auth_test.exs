@@ -2850,7 +2850,8 @@ defmodule Hologram.AuthTest do
 
       Context.with_actor(actor.id, fn -> grant_role(user, :owner, resource, trust: true) end)
 
-      assert DB.delete(actor) == :ok
+      # DB.delete refuses users, and this is about the grant store's foreign keys.
+      assert EntityOperations.delete(Module14, actor.id) == :ok
     end
 
     # A trust grant records no granter because the oplog already says whose request it was.

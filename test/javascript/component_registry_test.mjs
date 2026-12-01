@@ -112,6 +112,61 @@ describe("ComponentRegistry", () => {
     assert.isFalse(ComponentRegistry.isDerivedCurrent(cid4));
   });
 
+  describe("clearComponentDerived()", () => {
+    beforeEach(() => {
+      initComponentRegistryEntry(cid4);
+
+      ComponentRegistry.putComponentDerived(
+        cid4,
+        Type.map([[Type.atom("double"), Type.integer(2)]]),
+      );
+
+      ComponentRegistry.clearComponentDerived(cid4);
+    });
+
+    it("leaves the struct with no derived fields", () => {
+      assert.deepStrictEqual(
+        Erlang_Maps["get/2"](
+          Type.atom("derived"),
+          ComponentRegistry.getComponentStruct(cid4),
+        ),
+        Type.map(),
+      );
+    });
+
+    it("leaves the derived fields not current", () => {
+      assert.isFalse(ComponentRegistry.isDerivedCurrent(cid4));
+    });
+
+    it("keeps the names of the props that aren't ready, and drops those of the fields", () => {
+      const propNames = Type.map([[Type.atom("items"), Type.boolean(true)]]);
+
+      ComponentRegistry.putComponentProps(
+        cid4,
+        Type.map([[Type.atom("items"), Type.list()]]),
+        propNames,
+      );
+
+      ComponentRegistry.putComponentDerived(
+        cid4,
+        Type.map([[Type.atom("double"), Type.integer(2)]]),
+        Type.map([
+          [Type.atom("items"), Type.boolean(true)],
+          [Type.atom("double"), Type.boolean(true)],
+        ]),
+      );
+
+      ComponentRegistry.clearComponentDerived(cid4);
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getUnready(
+          ComponentRegistry.getComponentStruct(cid4),
+        ),
+        propNames,
+      );
+    });
+  });
+
   describe("clearNextAction()", () => {
     it("clears next_action from the component struct in the registry", () => {
       const action = Type.actionStruct({
@@ -262,6 +317,58 @@ describe("ComponentRegistry", () => {
       ComponentRegistry.putComponentDerived(cid4, Type.map());
 
       assert.isFalse(ComponentRegistry.isDerivedCurrent(cid1));
+    });
+  });
+
+  describe("isForPreviousUser()", () => {
+    beforeEach(() => {
+      initComponentRegistryEntry(cid4);
+    });
+
+    it("is false until the tab moves to another user", () => {
+      assert.isFalse(ComponentRegistry.isForPreviousUser(cid4));
+    });
+
+    it("is true for every entry once the tab moved to another user", () => {
+      initComponentRegistryEntry(cid1);
+
+      ComponentRegistry.markForPreviousUser();
+
+      assert.isTrue(ComponentRegistry.isForPreviousUser(cid1));
+      assert.isTrue(ComponentRegistry.isForPreviousUser(cid4));
+    });
+
+    it("is false for an entry put after the move", () => {
+      const newCid = Type.bitstring("my_component_5");
+
+      ComponentRegistry.markForPreviousUser();
+      initComponentRegistryEntry(newCid);
+
+      assert.isFalse(ComponentRegistry.isForPreviousUser(newCid));
+    });
+
+    it("is false once the entry is unmarked, leaving the others alone", () => {
+      initComponentRegistryEntry(cid1);
+
+      ComponentRegistry.markForPreviousUser();
+      ComponentRegistry.unmarkForPreviousUser(cid4);
+
+      assert.isFalse(ComponentRegistry.isForPreviousUser(cid4));
+      assert.isTrue(ComponentRegistry.isForPreviousUser(cid1));
+    });
+
+    it("is false once the registry is cleared", () => {
+      ComponentRegistry.markForPreviousUser();
+      ComponentRegistry.clear();
+
+      assert.isFalse(ComponentRegistry.isForPreviousUser(cid4));
+    });
+
+    it("is false once the registry is populated", () => {
+      ComponentRegistry.markForPreviousUser();
+      ComponentRegistry.populate(ComponentRegistry.entries);
+
+      assert.isFalse(ComponentRegistry.isForPreviousUser(cid4));
     });
   });
 

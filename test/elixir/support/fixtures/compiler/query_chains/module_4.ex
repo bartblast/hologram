@@ -7,7 +7,7 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryChains.Module4 do
   alias Hologram.Query.Stage
   alias Hologram.Test.Fixtures.Compiler.QueryChains.Module3, as: EagerEntity
   alias Hologram.Test.Fixtures.Entity.Module1, as: DeadEntity
-  alias Hologram.Test.Fixtures.Entity.Module59, as: LazyEntity
+  alias Hologram.Test.Fixtures.Entity.Module62, as: LazyEntity
 
   derived :lazy_rows, [LazyEntity], fn -> filter(LazyEntity, name == "a") end
 

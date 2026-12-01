@@ -5,6 +5,7 @@ defmodule Hologram.Sync.HandshakeTest do
   import Hologram.Test.Stubs
 
   alias Hologram.Entity.Model
+  alias Hologram.Migration.History
   alias Hologram.Policy
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Lens
@@ -42,7 +43,7 @@ defmodule Hologram.Sync.HandshakeTest do
   @old_version "20260101000000"
   @current_version "20260201000000"
 
-  # A history as the migration table and the release's migrations give it, stood in the lens's
+  # A history as the migration table and the release's migrations give it, stood in the history's
   # cache so the handshake reads it without a database: the tab's point creates MyApp.OldTask with
   # a `title`, and the file after it renames the type to Module2 and `title` to `c`, or does what
   # the test gives instead.
@@ -71,7 +72,7 @@ defmodule Hologram.Sync.HandshakeTest do
       | model_hash: Model.hash()
     }
 
-    :persistent_term.put({Lens, :history, Model.hash()}, {:ok, history})
+    :persistent_term.put({History, :history, Model.hash()}, {:ok, history})
   end
 
   defp old_greeting(overrides \\ %{}) do

@@ -1548,6 +1548,33 @@ defmodule HologramFeatureTests.Helpers do
     )
   end
 
+  @doc """
+  Answers every send of the next write batch with a 413, as a proxy whose limit is lower than the
+  server's would, then returns the `session`. Batches made after it go to the server as before.
+  """
+  @spec refuse_next_batch_as_too_large(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def refuse_next_batch_as_too_large(session) do
+    script = """
+    const realFetch = globalThis.fetch.bind(globalThis);
+    let refusedBatchId = null;
+
+    globalThis.fetch = async (url, opts = {}) => {
+      if (typeof url !== "string" || !url.endsWith("/hologram/mutation")) {
+        return realFetch(url, opts);
+      }
+
+      const {batch_id: batchId} = await new Response(opts.body).json();
+      refusedBatchId ??= batchId;
+
+      return batchId === refusedBatchId
+        ? new Response("<html>413 Request Entity Too Large</html>", {status: 413})
+        : realFetch(url, opts);
+    };
+    """
+
+    Browser.execute_script(session, script)
+  end
+
   def reload(session) do
     Browser.execute_script(session, "document.location.reload();")
   end

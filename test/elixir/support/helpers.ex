@@ -26,6 +26,7 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Realtime
   alias Hologram.Reflection
   alias Hologram.Server
+  alias Hologram.Sync.Catchup
   alias Hologram.Template.Parser
   alias Hologram.Template.Renderer
   alias Hologram.Template.Renderer.Env
@@ -408,6 +409,18 @@ defmodule Hologram.Test.Helpers do
     end)
 
     Application.put_env(:hologram, key, value)
+  end
+
+  @doc """
+  Sets the given sync limits for the length of the test and goes back to the fixed ones after it.
+
+  The limits are one value for the whole node, so a test that sets them cannot be async.
+  """
+  @spec put_sync_limits(keyword) :: :ok
+  def put_sync_limits(limits) do
+    :ok = Catchup.put_limits(limits)
+
+    ExUnit.Callbacks.on_exit(fn -> Catchup.put_limits([]) end)
   end
 
   @doc """

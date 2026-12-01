@@ -2,6 +2,7 @@
 
 import Batches from "./batches.mjs";
 import Client from "./client.mjs";
+import ComponentRegistry from "./component_registry.mjs";
 import Deltas from "./deltas.mjs";
 import Durability from "./durability.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
@@ -85,6 +86,13 @@ export default class DataLayer {
   // Whether the mount under way moved this tab to another user, so the stream has to be replaced
   // once the mount is done (see #followMountedIdentity).
   static #reconnectsAfterMount = false;
+
+  // Made public to make tests easier
+  //
+  // Whether the page on screen was last rendered for another user than this tab holds, so its
+  // components' props are that user's: the render the follow asks for waits for an animation frame
+  // (see followIdentity). An action about to read them has the page rendered first.
+  static isRenderedForPreviousUser = false;
 
   // Whether the last handshake put its pair in use, which wakes the sender once the handshake is
   // taken (see takeReplica).
@@ -326,6 +334,19 @@ export default class DataLayer {
   // boundary being the action.
   static closeBatch() {
     Batches.close();
+  }
+
+  // What a command tells the server of this tab: the tag of the identity it follows and the hash of
+  // its model. The reply names the identity the session is left with when that's another one (see
+  // followReplyIdentity), and brings the user's row when the model is the server's. Null while the
+  // tab follows no identity.
+  static commandIdentity() {
+    return SyncStream.followedTag === null
+      ? null
+      : {
+          identityTag: SyncStream.followedTag,
+          modelHash: globalThis.Hologram.sync.modelHash,
+        };
   }
 
   // Defines the hand-written client versions of the Hologram.Auth, Hologram.DB, Hologram.Entity,
@@ -754,6 +775,11 @@ export default class DataLayer {
     );
   }
 
+  // Whether a write is on its way to the server right now, which a reload would cut off.
+  static isSending() {
+    return Batches.isSending();
+  }
+
   // Before the first render, so that a prop reading a query answers from the database rather than
   // from nothing - the rows the server read to render this page are the rows those queries need,
   // and they go in through the same ingest the stream uses. Every page visit carries again, which
@@ -826,6 +852,11 @@ export default class DataLayer {
         mountData.syncCountTypes ?? {},
       );
     }
+
+    // The tab moved before the page's registry was loaded, and the page isn't rendered yet.
+    if ($.isRenderedForPreviousUser) {
+      ComponentRegistry.markForPreviousUser();
+    }
   }
 
   // Whether a page for the given user is for somebody else than this tab holds. Only once this
@@ -891,6 +922,9 @@ export default class DataLayer {
     $.caughtUpTag = null;
 
     if (!isSameUser) {
+      $.isRenderedForPreviousUser = true;
+      ComponentRegistry.markForPreviousUser();
+
       LocalDatabase.reset();
 
       LocalDatabase.actorUserId = owner;
@@ -956,6 +990,34 @@ export default class DataLayer {
     }
 
     return !isSameUser;
+  }
+
+  // Follows the identity a command's reply names, before what the reply pushes runs: an action that
+  // ran first would write as the previous user. The caller has made sure the tag is the latest one
+  // the tab knows (see Client.sendCommand).
+  //
+  // Does nothing once the stream has told this tab of the change, nor for a user the tab already
+  // holds under another tag, nor before the store is read. The catch-up that ends the reply sees to
+  // the last two (see catchUpIdentity).
+  //
+  // The stream in front can be one that missed the change, so its frames wait for a new one, in a
+  // group too. The handshake presents the receipts the reply added, so they go in first. The new
+  // stream closes any sync session the old one held.
+  static followReplyIdentity(identity) {
+    if (!$.holdsOtherUser(identity.actorUserId)) {
+      return;
+    }
+
+    const run = Sse.runId;
+
+    $.followIdentity(identity, {heldSync: false});
+
+    SyncStream.awaitingIdentity = true;
+
+    // A tab whose store stopped has opened its own already (see #moveGroup).
+    if (Sse.isStarted && Sse.runId === run) {
+      Sse.reconnect();
+    }
   }
 
   // Takes in what a stream's handshake says of the session, before the stream is greeted, and
@@ -1293,12 +1355,14 @@ export default class DataLayer {
     return SyncStream.isStopped() || SyncStream.servedAcrossModels();
   }
 
-  // Called by every render that finished: a tab the server stopped serving says so to the person
-  // (see ReloadNotice). The last ready answers of the fields it didn't show go: a component that
-  // left the page, like a closed popup, starts with none when it is shown again. The lazy queries
-  // it did show are kept subscribed, with the last ones the page showed before (see
-  // LazyQueries.show).
+  // Called by every render that finished: the page is now rendered for the user this tab holds, and
+  // a tab the server stopped serving says so to the person (see ReloadNotice). The last ready
+  // answers of the fields it didn't show go: a component that left the page, like a closed popup,
+  // starts with none when it is shown again. The lazy queries it did show are kept subscribed, with
+  // the last ones the page showed before (see LazyQueries.show).
   static rendered() {
+    $.isRenderedForPreviousUser = false;
+
     $.#renderedSlots = $.#answeredSlots;
     $.#answeredSlots = new Set();
 

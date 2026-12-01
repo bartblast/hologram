@@ -11,6 +11,7 @@ import {
 
 import Bitstring from "../../assets/js/bitstring.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
+import DataLayer from "../../assets/js/data_layer.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
@@ -936,7 +937,7 @@ describe("Renderer derived fields", () => {
       assertBoxedError(
         () => render(componentNode("MyApp.ServerOnlyQuery")),
         "Hologram.MisuseError",
-        "derived field :ripe in MyApp.ServerOnlyQuery filters or sorts on server_only attributes (Hologram.Test.Fixtures.Entity.Module2 :a) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows through the trusted backend API.",
+        "derived field :ripe in MyApp.ServerOnlyQuery filters or sorts on server_only attributes (Hologram.Test.Fixtures.Entity.Module2 :a) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows in init/3 or a command, through the trusted backend API.",
       );
     });
 
@@ -2800,6 +2801,97 @@ describe("Renderer derived fields", () => {
       assert.isTrue(ComponentRegistry.isDerivedCurrent(Type.bitstring("page")));
     });
 
+    it("takes the page as rendered for the user the tab holds", () => {
+      definePage();
+
+      ComponentRegistry.markForPreviousUser();
+
+      Renderer.renderPage(
+        Type.alias("MyApp.Page"),
+        Type.map([[Type.atom("name"), Type.bitstring("ada")]]),
+      );
+
+      assert.isFalse(
+        ComponentRegistry.isForPreviousUser(Type.bitstring("page")),
+      );
+    });
+
+    it("takes a component it finished with as rendered for the user the tab holds", () => {
+      defineComponent("MyApp.OnPage", {});
+
+      render(statefulNode("MyApp.OnPage"));
+      ComponentRegistry.markForPreviousUser();
+      render(statefulNode("MyApp.OnPage"));
+
+      assert.isFalse(ComponentRegistry.isForPreviousUser(CID));
+    });
+
+    it("leaves a page whose derived field raised as rendered for the previous user", () => {
+      definePage();
+
+      ComponentRegistry.putEntry(
+        Type.bitstring("page"),
+        Type.map([
+          [Type.atom("module"), Type.alias("MyApp.Page")],
+          [Type.atom("struct"), Type.componentStruct()],
+        ]),
+      );
+
+      ComponentRegistry.markForPreviousUser();
+
+      assert.throw(
+        () =>
+          Renderer.renderPage(
+            Type.alias("MyApp.Page"),
+            Type.map([[Type.atom("name"), Type.bitstring("ada")]]),
+          ),
+        "suffix",
+      );
+
+      assert.isTrue(
+        ComponentRegistry.isForPreviousUser(Type.bitstring("page")),
+      );
+    });
+
+    it("leaves a component whose derived field raised as rendered for the previous user", () => {
+      let raises = false;
+
+      defineComponent("MyApp.Raising", {
+        derived: [
+          derivedEntry("label", Type.atom("integer"), ["step"], (step) => {
+            if (raises) {
+              throw new Error("boom");
+            }
+
+            return step;
+          }),
+        ],
+        state: [declaration("step", [[Type.atom("default"), Type.integer(1)]])],
+      });
+
+      render(statefulNode("MyApp.Raising"));
+      ComponentRegistry.markForPreviousUser();
+      raises = true;
+
+      assert.throws(() => render(statefulNode("MyApp.Raising")), "boom");
+      assert.isTrue(ComponentRegistry.isForPreviousUser(CID));
+    });
+
+    it("leaves a component it didn't reach as rendered for the previous user", () => {
+      definePage();
+      defineComponent("MyApp.OffPage", {});
+
+      render(statefulNode("MyApp.OffPage"));
+      ComponentRegistry.markForPreviousUser();
+
+      Renderer.renderPage(
+        Type.alias("MyApp.Page"),
+        Type.map([[Type.atom("name"), Type.bitstring("ada")]]),
+      );
+
+      assert.isTrue(ComponentRegistry.isForPreviousUser(CID));
+    });
+
     it("leaves a component the render didn't reach not current", () => {
       definePage();
       defineComponent("MyApp.OffPage", {});
@@ -3171,6 +3263,359 @@ describe("Renderer derived fields", () => {
         "apple",
         "cherry",
       ]);
+    });
+  });
+
+  describe("refreshSessionUser()", () => {
+    const USER = "MyApp.User";
+    const userKey = Type.tuple([Type.alias("Hologram"), Type.atom("user")]);
+
+    const previousUser = Type.struct(USER, [
+      [Type.atom("email"), Type.bitstring("ann@example.com")],
+      [Type.atom("id"), Type.bitstring("u1")],
+    ]);
+
+    // Raises for nobody, as a template reading the user does.
+    const userLabel = (user) => fieldOf(user, "email");
+
+    const registeredProps = () =>
+      fieldOf(ComponentRegistry.getComponentStruct(CID), "props");
+
+    // As the last render left a target that the render for the new user doesn't reach.
+    const putTarget = (currentUserOpts, module = "MyApp.UserReader") => {
+      defineComponent(module, {
+        derived: [
+          derivedEntry("label", Type.atom("any"), ["current_user"], userLabel),
+        ],
+        props: [
+          declaration("current_user", currentUserOpts),
+          declaration("title"),
+        ],
+      });
+
+      ComponentRegistry.putEntry(
+        CID,
+        Type.map([
+          [Type.atom("module"), Type.alias(module)],
+          [Type.atom("struct"), Type.componentStruct({})],
+        ]),
+      );
+
+      ComponentRegistry.putComponentProps(
+        CID,
+        Type.map([
+          [Type.atom("cid"), CID],
+          [Type.atom("current_user"), previousUser],
+          [Type.atom("title"), Type.bitstring("my title")],
+        ]),
+      );
+    };
+
+    beforeEach(() => {
+      globalThis.Hologram.sync.model[USER] = {
+        attributes: {email: "string", id: "id"},
+        relationships: {},
+        serverOnly: [],
+      };
+
+      globalThis.Hologram.sync.userEntity = USER;
+      LocalDatabase.actorUserId = "u2";
+      LocalDatabase.actorEntityId = "u2";
+
+      LocalDatabase.putRow(USER, {
+        email: "bob@example.com",
+        email$sort: "bob@example.com",
+        id: "u2",
+      });
+    });
+
+    // LocalDatabase.reset() leaves the acting user alone on purpose.
+    afterEach(() => {
+      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorEntityId = null;
+    });
+
+    it("is read again for a prop taken from the context", () => {
+      putTarget([[Type.atom("from_context"), userKey]]);
+
+      Renderer.refreshSessionUser(CID);
+
+      assert.deepStrictEqual(
+        fieldOf(fieldOf(registeredProps(), "current_user"), "email"),
+        Type.bitstring("bob@example.com"),
+      );
+    });
+
+    it("leaves the other props as ready as they were", () => {
+      putTarget([[Type.atom("from_context"), userKey]]);
+
+      const unready = Type.map([[Type.atom("title"), Type.boolean(true)]]);
+
+      ComponentRegistry.putComponentProps(CID, registeredProps(), unready);
+
+      Renderer.refreshSessionUser(CID);
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getUnready(ComponentRegistry.getComponentStruct(CID)),
+        unready,
+      );
+    });
+
+    it("is nil in such a prop when nobody is signed in", () => {
+      LocalDatabase.actorUserId = null;
+      LocalDatabase.actorEntityId = null;
+
+      putTarget([[Type.atom("from_context"), userKey]]);
+
+      Renderer.refreshSessionUser(CID);
+
+      assert.deepStrictEqual(
+        fieldOf(registeredProps(), "current_user"),
+        Type.nil(),
+      );
+    });
+
+    // As a page's module.
+    it("leaves the props alone when the module declares none", () => {
+      putTarget([], "MyApp.UserPropless");
+      delete Interpreter.moduleProxy(Type.alias("MyApp.UserPropless"))[
+        "__props__/0"
+      ];
+
+      Renderer.refreshSessionUser(CID);
+
+      assert.strictEqual(
+        fieldOf(registeredProps(), "current_user"),
+        previousUser,
+      );
+    });
+
+    describe("before an action that follows a user change", () => {
+      let actionStruct;
+
+      const execute = () =>
+        Hologram.executeAction(
+          Type.actionStruct({
+            name: Type.atom("my_action"),
+            params: Type.map(),
+            target: CID,
+          }),
+        );
+
+      beforeEach(() => {
+        actionStruct = null;
+
+        DataLayer.isRenderedForPreviousUser = true;
+
+        sinon.stub(Hologram, "render").callsFake(() => {
+          ComponentRegistry.resetCurrentDerived();
+          throw new Error("boom");
+        });
+
+        sinon.stub(console, "log");
+      });
+
+      afterEach(() => {
+        DataLayer.isRenderedForPreviousUser = false;
+        sinon.restore();
+      });
+
+      const putActionTarget = () => {
+        putTarget([[Type.atom("from_context"), userKey]], "MyApp.UserActor");
+
+        defineFunction("MyApp.UserActor", "action", 3, (_n, _p, struct) => {
+          actionStruct = struct;
+
+          return struct;
+        });
+
+        ComponentRegistry.markForPreviousUser();
+      };
+
+      it("hands the action the new user", () => {
+        putActionTarget();
+
+        assert.throws(execute, "boom");
+
+        assert.deepStrictEqual(
+          fieldOf(
+            fieldOf(fieldOf(actionStruct, "props"), "current_user"),
+            "email",
+          ),
+          Type.bitstring("bob@example.com"),
+        );
+      });
+
+      it("computes the derived fields from the new user", () => {
+        putActionTarget();
+
+        assert.throws(execute, "boom");
+
+        assert.deepStrictEqual(
+          fieldOf(fieldOf(actionStruct, "derived"), "label"),
+          Type.bitstring("bob@example.com"),
+        );
+      });
+
+      it("runs the action when a derived field can't be computed for the new user", () => {
+        LocalDatabase.actorUserId = null;
+        LocalDatabase.actorEntityId = null;
+
+        putActionTarget();
+
+        const derived = Type.map([
+          [Type.atom("label"), Type.bitstring("my label")],
+        ]);
+        ComponentRegistry.putComponentDerived(CID, derived);
+
+        assert.throws(execute, "boom");
+
+        assert.deepStrictEqual(
+          fieldOf(fieldOf(actionStruct, "props"), "current_user"),
+          Type.nil(),
+        );
+
+        // Not the previous user's.
+        assert.deepStrictEqual(fieldOf(actionStruct, "derived"), Type.map());
+      });
+
+      // Its props are the ones that render used, say from a component that overrides the context.
+      it("leaves the props alone when the render finished with the target", () => {
+        putActionTarget();
+
+        Hologram.render.callsFake(() => {
+          ComponentRegistry.unmarkForPreviousUser(CID);
+          ComponentRegistry.putComponentDerived(CID, Type.map());
+          throw new Error("boom");
+        });
+
+        assert.throws(execute, "boom");
+
+        assert.strictEqual(
+          fieldOf(fieldOf(actionStruct, "props"), "current_user"),
+          previousUser,
+        );
+      });
+
+      it("leaves the props alone when the page is rendered for the user the tab holds", () => {
+        DataLayer.isRenderedForPreviousUser = false;
+
+        putActionTarget();
+        ComponentRegistry.unmarkForPreviousUser(CID);
+
+        assert.throws(execute, "boom");
+
+        assert.strictEqual(
+          fieldOf(fieldOf(actionStruct, "props"), "current_user"),
+          previousUser,
+        );
+      });
+
+      it("raises a derived field's error when the render finished with the target", () => {
+        LocalDatabase.actorUserId = null;
+        LocalDatabase.actorEntityId = null;
+
+        putActionTarget();
+        Renderer.refreshSessionUser(CID);
+
+        Hologram.render.callsFake(() => {
+          DataLayer.isRenderedForPreviousUser = false;
+          ComponentRegistry.unmarkForPreviousUser(CID);
+        });
+
+        assert.throws(execute);
+        assert.isNull(actionStruct);
+      });
+
+      describe("when the render didn't raise, and the target left the page", () => {
+        beforeEach(() => {
+          Hologram.render.callsFake(() => {
+            ComponentRegistry.resetCurrentDerived();
+            DataLayer.isRenderedForPreviousUser = false;
+          });
+
+          putActionTarget();
+        });
+
+        it("hands the action the new user", () => {
+          execute();
+
+          assert.deepStrictEqual(
+            fieldOf(
+              fieldOf(fieldOf(actionStruct, "props"), "current_user"),
+              "email",
+            ),
+            Type.bitstring("bob@example.com"),
+          );
+        });
+
+        it("hands a later action the user as the row stands then", () => {
+          execute();
+
+          LocalDatabase.putRow(USER, {
+            email: "bobby@example.com",
+            email$sort: "bobby@example.com",
+            id: "u2",
+          });
+
+          execute();
+
+          assert.deepStrictEqual(
+            fieldOf(fieldOf(actionStruct, "derived"), "label"),
+            Type.bitstring("bobby@example.com"),
+          );
+        });
+
+        it("runs the action when a derived field can't be computed for the new user", () => {
+          LocalDatabase.actorUserId = null;
+          LocalDatabase.actorEntityId = null;
+
+          execute();
+
+          assert.deepStrictEqual(
+            fieldOf(fieldOf(actionStruct, "props"), "current_user"),
+            Type.nil(),
+          );
+
+          assert.deepStrictEqual(fieldOf(actionStruct, "derived"), Type.map());
+        });
+      });
+    });
+
+    it("leaves the other props alone", () => {
+      putTarget([[Type.atom("from_context"), userKey]]);
+
+      Renderer.refreshSessionUser(CID);
+
+      assert.deepStrictEqual(
+        fieldOf(registeredProps(), "title"),
+        Type.bitstring("my title"),
+      );
+    });
+
+    it("leaves a prop the parent's template set alone", () => {
+      // A module of its own, since the prop declarations are cached by module.
+      putTarget([], "MyApp.UserTaker");
+
+      Renderer.refreshSessionUser(CID);
+
+      assert.strictEqual(
+        fieldOf(registeredProps(), "current_user"),
+        previousUser,
+      );
+    });
+
+    it("leaves the props alone when the model holds no user entity type", () => {
+      globalThis.Hologram.sync.userEntity = null;
+
+      putTarget([[Type.atom("from_context"), userKey]]);
+
+      Renderer.refreshSessionUser(CID);
+
+      assert.strictEqual(
+        fieldOf(registeredProps(), "current_user"),
+        previousUser,
+      );
     });
   });
 });

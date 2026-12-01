@@ -752,6 +752,16 @@ defmodule Hologram.DB.DDLTest do
 
       assert statements(op) == [~s(ALTER TABLE "hologram_data"."task" DROP COLUMN "name")]
     end
+
+    test "removes the column's revision key first when the op carries revisions" do
+      op = %{op: :drop_column, table: "task", column: "name", revisions: true}
+
+      assert statements(op) == [
+               ~s|UPDATE "hologram_data"."task" SET "$revisions" = "$revisions" - 'name' | <>
+                 ~s|WHERE "$revisions" ? 'name'|,
+               ~s(ALTER TABLE "hologram_data"."task" DROP COLUMN "name")
+             ]
+    end
   end
 
   describe "statements/1 for drop_enum_type" do
@@ -971,6 +981,17 @@ defmodule Hologram.DB.DDLTest do
 
       assert statements(op) == [
                ~s(ALTER TABLE "hologram_data"."task" RENAME COLUMN "name" TO "title")
+             ]
+    end
+
+    test "moves the column's revision key after when the op carries revisions" do
+      op = %{op: :rename_column, table: "task", from: "name", to: "title", revisions: true}
+
+      assert statements(op) == [
+               ~s(ALTER TABLE "hologram_data"."task" RENAME COLUMN "name" TO "title"),
+               ~s|UPDATE "hologram_data"."task" SET "$revisions" = ("$revisions" - 'name') | <>
+                 ~s/|| jsonb_build_object('title', "$revisions" -> 'name') / <>
+                 ~s|WHERE "$revisions" ? 'name'|
              ]
     end
   end

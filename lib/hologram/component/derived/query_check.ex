@@ -8,6 +8,9 @@ defmodule Hologram.Component.Derived.QueryCheck do
   #
   # It also tells why browser code can't read a query outside a derived field.
   #
+  # Hologram.DB.read/1 refuses a query naming such an attribute too while a template or a derived
+  # function is being evaluated, through server_only_refusal/1.
+  #
   # WARNING: server_only_refusal/1 and lazy_refusal/1 must match the client's QueryCheck
   # (query_check.mjs), messages included. The client checks nothing else: its trust/1 refuses a claim
   # of trust itself, and a type no rule lets anyone read is refused on the server's render only, since
@@ -49,6 +52,23 @@ defmodule Hologram.Component.Derived.QueryCheck do
     dead_refusal(term) || server_only_refusal(term) || trust_refusal(term)
   end
 
+  @doc """
+  Returns why the given normalized query term can't be answered in the browser, as the rest of a
+  sentence about it, or nil when it can: its filter or sort, or an included term's, names an
+  attribute declared server_only, whose value the browser never holds. Whether the term claims trust
+  makes no difference.
+  """
+  @spec server_only_refusal(Query.t()) :: String.t() | nil
+  def server_only_refusal(term) do
+    case server_only_references(term) do
+      [] ->
+        nil
+
+      references ->
+        "filters or sorts on server_only attributes (#{server_only_listing(references)}) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows in init/3 or a command, through the trusted backend API."
+    end
+  end
+
   # Returns why the given normalized query term reads nothing, as the rest of a sentence about it, or
   # nil when it may read rows: a type with no allow lines is read by no session, default deny
   # composing into every statement the read reaches. The root, an include target and a type a path
@@ -61,19 +81,6 @@ defmodule Hologram.Component.Derived.QueryCheck do
 
       dead_entity_types ->
         "reads #{listing(dead_entity_types)}, which #{declare_verb(dead_entity_types)} no allow lines - default deny returns no rows to any session. Add allow lines, or drop the query."
-    end
-  end
-
-  # Returns why the given normalized query term can't be answered in the browser, as the rest of a
-  # sentence about it, or nil when it can: its filter or sort names an attribute declared
-  # server_only, whose value the browser never holds.
-  defp server_only_refusal(term) do
-    case server_only_references(term) do
-      [] ->
-        nil
-
-      references ->
-        "filters or sorts on server_only attributes (#{server_only_listing(references)}) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows through the trusted backend API."
     end
   end
 

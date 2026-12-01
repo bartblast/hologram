@@ -20,7 +20,7 @@ defmodule Hologram.Compiler.QueryChainsTest do
   end
 
   defp lazy_message(subject) do
-    "#{subject} reads Hologram.Test.Fixtures.Entity.Module59 (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command."
+    "#{subject} reads Hologram.Test.Fixtures.Entity.Module62 (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command."
   end
 
   # A test that a query passes means nothing when no chain was collected to check, so one is.
@@ -75,7 +75,7 @@ defmodule Hologram.Compiler.QueryChainsTest do
       assert [%{bare?: true, db_read: {:line, line}, root: root, steps: []}] =
                chains(Module4, :bare, 0)
 
-      assert root == Hologram.Test.Fixtures.Entity.Module59
+      assert root == Hologram.Test.Fixtures.Entity.Module62
       assert line == source_line(Module4, "def bare")
     end
 
@@ -383,7 +383,7 @@ defmodule Hologram.Compiler.QueryChainsTest do
     test "refuses a database read of one row of a lazy type by its id, at the read" do
       error = assert_raise Hologram.CompileError, fn -> validate_all!(Module4, :by_id, 1) end
 
-      assert error.message =~ "by_id/1 reads Hologram.Test.Fixtures.Entity.Module59"
+      assert error.message =~ "by_id/1 reads Hologram.Test.Fixtures.Entity.Module62"
       assert error.line == source_line(Module4, "def by_id") + 1
     end
 
@@ -401,7 +401,7 @@ defmodule Hologram.Compiler.QueryChainsTest do
             through_path: 0
           ] do
         assert_raise Hologram.CompileError,
-                     ~r"#{function}/#{arity} reads Hologram\.Test\.Fixtures\.Entity\.Module59 \(sync_mode: :lazy\)",
+                     ~r"#{function}/#{arity} reads Hologram\.Test\.Fixtures\.Entity\.Module62 \(sync_mode: :lazy\)",
                      fn -> validate_all!(Module4, function, arity) end
       end
     end

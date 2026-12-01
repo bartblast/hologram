@@ -3600,7 +3600,7 @@ defmodule Hologram.PolicyTest do
     defmodule LazyHopPost do
       use Hologram.Entity
 
-      relationship :catalog, Hologram.Test.Fixtures.Entity.Module59, optional: true
+      relationship :catalog, Hologram.Test.Fixtures.Entity.Module62, optional: true
 
       allow :read
       allow :update, when: catalog.name == "x"

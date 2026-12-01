@@ -3,13 +3,14 @@ defmodule Hologram.Test.Fixtures.Template.Renderer.Module195 do
   use Hologram.Component
   use Hologram.DB
 
-  alias Hologram.Test.Fixtures.Entity.Module59
+  prop :read_token, :any
 
-  derived :items, [Module59], fn -> Module59 end
-  derived :item_count, :integer, fn items -> length(items) end
+  derived :derived_token, :string, fn read_token -> inspect(read_token.()) end
 
   @impl Component
   def template do
-    ~HOLO"items ready = {ready?(:items)}, item_count ready = {ready?(:item_count)}"
+    ~HOLO"""
+    template = {inspect(@read_token.())}; derived = {@derived_token}
+    """
   end
 end

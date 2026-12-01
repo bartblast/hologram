@@ -2,6 +2,7 @@ defmodule HologramClusterTests.TopologyTest do
   use HologramClusterTests.TestCase, async: false
 
   alias HologramClusterTests.HTTPClient
+  alias HologramClusterTests.InitSubscribePage
 
   # The smoke test for the premises every cluster test stands on. When the cluster or the
   # proxy regresses to something a single node could satisfy, this file fails by name -
@@ -48,7 +49,7 @@ defmodule HologramClusterTests.TopologyTest do
 
   feature "a browser loads a page through the proxy", %{session: session} do
     session
-    |> visit("/init-subscribe")
+    |> visit(InitSubscribePage)
     |> assert_text("Received:")
   end
 end

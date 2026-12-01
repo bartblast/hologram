@@ -3,6 +3,7 @@
 import Batches from "../../batches.mjs";
 import Bitstring from "../../bitstring.mjs";
 import Clock from "../../clock.mjs";
+import Config from "../../config.mjs";
 import Elixir_Hologram_Entity, {typeValid} from "./entity.mjs";
 import Erlang from "../../erlang/erlang.mjs";
 import Elixir_Hologram_Query_Stage from "./query/stage.mjs";
@@ -88,6 +89,19 @@ function currentBatch(verb) {
   }
 
   return batch;
+}
+
+// Adds the writes of one call to the batch, or raises having added none of them when they would take
+// it over the size the server accepts. The action can rescue that and go on with a smaller write.
+function appendWrites(batch, oneOrMany) {
+  const refusedSize = batch.append(oneOrMany);
+
+  if (refusedSize !== null) {
+    Interpreter.raiseError(
+      "Hologram.BatchTooLargeError",
+      `this action's writes are too big to send: ${refusedSize} bytes, and the limit is ${Config.maxBatchSize} bytes - make them in smaller actions`,
+    );
+  }
 }
 
 // The entity type a verb was handed a struct of, in the server's words when it was handed
@@ -384,8 +398,7 @@ export function createEntity(entity, entityType) {
   const stamp = Clock.stamp();
   const entry = writeEntry(entity, entityType, stamp);
 
-  batch.append(entry);
-  appendCreatorGrants(batch, entityType, entry.id);
+  appendWrites(batch, [entry, ...creatorGrantEntries(entityType, entry.id)]);
 
   return Type.tuple([Type.atom("ok"), storedEntity(entity, entityType, stamp)]);
 }
@@ -402,25 +415,25 @@ export function createEntity(entity, entityType) {
 // neither does a user id no user entity can have: creator_grants/1's nil clause. A grant the client
 // already holds is not written twice, which is grant_role/3's idempotency read off the same derived
 // id.
-function appendCreatorGrants(batch, entityType, entityId) {
+function creatorGrantEntries(entityType, entityId) {
   const actorUserId = LocalDatabase.actorEntityId;
 
   if (actorUserId === null) {
-    return;
+    return [];
   }
 
   const roleNames =
     globalThis.Hologram.sync?.model?.[entityType]?.creatorRoles ?? [];
 
-  for (const roleName of roleNames) {
-    const id = grantId(actorUserId, entityType, entityId, roleName);
+  return roleNames
+    .filter((roleName) => {
+      const id = grantId(actorUserId, entityType, entityId, roleName);
 
-    if (LocalDatabase.getRow(ROLE_GRANT, id) === null) {
-      batch.append(
-        grantEntry(actorUserId, entityType, entityId, roleName, actorUserId),
-      );
-    }
-  }
+      return LocalDatabase.getRow(ROLE_GRANT, id) === null;
+    })
+    .map((roleName) =>
+      grantEntry(actorUserId, entityType, entityId, roleName, actorUserId),
+    );
 }
 
 // The lines a refused write is described by, shared with Job.create!.
@@ -429,6 +442,7 @@ export function writeRefusal(entityType, violations, values) {
 }
 
 export {
+  appendWrites,
   currentBatch,
   isServerOnlySentinel,
   raiseWriteError,
@@ -558,6 +572,20 @@ function settableFieldNames(entityType) {
   return [...declared, ...references];
 }
 
+// The target each to-one reference the update sets had in the row this client holds, its earlier
+// unsent writes included. It's for a deploy that turns the reference into a to-many while the write
+// is queued: the write becomes edges then, and nothing else names the edge to take out. A field the
+// row has no value for says nothing, since null would say it was unset.
+function previousTargets(entityType, held, data) {
+  return Object.fromEntries(
+    referenceFieldNames(entityType)
+      .filter(
+        (field) => Object.hasOwn(data, field) && held[field] !== undefined,
+      )
+      .map((field) => [field, held[field]]),
+  );
+}
+
 // The amounts no column can hold, each under its counter's name, to be judged beside the values a
 // write puts - as the server judges them, before any move lands. It can't be handed one, and a
 // batch carrying one would never leave the queue.
@@ -614,7 +642,7 @@ function validateEntityType(query) {
 }
 
 // One entry for the columns an update sets and moves - the values it puts, the amounts it moves,
-// and the revisions it saw for what it puts.
+// the revisions it saw for what it puts, and the targets the references it puts had before.
 function updateEntry(entity, entityType, id, held, data, deltas) {
   const entry = {
     id,
@@ -626,6 +654,12 @@ function updateEntry(entity, entityType, id, held, data, deltas) {
   if (Object.keys(data).length > 0) {
     entry.based_on = basedOn(held, data);
     entry.data = data;
+
+    const was = previousTargets(entityType, held, data);
+
+    if (Object.keys(was).length > 0) {
+      entry.was = was;
+    }
   }
 
   if (Object.keys(deltas).length > 0) {
@@ -649,11 +683,18 @@ function deleteRow(entityType, id) {
     );
   }
 
+  // WARNING: the message must match user_delete_message/1 in Hologram.Entity.Validator.
+  if (entityType === globalThis.Hologram.sync?.userEntity) {
+    Interpreter.raiseMisuseError(
+      `cannot delete ${entityType} - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign out each of their sessions with delete_user_id`,
+    );
+  }
+
   const rowId = Bitstring.toText(id);
   const held = heldRow(entityType, rowId, "delete");
   const batch = currentBatch("delete");
 
-  batch.append({
+  appendWrites(batch, {
     based_on: {...(held["$revisions"] ?? {})},
     id: rowId,
     op: "delete",
@@ -785,6 +826,8 @@ const Elixir_Hologram_DB = {
     // is told before a type sync never sends, since naming the type wouldn't let it be read either.
     // A query written in one piece in browser code is checked at build time too, and any other, like
     // one the server built, only here.
+    //
+    // WARNING: the message must match assert_no_server_only_references!/1 in Hologram.DB.
     const refusal =
       QueryCheck.refusal(term) ??
       QueryCheck.lazyRefusal(term) ??
@@ -982,8 +1025,11 @@ const Elixir_Hologram_DB = {
 
     // One call, several entries: the ones after the first say they came with it, so the server
     // judges them all against the row the call started from, as its own update/1 does.
-    entries.forEach((entry, index) =>
-      batch.append(index === 0 ? entry : {...entry, same_call: true}),
+    appendWrites(
+      batch,
+      entries.map((entry, index) =>
+        index === 0 ? entry : {...entry, same_call: true},
+      ),
     );
 
     return Type.atom("ok");

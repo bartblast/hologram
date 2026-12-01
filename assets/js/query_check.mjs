@@ -16,6 +16,9 @@ import Model from "./model.mjs";
 // queried row, through each quantifier's source, an outer name reading the row that many quantifiers
 // out.
 //
+// DB.read asks the same of the query it is handed, on both tiers: here always, on the server while a
+// template or a derived function is being evaluated.
+//
 // It also tells whether the browser can answer a query at all: one reading a type sync never sends
 // - one no browser code names - answers from rows that are never kept current.
 //
@@ -43,8 +46,8 @@ export default class QueryCheck {
     return QueryCheck.#lazyTypes(term).length > 0;
   }
 
-  // Why the given normalized query term can't be a derived field's query, as the rest of a sentence
-  // about it, or null when it can.
+  // Why the given normalized query term can't be a derived field's query or one DB.read answers, as
+  // the rest of a sentence about it, or null when it can.
   static refusal(term) {
     return QueryCheck.#serverOnlyRefusal(term);
   }
@@ -418,7 +421,7 @@ export default class QueryCheck {
       )
       .join(", ");
 
-    return `filters or sorts on server_only attributes (${listing}) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows through the trusted backend API.`;
+    return `filters or sorts on server_only attributes (${listing}) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows in init/3 or a command, through the trusted backend API.`;
   }
 
   static #sourceChain(source, prefixes) {

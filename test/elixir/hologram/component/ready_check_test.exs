@@ -11,7 +11,7 @@ defmodule Hologram.Component.ReadyCheckTest do
 
     attribute :label, :string, optional: true
 
-    relationship :lazy, Hologram.Test.Fixtures.Entity.Module59, optional: true
+    relationship :lazy, Hologram.Test.Fixtures.Entity.Module62, optional: true
 
     allow :read
   end
@@ -36,7 +36,7 @@ defmodule Hologram.Component.ReadyCheckTest do
       alias Hologram.Component.ReadyCheckTest.Grandowner
       alias Hologram.Component.ReadyCheckTest.Owner
       alias Hologram.Test.Fixtures.Entity.Module2
-      alias Hologram.Test.Fixtures.Entity.Module59
+      alias Hologram.Test.Fixtures.Entity.Module62
 
       #{extra}
       #{declarations}
@@ -221,14 +221,14 @@ defmodule Hologram.Component.ReadyCheckTest do
     end
 
     test "passes a field of a lazy type" do
-      refute_warned("derived :items, [Module59], fn -> Module59 end")
-      refute_warned("derived :items, Module59, fn -> one(Module59) end")
+      refute_warned("derived :items, [Module62], fn -> Module62 end")
+      refute_warned("derived :items, Module62, fn -> one(Module62) end")
     end
 
     test "passes a field computed from a field of a lazy type" do
       refute_warned(
         """
-        derived :items, [Module59], fn -> Module59 end
+        derived :items, [Module62], fn -> Module62 end
         derived :label, :string, fn items -> inspect(items) end
         """,
         "label"
@@ -241,7 +241,7 @@ defmodule Hologram.Component.ReadyCheckTest do
     end
 
     test "passes a field that could count rows of a lazy type" do
-      refute_warned("derived :total, :integer, fn -> count(Module59) end", "total")
+      refute_warned("derived :total, :integer, fn -> count(Module62) end", "total")
     end
 
     test "passes a field reading a prop, directly or through another field" do

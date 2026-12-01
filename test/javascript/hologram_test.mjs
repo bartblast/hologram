@@ -20,6 +20,7 @@ import CallStack from "../../assets/js/erts/call_stack.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Config from "../../assets/js/config.mjs";
+import DataLayer from "../../assets/js/data_layer.mjs";
 import Debouncer from "../../assets/js/debouncer.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
 import ERTS from "../../assets/js/erts.mjs";
@@ -825,6 +826,253 @@ describe("Hologram", () => {
       Hologram.executeAction(actionFor(cid1));
 
       sinon.assert.notCalled(refreshStub);
+    });
+
+    describe("after the tab moved to another user", () => {
+      let refreshStub;
+
+      beforeEach(() => {
+        setDataLayer();
+        DataLayer.isRenderedForPreviousUser = true;
+        SyncStream.rowsChangedSinceRender = true;
+
+        refreshStub = sinon.stub(Renderer, "refreshDerived");
+
+        renderStub.callsFake(() => {
+          DataLayer.isRenderedForPreviousUser = false;
+        });
+      });
+
+      afterEach(() => {
+        DataLayer.isRenderedForPreviousUser = false;
+      });
+
+      it("renders the page first, before computing the target's derived fields", () => {
+        Hologram.executeAction(actionFor(registered(cid1)));
+
+        sinon.assert.calledTwice(renderStub);
+
+        sinon.assert.callOrder(
+          renderStub,
+          refreshStub,
+          callNamedFunctionStub,
+          renderStub,
+        );
+      });
+
+      it("hands the action the component as that render left it", () => {
+        registered(cid1);
+
+        const struct = Type.componentStruct({
+          state: Type.map([[Type.atom("a"), Type.integer(1)]]),
+        });
+
+        renderStub.onFirstCall().callsFake(() => {
+          DataLayer.isRenderedForPreviousUser = false;
+          ComponentRegistry.putComponentStruct(cid1, struct);
+        });
+
+        Hologram.executeAction(actionFor(cid1));
+
+        assert.strictEqual(
+          callNamedFunctionStub.firstCall.args[2].data[2],
+          struct,
+        );
+      });
+
+      it("reaches a target that only the new user's page holds", () => {
+        renderStub.onFirstCall().callsFake(() => {
+          DataLayer.isRenderedForPreviousUser = false;
+          registered(cid1);
+        });
+
+        Hologram.executeAction(actionFor(cid1));
+
+        sinon.assert.calledOnce(callNamedFunctionStub);
+      });
+
+      it("renders first only once", () => {
+        Hologram.executeAction(actionFor(registered(cid1)));
+        Hologram.executeAction(actionFor(cid1));
+
+        // Once for the new user, and once for the result of each action.
+        sinon.assert.calledThrice(renderStub);
+      });
+
+      it("runs the action when the render raises", () => {
+        renderStub.onFirstCall().throws(new Error("boom"));
+
+        Hologram.executeAction(actionFor(registered(cid1)));
+
+        sinon.assert.calledOnce(refreshStub);
+        sinon.assert.calledOnce(callNamedFunctionStub);
+      });
+
+      // Cleared only by a render that finishes.
+      it("renders first again before the next action when the render raised", () => {
+        renderStub.throws(new Error("boom"));
+
+        registered(cid1);
+
+        assert.throws(() => Hologram.executeAction(actionFor(cid1)), "boom");
+        assert.isTrue(DataLayer.isRenderedForPreviousUser);
+
+        renderStub.resetHistory();
+        callNamedFunctionStub.resetHistory();
+
+        assert.throws(() => Hologram.executeAction(actionFor(cid1)), "boom");
+        sinon.assert.callOrder(renderStub, callNamedFunctionStub);
+      });
+    });
+
+    // The render of an action's result raises, and the page may be one that the action leaves.
+    describe("whose result can't be rendered", () => {
+      const nextAction = Type.actionStruct({
+        name: Type.atom("the_next_action"),
+        params: Type.map(),
+        target: cid1,
+      });
+
+      let fetchPageStub;
+
+      beforeEach(() => {
+        setDataLayer();
+        ActionQueue.entries = [];
+        fetchPageStub = sinon.stub(Client, "fetchPage");
+        registered(cid1);
+      });
+
+      afterEach(() => {
+        ActionQueue.entries = [];
+        DataLayer.isRenderedForPreviousUser = false;
+      });
+
+      // Building the next page's path calls the page's module, so only the actions are stubbed.
+      const returning = (fields, isAsync) => {
+        let isParent = true;
+
+        callNamedFunctionStub.callsFake((module, fun, args, context) => {
+          if (fun.value !== "action") {
+            return callNamedFunctionStub.wrappedMethod.call(
+              Interpreter,
+              module,
+              fun,
+              args,
+              context,
+            );
+          }
+
+          const result = Type.componentStruct(
+            isParent ? {state: Type.map(), ...fields} : {state: Type.map()},
+          );
+
+          const isPromise = isParent && isAsync;
+          isParent = false;
+
+          return isPromise ? Promise.resolve(result) : result;
+        });
+      };
+
+      const executedActionNames = () =>
+        callNamedFunctionStub
+          .getCalls()
+          .filter((call) => call.args[1].value === "action")
+          .map((call) => call.args[2].data[0].value);
+
+      // Answers the error that executing the action raised, or rejected with.
+      const execute = async () => {
+        try {
+          await Hologram.executeAction(actionFor(cid1));
+        } catch (error) {
+          return error;
+        }
+
+        return null;
+      };
+
+      for (const isAsync of [false, true]) {
+        describe(`${isAsync ? "an asynchronous" : "a synchronous"} action`, () => {
+          describe("while the page can't render for the new user", () => {
+            const boom = new Error("boom");
+
+            beforeEach(() => {
+              DataLayer.isRenderedForPreviousUser = true;
+
+              // The render before the action and the one of its result.
+              renderStub.onCall(0).throws(boom);
+              renderStub.onCall(1).throws(boom);
+            });
+
+            it("raises the error", async () => {
+              returning({}, isAsync);
+
+              assert.strictEqual(await execute(), boom);
+              assert.isTrue(DataLayer.isRenderedForPreviousUser);
+            });
+
+            it("sends the action's writes", async () => {
+              returning({}, isAsync);
+
+              assert.strictEqual(await execute(), boom);
+              sinon.assert.calledOnce(flushStub);
+            });
+
+            it("runs the next action", async () => {
+              returning({nextAction}, isAsync);
+
+              assert.strictEqual(await execute(), boom);
+              await waitForEventLoop();
+
+              assert.deepStrictEqual(executedActionNames(), [
+                "test_action",
+                "the_next_action",
+              ]);
+            });
+
+            it("goes to the next page", async () => {
+              returning({nextPage: module7}, isAsync);
+
+              assert.strictEqual(await execute(), boom);
+              sinon.assert.calledOnce(fetchPageStub);
+            });
+          });
+
+          // With the tab on the user it was on, or moved to one the page rendered for.
+          for (const hasMoved of [false, true]) {
+            it(`stops when the page ${hasMoved ? "rendered for the new user before the action" : "is the same user's"}`, async () => {
+              const boom = new Error("boom");
+
+              DataLayer.isRenderedForPreviousUser = hasMoved;
+
+              if (hasMoved) {
+                renderStub.onCall(0).callsFake(() => {
+                  DataLayer.isRenderedForPreviousUser = false;
+                });
+              }
+
+              renderStub.onCall(hasMoved ? 1 : 0).throws(boom);
+
+              returning({nextAction, nextPage: module7}, isAsync);
+
+              assert.strictEqual(await execute(), boom);
+              await waitForEventLoop();
+
+              assert.deepStrictEqual(executedActionNames(), ["test_action"]);
+              sinon.assert.notCalled(fetchPageStub);
+              sinon.assert.notCalled(flushStub);
+            });
+          }
+        });
+      }
+    });
+
+    it("doesn't render before an action when the tab hasn't moved to another user", () => {
+      setDataLayer();
+
+      Hologram.executeAction(actionFor(registered(cid1)));
+
+      sinon.assert.calledOnce(renderStub);
+      sinon.assert.callOrder(callNamedFunctionStub, renderStub);
     });
 
     it("dispatches to a registered target", () => {
@@ -5628,6 +5876,26 @@ describe("Hologram", () => {
             document.head
               .querySelectorAll('script[src*="RestoredPage"]')
               .forEach((script) => script.remove());
+          });
+
+          it("takes the page as rendered for the previous user when none rendered since the move", async () => {
+            const mark = sinon.stub(ComponentRegistry, "markForPreviousUser");
+            dataLayer.isRenderedForPreviousUser = true;
+
+            await restore("history-snapshot-5", "restored-5");
+            mark.restore();
+
+            sinon.assert.calledOnce(mark);
+          });
+
+          it("takes the page as it was saved when a page rendered since the move", async () => {
+            const mark = sinon.stub(ComponentRegistry, "markForPreviousUser");
+            dataLayer.isRenderedForPreviousUser = false;
+
+            await restore("history-snapshot-6", "restored-6");
+            mark.restore();
+
+            sinon.assert.notCalled(mark);
           });
 
           it("asks for the entry's page rather than mounting the old user's state", async () => {

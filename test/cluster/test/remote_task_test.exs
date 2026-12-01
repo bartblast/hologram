@@ -8,6 +8,7 @@ defmodule HologramClusterTests.RemoteTaskTest do
   alias Hologram.DB.Mapper
   alias HologramClusterTests.Entities.User
   alias HologramClusterTests.RemoteTaskHelpers
+  alias HologramClusterTests.RemoteTaskPage
 
   # Below the 60 seconds a test gets, so a missing message fails here rather than as a timeout.
   @receive_timeout 10_000
@@ -55,12 +56,10 @@ defmodule HologramClusterTests.RemoteTaskTest do
   # The whole tab is pinned to the request peer, so the work provably moves to another node.
   defp sign_in_viewer(session, request_peer) do
     start_supervised!({Proxy, upstreams: [request_peer.port]})
-    token = Proxy.register_policy(fn _request_facts, _cluster_facts -> request_peer.port end)
 
     session
-    |> visit("/external")
-    |> set_cookie(Proxy.route_cookie(), token)
-    |> visit("/remote-task")
+    |> put_routing_policy(fn _request_facts, _cluster_facts -> request_peer.port end)
+    |> visit(RemoteTaskPage)
     |> click_and_expect("Sign in viewer", "signed_in_viewer")
   end
 

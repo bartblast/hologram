@@ -8,7 +8,7 @@ defmodule Hologram.Sync.PotTest do
   alias Hologram.Sync.PackedIds
   alias Hologram.Sync.Pot
   alias Hologram.Test.Fixtures.Entity.Module30
-  alias Hologram.Test.Fixtures.Entity.Module59, as: Catalog
+  alias Hologram.Test.Fixtures.Entity.Module62, as: Catalog
   alias Hologram.Test.Fixtures.Policy.Module17, as: Project
   alias Hologram.Test.Fixtures.Policy.Module19, as: Label
   alias Hologram.Test.Fixtures.Policy.Module20, as: Task

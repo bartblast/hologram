@@ -4,6 +4,7 @@ defmodule HologramClusterTests.OutsideHandlerSubscriptionTest do
   import HologramClusterTests.RealtimeHelpers
 
   alias Hologram.Realtime
+  alias HologramClusterTests.PlainPage
 
   @channel {:room, :granted}
 
@@ -18,13 +19,10 @@ defmodule HologramClusterTests.OutsideHandlerSubscriptionTest do
   feature "a grant issued on a node not holding the connection reaches the tab",
           %{session: session, sse_peer: sse_peer, other_peer: other_peer} do
     # Pin the whole tab to one peer, so the grant below provably originates elsewhere.
-    token = Proxy.register_policy(fn _request_facts, _cluster_facts -> sse_peer.port end)
-
     session =
       session
-      |> visit("/external")
-      |> set_cookie(Proxy.route_cookie(), token)
-      |> visit("/plain")
+      |> put_routing_policy(fn _request_facts, _cluster_facts -> sse_peer.port end)
+      |> visit(PlainPage)
 
     wait_for_connection(sse_peer)
     instance_id = instance_id_of(session)

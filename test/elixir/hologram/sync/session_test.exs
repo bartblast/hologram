@@ -49,9 +49,9 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Test.Fixtures.Entity.Module3
   alias Hologram.Test.Fixtures.Entity.Module39
   alias Hologram.Test.Fixtures.Entity.Module40
-  alias Hologram.Test.Fixtures.Entity.Module59, as: LazyModule
   alias Hologram.Test.Fixtures.Entity.Module60, as: LazyHolder
   alias Hologram.Test.Fixtures.Entity.Module61, as: LazyItem
+  alias Hologram.Test.Fixtures.Entity.Module62, as: LazyModule
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module17, as: PolicyProject
   alias Hologram.Test.Fixtures.Policy.Module19, as: PolicyLabel
@@ -599,7 +599,7 @@ defmodule Hologram.Sync.SessionTest do
 
     # Each chunk's numbers are final up to its last effect, and the catch-up's up to the edge.
     test "tells the gap a chunk at a time, each dated by its last effect, a row in two chunks once" do
-      put_app_env(:sync, rows_per_frame: 1)
+      put_sync_limits(rows_per_frame: 1)
 
       first = create("first")
       second = create("second")
@@ -689,7 +689,7 @@ defmodule Hologram.Sync.SessionTest do
 
     # One transaction can hold several of this replica's batches, and a chunk can end inside it.
     test "names this replica's batch in the chunk's last transaction that a later chunk holds" do
-      put_app_env(:sync, rows_per_frame: 1)
+      put_sync_limits(rows_per_frame: 1)
 
       moved = create("moved while away")
 
@@ -1256,7 +1256,7 @@ defmodule Hologram.Sync.SessionTest do
 
     # Both chunks reach the rows the parent's going private hid, and the first settles them.
     test "drops by hash once a row two chunks of the gap reach", %{child: child, parent: parent} do
-      put_app_env(:sync, rows_per_frame: 1)
+      put_sync_limits(rows_per_frame: 1)
 
       gap = [
         logged(:patch_entity, PolicyModule1, parent.id, %{"public" => false}, 301),
@@ -1308,7 +1308,7 @@ defmodule Hologram.Sync.SessionTest do
   # a later one holds.
   describe "start_link/1 - coming back to rows the client created" do
     setup do
-      put_app_env(:sync, rows_per_frame: 1)
+      put_sync_limits(rows_per_frame: 1)
       page_types(%{})
 
       :ok
@@ -1425,7 +1425,7 @@ defmodule Hologram.Sync.SessionTest do
       user: user
     } do
       # A chunk per grant effect, each naming the type.
-      put_app_env(:sync, rows_per_frame: 1)
+      put_sync_limits(rows_per_frame: 1)
 
       Auth.grant_role(user, :viewer, PolicyModule1)
 
@@ -1521,7 +1521,7 @@ defmodule Hologram.Sync.SessionTest do
         end)
 
       # Two chunks, each hiding another user's grant: the list goes out once.
-      put_app_env(:sync, rows_per_frame: 1)
+      put_sync_limits(rows_per_frame: 1)
 
       start_session!(
         actor_user_id: user.id,
@@ -1596,7 +1596,7 @@ defmodule Hologram.Sync.SessionTest do
         end
       end
 
-      put_app_env(:sync, rows_per_frame: 1)
+      put_sync_limits(rows_per_frame: 1)
 
       start_session!(
         actor_user_id: user.id,
@@ -1689,7 +1689,7 @@ defmodule Hologram.Sync.SessionTest do
       readable: readable,
       user: user
     } do
-      put_app_env(:sync, rows_per_frame: 1)
+      put_sync_limits(rows_per_frame: 1)
 
       Auth.grant_role(user, :viewer, PolicyModule1)
 
@@ -1776,7 +1776,7 @@ defmodule Hologram.Sync.SessionTest do
       added: added,
       parent: parent
     } do
-      put_app_env(:sync, rows_per_frame: 1)
+      put_sync_limits(rows_per_frame: 1)
 
       :ok = EntityOperations.add_relationship(PolicyParent, parent.id, :children, added.id)
 
@@ -2106,7 +2106,7 @@ defmodule Hologram.Sync.SessionTest do
       |> DB.create!()
 
       page_types(%{@page => [PolicyProject]})
-      put_app_env(:sync, rows_per_frame: 1)
+      put_sync_limits(rows_per_frame: 1)
 
       assert_cut(read_log_id: log_ids([@log_id, @other_log_id]))
 
@@ -2121,7 +2121,7 @@ defmodule Hologram.Sync.SessionTest do
       })
 
       page_types(%{})
-      put_app_env(:sync, rows_per_frame: 1)
+      put_sync_limits(rows_per_frame: 1)
       test_pid = self()
 
       create("first")
@@ -2214,7 +2214,7 @@ defmodule Hologram.Sync.SessionTest do
     end
 
     test "sends none of a chunk read once the log is replaced" do
-      put_app_env(:sync, rows_per_frame: 1)
+      put_sync_limits(rows_per_frame: 1)
 
       first = create("first")
       second = create("second")
@@ -2437,7 +2437,7 @@ defmodule Hologram.Sync.SessionTest do
       Enum.each(1..3, &create("row #{&1}"))
       page_types(%{@page => [Module2]})
 
-      put_app_env(:sync, rows_per_frame: 2)
+      put_sync_limits(rows_per_frame: 2)
 
       start_session!([])
 
@@ -3541,7 +3541,7 @@ defmodule Hologram.Sync.SessionTest do
         |> DB.create!()
 
       page_types(%{})
-      put_app_env(:sync, rows_per_frame: 2)
+      put_sync_limits(rows_per_frame: 2)
 
       start_session!([])
       await_fill()
@@ -3566,7 +3566,7 @@ defmodule Hologram.Sync.SessionTest do
     # come back past the second if the first claimed the batch's place.
     test "dates only the last frame of a batch split across frames" do
       page_types(%{})
-      put_app_env(:sync, rows_per_frame: 2)
+      put_sync_limits(rows_per_frame: 2)
 
       start_session!([])
       await_fill()
@@ -5489,7 +5489,7 @@ defmodule Hologram.Sync.SessionTest do
     # again. Patched on attributes no read rule reads, the row is no moved one, so only being told to
     # drop settles it.
     test "hands over whole a row a catch-up told to drop over several chunks, once it loses its value" do
-      put_app_env(:sync, rows_per_frame: 1)
+      put_sync_limits(rows_per_frame: 1)
 
       member = create_member(:staff)
 
@@ -5810,7 +5810,7 @@ defmodule Hologram.Sync.SessionTest do
       start_session!([])
       await_fill()
 
-      put_app_env(:sync, rows_per_frame: 1)
+      put_sync_limits(rows_per_frame: 1)
       first = create("first")
       second = create("second")
       seq = Oplog.last_serial() + 1
@@ -6554,7 +6554,7 @@ defmodule Hologram.Sync.SessionTest do
       locked: locked,
       project: project
     } do
-      put_app_env(:sync, rows_per_frame: 1)
+      put_sync_limits(rows_per_frame: 1)
 
       other =
         %{public: true}

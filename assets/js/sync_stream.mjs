@@ -24,12 +24,13 @@ export default class SyncStream {
   // same model.
   static MAX_SYNCED_TYPES_LENGTH = 4000;
 
-  // Whether a page moved this tab to another user and no stream has served it since. The frames of
+  // Whether a page or a command's reply moved this tab to another user, or its stream named an
+  // identity the tab can't take for the latest, and no stream has served it since. The frames of
   // the stream it had are the previous user's.
   static awaitingIdentity = false;
 
-  // Whether a page moved this tab to another user and it holds no replica pair for them yet, which
-  // is what a write goes out under.
+  // Whether this tab moved to another user and holds no replica pair for them yet, which is what a
+  // write goes out under.
   static awaitingPair = false;
 
   // The identity tag this tab last followed, so the start-over the server sends for the same change

@@ -328,9 +328,9 @@ defmodule Hologram.ReflectionTest do
 
     test "lazy entity type module" do
       assert %{entity?: true, lazy_entity?: true, user_entity?: false} =
-               beam_info(:code.which(Entity.Module59))
+               beam_info(:code.which(Entity.Module62))
 
-      assert lazy_entity?(Entity.Module59)
+      assert lazy_entity?(Entity.Module62)
     end
 
     test "user entity type module" do
@@ -1001,7 +1001,7 @@ defmodule Hologram.ReflectionTest do
 
   describe "lazy_entity?/1" do
     test "entity type declared lazy" do
-      assert lazy_entity?(Entity.Module59)
+      assert lazy_entity?(Entity.Module62)
     end
 
     test "entity type not declared lazy" do

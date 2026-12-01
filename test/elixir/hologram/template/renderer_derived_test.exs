@@ -3,8 +3,9 @@ defmodule Hologram.Template.RendererDerivedTest do
   # restart the asset path registry under its registered name, both shared by the whole node.
   use Hologram.Test.DatabaseCase, async: false
 
+  import ExUnit.CaptureLog
   import Hologram.DB.EntityOperations, only: [add_relationship: 4, create: 1, update: 3]
-  import Hologram.Query, only: [filter: 2, sort: 2]
+  import Hologram.Query, only: [filter: 2, one: 1, sort: 2, trust: 1]
   import Hologram.Template.Renderer
   import Hologram.Test.Stubs
   import Mox
@@ -16,6 +17,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Commons.ETS
   alias Hologram.Controller
   alias Hologram.DB
+  alias Hologram.DB.Connection
   alias Hologram.DB.QueryCache
   alias Hologram.Entity
   alias Hologram.Entity.NotIncluded
@@ -23,6 +25,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Policy
   alias Hologram.Reflection
   alias Hologram.Server
+  alias Hologram.StaleModelError
   alias Hologram.Sync.Carry
   alias Hologram.Sync.FinalSeq
   alias Hologram.Template.Renderer
@@ -40,7 +43,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Entity.Module37
   alias Hologram.Test.Fixtures.Entity.Module38
   alias Hologram.Test.Fixtures.Entity.Module4
-  alias Hologram.Test.Fixtures.Entity.Module59, as: Entity59
+  alias Hologram.Test.Fixtures.Entity.Module62, as: Entity62
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyEntity
   alias Hologram.Test.Fixtures.Policy.Module2, as: PolicyParent
   alias Hologram.Test.Fixtures.Policy.Module33, as: PolicyVault
@@ -87,6 +90,10 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module193
   alias Hologram.Test.Fixtures.Template.Renderer.Module194
   alias Hologram.Test.Fixtures.Template.Renderer.Module195
+  alias Hologram.Test.Fixtures.Template.Renderer.Module196
+  alias Hologram.Test.Fixtures.Template.Renderer.Module197
+  alias Hologram.Test.Fixtures.Template.Renderer.Module202
+  alias Hologram.Test.Fixtures.Template.Renderer.Module203
 
   use_module_stub :asset_manifest_cache
   use_module_stub :asset_path_registry
@@ -109,6 +116,7 @@ defmodule Hologram.Template.RendererDerivedTest do
 
   @entity_2_type "Hologram.Test.Fixtures.Entity.Module2"
   @env %Renderer.Env{}
+  @log_id "0123456789abcdef0123456789abcdef"
   @page_opts [
     csrf_token: "test-csrf-token",
     initial_page?: true,
@@ -125,6 +133,31 @@ defmodule Hologram.Template.RendererDerivedTest do
       Regex.run(~r'<script[^>]* id="hologram-boot-data"[^>]*>(.*?)</script>'s, html)
 
     Jason.decode!(json)
+  end
+
+  defp read_trusted_token(id) do
+    entity =
+      Module15
+      |> filter(id: ^id)
+      |> one()
+      |> trust()
+      |> DB.read()
+
+    entity.token
+  end
+
+  # Runs the function in a Task on the test's sandboxed connection.
+  defp run_in_sandboxed_task(fun) do
+    test_pid = self()
+
+    fn ->
+      :ok = DBConnection.Ownership.ownership_allow(DB.pool_name(), test_pid, self(), [])
+      Connection.enter_sandbox()
+
+      fun.()
+    end
+    |> Task.async()
+    |> Task.await()
   end
 
   # The document the HTML path serves: the tree printed with its boot data block filled in, the way
@@ -435,6 +468,45 @@ defmodule Hologram.Template.RendererDerivedTest do
               _server_struct} = render_dom(node, @env, @server)
     end
 
+    test "hands a template and a derived function reading the database in a task run as the current user the row with its server-only attributes replaced by the sentinel" do
+      {:ok, entity} =
+        %{label: "Report", token: "tok_R4mQ"}
+        |> Module15.new()
+        |> create()
+
+      read_token = fn ->
+        fn -> DB.read(Module15, entity.id).token end
+        |> Auth.as_current_user()
+        |> run_in_sandboxed_task()
+      end
+
+      node = {:component, Module195, [{"read_token", [expression: {read_token}]}], []}
+
+      assert {"template = %Hologram.Entity.ServerOnly{__meta__: %{field: :token}}; " <>
+                "derived = %Hologram.Entity.ServerOnly{__meta__: %{field: :token}}", _registry,
+              _server_struct} =
+               Context.with_actor(nil, fn -> render_dom(node, @env, @server) end)
+    end
+
+    test "hands a template and a derived function reading the database as trusted in a bare task the row with its server-only attributes replaced by the sentinel" do
+      {:ok, entity} =
+        %{label: "Report", token: "tok_R4mQ"}
+        |> Module15.new()
+        |> create()
+
+      read_token = fn -> run_in_sandboxed_task(fn -> read_trusted_token(entity.id) end) end
+
+      node = {:component, Module195, [{"read_token", [expression: {read_token}]}], []}
+
+      Context.with_actor(nil, fn ->
+        assert {"template = %Hologram.Entity.ServerOnly{__meta__: %{field: :token}}; " <>
+                  "derived = %Hologram.Entity.ServerOnly{__meta__: %{field: :token}}", _registry,
+                _server_struct} = render_dom(node, @env, @server)
+
+        assert read_token.() == "tok_R4mQ"
+      end)
+    end
+
     test "carries a count under the field's name and the query its function built" do
       create_entities()
 
@@ -502,6 +574,104 @@ defmodule Hologram.Template.RendererDerivedTest do
                ~s|#{inspect(Module151)}/ripe_total/{"cardinality":"count","entity":"#{inspect(Entity2)}","filter":[["id","in",[#{spelled_ids}]]],"include":{},"skip":null,"sort":[],"take":null}| =>
                  2
              }
+    end
+  end
+
+  describe "printed struct whose String.Chars implementation reads the database" do
+    setup do
+      {:ok, entity} =
+        %{label: "Report", token: "tok_R4mQ"}
+        |> Module15.new()
+        |> create()
+
+      [value: %Module196{id: entity.id}]
+    end
+
+    test "reads the row as stored outside of a render", %{value: value} do
+      assert to_string(value) == "tok_R4mQ"
+    end
+
+    test "reads the row with its server-only attributes as placeholders in an expression", %{
+      value: value
+    } do
+      node = {:element, "div", [], [expression: {value}]}
+
+      assert render_dom(node, @env, @server) == {"<div>hidden</div>", %{}, @server}
+    end
+
+    test "reads the row with its server-only attributes as placeholders in a script", %{
+      value: value
+    } do
+      node = {:element, "script", [], [expression: {value}]}
+
+      assert render_dom(node, @env, @server) == {"<script>hidden</script>", %{}, @server}
+    end
+
+    test "reads the row with its server-only attributes as placeholders in a style", %{
+      value: value
+    } do
+      node = {:element, "style", [], [expression: {value}]}
+
+      assert render_dom(node, @env, @server) == {"<style>hidden</style>", %{}, @server}
+    end
+
+    test "reads the row with its server-only attributes as placeholders in an attribute", %{
+      value: value
+    } do
+      node = {:element, "div", [{"class", [text: "a-", expression: {value}]}], []}
+
+      assert render_dom(node, @env, @server) == {~s(<div class="a-hidden"></div>), %{}, @server}
+    end
+
+    test "reads the row with its server-only attributes as placeholders in an attribute with a single part",
+         %{value: value} do
+      node = {:element, "div", [{"class", [expression: {value}]}], []}
+
+      assert render_dom(node, @env, @server) == {~s(<div class="hidden"></div>), %{}, @server}
+    end
+
+    test "reads the row with its server-only attributes as placeholders in an element spread key",
+         %{value: value} do
+      node = {:element, "div", [{:spread, {%{value => "abc"}}}], []}
+
+      assert render_dom(node, @env, @server) == {~s(<div hidden="abc"></div>), %{}, @server}
+    end
+
+    test "reads the row with its server-only attributes as placeholders in a component spread key",
+         %{value: value} do
+      node = {:component, Module197, [{:spread, {%{value => "abc"}}}], []}
+
+      assert render_dom(node, @env, @server) == {"hidden = abc", %{}, @server}
+    end
+
+    test "leaves reads after the print as they were", %{value: value} do
+      node = {:element, "div", [], [expression: {value}]}
+      render_dom(node, @env, @server)
+
+      assert to_string(value) == "tok_R4mQ"
+    end
+  end
+
+  describe "printed value of a built-in type whose String.Chars implementation reads the database" do
+    setup do
+      {:ok, entity} =
+        %{label: "Report", token: "tok_R4mQ"}
+        |> Module15.new()
+        |> create()
+
+      [value: Module202.printed_fun(entity.id)]
+    end
+
+    test "reads the row as stored outside of a render", %{value: value} do
+      assert to_string(value) == "tok_R4mQ"
+    end
+
+    test "reads the row with its server-only attributes as placeholders in a render", %{
+      value: value
+    } do
+      node = {:element, "div", [], [expression: {value}]}
+
+      assert render_dom(node, @env, @server) == {"<div>hidden</div>", %{}, @server}
     end
   end
 
@@ -1159,11 +1329,11 @@ defmodule Hologram.Template.RendererDerivedTest do
     end
 
     test "has every field ready in its template" do
-      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [Entity59])
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [Entity62])
       QueryCache.init(nil)
 
       {html, _component_registry, _server_struct} =
-        render_dom({:component, Module195, [], []}, @env, @server)
+        render_dom({:component, Module203, [], []}, @env, @server)
 
       assert html == "items ready = true, item_count ready = true"
     end
@@ -1677,6 +1847,75 @@ defmodule Hologram.Template.RendererDerivedTest do
 
     test "answers nil for a session user id that is not a canonical entity id" do
       assert session_user_rows(7) == nil
+    end
+  end
+
+  describe "try_session_user_rows/2" do
+    setup do
+      setup_page_rendering([{Module131, :dummy_module_131_digest}])
+
+      :ok
+    end
+
+    test "answers the session user's row and its log to a tab of the current model" do
+      user =
+        %{email: "renderer_12@example.com"}
+        |> Module14.new()
+        |> DB.create!()
+
+      {rows, log_id} =
+        FinalSeq.with_pinned(4_216, @log_id, fn ->
+          try_session_user_rows(user.id, fn -> true end)
+        end)
+
+      assert %{put_entity: %{"Hologram.Test.Fixtures.Entity.Module14" => [%{}]}} = rows
+      assert rows == FinalSeq.with_pinned(4_216, fn -> session_user_rows(user.id) end)
+      assert log_id == @log_id
+    end
+
+    test "answers no row or log to a tab of another model" do
+      user =
+        %{email: "renderer_13@example.com"}
+        |> Module14.new()
+        |> DB.create!()
+
+      assert try_session_user_rows(user.id, fn -> false end) == {nil, nil}
+    end
+
+    test "answers no row or log when there's no row to carry" do
+      result =
+        FinalSeq.with_pinned(4_216, @log_id, fn ->
+          try_session_user_rows(nil, fn -> true end)
+        end)
+
+      assert result == {nil, nil}
+    end
+
+    test "answers no row or log and logs when the read raises" do
+      log =
+        capture_log(fn ->
+          assert try_session_user_rows(nil, fn -> raise "my error" end) == {nil, nil}
+        end)
+
+      assert log =~ "reading the session user's row failed: my error"
+    end
+
+    test "answers no row or log and logs when the read exits" do
+      log =
+        capture_log(fn ->
+          assert try_session_user_rows(nil, fn -> exit(:my_reason) end) == {nil, nil}
+        end)
+
+      assert log =~ "reading the session user's row failed: :my_reason"
+    end
+
+    test "answers no row or log without a log while the data model is held" do
+      log =
+        capture_log(fn ->
+          assert try_session_user_rows(nil, fn -> raise StaleModelError end) == {nil, nil}
+        end)
+
+      assert log == ""
     end
   end
 end

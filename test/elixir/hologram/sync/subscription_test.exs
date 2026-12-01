@@ -15,7 +15,7 @@ defmodule Hologram.Sync.SubscriptionTest do
   alias Hologram.Sync.Carry
   alias Hologram.Sync.SubscriptionTest.Catalog
   alias Hologram.Test.Fixtures.Entity.Module2
-  alias Hologram.Test.Fixtures.Entity.Module59, as: LazyModule
+  alias Hologram.Test.Fixtures.Entity.Module62, as: LazyModule
   alias Hologram.Test.Fixtures.Policy.Module17, as: Project
   alias Hologram.Test.Fixtures.Policy.Module66, as: LazyPolicy
 

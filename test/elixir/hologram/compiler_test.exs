@@ -88,7 +88,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Entity.Module51, as: Entity51
   alias Hologram.Test.Fixtures.Entity.Module52, as: Entity52
   alias Hologram.Test.Fixtures.Entity.Module53, as: Entity53
-  alias Hologram.Test.Fixtures.Entity.Module59, as: Entity59
+  alias Hologram.Test.Fixtures.Entity.Module62, as: Entity62
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
   alias Hologram.Test.Fixtures.Page.Module10, as: PageModule10
   alias Hologram.Test.Fixtures.Page.Module11, as: PageModule11
@@ -1967,12 +1967,12 @@ defmodule Hologram.CompilerTest do
       module_info_plt: module_info_plt
     } do
       sync_constants =
-        [Entity2, Entity59]
+        [Entity2, Entity62]
         |> mentioning_reach(false)
         |> build_sync_constants(module_info_plt)
 
-      assert sync_constants.synced_types == [Entity2, Entity59]
-      assert sync_constants.lazy_types == [Entity59]
+      assert sync_constants.synced_types == [Entity2, Entity62]
+      assert sync_constants.lazy_types == [Entity62]
     end
 
     test "syncs lazily no type declared lazy that no page reaches", %{

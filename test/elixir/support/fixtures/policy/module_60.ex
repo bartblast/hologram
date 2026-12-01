@@ -5,4 +5,5 @@ defmodule Hologram.Test.Fixtures.Policy.Module60 do
   attribute :blocked, :boolean, default: false
 
   allow :read
+  allow :delete
 end

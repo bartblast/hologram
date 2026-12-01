@@ -22,7 +22,7 @@ defmodule Hologram.Sync.LiveTest do
   alias Hologram.Sync.Sessions
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module30
-  alias Hologram.Test.Fixtures.Entity.Module59, as: LazyModule
+  alias Hologram.Test.Fixtures.Entity.Module62, as: LazyModule
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module17, as: PolicyModule17
   alias Hologram.Test.Fixtures.Policy.Module18, as: PolicyModule18

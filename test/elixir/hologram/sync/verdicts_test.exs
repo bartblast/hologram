@@ -111,7 +111,7 @@ defmodule Hologram.Sync.VerdictsTest do
     end
 
     test "returns the rows of every statement" do
-      put_app_env(:sync, rows_per_frame: 1)
+      put_sync_limits(rows_per_frame: 1)
 
       first = child(public: true)
       last = child(public: true)

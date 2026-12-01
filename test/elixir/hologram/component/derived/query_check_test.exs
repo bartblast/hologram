@@ -11,10 +11,11 @@ defmodule Hologram.Component.Derived.QueryCheckTest do
   alias Hologram.Test.Fixtures.Entity.Module16, as: Entity16
   alias Hologram.Test.Fixtures.Entity.Module25, as: Entity25
   alias Hologram.Test.Fixtures.Entity.Module3, as: Entity3
-  alias Hologram.Test.Fixtures.Entity.Module59, as: LazyEntity
+  alias Hologram.Test.Fixtures.Entity.Module62, as: LazyEntity
 
   @server_only_tail " - the client never holds those values, so it could not evaluate the reference " <>
-                      "locally. Drop the reference, or read the rows through the trusted backend API."
+                      "locally. Drop the reference, or read the rows in init/3 or a command, through the " <>
+                      "trusted backend API."
 
   defmodule QuantifiedDeadSource do
     use Hologram.Entity
@@ -78,7 +79,7 @@ defmodule Hologram.Component.Derived.QueryCheckTest do
 
     attribute :label, :string, optional: true
 
-    relationship :lazy, Hologram.Test.Fixtures.Entity.Module59
+    relationship :lazy, Hologram.Test.Fixtures.Entity.Module62
 
     allow :read
   end
@@ -296,6 +297,44 @@ defmodule Hologram.Component.Derived.QueryCheckTest do
                "claims the server's authority with trust() - a query in browser code is read for the " <>
                  "session user on both tiers, so it cannot claim another. Drop trust(), or read " <>
                  "through the backend API in a command."
+    end
+  end
+
+  describe "server_only_refusal/1" do
+    test "passes a query naming no server-only attribute" do
+      term =
+        Entity15
+        |> filter(label == "shown")
+        |> sort(label)
+        |> Stage.normalize()
+
+      assert server_only_refusal(term) == nil
+    end
+
+    test "passes a type declaring no allow lines" do
+      assert server_only_refusal(Stage.normalize(Entity1)) == nil
+    end
+
+    test "passes a claim of trust" do
+      term =
+        Entity15
+        |> filter(label == "shown")
+        |> trust()
+        |> Stage.normalize()
+
+      assert server_only_refusal(term) == nil
+    end
+
+    test "refuses a server-only attribute in a query claiming trust" do
+      term =
+        Entity15
+        |> filter(token == "x")
+        |> trust()
+        |> Stage.normalize()
+
+      assert server_only_refusal(term) ==
+               "filters or sorts on server_only attributes (Hologram.Test.Fixtures.Entity.Module15 :token)" <>
+                 @server_only_tail
     end
   end
 end
