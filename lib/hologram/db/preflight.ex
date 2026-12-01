@@ -6,6 +6,7 @@ defmodule Hologram.DB.Preflight do
   alias Hologram.DB.Connection
   alias Hologram.DB.DDL
   alias Hologram.DB.Introspection
+  alias Hologram.DB.Mapper
   alias Hologram.Entity.Validator
   alias Hologram.Migration.Value.SQL
 
@@ -241,10 +242,12 @@ defmodule Hologram.DB.Preflight do
   One that takes no writes, as a build failing in its first phase leaves, is passed over. A
   `{:fill, column}` writes only the rows where the column is NULL, so only a repeated key one
   of those rows holds counts. In an index over the column that keeps nulls distinct those
-  rows hold no key yet, and the one they take is check_fill!/1's to ask about. An
-  `{:insert, op, rows}` - the rows of a create_rows op, as check_created_keys!/2 takes them -
-  writes no row that stands, so only a repeated key a new row holds counts, and the refusal is
-  that check's.
+  rows hold no key yet, and the one they take is check_fill!/1's to ask about. A
+  `{:link, column, source_ids}` - a create_rows op pointing the rows whose ids the query gives
+  at the ones it makes - writes those rows alone, so only a repeated key one of them holds
+  counts. An `{:insert, op, rows}` - the rows of a create_rows op, as check_created_keys!/2
+  takes them - writes no row that stands, so only a repeated key a new row holds counts, and
+  the refusal is that check's.
 
   An index introspection marks as not plain is hand-made, and is skipped, as check_cast!/1
   skips it.
@@ -254,6 +257,7 @@ defmodule Hologram.DB.Preflight do
           {:rewrite, [String.t()]}
           | :update
           | {:fill, String.t()}
+          | {:link, String.t(), String.t()}
           | {:insert, %{atom => any}, {String.t(), list}},
           (String.t(), boolean -> boolean)
         ) :: [String.t()]
@@ -621,7 +625,11 @@ defmodule Hologram.DB.Preflight do
 
   defp count_met_repeats(change, table, index) do
     table
-    |> DDL.duplicate_check_statement(index.columns, index.nulls_distinct, written_column(change))
+    |> DDL.duplicate_check_statement(
+      index.columns,
+      index.nulls_distinct,
+      written_condition(change)
+    )
     |> count_result()
   end
 
@@ -635,6 +643,8 @@ defmodule Hologram.DB.Preflight do
   defp covers?({:rewrite, columns}, index_columns), do: Enum.any?(index_columns, &(&1 in columns))
 
   defp covers?({:fill, column}, index_columns), do: column in index_columns
+
+  defp covers?({:link, column, _source_ids}, index_columns), do: column in index_columns
 
   # Only an index whose key a new row repeats is asked about, and the new rows write all of it.
   defp covers?({:insert, _op, _rows}, _index_columns), do: true
@@ -898,7 +908,9 @@ defmodule Hologram.DB.Preflight do
     |> Enum.filter(& &1.unique)
   end
 
-  defp written_column({:fill, column}), do: column
+  defp written_condition({:fill, column}), do: "#{Mapper.quote_identifier(column)} IS NULL"
 
-  defp written_column(_all_rows), do: nil
+  defp written_condition({:link, _column, source_ids}), do: ~s|"id" IN (#{source_ids})|
+
+  defp written_condition(_all_rows), do: nil
 end

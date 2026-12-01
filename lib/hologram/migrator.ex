@@ -666,10 +666,10 @@ defmodule Hologram.Migrator do
 
   # The rows are asked about before any is written. What they hold is read back after, as for any
   # computed fill, with their sort and search keys written in the same pass. Both tables are
-  # written, the source table only in its rows without a reference - see drop_removed_indexes/3.
+  # written, the source table only in the rows that get one - see drop_removed_indexes/3.
   defp apply_op(%{op: :create_rows} = op, later_ops) do
-    before_write = fn rows ->
-      drop_removed_indexes(op.table, {:fill, op.column}, later_ops)
+    before_write = fn source_ids, rows ->
+      drop_removed_indexes(op.table, {:link, op.column, source_ids}, later_ops)
       drop_removed_indexes(op.entry.table, {:insert, op, rows}, later_ops)
     end
 

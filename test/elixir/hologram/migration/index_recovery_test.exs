@@ -226,8 +226,31 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     {:ok, _result} = Connection.query(@task_statement, [slug])
   end
 
+  defp labels_of_amounts(version) do
+    migration(version, [
+      %{op: :create_entity, entity: MyApp.Label, line: 3},
+      %{
+        op: :add_attribute,
+        entity: MyApp.Label,
+        name: :name,
+        type: :string,
+        opts: [optional: true],
+        line: 4
+      },
+      extract(MyApp.Task, :label, MyApp.Label, name: {:name, [:amount]})
+    ])
+  end
+
   defp migration(version, ops) do
     %{version: version, path: "app/migrations/#{version}.ex", ops: ops}
+  end
+
+  defp set_amount(slug) do
+    {:ok, _result} =
+      Connection.query(
+        ~s{UPDATE "hologram_data"."my_app_task" SET "amount" = 'held' WHERE "slug" = $1},
+        [slug]
+      )
   end
 
   # Marks the index invalid and stops or restarts writes going through it - a superuser's
@@ -1769,6 +1792,57 @@ defmodule Hologram.Migration.IndexRecoveryTest do
 
         assert "20260813091525" in applied_versions()
         assert count_rows(~s|"my_app_label"|) == 3
+      end)
+    end
+
+    # The repeated rows hold no amount, so the optional backfill leaves both without a label.
+    test "applies a pending create backfill skipping the repeated rows of an invalid index " <>
+           "still checking writes",
+         %{chain: chain, model: model, scratch: scratch} do
+      {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
+
+      pending = [labels_of_amounts("20260813091525")]
+      post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        insert_task("taken")
+        set_index_ready(@slug_index, false)
+        insert_task("taken")
+        insert_task("other")
+        set_amount("other")
+        set_index_ready(@slug_index, true)
+
+        assert_error RuntimeError, @duplicate_slug_msg, fn ->
+          run(Enum.concat(extra_chain, pending), post_model, @context)
+        end
+
+        assert "20260813091525" in applied_versions()
+        assert count_rows(~s|"my_app_label"|) == 1
+        assert count_rows(~s|"my_app_task" WHERE "label_id" IS NULL|) == 2
+      end)
+    end
+
+    # One of the rows repeating the key takes a label, the other one doesn't.
+    test "refuses a pending create backfill writing one of the repeated rows of an invalid index " <>
+           "still checking writes",
+         %{chain: chain, model: model, scratch: scratch} do
+      {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
+
+      pending = [labels_of_amounts("20260813091525")]
+      post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        insert_task("taken")
+        set_amount("taken")
+        set_index_ready(@slug_index, false)
+        insert_task("taken")
+        set_index_ready(@slug_index, true)
+
+        assert_error RuntimeError, @checking_slug_msg, fn ->
+          run(Enum.concat(extra_chain, pending), post_model, @context)
+        end
+
+        refute "20260813091525" in applied_versions()
       end)
     end
 

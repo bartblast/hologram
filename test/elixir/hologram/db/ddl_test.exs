@@ -215,8 +215,8 @@ defmodule Hologram.DB.DDLTest do
                  ~s{WHERE "slug" IS NOT NULL GROUP BY "slug" HAVING COUNT(*) > 1) AS duplicates}
     end
 
-    test "counts only the groups holding a NULL in the written column" do
-      statement = duplicate_check_statement("task", ["slug"], true, "amount")
+    test "counts only the groups holding a row the written condition meets" do
+      statement = duplicate_check_statement("task", ["slug"], true, ~s{"amount" IS NULL})
 
       assert statement ==
                ~s{SELECT COUNT(*) FROM (SELECT 1 FROM "hologram_data"."task" } <>

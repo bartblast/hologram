@@ -80,7 +80,8 @@ defmodule Hologram.Migration.Value.RowCreate do
   first, with or without rows to make.
 
   A `:before_write` function is called once the rows to make are known, before their keys are
-  checked and anything is written, with a query giving the rows and the parameters it binds.
+  checked and anything is written, with a query giving the ids of their source rows, and with a query
+  giving the rows and the parameters it binds.
 
   Raises before writing anything on a required field or to-one left nil, a value its unique index
   can't carry, an id no row of its target holds and a key that would repeat. Raises as it writes on
@@ -334,7 +335,7 @@ defmodule Hologram.Migration.Value.RowCreate do
     rows = created_rows(op)
 
     check_values!(op)
-    if before_write, do: before_write.(rows)
+    if before_write, do: before_write.(~s|SELECT "source_id" FROM #{@created}|, rows)
     checked_indexes = Preflight.check_created_keys!(op, rows)
     write!(op, checked_indexes)
 

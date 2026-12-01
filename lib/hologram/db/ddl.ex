@@ -297,12 +297,12 @@ defmodule Hologram.DB.DDL do
   columns that hold more than one row - the duplicates that block a unique index build.
 
   Nulls compare as values when nulls_distinct is false, matching the index being built. Given
-  a written column, only the groups holding a row with a NULL there count - the rows a fill
-  of that column writes.
+  a written condition, only the groups holding a row that meets it count - the rows a change
+  writes.
   """
   @spec duplicate_check_statement(String.t(), list(String.t()), boolean, String.t() | nil) ::
           String.t()
-  def duplicate_check_statement(table, columns, nulls_distinct, written_column \\ nil) do
+  def duplicate_check_statement(table, columns, nulls_distinct, written_condition \\ nil) do
     quoted_columns = Enum.map(columns, &Mapper.quote_identifier/1)
     grouped = Enum.join(quoted_columns, ", ")
 
@@ -314,8 +314,8 @@ defmodule Hologram.DB.DDL do
       end
 
     written_part =
-      if written_column do
-        " AND COUNT(*) FILTER (WHERE #{Mapper.quote_identifier(written_column)} IS NULL) > 0"
+      if written_condition do
+        " AND COUNT(*) FILTER (WHERE #{written_condition}) > 0"
       else
         ""
       end
