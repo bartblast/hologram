@@ -297,19 +297,21 @@ defmodule Hologram.DB.DDLTest do
   end
 
   describe "inserted_duplicate_check_statement/5" do
-    @relation ~s|SELECT 1 AS "slug"|
-
     test "counts the key groups a new row repeats, skipping keys with a null" do
       statement =
-        inserted_duplicate_check_statement("task", ["project_id", "slug"], true, @relation, [
-          "project_id",
-          "slug"
-        ])
+        inserted_duplicate_check_statement(
+          "task",
+          ["project_id", "slug"],
+          true,
+          ~s|SELECT 2 AS "project_id", 1 AS "slug"|,
+          ["project_id", "slug"]
+        )
 
       assert statement ==
                ~s{SELECT COUNT(*) FROM (SELECT 1 FROM (SELECT "project_id", "slug", } <>
                  ~s{FALSE AS "$inserted" FROM "hologram_data"."task" UNION ALL } <>
-                 ~s{SELECT "project_id", "slug", TRUE FROM (SELECT 1 AS "slug") AS "$new") } <>
+                 ~s{SELECT "project_id", "slug", TRUE } <>
+                 ~s{FROM (SELECT 2 AS "project_id", 1 AS "slug") AS "$new") } <>
                  ~s{AS "$rows" WHERE "project_id" IS NOT NULL AND "slug" IS NOT NULL } <>
                  ~s{GROUP BY "project_id", "slug" } <>
                  ~s{HAVING COUNT(*) > 1 AND bool_or("$inserted")) AS duplicates}
@@ -317,9 +319,13 @@ defmodule Hologram.DB.DDLTest do
 
     test "reads a column the rows aren't given as null and compares nulls as values" do
       statement =
-        inserted_duplicate_check_statement("task", ["project_id", "slug"], false, @relation, [
-          "slug"
-        ])
+        inserted_duplicate_check_statement(
+          "task",
+          ["project_id", "slug"],
+          false,
+          ~s|SELECT 1 AS "slug"|,
+          ["slug"]
+        )
 
       assert statement ==
                ~s{SELECT COUNT(*) FROM (SELECT 1 FROM (SELECT "project_id", "slug", } <>
