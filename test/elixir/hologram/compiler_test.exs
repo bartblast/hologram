@@ -6598,6 +6598,17 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "validate_page_modules/2" do
+    # An error page's module info PLT entry. Nothing is asked from the page, so it needs no module.
+    defp error_page_entry(module, statuses) do
+      info = %{
+        route: nil,
+        error_statuses: statuses,
+        layout_module: Hologram.Test.Fixtures.LayoutFixture
+      }
+
+      {module, info}
+    end
+
     # The module info PLT entries of the given pages: the fixture PLT's for file fixtures, and the
     # given ones for pages defined in a test, which are compiled without debug info.
     defp page_module_info_plt(module_info_plt, file_pages, inline_entries) do
@@ -6632,7 +6643,7 @@ defmodule Hologram.CompilerTest do
       plt =
         page_module_info_plt(module_info_plt, [Module11], [
           {InlinePageModuleFixture1,
-           %{route: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
+           %{route: nil, error_statuses: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
         ])
 
       expected_msg =
@@ -6661,7 +6672,11 @@ defmodule Hologram.CompilerTest do
       plt =
         page_module_info_plt(module_info_plt, [Module11], [
           {InlinePageModuleFixture2,
-           %{route: "/hologram-compilertest-inline-page-module-fixture-2", layout_module: nil}}
+           %{
+             route: "/hologram-compilertest-inline-page-module-fixture-2",
+             error_statuses: nil,
+             layout_module: nil
+           }}
         ])
 
       expected_msg =
@@ -6677,7 +6692,12 @@ defmodule Hologram.CompilerTest do
     } do
       plt =
         page_module_info_plt(module_info_plt, [Module11], [
-          {Module9, %{route: :admin, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
+          {Module9,
+           %{
+             route: :admin,
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
         ])
 
       expected_msg =
@@ -6710,7 +6730,7 @@ defmodule Hologram.CompilerTest do
       plt =
         page_module_info_plt(module_info_plt, [], [
           {InlinePageModuleFixture3,
-           %{route: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
+           %{route: nil, error_statuses: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
         ])
 
       assert validate_page_modules([InlinePageModuleFixture3], plt) == :ok
@@ -6736,7 +6756,7 @@ defmodule Hologram.CompilerTest do
       plt =
         page_module_info_plt(module_info_plt, [], [
           {InlinePageModuleFixture4,
-           %{route: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
+           %{route: nil, error_statuses: nil, layout_module: Hologram.Test.Fixtures.LayoutFixture}}
         ])
 
       expected_msg =
@@ -6744,6 +6764,129 @@ defmodule Hologram.CompilerTest do
 
       assert_raise Hologram.CompileError, expected_msg, fn ->
         validate_page_modules([InlinePageModuleFixture4], plt)
+      end
+    end
+
+    test "accepts an error page without a route" do
+      plt =
+        PLT.start(items: [error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage1, [404])])
+
+      assert validate_page_modules([Hologram.Test.Fixtures.Compiler.ErrorPage1], plt) == :ok
+    end
+
+    test "accepts error pages that name different statuses, :any among them" do
+      entries = [
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage1, [401, 404]),
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage2, [403]),
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage3, :any)
+      ]
+
+      plt = PLT.start(items: entries)
+      page_modules = Enum.map(entries, fn {module, _info} -> module end)
+
+      assert validate_page_modules(page_modules, plt) == :ok
+    end
+
+    test "raises error if an error page doesn't have a layout specified" do
+      # Inline fixture used, because file fixture would raise error in compile.hologram Mix task tests.
+      defmodule InlinePageModuleFixture5 do
+        use Hologram.ErrorPage
+
+        status 404
+
+        @impl Page
+        def template do
+          ~HOLO""
+        end
+      end
+
+      plt =
+        PLT.start(
+          items: [
+            {InlinePageModuleFixture5, %{route: nil, error_statuses: [404], layout_module: nil}}
+          ]
+        )
+
+      expected_msg =
+        "page 'Hologram.CompilerTest.InlinePageModuleFixture5' doesn't have a layout module specified (use the layout/1 macro to fix it)"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([InlinePageModuleFixture5], plt)
+      end
+    end
+
+    test "raises error if two error pages name the same status, the same one in any order" do
+      entries = [
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage1, [403, 404, 410]),
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage2, [404, 410])
+      ]
+
+      plt = PLT.start(items: entries)
+      page_modules = Enum.map(entries, fn {module, _info} -> module end)
+
+      expected_msg =
+        "error pages 'Hologram.Test.Fixtures.Compiler.ErrorPage1' and 'Hologram.Test.Fixtures.Compiler.ErrorPage2' name the same status: 404 (leave it in only one of them to fix it)"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules(page_modules, plt)
+      end
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        page_modules
+        |> Enum.reverse()
+        |> validate_page_modules(plt)
+      end
+    end
+
+    test "asks the page for statuses its entry does not hold" do
+      # Inline fixture used, because file fixture would raise error in compile.hologram Mix task tests.
+      defmodule InlinePageModuleFixture6 do
+        use Hologram.ErrorPage
+
+        status 404
+
+        layout Hologram.Test.Fixtures.LayoutFixture
+
+        @impl Page
+        def template do
+          ~HOLO""
+        end
+      end
+
+      error_page = Hologram.Test.Fixtures.Compiler.ErrorPage1
+
+      plt =
+        PLT.start(
+          items: [
+            error_page_entry(InlinePageModuleFixture6, nil),
+            error_page_entry(error_page, [404])
+          ]
+        )
+
+      assert validate_page_modules([InlinePageModuleFixture6], plt) == :ok
+
+      expected_msg =
+        "error pages 'Hologram.CompilerTest.InlinePageModuleFixture6' and 'Hologram.Test.Fixtures.Compiler.ErrorPage1' name the same status: 404 (leave it in only one of them to fix it)"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([InlinePageModuleFixture6, error_page], plt)
+      end
+    end
+
+    test "raises error if two error pages name :any" do
+      entries = [
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage1, :any),
+        error_page_entry(Hologram.Test.Fixtures.Compiler.ErrorPage2, :any)
+      ]
+
+      plt = PLT.start(items: entries)
+      page_modules = Enum.map(entries, fn {module, _info} -> module end)
+
+      expected_msg =
+        "error pages 'Hologram.Test.Fixtures.Compiler.ErrorPage1' and 'Hologram.Test.Fixtures.Compiler.ErrorPage2' name the same status: :any (leave it in only one of them to fix it)"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules(page_modules, plt)
       end
     end
   end

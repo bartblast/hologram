@@ -1509,9 +1509,10 @@ defmodule Hologram.Compiler do
   @doc """
   Lists, for each given page, the pages among the modules it reaches, itself excluded. A link or a
   path helper in a template is a call with the page module as an argument, which reaches the page's
-  module vertex and through it `__params__/0` and `__route__/0` only, so the modules of a page's
-  reachable MFAs, given as the `MapSet` a page state keeps, name exactly the pages it links to, one
-  hop away. A page whose modules are not given, one no compile has built, links to no page.
+  module vertex and through it `__params__/0` and `__route__/0` only (an error page has no
+  `__route__/0`), so the modules of a page's reachable MFAs, given as the `MapSet` a page state keeps,
+  name exactly the pages it links to, one hop away. A page whose modules are not given, one no compile
+  has built, links to no page.
   """
   @spec list_page_links([{module, MapSet.t(module)}], [module]) :: %{module => MapSet.t(module)}
   def list_page_links(modules_by_page, page_modules) do
@@ -1943,19 +1944,28 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Raises a compilation error if any page module lacks a specified route or layout, or has a route that
-  is not a string. The route and the layout come from the pages' entries in the given module info PLT;
-  a page is asked only for what its entry does not hold (a route built at runtime, say).
+  Raises a compilation error if any page module lacks a specified route or layout, has a route that is
+  not a string, or names a status another error page names. An error page has no route to check. The
+  route, the layout and the statuses come from the pages' entries in the given module info PLT. A page
+  is asked only for what its entry does not hold (a route built at runtime, say).
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/validate_page_modules_2/README.md
   """
   @spec validate_page_modules(list(module), PLT.t()) :: :ok
   def validate_page_modules(page_modules, module_info_plt) do
-    Enum.each(page_modules, fn page_module ->
+    page_modules
+    |> Enum.map(fn page_module ->
       info = PLT.get!(module_info_plt, page_module)
-      validate_page_route(page_module, info.route)
+      error_statuses = page_error_statuses(page_module, info)
+
+      # An error page has no route.
+      if !error_statuses, do: validate_page_route(page_module, info.route)
+
       validate_page_layout(page_module, info.layout_module)
+
+      {page_module, error_statuses}
     end)
+    |> validate_error_statuses()
   end
 
   @doc """
@@ -2985,6 +2995,14 @@ defmodule Hologram.Compiler do
     Path.join([assets_dir, "node_modules", ".package_json_digest.bin"])
   end
 
+  # The statuses of an error page, nil for a page with a route. A page whose entry holds neither has
+  # a route built at runtime, or its beam has no literals to read, so the page is asked.
+  defp page_error_statuses(page_module, %{error_statuses: nil, route: nil}) do
+    if Reflection.error_page?(page_module), do: page_module.__error_statuses__()
+  end
+
+  defp page_error_statuses(_page_module, %{error_statuses: error_statuses}), do: error_statuses
+
   defp parts_text(0), do: "no parts"
 
   defp parts_text(1), do: "1 part"
@@ -3673,6 +3691,34 @@ defmodule Hologram.Compiler do
             "the ref #{inspect(name)}, #{ref_place(occurrence)}, would name an element " <>
               "#{ref_loop_text(occurrence.loop)} - #{atom_ref_advice(name)}"
     end
+  end
+
+  # The first status named twice, codes before :any, so the message doesn't depend on the order the
+  # pages are given in.
+  defp validate_error_statuses(error_statuses_by_page) do
+    named_statuses =
+      for {page_module, error_statuses} <- Enum.sort(error_statuses_by_page),
+          status <- List.wrap(error_statuses) do
+        {status, page_module}
+      end
+
+    named_statuses
+    |> Enum.group_by(
+      fn {status, _page_module} -> status end,
+      fn {_status, page_module} -> page_module end
+    )
+    |> Enum.sort()
+    |> Enum.each(fn
+      {_status, [_page_module]} ->
+        :ok
+
+      {status, duplicates} ->
+        module_names = Enum.map_join(duplicates, " and ", &"'#{Reflection.module_name(&1)}'")
+
+        raise Hologram.CompileError,
+          message:
+            "error pages #{module_names} name the same status: #{inspect(status)} (leave it in only one of them to fix it)"
+    end)
   end
 
   defp validate_module_prop_usages(module, ir) do

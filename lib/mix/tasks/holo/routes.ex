@@ -1,6 +1,6 @@
 defmodule Mix.Tasks.Holo.Routes do
   @moduledoc """
-  Prints the list of page routes, ordered by route path.
+  Prints the list of page routes, ordered by route path. Error pages have no route, so they are not listed.
   """
 
   use Mix.Task
@@ -43,6 +43,7 @@ defmodule Mix.Tasks.Holo.Routes do
 
   defp print_routes do
     Reflection.list_pages()
+    |> Enum.reject(&Reflection.error_page?/1)
     |> Enum.map(&{&1.__route__(), &1})
     |> Enum.sort()
     |> Enum.each(&print_route/1)
