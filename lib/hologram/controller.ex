@@ -915,7 +915,8 @@ defmodule Hologram.Controller do
     now = System.system_time(:millisecond)
 
     Enum.each(actually_dropped, fn {channel, cid} ->
-      Tombstone.insert({{:instance, server.instance_id}, channel, cid}, now)
+      key = Tombstone.key({{:instance, server.instance_id}, channel, cid})
+      Tombstone.insert(key, now)
     end)
 
     {build_receipts(actually_added, server), actually_dropped}
@@ -1504,8 +1505,8 @@ defmodule Hologram.Controller do
     identities
     |> Enum.reject(fn {_kind, id} -> is_nil(id) end)
     |> Enum.any?(fn identity ->
-      binding_key = {identity, receipt.channel, receipt.cid}
-      channel_key = {identity, receipt.channel}
+      binding_key = Tombstone.key({identity, receipt.channel, receipt.cid})
+      channel_key = Tombstone.key({identity, receipt.channel})
 
       tombstone_at_or_after?(binding_key, receipt.created_at) or
         tombstone_at_or_after?(channel_key, receipt.created_at)

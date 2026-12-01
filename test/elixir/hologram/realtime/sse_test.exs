@@ -7,6 +7,8 @@ defmodule Hologram.Realtime.SSETest do
   import Mox
 
   alias Hologram.Component.Action
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
   alias Hologram.Realtime
@@ -56,6 +58,16 @@ defmodule Hologram.Realtime.SSETest do
     :get
     |> Plug.Test.conn("/?instance_id=#{instance_id}")
     |> Plug.Test.init_test_session(session)
+  end
+
+  # Runs the function in a process of the given instance.
+  defp in_instance(instance, fun) do
+    fn ->
+      Instance.put_current(instance)
+      fun.()
+    end
+    |> Task.async()
+    |> Task.await()
   end
 
   defp conn_with_instance_id(session \\ %{}, extra_query \\ "") do
@@ -2245,6 +2257,70 @@ defmodule Hologram.Realtime.SSETest do
       Phoenix.PubSub.broadcast(Hologram.PubSub, old_topic, :hello)
 
       refute_receive :hello
+    end
+  end
+
+  describe "streams of several instances" do
+    setup do
+      start_supervised!(Store)
+
+      own = Instance.new("my_db_1")
+      Instance.put_current(own)
+
+      [own: own, other: Instance.new("my_db_2")]
+    end
+
+    test "a stream hears its own instance on a channel and an announce topic", %{own: own} do
+      [
+        instance_id: "test-instance-id",
+        session_id: "test-session-id",
+        user_id: 7
+      ]
+      |> conn_with_identities()
+      |> attach_validated_subscriptions([{{:notifications, "c1"}, nil}])
+      |> subscribe_to_announce_topics()
+
+      in_instance(own, fn ->
+        Realtime.broadcast_action(:notifications, :ping)
+        Realtime.subscribe({:user, 7}, :notifications, "c2")
+      end)
+
+      assert_receive {:broadcast_action, :notifications, :ping, %{}, []}
+      assert_receive {:add_subscription, :notifications, "c2"}
+    end
+
+    test "a stream doesn't hear another instance on the same channel and user", %{other: other} do
+      [
+        instance_id: "test-instance-id",
+        session_id: "test-session-id",
+        user_id: 7
+      ]
+      |> conn_with_identities()
+      |> attach_validated_subscriptions([{{:notifications, "c1"}, nil}])
+      |> subscribe_to_announce_topics()
+
+      maybe_reconcile_identity_subs(:user, nil, 7)
+
+      in_instance(other, fn ->
+        Realtime.broadcast_action(:notifications, :ping)
+        Realtime.broadcast_action({:user, 7}, :ping)
+        Realtime.subscribe({:user, 7}, :notifications, "c2")
+      end)
+
+      refute_receive {:broadcast_action, _channel, :ping, _params, _excluded}
+      refute_receive {:add_subscription, _channel, _cid}
+    end
+
+    test "a stream unsubscribes from its own instance's channel" do
+      conn = prepared_test_conn()
+      Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.channel_topic(:notifications))
+
+      send(self(), {:unsub, :notifications})
+      process_message(conn, "session-1", nil)
+
+      Realtime.broadcast_action(:notifications, :ping)
+
+      refute_receive {:broadcast_action, _channel, :ping, _params, _excluded}
     end
   end
 

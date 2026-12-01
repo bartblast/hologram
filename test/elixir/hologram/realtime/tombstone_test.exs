@@ -3,6 +3,8 @@ defmodule Hologram.Realtime.TombstoneTest do
 
   import Hologram.Realtime.Tombstone
 
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
   alias Hologram.Realtime.Tombstone
 
   @timestamp 1_700_000_000_000
@@ -306,6 +308,24 @@ defmodule Hologram.Realtime.TombstoneTest do
       Phoenix.PubSub.broadcast(Hologram.PubSub, gossip_topic(), {:sync_request, self()})
 
       assert_receive {:sync_reply, []}
+    end
+  end
+
+  describe "key/1" do
+    test "returns the given key for the default instance" do
+      assert key({{:user, 7}, :notifications, "c1"}) == {{:user, 7}, :notifications, "c1"}
+    end
+
+    test "names any other instance in the key" do
+      start_supervised!(Store)
+
+      instance = Instance.new("my_db")
+      Instance.put_current(instance)
+
+      assert key({{:user, 7}, :notifications, "c1"}) ==
+               {instance.id, {{:user, 7}, :notifications, "c1"}}
+
+      assert key({{:user, 7}, :notifications}) == {instance.id, {{:user, 7}, :notifications}}
     end
   end
 
