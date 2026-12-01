@@ -670,6 +670,35 @@ describe("DataLayer", () => {
           assert.deepStrictEqual(shown(doneTasks(false)), []);
         });
 
+        it("keeps a row its own write created, with a none that rows not held can fail, once confirmed", () => {
+          globalThis.Hologram.sync.model[TASK].relationships = {
+            parents: {toMany: true, type: TASK},
+          };
+
+          Model.reset();
+
+          const term = {
+            ...sortedByTitle(),
+            filter: [
+              {
+                filter: [["done", "==", true]],
+                quantifier: "none",
+                source: ["parents"],
+              },
+            ],
+          };
+
+          ready(term, ["t1", "t2"]);
+          const batch = create("Buy tea", 4);
+          const expected = ["Buy milk", "Buy tea", "Call Ann"];
+
+          assert.deepStrictEqual(shown(term), expected);
+
+          Overlay.promote(batch, {}, {});
+
+          assert.deepStrictEqual(shown(term), expected);
+        });
+
         describe("of a query the page no longer shows", () => {
           const render = (term) => {
             DataLayer.markRendered();
@@ -774,6 +803,43 @@ describe("DataLayer", () => {
                 sinon.assert.calledOnce(noting);
               });
             }
+          });
+
+          it("notes the writes again when a type it reads is marked whole", () => {
+            const PROJECT = "MyApp.Project";
+            const model = globalThis.Hologram.sync.model;
+
+            model[PROJECT] = {
+              attributes: {id: "id"},
+              relationships: {},
+              serverOnly: [],
+            };
+
+            model[TASK].relationships = {
+              project: {toMany: false, type: PROJECT},
+            };
+
+            Model.reset();
+
+            const term = {
+              ...sortedByTitle(),
+              filter: [[["project", "id"], "!=", "p1"]],
+            };
+
+            ready(term, ["t1", "t2"]);
+            render(term);
+
+            create("Buy tea", 4);
+            render(doneTasks(true));
+
+            const noting = sinon.spy(QueryKernel, "ownChanges");
+            render(doneTasks(true));
+            sinon.assert.notCalled(noting);
+
+            LocalDatabase.markTypesSynced([PROJECT]);
+            render(doneTasks(true));
+
+            sinon.assert.calledOnce(noting);
           });
 
           it("leaves one the session hasn't answered as it is", () => {

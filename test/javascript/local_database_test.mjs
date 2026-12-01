@@ -769,6 +769,118 @@ describe("LocalDatabase", () => {
     });
   });
 
+  describe("queryOwnBatches()", () => {
+    const KEY = "my_key";
+
+    const pending = () => {
+      const batch = new Batch("cid");
+
+      batch.append({id: "t1", op: "delete", stamp: 1, type: "MyApp.Task"});
+      Overlay.push(batch);
+
+      return batch;
+    };
+
+    beforeEach(() => {
+      LocalDatabase.readyQuery(KEY, ["t1"], null);
+    });
+
+    it("answers none for a query this tab knows nothing of", () => {
+      assert.deepStrictEqual(LocalDatabase.queryOwnBatches("other_key"), []);
+    });
+
+    it("answers each batch the rows were told with, and one that changed no row", () => {
+      const first = pending();
+      const second = pending();
+
+      LocalDatabase.noteOwnRows(KEY, new Map([["t1", [second]]]), [first]);
+      LocalDatabase.noteOwnRows(KEY, new Map(), [first, second]);
+
+      const batches = LocalDatabase.queryOwnBatches(KEY);
+
+      assert.lengthOf(batches, 2);
+      assert.strictEqual(batches[0], first);
+      assert.strictEqual(batches[1], second);
+    });
+
+    it("keeps a confirmed batch and leaves out one let go of unconfirmed", () => {
+      const confirmed = pending();
+      const refused = pending();
+
+      LocalDatabase.noteOwnRows(KEY, new Map(), [confirmed, refused]);
+
+      Overlay.promote(confirmed, {}, {});
+      Overlay.remove(refused);
+
+      const batches = LocalDatabase.queryOwnBatches(KEY);
+
+      assert.lengthOf(batches, 1);
+      assert.strictEqual(batches[0], confirmed);
+    });
+
+    it("keeps only the batches the query wasn't read with", () => {
+      const read = pending();
+      read.seq = 4;
+
+      const unread = pending();
+      unread.seq = 5;
+
+      LocalDatabase.noteOwnRows(KEY, new Map(), [read, unread]);
+      LocalDatabase.readyQuery(KEY, ["t1"], 4);
+
+      const batches = LocalDatabase.queryOwnBatches(KEY);
+
+      assert.lengthOf(batches, 1);
+      assert.strictEqual(batches[0], unread);
+    });
+
+    it("keeps the batches when the query is carried again", () => {
+      const batch = pending();
+      LocalDatabase.noteOwnRows(KEY, new Map(), [batch]);
+
+      LocalDatabase.carryQueries({[KEY]: ["t1"]});
+
+      const batches = LocalDatabase.queryOwnBatches(KEY);
+
+      assert.lengthOf(batches, 1);
+      assert.strictEqual(batches[0], batch);
+    });
+  });
+
+  describe("wasTypeSynced()", () => {
+    afterEach(() => {
+      delete globalThis.Hologram.sync;
+      LocalDatabase.reset();
+    });
+
+    it("is false for a type not marked", () => {
+      LocalDatabase.markTypesSynced(["MyApp.Note"]);
+
+      assert.isFalse(LocalDatabase.wasTypeSynced("MyApp.Task"));
+    });
+
+    it("is true for a type marked before a refill", () => {
+      LocalDatabase.markTypesSynced(["MyApp.Task"]);
+      LocalDatabase.beginRefill();
+
+      assert.isTrue(LocalDatabase.wasTypeSynced("MyApp.Task"));
+      assert.isFalse(LocalDatabase.isTypeSynced("MyApp.Task"));
+    });
+
+    it("is true for every type once all are marked", () => {
+      LocalDatabase.markAllSynced();
+
+      assert.isTrue(LocalDatabase.wasTypeSynced("MyApp.Task"));
+    });
+
+    it("is false for a lazy type", () => {
+      globalThis.Hologram.sync = {lazyTypes: ["MyApp.Task"], model: {}};
+      LocalDatabase.markAllSynced();
+
+      assert.isFalse(LocalDatabase.wasTypeSynced("MyApp.Task"));
+    });
+  });
+
   describe("readyQuery()", () => {
     it("marks the query ready with the ids answering it, over the ones it was carried with", () => {
       LocalDatabase.carryQueries({my_key: ["r1"]});

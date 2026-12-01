@@ -1088,6 +1088,7 @@ describe("QueryKernel", () => {
       });
 
       globalThis.Hologram.sync = {
+        lazyTypes: [],
         model: {
           [COMMENT]: {
             ...entity({id: "id", hidden: "boolean"}),
@@ -1111,6 +1112,8 @@ describe("QueryKernel", () => {
       LocalDatabase.reset();
       Model.reset();
       Overlay.reset();
+
+      LocalDatabase.markAllSynced();
 
       LocalDatabase.putRow(TASK, {done: false, id: "t1", title: "ada"});
       LocalDatabase.putRow(TASK, {done: false, id: "t2", title: "bob"});
@@ -1254,6 +1257,647 @@ describe("QueryKernel", () => {
       });
 
       assert.deepEqual(changes(queried, ["t1"], batch), ["t1"]);
+    });
+
+    // The browser holds only some comments, so what a filter asks of them is told only as far as the
+    // held ones settle it.
+    describe("over related rows of a lazy type", () => {
+      const quantified = (quantifier, filter = [["hidden", "==", true]]) => ({
+        filter,
+        quantifier,
+        source: ["comments"],
+      });
+
+      const commented = (quantifier, overrides = {}) =>
+        term({filter: [quantified(quantifier)], ...overrides});
+
+      const create = (id, data, type = TASK) =>
+        pushed({data, id, op: "create", type});
+
+      const updateLater = (id, data) =>
+        pushed({data, id, op: "update", stamp: 1_756_100_000_124 * 1024});
+
+      const comment = (id, taskId, hidden) =>
+        LocalDatabase.putRow(COMMENT, {hidden, id, task_id: taskId});
+
+      beforeEach(() => {
+        globalThis.Hologram.sync.lazyTypes = [COMMENT];
+
+        LocalDatabase.reset();
+        LocalDatabase.markAllSynced();
+
+        LocalDatabase.putRow(TASK, {done: false, id: "t1", title: "ada"});
+        LocalDatabase.putRow(TASK, {done: false, id: "t2", title: "bob"});
+        LocalDatabase.putRow(TASK, {done: false, id: "t3", title: "cleo"});
+      });
+
+      it("passes over a row whose none can fail by one not held", () => {
+        comment("c1", "t3", true);
+        const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+
+        assert.deepEqual(changes(commented("none"), ["t1", "t2"], batch), []);
+      });
+
+      it("answers a row whose none holds by the held ones when their type isn't lazy", () => {
+        globalThis.Hologram.sync.lazyTypes = [];
+
+        comment("c1", "t3", true);
+        const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+
+        assert.deepEqual(changes(commented("none"), ["t1", "t2"], batch), [
+          "t3",
+        ]);
+      });
+
+      it("passes over a row whose none can fail by one of a type not synced yet", () => {
+        globalThis.Hologram.sync.lazyTypes = [];
+
+        LocalDatabase.reset();
+        LocalDatabase.putRow(TASK, {done: false, id: "t3", title: "cleo"});
+
+        comment("c1", "t3", true);
+        const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+
+        assert.deepEqual(changes(commented("none"), [], batch), []);
+      });
+
+      it("answers a row of the answer whose none a held one fails", () => {
+        const batch = create("c1", {hidden: true, task_id: "t1"}, COMMENT);
+
+        assert.deepEqual(changes(commented("none"), ["t1"], batch), ["t1"]);
+      });
+
+      it("passes over a row whose all can fail by one not held", () => {
+        comment("c1", "t3", false);
+
+        const batch = pushed({
+          data: {hidden: true},
+          id: "c1",
+          op: "update",
+          type: COMMENT,
+        });
+
+        assert.deepEqual(changes(commented("all"), ["t1", "t2"], batch), []);
+      });
+
+      it("answers a row of the answer whose all a held one fails", () => {
+        comment("c1", "t1", true);
+
+        const batch = pushed({
+          data: {hidden: false},
+          id: "c1",
+          op: "update",
+          type: COMMENT,
+        });
+
+        assert.deepEqual(changes(commented("all"), ["t1"], batch), ["t1"]);
+      });
+
+      it("passes over a row of the answer whose any can hold by one not held", () => {
+        comment("c1", "t1", true);
+        const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+
+        assert.deepEqual(changes(commented("any"), ["t1"], batch), []);
+      });
+
+      it("answers a row whose any a held one satisfies", () => {
+        const batch = create("c1", {hidden: true, task_id: "t3"}, COMMENT);
+
+        assert.deepEqual(changes(commented("any"), ["t1", "t2"], batch), [
+          "t3",
+        ]);
+      });
+
+      it("answers a row whose any a held one satisfies, in a window", () => {
+        const batch = create("c1", {hidden: true, task_id: "t2"}, COMMENT);
+
+        assert.deepEqual(
+          changes(commented("any", {take: 5}), ["t1", "t3"], batch),
+          ["t2"],
+        );
+      });
+
+      const createAndRename = () => {
+        const batch = new Batch("tasks");
+        const stamp = 1_756_100_000_123 * 1024;
+
+        batch.append({
+          data: {hidden: true, task_id: "t3"},
+          id: "c1",
+          op: "create",
+          stamp,
+          type: COMMENT,
+        });
+
+        batch.append({
+          data: {title: "aa"},
+          id: "t3",
+          op: "update",
+          stamp,
+          type: TASK,
+        });
+
+        Overlay.push(batch);
+
+        return batch;
+      };
+
+      it("passes over a row that may have been skipped and that the writes also move", () => {
+        const queried = commented("any", {skip: 1, take: 2});
+
+        assert.deepEqual(changes(queried, ["t1", "t2"], createAndRename()), []);
+      });
+
+      it("answers a row that may have matched and that the writes also move into a window that skips none", () => {
+        const queried = commented("any", {take: 2});
+
+        assert.deepEqual(changes(queried, ["t1", "t2"], createAndRename()), [
+          "t3",
+        ]);
+      });
+
+      it("answers a row the writes create, which no row out of the browser names", () => {
+        const batch = create("t4", {done: false, title: "dan"});
+
+        assert.deepEqual(
+          changes(commented("none"), ["t1", "t2", "t3"], batch),
+          ["t4"],
+        );
+      });
+
+      it("answers a created row another batch makes match once the create is confirmed", () => {
+        const created = create("t4", {done: true, title: "dan"});
+        Overlay.promote(created, {}, {});
+
+        const updated = updateLater("t4", {done: false});
+
+        const queried = term({
+          filter: [quantified("none"), ["done", "==", false]],
+        });
+
+        const ids = ["t1", "t2", "t3"];
+
+        const noted = QueryKernel.ownChanges(
+          queried,
+          ids,
+          [updated],
+          [created],
+        );
+
+        assert.deepEqual([...noted.keys()], ["t4"]);
+      });
+
+      it("answers a row another alternative makes match for sure", () => {
+        const queried = term({
+          filter: [{or: [[quantified("none")], [["done", "==", true]]]}],
+        });
+
+        const batch = update("t3", {done: true});
+
+        assert.deepEqual(changes(queried, ["t1", "t2"], batch), ["t3"]);
+      });
+
+      it("passes over a row of the answer moved out of one alternative that may match by another", () => {
+        const queried = term({
+          filter: [{or: [[quantified("any")], [["done", "==", false]]]}],
+        });
+
+        const batch = update("t1", {done: true});
+
+        assert.deepEqual(changes(queried, ["t1", "t2", "t3"], batch), []);
+      });
+
+      it("passes over a row whose nested none can fail by one not held", () => {
+        globalThis.Hologram.sync.model[COMMENT].inverses = {
+          replies: {
+            forward: "parent",
+            reference: true,
+            sort: [],
+            toMany: true,
+            type: COMMENT,
+          },
+        };
+
+        globalThis.Hologram.sync.model[COMMENT].relationships.parent = {
+          toMany: false,
+          type: COMMENT,
+        };
+
+        Model.reset();
+
+        comment("c1", "t3", true);
+
+        const reply = {hidden: true, id: "c2", parent_id: "c1", task_id: null};
+        LocalDatabase.putRow(COMMENT, reply);
+
+        const replies = {...quantified("none"), source: ["replies"]};
+        const queried = term({filter: [quantified("any", [replies])]});
+        const batch = pushed({id: "c2", op: "delete", type: COMMENT});
+
+        assert.deepEqual(changes(queried, ["t1", "t2"], batch), []);
+      });
+
+      describe("a path", () => {
+        const queried = term({filter: [[["pinned", "hidden"], "!=", false]]});
+        const pin = (id, pinnedId) => update(id, {pinned_id: pinnedId});
+
+        beforeEach(() => {
+          globalThis.Hologram.sync.model[TASK].relationships = {
+            pinned: {toMany: false, type: COMMENT},
+          };
+
+          Model.reset();
+
+          comment("c1", "t2", false);
+          comment("c2", "t2", true);
+
+          LocalDatabase.putRow(TASK, {
+            done: false,
+            id: "t3",
+            pinned_id: "c1",
+            title: "cleo",
+          });
+        });
+
+        it("passes over a row it leads from to one not held", () => {
+          assert.deepEqual(
+            changes(queried, ["t1", "t2"], pin("t1", "c9"), pin("t3", "c9")),
+            [],
+          );
+        });
+
+        it("answers a row it leads from to a held one", () => {
+          assert.deepEqual(
+            changes(queried, ["t1", "t2"], pin("t1", "c1"), pin("t3", "c2")),
+            ["t1", "t3"],
+          );
+        });
+
+        it("answers a row it leads from to one the writes delete", () => {
+          const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+
+          assert.deepEqual(changes(queried, ["t1", "t2"], batch), ["t3"]);
+        });
+      });
+
+      it("passes over a row whose derived count reads rows not held, and answers a created one", () => {
+        globalThis.Hologram.sync.model[TASK].derived = {
+          hiddenCount: {
+            definition: {
+              query: {
+                ...term(),
+                cardinality: "count",
+                entity: COMMENT,
+                filter: [["hidden", "==", true]],
+                source: {chain: ["comments"], outer: 1},
+              },
+            },
+            kind: "scalar",
+            type: "integer",
+          },
+        };
+
+        Model.reset();
+
+        comment("c1", "t3", true);
+
+        const queried = term({filter: [["hiddenCount", "==", 0]]});
+        const deleted = pushed({id: "c1", op: "delete", type: COMMENT});
+        const created = create("t4", {done: false, title: "dan"});
+
+        assert.deepEqual(changes(queried, ["t1", "t2"], deleted, created), [
+          "t4",
+        ]);
+      });
+
+      describe("a set of its own", () => {
+        const queried = term({
+          filter: [{...quantified("none"), source: ["pins"]}],
+        });
+
+        beforeEach(() => {
+          globalThis.Hologram.sync.model[TASK].relationships = {
+            pins: {toMany: true, type: COMMENT},
+          };
+
+          Model.reset();
+
+          comment("c1", null, true);
+          comment("c2", null, false);
+        });
+
+        const createPinning = (targetId) => {
+          const batch = create("t4", {done: false, title: "dan"});
+
+          batch.append({
+            id: "t4",
+            op: "add_relationship",
+            relationship: "pins",
+            stamp: 1_756_100_000_123 * 1024,
+            target_id: targetId,
+            type: TASK,
+          });
+
+          return batch;
+        };
+
+        it("passes over a row whose filed set can lack one not held", () => {
+          LocalDatabase.replaceFacts(TASK, "pins", "t3", ["c1"]);
+
+          const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+
+          assert.deepEqual(changes(queried, ["t1", "t2"], batch), []);
+        });
+
+        it("answers a row the writes create with held ones", () => {
+          const batch = createPinning("c2");
+
+          assert.deepEqual(changes(queried, ["t1", "t2", "t3"], batch), ["t4"]);
+        });
+
+        it("passes over a row the writes create with one not held", () => {
+          const batch = createPinning("c9");
+
+          assert.deepEqual(changes(queried, ["t1", "t2", "t3"], batch), []);
+        });
+      });
+
+      describe("a derived condition", () => {
+        beforeEach(() => {
+          globalThis.Hologram.sync.model[TASK].derived = {
+            isClear: {
+              definition: {
+                condition: [quantified("none"), ["done", "==", false]],
+              },
+              kind: "scalar",
+              type: "boolean",
+            },
+          };
+
+          Model.reset();
+        });
+
+        const clear = (value) => term({filter: [["isClear", "==", value]]});
+
+        it("answers a row of the answer a held one settles it for", () => {
+          const batch = create("c1", {hidden: true, task_id: "t1"}, COMMENT);
+
+          assert.deepEqual(changes(clear(true), ["t1", "t2", "t3"], batch), [
+            "t1",
+          ]);
+        });
+
+        it("answers a row another clause settles it for", () => {
+          const batch = update("t3", {done: true});
+
+          assert.deepEqual(changes(clear(false), ["t1", "t2"], batch), ["t3"]);
+        });
+
+        it("passes over a row one not held can change it for", () => {
+          comment("c1", "t3", true);
+          const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+
+          assert.deepEqual(changes(clear(true), ["t1", "t2"], batch), []);
+        });
+      });
+
+      describe("a derived set", () => {
+        const field = (overrides = {}) => ({
+          definition: {
+            query: {
+              ...term(),
+              entity: COMMENT,
+              filter: [["hidden", "==", true]],
+              sort: [["id", "asc"]],
+              source: {chain: ["comments"], outer: 1},
+              ...overrides,
+            },
+          },
+          kind: "set",
+          type: COMMENT,
+        });
+
+        const over = (quantifier) =>
+          term({filter: [{filter: [], quantifier, source: ["hiddenOnes"]}]});
+
+        const hide = (taskId) =>
+          create("c1", {hidden: true, task_id: taskId}, COMMENT);
+
+        const define = (definition) => {
+          globalThis.Hologram.sync.model[TASK].derived = {
+            hiddenOnes: definition,
+          };
+
+          Model.reset();
+        };
+
+        beforeEach(() => {
+          define(field());
+        });
+
+        it("answers a row whose any a row surely in it satisfies", () => {
+          assert.deepEqual(changes(over("any"), ["t1", "t2"], hide("t3")), [
+            "t3",
+          ]);
+        });
+
+        it("answers a row of the answer whose none a row surely in it fails", () => {
+          assert.deepEqual(
+            changes(over("none"), ["t1", "t2", "t3"], hide("t2")),
+            ["t2"],
+          );
+        });
+
+        it("passes over a row whose none can fail by one not held", () => {
+          comment("c1", "t3", true);
+          const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+
+          assert.deepEqual(changes(over("none"), ["t1", "t2"], batch), []);
+        });
+
+        it("passes over a row whose any a bounded one can push out", () => {
+          define(field({take: 1}));
+
+          const queried = term({
+            filter: [quantified("any", [["hidden", "==", true]])],
+          });
+
+          queried.filter[0].source = ["hiddenOnes"];
+
+          assert.deepEqual(changes(queried, ["t1", "t2"], hide("t3")), []);
+        });
+
+        it("passes over a row whose any a row only possibly in it satisfies", () => {
+          globalThis.Hologram.sync.model[COMMENT].inverses = {
+            replies: {
+              forward: "parent",
+              reference: true,
+              sort: [],
+              toMany: true,
+              type: COMMENT,
+            },
+          };
+
+          globalThis.Hologram.sync.model[COMMENT].relationships.parent = {
+            toMany: false,
+            type: COMMENT,
+          };
+
+          define(field({
+            filter: [{...quantified("none"), source: ["replies"]}],
+          }));
+
+          comment("c1", "t3", false);
+
+          LocalDatabase.putRow(COMMENT, {
+            hidden: true,
+            id: "c2",
+            parent_id: "c1",
+            task_id: null,
+          });
+
+          const batch = pushed({id: "c2", op: "delete", type: COMMENT});
+
+          assert.deepEqual(changes(over("any"), ["t1", "t2"], batch), []);
+        });
+      });
+
+      describe("shown by runIds()", () => {
+        const shown = (queried, rootIds, ownIds, batches) =>
+          QueryKernel.runIds(queried, rootIds, new Set(ownIds), batches).map(
+            ({row}) => row.id,
+          );
+
+        const confirm = (batch) => Overlay.promote(batch, {}, {});
+
+        it("takes out a row a later write leaves only possibly matching", () => {
+          const queried = term({
+            filter: [{or: [[quantified("none")], [["done", "==", true]]]}],
+          });
+
+          const first = update("t3", {done: true});
+          const ids = ["t1", "t2"];
+
+          assert.deepEqual(shown(queried, ids, ["t3"], [first]), [
+            "t1",
+            "t2",
+            "t3",
+          ]);
+
+          const second = updateLater("t3", {done: false});
+
+          assert.deepEqual(shown(queried, ids, ["t3"], [first, second]), ids);
+        });
+
+        it("keeps a created row once its write is confirmed", () => {
+          const batch = create("t4", {done: false, title: "dan"});
+          const ids = ["t1", "t2", "t3"];
+          const answer = () => shown(commented("none"), ids, ["t4"], [batch]);
+
+          assert.deepEqual(answer(), [...ids, "t4"]);
+
+          confirm(batch);
+
+          assert.deepEqual(answer(), [...ids, "t4"]);
+        });
+
+        it("keeps a row of the answer that was created here and can match by one not held", () => {
+          const created = create("t4", {done: false, title: "dan"});
+          confirm(created);
+
+          const renamed = updateLater("t4", {title: "abe"});
+
+          assert.deepEqual(
+            shown(commented("any"), ["t1", "t4"], ["t4"], [created, renamed]),
+            ["t4", "t1"],
+          );
+        });
+
+        it("keeps a row out once the delete that took it out is confirmed", () => {
+          globalThis.Hologram.sync.model[TASK].relationships = {
+            pinned: {toMany: false, type: COMMENT},
+          };
+
+          Model.reset();
+
+          const queried = term({
+            filter: [[["pinned", "hidden"], "==", false]],
+          });
+
+          comment("c1", "t2", false);
+
+          LocalDatabase.putRow(TASK, {
+            done: false,
+            id: "t3",
+            pinned_id: "c1",
+            title: "cleo",
+          });
+
+          const batch = pushed({id: "c1", op: "delete", type: COMMENT});
+          const answer = () => shown(queried, ["t3"], ["t3"], [batch]);
+
+          assert.deepEqual(answer(), []);
+
+          confirm(batch);
+
+          assert.deepEqual(answer(), []);
+        });
+
+        it("leaves the rows where they are, with no new one, in an order rows not held can change", () => {
+          globalThis.Hologram.sync.model[TASK].derived = {
+            commentCount: {
+              definition: {
+                query: {
+                  ...term(),
+                  cardinality: "count",
+                  entity: COMMENT,
+                  filter: [],
+                  source: {chain: ["comments"], outer: 1},
+                },
+              },
+              kind: "scalar",
+              type: "integer",
+            },
+          };
+
+          Model.reset();
+
+          const queried = term({
+            sort: [
+              ["commentCount", "asc"],
+              ["id", "asc"],
+            ],
+          });
+
+          const moving = create("c1", {hidden: false, task_id: "t1"}, COMMENT);
+          const leaving = update("t2", {done: true});
+          const entering = create("t4", {done: false, title: "dan"});
+
+          assert.deepEqual(
+            shown(
+              queried,
+              ["t1", "t2", "t3"],
+              ["t1", "t2", "t4"],
+              [moving, leaving, entering],
+            ),
+            ["t1", "t3"],
+          );
+        });
+      });
+
+      it("keeps a row of the answer that may still match where the writes move it", () => {
+        const queried = commented("any");
+        const batch = update("t1", {title: "zoe"});
+
+        assert.deepEqual(changes(queried, ["t1", "t2"], batch), ["t1"]);
+
+        assert.deepEqual(
+          QueryKernel.runIds(queried, ["t1", "t2"], new Set(["t1"])).map(
+            ({row}) => row.id,
+          ),
+          ["t2", "t1"],
+        );
+      });
     });
   });
 

@@ -1645,15 +1645,17 @@ export default class DataLayer {
   }
 
   // Whether what this client's own pending writes change of the answer to the given lazy term under
-  // the given key can be other than when this was last asked: the answer, the held rows or the writes
-  // changed. Working that out reads every held row of the type once per batch.
+  // the given key can be other than when this was last asked: the answer, the held rows, the types held
+  // whole or the writes changed. Working that out reads every held row of the type once per batch.
   static #ownBasisMoved(key, term) {
     const before = LocalDatabase.ownBasis(key);
+    const types = QueryCheck.readTypes(term);
 
     const basis = [
       LocalDatabase.changes(),
       Model.generation(),
-      ...Overlay.foldedOf(QueryCheck.readTypes(term)),
+      ...types.map((type) => LocalDatabase.wasTypeSynced(type)),
+      ...Overlay.foldedOf(types),
     ];
 
     LocalDatabase.noteOwnBasis(key, basis);
@@ -1676,7 +1678,13 @@ export default class DataLayer {
     if (batches.length > 0) {
       LocalDatabase.noteOwnRows(
         key,
-        QueryKernel.ownChanges(term, LocalDatabase.queryRootIds(key), batches),
+        QueryKernel.ownChanges(
+          term,
+          LocalDatabase.queryRootIds(key),
+          batches,
+          LocalDatabase.queryOwnBatches(key),
+        ),
+        batches,
       );
     }
   }
@@ -1738,6 +1746,7 @@ export default class DataLayer {
         term,
         LocalDatabase.queryRootIds(key),
         LocalDatabase.queryOwnIds(key),
+        LocalDatabase.queryOwnBatches(key),
       );
     }
 
