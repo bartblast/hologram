@@ -26,7 +26,6 @@ defmodule Hologram.Mutation.Translation do
   alias Hologram.Mutation.Translation.BatchRows
   alias Hologram.Mutation.Translation.Cast
   alias Hologram.Mutation.Translation.Fill
-  alias Hologram.Reflection
 
   @edge_ops ["add_relationship", "delete_relationship"]
 
@@ -518,7 +517,7 @@ defmodule Hologram.Mutation.Translation do
          {:ok, entity_type} <- Map.fetch(types, type_label(entry)) do
       withheld =
         Enum.filter(fields, fn field ->
-          Map.has_key?(data, field) and withheld?(walked.current, entity_type, field)
+          Map.has_key?(data, field) and Fill.withheld?(walked.current, entity_type, field)
         end)
 
       walked =
@@ -579,7 +578,7 @@ defmodule Hologram.Mutation.Translation do
       entry
       |> carried_fields()
       |> Enum.filter(fn field ->
-        withheld?(models.current, entity_type, field) and
+        Fill.withheld?(models.current, entity_type, field) and
           settable?(models.point, point_type, Map.get(renamed, field, field)) and
           not (field in @framework_owned and job_shaped?(models.point, point_type))
       end)
@@ -600,17 +599,6 @@ defmodule Hologram.Mutation.Translation do
       end
     end)
     |> Enum.uniq()
-  end
-
-  defp withheld?(model, entity_type, field) do
-    case attribute_opts(model, entity_type, field) do
-      {:ok, opts} ->
-        opts[:server_only] == true or
-          (field in @framework_owned and Reflection.job?(entity_type))
-
-      :error ->
-        false
-    end
   end
 
   defp settable?(model, entity_type, field) do
@@ -926,8 +914,11 @@ defmodule Hologram.Mutation.Translation do
 
   defp withheld_fill?(fill, context) do
     case Fill.forward(fill, context) do
-      {:ok, {entity_type, name}} -> withheld?(context.current, entity_type, Atom.to_string(name))
-      :error -> false
+      {:ok, {entity_type, name}} ->
+        Fill.withheld?(context.current, entity_type, Atom.to_string(name))
+
+      :error ->
+        false
     end
   end
 

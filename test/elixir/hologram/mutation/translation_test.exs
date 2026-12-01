@@ -1725,6 +1725,36 @@ defmodule Hologram.Mutation.TranslationTest do
     assert info.left_out == %{}
   end
 
+  test "fills a field an old update has a value of one made server-only since for" do
+    ops = [
+      add(:note, :string, backfill: computed({:concat, [name: [:stage], value: "!"]})),
+      %{op: :change_attribute, entity: Task, name: :stage, changes: [server_only: true]}
+    ]
+
+    assert {:ok, %{"writes" => [updated]}, info} =
+             translate(batch([update(%{"stage" => "a"})]), steps(ops))
+
+    assert updated["data"] == %{"note" => "a!"}
+    assert info.left_out == %{}
+  end
+
+  test "fills a field an old update has a value of one the framework now writes for" do
+    point = Model.fold(Model.empty(), [%{op: :create_entity, entity: @job}, @job_status])
+
+    note = %{
+      add(:note, :string, backfill: computed({:concat, [name: [:status], value: "!"]}))
+      | entity: @job
+    }
+
+    write = update(%{"status" => "done"}, type: @job_label)
+
+    assert {:ok, %{"writes" => [updated]}, info} =
+             translate(batch([write]), steps([note | @job_attributes], point))
+
+    assert updated["data"] == %{"note" => "done!"}
+    assert info.left_out == %{}
+  end
+
   test "leaves out what an old update carried once every field filled from it is gone" do
     copy = add(:copy, :string, backfill: computed({:name, [:stage]}))
 

@@ -33,6 +33,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   alias Hologram.DB.Merge
   alias Hologram.Entity
   alias Hologram.Entity.Validator
+  alias Hologram.Job
   alias Hologram.Migration.History
   alias Hologram.Migration.Value
   alias Hologram.Migration.Value.Evaluator
@@ -40,11 +41,14 @@ defmodule Hologram.Mutation.Translation.Fill do
   alias Hologram.Migration.Value.Resolver
   alias Hologram.Mutation.Translation.BatchRows
   alias Hologram.Mutation.Translation.Cast
+  alias Hologram.Reflection
 
   @edge_ops ["add_relationship", "delete_relationship"]
 
   # The ops that change what an enum attribute's values are called.
   @label_ops [:add_enum_value, :delete_enum_value, :rename_enum_value]
+
+  @framework_owned Enum.map(Job.framework_attribute_names(), &Atom.to_string/1)
 
   @system_fields Enum.map(Entity.system_attributes(), &elem(&1, 0))
 
@@ -122,9 +126,26 @@ defmodule Hologram.Mutation.Translation.Fill do
   end
 
   @doc """
+  Returns whether no write may set the given attribute of the given entity type of the given model:
+  it is server-only, or the framework's own of a job. A name of no attribute is not one.
+  """
+  @spec withheld?(%{atom => any}, module, String.t()) :: boolean
+  def withheld?(model, entity_type, field) do
+    model.entities
+    |> Map.fetch!(entity_type)
+    |> Map.fetch!(:attributes)
+    |> Enum.any?(fn {name, _type, opts} ->
+      Atom.to_string(name) == field and
+        (opts[:server_only] == true or
+           (field in @framework_owned and Reflection.job?(entity_type)))
+    end)
+  end
+
+  @doc """
   Returns whether the given update carries a field the given fill reads that no current write
   can carry, or would but for a fill that couldn't give it: the input of a split or a merge, which
-  the rows at rest were filled from before it went. A reference of a relationship only widened since
+  the rows at rest were filled from before it went, or a field no write may set any more (see
+  `withheld?/3`). A reference of a relationship only widened since
   still lands, as a link, so it is not one.
   """
   @spec reads_gone_field?(t, map, context) :: boolean
@@ -1046,11 +1067,13 @@ defmodule Hologram.Mutation.Translation.Fill do
   defp related_type(type), do: type
 
   # Whether a current write of the type can still carry what the given field of the write's own row
-  # set: the field, or the links of a relationship widened since.
+  # set: the field, unless no write may set it any more, or the links of a relationship widened since.
   defp carriable?(context, name) do
     case forward_member(context, context.entity, :field, name) do
       {type, member} ->
-        field?(context.current, type, member) or reference?(context.current, type, member)
+        (field?(context.current, type, member) and
+           not withheld?(context.current, type, Atom.to_string(member))) or
+          reference?(context.current, type, member)
 
       :error ->
         false
