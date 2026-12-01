@@ -71,6 +71,9 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module51
   alias Hologram.Test.Fixtures.Controller.Module53
   alias Hologram.Test.Fixtures.Controller.Module54
+  alias Hologram.Test.Fixtures.Controller.Module55
+  alias Hologram.Test.Fixtures.Controller.Module56
+  alias Hologram.Test.Fixtures.Controller.Module57
   alias Hologram.Test.Fixtures.Controller.Module6
   alias Hologram.Test.Fixtures.Controller.Module8
   alias Hologram.Test.Fixtures.Controller.Module9
@@ -3086,6 +3089,49 @@ defmodule Hologram.ControllerTest do
                      |> handle_initial_page_request(Module42)
                    end
     end
+
+    test "sends the response of an init/3 that set a status as it stands" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module55, :dummy_module_55_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module55")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module55)
+
+      assert conn.status == 403
+      assert conn.resp_body == "denied,by,init"
+      assert Plug.Conn.get_resp_header(conn, "content-security-policy") == ["default-src 'none'"]
+      assert Plug.Conn.get_resp_header(conn, "content-type") == ["text/csv"]
+    end
+
+    test "sends the redirect of an init/3" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module56, :dummy_module_56_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module56")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module56)
+
+      assert conn.status == 302
+      assert Plug.Conn.get_resp_header(conn, "location") == [Module4.__route__()]
+    end
+
+    test "applies what an init/3 that set a status put on the server struct" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module56, :dummy_module_56_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module56")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module56)
+
+      assert conn.resp_cookies["my_cookie_name"].value == Cookie.encode(123)
+      assert Plug.Conn.get_resp_header(conn, "x-my-header") == ["my_value"]
+      assert Plug.Conn.get_session(conn, "my_session_key") == 456
+      assert Plug.Conn.get_session(conn, :hologram_user_id) == 7
+    end
   end
 
   describe "handle_page_request/5" do
@@ -3105,6 +3151,8 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module21, :dummy_module_21_digest)
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module22, :dummy_module_22_digest)
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module26, :dummy_module_26_digest)
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module55, :dummy_module_55_digest)
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module56, :dummy_module_56_digest)
 
       :ok
     end
@@ -3204,6 +3252,15 @@ defmodule Hologram.ControllerTest do
       assert Plug.Conn.get_resp_header(conn, "location") == [Module4.__route__()]
     end
 
+    test "sends the terminal response when init/3 sets a status" do
+      conn = render_page_with_instance(Module55, "test-instance-id")
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 403
+      assert conn.resp_body == "denied,by,init"
+    end
+
     test "runs middleware before the render and passes the enriched server" do
       conn = render_page_with_instance(Module26, "test-instance-id")
 
@@ -3230,6 +3287,15 @@ defmodule Hologram.ControllerTest do
       assert_raise RuntimeError, "boom", fn ->
         render_page_with_instance(Module15, "raising-instance-id")
       end
+
+      refute_receive {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
+    end
+
+    test "asks for no replacement when init/3 sets a status" do
+      topic = Realtime.instance_announce_topic("test-instance-id")
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      render_page_with_instance(Module55, "test-instance-id")
 
       refute_receive {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
     end
@@ -3396,6 +3462,46 @@ defmodule Hologram.ControllerTest do
           csrf_token: @masked_csrf_token
         )
       end
+
+      refute_receive {:identity_changed, _session_id, _user_id}
+    end
+
+    test "broadcasts {:identity_changed, ...} on the pre session's announce topic when init/3 changes identity and sets a status" do
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      topic = Realtime.session_announce_topic(session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      :get
+      |> Plug.Test.conn("/")
+      |> Plug.Test.init_test_session(%{hologram_session_id: session_id})
+      |> Plug.Conn.fetch_cookies()
+      |> handle_page_request(Module56, %{}, [],
+        csp_nonce: @csp_nonce,
+        csp_nonced_elements: @csp_nonced_elements,
+        initial_page?: true,
+        instance_id: "test-instance-id",
+        csrf_token: @masked_csrf_token
+      )
+
+      assert_receive {:identity_changed, ^session_id, 7}
+    end
+
+    test "does not broadcast {:identity_changed, ...} when init/3 sets a status without changing identity" do
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      topic = Realtime.session_announce_topic(session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      :get
+      |> Plug.Test.conn("/")
+      |> Plug.Test.init_test_session(%{hologram_session_id: session_id})
+      |> Plug.Conn.fetch_cookies()
+      |> handle_page_request(Module55, %{}, [],
+        csp_nonce: @csp_nonce,
+        csp_nonced_elements: @csp_nonced_elements,
+        initial_page?: true,
+        instance_id: "test-instance-id",
+        csrf_token: @masked_csrf_token
+      )
 
       refute_receive {:identity_changed, _session_id, _user_id}
     end
@@ -3961,6 +4067,57 @@ defmodule Hologram.ControllerTest do
 
       assert conn.status == 200
       assert conn.resp_body == "answered by middleware"
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == []
+    end
+
+    test "describes the target of an init/3's redirect as data" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module56, :dummy_module_56_digest)
+
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module56"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module56)
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert conn.status == 200
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == ["true"]
+      assert Plug.Conn.get_resp_header(conn, "location") == []
+
+      assert response["type"] == "redirect"
+      assert response["to"] == Module4.__route__()
+
+      assert response["pageModule"] == [
+               4,
+               "aElixir.Hologram.Test.Fixtures.Controller.Module4"
+             ]
+    end
+
+    test "sends a denying init/3's response as it stands" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module55, :dummy_module_55_digest)
+
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module55"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module55)
+
+      assert conn.status == 403
+      assert conn.resp_body == "denied,by,init"
+      assert Plug.Conn.get_resp_header(conn, "content-security-policy") == ["default-src 'none'"]
+      assert Plug.Conn.get_resp_header(conn, "content-type") == ["text/csv"]
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == []
+    end
+
+    test "sends a terminal 200 from init/3 without marking it as page data" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module57, :dummy_module_57_digest)
+
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module57"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module57)
+
+      assert conn.status == 200
+      assert conn.resp_body == "answered by init/3"
       assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == []
     end
 

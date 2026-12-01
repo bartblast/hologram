@@ -46,6 +46,8 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module123
   alias Hologram.Test.Fixtures.Template.Renderer.Module125
   alias Hologram.Test.Fixtures.Template.Renderer.Module126
+  alias Hologram.Test.Fixtures.Template.Renderer.Module127
+  alias Hologram.Test.Fixtures.Template.Renderer.Module128
   alias Hologram.Test.Fixtures.Template.Renderer.Module14
   alias Hologram.Test.Fixtures.Template.Renderer.Module16
   alias Hologram.Test.Fixtures.Template.Renderer.Module17
@@ -3007,6 +3009,18 @@ defmodule Hologram.Template.RendererTest do
                  params: %{level: "page"}
                }
              ]
+    end
+
+    # Neither page's digest is registered, and the template of each page and the init/3 of their
+    # layout raise, so the result also shows that nothing past the page's init/3 runs.
+    test "returns the server struct alone when init/3 sets a status and returns a tuple" do
+      assert render_page(Module127, @params, @server, @opts) ==
+               {:terminal, %{@server | status: 404}}
+    end
+
+    test "returns the server struct alone when init/3 sets a status and returns only the server struct" do
+      assert render_page(Module128, @params, @server, @opts) ==
+               {:terminal, %{@server | status: 403}}
     end
 
     test "keeps the props out of the mount data the client is sent" do

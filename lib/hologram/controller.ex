@@ -744,6 +744,71 @@ defmodule Hologram.Controller do
     if "script" in nonced_elements, do: renderer_opts[:csp_nonce]
   end
 
+  # What follows a page's render: the header checks, the live reload note, the subscription
+  # transition, the identity announce and the broadcasts, with the decorations applied to the
+  # connection.
+  defp complete_page_lifecycle(
+         conn,
+         page_module,
+         server_struct,
+         %{
+           chunk_digests: state_chunk_digests,
+           component_registry: component_registry,
+           mount_data: mount_data,
+           server_struct: rendered_server_struct,
+           tree: rendered_tree
+         },
+         client_claimed_sub_keys,
+         renderer_opts
+       ) do
+    ensure_no_content_security_policy!(rendered_server_struct)
+    ensure_no_content_type!(rendered_server_struct)
+
+    maybe_note_page_rendered(
+      renderer_opts[:instance_id],
+      page_module,
+      renderer_opts[:initial_page?]
+    )
+
+    # Transition subscriptions before flushing broadcasts so a registry failure
+    # (GenServer.call timeout) leaves no half-done state. flush_broadcasts is
+    # effectively infallible, so once transition succeeds both side effects land.
+    {sub_receipt_adds, sub_receipt_drops} =
+      transition_subscriptions(rendered_server_struct, client_claimed_sub_keys)
+
+    Realtime.maybe_announce_identity_change(server_struct, rendered_server_struct)
+
+    # Snapshot self-echoes before flush_broadcasts/1 clears the queue. The renderer stays out of
+    # them on purpose, so this Realtime-domain computation lives in the controller, which is also
+    # why it is returned rather than written into the boot data here.
+    self_echoes =
+      Realtime.get_self_echoes(rendered_server_struct, rendered_server_struct.subscriptions)
+
+    flushed_server_struct = Realtime.flush_broadcasts(rendered_server_struct)
+
+    result = %{
+      chunk_digests: page_chunk_digests(page_module, state_chunk_digests, self_echoes),
+      component_registry: component_registry,
+      mount_data: mount_data,
+      self_echoes: self_echoes,
+      sub_receipt_adds: sub_receipt_adds,
+      sub_receipt_drops: sub_receipt_drops,
+      tree: rendered_tree
+    }
+
+    {:rendered, decorate_conn(conn, server_struct, flushed_server_struct), result}
+  end
+
+  # A page request answered by its middleware or by the page's init/3 before anything was rendered.
+  # The decorations accumulated up to then are still applied, while the subscriptions queued by then
+  # are dropped, since the page never mounts.
+  defp end_page_lifecycle(conn, server_struct, terminal_server_struct) do
+    Realtime.maybe_announce_identity_change(server_struct, terminal_server_struct)
+
+    {:terminal, decorate_conn(conn, server_struct, terminal_server_struct),
+     terminal_server_struct}
+  end
+
   # A page's policy belongs in the config. The policy Hologram sends names the page's nonce, which
   # only Hologram knows, and a policy one page set would hold only when that page is the one a visit
   # starts on, since the browser fixes it when the document loads and a navigation keeps the
@@ -967,57 +1032,22 @@ defmodule Hologram.Controller do
       Middleware.run(server_struct, page_module.__middleware__())
 
     if middleware_server_struct.status do
-      # Middleware answered before anything was rendered - skip the render, still applying the
-      # decorations accumulated by the steps that ran.
-      Realtime.maybe_announce_identity_change(server_struct, middleware_server_struct)
-
-      {:terminal, decorate_conn(conn, server_struct, middleware_server_struct),
-       middleware_server_struct}
+      end_page_lifecycle(conn, server_struct, middleware_server_struct)
     else
-      %{
-        chunk_digests: state_chunk_digests,
-        component_registry: component_registry,
-        mount_data: mount_data,
-        server_struct: rendered_server_struct,
-        tree: rendered_tree
-      } = Renderer.render_page(page_module, params, middleware_server_struct, renderer_opts)
+      case Renderer.render_page(page_module, params, middleware_server_struct, renderer_opts) do
+        {:terminal, init_server_struct} ->
+          end_page_lifecycle(conn, server_struct, init_server_struct)
 
-      ensure_no_content_security_policy!(rendered_server_struct)
-      ensure_no_content_type!(rendered_server_struct)
-
-      maybe_note_page_rendered(
-        renderer_opts[:instance_id],
-        page_module,
-        renderer_opts[:initial_page?]
-      )
-
-      # Transition subscriptions before flushing broadcasts so a registry failure
-      # (GenServer.call timeout) leaves no half-done state. flush_broadcasts is
-      # effectively infallible, so once transition succeeds both side effects land.
-      {sub_receipt_adds, sub_receipt_drops} =
-        transition_subscriptions(rendered_server_struct, client_claimed_sub_keys)
-
-      Realtime.maybe_announce_identity_change(server_struct, rendered_server_struct)
-
-      # Snapshot self-echoes before flush_broadcasts/1 clears the queue. The renderer stays out of
-      # them on purpose, so this Realtime-domain computation lives in the controller, which is also
-      # why it is returned rather than written into the boot data here.
-      self_echoes =
-        Realtime.get_self_echoes(rendered_server_struct, rendered_server_struct.subscriptions)
-
-      flushed_server_struct = Realtime.flush_broadcasts(rendered_server_struct)
-
-      result = %{
-        chunk_digests: page_chunk_digests(page_module, state_chunk_digests, self_echoes),
-        component_registry: component_registry,
-        mount_data: mount_data,
-        self_echoes: self_echoes,
-        sub_receipt_adds: sub_receipt_adds,
-        sub_receipt_drops: sub_receipt_drops,
-        tree: rendered_tree
-      }
-
-      {:rendered, decorate_conn(conn, server_struct, flushed_server_struct), result}
+        rendered_page ->
+          complete_page_lifecycle(
+            conn,
+            page_module,
+            server_struct,
+            rendered_page,
+            client_claimed_sub_keys,
+            renderer_opts
+          )
+      end
     end
   end
 

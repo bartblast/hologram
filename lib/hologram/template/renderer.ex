@@ -372,6 +372,9 @@ defmodule Hologram.Template.Renderer do
   struct types in the component registry need are returned as digests and the caller knows of
   more (see `chunk_script_tags/2`).
 
+  A page whose `init/3` sets a response status isn't rendered: neither its template nor its layout
+  runs, and the server struct `init/3` left is returned in a `{:terminal, server_struct}` tuple.
+
   ## Examples
 
       iex> render_page(MyPage, %{param: "value"}, %Server{}, initial_page?: true)
@@ -386,78 +389,38 @@ defmodule Hologram.Template.Renderer do
         server_struct: %Server{session: %{user_id: 123}},
         tree: [{:element, "div", [{"$key", [text: "k2xq91:0"]}], [{:text, "full page content including layout"}]}]
       }
-  """
-  @spec render_page(module, %{atom => any}, Server.t(), T.opts()) :: %{
-          chunk_digests: [String.t()],
-          component_registry: %{String.t() => %{module: module, struct: Component.t()}},
-          mount_data: %{
-            component_registry: %{String.t() => %{module: module, struct: Component.t()}},
-            page_module: module,
-            page_params: %{atom => any}
-          },
-          server_struct: Server.t(),
-          tree: tree
-        }
-  def render_page(page_module, params, server_struct, opts) do
-    initial_page? = opts[:initial_page?] || false
 
+      iex> render_page(MyTerminalPage, %{param: "value"}, %Server{}, initial_page?: true)
+      {:terminal, %Server{status: 404}}
+  """
+  @spec render_page(module, %{atom => any}, Server.t(), T.opts()) ::
+          %{
+            chunk_digests: [String.t()],
+            component_registry: %{String.t() => %{module: module, struct: Component.t()}},
+            mount_data: %{
+              component_registry: %{String.t() => %{module: module, struct: Component.t()}},
+              page_module: module,
+              page_params: %{atom => any}
+            },
+            server_struct: Server.t(),
+            tree: tree
+          }
+          | {:terminal, Server.t()}
+  def render_page(page_module, params, server_struct, opts) do
     {page_component_struct, page_server_struct} =
       init_component(page_module, params, server_struct)
 
-    page_digest = PageDigestRegistry.lookup(page_module)
-
-    page_component_struct_with_emitted_context_before_rendering =
-      page_component_struct
-      |> put_initial_page_flag_context(initial_page?)
-      |> put_page_digest_context(page_digest)
-      |> put_page_module_context(page_module)
-      |> put_page_mounted_flag_context(false)
-      |> maybe_put_csp_nonce_context(opts, initial_page?)
-
-    {initial_tree, initial_component_registry, final_server_struct} =
-      with_rendered_refs(fn ->
-        render_page_inside_layout(
-          page_module,
-          params,
-          page_component_struct_with_emitted_context_before_rendering,
-          page_server_struct
-        )
-      end)
-
-    # The nonce belongs to the one document it was generated for, so it leaves the context before
-    # the page struct goes to the client, where nothing reads it and a page snapshot would keep it.
-    page_component_struct_with_emitted_context_after_rendering =
-      page_component_struct_with_emitted_context_before_rendering
-      |> delete_csp_nonce_context()
-      |> put_initial_page_flag_context(false)
-      |> put_page_mounted_flag_context(true)
-
-    component_registry_with_page_struct =
-      Map.put(
-        initial_component_registry,
-        "page",
-        %{module: page_module, struct: page_component_struct_with_emitted_context_after_rendering}
+    if page_server_struct.status do
+      {:terminal, page_server_struct}
+    else
+      render_initialized_page(
+        page_module,
+        params,
+        page_component_struct,
+        page_server_struct,
+        opts
       )
-
-    component_registry_for_client = hollow_props(component_registry_with_page_struct)
-
-    # The values a mount reads, grouped because they travel together, and returned as terms for the
-    # controller to serialize: into the first page's boot data block, or into a navigation's
-    # payload. The values that depend on the render's Realtime state, the self-echoes and the
-    # receipts, join them there, which keeps the renderer Realtime-agnostic.
-    mount_data = %{
-      component_registry: component_registry_for_client,
-      page_module: page_module,
-      page_params: params
-    }
-
-    %{
-      chunk_digests: ChunkRegistry.lookup_term(component_registry_for_client),
-      component_registry: component_registry_with_page_struct,
-      mount_data: mount_data,
-      server_struct: final_server_struct,
-      tree: initial_tree
-    }
+    end
   end
 
   @doc """
@@ -1566,6 +1529,71 @@ defmodule Hologram.Template.Renderer do
   defp rendered_from(nil), do: ""
 
   defp rendered_from(module), do: ~s/, rendered from "#{Reflection.module_name(module)}"/
+
+  defp render_initialized_page(
+         page_module,
+         params,
+         page_component_struct,
+         page_server_struct,
+         opts
+       ) do
+    initial_page? = opts[:initial_page?] || false
+
+    page_digest = PageDigestRegistry.lookup(page_module)
+
+    page_component_struct_with_emitted_context_before_rendering =
+      page_component_struct
+      |> put_initial_page_flag_context(initial_page?)
+      |> put_page_digest_context(page_digest)
+      |> put_page_module_context(page_module)
+      |> put_page_mounted_flag_context(false)
+      |> maybe_put_csp_nonce_context(opts, initial_page?)
+
+    {initial_tree, initial_component_registry, final_server_struct} =
+      with_rendered_refs(fn ->
+        render_page_inside_layout(
+          page_module,
+          params,
+          page_component_struct_with_emitted_context_before_rendering,
+          page_server_struct
+        )
+      end)
+
+    # The nonce belongs to the one document it was generated for, so it leaves the context before
+    # the page struct goes to the client, where nothing reads it and a page snapshot would keep it.
+    page_component_struct_with_emitted_context_after_rendering =
+      page_component_struct_with_emitted_context_before_rendering
+      |> delete_csp_nonce_context()
+      |> put_initial_page_flag_context(false)
+      |> put_page_mounted_flag_context(true)
+
+    component_registry_with_page_struct =
+      Map.put(
+        initial_component_registry,
+        "page",
+        %{module: page_module, struct: page_component_struct_with_emitted_context_after_rendering}
+      )
+
+    component_registry_for_client = hollow_props(component_registry_with_page_struct)
+
+    # The values a mount reads, grouped because they travel together, and returned as terms for the
+    # controller to serialize: into the first page's boot data block, or into a navigation's
+    # payload. The values that depend on the render's Realtime state, the self-echoes and the
+    # receipts, join them there, which keeps the renderer Realtime-agnostic.
+    mount_data = %{
+      component_registry: component_registry_for_client,
+      page_module: page_module,
+      page_params: params
+    }
+
+    %{
+      chunk_digests: ChunkRegistry.lookup_term(component_registry_for_client),
+      component_registry: component_registry_with_page_struct,
+      mount_data: mount_data,
+      server_struct: final_server_struct,
+      tree: initial_tree
+    }
+  end
 
   defp render_page_inside_layout(
          page_module,
