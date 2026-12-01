@@ -30,7 +30,9 @@ defmodule Hologram.DB.OplogTest do
         [count]
       )
 
-    Enum.map(rows, fn [seq] -> seq end)
+    rows
+    |> Enum.map(fn [seq] -> seq end)
+    |> Enum.sort()
   end
 
   # Whether this connection holds the serial lock, shared. An advisory key of 64 bits shows in
