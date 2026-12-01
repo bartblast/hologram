@@ -2991,14 +2991,12 @@ describe("Batches", () => {
     // The sender of the old databases takes the fresh pair (see Replica.takeSpare), and without a
     // new handshake there would be none to switch to for as long as the stream stays up.
     describe("a 403 with no fresh pair to switch to", () => {
-      let persisting, reconnecting, timers, wasStarted;
+      let hasStream, persisting, reconnecting, timers;
 
       beforeEach(() => {
         timers = sinon.useFakeTimers();
-        wasStarted = Sse.isStarted;
 
-        Sse.isStarted = true;
-
+        hasStream = sinon.stub(Sse, "hasStream").returns(true);
         persisting = sinon.stub(Durability, "persistReplica");
 
         sinon.stub(Sse, "computeReconnectDelay").returns(60_000);
@@ -3019,7 +3017,6 @@ describe("Batches", () => {
       });
 
       afterEach(() => {
-        Sse.isStarted = wasStarted;
         timers.restore();
       });
 
@@ -3118,15 +3115,25 @@ describe("Batches", () => {
         sinon.assert.notCalled(reconnecting);
       });
 
-      it("asks for none before the stream has started", async () => {
-        Sse.isStarted = false;
+      // The stream's opening flushes the queue, with the pair its handshake handed.
+      it("asks for none while one is coming, and switches as soon as it has come", async () => {
+        hasStream.returns(false);
 
         const batch = sealed(creating("t1", "first"));
 
         await Batches.flush();
+        await timers.tickAsync(60_000);
 
+        sinon.assert.calledTwice(sendStub);
         sinon.assert.notCalled(reconnecting);
         assert.isFalse(batch.switchedPair);
+
+        Replica.keepFresh({id: "r-next", token: "statement-next"});
+
+        await Batches.flush();
+
+        assert.equal(Replica.id, "r-next");
+        assert.deepStrictEqual(Batches.pending, []);
       });
     });
 

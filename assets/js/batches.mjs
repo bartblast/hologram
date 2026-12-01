@@ -772,19 +772,18 @@ export default class Batches {
           // No fresh pair to switch to: the sender of the old databases took it (see
           // Replica.takeSpare), or the one in use was minted for this tab (see Replica.takeMinted).
           // So the next handshake is asked for now, and the batch may switch to the pair it hands
-          // once the retry set below is due. Once per backoff, as a switch is. A stream that hasn't
-          // started has its handshake coming.
+          // once the retry set below is due. Once per backoff, as a switch is. Not while a handshake
+          // is coming anyway, as before the first one answers: asking would abort it, and one slower
+          // than the backoff would never answer. The stream's opening sends the batch again.
           //
           // For a taken number also where the fresh pair is the one in use, a cached page's own:
           // another pair cures that, where a 403 of the pair minted for this render would be one of
-          // the next too. Not while a handshake is coming anyway, as before the first one answers:
-          // asking would abort it, and the stream's opening sends the batch again.
+          // the next too.
           if (
             refusesPair &&
             !batch.switchedPair &&
-            (Replica.fresh === null
-              ? Sse.isStarted
-              : isNumberTaken && Sse.hasStream())
+            (Replica.fresh === null || isNumberTaken) &&
+            Sse.hasStream()
           ) {
             batch.switchedPair = true;
 
