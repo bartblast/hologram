@@ -197,8 +197,8 @@ defmodule Hologram.Migration do
 
   The log gets an entry for each row made and one for each row that points at it, holding what the
   file leaves. An entity type or a link the file drops again gets none, and a link it widens to a
-  to-many is logged as its pairs. A row whose link is dropped or widened keeps its
-  `server_updated_at`, serial and revisions.
+  to-many is logged as its pairs. So is every other pair the rows made hold in a to-many the file
+  leaves. A row whose link is dropped or widened keeps its `server_updated_at`, serial and revisions.
 
   An entity type stops counting as empty at the first `create` into it, even in the file that
   creates it and even when no row is there to move. A required attribute or to-one added to it

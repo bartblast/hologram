@@ -52,15 +52,16 @@ defmodule Hologram.Migration.Value.RowCreate do
   `:created_rows`, the mapping of the model the file leaves and that model's hash, and returns :ok.
   Each row made gets a `put_entity` and each source row linked a `patch_entity` with its new
   reference, under the serial it took. They hold what the rows hold now, under the names the file
-  leaves. A link the file widened to a to-many gets an `add_relationship` instead. A row or a link
-  the file dropped again gets none. Drops what run!/2 kept for this.
+  leaves. A link the file widened to a to-many gets an `add_relationship` instead. So does each pair
+  a row made holds in a to-many, whatever op gave it. A row, a link or a to-many the file dropped
+  again gets none. Drops what run!/2 kept for this.
   """
   @spec log!(list(map), %{module => map}, String.t()) :: :ok
   def log!([], _mapping, _model_hash), do: :ok
 
   def log!(created_rows, mapping, model_hash) do
     if logged?() do
-      reads = Enum.flat_map(created_rows, &log_reads(&1, mapping))
+      reads = Enum.flat_map(created_rows, &log_reads(&1, created_rows, mapping))
 
       Enum.each(reads, &log_pages!(&1, model_hash, nil))
 
@@ -210,6 +211,20 @@ defmodule Hologram.Migration.Value.RowCreate do
     :ok
   end
 
+  # The widening moved each link as it was made, so the rows kept are the pairs.
+  defp link_pair_read(created, mapping) do
+    {entity_type, join_table} =
+      Enum.find_value(mapping, fn {entity_type, entry} ->
+        join_table = Enum.find(entry.join_tables, &(&1.name == created.pairs_table))
+
+        join_table && {entity_type, join_table}
+      end)
+
+    sql = ~s|SELECT "source_id", "source_id", "id" FROM #{page_sql()} ORDER BY "source_id"|
+
+    pair_read(entity_type, join_table, created.number, sql)
+  end
+
   # Points the source rows at the rows made, with parameters from $2 on. A source row keeps its
   # updated_at, as under any fill. One whose link the file drops or widens ends up unchanged, so
   # nothing else of it is written. A source row the op tightens can hold a revision of the reference
@@ -245,12 +260,12 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   defp lock_source!(_op), do: :ok
 
-  defp log_effect([source_id, id], %{op: :add_relationship} = read) do
+  defp log_effect([_source_id, owner_id, target_id], %{op: :add_relationship} = read) do
     %{
       op: read.op,
       entity_type: read.entity_type,
-      entity_id: Codec.decode(source_id, :id),
-      data: %{relationship: read.relationship, target_id: Codec.decode(id, :id)}
+      entity_id: Codec.decode(owner_id, :id),
+      data: %{relationship: read.relationship, target_id: Codec.decode(target_id, :id)}
     }
   end
 
@@ -293,12 +308,12 @@ defmodule Hologram.Migration.Value.RowCreate do
     :ok
   end
 
-  defp log_reads(created, mapping) do
+  defp log_reads(created, created_rows, mapping) do
     put_reads = if created.target_table, do: [put_read(created, mapping)], else: []
     patch_reads = if created.link, do: [patch_read(created, mapping)], else: []
-    pair_reads = if created.pairs_table, do: [pair_read(created, mapping)], else: []
+    link_reads = if created.pairs_table, do: [link_pair_read(created, mapping)], else: []
 
-    put_reads ++ patch_reads ++ pair_reads
+    put_reads ++ patch_reads ++ link_reads ++ owned_pair_reads(created, created_rows, mapping)
   end
 
   defp logged? do
@@ -326,27 +341,56 @@ defmodule Hologram.Migration.Value.RowCreate do
     count
   end
 
-  # The widening moved each link as it was made, so the rows kept are the pairs.
-  defp pair_read(created, mapping) do
-    {entity_type, join_table} =
-      Enum.find_value(mapping, fn {entity_type, entry} ->
-        join_table = Enum.find(entry.join_tables, &(&1.name == created.pairs_table))
+  # Only a widening puts pairs in a join table, so a row made holds one pair in each at most, and
+  # paging by its source row reads them all. The pairs are paged, not the rows, since a row can hold
+  # none. A row made can be the source row of another create, whose link is logged already.
+  defp owned_pair_read(entity_type, join_table, created, created_rows) do
+    link_numbers =
+      for %{number: number, pairs_table: name} <- created_rows,
+          name == join_table.name,
+          do: number
 
-        join_table && {entity_type, join_table}
-      end)
+    not_linked =
+      if link_numbers == [],
+        do: "",
+        else:
+          ~s| AND NOT EXISTS (SELECT 1 FROM #{@logged} AS "$l" WHERE | <>
+            ~s|"$l"."number" IN (#{Enum.join(link_numbers, ", ")}) | <>
+            ~s|AND "$l"."source_id" = "$j"."source_id" AND "$l"."id" = "$j"."target_id")|
 
-    %{
-      entity_type: entity_type,
-      number: created.number,
-      op: :add_relationship,
-      relationship: join_table.relationship,
-      sql: ~s|SELECT "source_id", "id" FROM #{page_sql()} ORDER BY "source_id"|
-    }
+    sql =
+      ~s|SELECT "$w"."source_id" AS "$source_id", "$j"."source_id", "$j"."target_id" | <>
+        ~s|FROM #{@logged} AS "$w" | <>
+        ~s|JOIN #{qualified(join_table.name)} AS "$j" ON "$j"."source_id" = "$w"."id" | <>
+        ~s|WHERE "$w"."number" = $1 AND ($2::uuid IS NULL OR "$w"."source_id" > $2::uuid)| <>
+        ~s|#{not_linked} ORDER BY "$w"."source_id" LIMIT $3|
+
+    pair_read(entity_type, join_table, created.number, sql)
+  end
+
+  # Read from the join tables the file leaves, for the rows made alone, so a to-many the file drops
+  # again and another row's pairs are left out.
+  defp owned_pair_reads(%{target_table: nil}, _created_rows, _mapping), do: []
+
+  defp owned_pair_reads(created, created_rows, mapping) do
+    {entity_type, entry} = table_entry(mapping, created.target_table)
+
+    Enum.map(entry.join_tables, &owned_pair_read(entity_type, &1, created, created_rows))
   end
 
   defp page_sql do
     ~s|(SELECT * FROM #{@logged} WHERE "number" = $1 | <>
       ~s|AND ($2::uuid IS NULL OR "source_id" > $2::uuid) ORDER BY "source_id" LIMIT $3) AS "$w"|
+  end
+
+  defp pair_read(entity_type, join_table, number, sql) do
+    %{
+      entity_type: entity_type,
+      number: number,
+      op: :add_relationship,
+      relationship: join_table.relationship,
+      sql: sql
+    }
   end
 
   # What the write changes on a source row, as an update's entry holds it, without the updated_at

@@ -936,6 +936,21 @@ defmodule Hologram.Migration.ExtractTest do
   end
 
   describe "run/3, the log entries of a create backfill" do
+    defp assert_guide_pair_logged(scratch, context, ops) do
+      route(scratch, fn ->
+        trip_id = insert_trip("a", street: "Main")
+
+        assert apply_file(context, ops) == :ok
+
+        [[address_id]] = rows("my_app_address", ["id"], "id")
+
+        assert [pair] = entries("add_relationship", "MyApp.Address")
+        assert pair.entity_id == address_id
+
+        assert pair.data == %{"relationship" => "guide", "target_id" => id_text(trip_id)}
+      end)
+    end
+
     defp delete_relationship(entity, name) do
       %{op: :delete_relationship, entity: entity, name: name, line: 11}
     end
@@ -960,10 +975,10 @@ defmodule Hologram.Migration.ExtractTest do
 
     defp rename_entity(:rename_relationship), do: %{entity: MyApp.Trip}
 
-    defp widen(name, target) do
+    defp widen(name, target, entity \\ MyApp.Trip) do
       %{
         op: :change_relationship,
-        entity: MyApp.Trip,
+        entity: entity,
         name: name,
         changes: [type: [target], optional: false],
         line: 8
@@ -1305,6 +1320,259 @@ defmodule Hologram.Migration.ExtractTest do
           widen(:address, MyApp.Address),
           delete_attribute(MyApp.Trip, :street),
           delete_relationship(MyApp.Trip, :address)
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+
+        assert apply_file(context, ops) == :ok
+        assert [%{op: "put_entity", type: "MyApp.Address"}] = log()
+      end)
+    end
+
+    test "hold a pair for each given to-one the file widens, on the side of the rows made",
+         %{scratch: scratch} = context do
+      rename = fn from, to ->
+        %{op: :rename_relationship, entity: MyApp.Stop, from: from, to: to, line: 9}
+      end
+
+      given = [name: field(:street), guide: field(:owner_id), trip: field(:id)]
+
+      ops = [
+        to_one(MyApp.Stop, :guide, MyApp.User, optional: true),
+        to_one(MyApp.Trip, :stop, MyApp.Stop, optional: true, backfill: create(given)),
+        delete_relationship(MyApp.Trip, :stop),
+        rename.(:guide, :guides),
+        widen(:guides, MyApp.User, MyApp.Stop),
+        widen(:trip, MyApp.Trip, MyApp.Stop),
+        rename.(:trip, :trips),
+        %{op: :rename_entity, from: MyApp.Stop, to: MyApp.Place, line: 10}
+      ]
+
+      route(scratch, fn ->
+        owner_id = insert_row("my_app_user", [])
+        insert_trips(1201)
+
+        # The last one, so it comes past a whole page of rows given no id.
+        trip_ids = rows("my_app_trip", ["id"], "id")
+        [guided_id] = List.last(trip_ids)
+
+        {:ok, _result} =
+          Connection.query(
+            ~s|UPDATE "hologram_data"."my_app_trip" SET "owner_id" = $1 WHERE "id" = $2|,
+            [owner_id, guided_id]
+          )
+
+        standing_id = insert_row("my_app_stop", name: "Port", trip_id: guided_id)
+        trips = rows("my_app_trip", @source_columns, "id")
+
+        assert apply_file(context, ops) == :ok
+        assert rows("my_app_trip", @source_columns, "id") == trips
+
+        logged = fn relationship ->
+          for entry <- entries("add_relationship", "MyApp.Place"),
+              entry.data["relationship"] == relationship,
+              do: [entry.entity_id, entry.data["target_id"]]
+        end
+
+        pairs = rows("my_app_place_trips_$join", ["source_id", "target_id"], "target_id")
+
+        made =
+          for [source_id, target_id] <- pairs,
+              source_id != standing_id,
+              do: [source_id, id_text(target_id)]
+
+        assert length(made) == 1201
+        assert logged.("trips") == made
+
+        [[guided_place_id]] = for [id, target] <- made, target == id_text(guided_id), do: [id]
+        assert logged.("guides") == [[guided_place_id, id_text(owner_id)]]
+
+        puts = entries("put_entity", "MyApp.Place")
+        assert length(puts) == 1201
+        assert [first_pair | _rest] = entries("add_relationship", "MyApp.Place")
+        assert List.last(puts).seq < first_pair.seq
+        assert length(log()) == 2403
+      end)
+    end
+
+    test "hold the pairs of a given to-one beside the widened link's",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          to_one(MyApp.Address, :trip, MyApp.Trip, optional: true),
+          extract(street: field(:street), trip: field(:id)),
+          widen(:address, MyApp.Address),
+          widen(:trip, MyApp.Trip, MyApp.Address)
+        ])
+
+      route(scratch, fn ->
+        trip_id = insert_trip("a", street: "Main")
+
+        assert apply_file(context, ops) == :ok
+
+        [[address_id]] = rows("my_app_address", ["id"], "id")
+
+        assert [link] = entries("add_relationship", "MyApp.Trip")
+        assert {link.entity_id, link.data["target_id"]} == {trip_id, id_text(address_id)}
+
+        assert [given] = entries("add_relationship", "MyApp.Address")
+        assert {given.entity_id, given.data["target_id"]} == {address_id, id_text(trip_id)}
+      end)
+    end
+
+    test "hold one pair for a given to-one left nil that a later create fills",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          to_one(MyApp.Address, :owner, MyApp.User, optional: true),
+          extract(street: field(:street), owner: field(:owner_id)),
+          %{
+            op: :change_relationship,
+            entity: MyApp.Address,
+            name: :owner,
+            changes: [optional: false, backfill: create(nick: field(:street))],
+            line: 8
+          },
+          widen(:owner, MyApp.User, MyApp.Address)
+        ])
+
+      route(scratch, fn ->
+        owner_id = insert_row("my_app_user", nick: "Ann")
+        insert_trip("a", street: "Main", owner_id: owner_id)
+        insert_trip("b", street: "Side")
+
+        assert apply_file(context, ops) == :ok
+
+        user_ids =
+          for [user_id, nick] <- rows("my_app_user", ["id", "nick"], "nick"),
+              do: {nick, id_text(user_id)}
+
+        assert [{"Ann", ann_id}, {"Side", side_id}] = user_ids
+
+        pairs =
+          for pair <- entries("add_relationship", "MyApp.Address"),
+              do: {pair.entity_id, pair.data["target_id"]}
+
+        address_rows = rows("my_app_address", ["street", "id"], "id")
+        streets = Map.new(address_rows, &List.to_tuple/1)
+
+        assert Enum.sort(pairs) ==
+                 Enum.sort([{streets["Main"], ann_id}, {streets["Side"], side_id}])
+      end)
+    end
+
+    test "hold one pair for each row of two creates into one target",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          to_one(MyApp.Address, :trip, MyApp.Trip, optional: true),
+          extract([street: field(:street), trip: field(:id)], optional: true),
+          to_one(MyApp.Trip, :billing, MyApp.Address,
+            optional: true,
+            backfill: create(street: field(:city), trip: field(:id))
+          ),
+          widen(:trip, MyApp.Trip, MyApp.Address)
+        ])
+
+      route(scratch, fn ->
+        trip_id = insert_trip("a", street: "Main", city: "Oslo")
+
+        assert apply_file(context, ops) == :ok
+
+        pairs = entries("add_relationship", "MyApp.Address")
+        owner_ids = Enum.map(pairs, & &1.entity_id)
+        address_ids = for [id] <- rows("my_app_address", ["id"], "id"), do: id
+
+        assert length(owner_ids) == 2
+        assert Enum.sort(owner_ids) == Enum.sort(address_ids)
+        assert Enum.all?(pairs, &(&1.data["target_id"] == id_text(trip_id)))
+      end)
+    end
+
+    test "hold a pair naming the row another link of the same source row points at",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          extract(street: field(:street)),
+          to_one(MyApp.Address, :host, MyApp.User, backfill: create(nick: field(:street))),
+          to_one(MyApp.Address, :guide, MyApp.User,
+            optional: true,
+            backfill: %Value{term: field(:host_id)}
+          ),
+          %{
+            op: :change_relationship,
+            entity: MyApp.Address,
+            name: :guide,
+            changes: [optional: false, backfill: create(nick: field(:street))],
+            line: 8
+          },
+          widen(:guide, MyApp.User, MyApp.Address)
+        ])
+
+      route(scratch, fn ->
+        insert_trip("a", street: "Main")
+
+        assert apply_file(context, ops) == :ok
+
+        [[user_id]] = rows("my_app_user", ["id"], "id")
+        [[address_id]] = rows("my_app_address", ["id"], "id")
+
+        assert [pair] = entries("add_relationship", "MyApp.Address")
+        assert pair.entity_id == address_id
+        assert pair.data == %{"relationship" => "guide", "target_id" => id_text(user_id)}
+      end)
+    end
+
+    test "hold the pair of a given to-one left nil that a later backfill fills",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          to_one(MyApp.Trip, :previous, MyApp.Trip, optional: true),
+          to_one(MyApp.Address, :origin, MyApp.Trip, optional: true),
+          to_one(MyApp.Address, :guide, MyApp.Trip, optional: true),
+          extract(
+            [street: field(:street), origin: field(:id), guide: field(:previous_id)],
+            optional: true
+          ),
+          %{
+            op: :change_relationship,
+            entity: MyApp.Address,
+            name: :guide,
+            changes: [optional: false, backfill: %Value{term: field(:origin_id)}],
+            line: 8
+          },
+          widen(:guide, MyApp.Trip, MyApp.Address)
+        ])
+
+      assert_guide_pair_logged(scratch, context, ops)
+    end
+
+    test "hold the pair of a to-one added and filled below the create",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          to_one(MyApp.Address, :origin, MyApp.Trip, optional: true),
+          extract([street: field(:street), origin: field(:id)], optional: true),
+          to_one(MyApp.Address, :guide, MyApp.Trip,
+            optional: true,
+            backfill: %Value{term: field(:origin_id)}
+          ),
+          widen(:guide, MyApp.Trip, MyApp.Address)
+        ])
+
+      assert_guide_pair_logged(scratch, context, ops)
+    end
+
+    test "leave out the pairs of a given to-one the file drops again",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          to_one(MyApp.Address, :trip, MyApp.Trip, optional: true),
+          extract(street: field(:street), trip: field(:id)),
+          delete_relationship(MyApp.Trip, :address),
+          widen(:trip, MyApp.Trip, MyApp.Address),
+          delete_relationship(MyApp.Address, :trip)
         ])
 
       route(scratch, fn ->
