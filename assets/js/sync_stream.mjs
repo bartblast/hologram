@@ -913,7 +913,8 @@ export default class SyncStream {
           )
         : null;
 
-    if (Object.keys(idsByType).length > 0) {
+    // A type with none of its rows found is named too, with no ids.
+    if (Object.values(idsByType).some((ids) => ids.length > 0)) {
       // The other tabs hold the rows the stream vouched for before, and not the ones a page
       // carried, or hold those as carried, and the session says nothing more of them.
       const message = {

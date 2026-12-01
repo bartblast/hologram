@@ -2116,13 +2116,15 @@ describe("SyncStream", () => {
         sinon.assert.calledOnceWithExactly(answering, {[TASK]: ["t1"]});
       });
 
-      it("stores nothing when none is held, and still lets the next page go out", () => {
+      it("stores and tells nothing when none is held, and still lets the next page go out", () => {
         const answering = sinon.stub(LazyQueries, "held");
+        const telling = sinon.stub(Tabs, "post");
 
-        query({ids: {}, links: {}, scope: "held"});
+        query({ids: {[TASK]: []}, links: {}, scope: "held"});
 
         sinon.assert.notCalled(persisting);
-        sinon.assert.calledOnceWithExactly(answering, {});
+        sinon.assert.notCalled(telling);
+        sinon.assert.calledOnceWithExactly(answering, {[TASK]: []});
         assert.equal(animationFrames.length, 0);
       });
     });
