@@ -711,6 +711,10 @@ export default class Batches {
             continue;
           }
 
+          if (isNumberTaken) {
+            batch.numberTakenUnder = sentUnder.replicaId;
+          }
+
           // Refused with no store to record a new identity in, a stored batch can't move to one:
           // another tab may be sending it, and this tab would never hear that answer. It waits in
           // the store for the next page load.
@@ -762,7 +766,12 @@ export default class Batches {
             // After the old stream is closed, whose frames would put the marks back. Not once the
             // batch has left the queue: the tab can have followed another user during the write, and
             // the marks of that user's batches are from another pair.
-            if (isNumberTaken && Batches.pending.includes(batch)) {
+            //
+            // Also where the taken number was an earlier answer, with no pair to switch to then.
+            if (
+              batch.numberTakenUnder === sentUnder.replicaId &&
+              Batches.pending.includes(batch)
+            ) {
               Batches.#clearLanded();
             }
 

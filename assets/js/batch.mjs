@@ -55,6 +55,10 @@ export default class Batch {
   // Not part of `record()`: the database a batch is kept in is named for its model.
   modelHash = null;
 
+  // The id of the replica its number was last found taken under, or null. The marks made under that
+  // one can be another page load's (see Batches.flush).
+  numberTakenUnder = null;
+
   // Why it was refused, as the answer spells it - a deserialized term. A batch that was never
   // refused carries none. Nothing app-facing reads it yet: a rejection after the client has
   // navigated away arrives when the component's page bundle is not even loaded, so the channel

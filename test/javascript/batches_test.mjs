@@ -3751,6 +3751,24 @@ describe("Batches", () => {
           assert.isTrue(returning.isLanded(0));
         });
 
+        it("takes off the marks where a 403 comes before the switch", async () => {
+          reconnecting.callsFake(() => Replica.keepFresh(NEXT));
+
+          sealed(creating("t1", "first"));
+          Batches.land(1, new Set([`${TODO} t1`]));
+
+          sendStub.resetBehavior();
+          sendStub.onFirstCall().resolves(numberTaken());
+          sendStub.onSecondCall().resolves({httpStatus: 403, status: "failed"});
+          sendStub.onThirdCall().resolves(confirmed());
+
+          await Batches.flush();
+          await timers.tickAsync(60_000);
+
+          sinon.assert.calledThrice(sendStub);
+          assert.equal(LocalDatabase.baseRow(TODO, "t1")?.title, "first");
+        });
+
         // The refused pair's numbers are this tab's own there.
         it("keeps its marks through a 403", async () => {
           Replica.keepFresh(NEXT);
