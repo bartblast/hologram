@@ -11,8 +11,9 @@ import SyncStream from "./sync_stream.mjs";
 import Tabs from "./tabs.mjs";
 
 // What sending the first batch of an old database leaves to do: send the one behind it, delete the
-// database, go on to the next one, or end the run.
+// database, go on to the next one, also where the server failed on the batch, or end the run.
 const DELETE = "delete";
+const FAILED = "failed";
 const NEXT_BATCH = "next_batch";
 const NEXT_DATABASE = "next_database";
 const END = "end";
@@ -145,8 +146,8 @@ export default class OldDatabases {
     channel.close();
   }
 
-  // A send or a delete that failed ends the run, and the one asked for meanwhile would fail the
-  // same way, so the next one waits. Not where the user changed, as the failure can be due to that:
+  // A run something failed in, and the one asked for meanwhile would fail the same way, so the next
+  // one waits. Not where the user changed, as the failure can be due to that:
   // the server refuses a batch of another user than the session's.
   static #fail(owner) {
     if ($.#owner() === owner) {
@@ -214,6 +215,8 @@ export default class OldDatabases {
 
     $.#isLeft = databases.length > 0;
 
+    let hasFailed = false;
+
     for (const database of databases) {
       // Again, since a tab of the old bundle can have filed a batch since the page load observed it
       // (see Durability.observeOldClocks).
@@ -242,11 +245,20 @@ export default class OldDatabases {
         return;
       }
 
+      if (outcome === FAILED) {
+        hasFailed = true;
+      }
+
       // Not under the group's lead, since it's the lock on the whole database that says nobody uses
       // it. One that can't be deleted now is seen again by a later run.
       if (outcome === DELETE) {
         await Durability.deleteOldDatabase(database.name);
       }
+    }
+
+    // Only now, so that a run goes over every database once before the retry.
+    if (hasFailed) {
+      $.#fail(owner);
     }
   }
 
@@ -324,8 +336,10 @@ export default class OldDatabases {
         return $.#fail(owner);
       }
 
+      // With a status the server answered, and it can keep failing on this batch alone, so the other
+      // databases get their turn. With none nothing got through, and theirs wouldn't either.
       if (answer.status === "failed") {
-        return $.#fail(owner);
+        return typeof answer.httpStatus === "number" ? FAILED : $.#fail(owner);
       }
 
       // The server's history can't place the model. That's no verdict about the writes, and another

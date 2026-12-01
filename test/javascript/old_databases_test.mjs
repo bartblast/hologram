@@ -841,6 +841,25 @@ describe("OldDatabases", () => {
       assert.deepStrictEqual(await queuedIds(), ["b1"]);
     });
 
+    it("goes on to the next database after a batch the server failed on, and retries", async () => {
+      await seed(OLD_NAME, [record("b2", 2)]);
+      await seedOther();
+
+      sendStub.callsFake(async (batch) => {
+        sent.push(batch.id);
+
+        return batch.id === "b1"
+          ? {httpStatus: 500, status: "failed"}
+          : confirmed();
+      });
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b1", "b9"]);
+      assert.deepStrictEqual(await queuedIds(), ["b1", "b2"]);
+      sinon.assert.calledOnceWithExactly(delayStub, 1);
+    });
+
     it("isn't run again by a wake during a send that failed", async () => {
       sendStub.callsFake(async () => {
         OldDatabases.drain();
