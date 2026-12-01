@@ -171,6 +171,16 @@ describe("Replica", () => {
     });
   });
 
+  describe("requestFresh()", () => {
+    it("marks the tab as waiting for a fresh pair, until a handshake brings one", () => {
+      Replica.requestFresh();
+      assert.isTrue(Replica.awaitingFresh);
+
+      Replica.keepFresh(fresh);
+      assert.isFalse(Replica.awaitingFresh);
+    });
+  });
+
   describe("requestMint()", () => {
     it("marks the tab as waiting for a pair", () => {
       Replica.requestMint();
@@ -363,9 +373,11 @@ describe("Replica", () => {
   });
 
   it("reset() stops waiting for a pair", () => {
+    Replica.requestFresh();
     Replica.requestMint();
     Replica.reset();
 
+    assert.isFalse(Replica.awaitingFresh);
     assert.isFalse(Replica.awaitingMint);
   });
 });

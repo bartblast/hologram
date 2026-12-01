@@ -2991,7 +2991,7 @@ describe("Batches", () => {
     // The sender of the old databases takes the fresh pair (see Replica.takeSpare), and without a
     // new handshake there would be none to switch to for as long as the stream stays up.
     describe("a 403 with no fresh pair to switch to", () => {
-      let hasStream, persisting, reconnecting, timers;
+      let awaitedFresh, hasStream, persisting, reconnecting, timers;
 
       beforeEach(() => {
         timers = sinon.useFakeTimers();
@@ -3002,6 +3002,8 @@ describe("Batches", () => {
         sinon.stub(Sse, "computeReconnectDelay").returns(60_000);
 
         reconnecting = sinon.stub(Sse, "reconnect").callsFake(() => {
+          awaitedFresh = Replica.awaitingFresh;
+
           Replica.keepFresh({id: "r-next", token: "statement-next"});
         });
 
@@ -3027,6 +3029,7 @@ describe("Batches", () => {
 
         sinon.assert.calledOnce(reconnecting);
         sinon.assert.calledOnce(sendStub);
+        assert.isTrue(awaitedFresh);
         assert.equal(Replica.id, "r-stored");
         assert.equal(batch.state, "pending");
         assert.deepStrictEqual(Batches.pending, [batch]);

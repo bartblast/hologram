@@ -787,6 +787,7 @@ export default class Batches {
           ) {
             batch.switchedPair = true;
 
+            Replica.requestFresh();
             Sse.reconnect();
           }
 

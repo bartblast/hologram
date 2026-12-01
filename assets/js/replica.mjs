@@ -28,6 +28,9 @@ export default class Replica {
 
   static token = null;
 
+  // Whether this tab is waiting for a handshake to bring a fresh pair (see requestFresh).
+  static awaitingFresh = false;
+
   // Whether this tab is waiting for the server to mint it a pair of its own (see requestMint).
   static awaitingMint = false;
 
@@ -54,6 +57,7 @@ export default class Replica {
 
   // Keeps the pair a handshake minted for this tab as the fresh one (see DataLayer.takeHandshake).
   static keepFresh(replica) {
+    Replica.awaitingFresh = false;
     Replica.fresh = {id: replica.id, token: replica.token};
     Replica.freshIsSpare = true;
   }
@@ -84,6 +88,12 @@ export default class Replica {
     Replica.adopt(Replica.fresh);
 
     return true;
+  }
+
+  // Says that the pair in use was refused with none to switch to, so that a handshake that never
+  // answers is given up on (see Sse.connect). The next one that answers brings the pair.
+  static requestFresh() {
+    Replica.awaitingFresh = true;
   }
 
   // Asks for a pair no other tab can hold, for a tab that counts its batches in memory. The pair in
@@ -174,6 +184,7 @@ export default class Replica {
   }
 
   static reset() {
+    Replica.awaitingFresh = false;
     Replica.awaitingMint = false;
     Replica.fresh = null;
     Replica.freshIsSpare = false;

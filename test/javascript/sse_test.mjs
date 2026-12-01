@@ -1238,6 +1238,37 @@ describe("Sse", () => {
         assert.equal(Replica.id, "replica-minted");
       });
 
+      it("gives up on a handshake that never answers while a fresh pair is awaited", async () => {
+        const timers = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout"],
+        });
+
+        Replica.requestFresh();
+        stubHandshakeResponse({sessionReplica: minted});
+
+        fetchStub.onFirstCall().callsFake(
+          (_path, {signal}) =>
+            new Promise((_resolve, reject) => {
+              signal.addEventListener("abort", () =>
+                reject(new DOMException("aborted", "AbortError")),
+              );
+            }),
+        );
+
+        const connecting = Sse.connect();
+
+        timers.tick(Config.mutationTimeoutMs);
+        await connecting;
+
+        assert.isTrue(Replica.awaitingFresh);
+
+        timers.tick(Sse.MAX_RECONNECT_DELAY * 2);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        sinon.assert.calledTwice(fetchStub);
+        assert.isFalse(Replica.awaitingFresh);
+      });
+
       it("keeps no deadline on a handshake once it has answered", async () => {
         const timers = sinon.useFakeTimers({
           toFake: ["setTimeout", "clearTimeout"],

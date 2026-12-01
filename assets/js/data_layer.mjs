@@ -1268,6 +1268,12 @@ export default class DataLayer {
     return SyncStream.laggingCookie;
   }
 
+  // Whether the server refused this tab's pair, and writes wait for a handshake to bring one to
+  // switch to (see Replica.requestFresh).
+  static awaitsFreshPair() {
+    return Replica.awaitingFresh;
+  }
+
   // Whether this tab followed a change of user and waits for a handshake to bring the new user's
   // pair: it dropped the previous user's, so it has none to show (see replicaToReplace).
   static awaitsPair() {
