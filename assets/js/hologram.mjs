@@ -449,9 +449,9 @@ export default class Hologram {
 
   // Made public to make tests easier
   //
-  // What a prefetch found instead of a page: a denial, or a response the page's middleware or
-  // init/3 wrote itself. The entry is kept rather than dropped, so that a click hands the target
-  // straight to the browser instead of fetching it again.
+  // What a prefetch found instead of a page: a denial that has no error page, or a response the
+  // page's middleware or init/3 wrote itself. The entry is kept rather than dropped, so that a click
+  // hands the target straight to the browser instead of fetching it again.
   static handlePrefetchPageNotPage(mapKey) {
     const mapValue = Hologram.prefetchedPages.get(mapKey);
 

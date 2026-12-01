@@ -29,6 +29,23 @@ defmodule Hologram.Controller do
   alias Hologram.Template.Renderer
   alias Phoenix.Controller
 
+  # The response headers an error page's run doesn't get from the requested page's run: the ones that
+  # describe the body the requested page meant to send, and the policy of that response.
+  @error_page_dropped_headers [
+    "content-digest",
+    "content-disposition",
+    "content-encoding",
+    "content-length",
+    "content-location",
+    "content-md5",
+    "content-range",
+    "content-security-policy",
+    "content-type",
+    "etag",
+    "last-modified",
+    "repr-digest"
+  ]
+
   @typedoc """
   A connection with parsed JSON body_params containing Hologram command data.
   The body_params should contain %{"_json" => [version, data]} directly.
@@ -728,6 +745,21 @@ defmodule Hologram.Controller do
     {build_receipts(actually_added, server), actually_dropped}
   end
 
+  # The error page shown for the given response (see error_page/1), with its bundle built. In dev the
+  # live reload pass the request waited for may have moved the status to another error page, or
+  # removed the error page, so it is looked up again after each wait, until it is the one whose bundle
+  # was waited for. Nil when no error page is left, or when there was none.
+  defp await_error_page(terminal_server_struct, awaited_error_page \\ nil) do
+    case error_page(terminal_server_struct) do
+      error_page when error_page in [nil, awaited_error_page] ->
+        error_page
+
+      error_page ->
+        maybe_await_page_bundle(error_page)
+        await_error_page(terminal_server_struct, error_page)
+    end
+  end
+
   defp build_cookie_opts(cookie_struct) do
     opts =
       [
@@ -825,7 +857,7 @@ defmodule Hologram.Controller do
          client_claimed_sub_keys,
          renderer_opts
        ) do
-    if error_page = error_page(terminal_server_struct) do
+    if error_page = await_error_page(terminal_server_struct) do
       run_error_page_lifecycle(
         conn,
         error_page,
@@ -888,13 +920,10 @@ defmodule Hologram.Controller do
   defp error_page(_server), do: nil
 
   # The server struct an error page's run starts from: the one the requested page's run ended with,
-  # without what belonged to the requested page or described the response it ended with.
+  # without what belonged to the requested page and the headers that don't fit the error page.
   defp error_page_server_struct(terminal_server_struct, params) do
     response_headers =
-      Map.drop(terminal_server_struct.response_headers, [
-        "content-security-policy",
-        "content-type"
-      ])
+      Map.drop(terminal_server_struct.response_headers, @error_page_dropped_headers)
 
     %{
       terminal_server_struct
@@ -1113,8 +1142,6 @@ defmodule Hologram.Controller do
          client_claimed_sub_keys,
          renderer_opts
        ) do
-    maybe_await_page_bundle(error_page)
-
     status = terminal_server_struct.status
     params = %{status: status}
 

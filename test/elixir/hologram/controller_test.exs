@@ -86,6 +86,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module65
   alias Hologram.Test.Fixtures.Controller.Module66
   alias Hologram.Test.Fixtures.Controller.Module67
+  alias Hologram.Test.Fixtures.Controller.Module68
   alias Hologram.Test.Fixtures.Controller.Module8
   alias Hologram.Test.Fixtures.Controller.Module9
 
@@ -253,6 +254,7 @@ defmodule Hologram.ControllerTest do
     def init(_params, _component, server) do
       server
       |> put_cookie("my_cookie_name", 124)
+      |> put_response_header("content-disposition", "inline")
       |> put_response_header("x-my-header", "my_error_page_value")
       |> put_session("my_session_key", 457)
       |> put_user_id(8)
@@ -419,6 +421,18 @@ defmodule Hologram.ControllerTest do
     end)
   end
 
+  # Answers the requests waiting for the given page's bundle, as a pass that built it does.
+  defp release_waiters(pid, page_module) do
+    state = :sys.get_state(pid)
+    {froms, waiters} = Map.pop!(state.waiters, page_module)
+
+    :sys.replace_state(pid, fn state ->
+      %{state | pending: MapSet.delete(state.pending, page_module), waiters: waiters}
+    end)
+
+    Enum.each(froms, &GenServer.reply(&1, :ok))
+  end
+
   defp render_page_with_instance(page_module, instance_id, client_claimed_sub_keys \\ []) do
     :get
     |> Plug.Test.conn("/")
@@ -443,6 +457,23 @@ defmodule Hologram.ControllerTest do
   defp start_live_reload do
     wait_for_process_cleanup(LiveReload)
     start_supervised!({LiveReload, watch?: false})
+  end
+
+  # Has live reload run a pass that builds the given pages: pending, with a pass running, so a request
+  # for one waits rather than starting a pass. Sending {ref, :ok} to live reload, with the ref
+  # returned, ends the pass, which answers the requests still waiting.
+  defp start_pass(pid, page_modules) do
+    pass_ref = make_ref()
+
+    :sys.replace_state(pid, fn state ->
+      %{
+        state
+        | pass: %{ref: pass_ref, registries_reloaded?: true},
+          pending: MapSet.new(page_modules)
+      }
+    end)
+
+    pass_ref
   end
 
   defp serialize_params(params) when params == %{} do
@@ -3558,17 +3589,7 @@ defmodule Hologram.ControllerTest do
       put_hologram_env("dev")
       pid = start_live_reload()
 
-      # A pass is building the error page: pending, with a pass running, so the request waits rather
-      # than starting one.
-      pass_ref = make_ref()
-
-      :sys.replace_state(pid, fn state ->
-        %{
-          state
-          | pass: %{ref: pass_ref, registries_reloaded?: true},
-            pending: MapSet.new([ErrorPage1])
-        }
-      end)
+      pass_ref = start_pass(pid, [ErrorPage1])
 
       request =
         Task.async(fn ->
@@ -3582,6 +3603,66 @@ defmodule Hologram.ControllerTest do
       send(pid, {pass_ref, :ok})
 
       assert %Plug.Conn{status: 404} = Task.await(request)
+    end
+
+    test "in dev, renders the error page a live reload moved the status to while it built the one before" do
+      put_hologram_env("dev")
+      pid = start_live_reload()
+      pass_ref = start_pass(pid, [ErrorPage1])
+
+      request =
+        Task.async(fn ->
+          request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
+        end)
+
+      wait_until(fn -> Map.has_key?(:sys.get_state(pid).waiters, ErrorPage1) end)
+
+      stub_page_module_resolver([], %{404 => ErrorPage2})
+      send(pid, {pass_ref, :ok})
+
+      assert %Plug.Conn{resp_body: "ErrorPage2, status = 404", status: 404} = Task.await(request)
+    end
+
+    test "in dev, waits for the bundle of the error page a live reload moved the status to" do
+      put_hologram_env("dev")
+      pid = start_live_reload()
+      pass_ref = start_pass(pid, [ErrorPage1, ErrorPage2])
+
+      request =
+        Task.async(fn ->
+          request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
+        end)
+
+      wait_until(fn -> Map.has_key?(:sys.get_state(pid).waiters, ErrorPage1) end)
+
+      # The pass builds the first error page, which answers the request.
+      stub_page_module_resolver([], %{404 => ErrorPage2})
+      release_waiters(pid, ErrorPage1)
+
+      wait_until(fn -> Map.has_key?(:sys.get_state(pid).waiters, ErrorPage2) end)
+      assert Task.yield(request, 50) == nil
+
+      send(pid, {pass_ref, :ok})
+
+      assert %Plug.Conn{resp_body: "ErrorPage2, status = 404", status: 404} = Task.await(request)
+    end
+
+    test "in dev, sends the response as it stands when a live reload left no error page for its status" do
+      put_hologram_env("dev")
+      pid = start_live_reload()
+      pass_ref = start_pass(pid, [ErrorPage1])
+
+      request =
+        Task.async(fn ->
+          request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
+        end)
+
+      wait_until(fn -> Map.has_key?(:sys.get_state(pid).waiters, ErrorPage1) end)
+
+      stub_page_module_resolver([])
+      send(pid, {pass_ref, :ok})
+
+      assert %Plug.Conn{resp_body: "", status: 404} = Task.await(request)
     end
 
     test "sends the response as it stands when it has a body" do
@@ -4210,6 +4291,33 @@ defmodule Hologram.ControllerTest do
       assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [
                Session.identity_tag(conn)
              ]
+    end
+
+    test "drops the headers that describe the body the requested page meant to send" do
+      conn = request_page(Module68, "/hologram-test-fixtures-controller-module68")
+
+      assert_received {:error_page_5_middleware_run, server}
+
+      assert server.response_headers == %{
+               "cache-control" => "max-age=60",
+               "content-language" => "pl",
+               "content-security-policy-report-only" => "default-src 'self'",
+               "location" => "/my-path",
+               "x-my-header" => "my_value"
+             }
+
+      assert Plug.Conn.get_resp_header(conn, "content-disposition") == []
+      assert Plug.Conn.get_resp_header(conn, "content-encoding") == []
+      assert Plug.Conn.get_resp_header(conn, "content-language") == ["pl"]
+      assert Plug.Conn.get_resp_header(conn, "location") == ["/my-path"]
+    end
+
+    test "keeps a header the error page's run sets that is dropped from the requested page's run" do
+      stub_page_module_resolver([], %{403 => ErrorPage6})
+
+      conn = request_page(Module68, "/hologram-test-fixtures-controller-module68")
+
+      assert Plug.Conn.get_resp_header(conn, "content-disposition") == ["inline"]
     end
 
     test "applies what the error page's run put over it" do
