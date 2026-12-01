@@ -849,10 +849,7 @@ defmodule Hologram.Mutation.Translation do
   defp put_fill({entry, index}, walked, {fill, data, value, read}, context) do
     label = type_label(entry)
 
-    filled =
-      entry
-      |> Map.put("data", Map.put(data, fill.field, value))
-      |> drop_revision(fill.field)
+    filled = Map.put(entry, "data", Map.put(data, fill.field, value))
 
     walked =
       walked
@@ -864,11 +861,11 @@ defmodule Hologram.Mutation.Translation do
     read = if withheld_fill?(fill, context), do: [], else: read
 
     # A field the write didn't send under its name has nothing of the write's to answer with if
-    # it goes later.
+    # it goes later. One it sent still is based on the revision the write knew.
     if sent?(walked, index, data, fill.field) do
       {{filled, index}, put_read(walked, index, label, read)}
     else
-      {{filled, index},
+      {{drop_revision(filled, fill.field), index},
        walked
        |> put_filled(index, fill.field)
        |> put_read(index, label, [fill.field | read])}

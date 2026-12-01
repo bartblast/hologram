@@ -841,7 +841,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert created["data"]["memo"] == "a"
     assert updated["data"]["memo"] == "b"
-    assert updated["based_on"] == %{}
+    assert updated["based_on"] == %{"memo" => 2}
     assert untouched == Enum.at(writes, 2)
     assert kept == Enum.at(writes, 3)
   end
