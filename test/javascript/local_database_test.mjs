@@ -935,21 +935,53 @@ describe("LocalDatabase", () => {
   describe("changes()", () => {
     const TYPE = "MyApp.Thing";
 
-    for (const [what, change] of [
-      ["a row is filed", () => LocalDatabase.putRow(TYPE, {id: "x"})],
-      ["a row goes", () => LocalDatabase.deleteRow(TYPE, "x")],
-      ["a pair is filed", () => LocalDatabase.addFact(TYPE, "r", "x", "y")],
-      ["a pair goes", () => LocalDatabase.deleteFact(TYPE, "r", "x", "y")],
-      ["a set is filed", () => LocalDatabase.replaceFacts(TYPE, "r", "x", [])],
-      ["everything goes", () => LocalDatabase.reset()],
+    beforeEach(() => {
+      LocalDatabase.putRow(TYPE, {id: "x"});
+      LocalDatabase.addFact(TYPE, "r", "x", "y");
+    });
+
+    for (const [what, change, isDone] of [
+      [
+        "a row is filed",
+        () => LocalDatabase.putRow(TYPE, {id: "z"}),
+        () => LocalDatabase.baseRow(TYPE, "z") !== null,
+      ],
+      [
+        "a row goes",
+        () => LocalDatabase.deleteRow(TYPE, "x"),
+        () => LocalDatabase.baseRow(TYPE, "x") === null,
+      ],
+      [
+        "a pair is filed",
+        () => LocalDatabase.addFact(TYPE, "r", "x", "z"),
+        () => LocalDatabase.baseTargetIds(TYPE, "r", "x").has("z"),
+      ],
+      [
+        "a pair goes",
+        () => LocalDatabase.deleteFact(TYPE, "r", "x", "y"),
+        () => LocalDatabase.baseTargetIds(TYPE, "r", "x").size === 0,
+      ],
+      [
+        "a set is filed",
+        () => LocalDatabase.replaceFacts(TYPE, "r", "x", []),
+        () => LocalDatabase.baseTargetIds(TYPE, "r", "x").size === 0,
+      ],
+      [
+        "everything goes",
+        () => LocalDatabase.reset(),
+        () => LocalDatabase.baseRow(TYPE, "x") === null,
+      ],
     ]) {
       it(`moves when ${what}`, () => {
+        assert.isFalse(isDone());
+
         const before = LocalDatabase.changes();
 
         assert.equal(LocalDatabase.changes(), before);
 
         change();
 
+        assert.isTrue(isDone());
         assert.notEqual(LocalDatabase.changes(), before);
       });
     }

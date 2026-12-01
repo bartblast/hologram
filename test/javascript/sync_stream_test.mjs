@@ -1934,15 +1934,29 @@ describe("SyncStream", () => {
       });
 
       it("keeps a standing pair only the stored copy of a set names", () => {
-        LocalDatabase.restore([
-          {
-            facts: {tasks: ["t1", "t2", "t3", "t4"]},
-            id: "p1",
-            row: {id: "p1"},
-            type: PROJECT,
-            waiting: null,
-          },
-        ]);
+        // The store is no newer than the page, so the page's set stays.
+        LocalDatabase.noteCarriedPoint("10", "log_1");
+
+        LocalDatabase.restore(
+          [
+            {
+              facts: {tasks: ["t1", "t2", "t3", "t4"]},
+              id: "p1",
+              row: {id: "p1"},
+              type: PROJECT,
+              waiting: null,
+            },
+          ],
+          null,
+          "10.0",
+          true,
+          "log_1",
+        );
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
+          new Set(["t1", "t2"]),
+        );
 
         query({
           ids: {[TASK]: ["t3", "t4"]},

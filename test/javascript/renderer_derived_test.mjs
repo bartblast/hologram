@@ -1453,6 +1453,18 @@ describe("Renderer derived fields", () => {
           "MyApp.LazyArgMap",
           Type.map([[Type.atom("query"), Type.list([ripeRows()])]]),
         );
+
+        assertRefused(
+          "MyApp.LazyArgMapKey",
+          Type.map([
+            [
+              Type.struct("Hologram.Query", [
+                [Type.atom("entity"), Type.alias(ROW)],
+              ]),
+              Type.integer(1),
+            ],
+          ]),
+        );
       });
 
       it("passes plain values", () => {

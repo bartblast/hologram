@@ -765,8 +765,19 @@ describe("LazyQueries", () => {
       await settle();
 
       assert.equal(posting.callCount, 1);
-      assert.equal(posted()[0][0][1][TASK].length, LazyQueries.PAGE_SIZE);
-      assert.deepStrictEqual(posted()[0][1], subscribe("a"));
+
+      assert.deepStrictEqual(posted()[0], [
+        [
+          "hold",
+          {
+            [TASK]: Array.from({length: LazyQueries.PAGE_SIZE}, (_, index) => [
+              `t${index}`,
+              String(index),
+            ]),
+          },
+        ],
+        subscribe("a"),
+      ]);
 
       LazyQueries.held({});
       await settle();

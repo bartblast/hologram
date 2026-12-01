@@ -857,6 +857,11 @@ describe("Client", () => {
       globalThis.Hologram = originalHologram;
       Hologram.dataLayer = originalDataLayer;
       App.instanceId = originalInstanceId;
+
+      IdentityTracker.documentPeriod = null;
+      IdentityTracker.period = null;
+      IdentityTracker.periods = new Set();
+      IdentityTracker.tag = null;
     });
 
     it("posts the ops under the token with its number and the ones it replaces, and answers the reply's status", async () => {

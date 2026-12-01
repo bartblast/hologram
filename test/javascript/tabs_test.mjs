@@ -5626,7 +5626,9 @@ describe("Tabs", () => {
       });
 
       it("acts on nothing another tab that follows shows", async () => {
-        const {channel} = await follow();
+        const {channel, group} = await follow();
+
+        await holdPresence(group, "tab_2");
 
         await say(channel, {
           kind: "shown",
