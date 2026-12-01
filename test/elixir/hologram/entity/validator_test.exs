@@ -5,6 +5,7 @@ defmodule Hologram.Entity.ValidatorTest do
 
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module10
+  alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module19
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module26
@@ -462,6 +463,21 @@ defmodule Hologram.Entity.ValidatorTest do
                s5: 1323,
                s6: 1323
              }
+    end
+  end
+
+  describe "user_delete_explanation/0" do
+    test "says what to do instead of deleting a user" do
+      assert user_delete_explanation() ==
+               "deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign out each of their sessions with delete_user_id"
+    end
+  end
+
+  describe "user_delete_message/1" do
+    test "names the type and explains the refusal" do
+      assert user_delete_message(Module14) ==
+               "cannot delete Hologram.Test.Fixtures.Entity.Module14 - " <>
+                 user_delete_explanation()
     end
   end
 
@@ -2267,6 +2283,22 @@ defmodule Hologram.Entity.ValidatorTest do
 
       assert validate_changes(Module53, %{a: String.duplicate("a", 1336)}) ==
                {:error, [{:a, {:max_bytes, 1335}}]}
+    end
+  end
+
+  describe "validate_deletable!/1" do
+    test "refuses the user entity type" do
+      assert_error Hologram.MisuseError, user_delete_message(Module14), fn ->
+        validate_deletable!(Module14)
+      end
+    end
+
+    test "accepts an entity type that isn't the user entity type" do
+      assert validate_deletable!(Module1) == :ok
+    end
+
+    test "accepts a module that isn't an entity type" do
+      assert validate_deletable!(__MODULE__) == :ok
     end
   end
 

@@ -290,7 +290,7 @@ defmodule Hologram.DB.Schema do
 
   # The role grant store's user references never rewrite rows: a cascade or set-null fired
   # by the database would change synced rows without an oplog event, stranding stale grants
-  # on clients - deleting a user revokes their grants through the framework path instead.
+  # on clients - the framework refuses to delete a user instead.
   defp delete_action(Hologram.Auth.RoleGrant), do: :no_action
 
   defp delete_action(_entity_type), do: :restrict

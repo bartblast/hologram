@@ -187,6 +187,12 @@ defmodule Hologram.DB do
   reports the first such reference only. This is the one translated constraint error - any
   other constraint violation raises. Deleting a nonexistent id is a no-op. Returns :ok.
 
+  A user can't be deleted yet: for a row of the user entity type this raises Hologram.MisuseError,
+  in a session or not, trusted or not, and whether or not the row exists. To close an account,
+  overwrite its personal fields with update/1, revoke the roles the user holds with
+  Auth.revoke_role and sign out each of their sessions with delete_user_id, which signs out only the
+  session it runs in.
+
   In a session, the delete is evaluated against the session user's policies for :delete, an
   anonymous session's for a signed-out visitor, against the row as it stands, read FOR UPDATE -
   naming the row by type and id carries no claim, so a trusted delete is `entity |> trust() |>
@@ -205,6 +211,7 @@ defmodule Hologram.DB do
           :ok | {:error, %{referenced_by: module, relationship: atom}}
   def delete(entity_type, id) do
     Validator.validate_writable!(entity_type)
+    Validator.validate_deletable!(entity_type)
 
     Writer.delete(entity_type, id)
   end
@@ -215,6 +222,12 @@ defmodule Hologram.DB do
   an incoming reference restricts it the same way, returning
   {:error, %{referenced_by: entity_type, relationship: name}}, and a struct whose id names no
   row is a no-op.
+
+  A user can't be deleted yet: for a row of the user entity type this raises Hologram.MisuseError,
+  in a session or not, trusted or not, and whether or not the row exists. To close an account,
+  overwrite its personal fields with update/1, revoke the roles the user holds with
+  Auth.revoke_role and sign out each of their sessions with delete_user_id, which signs out only the
+  session it runs in.
 
   In a session, the delete is evaluated against the session user's policies for :delete, an
   anonymous session's for a signed-out visitor, against the row as it stands, read FOR UPDATE, and
@@ -235,6 +248,7 @@ defmodule Hologram.DB do
   @spec delete(Entity.t()) :: :ok | {:error, %{referenced_by: module, relationship: atom}}
   def delete(entity) when is_struct(entity) do
     Validator.validate_writable!(entity.__struct__)
+    Validator.validate_deletable!(entity.__struct__)
 
     Writer.delete(entity)
   end

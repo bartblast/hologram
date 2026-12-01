@@ -658,6 +658,38 @@ defmodule Hologram.Entity.Validator do
   end
 
   @doc """
+  Returns why a row of the user entity type can't be deleted, and what to do instead.
+  """
+  @spec user_delete_explanation() :: String.t()
+  def user_delete_explanation do
+    "deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign out each of their sessions with delete_user_id"
+  end
+
+  @doc """
+  Returns the message that refuses deleting a row of the given user entity type. It names no row, so
+  it says nothing about whether one exists.
+  """
+  # WARNING: must match the message of the client's DB.delete (elixir/hologram/db.mjs).
+  @spec user_delete_message(module) :: String.t()
+  def user_delete_message(user_entity_type) do
+    "cannot delete #{inspect(user_entity_type)} - #{user_delete_explanation()}"
+  end
+
+  @doc """
+  Validates that entities of the given type can be deleted.
+
+  Returns :ok, or raises Hologram.MisuseError for the user entity type.
+  """
+  @spec validate_deletable!(module) :: :ok
+  def validate_deletable!(entity_type) do
+    if Reflection.user_entity?(entity_type) do
+      raise MisuseError, user_delete_message(entity_type)
+    end
+
+    :ok
+  end
+
+  @doc """
   Validates that entities of the given type are written through the general write surface.
 
   Returns :ok, or raises Hologram.MisuseError for entity types the framework writes itself.
