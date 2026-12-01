@@ -4,6 +4,7 @@ defmodule Hologram.Job.SupervisorTest do
   import ExUnit.CaptureLog
   import Hologram.Job.Supervisor
 
+  alias Hologram.DB.Instance
   alias Hologram.DB.Listener
   alias Hologram.Entity
   alias Hologram.Job.RunLock
@@ -33,9 +34,8 @@ defmodule Hologram.Job.SupervisorTest do
     test "starts the run lock connection under its own name" do
       {:ok, {_flags, children}} = init([])
 
-      assert %{start: {RunLock, :start_link, [opts]}} = Enum.find(children, &(&1.id == RunLock))
-
-      assert opts[:name] == RunLock
+      assert %{start: {RunLock, :start_link, [[name: RunLock]]}} =
+               Enum.find(children, &(&1.id == RunLock))
     end
 
     test "starts the worker on both connections and the runs' supervisor, under its own name" do
@@ -44,6 +44,7 @@ defmodule Hologram.Job.SupervisorTest do
       assert %{start: {Worker, :start_link, [opts]}} =
                Enum.find(children, &(&1.id == Worker))
 
+      assert opts[:instance] == Instance.default()
       assert opts[:name] == Worker
       assert opts[:notifications] == notifications()
       assert opts[:run_lock] == RunLock
@@ -55,6 +56,29 @@ defmodule Hologram.Job.SupervisorTest do
     # going when their lock connection ends would carry on with their locks gone, looking abandoned.
     test "restarts the runs and the worker with either connection" do
       assert {:ok, {%{strategy: :rest_for_one}, _children}} = init([])
+    end
+  end
+
+  describe "init/1, for another instance" do
+    test "starts every child under the instance's names, the connections on its database" do
+      instance = Instance.new("my_db")
+      {:ok, {_flags, children}} = init(instance: instance)
+
+      assert Enum.map(children, & &1.start) == [
+               {Listener, :start_link, [[name: instance.job_notifications, database: "my_db"]]},
+               {RunLock, :start_link, [[name: instance.run_lock, database: "my_db"]]},
+               {Task.Supervisor, :start_link, [[name: instance.runs]]},
+               {Worker, :start_link,
+                [
+                  [
+                    instance: instance,
+                    name: instance.worker,
+                    notifications: instance.job_notifications,
+                    run_lock: instance.run_lock,
+                    runs: instance.runs
+                  ]
+                ]}
+             ]
     end
   end
 

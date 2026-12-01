@@ -41,6 +41,16 @@ defmodule Hologram.DB.InstanceTest do
     end
   end
 
+  describe "database_opts/1" do
+    test "names the database of an instance that has one" do
+      assert database_opts(new("my_db")) == [database: "my_db"]
+    end
+
+    test "is empty for the default instance" do
+      assert database_opts(default()) == []
+    end
+  end
+
   describe "default/0" do
     test "carries the names a node's processes run under" do
       assert default() == %Instance{
@@ -49,6 +59,7 @@ defmodule Hologram.DB.InstanceTest do
                gate: Hologram.Sync.Gate,
                id: nil,
                job_notifications: Hologram.Job.Notifications,
+               job_supervisor: Hologram.Job.Supervisor,
                pool: Hologram.DB.Pool,
                read_edge: Hologram.Sync.ReadEdge,
                run_lock: Hologram.Job.RunLock,
@@ -59,21 +70,6 @@ defmodule Hologram.DB.InstanceTest do
                sync_supervisor: Hologram.Sync.Supervisor,
                worker: Hologram.Job.Worker
              }
-    end
-
-    # The job unit keeps its own names for now, and the two have to agree.
-    test "agrees with the names the job unit starts its processes under" do
-      {:ok, {_flags, children}} = Hologram.Job.Supervisor.init([])
-
-      names =
-        Enum.map(children, fn %{start: {_module, _function, [opts]}} -> opts[:name] end)
-
-      assert names == [
-               default().job_notifications,
-               default().run_lock,
-               default().runs,
-               default().worker
-             ]
     end
   end
 
@@ -94,6 +90,7 @@ defmodule Hologram.DB.InstanceTest do
             :dispatcher,
             :gate,
             :job_notifications,
+            :job_supervisor,
             :pool,
             :read_edge,
             :run_lock,

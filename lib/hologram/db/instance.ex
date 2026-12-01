@@ -23,6 +23,7 @@ defmodule Hologram.DB.Instance do
     :dispatcher,
     :gate,
     :job_notifications,
+    :job_supervisor,
     :pool,
     :read_edge,
     :run_lock,
@@ -44,6 +45,7 @@ defmodule Hologram.DB.Instance do
           gate: name,
           id: String.t() | nil,
           job_notifications: name,
+          job_supervisor: name,
           pool: name,
           read_edge: name,
           run_lock: name,
@@ -70,6 +72,16 @@ defmodule Hologram.DB.Instance do
   end
 
   @doc """
+  Returns the connection options that point a connection at the given instance's database, to
+  override the configured ones with. None for the default instance, whose database is the configured
+  one.
+  """
+  @spec database_opts(t) :: keyword
+  def database_opts(%__MODULE__{database: nil}), do: []
+
+  def database_opts(%__MODULE__{database: database}), do: [database: database]
+
+  @doc """
   Returns the default instance, the one a node runs. It has no id and no database, as its database
   is the configured one.
   """
@@ -79,6 +91,7 @@ defmodule Hologram.DB.Instance do
       dispatcher: Sync.Dispatcher,
       gate: Sync.Gate,
       job_notifications: Hologram.Job.Notifications,
+      job_supervisor: Hologram.Job.Supervisor,
       pool: Hologram.DB.Pool,
       read_edge: Sync.ReadEdge,
       run_lock: Hologram.Job.RunLock,
@@ -108,6 +121,7 @@ defmodule Hologram.DB.Instance do
       gate: via(id, :gate),
       id: id,
       job_notifications: via(id, :job_notifications),
+      job_supervisor: via(id, :job_supervisor),
       pool: via(id, :pool),
       read_edge: via(id, :read_edge),
       run_lock: via(id, :run_lock),

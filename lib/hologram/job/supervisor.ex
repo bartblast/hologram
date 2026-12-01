@@ -26,43 +26,51 @@ defmodule Hologram.Job.Supervisor do
 
   use Supervisor
 
+  alias Hologram.DB.Instance
   alias Hologram.DB.Listener
   alias Hologram.Job.RunLock
   alias Hologram.Job.Worker
 
-  @notifications Hologram.Job.Notifications
-
-  @runs Hologram.Job.Runs
-
   @doc """
-  Returns the name of the connection writes are heard on.
+  Returns the name of the connection the default instance's worker hears writes on.
   """
   @spec notifications() :: atom
-  def notifications, do: @notifications
+  def notifications, do: Instance.default().job_notifications
 
   @doc """
-  Returns the name of the supervisor the runs are tasks under.
+  Returns the name of the supervisor the default instance's runs are tasks under.
   """
   @spec runs() :: atom
-  def runs, do: @runs
+  def runs, do: Instance.default().runs
 
   @doc """
-  Starts the job supervision unit.
+  Starts the job supervision unit of the instance given as `:instance`, the default one unless given
+  (see `Hologram.DB.Instance`).
   """
   @spec start_link(keyword) :: Supervisor.on_start()
   def start_link(opts \\ []) do
-    Supervisor.start_link(__MODULE__, opts, name: __MODULE__)
+    Supervisor.start_link(__MODULE__, opts, name: instance(opts).job_supervisor)
   end
 
   @impl Supervisor
-  def init(_opts) do
+  def init(opts) do
+    instance = instance(opts)
+    database_opts = Instance.database_opts(instance)
+
     children = [
-      {Listener, name: @notifications},
-      {RunLock, name: RunLock},
-      Supervisor.child_spec({Task.Supervisor, name: @runs}, id: @runs),
-      {Worker, name: Worker, notifications: @notifications, run_lock: RunLock, runs: @runs}
+      {Listener, [name: instance.job_notifications] ++ database_opts},
+      {RunLock, [name: instance.run_lock] ++ database_opts},
+      Supervisor.child_spec({Task.Supervisor, name: instance.runs}, id: instance.runs),
+      {Worker,
+       instance: instance,
+       name: instance.worker,
+       notifications: instance.job_notifications,
+       run_lock: instance.run_lock,
+       runs: instance.runs}
     ]
 
     Supervisor.init(children, strategy: :rest_for_one)
   end
+
+  defp instance(opts), do: Keyword.get_lazy(opts, :instance, &Instance.default/0)
 end

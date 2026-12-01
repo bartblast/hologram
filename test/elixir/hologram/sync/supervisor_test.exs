@@ -39,7 +39,7 @@ defmodule Hologram.Sync.SupervisorTest do
                {ReadEdge, :start_link, [[name: instance.read_edge]]},
                {Gate, :start_link, [[name: instance.gate]]},
                {Registry, :start_link, [[keys: :unique, name: instance.sessions]]},
-               {Listener, :start_link, [[name: instance.sync_notifications]]},
+               {Listener, :start_link, [[name: instance.sync_notifications, database: "my_db"]]},
                {Dispatcher, :start_link, [dispatcher_opts(context.children)]}
              ]
     end
@@ -109,8 +109,7 @@ defmodule Hologram.Sync.SupervisorTest do
     test "hears about appends on a connection of its own, outside the pool" do
       spec = child_spec_of(notifications())
 
-      assert {Listener, :start_link, [opts]} = spec.start
-      assert opts[:name] == notifications()
+      assert spec.start == {Listener, :start_link, [[name: notifications()]]}
     end
 
     # The dispatcher reads the log and has to hand what it reads somewhere - the live router is

@@ -56,7 +56,7 @@ defmodule Hologram.Sync.Supervisor do
           Pool.child_spec(instance: instance),
           {Gate, name: instance.gate},
           {Sessions, name: instance.sessions},
-          {Listener, name: instance.sync_notifications},
+          {Listener, [name: instance.sync_notifications] ++ Instance.database_opts(instance)},
           dispatcher_child(instance)
         ],
         &is_nil/1
