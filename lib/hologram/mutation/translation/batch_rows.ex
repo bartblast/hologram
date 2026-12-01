@@ -47,8 +47,9 @@ defmodule Hologram.Mutation.Translation.BatchRows do
   end
 
   @doc """
-  Returns the life of the given row the write that arrived at the given index belongs to, or an
-  untouched row at rest when there is none.
+  Returns the life of the given row the change that arrived at the given index belongs to, or an
+  untouched row at rest when there is none. A delete ends a life and is no change of it, so its index
+  finds none.
   """
   @spec of_write(t, String.t(), any, non_neg_integer) :: life
   def of_write(rows, label, id, index) do
