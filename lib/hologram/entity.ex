@@ -210,6 +210,8 @@ defmodule Hologram.Entity do
   An allow line grants the given operation, one of the framework's: `:create`, `:read`,
   `:update`, `:delete`, `:grant_role`, `:revoke_role` or `:read_roles`. A word of the app's own,
   like `:archive`, is a name on a line (`as:`), not an operation - any other atom fails the build.
+  A `:delete` line on the user entity type fails the build too, since deleting users is not
+  supported yet.
   Every key on the line is an option:
 
     * `as:` - a name for the line, an atom: `allow :update, as: :archive, to: :owner`. The line
