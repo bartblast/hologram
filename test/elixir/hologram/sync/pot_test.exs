@@ -722,7 +722,11 @@ defmodule Hologram.Sync.PotTest do
 
   describe "decide/3 - a lazy type" do
     test "tells nothing of a row the user may read that the client doesn't hold" do
-      part = part(readable: [%Catalog{id: @id_1, name: "new"}])
+      part =
+        part(
+          readable: [%Catalog{id: @id_1, name: "new"}],
+          written: %{@id_1 => MapSet.new(["name"])}
+        )
 
       {news, told} = decide(Pot.new(), part)
 
@@ -731,7 +735,11 @@ defmodule Hologram.Sync.PotTest do
     end
 
     test "tells nothing of a row the client doesn't hold when held isn't trusted" do
-      part = part(readable: [%Catalog{id: @id_1, name: "new"}])
+      part =
+        part(
+          readable: [%Catalog{id: @id_1, name: "new"}],
+          written: %{@id_1 => MapSet.new(["name"])}
+        )
 
       {news, told} = decide(Pot.new(), part, trust_held?: false)
 
@@ -750,11 +758,16 @@ defmodule Hologram.Sync.PotTest do
     end
 
     test "hands a held row over whole when held isn't trusted" do
-      part = part(readable: [%Catalog{id: @id_1, name: "new"}, %Catalog{id: @id_2, name: "new"}])
+      part =
+        part(
+          readable: [%Catalog{id: @id_1, name: "new"}, %Catalog{id: @id_2, name: "new"}],
+          written: %{@id_1 => MapSet.new(["name"]), @id_2 => MapSet.new(["name"])}
+        )
 
       {news, told} = decide(pot(%{Catalog => [@id_1]}), part, trust_held?: false)
 
       assert [%Catalog{id: @id_1}] = news.appeared
+      assert news.patched == []
       assert Held.ids(told.held, Catalog) == [@id_1]
     end
 
@@ -769,11 +782,16 @@ defmodule Hologram.Sync.PotTest do
 
     # The client files it itself once the batch is confirmed.
     test "hands a created row the user may read over whole, and holds it" do
-      part = part(readable: [%Catalog{id: @id_1, name: "new"}, %Catalog{id: @id_2, name: "new"}])
+      part =
+        part(
+          readable: [%Catalog{id: @id_1, name: "new"}, %Catalog{id: @id_2, name: "new"}],
+          written: %{@id_1 => MapSet.new(["name"]), @id_2 => MapSet.new(["name"])}
+        )
 
       {news, told} = decide(Pot.new(), part, created: created(%{Catalog => [@id_1]}))
 
       assert [%Catalog{id: @id_1}] = news.appeared
+      assert news.patched == []
       assert Held.ids(told.held, Catalog) == [@id_1]
     end
   end

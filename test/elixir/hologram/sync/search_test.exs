@@ -187,15 +187,17 @@ defmodule Hologram.Sync.SearchTest do
     test "lists no rows of a lazy type named whole, whichever walk reached them" do
       %{middle: middle, other_middle: other_middle, top: top} = seed_chain()
       row = create!(LazyModule, parent_id: middle.id)
-      create!(LazyModule, parent_id: other_middle.id)
+      other_row = create!(LazyModule, parent_id: other_middle.id)
       insert_copies(row, @max_lazy_step_ids)
 
-      effects = [
-        publish(top),
-        effect(:patch_entity, PolicyModule5, other_middle.id, %{"parent_id" => top.id})
-      ]
+      listed = effect(:patch_entity, PolicyModule5, other_middle.id, %{"parent_id" => top.id})
 
-      assert candidates(effects, @lazy_edges) == %{
+      assert candidates([listed], @lazy_edges) == %{
+               rows: %{LazyModule => MapSet.new([other_row.id])},
+               whole_types: %{}
+             }
+
+      assert candidates([publish(top), listed], @lazy_edges) == %{
                rows: %{},
                whole_types: %{LazyModule => :all}
              }

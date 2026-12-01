@@ -6073,11 +6073,12 @@ defmodule Hologram.Sync.SessionTest do
       open = task("open")
       tag = tag([closed, open])
 
-      start_session!(
-        applied_seq: 7,
-        read_fill: read_fill_pausing_before(PolicyTag),
-        replica_id: @replica_id
-      )
+      session =
+        start_session!(
+          applied_seq: 7,
+          read_fill: read_fill_pausing_before(PolicyTag),
+          replica_id: @replica_id
+        )
 
       between_reads(fn -> DB.update!(PolicyTask, open.id, subject: "closed") end)
 
@@ -6090,6 +6091,7 @@ defmodule Hologram.Sync.SessionTest do
       assert Enum.all?(row_frames, &match?({:sync_deltas, nil, _deltas, 7, nil}, &1))
 
       route([subject_patch(open, "closed")], 1)
+      await_live(session)
 
       refute names?(routed_deltas(), tag.id)
     end
@@ -6098,10 +6100,11 @@ defmodule Hologram.Sync.SessionTest do
       task = task("closed")
       tag = tag([task])
 
-      start_session!(
-        read_fill: read_fill_pausing_before(PolicyTask),
-        synced_types: [PolicyTag, PolicyTask]
-      )
+      session =
+        start_session!(
+          read_fill: read_fill_pausing_before(PolicyTask),
+          synced_types: [PolicyTag, PolicyTask]
+        )
 
       between_reads(fn -> DB.update!(PolicyTask, task.id, subject: "open") end)
 
@@ -6112,6 +6115,7 @@ defmodule Hologram.Sync.SessionTest do
 
       route([subject_patch(task, "open")], 1)
       route([subject_patch(task, "closed")], 1)
+      await_live(session)
 
       refute names?(routed_deltas(), tag.id)
     end
@@ -7258,9 +7262,8 @@ defmodule Hologram.Sync.SessionTest do
         synced_types: [LazyUser]
       )
 
-      assert_receive {:sync_deltas, nil, [%{id: id, op: :put_entity}], nil, nil}, 1_000
+      assert [%{id: id, op: :put_entity}] = await_fill()
       assert id == user.id
-      assert_receive {:sync_synced, :all, _cursor, _final_seq}, 1_000
     end
 
     test "isn't read for a visitor, nor for an id naming no entity" do
