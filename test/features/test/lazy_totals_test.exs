@@ -60,12 +60,13 @@ defmodule HologramFeatureTests.LazyTotalsTest do
       |> assert_text(css("#totals"), ~r/^3 of 5$/)
       |> record_sent_rows()
 
-    DB.transaction(fn ->
-      create_shoe("hiking", "f")
-      create_shoe("hiking", "g")
+    :ok =
+      DB.transaction(fn ->
+        create_shoe("hiking", "f")
+        create_shoe("hiking", "g")
 
-      :ok
-    end)
+        :ok
+      end)
 
     create_shoe("running", "f")
 
@@ -73,6 +74,13 @@ defmodule HologramFeatureTests.LazyTotalsTest do
     |> assert_text(css("#totals"), ~r/^3 of 6$/)
     |> assert_text(css("#shoes"), ~r/^a,b,c$/)
     |> await_stored_rows(Shoe, held_shoes)
+
+    # Told after whatever the creates sent.
+    held_shoe = List.last(held_shoes)
+    :ok = update(Shoe, held_shoe.id, name: "cc")
+
+    session
+    |> assert_text(css("#shoes"), ~r/^a,b,cc$/)
     |> assert_same_page_load()
 
     assert sent_row_ids(session, Shoe) == []
@@ -89,11 +97,11 @@ defmodule HologramFeatureTests.LazyTotalsTest do
       |> visit_running_shoes(held_shoes)
       |> assert_text(css("#totals"), ~r/^3 of 5$/)
 
-    update(Shoe, unheld_1.id, category: "hiking")
+    :ok = update(Shoe, unheld_1.id, category: "hiking")
 
     assert_text(session, css("#totals"), ~r/^3 of 4$/)
 
-    delete(Shoe, unheld_2.id)
+    :ok = delete(Shoe, unheld_2.id)
 
     session
     |> assert_text(css("#totals"), ~r/^3 of 3$/)

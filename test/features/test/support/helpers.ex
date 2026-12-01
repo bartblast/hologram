@@ -2486,9 +2486,10 @@ defmodule HologramFeatureTests.Helpers do
     |> Enum.any?(fn {_instance_id, entry} -> MapSet.member?(listening, entry.sse_pid) end)
   end
 
-  # How many lazy queries a sync session has open, or nothing for one that dies before it is asked.
+  # How many lazy queries a sync session has open, or nothing for one that dies before it is asked
+  # or is too busy to answer.
   defp open_query_count(pid) do
-    map_size(:sys.get_state(pid).queries)
+    map_size(:sys.get_state(pid, 100).queries)
   catch
     :exit, _reason -> nil
   end
