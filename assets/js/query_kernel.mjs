@@ -1341,8 +1341,9 @@ export default class QueryKernel {
   // Where a row new to the answer would stand at an edge of its window, with more rows past it, can't
   // be told: the rows past it aren't held, and one of them can be the one standing there. So it's left
   // out, until the server says. The rows the writes left alone tell where the window starts, since a
-  // row of the answer moved to its front says nothing of the ones skipped. A row the server put in the
-  // window stays in it.
+  // row of the answer moved to its front says nothing of the ones skipped. One left out at the start
+  // still takes a place there, so the new rows after it stand one further. A row the server put in
+  // the window stays in it.
   static #placeOwn(listed, term, ids, ownIds, context) {
     const limit = QueryKernel.#limit(term);
     const isFull = ids.length >= limit;
@@ -1405,6 +1406,8 @@ export default class QueryKernel {
       term.sort.map(([name]) => name),
     );
 
+    let leftOutAtStart = 0;
+
     for (const each of ownViews) {
       const next = placed.findIndex(
         ({view}) =>
@@ -1413,13 +1416,22 @@ export default class QueryKernel {
 
       const index = next === -1 ? placed.length : next;
 
-      if (
-        isNew(each.row) &&
-        ((isSkipping &&
-          !placed.slice(0, index).some(({row}) => untouched.has(row))) ||
-          (isFull && index === placed.length))
-      ) {
-        continue;
+      if (isNew(each.row)) {
+        if (
+          isSkipping &&
+          !placed.slice(0, index).some(({row}) => untouched.has(row))
+        ) {
+          leftOutAtStart += 1;
+
+          continue;
+        }
+
+        if (
+          (isFull && index === placed.length) ||
+          index + leftOutAtStart >= limit
+        ) {
+          continue;
+        }
       }
 
       placed.splice(index, 0, each);

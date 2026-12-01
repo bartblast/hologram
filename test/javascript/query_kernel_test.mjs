@@ -1014,6 +1014,22 @@ describe("QueryKernel", () => {
         assert.deepEqual(answer(page, ["t2", "t4"], "t3"), ["t2", "t3", "t4"]);
       });
 
+      it("leaves out a new row one left out ahead of it moves past a window that skips", () => {
+        const page = sorted({skip: 1, take: 2});
+
+        assert.deepEqual(answer(page, ["t2", "t4"], "t1", "t3"), ["t2", "t4"]);
+      });
+
+      it("takes a new row one left out ahead of it leaves in a window that skips", () => {
+        const page = sorted({skip: 1, take: 3});
+
+        assert.deepEqual(answer(page, ["t2", "t4"], "t1", "t3"), [
+          "t2",
+          "t3",
+          "t4",
+        ]);
+      });
+
       it("keeps an own row of the answer at the edges of its window", () => {
         const page = sorted({skip: 1, take: 2});
 
