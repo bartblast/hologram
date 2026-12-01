@@ -45,7 +45,8 @@ defmodule HologramFeatureTests.StoppedTabTest do
     assert_has(session, notice())
   end
 
-  # Counts the batches this tab sends and the answers it gets, from here on.
+  # Counts the batches this tab sends and the answers it handled, from here on. The timer runs once
+  # the code waiting for the answer's body went on with it.
   defp count_mutation_requests(session) do
     execute_script(session, """
     const send = window.fetch;
@@ -62,7 +63,15 @@ defmodule HologramFeatureTests.StoppedTabTest do
 
       const response = await send(resource, ...rest);
 
-      globalThis.__mutationAnswers += 1;
+      const readBody = response.json.bind(response);
+
+      response.json = async () => {
+        const body = await readBody();
+
+        setTimeout(() => (globalThis.__mutationAnswers += 1));
+
+        return body;
+      };
 
       return response;
     };
