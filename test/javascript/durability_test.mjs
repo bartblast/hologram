@@ -1699,6 +1699,25 @@ describe("Durability", () => {
         });
       });
 
+      it("moves the clock past the database's", async () => {
+        await seedOld(OLD_NAME, {meta: {clock: 5}, records: [batchRecord(1)]});
+        await Durability.oldBatch(OLD_NAME, "u1");
+
+        assert.equal(Clock.last(), 5);
+      });
+
+      it("passes over a clock too far ahead", async () => {
+        await seedOld(OLD_NAME, {
+          meta: {clock: (Date.now() + 3_600_000) * 1024},
+          records: [batchRecord(1)],
+        });
+
+        const {record} = await Durability.oldBatch(OLD_NAME, "u1");
+
+        assert.equal(record.seq, 1);
+        assert.equal(Clock.last(), 0);
+      });
+
       it("answers null for a database that is gone, and doesn't bring it back", async () => {
         assert.isNull(await Durability.oldBatch(OLD_NAME, "u1"));
         assert.notInclude(await databaseNames(), OLD_NAME);

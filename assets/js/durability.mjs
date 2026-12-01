@@ -1108,19 +1108,23 @@ export default class Durability {
 
   // The given owner's first batch in the queue of an old database, and the replica pair stored there
   // for them, which is what its own bundle would send it under, as `{record, replica}` with null for
-  // each that isn't there. Null when the database is gone or can't be read.
+  // each that isn't there. Null when the database is gone or can't be read. Takes up the database's
+  // clock (see observeOldClock), which goes down with every batch filed there.
   //
   // The first alone, since a sender reads the queue afresh before each batch.
   static oldBatch(name, owner) {
     return Durability.#overConnection(name, async (db) => {
       const transaction = db.transaction([META, QUEUE], "readonly");
 
-      const [replica, record] = await Promise.all([
-        Durability.#request(
-          transaction.objectStore(META).get(Durability.#pairKey(owner)),
-        ),
+      const meta = transaction.objectStore(META);
+
+      const [clock, replica, record] = await Promise.all([
+        Durability.#request(meta.get("clock")),
+        Durability.#request(meta.get(Durability.#pairKey(owner))),
         Durability.#firstQueued(transaction.objectStore(QUEUE), owner),
       ]);
+
+      Durability.observeOldClock(clock ?? 0);
 
       return {record, replica: replica ?? null};
     });
