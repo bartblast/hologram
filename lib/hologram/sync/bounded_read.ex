@@ -7,8 +7,9 @@ defmodule Hologram.Sync.BoundedRead do
   #
   # The process's heap is what the limit counts, with the binaries it refers to: the driver reads and
   # decodes a statement's rows in the process that runs it, so a big answer is stopped while it
-  # arrives, before its memory is spent. What a read answers is copied to the caller, so an answer is
-  # held twice for a moment.
+  # arrives, before its memory is spent. The limit is checked when the process collects garbage, so it's
+  # no hard ceiling: a read can be over it for a moment. What a read answers is copied to the caller, so
+  # an answer is held twice for a moment.
 
   alias Hologram.DB.Connection
 
