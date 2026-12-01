@@ -3732,6 +3732,124 @@ describe("Durability", () => {
         assert.deepStrictEqual(await readMeta("lazyTypes"), [PRODUCT]);
       });
 
+      it("drops the rows another tab stored after this one read the store", async () => {
+        await seedWithProduct();
+        await Durability.open();
+        await Durability.load();
+        await writeRecords([
+          productRecord("p2"),
+          {
+            facts: {products: ["p2"], tags: []},
+            id: "t3",
+            row: {id: "t3", title: "Review it"},
+            type: "MyApp.Task",
+          },
+        ]);
+
+        Durability.restore(true);
+
+        const stored = await readAll("entities");
+
+        assert.deepStrictEqual(
+          stored.map(({id, type}) => [type, id]),
+          [
+            ["MyApp.Task", "t1"],
+            ["MyApp.Task", "t2"],
+            ["MyApp.Task", "t3"],
+          ],
+        );
+
+        assert.deepStrictEqual(stored[2].facts, {tags: []});
+      });
+
+      // A tab that stops before the claim leaves the previous user's rows for their next load.
+      it("writes no set into a store another user owns until it is claimed", async () => {
+        await seedWithProduct();
+        LocalDatabase.actorUserId = "u2";
+
+        await Durability.open();
+        await Durability.load();
+
+        sinon.stub(Durability, "claim");
+        Durability.restore(true);
+
+        assert.equal((await readAll("entities")).length, 3);
+        assert.isUndefined(await readMeta("lazyTypes"));
+      });
+
+      it("writes the set into a store it claims from another user", async () => {
+        await seedWithProduct();
+        LocalDatabase.actorUserId = "u2";
+
+        await Durability.open();
+        await Durability.load();
+
+        Durability.restore(true);
+
+        assert.deepStrictEqual(await readAll("entities"), []);
+        assert.deepStrictEqual(await readMeta("lazyTypes"), [PRODUCT]);
+      });
+
+      it("writes the set again when another tab wrote another one after this one read the store", async () => {
+        await seedWithProduct({lazyTypes: [PRODUCT]});
+        await Durability.open();
+        await Durability.load();
+        await writeMeta({lazyTypes: ["MyApp.Other"]});
+
+        Durability.restore(true);
+
+        assert.deepStrictEqual(
+          (await readAll("entities")).map(({id}) => id),
+          ["t1", "t2"],
+        );
+
+        assert.deepStrictEqual(await readMeta("lazyTypes"), [PRODUCT]);
+      });
+
+      // A tab of another bundle can have led the group before this one.
+      for (const cursor of ["place-1", "place-2"]) {
+        it(`has the tab that repairs the store start over, and writes nothing (place: ${cursor})`, async () => {
+          await seedWithProduct({write: "write-1"});
+          await Durability.open();
+          await Durability.load();
+
+          Durability.writeId = "write-1";
+
+          assert.isTrue(
+            await Durability.repair([taskRecord("t1", "Draft copy")], cursor),
+          );
+
+          assert.equal((await readAll("entities")).length, 3);
+          assert.isUndefined(await readMeta("lazyTypes"));
+          assert.equal(await readMeta("write"), "write-1");
+        });
+      }
+
+      it("writes the set when the store is cleared", async () => {
+        await seedWithProduct();
+        await Durability.open();
+        await Durability.load();
+
+        await Durability.clear();
+
+        assert.deepStrictEqual(await readAll("entities"), []);
+        assert.deepStrictEqual(await readMeta("lazyTypes"), [PRODUCT]);
+      });
+
+      // A write refused on a full disk would stop the storage.
+      it("writes nothing when the store says the set already", async () => {
+        await seedWithProduct({lazyTypes: [PRODUCT]});
+        await Durability.open();
+        await Durability.load();
+
+        const put = sinon.spy(FDBObjectStore.prototype, "put");
+
+        Durability.restore(true);
+        await readAll("entities");
+
+        sinon.assert.notCalled(put);
+      });
+
       it("keeps the rows it stored while lazy", async () => {
         await seedWithProduct({lazyTypes: [PRODUCT]});
         await Durability.open();

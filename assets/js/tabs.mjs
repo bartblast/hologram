@@ -963,16 +963,17 @@ export default class Tabs {
         //
         // Or it can name none, which this tab cannot tell from the tab that was leading having
         // cleared it to start over and closed before saying so. Whatever emptied it, the rows this
-        // tab holds are not what the store vouches for, and it starts over.
+        // tab holds are not what the store vouches for, and it starts over. So it does when the store says other
+        // lazy types than its bundle's.
         //
         // A stream the page opens while this decides is not served sync (see Tabs.takingLead): a
         // frame stored now would land on a store about to be cleared, with a place.
         Tabs.takingLead = true;
 
-        let placeless;
+        let startsOver;
 
         try {
-          placeless = await Durability.repair(
+          startsOver = await Durability.repair(
             LocalDatabase.records(LocalDatabase.vouchedRowKeys()),
             SyncStream.syncCursor,
             LocalDatabase.finalSeq(),
@@ -989,7 +990,7 @@ export default class Tabs {
           return;
         }
 
-        if (placeless) {
+        if (startsOver) {
           SyncStream.syncCursor = null;
           Tabs.#startOver();
         }
