@@ -1518,6 +1518,39 @@ defmodule Hologram.Test.DatabasesTest do
     end
   end
 
+  describe "a sandbox whose connection was lost in a query" do
+    @tag :capture_log
+    test "refuses what comes after, so nothing is committed", %{run: run, scratch: scratch} do
+      start_databases!(run, max_cases: 1)
+      first = lease_sandbox()
+
+      [[backend]] =
+        within(first, fn -> Connection.query!("SELECT pg_backend_pid()", []).rows end)
+
+      Postgrex.query!(scratch, "SELECT pg_terminate_backend($1)", [backend])
+
+      assert {:error, _error} = within(first, fn -> Connection.query("SELECT 1", []) end)
+
+      # A plain statement, since a write of an entity type starts with a savepoint, which fails on a
+      # connection in no transaction anyway.
+      create_table = fn -> Connection.query("CREATE TABLE left_behind (id integer)", []) end
+
+      assert within(first, fn ->
+               assert_raise MisuseError,
+                            ~r/^the test's database connection was lost/,
+                            create_table
+             end)
+
+      assert release(self()) == :ok
+
+      table_exists = fn ->
+        Connection.query!("SELECT to_regclass('left_behind') IS NOT NULL", []).rows
+      end
+
+      assert within(lease_sandbox(), table_exists) == [[false]]
+    end
+  end
+
   describe "a sandbox whose connection's owner crashed" do
     test "has ended", %{run: run} do
       databases = start_databases!(run, max_cases: 1)

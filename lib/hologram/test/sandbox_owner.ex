@@ -110,8 +110,7 @@ defmodule Hologram.Test.SandboxOwner do
   end
 
   # Rolls back what is checked in, in the proxy, which then has the connection to itself. A ROLLBACK the
-  # owner sends could find it in use, with no process using it anymore once it's checked in. And when a
-  # process lost the connection, the proxy would first wait for another one to send it on.
+  # owner sends could find it in use, with no process using it anymore once it's checked in.
   defp pre_checkin(:checkin, module, state) do
     case module.handle_rollback([], state) do
       {:ok, _result, new_state} -> {:ok, module, new_state}
@@ -119,6 +118,11 @@ defmodule Hologram.Test.SandboxOwner do
       {:disconnect, error, new_state} -> {:disconnect, error, module, new_state}
     end
   end
+
+  # A connection lost in a query takes the proxy with it, and the owner's connection is then gone for
+  # good. Otherwise the proxy would check out another one, in no transaction, and what the test writes
+  # next would be committed.
+  defp pre_checkin({:disconnect, error}, module, state), do: {:disconnect, error, module, state}
 
   defp pre_checkin(_operation, module, state), do: {:ok, module, state}
 
