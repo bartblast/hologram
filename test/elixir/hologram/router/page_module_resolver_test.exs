@@ -19,6 +19,30 @@ defmodule Hologram.Router.PageModuleResolverTest do
     setup_page_module_resolver(PageModuleResolverStub, false)
   end
 
+  # Error pages are defined inline rather than in file fixtures, because file fixtures would be error
+  # pages of the app the compile.hologram Mix task tests compile.
+  defmodule ErrorPage1 do
+    use Hologram.ErrorPage
+
+    status [403, 404]
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def template, do: ~HOLO""
+  end
+
+  defmodule ErrorPage2 do
+    use Hologram.ErrorPage
+
+    status :any
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def template, do: ~HOLO""
+  end
+
   # Replaces the stub's dump with the given module info PLT entries.
   defp write_dump(items) do
     plt = PLT.start(items: items)
@@ -33,7 +57,8 @@ defmodule Hologram.Router.PageModuleResolverTest do
   test "init/1" do
     assert init(nil) == {:ok, nil}
 
-    search_tree = :persistent_term.get(PageModuleResolverStub.persistent_term_key())
+    {search_tree, error_pages} =
+      :persistent_term.get(PageModuleResolverStub.persistent_term_key())
 
     assert %SearchTree.Node{
              value: nil,
@@ -44,6 +69,59 @@ defmodule Hologram.Router.PageModuleResolverTest do
                }
              }
            } = search_tree
+
+    assert error_pages == %{}
+  end
+
+  test "init/1 keeps error pages out of the search tree" do
+    write_dump([
+      {ErrorPage1, %{error_statuses: [403, 404], page?: true, route: nil}},
+      {ErrorPage2, %{error_statuses: :any, page?: true, route: nil}}
+    ])
+
+    init(nil)
+
+    assert :persistent_term.get(PageModuleResolverStub.persistent_term_key()) ==
+             {%SearchTree.Node{}, %{403 => ErrorPage1, 404 => ErrorPage1, :any => ErrorPage2}}
+  end
+
+  test "init/1 takes the error pages' statuses from the dump" do
+    write_dump([{ErrorPage1, %{error_statuses: [500], page?: true, route: nil}}])
+
+    init(nil)
+
+    assert resolve_error_page(500) == ErrorPage1
+    assert resolve_error_page(404) == nil
+  end
+
+  test "init/1 asks an error page for its statuses when the dump does not hold them" do
+    write_dump([{ErrorPage1, %{error_statuses: nil, page?: true, route: nil}}])
+
+    init(nil)
+
+    assert :persistent_term.get(PageModuleResolverStub.persistent_term_key()) ==
+             {%SearchTree.Node{}, %{403 => ErrorPage1, 404 => ErrorPage1}}
+  end
+
+  test "init/1 loads the error pages" do
+    # A routed page, which the dump presents as an error page: it has a BEAM to be loaded from.
+    write_dump([{Module1, %{error_statuses: [404], page?: true, route: nil}}])
+
+    :code.purge(Module1)
+    :code.delete(Module1)
+    refute :code.is_loaded(Module1)
+
+    init(nil)
+
+    assert :code.is_loaded(Module1)
+  end
+
+  test "init/1 skips an error page whose module cannot be loaded" do
+    write_dump([{Aaa.Bbb, %{error_statuses: [404], page?: true, route: nil}}])
+
+    init(nil)
+
+    assert resolve_error_page(404) == nil
   end
 
   test "init/1 routes the pages the dump holds, without asking the modules what they are" do
@@ -117,17 +195,28 @@ defmodule Hologram.Router.PageModuleResolverTest do
     key = PageModuleResolverStub.persistent_term_key()
     :persistent_term.put(key, :dummy_value)
 
+    write_dump([
+      {ErrorPage1, %{error_statuses: [403, 404], page?: true, route: nil}},
+      {Module1,
+       %{
+         error_statuses: nil,
+         page?: true,
+         route: "/hologram-test-fixtures-router-pagemoduleresolver-module1"
+       }}
+    ])
+
     reload()
 
-    assert %SearchTree.Node{
-             value: nil,
-             children: %{
-               "hologram-test-fixtures-router-pagemoduleresolver-module1" => %SearchTree.Node{
-                 value: Module1,
-                 children: %{}
-               }
-             }
-           } = :persistent_term.get(key)
+    search_tree = %SearchTree.Node{
+      children: %{
+        "hologram-test-fixtures-router-pagemoduleresolver-module1" => %SearchTree.Node{
+          value: Module1
+        }
+      }
+    }
+
+    assert :persistent_term.get(key) ==
+             {search_tree, %{403 => ErrorPage1, 404 => ErrorPage1}}
   end
 
   describe "resolve/2" do
@@ -144,6 +233,51 @@ defmodule Hologram.Router.PageModuleResolverTest do
     test "there is no matching route" do
       request_path = "/unknown-path"
       refute resolve(request_path)
+    end
+  end
+
+  describe "resolve_error_page/1" do
+    test "an error page names the status" do
+      write_dump([{ErrorPage1, %{error_statuses: [403, 404], page?: true, route: nil}}])
+      init(nil)
+
+      assert resolve_error_page(403) == ErrorPage1
+      assert resolve_error_page(404) == ErrorPage1
+    end
+
+    test "an error page names the status and another one names :any" do
+      write_dump([
+        {ErrorPage1, %{error_statuses: [403, 404], page?: true, route: nil}},
+        {ErrorPage2, %{error_statuses: :any, page?: true, route: nil}}
+      ])
+
+      init(nil)
+
+      assert resolve_error_page(404) == ErrorPage1
+    end
+
+    test "only an error page that names :any" do
+      write_dump([
+        {ErrorPage1, %{error_statuses: [403, 404], page?: true, route: nil}},
+        {ErrorPage2, %{error_statuses: :any, page?: true, route: nil}}
+      ])
+
+      init(nil)
+
+      assert resolve_error_page(500) == ErrorPage2
+    end
+
+    test "no error page names the status or :any" do
+      write_dump([{ErrorPage1, %{error_statuses: [403, 404], page?: true, route: nil}}])
+      init(nil)
+
+      assert resolve_error_page(500) == nil
+    end
+
+    test "there are no error pages" do
+      init(nil)
+
+      assert resolve_error_page(404) == nil
     end
   end
 

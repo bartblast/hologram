@@ -338,7 +338,7 @@ defmodule Hologram.ControllerTest do
         SearchTree.add_route(acc, page_module.__route__(), page_module)
       end)
 
-    :persistent_term.put(persistent_term_key, search_tree)
+    :persistent_term.put(persistent_term_key, {search_tree, %{}})
 
     on_exit(fn -> :persistent_term.erase(persistent_term_key) end)
 
