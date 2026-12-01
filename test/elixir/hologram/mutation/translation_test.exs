@@ -955,6 +955,8 @@ defmodule Hologram.Mutation.TranslationTest do
     assert info.left_out == %{}
   end
 
+  # A fill reads a row at rest, which is why it needs the database.
+  @tag :database
   test "leaves out the values of an old update whose fill reads a field gone since it doesn't carry" do
     ops = [
       add(:credit, :string,
@@ -1558,6 +1560,8 @@ defmodule Hologram.Mutation.TranslationTest do
     assert created["data"] == %{"level" => "low"}
   end
 
+  # A fill reads a row at rest, which is why it needs the database.
+  @tag :database
   test "lands an old create without an optional value whose fill reads a field of another row gone since" do
     model = Model.fold_op(@old_model, %{add(:title, :string, []) | entity: Label})
 
@@ -2055,6 +2059,8 @@ defmodule Hologram.Mutation.TranslationTest do
     assert created["data"] == %{"stage" => "a", "rank" => 0}
   end
 
+  # A fill reads a row at rest, which is why it needs the database.
+  @tag :database
   test "fills nothing through a reference a fill couldn't give an old create" do
     model =
       Enum.reduce(
@@ -2158,6 +2164,8 @@ defmodule Hologram.Mutation.TranslationTest do
     assert updated["data"] == %{"board_id" => nil, "board_title" => "a"}
   end
 
+  # A fill reads a row at rest, which is why it needs the database.
+  @tag :database
   test "lands an old create without a to-one its fill can't read, named as a required attribute" do
     model =
       Model.fold_op(@old_model, %{
