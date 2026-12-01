@@ -474,6 +474,7 @@ defmodule Hologram.Migration.Value.SQLTest do
 
       assert length(String.split(joins, "LEFT JOIN")) == 3
       assert joins =~ ~s|AS "$a0" ON "$a0".k = "$r0"."id" LEFT JOIN |
+      assert String.ends_with?(joins, ~s|AS "$a1" ON "$a1".k = "$r0"."id"|)
     end
 
     test "casts an enum of the source to the target's type" do
