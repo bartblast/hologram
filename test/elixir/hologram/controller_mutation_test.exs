@@ -455,7 +455,7 @@ defmodule Hologram.ControllerMutationTest do
       assert EntityOperations.get(Module20, row.id).count == 11
     end
 
-    test "answers a batch built against another model with no write" do
+    test "answers a batch built against a model the history can't place with no write" do
       raw = envelope([public_write(Entity.generate_id())], model_hash: "other")
 
       conn = post_batch(raw)

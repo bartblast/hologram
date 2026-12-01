@@ -1,0 +1,2848 @@
+defmodule Hologram.Mutation.TranslationTest do
+  use Hologram.Test.BasicCase, async: true
+
+  import Hologram.Mutation.Translation
+
+  alias Hologram.Auth.RoleGrant
+  alias Hologram.Entity
+  alias Hologram.Entity.Model
+  alias Hologram.Migration.Value
+  alias Hologram.Test.Fixtures.Policy.Module59, as: Task
+  alias Hologram.Test.Fixtures.Policy.Module60, as: Label
+
+  @grant_label "Hologram.Auth.RoleGrant"
+  @label "Hologram.Test.Fixtures.Policy.Module59"
+  @old_task Hologram.Test.Fixtures.Policy.OldTask
+  @old_task_label "Hologram.Test.Fixtures.Policy.OldTask"
+  @old_role Hologram.Test.Fixtures.Role.OldRole
+
+  # The model a batch was built against: a task with a `stage` and a `signed_by`, a `board` to-one,
+  # a `tags` to-many, a `state` enum and a `helper` role, a global role, and a type since renamed.
+  @old_model Model.fold(Model.empty(), [
+               %{op: :create_entity, entity: Label},
+               %{op: :create_entity, entity: Task},
+               %{op: :create_entity, entity: @old_task},
+               %{op: :add_attribute, entity: Task, name: :stage, type: :string, opts: []},
+               %{op: :add_attribute, entity: Task, name: :signed_by, type: :string, opts: []},
+               %{
+                 op: :add_attribute,
+                 entity: Task,
+                 name: :state,
+                 type: :enum,
+                 opts: [values: [:open, :shut]]
+               },
+               %{op: :add_attribute, entity: @old_task, name: :stage, type: :string, opts: []},
+               %{op: :add_relationship, entity: Task, name: :board, type: Label, opts: []},
+               %{op: :add_relationship, entity: Task, name: :tags, type: [Label], opts: []},
+               %{op: :add_role, entity: Task, name: :helper, opts: []},
+               %{op: :add_role, entity: @old_task, name: :helper, opts: []},
+               %{op: :add_role, role: @old_role, opts: []}
+             ])
+
+  # The steps from the old model, each with the model before and after it, and as a chunk of its own.
+  defp steps(ops, model \\ @old_model) do
+    {steps, _model} =
+      Enum.map_reduce(ops, model, fn op, pre_model ->
+        post_model = Model.fold_op(pre_model, op)
+
+        {{op, pre_model, post_model, post_model}, post_model}
+      end)
+
+    steps
+  end
+
+  defp translate(raw, steps), do: translate(raw, steps, nil)
+
+  defp batch(writes), do: %{"model_hash" => "0ld", "seq" => 1, "writes" => writes}
+
+  defp update(data, opts \\ []) do
+    %{
+      "op" => "update",
+      "type" => Keyword.get(opts, :type, @label),
+      "id" => Keyword.get(opts, :id, "1"),
+      "data" => data,
+      "based_on" => Keyword.get(opts, :based_on, %{}),
+      "deltas" => Keyword.get(opts, :deltas),
+      "stamp" => 5,
+      "was" => Keyword.get(opts, :was)
+    }
+  end
+
+  defp row_delete(based_on, opts \\ []) do
+    %{
+      "op" => "delete",
+      "type" => Keyword.get(opts, :type, @label),
+      "id" => "1",
+      "based_on" => based_on,
+      "stamp" => 5
+    }
+  end
+
+  @rename_stage %{op: :rename_attribute, entity: Task, from: :stage, to: :phase}
+
+  @rename_old_task %{
+    op: :rename_entity,
+    from: @old_task,
+    to: Hologram.Test.Fixtures.Policy.NewTask
+  }
+
+  # A grant as a browser sends it, under the id its labels derive.
+  defp grant(op, entity_type, role, opts \\ []) do
+    user_id = Entity.generate_id()
+    entity_id = Entity.generate_id()
+
+    %{
+      "op" => op,
+      "type" => @grant_label,
+      "id" =>
+        Keyword.get_lazy(opts, :id, fn ->
+          RoleGrant.derive_id_from_labels(user_id, entity_type, entity_id, role)
+        end),
+      "data" => %{
+        "entity_id" => entity_id,
+        "entity_type" => entity_type,
+        "role" => role,
+        "user_id" => user_id
+      },
+      "stamp" => 5
+    }
+  end
+
+  defp derived_id(%{"data" => data}) do
+    RoleGrant.derive_id_from_labels(
+      data["user_id"],
+      data["entity_type"],
+      data["entity_id"],
+      data["role"]
+    )
+  end
+
+  test "renames an attribute in a write's values, amounts and revisions" do
+    write = update(%{"stage" => "review"}, based_on: %{"stage" => 3}, deltas: %{"stage" => 1})
+
+    assert {:ok, %{"writes" => [translated]} = raw, info} =
+             translate(batch([write]), steps([@rename_stage]))
+
+    assert translated["data"] == %{"phase" => "review"}
+    assert translated["deltas"] == %{"phase" => 1}
+    assert translated["based_on"] == %{"phase" => 3}
+    assert translated["stamp"] == 5
+    assert raw["model_hash"] == "0ld"
+
+    assert info == %{
+             filled: %{},
+             holds: %{},
+             leads: %{},
+             left_out: %{},
+             names: %{"0" => %{"phase" => "stage"}},
+             positions: [0]
+           }
+  end
+
+  test "follows a chain of renames to the name the write spelled" do
+    ops = [@rename_stage, %{op: :rename_attribute, entity: Task, from: :phase, to: :step}]
+
+    assert {:ok, %{"writes" => [translated]}, info} =
+             translate(batch([update(%{"stage" => "x"})]), steps(ops))
+
+    assert translated["data"] == %{"step" => "x"}
+    assert info.names == %{"0" => %{"step" => "stage"}}
+  end
+
+  test "maps nothing for an attribute renamed and back" do
+    ops = [@rename_stage, %{op: :rename_attribute, entity: Task, from: :phase, to: :stage}]
+
+    assert {:ok, %{"writes" => [translated]}, info} =
+             translate(batch([update(%{"stage" => "x"})]), steps(ops))
+
+    assert translated["data"] == %{"stage" => "x"}
+    assert info.names == %{}
+  end
+
+  test "names a renamed field for a write of its type that doesn't carry it" do
+    assert {:ok, %{"writes" => [translated]}, info} =
+             translate(batch([update(%{"signed_by" => "ann"})]), steps([@rename_stage]))
+
+    assert translated["data"] == %{"signed_by" => "ann"}
+    assert info.names == %{"0" => %{"phase" => "stage"}}
+  end
+
+  test "leaves a write of another type alone" do
+    write = update(%{"stage" => "x"}, type: "Hologram.Test.Fixtures.Policy.Module60")
+
+    assert {:ok, %{"writes" => [^write]}, info} =
+             translate(batch([write]), steps([@rename_stage]))
+
+    assert info.names == %{}
+  end
+
+  test "leaves a write carrying both names as it came, for the parse to refuse" do
+    write = update(%{"stage" => "x", "phase" => "y"})
+
+    assert {:ok, %{"writes" => [^write]}, _info} =
+             translate(batch([write]), steps([@rename_stage]))
+  end
+
+  test "renames a to-one's reference field" do
+    op = %{op: :rename_relationship, entity: Task, from: :board, to: :project}
+    write = update(%{"board_id" => "7"}, based_on: %{"board_id" => 2})
+
+    assert {:ok, %{"writes" => [translated]}, info} = translate(batch([write]), steps([op]))
+
+    assert translated["data"] == %{"project_id" => "7"}
+    assert translated["based_on"] == %{"project_id" => 2}
+    assert info.names == %{"0" => %{"project" => "board", "project_id" => "board_id"}}
+  end
+
+  test "renames a to-many in the edges naming it" do
+    op = %{op: :rename_relationship, entity: Task, from: :tags, to: :labels}
+
+    edge = %{
+      "op" => "add_relationship",
+      "type" => @label,
+      "id" => "1",
+      "relationship" => "tags",
+      "target_id" => "2"
+    }
+
+    assert {:ok, %{"writes" => [translated]}, info} = translate(batch([edge]), steps([op]))
+
+    assert translated == %{edge | "relationship" => "labels"}
+    assert info.names == %{"0" => %{"labels" => "tags"}}
+  end
+
+  test "relabels a write of a renamed type and keeps what its fields were called" do
+    ops = [
+      %{op: :rename_attribute, entity: @old_task, from: :stage, to: :phase},
+      @rename_old_task
+    ]
+
+    write = update(%{"stage" => "x"}, type: @old_task_label)
+
+    assert {:ok, %{"writes" => [translated]}, info} = translate(batch([write]), steps(ops))
+
+    assert translated == %{
+             write
+             | "type" => "Hologram.Test.Fixtures.Policy.NewTask",
+               "data" => %{"phase" => "x"}
+           }
+
+    assert info.names == %{"0" => %{"phase" => "stage"}}
+  end
+
+  test "relabels every entry of a call of a renamed type, its marker kept" do
+    edge = %{
+      "op" => "add_relationship",
+      "type" => @old_task_label,
+      "id" => "1",
+      "relationship" => "tags",
+      "target_id" => "2",
+      "same_call" => true
+    }
+
+    writes = [update(%{"stage" => "x"}, type: @old_task_label), edge]
+
+    assert {:ok, %{"writes" => [first, second]}, %{positions: [0, 1]}} =
+             translate(batch(writes), steps([@rename_old_task]))
+
+    assert first["type"] == "Hologram.Test.Fixtures.Policy.NewTask"
+    assert second == %{edge | "type" => "Hologram.Test.Fixtures.Policy.NewTask"}
+  end
+
+  test "renames an enum value a write sets" do
+    op = %{op: :rename_enum_value, entity: Task, attribute: :state, from: :shut, to: :closed}
+
+    writes = [update(%{"state" => "shut"}), update(%{"state" => "open"})]
+
+    assert {:ok, %{"writes" => [renamed, kept]}, _info} = translate(batch(writes), steps([op]))
+
+    assert renamed["data"] == %{"state" => "closed"}
+    assert kept["data"] == %{"state" => "open"}
+  end
+
+  test "renames an enum value under the name the walk has reached" do
+    ops = [
+      %{op: :rename_attribute, entity: Task, from: :state, to: :status},
+      %{op: :rename_enum_value, entity: Task, attribute: :status, from: :shut, to: :closed}
+    ]
+
+    assert {:ok, %{"writes" => [translated]}, _info} =
+             translate(batch([update(%{"state" => "shut"})]), steps(ops))
+
+    assert translated["data"] == %{"status" => "closed"}
+  end
+
+  test "relabels a grant scoped to a renamed type and gives it the id its new labels derive" do
+    for op <- ["create", "delete"] do
+      write = grant(op, @old_task_label, "helper")
+
+      assert {:ok, %{"writes" => [translated]}, _info} =
+               translate(batch([write]), steps([@rename_old_task]))
+
+      assert translated["data"]["entity_type"] == "Hologram.Test.Fixtures.Policy.NewTask"
+      assert translated["id"] == derived_id(translated)
+      assert translated["id"] != write["id"]
+    end
+  end
+
+  test "relabels a grant of a renamed role of its own type only" do
+    op = %{op: :rename_role, entity: Task, from: :helper, to: :aide}
+
+    own = grant("create", @label, "helper")
+    other = grant("create", @old_task_label, "helper")
+
+    assert {:ok, %{"writes" => [relabeled, ^other]}, _info} =
+             translate(batch([own, other]), steps([op]))
+
+    assert relabeled["data"]["role"] == "aide"
+    assert relabeled["id"] == derived_id(relabeled)
+  end
+
+  test "relabels a grant of a renamed global role" do
+    op = %{op: :rename_role, from: @old_role, to: Hologram.Test.Fixtures.Role.Module1}
+
+    write = grant("create", @label, "Hologram.Test.Fixtures.Role.OldRole")
+
+    assert {:ok, %{"writes" => [translated]}, _info} = translate(batch([write]), steps([op]))
+
+    assert translated["data"]["role"] == "Hologram.Test.Fixtures.Role.Module1"
+    assert translated["id"] == derived_id(translated)
+  end
+
+  test "leaves a grant id its old labels don't derive, for the parse to refuse" do
+    write = grant("create", @old_task_label, "helper", id: Entity.generate_id())
+
+    assert {:ok, %{"writes" => [translated]}, _info} =
+             translate(batch([write]), steps([@rename_old_task]))
+
+    assert translated["data"]["entity_type"] == "Hologram.Test.Fixtures.Policy.NewTask"
+    assert translated["id"] == write["id"]
+  end
+
+  defp edge(op, opts \\ []) do
+    entry = %{
+      "op" => op,
+      "type" => Keyword.get(opts, :type, @label),
+      "id" => "1",
+      "relationship" => Keyword.get(opts, :relationship, "tags"),
+      "target_id" => "2"
+    }
+
+    if opts[:same_call], do: Map.put(entry, "same_call", true), else: entry
+  end
+
+  @delete_signed_by %{op: :delete_attribute, entity: Task, name: :signed_by}
+
+  test "leaves out a deleted attribute's value, amount and revision, as the write spelled them" do
+    ops = [
+      %{op: :rename_attribute, entity: Task, from: :signed_by, to: :signer},
+      %{@delete_signed_by | name: :signer}
+    ]
+
+    write =
+      update(%{"signed_by" => "ann", "stage" => "x"},
+        based_on: %{"signed_by" => 3, "stage" => 2},
+        deltas: %{"signed_by" => 1}
+      )
+
+    assert {:ok, %{"writes" => [translated]}, info} = translate(batch([write]), steps(ops))
+
+    assert translated["data"] == %{"stage" => "x"}
+    assert translated["deltas"] == %{}
+    assert translated["based_on"] == %{"stage" => 2}
+
+    assert info.left_out == %{"0" => %{"signed_by" => "ann", "$deltas" => %{"signed_by" => 1}}}
+    assert info.names == %{}
+  end
+
+  test "leaves out a deleted to-one's reference" do
+    op = %{op: :delete_relationship, entity: Task, name: :board}
+    write = update(%{"board_id" => "7", "stage" => "x"}, based_on: %{"board_id" => 2})
+
+    assert {:ok, %{"writes" => [translated]}, info} = translate(batch([write]), steps([op]))
+
+    assert translated["data"] == %{"stage" => "x"}
+    assert translated["based_on"] == %{}
+    assert info.left_out == %{"0" => %{"board_id" => "7"}}
+  end
+
+  test "drops an update left with nothing, and keeps the places of the writes after it" do
+    writes = [update(%{"signed_by" => "ann"}), update(%{"stage" => "x"})]
+
+    assert {:ok, %{"writes" => [translated]}, info} =
+             translate(batch(writes), steps([@delete_signed_by]))
+
+    assert translated["data"] == %{"stage" => "x"}
+    assert info.positions == [1]
+    assert info.left_out == %{"0" => %{"signed_by" => "ann"}}
+  end
+
+  test "drops an edge of a deleted to-many, leaving out the target a link would have added" do
+    op = %{op: :delete_relationship, entity: Task, name: :tags}
+
+    writes = [edge("add_relationship"), edge("delete_relationship"), update(%{"stage" => "x"})]
+
+    assert {:ok, %{"writes" => [_update]}, info} = translate(batch(writes), steps([op]))
+
+    assert info.positions == [2]
+    assert info.left_out == %{"0" => %{"tags" => "2"}}
+  end
+
+  test "opens a call whose leading write was dropped with the first of its writes left" do
+    writes = [
+      update(%{"signed_by" => "ann"}),
+      edge("add_relationship", same_call: true),
+      edge("delete_relationship", same_call: true),
+      update(%{"stage" => "x"})
+    ]
+
+    assert {:ok, %{"writes" => [first, second, _update]}, info} =
+             translate(batch(writes), steps([@delete_signed_by]))
+
+    refute Map.has_key?(first, "same_call")
+    assert second["same_call"] == true
+    assert info.positions == [1, 2, 3]
+    assert info.leads == %{0 => 0}
+  end
+
+  test "leaves a call marker with nothing before it for the parse to refuse" do
+    write = edge("add_relationship", same_call: true)
+
+    assert {:ok, %{"writes" => [^write]}, %{leads: leads}} =
+             translate(batch([write]), steps([@delete_signed_by]))
+
+    assert leads == %{}
+  end
+
+  test "drops a delete of a deleted type and refuses any other write of it" do
+    op = %{op: :delete_entity, entity: @old_task}
+    delete = %{"op" => "delete", "type" => @old_task_label, "id" => "1", "stamp" => 5}
+
+    assert {:ok, %{"writes" => [_update]}, %{positions: [1]}} =
+             translate(batch([delete, update(%{"stage" => "x"})]), steps([op]))
+
+    for write <- [
+          update(%{"stage" => "x"}, type: @old_task_label),
+          edge("add_relationship", type: @old_task_label)
+        ] do
+      assert translate(batch([delete, write]), steps([op])) == {:rejected, 1, :deleted_type}
+    end
+  end
+
+  test "refuses a write of a deleted type under the place its call starts at" do
+    op = %{op: :delete_entity, entity: @old_task}
+
+    writes = [
+      update(%{"stage" => "x"}),
+      edge("delete_relationship", type: @old_task_label),
+      edge("add_relationship", type: @old_task_label, same_call: true)
+    ]
+
+    assert translate(batch(writes), steps([op])) == {:rejected, 1, :deleted_type}
+  end
+
+  test "drops a revocation of a deleted type's role and refuses a grant of it" do
+    op = %{op: :delete_entity, entity: @old_task}
+
+    assert {:ok, %{"writes" => []}, _info} =
+             translate(batch([grant("delete", @old_task_label, "helper")]), steps([op]))
+
+    assert translate(batch([grant("create", @old_task_label, "helper")]), steps([op])) ==
+             {:rejected, 0, :deleted_role}
+  end
+
+  test "names nothing renamed for a type of a deleted type's name created after it" do
+    ops = [
+      %{op: :rename_attribute, entity: @old_task, from: :stage, to: :phase},
+      %{op: :delete_entity, entity: @old_task},
+      %{op: :rename_entity, from: Task, to: @old_task}
+    ]
+
+    write = update(%{"stage" => "x"})
+
+    assert {:ok, %{"writes" => [translated]}, info} = translate(batch([write]), steps(ops))
+
+    assert translated["type"] == @old_task_label
+    assert info.names == %{}
+  end
+
+  test "drops a revocation of a deleted role of its own type and refuses a grant of it" do
+    op = %{op: :delete_role, entity: Task, name: :helper}
+
+    other = grant("delete", @old_task_label, "helper")
+
+    assert {:ok, %{"writes" => [^other]}, %{positions: [1]}} =
+             translate(batch([grant("delete", @label, "helper"), other]), steps([op]))
+
+    assert translate(batch([other, grant("create", @label, "helper")]), steps([op])) ==
+             {:rejected, 1, :deleted_role}
+  end
+
+  test "drops a revocation of a deleted global role and refuses a grant of it" do
+    op = %{op: :delete_role, role: @old_role}
+    label = "Hologram.Test.Fixtures.Role.OldRole"
+
+    assert {:ok, %{"writes" => []}, _info} =
+             translate(batch([grant("delete", @label, label)]), steps([op]))
+
+    assert translate(batch([grant("create", @label, label)]), steps([op])) ==
+             {:rejected, 0, :deleted_role}
+  end
+
+  test "drops every revocation from before the grant store was emptied and refuses every grant" do
+    op = %{op: :delete_role_grants}
+
+    assert {:ok, %{"writes" => [_update]}, _info} =
+             translate(
+               batch([grant("delete", @label, "helper"), update(%{"stage" => "x"})]),
+               steps([op])
+             )
+
+    assert translate(batch([grant("create", @label, "helper")]), steps([op])) ==
+             {:rejected, 0, :deleted_role}
+  end
+
+  test "leaves out a value of an attribute made server-only since, as the write spelled it" do
+    ops = [
+      @rename_stage,
+      %{op: :change_attribute, entity: Task, name: :phase, changes: [server_only: true]}
+    ]
+
+    writes = [update(%{"stage" => "x", "signed_by" => "ann"}), update(%{"stage" => "y"})]
+
+    assert {:ok, %{"writes" => [translated]}, info} = translate(batch(writes), steps(ops))
+
+    assert translated["data"] == %{"signed_by" => "ann"}
+    assert info.positions == [0]
+    assert info.left_out == %{"0" => %{"stage" => "x"}, "1" => %{"stage" => "y"}}
+  end
+
+  test "takes the revision of an attribute made server-only since out of a delete" do
+    ops = [
+      @rename_stage,
+      %{op: :change_attribute, entity: Task, name: :phase, changes: [server_only: true]}
+    ]
+
+    delete = row_delete(%{"stage" => 3, "signed_by" => 4})
+
+    assert {:ok, %{"writes" => [translated]}, info} =
+             translate(batch([delete]), steps(ops))
+
+    assert translated == %{delete | "based_on" => %{"signed_by" => 4}}
+    assert info.positions == [0]
+    assert info.left_out == %{}
+  end
+
+  test "takes the revision of an attribute made server-only since, all a write names of it, out of it" do
+    ops = [%{op: :change_attribute, entity: Task, name: :stage, changes: [server_only: true]}]
+
+    update = update(%{"signed_by" => "ann"}, based_on: %{"stage" => 3, "signed_by" => 4})
+    create = %{update | "op" => "create"}
+
+    assert {:ok, %{"writes" => translated}, info} =
+             translate(batch([update, create]), steps(ops))
+
+    assert translated == [
+             %{update | "based_on" => %{"signed_by" => 4}},
+             %{create | "based_on" => %{"signed_by" => 4}}
+           ]
+
+    assert info.left_out == %{}
+  end
+
+  test "leaves the revision of an attribute server-only already at the batch's point for the parse" do
+    [_made_server_only | later] =
+      steps([
+        %{op: :change_attribute, entity: Task, name: :stage, changes: [server_only: true]},
+        %{op: :rename_attribute, entity: Task, from: :signed_by, to: :signer}
+      ])
+
+    delete = row_delete(%{"stage" => 3})
+    update = update(%{"state" => "open"}, based_on: %{"stage" => 3})
+
+    assert {:ok, %{"writes" => [^delete, ^update]}, %{left_out: left_out}} =
+             translate(batch([delete, update]), later)
+
+    assert left_out == %{}
+  end
+
+  test "leaves a value of an attribute server-only already at the batch's point for the parse" do
+    [_made_server_only | later] =
+      steps([
+        %{op: :change_attribute, entity: Task, name: :stage, changes: [server_only: true]},
+        %{op: :rename_attribute, entity: Task, from: :signed_by, to: :signer}
+      ])
+
+    write = update(%{"stage" => "x"})
+
+    assert {:ok, %{"writes" => [^write]}, %{left_out: left_out}} =
+             translate(batch([write]), later)
+
+    assert left_out == %{}
+  end
+
+  test "refuses the first write the batch sent, whichever step refuses it" do
+    ops = [
+      %{op: :delete_entity, entity: @old_task},
+      %{op: :delete_role, entity: Task, name: :helper}
+    ]
+
+    writes = [grant("create", @label, "helper"), update(%{"stage" => "x"}, type: @old_task_label)]
+
+    assert translate(batch(writes), steps(ops)) == {:rejected, 0, :deleted_role}
+  end
+
+  @job Hologram.Test.Fixtures.Job.Module1
+  @job_label "Hologram.Test.Fixtures.Job.Module1"
+
+  @job_attributes [
+    %{op: :add_attribute, entity: @job, name: :actor_id, type: :id, opts: [optional: true]},
+    %{op: :add_attribute, entity: @job, name: :attempt, type: :integer, opts: []},
+    %{op: :add_attribute, entity: @job, name: :error, type: :string, opts: [server_only: true]},
+    %{op: :add_attribute, entity: @job, name: :run_as_server, type: :boolean, opts: []},
+    %{op: :add_attribute, entity: @job, name: :scheduled_at, type: :datetime, opts: []}
+  ]
+
+  @job_status %{op: :add_attribute, entity: @job, name: :status, type: :string, opts: []}
+
+  test "leaves a job's own framework field from the batch's point for the parse" do
+    point =
+      Model.fold(Model.empty(), [
+        %{op: :create_entity, entity: @job},
+        @job_status | @job_attributes
+      ])
+
+    write = update(%{"status" => "done"}, type: @job_label)
+
+    assert {:ok, %{"writes" => [^write]}, %{left_out: left_out}} =
+             translate(batch([write]), steps([%{op: :delete_role_grants}], point))
+
+    assert left_out == %{}
+  end
+
+  test "leaves out a field of a type made a job since, which the framework now writes" do
+    point = Model.fold(Model.empty(), [%{op: :create_entity, entity: @job}, @job_status])
+    write = update(%{"status" => "done"}, type: @job_label)
+
+    assert {:ok, %{"writes" => []}, %{left_out: left_out}} =
+             translate(batch([write]), steps(@job_attributes, point))
+
+    assert left_out == %{"0" => %{"status" => "done"}}
+  end
+
+  test "takes the revision of a field the framework now writes out of a delete of a type made a job since" do
+    point = Model.fold(Model.empty(), [%{op: :create_entity, entity: @job}, @job_status])
+    delete = row_delete(%{"status" => 3}, type: @job_label)
+
+    assert {:ok, %{"writes" => [translated]}, info} =
+             translate(batch([delete]), steps(@job_attributes, point))
+
+    assert translated == %{delete | "based_on" => %{}}
+    assert info.left_out == %{}
+  end
+
+  defp retype(name, type, entity \\ Task),
+    do: %{op: :change_attribute, entity: entity, name: name, changes: [type: type]}
+
+  test "casts a value of a retyped attribute at its step, so the steps after it read the cast" do
+    ops = [retype(:stage, :integer), @rename_stage, %{retype(:phase, :float) | name: :phase}]
+
+    assert {:ok, %{"writes" => [translated]}, _info} =
+             translate(batch([update(%{"stage" => " 42 "})]), steps(ops))
+
+    assert translated["data"] == %{"phase" => 42.0}
+  end
+
+  test "casts an enum value to its label" do
+    assert {:ok, %{"writes" => [translated]}, _info} =
+             translate(batch([update(%{"state" => "shut"})]), steps([retype(:state, :string)]))
+
+    assert translated["data"] == %{"state" => "shut"}
+  end
+
+  test "refuses an enum value the attribute's values didn't hold" do
+    assert translate(batch([update(%{"state" => "gone"})]), steps([retype(:state, :string)])) ==
+             {:rejected, 0, %{state: [{:cast, :string}]}}
+  end
+
+  test "leaves out a value no cast took when a later step deletes its field" do
+    ops = [retype(:stage, :integer), %{op: :delete_attribute, entity: Task, name: :stage}]
+    writes = [update(%{"signed_by" => "ann"}), update(%{"stage" => "4x", "signed_by" => "bo"})]
+
+    assert {:ok, %{"writes" => [_first, translated]}, info} =
+             translate(batch(writes), steps(ops))
+
+    assert translated["data"] == %{"signed_by" => "bo"}
+    assert info.left_out == %{"1" => %{"stage" => "4x"}}
+  end
+
+  test "refuses a value no cast took when a field added since under its old name is deleted" do
+    ops = [
+      retype(:state, :string),
+      %{op: :rename_attribute, entity: Task, from: :state, to: :status},
+      %{op: :add_attribute, entity: Task, name: :state, type: :string, opts: []},
+      %{op: :delete_attribute, entity: Task, name: :state}
+    ]
+
+    assert translate(batch([update(%{"state" => "gone"})]), steps(ops)) ==
+             {:rejected, 0, %{state: [{:cast, :string}]}}
+  end
+
+  test "leaves a nil, and a write not carrying the retyped attribute, as they came" do
+    writes = [update(%{"stage" => nil}), update(%{"signed_by" => "ann"})]
+
+    assert {:ok, %{"writes" => ^writes}, _info} =
+             translate(batch(writes), steps([retype(:stage, :integer)]))
+  end
+
+  test "refuses a value the cast refuses, naming the field as the write spelled it" do
+    ops = [@rename_stage, retype(:phase, :integer)]
+    writes = [update(%{"signed_by" => "ann"}), update(%{"stage" => "4x"})]
+
+    assert translate(batch(writes), steps(ops)) == {:rejected, 1, %{stage: [{:cast, :integer}]}}
+  end
+
+  test "refuses a counter moved on an attribute no longer an integer" do
+    model =
+      Model.fold_op(@old_model, %{
+        op: :add_attribute,
+        entity: Task,
+        name: :tally,
+        type: :integer,
+        opts: []
+      })
+
+    write = update(%{"tally" => 3}, deltas: %{"tally" => 1})
+
+    assert translate(batch([write]), steps([retype(:tally, :float)], model)) ==
+             {:rejected, 0, %{tally: [{:counter, :float}]}}
+  end
+
+  test "refuses the first write the batch sent that a cast refuses, under the place its call starts at" do
+    call_entry =
+      %{"stage" => "x"}
+      |> update()
+      |> Map.put("same_call", true)
+
+    writes = [
+      update(%{"signed_by" => "ann"}),
+      call_entry,
+      update(%{"stage" => "y"})
+    ]
+
+    assert translate(batch(writes), steps([retype(:stage, :integer)])) ==
+             {:rejected, 0, %{stage: [{:cast, :integer}]}}
+  end
+
+  defp create(data, opts \\ []) do
+    %{
+      "op" => "create",
+      "type" => Keyword.get(opts, :type, @label),
+      "id" => Keyword.get(opts, :id, "1"),
+      "data" => data,
+      "stamp" => 5
+    }
+  end
+
+  defp link(relationship, target_id) do
+    %{
+      "op" => "add_relationship",
+      "type" => @label,
+      "id" => "1",
+      "relationship" => relationship,
+      "target_id" => target_id
+    }
+  end
+
+  defp joined_link(relationship, target_id) do
+    relationship
+    |> link(target_id)
+    |> Map.put("same_call", true)
+  end
+
+  defp add(name, type, opts),
+    do: %{op: :add_attribute, entity: Task, name: name, type: type, opts: opts, line: 1}
+
+  defp computed(term), do: %Value{term: term}
+
+  defp delete(name), do: %{op: :delete_attribute, entity: Task, name: name}
+
+  test "fills an old create with a constant backfill and leaves an old update as it came" do
+    writes = [create(%{"stage" => "a"}), update(%{"stage" => "b"})]
+    ops = [add(:tier, :string, backfill: "basic")]
+
+    assert {:ok, %{"writes" => [created, updated]}, info} = translate(batch(writes), steps(ops))
+
+    assert created["data"] == %{"stage" => "a", "tier" => "basic"}
+    assert updated == Enum.at(writes, 1)
+    assert info.left_out == %{}
+  end
+
+  test "fills an old create from its own values, as the model at the op names them" do
+    ops = [
+      @rename_stage,
+      add(:title, :string, backfill: computed({:concat, [name: [:phase], value: "!"]}))
+    ]
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"stage" => "draft"})]), steps(ops))
+
+    assert created["data"] == %{"phase" => "draft", "title" => "draft!"}
+  end
+
+  test "fills an old create with what an Elixir fn backfill returns" do
+    ops = [add(:title, :string, backfill: computed({:function, String, :upcase, [:stage]}))]
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"stage" => "draft"})]), steps(ops))
+
+    assert created["data"]["title"] == "DRAFT"
+  end
+
+  test "refuses an old create whose fill raises" do
+    ops = [add(:size, :integer, backfill: computed({:function, String, :to_integer, [:stage]}))]
+
+    assert translate(batch([create(%{"stage" => "many"})]), steps(ops)) ==
+             {:rejected, 0, :unfillable}
+  end
+
+  test "lands an old create whose fill raised when a later one gives it the required field" do
+    size = add(:size, :integer, backfill: computed({:function, String, :to_integer, [:stage]}))
+    rename = %{op: :rename_attribute, entity: Task, from: :size, to: :weight}
+
+    change = fn name, changes ->
+      %{op: :change_attribute, entity: Task, line: 1, name: name, changes: changes}
+    end
+
+    required_again = fn name ->
+      [
+        change.(name, optional: true),
+        change.(name, optional: false, backfill: 7)
+      ]
+    end
+
+    write = create(%{"stage" => "many"})
+
+    for {field, ops} <- [
+          {"size", [size | required_again.(:size)]},
+          {"weight", [size, rename | required_again.(:weight)]}
+        ] do
+      assert {:ok, %{"writes" => [created]}, _info} = translate(batch([write]), steps(ops))
+
+      assert created["data"] == %{"stage" => "many", field => 7}
+    end
+
+    # Filled again for nothing, it still lacks the field.
+    failed = change.(:size, optional: false, backfill: size.opts[:backfill])
+    ops = [size, change.(:size, optional: true), failed]
+
+    assert translate(batch([write]), steps(ops)) == {:rejected, 0, :unfillable}
+  end
+
+  test "refuses a batch for its first write, whether a fill or a deleted type refuses it" do
+    ops = [
+      add(:size, :integer, backfill: computed({:function, String, :to_integer, [:stage]})),
+      %{op: :delete_entity, entity: Label}
+    ]
+
+    task = create(%{"stage" => "many"})
+    label = create_label(%{}, "9")
+
+    assert translate(batch([task, label]), steps(ops, titled_model())) ==
+             {:rejected, 0, :unfillable}
+
+    assert translate(batch([label, task]), steps(ops, titled_model())) ==
+             {:rejected, 0, :deleted_type}
+  end
+
+  test "fills an old create with the declared default of a required attribute added since" do
+    ops = [
+      add(:level, :integer, default: 3),
+      add(:rank, :integer, default: 1, optional: true),
+      add(:mood, :enum, values: [:calm, :busy], default: :calm)
+    ]
+
+    assert {:ok, %{"writes" => [created]}, _info} = translate(batch([create(%{})]), steps(ops))
+
+    assert created["data"] == %{"level" => 3, "mood" => "calm"}
+  end
+
+  test "fills a nil an old create or update sets an attribute made required since to" do
+    model = Model.fold_op(@old_model, add(:memo, :string, optional: true))
+
+    tighten = %{
+      op: :change_attribute,
+      entity: Task,
+      line: 1,
+      name: :memo,
+      changes: [optional: false, backfill: computed({:name, [:stage]})]
+    }
+
+    writes = [
+      create(%{"stage" => "a", "memo" => nil}),
+      update(%{"stage" => "b", "memo" => nil}, id: "2", based_on: %{"memo" => 2}),
+      update(%{"stage" => "c"}, id: "3"),
+      create(%{"stage" => "d", "memo" => "kept"}, id: "4")
+    ]
+
+    assert {:ok, %{"writes" => [created, updated, untouched, kept]}, _info} =
+             translate(batch(writes), steps([tighten], model))
+
+    assert created["data"]["memo"] == "a"
+    assert updated["data"]["memo"] == "b"
+    assert updated["based_on"] == %{"memo" => 2}
+    assert untouched == Enum.at(writes, 2)
+    assert kept == Enum.at(writes, 3)
+  end
+
+  test "counts the links the batch adds to an old create for a count of its own to-many" do
+    ops = [add(:tag_count, :integer, backfill: computed({:count, {:relationship, [:tags]}}))]
+
+    writes = [
+      create(%{}),
+      create_label(%{}, "7"),
+      create_label(%{}, "8"),
+      create_label(%{}, "9"),
+      link("tags", "7"),
+      link("tags", "8"),
+      link("board", "9")
+    ]
+
+    assert {:ok, %{"writes" => [created | _writes]}, _info} = translate(batch(writes), steps(ops))
+
+    assert created["data"]["tag_count"] == 2
+  end
+
+  test "splits an old update of a field deleted since into the fields filled from it" do
+    part = fn position ->
+      computed({:at, {:split, {:name, [:stage]}, {:value, " "}}, {:value, position}})
+    end
+
+    ops = [
+      add(:first, :string, backfill: part.(0)),
+      add(:last, :string, backfill: part.(1)),
+      delete(:stage)
+    ]
+
+    writes = [
+      update(%{"stage" => "Ada Lovelace"}, based_on: %{"stage" => 3}),
+      update(%{"signed_by" => "ann"})
+    ]
+
+    assert {:ok, %{"writes" => [split, untouched]}, info} = translate(batch(writes), steps(ops))
+
+    assert split["data"] == %{"first" => "Ada", "last" => "Lovelace"}
+    assert split["based_on"] == %{}
+    assert split["stamp"] == 5
+    assert untouched["data"] == %{"signed_by" => "ann"}
+    assert info.left_out == %{}
+  end
+
+  test "merges an old update of the fields deleted since into the field filled from them" do
+    ops = [
+      add(:credit, :string,
+        backfill: computed({:concat, [name: [:stage], value: " by ", name: [:signed_by]]})
+      ),
+      delete(:stage),
+      delete(:signed_by)
+    ]
+
+    writes = [update(%{"stage" => "draft", "signed_by" => "ann"})]
+
+    assert {:ok, %{"writes" => [merged]}, info} = translate(batch(writes), steps(ops))
+
+    assert merged["data"] == %{"credit" => "draft by ann"}
+    assert info.left_out == %{}
+  end
+
+  # A fill reads a row at rest, which is why it needs the database.
+  @tag :database
+  test "leaves out the values of an old update whose fill reads a field gone since it doesn't carry" do
+    ops = [
+      add(:credit, :string,
+        backfill: computed({:concat, [name: [:stage], value: " by ", name: [:signed_by]]})
+      ),
+      delete(:stage),
+      delete(:signed_by)
+    ]
+
+    assert {:ok, %{"writes" => []}, info} =
+             translate(batch([update(%{"stage" => "draft"})]), steps(ops))
+
+    assert info.left_out == %{"0" => %{"stage" => "draft"}}
+  end
+
+  @label_type "Hologram.Test.Fixtures.Policy.Module60"
+
+  # The old model with a label `title` and `size`, which the steps can take away.
+  defp titled_model(ops \\ []) do
+    Enum.reduce(
+      [
+        %{add(:title, :string, []) | entity: Label},
+        %{add(:size, :integer, []) | entity: Label}
+        | ops
+      ],
+      @old_model,
+      &Model.fold_op(&2, &1)
+    )
+  end
+
+  defp create_label(data, id), do: create(data, type: @label_type, id: id)
+
+  defp update_label(data, id, opts \\ []),
+    do: update(data, Keyword.merge(opts, type: @label_type, id: id))
+
+  defp delete_entry(type, id), do: %{"op" => "delete", "type" => type, "id" => id, "stamp" => 6}
+
+  # The values the first of the given writes has once the given term filled `copy`, with the label's
+  # `title` and `size` deleted after it.
+  defp copied(term, type, writes, opts \\ []) do
+    before = Keyword.get(opts, :before, [])
+
+    ops = [
+      add(:copy, type, optional: true, backfill: computed(term)),
+      %{delete(:title) | entity: Label},
+      %{delete(:size) | entity: Label}
+    ]
+
+    model = titled_model(Keyword.get(opts, :model, []))
+
+    assert {:ok, %{"writes" => [filled | _rest]}, _info} =
+             translate(batch(writes), steps(Enum.concat(before, ops), model))
+
+    filled["data"]
+  end
+
+  test "fills an old create from a row the batch creates, as the whole batch leaves it" do
+    term = {:name, [:board, :title]}
+    task = create(%{"board_id" => "9"})
+    board = create_label(%{"title" => "new"}, "9")
+
+    assert copied(term, :string, [task, board])["copy"] == "new"
+
+    updates = [update_label(%{"title" => "later"}, "9"), update_label(%{"size" => 2}, "9")]
+
+    assert copied(term, :string, [task, board | updates])["copy"] == "later"
+  end
+
+  test "fills an old create from the amounts a batch moves a row it creates by" do
+    term = {:coalesce, [name: [:board, :size], value: 0]}
+
+    size = fn writes ->
+      copied(term, :integer, [create(%{"board_id" => "9"}) | writes])["copy"]
+    end
+
+    move = fn amount -> update_label(%{}, "9", deltas: %{"size" => amount}) end
+
+    assert size.([create_label(%{"size" => 2}, "9"), move.(3), move.(-1)]) == 4
+
+    assert size.([create_label(%{"size" => 2}, "9"), move.("9007199254740993")]) ==
+             "9007199254740995"
+
+    assert size.([create_label(%{}, "9"), move.(3)]) == 0
+    assert size.([create_label(%{}, "9"), move.(3), update_label(%{"size" => 7}, "9")]) == 7
+  end
+
+  test "fills no old create from an amount no cast took, until the batch sets the field" do
+    ops = [
+      %{op: :change_attribute, entity: Label, name: :size, changes: [type: :string]},
+      add(:copy, :string, backfill: computed({:name, [:board, :size]})),
+      %{delete(:size) | entity: Label}
+    ]
+
+    writes = [
+      create(%{"board_id" => "9"}),
+      create_label(%{"size" => 2}, "9"),
+      update_label(%{}, "9", deltas: %{"size" => 1})
+    ]
+
+    assert translate(batch(writes), steps(ops, titled_model())) == {:rejected, 0, :unfillable}
+
+    set = update_label(%{"size" => 7}, "9")
+
+    assert {:ok, %{"writes" => [filled | _rest]}, _info} =
+             translate(batch(Enum.concat(writes, [set])), steps(ops, titled_model()))
+
+    assert filled["data"]["copy"] == "7"
+  end
+
+  test "fills an old create from a later write of a row the batch creates before it" do
+    ops = [add(:copy, :string, backfill: computed({:name, [:board, :title]}))]
+
+    writes = [
+      create_label(%{"title" => "new"}, "9"),
+      create(%{"board_id" => "9"}),
+      update_label(%{"title" => "later"}, "9")
+    ]
+
+    assert {:ok, %{"writes" => [_board, task, _update]}, _info} =
+             translate(batch(writes), steps(ops, titled_model()))
+
+    assert task["data"]["copy"] == "later"
+  end
+
+  test "fills an old create with nil from what the batch gives no value of a row it creates" do
+    assert copied({:coalesce, [name: [:board, :title], value: "none"]}, :string, [
+             create(%{"board_id" => "9"}),
+             create_label(%{"size" => 1}, "9")
+           ])["copy"] == "none"
+  end
+
+  test "fills an old create from its own later values in the batch" do
+    assert copied({:concat, [name: [:stage], name: [:signed_by]]}, :string, [
+             create(%{"stage" => "a", "signed_by" => "ann"}),
+             update(%{"stage" => "b"})
+           ])["copy"] == "bann"
+  end
+
+  test "fills an old create through references of rows the batch creates, as it leaves them" do
+    parent = %{op: :add_relationship, entity: Label, name: :parent, type: Label, opts: []}
+
+    assert copied(
+             {:name, [:board, :parent, :title]},
+             :string,
+             [
+               create(%{"board_id" => "8"}),
+               create_label(%{"parent_id" => "7"}, "8"),
+               create_label(%{"title" => "first"}, "7"),
+               create_label(%{"title" => "second"}, "9"),
+               update_label(%{"parent_id" => "9"}, "8")
+             ],
+             model: [parent]
+           )["copy"] == "second"
+  end
+
+  test "fills an old create from a row the batch creates under names and types it had at the fill" do
+    before = [
+      %{op: :rename_attribute, entity: Label, from: :title, to: :heading},
+      %{op: :change_attribute, entity: Label, name: :size, changes: [type: :string]}
+    ]
+
+    ops = [
+      add(:copy, :string,
+        optional: true,
+        backfill: computed({:concat, [name: [:board, :heading], name: [:board, :size]]})
+      ),
+      %{op: :change_attribute, entity: Label, name: :size, changes: [type: :integer]},
+      %{op: :rename_attribute, entity: Label, from: :heading, to: :caption}
+    ]
+
+    writes = [create(%{"board_id" => "9"}), create_label(%{"title" => "new", "size" => 3}, "9")]
+
+    assert {:ok, %{"writes" => [task, board]}, _info} =
+             translate(batch(writes), steps(Enum.concat(before, ops), titled_model()))
+
+    assert task["data"]["copy"] == "new3"
+    assert board["data"] == %{"caption" => "new", "size" => 3}
+  end
+
+  test "fills an old create from a row the batch creates of a type renamed before the fill" do
+    new_label = Hologram.Test.Fixtures.Policy.RenamedLabel
+
+    ops = [
+      %{op: :rename_entity, from: Label, to: new_label},
+      add(:copy, :string, optional: true, backfill: computed({:name, [:board, :title]}))
+    ]
+
+    writes = [create(%{"board_id" => "9"}), create_label(%{"title" => "new"}, "9")]
+
+    assert {:ok, %{"writes" => [task, _board]}, _info} =
+             translate(batch(writes), steps(ops, titled_model()))
+
+    assert task["data"]["copy"] == "new"
+  end
+
+  test "fills an old create as a row of the batch was before the op, which retypes it" do
+    tighten = %{
+      op: :change_attribute,
+      entity: Task,
+      line: 1,
+      name: :memo,
+      changes: [
+        type: :integer,
+        optional: false,
+        backfill: computed({:count, {:referencing, Task, :parent}})
+      ]
+    }
+
+    parent = %{op: :add_relationship, entity: Task, name: :parent, type: Task, opts: []}
+    model = titled_model([add(:memo, :string, optional: true), parent])
+
+    writes = [
+      create(%{"memo" => nil}),
+      create(%{"memo" => "4", "parent_id" => "1"}, id: "2")
+    ]
+
+    assert {:ok, %{"writes" => [filled, cast]}, _info} =
+             translate(batch(writes), steps([tighten], model))
+
+    assert filled["data"]["memo"] == 1
+    assert cast["data"]["memo"] == 4
+  end
+
+  test "fills no old create from a row the batch deletes" do
+    ops = [add(:copy, :string, backfill: computed({:name, [:board, :title]}))]
+
+    writes = [
+      create_label(%{"title" => "new"}, "9"),
+      create(%{"board_id" => "9"}),
+      delete_entry(@label_type, "9")
+    ]
+
+    assert translate(batch(writes), steps(ops, titled_model())) == {:rejected, 1, :unfillable}
+  end
+
+  test "fills an old create from a row the batch deletes and creates again" do
+    assert copied({:coalesce, [name: [:board, :title], value: "none"]}, :string, [
+             create(%{"board_id" => "9"}),
+             create_label(%{"title" => "first"}, "9"),
+             delete_entry(@label_type, "9"),
+             create_label(%{"size" => 1}, "9")
+           ])["copy"] == "none"
+  end
+
+  test "fills an old create the batch deletes from what it and the rows deleted with it were" do
+    assert copied({:name, [:board, :title]}, :string, [
+             create(%{"board_id" => "9"}),
+             create_label(%{"title" => "new"}, "9"),
+             delete_entry(@label, "1"),
+             delete_entry(@label_type, "9")
+           ])["copy"] == "new"
+  end
+
+  test "fills no old create from a value of another row of the batch no cast took" do
+    model = titled_model()
+
+    ops = [
+      %{op: :change_attribute, entity: Label, name: :title, changes: [type: :integer]},
+      add(:copy, :integer, optional: true, backfill: computed({:name, [:board, :title]})),
+      %{delete(:title) | entity: Label}
+    ]
+
+    writes = [create(%{"board_id" => "9"}), create_label(%{"title" => "many"}, "9")]
+
+    assert {:ok, %{"writes" => [task, _board]}, _info} =
+             translate(batch(writes), steps(ops, model))
+
+    assert task["data"] == %{"board_id" => "9"}
+  end
+
+  test "leaves an old create whose fill reads a malformed value of another row for the parse" do
+    ops = [
+      add(:copy, :integer, backfill: computed({:name, [:board, :size]})),
+      %{delete(:size) | entity: Label}
+    ]
+
+    for data <- [%{"size" => "x"}, nil, []] do
+      writes = [create(%{"board_id" => "9"}), create_label(data, "9"), %{"op" => "create"}, nil]
+
+      assert {:ok, %{"writes" => _writes}, _info} =
+               translate(batch(writes), steps(ops, titled_model()))
+    end
+  end
+
+  test "leaves an old create whose fill reads a malformed amount of the batch for the parse" do
+    ops = [
+      add(:copy, :integer, backfill: computed({:name, [:board, :size]})),
+      %{delete(:size) | entity: Label}
+    ]
+
+    for amount <- [nil, "x", 1.5, true, []] do
+      writes = [
+        create(%{"board_id" => "9"}),
+        create_label(%{"size" => 2}, "9"),
+        update_label(%{"title" => "kept"}, "9", deltas: %{"size" => amount})
+      ]
+
+      assert {:ok, %{"writes" => [task | _writes]}, _info} =
+               translate(batch(writes), steps(ops, titled_model()))
+
+      assert task["data"] == %{"board_id" => "9"}
+    end
+  end
+
+  test "merges an old update of a row the batch creates from the values it was created with" do
+    ops = [
+      add(:credit, :string,
+        optional: true,
+        backfill: computed({:concat, [name: [:stage], value: " by ", name: [:signed_by]]})
+      ),
+      delete(:stage),
+      delete(:signed_by)
+    ]
+
+    writes = [
+      create(%{"stage" => "draft", "signed_by" => "ann"}),
+      update(%{"stage" => "final"})
+    ]
+
+    assert {:ok, %{"writes" => [created, updated]}, info} = translate(batch(writes), steps(ops))
+
+    assert created["data"] == %{"credit" => "final by ann"}
+    assert updated["data"] == %{"credit" => "final by ann"}
+    assert info.left_out == %{}
+  end
+
+  test "counts the rows of the batch pointing at the row an old create makes" do
+    parent = %{op: :add_relationship, entity: Task, name: :parent, type: Task, opts: []}
+    term = {:count, {:referencing, Task, :parent}}
+
+    child = fn id, parent_id -> create(%{"parent_id" => parent_id}, id: id) end
+
+    writes = [
+      create(%{}),
+      child.("2", "1"),
+      child.("3", "1"),
+      child.("4", "9"),
+      child.("5", "1"),
+      child.("6", "1"),
+      child.("7", "9"),
+      update(%{"parent_id" => "9"}, id: "5"),
+      delete_entry(@label, "6"),
+      update(%{"parent_id" => "1"}, id: "7")
+    ]
+
+    assert copied(term, :integer, writes, model: [parent])["copy"] == 3
+  end
+
+  test "ranks what the rows of the batch pointing at the row an old create makes hold" do
+    parent = %{op: :add_relationship, entity: Task, name: :parent, type: Task, opts: []}
+    term = {:most_common, {:referencing, Task, :parent}, :stage}
+
+    writes = [
+      create(%{}),
+      create(%{"parent_id" => "1", "stage" => "a"}, id: "2"),
+      create(%{"parent_id" => "1", "stage" => "b"}, id: "3"),
+      create(%{"parent_id" => "1", "stage" => "b"}, id: "4")
+    ]
+
+    assert copied(term, :string, writes, model: [parent])["copy"] == "b"
+  end
+
+  test "ranks what the rows of the batch an old create is linked to hold, without the deleted ones" do
+    term = {:most_common, {:relationship, [:tags]}, :title}
+
+    writes = [
+      create(%{}),
+      link("tags", "7"),
+      link("tags", "8"),
+      link("tags", "9"),
+      create_label(%{"title" => "a"}, "7"),
+      create_label(%{"title" => "b"}, "8"),
+      create_label(%{"title" => "a"}, "9"),
+      update_label(%{"title" => "c"}, "9")
+    ]
+
+    assert copied(term, :string, writes)["copy"] == "a"
+
+    deletes = [delete_entry(@label_type, "7")]
+
+    assert copied(term, :string, Enum.concat(writes, deletes))["copy"] == "b"
+
+    assert copied({:count, {:relationship, [:tags]}}, :integer, Enum.concat(writes, deletes))[
+             "copy"
+           ] == 2
+  end
+
+  test "fills a nil an old create sets an attribute made required since to with its declared default" do
+    model = Model.fold_op(@old_model, add(:memo, :string, optional: true))
+
+    tighten = %{
+      op: :change_attribute,
+      entity: Task,
+      line: 1,
+      name: :memo,
+      changes: [optional: false, default: "none"]
+    }
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"memo" => nil})]), steps([tighten], model))
+
+    assert created["data"]["memo"] == "none"
+  end
+
+  test "counts only the links the batch leaves on an old create" do
+    ops = [add(:tag_count, :integer, backfill: computed({:count, {:relationship, [:tags]}}))]
+    unlink = %{link("tags", "7") | "op" => "delete_relationship"}
+
+    writes = [
+      create(%{}),
+      create_label(%{}, "7"),
+      create_label(%{}, "8"),
+      link("tags", "7"),
+      link("tags", "8"),
+      unlink
+    ]
+
+    assert {:ok, %{"writes" => [created | _writes]}, _info} = translate(batch(writes), steps(ops))
+
+    assert created["data"]["tag_count"] == 1
+  end
+
+  test "answers nothing for a field filled on an old create and deleted since" do
+    ops = [add(:copy, :string, backfill: computed({:name, [:stage]})), delete(:copy)]
+
+    assert {:ok, %{"writes" => [created]}, info} =
+             translate(batch([create(%{"stage" => "a"})]), steps(ops))
+
+    assert created["data"] == %{"stage" => "a"}
+    assert info.left_out == %{}
+  end
+
+  test "answers the value an old create sent under a name a filled field took since" do
+    ops = [
+      @rename_stage,
+      add(:stage, :string, backfill: "x"),
+      %{delete(:phase) | name: :phase}
+    ]
+
+    assert {:ok, %{"writes" => [created]}, info} =
+             translate(batch([create(%{"stage" => "draft"})]), steps(ops))
+
+    assert created["data"] == %{"stage" => "x"}
+    assert info.left_out == %{"0" => %{"stage" => "draft"}}
+  end
+
+  test "refuses an old create whose Elixir fn backfill returns what the field can't hold" do
+    ops = [add(:due, :date, backfill: computed({:function, String, :upcase, [:stage]}))]
+
+    assert translate(batch([create(%{"stage" => "soon"})]), steps(ops)) ==
+             {:rejected, 0, :unfillable}
+  end
+
+  test "leaves out the values of an old update whose split raises" do
+    ops = [
+      add(:size, :integer, backfill: computed({:function, String, :to_integer, [:stage]})),
+      delete(:stage)
+    ]
+
+    assert {:ok, %{"writes" => []}, info} =
+             translate(batch([update(%{"stage" => "many"})]), steps(ops))
+
+    assert info.left_out == %{"0" => %{"stage" => "many"}}
+  end
+
+  # The steps as one chunk of their file.
+  defp one_chunk(steps) do
+    {_op, _pre_model, chunk_model, _chunk_model} = List.last(steps)
+
+    Enum.map(steps, &put_elem(&1, 3, chunk_model))
+  end
+
+  defp change_level(changes),
+    do: %{op: :change_attribute, entity: Task, name: :level, changes: changes}
+
+  test "fills an old create with the default an attribute's chunk of its file leaves it" do
+    ops = [add(:level, :integer, default: 3), change_level(default: 7)]
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{})]), one_chunk(steps(ops)))
+
+    assert created["data"] == %{"level" => 7}
+  end
+
+  test "fills no default of an attribute its chunk of the file leaves optional or unique" do
+    for changes <- [[optional: true], [unique: true]] do
+      ops = [add(:level, :integer, default: 3), change_level(changes)]
+
+      assert {:ok, %{"writes" => [created]}, _info} =
+               translate(batch([create(%{})]), one_chunk(steps(ops)))
+
+      assert created["data"] == %{}
+    end
+  end
+
+  test "fills an old create with the default its chunk leaves an attribute it adds and retypes" do
+    chunk =
+      steps([
+        add(:level, :integer, default: 3),
+        change_level(type: :string, default: "8")
+      ])
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{})]), one_chunk(chunk))
+
+    assert created["data"] == %{"level" => "8"}
+
+    # A chunk after it casts the value.
+    {_op, _pre_model, retyped, _chunk_model} = List.last(chunk)
+
+    steps = one_chunk(chunk) ++ steps([change_level(type: :integer, default: 1)], retyped)
+
+    assert {:ok, %{"writes" => [cast]}, _info} = translate(batch([create(%{})]), steps)
+    assert cast["data"] == %{"level" => 8}
+  end
+
+  test "casts a value once per chunk, from the type at its start to the one it leaves" do
+    write = update(%{"stage" => "007", "signed_by" => "1.5"})
+
+    chunk = [
+      retype(:stage, :integer),
+      retype(:signed_by, :integer),
+      retype(:stage, :string),
+      retype(:signed_by, :float)
+    ]
+
+    assert {:ok, %{"writes" => [translated]}, _info} =
+             translate(batch([write]), one_chunk(steps(chunk)))
+
+    assert translated["data"] == %{"stage" => "007", "signed_by" => 1.5}
+
+    # Each op a chunk of its own casts it at each.
+    assert {:ok, %{"writes" => [translated]}, _info} =
+             translate(
+               batch([update(%{"stage" => "007"})]),
+               steps([retype(:stage, :integer), retype(:stage, :string)])
+             )
+
+    assert translated["data"] == %{"stage" => "7"}
+  end
+
+  test "casts a nil filled between two type changes of its chunk to the type the chunk leaves" do
+    chunk = [
+      retype(:stage, :integer),
+      %{op: :change_attribute, entity: Task, line: 1, name: :stage, changes: [optional: true]},
+      %{
+        op: :change_attribute,
+        entity: Task,
+        line: 1,
+        name: :stage,
+        changes: [optional: false, default: 7]
+      },
+      retype(:stage, :string)
+    ]
+
+    assert {:ok, %{"writes" => [translated]}, _info} =
+             translate(batch([update(%{"stage" => nil})]), one_chunk(steps(chunk)))
+
+    assert translated["data"] == %{"stage" => "7"}
+  end
+
+  test "moves a counter its chunk leaves an integer" do
+    tally = %{op: :add_attribute, entity: Task, name: :tally, type: :integer, opts: []}
+    write = update(%{"tally" => 3}, deltas: %{"tally" => 1})
+
+    chunk =
+      steps([retype(:tally, :float), retype(:tally, :integer)], Model.fold_op(@old_model, tally))
+
+    assert {:ok, %{"writes" => [^write]}, _info} = translate(batch([write]), one_chunk(chunk))
+  end
+
+  test "casts a value of an attribute deleted and added again under its name after a cast in the chunk" do
+    change = fn changes ->
+      %{op: :change_attribute, entity: Task, line: 1, name: :stage, changes: changes}
+    end
+
+    chunk = [
+      retype(:stage, :integer),
+      delete(:stage),
+      add(:stage, :integer, optional: true),
+      change.(optional: false, default: 5),
+      change.(type: :string, optional: true, default: nil)
+    ]
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"stage" => "007"})]), one_chunk(steps(chunk)))
+
+    assert created["data"] == %{"stage" => "5"}
+  end
+
+  test "casts no default filled in the type its chunk leaves, retyped away from and back in the chunk" do
+    ops = [
+      add(:level, :string, default: "low"),
+      change_level(type: :integer, default: 1),
+      change_level(type: :string, default: "low")
+    ]
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{})]), one_chunk(steps(ops)))
+
+    assert created["data"] == %{"level" => "low"}
+  end
+
+  # A fill reads a row at rest, which is why it needs the database.
+  @tag :database
+  test "lands an old create without an optional value whose fill reads a field of another row gone since" do
+    model = Model.fold_op(@old_model, %{add(:title, :string, []) | entity: Label})
+
+    ops = [
+      add(:board_title, :string, optional: true, backfill: computed({:name, [:board, :title]})),
+      %{delete(:title) | entity: Label},
+      %{op: :delete_relationship, entity: Task, name: :board}
+    ]
+
+    write = create(%{"board_id" => "9", "stage" => "a"})
+
+    assert {:ok, %{"writes" => [created]}, info} =
+             translate(batch([write]), steps(ops, model))
+
+    assert created["data"] == %{"stage" => "a"}
+    assert info.left_out == %{"0" => %{"board_id" => "9"}}
+  end
+
+  test "fills an old create holding no reference whose fill reads a field through it gone since" do
+    model = Model.fold_op(@old_model, %{add(:title, :string, []) | entity: Label})
+
+    ops = [
+      add(:board_title, :string,
+        backfill: computed({:coalesce, [name: [:board, :title], name: [:stage]]})
+      ),
+      %{delete(:title) | entity: Label}
+    ]
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"stage" => "a"})]), steps(ops, model))
+
+    assert created["data"]["board_title"] == "a"
+  end
+
+  test "lands an old create without an optional value whose fill raises" do
+    ops = [
+      add(:size, :integer,
+        optional: true,
+        backfill: computed({:function, String, :to_integer, [:stage]})
+      ),
+      delete(:stage)
+    ]
+
+    write = create(%{"stage" => "many", "signed_by" => "ann"})
+
+    assert {:ok, %{"writes" => [created]}, info} = translate(batch([write]), steps(ops))
+
+    assert created["data"] == %{"signed_by" => "ann"}
+    assert info.left_out == %{"0" => %{"stage" => "many"}}
+  end
+
+  test "refuses an old create whose fill raises only for a member required then and now" do
+    size = fn opts ->
+      add(:size, :integer, [
+        {:backfill, computed({:function, String, :to_integer, [:stage]})} | opts
+      ])
+    end
+
+    change = fn name, changes ->
+      %{op: :change_attribute, entity: Task, name: name, changes: changes}
+    end
+
+    rename = %{op: :rename_attribute, entity: Task, from: :size, to: :weight}
+
+    for ops <- [
+          [size.([]), rename, change.(:weight, optional: true)],
+          [size.(optional: true), change.(:size, optional: false)],
+          [size.([]), rename, delete(:weight)]
+        ] do
+      assert {:ok, %{"writes" => [created]}, _info} =
+               translate(batch([create(%{"stage" => "many"})]), steps(ops))
+
+      assert created["data"] == %{"stage" => "many"}
+    end
+
+    assert translate(batch([create(%{"stage" => "many"})]), steps([size.([]), rename])) ==
+             {:rejected, 0, :unfillable}
+  end
+
+  test "fills no old update from a reference widened since, all it carries" do
+    ops = [
+      add(:board_copy, :id, optional: true, backfill: computed({:name, [:board_id]})),
+      widen(:board),
+      %{op: :rename_relationship, entity: Task, from: :board, to: :boards}
+    ]
+
+    assert {:ok, %{"writes" => [link]}, info} =
+             translate(batch([update(%{"board_id" => "9"})]), steps(ops))
+
+    assert link == link("boards", "9")
+    assert info.left_out == %{}
+  end
+
+  # The fixture has no server-only attribute, so each is made one by the model alone.
+  defp server_only(name, type, opts), do: add(name, type, [{:server_only, true} | opts])
+
+  test "fills a server-only field of an old create for the later fills, and takes it from the write" do
+    ops = [
+      server_only(:score, :integer, default: 3),
+      server_only(:code, :string, backfill: computed({:concat, [name: [:stage], value: "!"]})),
+      add(:note, :string, backfill: computed({:concat, [name: [:code], value: "?"]}))
+    ]
+
+    assert {:ok, %{"writes" => [created]}, info} =
+             translate(batch([create(%{"stage" => "a"})]), steps(ops))
+
+    assert created["data"] == %{"note" => "a!?", "stage" => "a"}
+    assert info.left_out == %{}
+  end
+
+  test "says which fields a fill gave an old write and what each of its fields holds of it" do
+    both = computed({:concat, [name: [:stage], name: [:signed_by]]})
+    ops = [add(:note, :string, backfill: both), delete(:stage)]
+
+    write = update(%{"signed_by" => "b", "stage" => "a"})
+
+    assert {:ok, _raw, info} = translate(batch([write]), steps(ops))
+    assert info.filled == %{"0" => ["note"]}
+
+    assert info.holds == %{
+             "0" => %{"note" => ["signed_by", "stage"], "signed_by" => ["signed_by"]}
+           }
+  end
+
+  test "says a field of an old write holds nothing a link of the write holds" do
+    linked = computed({:function, Path, :join, [:stage, :board_id]})
+    ops = [add(:note, :string, backfill: linked), delete(:stage), widen(:board)]
+
+    write = update(%{"board_id" => "9", "stage" => "a"})
+
+    assert {:ok, _raw, info} = translate(batch([write]), steps(ops))
+    assert info.holds == %{"0" => %{"note" => ["stage"]}}
+  end
+
+  test "takes a field added since for no field an old write sent under its name" do
+    both = computed({:concat, [name: [:phase], name: [:signed_by]]})
+    ops = [@rename_stage, add(:stage, :string, backfill: both), delete(:signed_by)]
+
+    write = update(%{"signed_by" => "b", "stage" => "a"})
+
+    assert {:ok, %{"writes" => [updated]}, info} = translate(batch([write]), steps(ops))
+
+    assert updated["data"] == %{"phase" => "a", "stage" => "ab"}
+    assert info.filled == %{"0" => ["stage"]}
+    assert info.holds == %{"0" => %{"phase" => ["stage"], "stage" => ["signed_by", "stage"]}}
+  end
+
+  test "reads no links of another row of an old batch that came of a hidden reference" do
+    add_to_one = fn name, type, opts ->
+      %{op: :add_relationship, entity: Task, line: 1, name: name, type: type, opts: opts}
+    end
+
+    # The first task's `owner` is what its hidden `code` says.
+    model = Model.fold_op(@old_model, add_to_one.(:peer, Task, optional: true))
+    source = computed({:function, Function, :identity, [:code]})
+
+    ops = fn code_opts ->
+      [
+        add(:code, :string, code_opts),
+        add_to_one.(:owner, Label, optional: true, backfill: source),
+        widen(:owner),
+        add(:total, :integer,
+          optional: true,
+          backfill: computed({:count, {:relationship, [:peer, :owner]}})
+        )
+      ]
+    end
+
+    writes = [
+      create(%{"stage" => "9"}, id: "1"),
+      create(%{"peer_id" => "1"}, id: "2"),
+      create(%{}, id: "9", type: inspect(Label))
+    ]
+
+    total = fn code_opts ->
+      assert {:ok, %{"writes" => written}, _info} =
+               translate(batch(writes), steps(ops.(code_opts), model))
+
+      Enum.find_value(written, fn write ->
+        write["op"] == "create" and write["id"] == "2" and write["data"]["total"]
+      end)
+    end
+
+    for backfill <- ["9", computed({:concat, [name: [:stage], value: ""]})] do
+      assert total.(backfill: backfill) == 1
+      assert total.(backfill: backfill, server_only: true) == nil
+    end
+  end
+
+  test "leaves a sender's own value of a server-only field for the parse" do
+    write = create(%{"score" => 9, "stage" => "a"})
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([write]), steps([server_only(:score, :integer, default: 3)]))
+
+    assert created["data"] == %{"score" => 9, "stage" => "a"}
+  end
+
+  test "leaves out a field deleted since that only a server-only field was filled from" do
+    ops = [
+      server_only(:code, :string, backfill: computed({:concat, [name: [:stage], value: "!"]})),
+      delete(:stage)
+    ]
+
+    writes = [create(%{"stage" => "a"}), update(%{"stage" => "b"})]
+
+    assert {:ok, %{"writes" => [created]}, info} = translate(batch(writes), steps(ops))
+
+    assert created["data"] == %{}
+    assert info.left_out == %{"0" => %{"stage" => "a"}, "1" => %{"stage" => "b"}}
+  end
+
+  test "fills a server-only field of an old update for the later fills, and takes it from the write" do
+    ops = [
+      server_only(:code, :string, backfill: computed({:concat, [name: [:stage], value: "!"]})),
+      add(:note, :string, backfill: computed({:concat, [name: [:code], name: [:stage]]})),
+      %{op: :rename_attribute, entity: Task, from: :code, to: :key},
+      delete(:stage)
+    ]
+
+    assert {:ok, %{"writes" => [updated]}, info} =
+             translate(batch([update(%{"stage" => "a"})]), steps(ops))
+
+    assert updated["data"] == %{"note" => "a!a"}
+    assert info.left_out == %{}
+  end
+
+  test "takes a filled field made server-only since, under the name it has now" do
+    ops = [
+      add(:code, :string, backfill: "x"),
+      %{op: :rename_attribute, entity: Task, from: :code, to: :key},
+      %{op: :change_attribute, entity: Task, name: :key, changes: [server_only: true]}
+    ]
+
+    assert {:ok, %{"writes" => [created]}, info} =
+             translate(batch([create(%{"stage" => "a"})]), steps(ops))
+
+    assert created["data"] == %{"stage" => "a"}
+    assert info.left_out == %{}
+  end
+
+  test "fills a field an old update has a value of one made server-only since for" do
+    ops = [
+      add(:note, :string, backfill: computed({:concat, [name: [:stage], value: "!"]})),
+      %{op: :change_attribute, entity: Task, name: :stage, changes: [server_only: true]}
+    ]
+
+    assert {:ok, %{"writes" => [updated]}, info} =
+             translate(batch([update(%{"stage" => "a"})]), steps(ops))
+
+    assert updated["data"] == %{"note" => "a!"}
+    assert info.left_out == %{}
+  end
+
+  test "fills a field an old update has a value of one the framework now writes for" do
+    point = Model.fold(Model.empty(), [%{op: :create_entity, entity: @job}, @job_status])
+
+    note = %{
+      add(:note, :string, backfill: computed({:concat, [name: [:status], value: "!"]}))
+      | entity: @job
+    }
+
+    write = update(%{"status" => "done"}, type: @job_label)
+
+    assert {:ok, %{"writes" => [updated]}, info} =
+             translate(batch([write]), steps([note | @job_attributes], point))
+
+    assert updated["data"] == %{"note" => "done!"}
+    assert info.left_out == %{}
+  end
+
+  test "leaves out what an old update carried once every field filled from it is gone" do
+    copy = add(:copy, :string, backfill: computed({:name, [:stage]}))
+
+    chain = [
+      copy,
+      delete(:stage),
+      server_only(:code, :string, backfill: computed({:name, [:copy]})),
+      delete(:copy)
+    ]
+
+    renamed = [
+      copy,
+      delete(:stage),
+      %{op: :rename_attribute, entity: Task, from: :copy, to: :draft},
+      delete(:draft)
+    ]
+
+    for ops <- [[copy, delete(:stage), delete(:copy)], chain, renamed] do
+      assert {:ok, %{"writes" => []}, info} =
+               translate(batch([update(%{"stage" => "a"})]), steps(ops))
+
+      assert info.left_out == %{"0" => %{"stage" => "a"}}
+    end
+  end
+
+  test "leaves out nothing of what a field filled through one gone since holds" do
+    ops = [
+      add(:copy, :string, backfill: computed({:name, [:stage]})),
+      delete(:stage),
+      %{op: :rename_attribute, entity: Task, from: :copy, to: :draft},
+      add(:note, :string, backfill: computed({:name, [:draft]})),
+      delete(:draft),
+      %{op: :rename_attribute, entity: Task, from: :note, to: :body}
+    ]
+
+    assert {:ok, %{"writes" => [updated]}, info} =
+             translate(batch([update(%{"stage" => "a"})]), steps(ops))
+
+    assert updated["data"] == %{"body" => "a"}
+    assert info.left_out == %{}
+  end
+
+  test "lands an old create whose server-only fill no cast takes or raises" do
+    size = fn opts, source ->
+      server_only(:size, :string, [{:backfill, computed(source)} | opts])
+    end
+
+    for ops <- [
+          [size.([], {:name, [:stage]}), retype(:size, :integer)],
+          [size.([default: "x"], {:function, String, :to_integer, [:stage]})]
+        ] do
+      assert {:ok, %{"writes" => [created]}, _info} =
+               translate(batch([create(%{"stage" => "many"})]), steps(ops))
+
+      assert created["data"] == %{"stage" => "many"}
+    end
+  end
+
+  test "runs the fills that don't read a value no cast took" do
+    server_only_size = [
+      server_only(:size, :string, backfill: computed({:name, [:stage]})),
+      retype(:size, :integer),
+      add(:title, :string, backfill: computed({:name, [:stage]})),
+      delete(:stage)
+    ]
+
+    assert {:ok, %{"writes" => [created]}, info} =
+             translate(batch([create(%{"stage" => "abc"})]), steps(server_only_size))
+
+    assert created["data"] == %{"title" => "abc"}
+    assert info.left_out == %{}
+
+    sent_stage = [
+      retype(:stage, :integer),
+      add(:title, :string, backfill: computed({:name, [:signed_by]})),
+      delete(:stage)
+    ]
+
+    write = create(%{"signed_by" => "ann", "stage" => "abc"})
+
+    assert {:ok, %{"writes" => [created]}, info} =
+             translate(batch([write]), steps(sent_stage))
+
+    assert created["data"] == %{"signed_by" => "ann", "title" => "ann"}
+    assert info.left_out == %{"0" => %{"stage" => "abc"}}
+  end
+
+  @size_or_zero {:coalesce, [name: [:size], value: 0]}
+
+  # A fill of the `rank` of an old create from `size`, or a fallback.
+  defp rank(opts), do: add(:rank, :integer, [{:backfill, computed(@size_or_zero)} | opts])
+
+  # The `size` of an old create whose fill raises.
+  defp failed_size(opts \\ []) do
+    add(
+      :size,
+      :integer,
+      [{:backfill, computed({:function, String, :to_integer, [:stage]})}] ++
+        Keyword.put_new(opts, :optional, true)
+    )
+  end
+
+  test "fills nothing from a value no cast took" do
+    uncast = [
+      server_only(:size, :string, backfill: computed({:name, [:stage]})),
+      retype(:size, :integer)
+    ]
+
+    write = create(%{"stage" => "abc"})
+
+    for term <- [{:name, [:size]}, @size_or_zero] do
+      rank = fn opts -> add(:rank, :integer, [{:backfill, computed(term)} | opts]) end
+
+      assert translate(batch([write]), steps(Enum.concat(uncast, [rank.([])]))) ==
+               {:rejected, 0, :unfillable}
+
+      assert {:ok, %{"writes" => [created]}, _info} =
+               translate(batch([write]), steps(Enum.concat(uncast, [rank.(optional: true)])))
+
+      assert created["data"] == %{"stage" => "abc"}
+    end
+
+    # A value the sender sent.
+    ops = [
+      @rename_stage,
+      retype(:phase, :integer),
+      add(:rank, :integer, optional: true, backfill: computed({:name, [:phase]})),
+      delete(:phase)
+    ]
+
+    assert {:ok, %{"writes" => [created]}, info} = translate(batch([write]), steps(ops))
+
+    assert created["data"] == %{}
+    assert info.left_out == %{"0" => %{"stage" => "abc"}}
+  end
+
+  test "fills from a field added since under the name of one holding a value no cast took" do
+    ops = [
+      retype(:stage, :integer),
+      @rename_stage,
+      add(:stage, :string, backfill: "x"),
+      add(:title, :string, backfill: computed({:name, [:stage]})),
+      delete(:phase)
+    ]
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"stage" => "abc"})]), steps(ops))
+
+    assert created["data"] == %{"stage" => "x", "title" => "x"}
+  end
+
+  test "fills nothing from a field a fill couldn't give an old create" do
+    write = create(%{"stage" => "many"})
+
+    rename = %{op: :rename_attribute, entity: Task, from: :size, to: :mass}
+    back = %{op: :rename_attribute, entity: Task, from: :mass, to: :size}
+
+    middle = [
+      add(:middle, :integer, optional: true, backfill: computed({:name, [:size]})),
+      delete(:size),
+      %{op: :rename_attribute, entity: Task, from: :middle, to: :size}
+    ]
+
+    for failed <- [
+          [failed_size()],
+          [failed_size(optional: false, server_only: true)],
+          [failed_size(), rename, back],
+          [failed_size() | middle]
+        ] do
+      assert translate(batch([write]), steps(Enum.concat(failed, [rank([])]))) ==
+               {:rejected, 0, :unfillable}
+
+      assert {:ok, %{"writes" => [created]}, _info} =
+               translate(batch([write]), steps(Enum.concat(failed, [rank(optional: true)])))
+
+      assert created["data"] == %{"stage" => "many"}
+    end
+  end
+
+  test "fills from a field once a fill couldn't give it and a later step does, or another takes its name" do
+    tighten = %{
+      op: :change_attribute,
+      entity: Task,
+      name: :size,
+      changes: [optional: false, default: 3]
+    }
+
+    read = add(:copy, :integer, backfill: computed({:name, [:size]}))
+    write = create(%{"stage" => "many"})
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([write]), steps([failed_size(), tighten, read]))
+
+    assert created["data"] == %{"copy" => 3, "size" => 3, "stage" => "many"}
+
+    ops = [failed_size(), delete(:size), add(:size, :integer, optional: true), rank([])]
+
+    assert {:ok, %{"writes" => [created]}, _info} = translate(batch([write]), steps(ops))
+    assert created["data"] == %{"stage" => "many", "rank" => 0}
+  end
+
+  # A backfill giving nothing.
+  @doc false
+  @spec no_size(String.t()) :: nil
+  def no_size(_stage), do: nil
+
+  test "fills the fallback for a field filled with nil, or not filled" do
+    filled =
+      add(:size, :integer,
+        optional: true,
+        backfill: computed({:function, __MODULE__, :no_size, [:stage]})
+      )
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"stage" => "a"})]), steps([filled, rank([])]))
+
+    assert created["data"] == %{"size" => nil, "stage" => "a", "rank" => 0}
+
+    unfilled = add(:size, :integer, optional: true)
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"stage" => "a"})]), steps([unfilled, rank([])]))
+
+    assert created["data"] == %{"stage" => "a", "rank" => 0}
+  end
+
+  # A fill reads a row at rest, which is why it needs the database.
+  @tag :database
+  test "fills nothing through a reference a fill couldn't give an old create" do
+    model =
+      Enum.reduce(
+        [
+          %{op: :add_relationship, entity: Label, name: :parent, type: Label, opts: []},
+          %{add(:title, :string, []) | entity: Label}
+        ],
+        @old_model,
+        &Model.fold_op(&2, &1)
+      )
+
+    failed = %{
+      op: :add_relationship,
+      entity: Task,
+      line: 1,
+      name: :owner,
+      type: Label,
+      opts: [optional: true, backfill: computed({:name, [:board, :parent_id]})]
+    }
+
+    gone = %{op: :delete_relationship, entity: Label, name: :parent}
+
+    rename = fn from, to ->
+      %{op: :rename_relationship, entity: Task, from: from, to: to}
+    end
+
+    through = fn name ->
+      {:coalesce, [name: [name, :title], value: "none"]}
+    end
+
+    reads = fn {type, term}, opts -> add(:note, type, [{:backfill, computed(term)} | opts]) end
+
+    for {ops, read} <- [
+          {[failed], {:string, through.(:owner)}},
+          {[failed], {:id, {:coalesce, [name: [:owner_id], name: [:board_id]]}}},
+          {[failed, rename.(:owner, :keeper)], {:string, through.(:keeper)}},
+          {[failed, widen(:owner)], {:integer, {:count, {:relationship, [:owner]}}}},
+          {[failed, widen(:owner), rename.(:owner, :keepers)],
+           {:integer, {:count, {:relationship, [:keepers]}}}}
+        ] do
+      write = create(%{"board_id" => "9"})
+
+      assert translate(batch([write]), steps(ops ++ [reads.(read, []), gone], model)) ==
+               {:rejected, 0, :unfillable}
+
+      assert {:ok, %{"writes" => [created]}, _info} =
+               translate(
+                 batch([write]),
+                 steps(ops ++ [reads.(read, optional: true), gone], model)
+               )
+
+      assert created["data"] == %{"board_id" => "9"}
+    end
+  end
+
+  test "keeps a sender's value under the name a filled field was renamed to, beside a link" do
+    ops = [
+      widen(:board),
+      add(:code, :string, backfill: "x"),
+      %{op: :rename_attribute, entity: Task, from: :code, to: :key},
+      %{op: :change_attribute, entity: Task, name: :key, changes: [server_only: true]}
+    ]
+
+    write = create(%{"board_id" => "9", "key" => "mine"})
+
+    assert {:ok, %{"writes" => [created, _link]}, _info} = translate(batch([write]), steps(ops))
+    assert created["data"]["key"] == "mine"
+  end
+
+  test "takes a filled field the framework writes since" do
+    point = Model.fold(Model.empty(), [%{op: :create_entity, entity: @job}])
+    status = %{@job_status | opts: [default: "new"]}
+
+    assert {:ok, %{"writes" => [created]}, info} =
+             translate(
+               batch([create(%{}, type: @job_label)]),
+               steps([status | @job_attributes], point)
+             )
+
+    assert created["data"] == %{}
+    assert info.left_out == %{}
+  end
+
+  test "fills an old update holding no reference whose fill reads a field through it gone since" do
+    model = Model.fold_op(@old_model, %{add(:title, :string, []) | entity: Label})
+
+    ops = [
+      add(:board_title, :string,
+        backfill: computed({:coalesce, [name: [:board, :title], name: [:stage]]})
+      ),
+      %{delete(:title) | entity: Label},
+      delete(:stage)
+    ]
+
+    assert {:ok, %{"writes" => [updated]}, _info} =
+             translate(
+               batch([update(%{"board_id" => nil, "stage" => "a"})]),
+               steps(ops, model)
+             )
+
+    assert updated["data"] == %{"board_id" => nil, "board_title" => "a"}
+  end
+
+  # A fill reads a row at rest, which is why it needs the database.
+  @tag :database
+  test "lands an old create without a to-one its fill can't read, named as a required attribute" do
+    model =
+      Model.fold_op(@old_model, %{
+        op: :add_relationship,
+        entity: Label,
+        name: :parent,
+        type: Label,
+        opts: []
+      })
+
+    ops = [
+      %{
+        op: :add_relationship,
+        entity: Task,
+        line: 1,
+        name: :stage,
+        type: Label,
+        opts: [optional: true, backfill: computed({:name, [:board, :parent_id]})]
+      },
+      %{op: :rename_attribute, entity: Task, from: :stage, to: :phase},
+      %{op: :delete_relationship, entity: Label, name: :parent}
+    ]
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(
+               batch([create(%{"board_id" => "9", "stage" => "a"})]),
+               steps(ops, model)
+             )
+
+    assert created["data"] == %{"board_id" => "9", "phase" => "a"}
+  end
+
+  defp widen(name, target \\ Label), do: change_relationship(name, type: [target])
+
+  defp change_relationship(name, changes),
+    do: %{op: :change_relationship, entity: Task, name: name, changes: changes}
+
+  test "turns an old create setting a to-one widened since into the create and a link" do
+    writes = [create(%{"board_id" => "7", "stage" => "a"}), update(%{"stage" => "b"})]
+
+    assert {:ok, %{"writes" => [created, link, updated]}, info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert created == create(%{"stage" => "a"})
+    assert link == link("board", "7")
+    assert updated == Enum.at(writes, 1)
+
+    assert info == %{
+             filled: %{},
+             holds: %{},
+             leads: %{},
+             left_out: %{},
+             names: %{
+               "0" => %{"board" => "board_id"},
+               "1" => %{"board" => "board_id"}
+             },
+             positions: [0, 0, 1]
+           }
+  end
+
+  test "turns an old update setting a to-one widened since into the update and a link of its call" do
+    writes = [
+      update(%{"board_id" => "7", "stage" => "a"}, based_on: %{"board_id" => 2, "stage" => 3}),
+      edge("add_relationship", same_call: true)
+    ]
+
+    assert {:ok, %{"writes" => [updated, link, follower]}, info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert updated["data"] == %{"stage" => "a"}
+    assert updated["based_on"] == %{"stage" => 3}
+    assert link == joined_link("board", "7")
+    assert follower == Enum.at(writes, 1)
+    assert info.positions == [0, 0, 1]
+    assert info.left_out == %{}
+  end
+
+  test "turns an old update setting only a to-one widened since into the link alone" do
+    writes = [
+      update(%{"stage" => "a"}),
+      update(%{"board_id" => "7"}),
+      edge("add_relationship", same_call: true)
+    ]
+
+    assert {:ok, %{"writes" => [_updated, link, follower]}, info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert link == link("board", "7")
+    assert follower == Enum.at(writes, 2)
+    assert info.positions == [0, 1, 2]
+    assert info.leads == %{}
+    assert info.left_out == %{}
+  end
+
+  test "keeps the update of a link whose amounts still move" do
+    write = update(%{"board_id" => "7"}, deltas: %{"tally" => 1})
+
+    assert {:ok, %{"writes" => [updated, link]}, _info} =
+             translate(batch([write]), steps([widen(:board)]))
+
+    assert updated["deltas"] == %{"tally" => 1}
+    assert link["same_call"] == true
+  end
+
+  test "drops an old update emptied by a later step, its link opening the call" do
+    write = update(%{"board_id" => "7", "stage" => "a"})
+
+    assert {:ok, %{"writes" => [link]}, info} =
+             translate(batch([write]), steps([widen(:board), delete(:stage)]))
+
+    assert link == link("board", "7")
+    assert info.positions == [0]
+    assert info.left_out == %{"0" => %{"stage" => "a"}}
+  end
+
+  test "turns an old update setting only two to-ones widened since into the links of one call" do
+    board_2 = %{op: :add_relationship, entity: Task, name: :board_2, type: Label, opts: []}
+    model = Model.fold_op(@old_model, board_2)
+    write = update(%{"board_id" => "7", "board_2_id" => "8"})
+
+    assert {:ok, %{"writes" => [first, second]}, info} =
+             translate(batch([write]), steps([widen(:board), widen(:board_2)], model))
+
+    assert first == link("board_2", "8")
+    assert second == joined_link("board", "7")
+    assert info.positions == [0, 0]
+  end
+
+  test "leaves out the nil an old write sets a to-one widened since to" do
+    writes = [
+      create(%{"board_id" => nil, "stage" => "a"}),
+      update(%{"board_id" => nil, "stage" => "b"}),
+      update(%{"board_id" => nil}, based_on: %{"board_id" => 2})
+    ]
+
+    assert {:ok, %{"writes" => [created, updated]}, info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert created["data"] == %{"stage" => "a"}
+    assert updated["data"] == %{"stage" => "b"}
+    assert info.positions == [0, 1]
+
+    assert info.left_out == %{"1" => %{"board_id" => nil}, "2" => %{"board_id" => nil}}
+  end
+
+  test "leaves out no nil an old create sent of a deleted or withheld field" do
+    ops = [
+      @rename_stage,
+      delete(:phase),
+      %{
+        op: :change_attribute,
+        entity: Task,
+        name: :signed_by,
+        changes: [server_only: true]
+      }
+    ]
+
+    writes = [
+      create(%{"signed_by" => nil, "stage" => nil}),
+      create(%{"signed_by" => "ann", "stage" => nil}),
+      update(%{"signed_by" => nil, "stage" => nil, "state" => "open"})
+    ]
+
+    assert {:ok, %{"writes" => [created, _created, updated]}, info} =
+             translate(batch(writes), steps(ops))
+
+    assert created["data"] == %{}
+    assert updated["data"] == %{"state" => "open"}
+
+    assert info.left_out == %{
+             "1" => %{"signed_by" => "ann"},
+             "2" => %{"signed_by" => nil, "stage" => nil}
+           }
+  end
+
+  test "judges the nil an old create sent by the value it sent, not by what a fill made of it" do
+    ops = [
+      %{
+        op: :change_attribute,
+        entity: Task,
+        name: :stage,
+        changes: [optional: false, backfill: "filled"],
+        line: 1
+      },
+      delete(:stage)
+    ]
+
+    model =
+      Model.fold_op(@old_model, %{
+        op: :change_attribute,
+        entity: Task,
+        name: :stage,
+        changes: [optional: true]
+      })
+
+    assert {:ok, %{"writes" => [created]}, info} =
+             translate(batch([create(%{"stage" => nil})]), steps(ops, model))
+
+    assert created["data"] == %{}
+    assert info.left_out == %{}
+  end
+
+  defp removal(relationship, target_id),
+    do: %{link(relationship, target_id) | "op" => "delete_relationship"}
+
+  defp joined_removal(relationship, target_id) do
+    relationship
+    |> removal(target_id)
+    |> Map.put("same_call", true)
+  end
+
+  test "turns an old update moving a to-one widened since into the link and the removal of its call" do
+    writes = [
+      update(%{"board_id" => "8", "stage" => "a"},
+        based_on: %{"board_id" => 2},
+        was: %{"board_id" => "7"}
+      ),
+      edge("add_relationship", same_call: true)
+    ]
+
+    assert {:ok, %{"writes" => [updated, link, removal, follower]}, info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert updated["data"] == %{"stage" => "a"}
+    assert updated["based_on"] == %{}
+    assert updated["was"] == %{}
+    assert link == joined_link("board", "8")
+    assert removal == joined_removal("board", "7")
+    assert follower == Enum.at(writes, 1)
+
+    assert info == %{
+             filled: %{},
+             holds: %{},
+             leads: %{},
+             left_out: %{},
+             names: %{"0" => %{"board" => "board_id"}, "1" => %{"board" => "board_id"}},
+             positions: [0, 0, 0, 1]
+           }
+  end
+
+  test "turns an old update only moving a to-one widened since into the link leading the removal" do
+    write = update(%{"board_id" => "8"}, was: %{"board_id" => "7"})
+
+    assert {:ok, %{"writes" => [link, removal]}, info} =
+             translate(batch([write]), steps([widen(:board)]))
+
+    assert link == link("board", "8")
+    assert removal == joined_removal("board", "7")
+    assert info.leads == %{}
+    assert info.positions == [0, 0]
+  end
+
+  test "turns an old update clearing a to-one widened since into the removal" do
+    writes = [
+      update(%{"board_id" => nil}, was: %{"board_id" => "7"}),
+      edge("add_relationship", same_call: true),
+      update(%{"board_id" => nil, "stage" => "a"}, was: %{"board_id" => "8"})
+    ]
+
+    assert {:ok, %{"writes" => [removal_1, follower, updated, removal_2]}, info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert removal_1 == removal("board", "7")
+    assert follower == Enum.at(writes, 1)
+    assert updated["data"] == %{"stage" => "a"}
+    assert removal_2 == joined_removal("board", "8")
+    assert info.leads == %{}
+    assert info.left_out == %{}
+    assert info.positions == [0, 1, 2, 2]
+  end
+
+  test "removes no target an old update of a to-one widened since doesn't move it off" do
+    writes = [
+      update(%{"board_id" => "7"}, was: %{"board_id" => "7"}),
+      update(%{"board_id" => "7"}, was: %{"board_id" => nil}),
+      update(%{"board_id" => nil}, was: %{"board_id" => nil})
+    ]
+
+    assert {:ok, %{"writes" => [link_1, link_2]}, info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert link_1 == link("board", "7")
+    assert link_2 == link("board", "7")
+    assert info.left_out == %{}
+    assert info.positions == [0, 1]
+  end
+
+  test "keeps the writes joined to an old update clearing a to-one widened since that held nothing" do
+    writes = [
+      update(%{"board_id" => nil}, was: %{"board_id" => nil}),
+      edge("add_relationship", same_call: true)
+    ]
+
+    assert {:ok, %{"writes" => [follower]}, info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert follower == edge("add_relationship")
+    assert info.leads == %{0 => 0}
+    assert info.positions == [1]
+  end
+
+  test "moves the link of a to-one widened since with each old update of a batch moving it" do
+    writes = [
+      create(%{"board_id" => "7"}),
+      update(%{"board_id" => "8"}, was: %{"board_id" => "7"}),
+      update(%{"board_id" => "9"}, was: %{"board_id" => "8"})
+    ]
+
+    assert {:ok, %{"writes" => [_created | edges]}, _info} =
+             translate(batch(writes), steps([widen(:board)]))
+
+    assert edges == [
+             link("board", "7"),
+             link("board", "8"),
+             joined_removal("board", "7"),
+             link("board", "9"),
+             joined_removal("board", "8")
+           ]
+  end
+
+  test "takes the previous target of a to-one through the renames before and after its widen" do
+    ops = [
+      %{op: :rename_relationship, entity: Task, from: :board, to: :panel},
+      %{op: :rename_relationship, entity: Task, from: :panel, to: :pane},
+      widen(:pane),
+      %{op: :rename_relationship, entity: Task, from: :pane, to: :sheets}
+    ]
+
+    write = update(%{"board_id" => "8"}, was: %{"board_id" => "7"})
+
+    assert {:ok, %{"writes" => [link, removal]}, info} = translate(batch([write]), steps(ops))
+
+    assert link == link("sheets", "8")
+    assert removal == joined_removal("sheets", "7")
+    assert info.names == %{"0" => %{"sheets" => "board_id"}}
+
+    assert {:ok, %{"writes" => [renamed]}, _info} =
+             translate(batch([write]), steps(Enum.take(ops, 2)))
+
+    assert renamed["data"] == %{"pane_id" => "8"}
+    assert renamed["was"] == %{"pane_id" => "7"}
+  end
+
+  test "takes the previous target of a to-one with the field when it's deleted" do
+    delete_board = %{op: :delete_relationship, entity: Task, name: :board}
+
+    writes = [
+      update(%{"board_id" => "8", "stage" => "a"}, was: %{"board_id" => "7"}),
+      update(%{"board_id" => nil}, was: %{"board_id" => "7"})
+    ]
+
+    assert {:ok, %{"writes" => [updated]}, info} =
+             translate(batch(writes), steps([delete_board]))
+
+    assert updated["data"] == %{"stage" => "a"}
+    assert updated["was"] == %{}
+    assert info.left_out == %{"0" => %{"board_id" => "8"}, "1" => %{"board_id" => nil}}
+  end
+
+  test "leaves out what an old update set a to-one widened and deleted since to, not what it was" do
+    ops = [widen(:board), %{op: :delete_relationship, entity: Task, name: :board}]
+
+    writes = [
+      update(%{"board_id" => "8"}, was: %{"board_id" => "7"}),
+      update(%{"board_id" => nil}, was: %{"board_id" => "7"}),
+      update(%{"board_id" => nil, "stage" => "a"}, was: %{"board_id" => nil})
+    ]
+
+    assert {:ok, %{"writes" => [updated]}, info} = translate(batch(writes), steps(ops))
+
+    assert updated["data"] == %{"stage" => "a"}
+    assert info.left_out == %{"0" => %{"board_id" => "8"}, "1" => %{"board_id" => nil}}
+  end
+
+  test "leaves out no nil of a to-one widened and deleted since that a fill read" do
+    ops = [
+      %{
+        op: :add_relationship,
+        entity: Task,
+        line: 1,
+        name: :owner,
+        type: Label,
+        opts: [optional: true, backfill: computed({:name, [:board_id]})]
+      },
+      widen(:board),
+      %{op: :delete_relationship, entity: Task, name: :board}
+    ]
+
+    write = update(%{"board_id" => nil}, was: %{"board_id" => "7"})
+
+    assert {:ok, %{"writes" => [updated]}, info} = translate(batch([write]), steps(ops))
+
+    assert updated["data"] == %{"owner_id" => nil}
+    assert info.left_out == %{}
+  end
+
+  test "leaves out a reference only read by fills of links gone since" do
+    copy = %{
+      op: :add_relationship,
+      entity: Task,
+      line: 1,
+      name: :copy,
+      type: Label,
+      opts: [optional: true, backfill: computed({:name, [:board_id]})]
+    }
+
+    delete = fn name -> %{op: :delete_relationship, entity: Task, name: name} end
+    rename = %{op: :rename_relationship, entity: Task, from: :copy, to: :twin}
+
+    for ops <- [
+          [copy, delete.(:board), widen(:copy), delete.(:copy)],
+          [copy, delete.(:board), widen(:copy), rename, delete.(:twin)],
+          [copy, widen(:board), delete.(:board), delete.(:copy)],
+          [copy, widen(:board), delete.(:board), widen(:copy), delete.(:copy)]
+        ] do
+      assert {:ok, %{"writes" => [created]}, info} =
+               translate(batch([create(%{"board_id" => "9", "stage" => "a"})]), steps(ops))
+
+      assert created["data"] == %{"stage" => "a"}
+      assert info.left_out == %{"0" => %{"board_id" => "9"}}
+
+      assert {:ok, %{"writes" => []}, info} =
+               translate(batch([update(%{"board_id" => "9"})]), steps(ops))
+
+      assert info.left_out == %{"0" => %{"board_id" => "9"}}
+    end
+
+    # The nil an update cleared the reference with goes the same way.
+    write = update(%{"board_id" => nil}, was: %{"board_id" => "7"})
+    gone_ops = [copy, widen(:board), delete.(:board), delete.(:copy)]
+
+    assert {:ok, %{"writes" => []}, info} = translate(batch([write]), steps(gone_ops))
+    assert info.left_out == %{"0" => %{"board_id" => nil}}
+
+    # One the links of a widened relationship still hold isn't left out.
+    kept_ops = [copy, widen(:board), delete.(:board), widen(:copy)]
+
+    assert {:ok, %{"writes" => [_created, link]}, info} =
+             translate(batch([create(%{"board_id" => "9"})]), steps(kept_ops))
+
+    assert link == link("copy", "9")
+    assert info.left_out == %{}
+  end
+
+  test "links an old update's nil filled since to what it was filled with, off its previous target" do
+    model = Model.fold_op(@old_model, change_relationship(:board, optional: true))
+
+    tighten =
+      :board
+      |> change_relationship(optional: false, backfill: "9")
+      |> Map.put(:line, 1)
+
+    write = update(%{"board_id" => nil}, was: %{"board_id" => "7"})
+
+    assert {:ok, %{"writes" => [link, removal]}, info} =
+             translate(batch([write]), steps([tighten, widen(:board)], model))
+
+    assert link == link("board", "9")
+    assert removal == joined_removal("board", "7")
+    assert info.left_out == %{}
+  end
+
+  test "refuses an old update moving a to-one widened since of a type deleted since" do
+    writes = [
+      update(%{"stage" => "a"}, type: @old_task_label),
+      update(%{"board_id" => "8", "stage" => "a"}, was: %{"board_id" => "7"})
+    ]
+
+    assert translate(batch(writes), steps([widen(:board), %{op: :delete_entity, entity: Task}])) ==
+             {:rejected, 1, :deleted_type}
+  end
+
+  test "keeps the previous target of a to-one an old update sets that isn't widened" do
+    board_2 = %{op: :add_relationship, entity: Task, name: :board_2, type: Label, opts: []}
+    model = Model.fold_op(@old_model, board_2)
+
+    write =
+      update(%{"board_id" => "8", "board_2_id" => "6"},
+        was: %{"board_id" => "7", "board_2_id" => "5"}
+      )
+
+    assert {:ok, %{"writes" => [updated, _link, _removal]}, _info} =
+             translate(batch([write]), steps([widen(:board)], model))
+
+    assert updated["data"] == %{"board_2_id" => "6"}
+    assert updated["was"] == %{"board_2_id" => "5"}
+  end
+
+  test "leaves malformed previous targets for the parse to refuse" do
+    delete_board = %{op: :delete_relationship, entity: Task, name: :board}
+    rename_board = %{op: :rename_relationship, entity: Task, from: :board, to: :panel}
+
+    for was <- ["nope", 5, ["board_id"], %{"stage" => "7"}, %{"tags_id" => "7"}, %{1 => 2}],
+        ops <- [
+          [widen(:board)],
+          [widen(:board), delete(:stage)],
+          [delete_board],
+          [rename_board, widen(:panel)]
+        ] do
+      write = update(%{"board_id" => nil}, was: was)
+
+      assert {:ok, %{"writes" => [%{"op" => "update", "was" => ^was}]}, _info} =
+               translate(batch([write]), steps(ops))
+    end
+  end
+
+  test "leaves a previous target no update setting the reference carries for the parse to refuse" do
+    delete_board = %{op: :delete_relationship, entity: Task, name: :board}
+    not_setting = update(%{"stage" => "a"}, was: %{"board_id" => "7"})
+
+    for op <- [widen(:board), delete_board, delete(:stage)] do
+      assert {:ok, %{"writes" => [%{"op" => "update", "was" => %{"board_id" => "7"}}]}, _info} =
+               translate(batch([not_setting]), steps([op]))
+    end
+
+    created =
+      %{"board_id" => "8"}
+      |> create()
+      |> Map.put("was", %{"board_id" => "7"})
+
+    assert {:ok, %{"writes" => [%{"op" => "create", "was" => %{"board_id" => "7"}}, _link]},
+            _info} =
+             translate(batch([created]), steps([widen(:board)]))
+  end
+
+  test "leaves a previous target neither text nor nil for the parse to refuse" do
+    delete_board = %{op: :delete_relationship, entity: Task, name: :board}
+    write = update(%{"board_id" => nil}, was: %{"board_id" => 5})
+
+    for op <- [widen(:board), delete_board] do
+      assert {:ok, %{"writes" => [%{"op" => "update", "was" => %{"board_id" => 5}} | _edges]},
+              _info} = translate(batch([write]), steps([op]))
+    end
+  end
+
+  test "turns an old update moving two to-ones widened since into the edges of one call" do
+    board_2 = %{op: :add_relationship, entity: Task, name: :board_2, type: Label, opts: []}
+    model = Model.fold_op(@old_model, board_2)
+
+    write =
+      update(%{"board_id" => "8", "board_2_id" => nil},
+        was: %{"board_id" => "7", "board_2_id" => "5"}
+      )
+
+    assert {:ok, %{"writes" => edges}, info} =
+             translate(batch([write]), steps([widen(:board), widen(:board_2)], model))
+
+    assert edges == [
+             removal("board_2", "5"),
+             joined_link("board", "8"),
+             joined_removal("board", "7")
+           ]
+
+    assert info.leads == %{}
+    assert info.positions == [0, 0, 0]
+  end
+
+  test "takes the revision of a to-one widened since from an old delete" do
+    write = %{
+      "op" => "delete",
+      "type" => @label,
+      "id" => "1",
+      "based_on" => %{"board_id" => 2, "stage" => 3},
+      "stamp" => 5
+    }
+
+    assert {:ok, %{"writes" => [deleted]}, info} =
+             translate(batch([write]), steps([widen(:board)]))
+
+    assert deleted["based_on"] == %{"stage" => 3}
+    assert info.left_out == %{}
+  end
+
+  test "names the reference field for a relationship renamed before and after it was widened" do
+    ops = [
+      %{op: :rename_relationship, entity: Task, from: :board, to: :panel},
+      widen(:panel),
+      %{op: :rename_relationship, entity: Task, from: :panel, to: :sheets}
+    ]
+
+    assert {:ok, %{"writes" => [link]}, info} =
+             translate(batch([update(%{"board_id" => "7"})]), steps(ops))
+
+    assert link == link("sheets", "7")
+    assert info.names == %{"0" => %{"sheets" => "board_id"}}
+  end
+
+  test "leaves out a reference an old write set of a relationship widened and deleted since" do
+    ops = [
+      %{op: :rename_relationship, entity: Task, from: :board, to: :panel},
+      widen(:panel),
+      %{op: :delete_relationship, entity: Task, name: :panel}
+    ]
+
+    writes = [update(%{"board_id" => "7"}), create(%{"board_id" => "8", "stage" => "a"}, id: "2")]
+
+    assert {:ok, %{"writes" => [created]}, info} = translate(batch(writes), steps(ops))
+
+    assert created["data"] == %{"stage" => "a"}
+    assert info.names == %{}
+
+    assert info.left_out == %{"0" => %{"board_id" => "7"}, "1" => %{"board_id" => "8"}}
+  end
+
+  test "links an old create to what a to-one added and widened since was filled with" do
+    add_owner = %{
+      op: :add_relationship,
+      entity: Task,
+      line: 1,
+      name: :owner,
+      type: Label,
+      opts: [backfill: computed({:name, [:board_id]})]
+    }
+
+    writes = [create(%{"board_id" => "7"})]
+
+    assert {:ok, %{"writes" => [created, link]}, _info} =
+             translate(batch(writes), steps([add_owner, widen(:owner)]))
+
+    assert created["data"] == %{"board_id" => "7"}
+    assert link == link("owner", "7")
+
+    # The write sent nothing for it, so nothing of the write's goes with it.
+    delete_owner = %{op: :delete_relationship, entity: Task, name: :owner}
+
+    assert {:ok, %{"writes" => [_created]}, info} =
+             translate(batch(writes), steps([add_owner, widen(:owner), delete_owner]))
+
+    assert info.left_out == %{}
+  end
+
+  test "relabels the link of an old write whose type is renamed after a widen" do
+    new_task = Hologram.Test.Fixtures.Policy.NewTask
+    ops = [widen(:board), %{op: :rename_entity, from: Task, to: new_task}]
+
+    assert {:ok, %{"writes" => [created, link]}, _info} =
+             translate(batch([create(%{"board_id" => "7"})]), steps(ops))
+
+    assert created["type"] == inspect(new_task)
+    assert link["type"] == inspect(new_task)
+  end
+
+  test "keeps the reference an old write sets of a to-one retargeted or made optional since" do
+    writes = [update(%{"board_id" => "7"})]
+
+    ops = [
+      change_relationship(:board, type: Task),
+      change_relationship(:board, optional: true)
+    ]
+
+    assert {:ok, %{"writes" => ^writes}, %{positions: [0]}} =
+             translate(batch(writes), steps(ops))
+  end
+
+  test "leaves a call marker on an old update, its reference linked, for the parse to refuse" do
+    write = update(%{"board_id" => "7"})
+    marked = Map.put(write, "same_call", true)
+
+    assert {:ok, %{"writes" => [_lead, %{"op" => "update", "same_call" => true}, _link]}, _info} =
+             translate(batch([update(%{"stage" => "a"}), marked]), steps([widen(:board)]))
+  end
+
+  test "keeps each write at its place" do
+    writes = [update(%{"stage" => "a"}), update(%{"stage" => "b"})]
+
+    assert {:ok, _raw, %{positions: [0, 1]}} = translate(batch(writes), steps([@rename_stage]))
+  end
+
+  test "passes a malformed batch through for the parse to refuse" do
+    raw = %{"model_hash" => "0ld", "writes" => "nope"}
+
+    assert translate(raw, steps([@rename_stage])) ==
+             {:ok, raw,
+              %{filled: %{}, holds: %{}, leads: %{}, left_out: %{}, names: %{}, positions: []}}
+
+    malformed = batch([1, %{"type" => 2}])
+
+    assert {:ok, ^malformed, _info} = translate(malformed, steps([@rename_stage]))
+  end
+end

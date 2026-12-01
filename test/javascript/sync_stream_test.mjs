@@ -1993,7 +1993,7 @@ describe("SyncStream", () => {
       }
     });
 
-    // The write endpoint refuses a batch built against another model.
+    // The write endpoint refuses a batch built against a model its history can't place.
     it("is true when the model stopped the tab", () => {
       SyncStream.stopReason = "model_hash";
 

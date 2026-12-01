@@ -408,6 +408,11 @@ export default class Hologram {
   // TODO: make private (tested implicitely in feature tests)
   // Deps: [:maps.get/2]
   static executeAction(action, epoch = $.registryEpoch) {
+    // Before the target is looked up: the new user's page may be the one that holds it.
+    if (Hologram.dataLayer?.isRenderedForPreviousUser) {
+      $.#renderForNewUser();
+    }
+
     const startTime = performance.now();
     globalThis.Hologram.isProfilingEnabled = true;
 
@@ -429,6 +434,13 @@ export default class Hologram {
       );
     }
 
+    // The target left the page, or the render above raised before it finished with the target.
+    const isTargetForPreviousUser = ComponentRegistry.isForPreviousUser(target);
+
+    if (isTargetForPreviousUser) {
+      Renderer.refreshSessionUser(target);
+    }
+
     // The last render computed the target's derived fields from the rows it saw, and a frame may
     // have changed them while its own render waits for an animation frame. And a target that left
     // the page is one no render reaches any more, while its state or the rows it reads can change.
@@ -436,7 +448,19 @@ export default class Hologram {
       Hologram.dataLayer?.rowsChangedSinceRender() ||
       !ComponentRegistry.isDerivedCurrent(target)
     ) {
-      Renderer.refreshDerived(target);
+      try {
+        Renderer.refreshDerived(target);
+      } catch (error) {
+        // A field that can't be computed for the new user doesn't stop the action, whether it's the
+        // reason the page can't render (see #renderForNewUser) or the target left the page. The
+        // fields the target holds can be the previous user's, so they go, and an action that reads
+        // one raises.
+        if (!isTargetForPreviousUser) {
+          throw error;
+        }
+
+        ComponentRegistry.clearComponentDerived(target);
+      }
     }
 
     const componentModule = ComponentRegistry.getComponentModule(target);
@@ -3564,7 +3588,19 @@ export default class Hologram {
       PerformanceTimer.diff(startTime),
     );
 
-    Hologram.render();
+    let renderError;
+
+    try {
+      Hologram.render();
+    } catch (error) {
+      if (!Hologram.dataLayer?.isRenderedForPreviousUser) {
+        throw error;
+      }
+
+      // The page can't render for the user the tab moved to, say after a logout, and this action may
+      // be the one that leaves it. So what it asks for next is done before the error is raised.
+      renderError = error;
+    }
 
     // After the render rather than before it: what the user sees does not wait on the network.
     Hologram.dataLayer?.flush();
@@ -3609,6 +3645,10 @@ export default class Hologram {
 
     if (!Type.isNil(nextPage)) {
       $.#navigateToPage(nextPage);
+    }
+
+    if (renderError !== undefined) {
+      throw renderError;
     }
   }
 
@@ -3753,6 +3793,22 @@ export default class Hologram {
     }
   }
 
+  // Renders the page for the user the tab moved to, so that an action about to run reads the new
+  // user's props (see DataLayer.isRenderedForPreviousUser).
+  //
+  // A render that raises doesn't stop the action, which may be the one that leaves a page that can't
+  // render for the new user, say after a logout (see #processActionResult). A target it didn't
+  // finish with has the session user it takes from the context read again (see
+  // Renderer.refreshSessionUser). The render the move scheduled raises the same error, unless it
+  // stands down for a navigation, and only once the tab is shown when it's hidden.
+  static #renderForNewUser() {
+    try {
+      Hologram.render();
+    } catch {
+      // Left to the renders that follow.
+    }
+  }
+
   // Fetches a page's own code, which announces itself when it has run (see ScriptRegistry). A
   // bundle that cannot be fetched ends the navigation: see #handleScriptFailure.
   static #requestPageBundle(pageModule, pageDigest) {
@@ -3778,6 +3834,11 @@ export default class Hologram {
     // answers for was advanced when the restore was decided on; the frame of the mount's first
     // render brings the displayed side level, as that render replaces the previous page's markup.
     ComponentRegistry.populate(componentRegistryEntries);
+
+    // No page has rendered since the tab moved to another user, this one included.
+    if (Hologram.dataLayer?.isRenderedForPreviousUser) {
+      ComponentRegistry.markForPreviousUser();
+    }
 
     App.instanceId = instanceId;
     App.subscriptionReceiptRegistry.populate(subscriptionReceipts);

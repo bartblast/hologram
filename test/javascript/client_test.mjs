@@ -103,6 +103,64 @@ describe("Client", () => {
       );
     });
 
+    describe("with a data layer", () => {
+      let originalDataLayer;
+
+      beforeEach(() => {
+        originalDataLayer = Hologram.dataLayer;
+
+        ComponentRegistry.putEntry(
+          target,
+          componentRegistryEntryFixture({module: module}),
+        );
+      });
+
+      afterEach(() => {
+        Hologram.dataLayer = originalDataLayer;
+      });
+
+      it("names the identity the tab follows and its model", () => {
+        Hologram.dataLayer = {
+          commandIdentity: () => ({
+            identityTag: "1.tag-1",
+            modelHash: "model-1",
+          }),
+        };
+
+        const result = Client.buildCommandPayload(command);
+
+        const expected = Type.map([
+          [Type.atom("identity_tag"), Type.bitstring("1.tag-1")],
+          [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+          [Type.atom("model_hash"), Type.bitstring("model-1")],
+          [Type.atom("module"), module],
+          [Type.atom("name"), name],
+          [Type.atom("params"), params],
+          [Type.atom("sub_receipts"), Type.list([])],
+          [Type.atom("target"), target],
+        ]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("names neither when the tab follows no identity", () => {
+        Hologram.dataLayer = {commandIdentity: () => null};
+
+        const result = Client.buildCommandPayload(command);
+
+        const expected = Type.map([
+          [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+          [Type.atom("module"), module],
+          [Type.atom("name"), name],
+          [Type.atom("params"), params],
+          [Type.atom("sub_receipts"), Type.list([])],
+          [Type.atom("target"), target],
+        ]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+    });
+
     it("throws error when target component is not registered", () => {
       // Don't register the component, so it will not be found
 
@@ -1135,7 +1193,10 @@ describe("Client", () => {
         originalDataLayer = Hologram.dataLayer;
         catchingUp = sinon.spy();
 
-        Hologram.dataLayer = {catchUpIdentity: catchingUp};
+        Hologram.dataLayer = {
+          catchUpIdentity: catchingUp,
+          commandIdentity: () => null,
+        };
       });
 
       afterEach(() => {
@@ -1147,6 +1208,7 @@ describe("Client", () => {
 
         Hologram.dataLayer = {
           catchUpIdentity: () => (tagSeen = IdentityTracker.tag),
+          commandIdentity: () => null,
         };
 
         sinon.stub(globalThis, "fetch").resolves(reply());
@@ -1169,6 +1231,7 @@ describe("Client", () => {
         Hologram.dataLayer = {
           catchUpIdentity: () =>
             (receiptsSeen = App.subscriptionReceiptRegistry.entries.size),
+          commandIdentity: () => null,
         };
 
         sinon.stub(globalThis, "fetch").resolves(
@@ -1295,6 +1358,302 @@ describe("Client", () => {
         });
 
         assert.instanceOf(error, HologramRuntimeError);
+      });
+    });
+
+    describe("following the identity the reply names", () => {
+      const identity = {
+        actorEntityId: "entity-2",
+        actorUserId: "u2",
+        identityTag: "2.tag-2",
+        userRow: {put_entity: {"MyApp.User": [{id: "entity-2"}]}},
+      };
+
+      const nextAction = Type.actionStruct({name: Type.atom("next_action")});
+
+      const selfEcho = Type.actionStruct({
+        name: Type.atom("self_echo"),
+        target: target,
+      });
+
+      const receipt = Type.tuple([
+        Type.bitstring("ch1"),
+        Type.bitstring("page"),
+        Type.bitstring("receipt-1"),
+      ]);
+
+      const stubReply = (fields = {}) =>
+        sinon.stub(globalThis, "fetch").resolves({
+          headers: new Headers({"hologram-identity-tag": "2.tag-2"}),
+          ok: true,
+          json: sinon.stub().resolves({
+            action: serialized(nextAction),
+            selfEchoes: serialized(Type.list([selfEcho])),
+            status: 1,
+            subReceiptAdds: serialized(Type.list([receipt])),
+            subReceiptDrops: serialized(Type.list()),
+            ...fields,
+          }),
+        });
+
+      let catchingUp, following, originalDataLayer, settling, warning;
+
+      beforeEach(() => {
+        originalDataLayer = Hologram.dataLayer;
+
+        catchingUp = sinon.spy();
+        following = sinon.spy();
+        settling = sinon.stub(Client, "settleIdentity").resolves();
+        warning = sinon.stub(console, "warn");
+
+        Hologram.dataLayer = {
+          catchUpIdentity: catchingUp,
+          commandIdentity: () => null,
+          followReplyIdentity: following,
+        };
+      });
+
+      afterEach(() => {
+        Hologram.dataLayer = originalDataLayer;
+      });
+
+      it("follows it before scheduling the next action and the self echoes", async () => {
+        stubReply({identity});
+
+        await Client.sendCommand(command);
+
+        sinon.assert.calledOnceWithExactly(following, identity);
+        sinon.assert.calledTwice(schedulePushedActionStub);
+        sinon.assert.callOrder(following, schedulePushedActionStub, catchingUp);
+        sinon.assert.notCalled(warning);
+      });
+
+      // The new stream's handshake presents the receipts the tab holds.
+      it("follows it after taking in the receipts the reply adds", async () => {
+        let receiptsSeen;
+
+        Hologram.dataLayer.followReplyIdentity = () =>
+          (receiptsSeen = App.subscriptionReceiptRegistry.entries.size);
+
+        stubReply({identity});
+
+        await Client.sendCommand(command);
+
+        assert.equal(receiptsSeen, 1);
+      });
+
+      it("follows it when the reply pushes nothing", async () => {
+        stubReply({
+          action: serialized(Type.nil()),
+          identity,
+          selfEchoes: serialized(Type.list()),
+        });
+
+        await Client.sendCommand(command);
+
+        sinon.assert.calledOnceWithExactly(following, identity);
+      });
+
+      it("follows nothing when the reply names none", async () => {
+        stubReply();
+
+        await Client.sendCommand(command);
+
+        sinon.assert.notCalled(following);
+        sinon.assert.calledTwice(schedulePushedActionStub);
+      });
+
+      it("runs with no data layer", async () => {
+        Hologram.dataLayer = null;
+
+        stubReply();
+
+        await Client.sendCommand(command);
+
+        sinon.assert.calledTwice(schedulePushedActionStub);
+        sinon.assert.notCalled(warning);
+      });
+
+      // Neither the command nor the reply names an identity, so there is nothing to compare.
+      it("keeps what a superseded reply that names none pushes when the command named none", async () => {
+        IdentityTracker.observe("3.tag-3");
+
+        stubReply();
+
+        await Client.sendCommand(command);
+
+        sinon.assert.calledTwice(schedulePushedActionStub);
+        sinon.assert.notCalled(warning);
+      });
+
+      describe("other than the latest one", () => {
+        const assertDropped = () => {
+          sinon.assert.notCalled(following);
+          sinon.assert.notCalled(schedulePushedActionStub);
+
+          sinon.assert.calledOnceWithExactly(
+            warning,
+            "Hologram: dropped the actions of a command's reply that was made for another identity than the latest one:",
+            ":my_command",
+          );
+
+          assert.equal(App.subscriptionReceiptRegistry.entries.size, 1);
+        };
+
+        it("drops what a superseded reply pushes, keeping its receipts", async () => {
+          IdentityTracker.observe("3.tag-3");
+
+          stubReply({identity});
+
+          await Client.sendCommand(command);
+          await waitForEventLoop();
+
+          assertDropped();
+          sinon.assert.calledOnceWithExactly(settling, "2.tag-2");
+          sinon.assert.calledOnce(catchingUp);
+        });
+
+        // The header named the latest identity, and another one came before the body did.
+        it("drops what a reply overtaken before its body pushes, keeping its receipts", async () => {
+          const response = await stubReply({identity})();
+          const reply = await response.json();
+
+          response.json = async () => {
+            IdentityTracker.observe("3.tag-3");
+            return reply;
+          };
+
+          await Client.sendCommand(command);
+
+          assertDropped();
+          sinon.assert.calledOnce(catchingUp);
+        });
+
+        it("drops self echoes with no next action", async () => {
+          IdentityTracker.observe("3.tag-3");
+
+          stubReply({action: serialized(Type.nil()), identity});
+
+          await Client.sendCommand(command);
+
+          assertDropped();
+        });
+
+        it("drops the next action with no self echoes", async () => {
+          IdentityTracker.observe("3.tag-3");
+
+          stubReply({identity, selfEchoes: serialized(Type.list())});
+
+          await Client.sendCommand(command);
+
+          assertDropped();
+        });
+
+        it("warns of nothing when the reply pushes nothing", async () => {
+          IdentityTracker.observe("3.tag-3");
+
+          stubReply({
+            action: serialized(Type.nil()),
+            identity,
+            selfEchoes: serialized(Type.list()),
+          });
+
+          await Client.sendCommand(command);
+
+          sinon.assert.notCalled(following);
+          sinon.assert.notCalled(warning);
+        });
+
+        describe("when the reply names none", () => {
+          beforeEach(() => {
+            Hologram.dataLayer.commandIdentity = () => ({
+              identityTag: "1.tag-1",
+              modelHash: "model-1",
+            });
+          });
+
+          const stubUnnamedReply = ({moved, ...fields}) => {
+            const response = {
+              headers: new Headers({"hologram-identity-tag": "1.tag-1"}),
+              ok: true,
+              json: sinon.stub().resolves({
+                action: serialized(nextAction),
+                selfEchoes: serialized(Type.list([selfEcho])),
+                status: 1,
+                subReceiptAdds: serialized(Type.list([receipt])),
+                subReceiptDrops: serialized(Type.list()),
+                ...fields,
+              }),
+            };
+
+            // The tab moves after the command is sent, as the stream can move it.
+            sinon.stub(globalThis, "fetch").callsFake(async () => {
+              if (moved) {
+                IdentityTracker.observe("2.tag-2");
+
+                Hologram.dataLayer.commandIdentity = () => ({
+                  identityTag: "2.tag-2",
+                  modelHash: "model-1",
+                });
+              }
+
+              return response;
+            });
+          };
+
+          it("drops what it pushes, keeping its receipts", async () => {
+            stubUnnamedReply({moved: true});
+
+            await Client.sendCommand(command);
+            await waitForEventLoop();
+
+            assertDropped();
+            sinon.assert.calledOnceWithExactly(settling, "1.tag-1");
+            sinon.assert.calledOnce(catchingUp);
+          });
+
+          it("drops self echoes with no next action", async () => {
+            stubUnnamedReply({moved: true, action: serialized(Type.nil())});
+
+            await Client.sendCommand(command);
+
+            assertDropped();
+          });
+
+          it("drops the next action with no self echoes", async () => {
+            stubUnnamedReply({
+              moved: true,
+              selfEchoes: serialized(Type.list()),
+            });
+
+            await Client.sendCommand(command);
+
+            assertDropped();
+          });
+
+          it("warns of nothing when the reply pushes nothing", async () => {
+            stubUnnamedReply({
+              moved: true,
+              action: serialized(Type.nil()),
+              selfEchoes: serialized(Type.list()),
+            });
+
+            await Client.sendCommand(command);
+
+            sinon.assert.notCalled(schedulePushedActionStub);
+            sinon.assert.notCalled(warning);
+          });
+
+          it("keeps what it pushes when the tab didn't move", async () => {
+            stubUnnamedReply({moved: false});
+
+            await Client.sendCommand(command);
+
+            sinon.assert.calledTwice(schedulePushedActionStub);
+            sinon.assert.notCalled(following);
+            sinon.assert.notCalled(warning);
+          });
+        });
       });
     });
 
