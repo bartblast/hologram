@@ -67,8 +67,11 @@ defmodule Hologram.DB.TableLock do
   creates. A table that doesn't exist at the start is locked by nothing.
 
   An op that updates rows an earlier one updated or rewrote makes PostgreSQL check every reference
-  those rows hold, so the tables they point at are locked too. The companions filled after the ops
-  are updates as well, so the ops have to end with a :fill_companions op naming the added columns.
+  those rows hold, so the tables they point at are locked too. The ops have to state every such
+  write: an :add_column that fills its column carries :backfill, a filling :alter_column carries
+  :fill, and a :fill_companions op naming them stands where companions are filled in a pass of their
+  own that no other op counts, as the added ones are at the end. The schema diff's ops carry none of
+  these.
   """
   @spec plan(list(map), %{atom => any}, list(String.t())) :: %{String.t() => mode}
   def plan(ops, schema, invalid_unique_indexes \\ []) do
