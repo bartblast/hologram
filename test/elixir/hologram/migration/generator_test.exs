@@ -2259,8 +2259,9 @@ defmodule Hologram.Migration.GeneratorTest do
                  "the new values of :kind on MyApp.Address, unless they're renamed here\n"
 
       assert rendered =~
-               "with what it reads deleted below, but a row it's nil in is refused, so give those " <>
-                 "a value, like coalesce(place.street, <value>), above the add_attribute of :place when that's another line\n"
+               "read through :place, which is deleted below, but a row it's nil in is refused, so " <>
+                 "give those a value, like coalesce(place.street, <value>), above the " <>
+                 "add_attribute of :place when that's another line\n"
     end
 
     test "says what to move when two blocks need each other both ways" do
@@ -2637,9 +2638,9 @@ defmodule Hologram.Migration.GeneratorTest do
         # RESOLVE: :city, :zip appeared on MyApp.Trip as :address disappeared.
         # MyApp.Address, which the disappearing :address points at, declares :city, :zip too - a line reading through :address moves the values, any other leaves them out.
         # Write the op with one of these, then delete the resolve! line. API:
-        #   add_attribute :city, :string, optional: true, backfill: address.city  - existing rows receive it, once, read through :address, with what it reads deleted below
+        #   add_attribute :city, :string, optional: true, backfill: address.city  - existing rows receive it, once, read through :address, which is deleted below
         #   add_attribute :city, :string, optional: true  - existing rows stay empty
-        #   add_attribute :zip, :string, default: "", backfill: address.zip  - existing rows receive it, once, read through :address, with what it reads deleted below
+        #   add_attribute :zip, :string, default: "", backfill: address.zip  - existing rows receive it, once, read through :address, which is deleted below
         #   add_attribute :zip, :string, default: ""  - existing rows receive the default
         resolve! :fill, attributes: [:city, :zip]
       end
@@ -2675,8 +2676,8 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert render(plan, @module) =~
                "# Moving the values: add_attribute :street, :string, backfill: address.street  " <>
-                 "- existing rows receive it, once, read through :address, with what it reads " <>
-                 "deleted below\n    # A line moving values goes above the ones taking away what " <>
+                 "- existing rows receive it, once, read through :address, which is deleted " <>
+                 "below\n    # A line moving values goes above the ones taking away what " <>
                  "it reads, which it calls by the name it has there, and below the ones freeing the name " <>
                  "or column it takes.\n    resolve! :attributes"
     end

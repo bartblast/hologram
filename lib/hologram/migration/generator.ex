@@ -747,8 +747,8 @@ defmodule Hologram.Migration.Generator do
   end
 
   defp move_outcome(%{value: {:path, [link, _name]}} = move) do
-    "existing rows receive it, once, read through #{inspect(link)}, with what it reads deleted " <>
-      "below" <> move_needs(move)
+    "existing rows receive it, once, read through #{inspect(link)}, which is deleted below" <>
+      move_needs(move)
   end
 
   defp move_needs(move) do
