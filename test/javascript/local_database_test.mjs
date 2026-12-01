@@ -499,6 +499,109 @@ describe("LocalDatabase", () => {
         assert.isNull(seq());
       });
     });
+
+    it("marks the carried rows of lazy types refilled", () => {
+      LocalDatabase.putRow(PROJECT, {id: "p1"});
+      LocalDatabase.markCarried(PROJECT, "p1");
+      LocalDatabase.putRow(TASK, {id: "t1"});
+      LocalDatabase.putRow(TASK, {id: "t2"});
+      LocalDatabase.markCarried(TASK, "t2");
+
+      LocalDatabase.markCarriedRefilled();
+
+      assert.isFalse(LocalDatabase.isRefilled(PROJECT, "p1"));
+      assert.isFalse(LocalDatabase.isRefilled(TASK, "t1"));
+      assert.isTrue(LocalDatabase.isRefilled(TASK, "t2"));
+    });
+
+    // The fill never sends a lazy type, so only the session takes such a row away.
+    describe("restored over the rows of a page rendered before a rebuild", () => {
+      const restoreStore = (rebuildSeq, leadsFromStore = true) =>
+        LocalDatabase.restore(
+          [
+            {
+              facts: {},
+              id: "t_stored",
+              row: {id: "t_stored", server_updated_seq: 4},
+              type: TASK,
+            },
+          ],
+          null,
+          `${place("12")}${rebuildSeq}`,
+          leadsFromStore,
+          "log-1",
+        );
+
+      const refilled = () =>
+        [
+          [PROJECT, "p1"],
+          [TASK, "t_page"],
+          [TASK, "t_stored"],
+        ]
+          .filter(([type, id]) => LocalDatabase.isRefilled(type, id))
+          .map(([_type, id]) => id);
+
+      beforeEach(() => {
+        for (const [type, id] of [
+          [PROJECT, "p1"],
+          [TASK, "t_page"],
+          [TASK, "t_stored"],
+        ]) {
+          LocalDatabase.putRow(type, {id, server_updated_seq: 5});
+          LocalDatabase.markCarried(type, id);
+        }
+      });
+
+      for (const [tab, leads] of [
+        ["leads", true],
+        ["follows", false],
+      ]) {
+        it(`presents with no number the lazy rows only the page had, in a tab that ${tab}`, () => {
+          LocalDatabase.noteCarriedPoint("100", "log-1", 1);
+          restoreStore(".2", leads);
+
+          assert.deepStrictEqual(refilled(), ["t_page"]);
+          assert.isNull(LocalDatabase.presentedSeq(TASK, "t_page"));
+          assert.equal(LocalDatabase.presentedSeq(TASK, "t_stored"), "4");
+        });
+
+        for (const [title, pageSeq, storeSeq] of [
+          ["the same", 2, ".2"],
+          ["an earlier", 3, ".2"],
+          ["no", 0, ""],
+        ]) {
+          it(`presents the number of each for a store of ${title} rebuild, in a tab that ${tab}`, () => {
+            LocalDatabase.noteCarriedPoint("100", "log-1", pageSeq);
+            restoreStore(storeSeq, leads);
+
+            assert.deepStrictEqual(refilled(), []);
+            assert.equal(LocalDatabase.presentedSeq(TASK, "t_page"), "5");
+          });
+        }
+      }
+
+      it("reads an unknown point as of any rebuild", () => {
+        LocalDatabase.noteCarriedPoint(null, null);
+        restoreStore(".2");
+
+        assert.deepStrictEqual(refilled(), ["t_page"]);
+      });
+
+      it("isn't vouched for by a page noted before one of an unknown point", () => {
+        LocalDatabase.noteCarriedPoint("100", "log-1", 2);
+        LocalDatabase.noteCarriedPoint(null, null);
+        restoreStore(".2");
+
+        assert.deepStrictEqual(refilled(), ["t_page"]);
+      });
+
+      it("marks nothing for an unknown point and a store of no rebuild", () => {
+        LocalDatabase.noteCarriedPoint(null, null);
+        restoreStore("");
+
+        assert.deepStrictEqual(refilled(), []);
+      });
+    });
   });
 
   describe("carryQueries()", () => {
@@ -3226,6 +3329,7 @@ describe("LocalDatabase", () => {
       ["a cursor naming no rebuild", place("12")],
       ["a seventh field that's empty", `${place("12")}.`],
       ["a seventh field that isn't digits", `${place("12")}.3a`],
+      ["a cursor that isn't a string", 12],
     ]) {
       it(`answers 0 for ${name}`, () => {
         assert.equal(LocalDatabase.rebuildSeqOf(cursor), 0);

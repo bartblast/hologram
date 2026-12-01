@@ -549,6 +549,7 @@ export default class Tabs {
             message.queries,
             message.rows,
             message.anew,
+            message.rebuildSeq,
           )
         ) {
           Tabs.#watch(message.tab);
@@ -677,7 +678,14 @@ export default class Tabs {
   static postShown(queries, rows, anew) {
     if (Tabs.name !== null) {
       Tabs.post(
-        {anew, kind: "shown", queries, rows, tab: Tabs.#tab},
+        {
+          anew,
+          kind: "shown",
+          queries,
+          rebuildSeq: LocalDatabase.rebuildSeqOf(SyncStream.syncCursor),
+          rows,
+          tab: Tabs.#tab,
+        },
         Tabs.#present(),
       );
     }
@@ -1125,6 +1133,11 @@ export default class Tabs {
       return;
     }
 
+    // Before the tab that just took the lead is told of the rows of this tab's pages.
+    if (!Tabs.leader) {
+      Tabs.#noteRebuildOf(message.cursor);
+    }
+
     // Which tab leads, and so is to know what this one shows. A tab of an earlier build says none.
     if (!Tabs.leader && message.lazy) {
       LazyQueries.follow(message.lazy);
@@ -1366,6 +1379,9 @@ export default class Tabs {
             }
           }
 
+          // Ahead of the place taken up, which it's told from.
+          Tabs.#noteRebuildOf(base.cursor);
+
           // And what the queue records as landed: the rows just taken up can hold writes of a
           // batch this tab holds unlanded, which promoted again would count a move twice.
           Batches.takeLanded(base.landed ?? []);
@@ -1400,6 +1416,18 @@ export default class Tabs {
       message.lazyTypes !== undefined &&
       !LocalDatabase.declaresLazyTypes(message.lazyTypes)
     );
+  }
+
+  // The group did a rebuild this tab didn't hear of when the place it stands at names a later one
+  // than this tab's, so the pages this tab mounted can be from before it. It marks what they brought
+  // of lazy types (see LocalDatabase.markCarriedRefilled).
+  static #noteRebuildOf(cursor) {
+    if (
+      LocalDatabase.rebuildSeqOf(cursor) >
+      LocalDatabase.rebuildSeqOf(SyncStream.syncCursor)
+    ) {
+      LocalDatabase.markCarriedRefilled();
+    }
   }
 
   // Holds this tab's presence in its group, answering once it is held (see #presence).

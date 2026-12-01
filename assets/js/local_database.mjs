@@ -175,7 +175,11 @@ export default class LocalDatabase {
 
   // The rows of lazy types held since before a refill (see #carried), which are presented to the
   // session with no number. The log their numbers come from can be another one by now, and an equal
-  // number there would have the session take an old row for the current one.
+  // number there would have the session take an old row for the current one. So can a row's values
+  // be wrong under the number that is current, when the refill is a rebuild (see
+  // Hologram.Sync.Rebuild). A row a page brought that can have been rendered before the rebuild this
+  // client did, or is to do, is one of them for the same reason: the fill never sends a lazy type, so
+  // only the session takes such a row away.
   static #refilled = new Set();
 
   // type -> relationship -> source id -> Set of the ids its stored set names and the set held here
@@ -1098,7 +1102,7 @@ export default class LocalDatabase {
     return LocalDatabase.#carried.has(`${type}${SEPARATOR}${id}`);
   }
 
-  // Whether the given row is held since before a refill (see #refilled).
+  // Whether the given row is presented to the session with no number (see #refilled).
   static isRefilled(type, id) {
     return LocalDatabase.#refilled.has(`${type}${SEPARATOR}${id}`);
   }
@@ -1122,7 +1126,8 @@ export default class LocalDatabase {
   // The number of the version of the given row this client holds, as its digits, for the session to
   // compare with the current one, or null when it isn't known. It's the number its last update was
   // given, or its creation for a row never updated: the highest one known, which can still be
-  // waiting beside the row (see #waiting).
+  // waiting beside the row (see #waiting). Not for one whose values can be wrong under the number
+  // they came with (see #refilled).
   static presentedSeq(type, id) {
     if (LocalDatabase.isRefilled(type, id)) {
       return null;
@@ -1161,7 +1166,14 @@ export default class LocalDatabase {
     LocalDatabase.markCarried(type, id);
   }
 
-  // A row held since before a refill, in this tab or in the one that handed it over.
+  // Marks every row of a lazy type held only on an earlier word of the server's refilled.
+  static markCarriedRefilled() {
+    for (const [type, id] of LocalDatabase.carriedLazyRows()) {
+      LocalDatabase.markRefilled(type, id);
+    }
+  }
+
+  // A row to present with no number, in this tab or in the one that handed it over (see #refilled).
   static markRefilled(type, id) {
     LocalDatabase.#refilled.add(`${type}${SEPARATOR}${id}`);
   }
@@ -1400,7 +1412,7 @@ export default class LocalDatabase {
   // The number of the last rebuild done by a client standing at the given place, the cursor's
   // seventh field (see Hologram.Sync.Cursor). 0 for a cursor naming none, and for no place.
   static rebuildSeqOf(cursor) {
-    const field = cursor?.split(".")[6] ?? "";
+    const field = String(cursor ?? "").split(".")[6] ?? "";
 
     return /^\d+$/.test(field) ? Number(field) : 0;
   }
@@ -1444,6 +1456,10 @@ export default class LocalDatabase {
   // rebuildSeqOf), whatever the points say. The page can have been rendered by the code the rebuild
   // repairs, which can have got a row wrong that no change after the place will bring again.
   //
+  // A row only such a page holds is swept when its type's marker comes, except one of a lazy type,
+  // which the fill never sends. So those are marked refilled, in any tab, also when what the pages
+  // noted isn't known and the place names a rebuild.
+  //
   // Seqs of different logs have no order, and nothing here says which of the two logs is newer. If
   // it's the store's, the server takes the stored place and sends only what moved after it, so a
   // page's copy would stay as it is. If it's the page's, the server refuses the place and the
@@ -1474,6 +1490,7 @@ export default class LocalDatabase {
     logId = null,
   ) {
     const ahead = !leadsFromStore || LocalDatabase.#isStoreAhead(cursor, logId);
+    const rebuiltSince = LocalDatabase.#isRebuiltSincePages(cursor);
 
     LocalDatabase.#carriedLogId = null;
     LocalDatabase.#carriedPoint = null;
@@ -1519,6 +1536,10 @@ export default class LocalDatabase {
           LocalDatabase.#noteStoredOnly(type, relationship, id, targetIds);
         }
       }
+    }
+
+    if (rebuiltSince) {
+      LocalDatabase.markCarriedRefilled();
     }
 
     LocalDatabase.#fileFinal();
@@ -1740,13 +1761,26 @@ export default class LocalDatabase {
       return true;
     }
 
-    if (LocalDatabase.rebuildSeqOf(cursor) > LocalDatabase.#carriedRebuildSeq) {
+    if (LocalDatabase.#isRebuiltSincePages(cursor)) {
       return true;
     }
 
     const seq = cursor.split(".", 1)[0];
 
     return !/^\d+$/.test(seq) || BigInt(seq) > point;
+  }
+
+  // Whether a client standing at the given place did a rebuild since the oldest of the held pages was
+  // rendered, as far as it's known. A rebuild seq is noted only beside a point that reads, so with
+  // the point unknown the pages can be of any rebuild.
+  static #isRebuiltSincePages(cursor) {
+    const seq = LocalDatabase.rebuildSeqOf(cursor);
+
+    return (
+      seq > 0 &&
+      (typeof LocalDatabase.#carriedPoint !== "bigint" ||
+        seq > LocalDatabase.#carriedRebuildSeq)
+    );
   }
 
   static #copyEntry(entry) {
