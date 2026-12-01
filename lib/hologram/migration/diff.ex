@@ -63,16 +63,16 @@ defmodule Hologram.Migration.Diff do
     Enum.sort(type_changes ++ opts_delta(old_opts, new_opts, excluded_keys))
   end
 
-  # The to-ones the target gains to the given type.
+  # The to-ones the target gains to the given type, with those it had to another type.
   defp arriving_links(entity_type, target, replayed, current) do
-    old_names =
+    old_links =
       case replayed.entities[target] do
         nil -> []
-        old_entry -> member_names(old_entry.relationships)
+        old_entry -> Enum.map(old_entry.relationships, &{elem(&1, 0), elem(&1, 1)})
       end
 
     for {name, ^entity_type, _opts} <- current.entities[target].relationships,
-        name not in old_names,
+        {name, entity_type} not in old_links,
         do: name
   end
 

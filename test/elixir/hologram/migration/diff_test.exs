@@ -699,6 +699,36 @@ defmodule Hologram.Migration.DiffTest do
                :tmp_shipping_address_of_the_customer_who_placed_the_original_purchase_order_2
     end
 
+    test "asks about a target whose to-one now points at the type losing the attribute" do
+      address = %{attributes: [{:street, :string, []}]}
+
+      replayed =
+        model(%{
+          MyApp.Address => Map.put(address, :relationships, [{:trip, MyApp.Place, []}]),
+          MyApp.Place => %{},
+          MyApp.Trip => address
+        })
+
+      current =
+        model(%{
+          MyApp.Address => Map.put(address, :relationships, [{:trip, MyApp.Trip, []}]),
+          MyApp.Place => %{},
+          MyApp.Trip => %{}
+        })
+
+      assert %{ops: ops, questions: [%{kind: :move, moves: [move]}]} = diff(replayed, current)
+
+      assert %{op: %{op: :add_relationship, entity: MyApp.Trip, name: :tmp_address}} = move
+      assert move.value == {:create, [street: :street, trip: :id]}
+
+      assert %{
+               op: :change_relationship,
+               entity: MyApp.Address,
+               name: :trip,
+               changes: [type: MyApp.Trip]
+             } in ops
+    end
+
     test "asks about links both ways once, pointing the created rows back" do
       replayed = model(%{MyApp.Trip => %{attributes: [{:street, :string, []}]}})
 
