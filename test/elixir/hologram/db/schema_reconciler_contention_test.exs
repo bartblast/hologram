@@ -318,6 +318,36 @@ defmodule Hologram.DB.SchemaReconcilerContentionTest do
       end)
     end
 
+    # A run that renames a join table and tightens a column of Module2.
+    defp renamed_join_table_context(scratch) do
+      base_context =
+        []
+        |> reconcile_context([Module1, Module2, Module3])
+        |> update_column(Module2, "c", %{null: true})
+
+      [%{name: join_table}] = base_context.mapping[Module3].join_tables
+
+      route(scratch, fn -> SchemaReconciler.reconcile(base_context) end)
+
+      # The join table as an earlier name of its relationship left it.
+      Postgrex.query!(
+        scratch,
+        ~s|ALTER TABLE "hologram_data"."#{join_table}" RENAME TO "old_links"|,
+        []
+      )
+
+      for column <- ["name", "parent"] do
+        Postgrex.query!(
+          scratch,
+          ~s|UPDATE "hologram_system"."schema_object" SET "#{column}" = 'old_links' | <>
+            ~s|WHERE "#{column}" = '#{join_table}'|,
+          []
+        )
+      end
+
+      update_column(base_context, Module2, "c", %{default: "Abc", null: false})
+    end
+
     # Module27's mapping with its summary as given, and Module26, which its channel points at.
     defp summary_context(changes) do
       []
@@ -418,38 +448,29 @@ defmodule Hologram.DB.SchemaReconcilerContentionTest do
     # session asks for next.
     test "include a renamed table before any other is changed",
          %{scratch: scratch, scratch_opts: scratch_opts} do
-      base_context =
-        []
-        |> reconcile_context([Module1, Module2, Module3])
-        |> update_column(Module2, "c", %{null: true})
-
-      [%{name: join_table}] = base_context.mapping[Module3].join_tables
-
-      route(scratch, fn -> SchemaReconciler.reconcile(base_context) end)
-
-      # The join table as an earlier name of its relationship left it.
-      Postgrex.query!(
-        scratch,
-        ~s|ALTER TABLE "hologram_data"."#{join_table}" RENAME TO "old_links"|,
-        []
-      )
-
-      for column <- ["name", "parent"] do
-        Postgrex.query!(
-          scratch,
-          ~s|UPDATE "hologram_system"."schema_object" SET "#{column}" = 'old_links' | <>
-            ~s|WHERE "#{column}" = '#{join_table}'|,
-          []
-        )
-      end
-
-      context = update_column(base_context, Module2, "c", %{default: "Abc", null: false})
+      context = renamed_join_table_context(scratch)
 
       assert reconcile_beside(
                context,
                scratch_opts,
                [~s|SELECT FROM "hologram_data"."old_links"|],
                [insert_statement(Module2, a: "TRUE")]
+             ) == :managed
+
+      assert values(scratch, ~s|SELECT "c" FROM #{table(Module2)}|) == [["Abc"]]
+    end
+
+    # The rename runs first, so its lock would be held while the other table's is waited for, and the
+    # session asks for the renamed one next.
+    test "include the other tables before one is renamed",
+         %{scratch: scratch, scratch_opts: scratch_opts} do
+      context = renamed_join_table_context(scratch)
+
+      assert reconcile_beside(
+               context,
+               scratch_opts,
+               [insert_statement(Module2, a: "TRUE")],
+               [~s|SELECT FROM "hologram_data"."old_links"|]
              ) == :managed
 
       assert values(scratch, ~s|SELECT "c" FROM #{table(Module2)}|) == [["Abc"]]
