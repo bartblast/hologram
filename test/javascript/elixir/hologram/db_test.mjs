@@ -77,6 +77,21 @@ describe("Elixir_Hologram_DB", () => {
       pairs.map(([name, value]) => Type.tuple([Type.atom(name), value])),
     );
 
+  // Gives the job type a relationship the framework sets, with its reference field.
+  const declareActorRelationship = () => {
+    const entry = globalThis.Hologram.sync.model[NOTIFY];
+
+    delete entry.attributes.actor_id;
+
+    entry.frameworkFields = ["actor", ...entry.frameworkFields];
+
+    entry.relationships = {
+      actor: {optional: true, toMany: false, type: USER},
+    };
+
+    Model.reset();
+  };
+
   const row = (id, overrides = {}) => ({
     done: false,
     id,
@@ -100,7 +115,7 @@ describe("Elixir_Hologram_DB", () => {
           constraints: {api_token: {optional: true}},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           operations: [
             "archive",
             "create",
@@ -121,7 +136,7 @@ describe("Elixir_Hologram_DB", () => {
           constraints: {stock: {min: Type.integer(0)}},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {},
           serverOnly: [],
         },
@@ -133,7 +148,7 @@ describe("Elixir_Hologram_DB", () => {
           creatorRoles: ["owner"],
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {},
           serverOnly: [],
         },
@@ -141,6 +156,7 @@ describe("Elixir_Hologram_DB", () => {
         [NOTIFY]: {
           attributes: {
             actor_id: "id",
+            actor_kind: "enum",
             error: "string",
             id: "id",
             reason: "string",
@@ -149,11 +165,11 @@ describe("Elixir_Hologram_DB", () => {
           constraints: {},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [
+          frameworkFields: [
             "actor_id",
+            "actor_kind",
             "attempt",
             "error",
-            "run_as_server",
             "scheduled_at",
             "status",
           ],
@@ -165,7 +181,7 @@ describe("Elixir_Hologram_DB", () => {
           constraints: {},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {},
           serverOnly: [],
         },
@@ -189,7 +205,7 @@ describe("Elixir_Hologram_DB", () => {
             },
           },
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           operations: [
             "archive",
             "create",
@@ -212,7 +228,7 @@ describe("Elixir_Hologram_DB", () => {
           constraints: {},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {},
           serverOnly: [],
         },
@@ -223,7 +239,7 @@ describe("Elixir_Hologram_DB", () => {
           constraints: {},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {},
           serverOnly: ["balance"],
         },
@@ -1406,6 +1422,36 @@ describe("Elixir_Hologram_DB", () => {
       );
     });
 
+    it("raises for a put of an attribute the framework sets on a job, and appends nothing", () => {
+      const job = Model.box(NOTIFY, {id: ID_2, status: "queued"});
+
+      assertBoxedError(
+        () =>
+          update(
+            putAttribute(job, pairs([["status", Type.bitstring("done")]])),
+          ),
+        "Hologram.MisuseError",
+        ":status of MyApp.Jobs.Notify is set by the framework - an update can't change it",
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
+    it("raises for a put of the reference of a relationship the framework sets", () => {
+      declareActorRelationship();
+
+      const job = Model.box(NOTIFY, {id: ID_2, status: "queued"});
+
+      assertBoxedError(
+        () =>
+          update(
+            putAttribute(job, pairs([["actor_id", Type.bitstring(ID_1)]])),
+          ),
+        "Hologram.MisuseError",
+        ":actor_id of MyApp.Jobs.Notify is set by the framework - an update can't change it",
+      );
+    });
+
     // The stage refuses the sentinel, so only a struct carrying a real number reaches the verb -
     // which is what Entity.new and a form both hand it.
     it("raises for a move naming a counter the client was never shown", () => {
@@ -1561,7 +1607,7 @@ describe("Elixir_Hologram_DB", () => {
         constraints: {},
         defaults: {},
         enumValues: {},
-        frameworkAttributes: [],
+        frameworkFields: [],
         inverses: {},
         policy: {},
         relationships: {},
@@ -2627,6 +2673,44 @@ describe("Elixir_Hologram_DB", () => {
         "invalid changes for MyApp.Task - :tag_count is a derived field of MyApp.Task - it's computed from its definition, so it's read-only",
       );
     });
+
+    it("raises for a field the framework sets on a job, before judging the other names", () => {
+      assertBoxedError(
+        () =>
+          updateById(
+            Type.alias(NOTIFY),
+            Type.bitstring(ID_1),
+            changes([
+              ["nope", Type.integer(1)],
+              ["status", Type.bitstring("done")],
+            ]),
+          ),
+        "Hologram.MisuseError",
+        ":status of MyApp.Jobs.Notify is set by the framework - an update can't change it",
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
+    for (const [name, value] of [
+      ["actor", Type.nil()],
+      ["actor_id", Type.bitstring(ID_1)],
+    ]) {
+      it(`raises for ${name} of a relationship the framework sets`, () => {
+        declareActorRelationship();
+
+        assertBoxedError(
+          () =>
+            updateById(
+              Type.alias(NOTIFY),
+              Type.bitstring(ID_1),
+              changes([[name, value]]),
+            ),
+          "Hologram.MisuseError",
+          `:${name} of MyApp.Jobs.Notify is set by the framework - an update can't change it`,
+        );
+      });
+    }
 
     // Every offending name at once, where the struct form refuses the first it meets - and a
     // system attribute is among them, because it is not a settable column.

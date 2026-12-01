@@ -30,6 +30,7 @@ defmodule Hologram.MutationTest do
   alias Hologram.Test.Fixtures.Entity.Module3
   alias Hologram.Test.Fixtures.Entity.Module53
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
+  alias Hologram.Test.Fixtures.Job.Module4, as: JobModule4
   alias Hologram.Test.Fixtures.Mutation.Module1, as: MutationModule1
   alias Hologram.Test.Fixtures.Mutation.Module2, as: MutationModule2
   alias Hologram.Test.Fixtures.Mutation.Module3, as: MutationModule3
@@ -2588,6 +2589,7 @@ defmodule Hologram.MutationTest do
 
       assert job.status == :queued
       assert job.actor_id == user.id
+      assert job.actor_kind == :user
       assert job.attempt == 0
       assert job.error == nil
       assert DateTime.diff(DateTime.utc_now(), job.scheduled_at, :minute) == 0
@@ -2974,6 +2976,24 @@ defmodule Hologram.MutationTest do
       assert EntityOperations.get(MutationModule5, id) == nil
     end
 
+    test "refuses a job's create by a signed-in user whose row is gone" do
+      id = Entity.generate_id()
+      write = create_write(JobModule1, id, %{})
+
+      assert run(envelope([write]), server(Entity.generate_id())) ==
+               rejected(0, :actor_not_found)
+
+      assert EntityOperations.get(JobModule1, id) == nil
+    end
+
+    test "names only the missing user for a job's create that has other violations" do
+      id = Entity.generate_id()
+      write = create_write(JobModule4, id, %{"label" => "too long"})
+
+      assert run(envelope([write]), server(Entity.generate_id())) ==
+               rejected(0, :actor_not_found)
+    end
+
     test "refuses a create whose id is text but no entity id" do
       write = create_write(MutationModule7, "NOT-AN-ID", %{"title" => "x"})
 
@@ -3060,7 +3080,7 @@ defmodule Hologram.MutationTest do
       assert {:ok, %{"status" => "confirmed"}} =
                run(envelope([create_write(JobModule1, id, %{})]), server(7))
 
-      assert %{actor_id: nil, run_as_server: false} = EntityOperations.get(JobModule1, id)
+      assert %{actor_id: nil, actor_kind: :visitor} = EntityOperations.get(JobModule1, id)
     end
 
     test "records a signed-out visitor's job create to run under the rules" do
@@ -3069,7 +3089,7 @@ defmodule Hologram.MutationTest do
       assert {:ok, %{"status" => "confirmed"}} =
                run(envelope([create_write(JobModule1, id, %{})]), server())
 
-      assert %{actor_id: nil, run_as_server: false} = EntityOperations.get(JobModule1, id)
+      assert %{actor_id: nil, actor_kind: :visitor} = EntityOperations.get(JobModule1, id)
     end
 
     # A grant naming the session's own user id beside a create would pass as the creator's grant if

@@ -35,7 +35,7 @@ describe("Overlay", () => {
           constraints: {},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {
             project: {optional: true, toMany: false, type: "MyApp.Project"},
           },
@@ -268,45 +268,110 @@ describe("Overlay", () => {
       });
     });
 
-    it("gives a created job the defaults of the framework's attributes", () => {
+    describe("of a created job", () => {
       const JOB = "MyApp.Jobs.Notify";
 
-      globalThis.Hologram.sync.model[JOB] = {
-        attributes: {
-          actor_id: "id",
-          attempt: "integer",
-          created_at: "datetime",
-          error: "string",
-          id: "id",
-          scheduled_at: "datetime",
-          status: "enum",
-          updated_at: "datetime",
-        },
-        constraints: {},
-        defaults: {attempt: Type.integer(0), status: Type.atom("queued")},
-        enumValues: {status: ["queued", "running", "done", "failed"]},
-        frameworkAttributes: [
-          "actor_id",
-          "attempt",
-          "error",
-          "run_as_server",
-          "scheduled_at",
-          "status",
-        ],
-        relationships: {},
-        serverOnly: ["error"],
-      };
+      beforeEach(() => {
+        globalThis.Hologram.sync.model[JOB] = {
+          attributes: {
+            actor_kind: "enum",
+            attempt: "integer",
+            created_at: "datetime",
+            error: "string",
+            id: "id",
+            scheduled_at: "datetime",
+            status: "enum",
+            updated_at: "datetime",
+          },
+          constraints: {},
+          defaults: {
+            actor_kind: Type.atom("visitor"),
+            attempt: Type.integer(0),
+            status: Type.atom("queued"),
+          },
+          enumValues: {
+            actor_kind: ["user", "visitor", "server"],
+            status: ["queued", "running", "done", "failed"],
+          },
+          frameworkFields: [
+            "actor",
+            "actor_id",
+            "actor_kind",
+            "attempt",
+            "error",
+            "scheduled_at",
+            "status",
+          ],
+          relationships: {
+            actor: {optional: true, toMany: false, type: "MyApp.User"},
+          },
+          serverOnly: ["error"],
+        };
 
-      Model.reset();
+        Model.reset();
 
-      pushed(createWrite({data: {}, id: "j1", type: JOB}));
+        pushed(createWrite({data: {}, id: "j1", type: JOB}));
+      });
 
-      const row = Overlay.foldRow(JOB, "j1", null);
+      afterEach(() => {
+        LocalDatabase.actorEntityId = null;
+      });
 
-      assert.strictEqual(row.attempt, 0);
-      assert.strictEqual(row.status, "queued");
-      assert.notProperty(row, "scheduled_at");
-      assert.notProperty(row.$revisions, "attempt");
+      it("gives it the defaults of the framework's attributes", () => {
+        const row = Overlay.foldRow(JOB, "j1", null);
+
+        assert.strictEqual(row.attempt, 0);
+        assert.strictEqual(row.status, "queued");
+        assert.notProperty(row, "scheduled_at");
+        assert.notProperty(row.$revisions, "attempt");
+      });
+
+      it("stamps it with the signed-in user", () => {
+        LocalDatabase.actorEntityId = "u1";
+
+        const row = Overlay.foldRow(JOB, "j1", null);
+
+        assert.strictEqual(row.actor_id, "u1");
+        assert.strictEqual(row.actor_kind, "user");
+        assert.notProperty(row.$revisions, "actor_id");
+        assert.notProperty(row.$revisions, "actor_kind");
+      });
+
+      it("stamps a visitor's with no actor", () => {
+        const row = Overlay.foldRow(JOB, "j1", null);
+
+        assert.isNull(row.actor_id);
+        assert.strictEqual(row.actor_kind, "visitor");
+      });
+
+      it("stamps it as a visitor's when the app has no user entity type", () => {
+        globalThis.Hologram.sync.model[JOB].relationships = {};
+        Model.reset();
+
+        LocalDatabase.actorEntityId = "u1";
+
+        const row = Overlay.foldRow(JOB, "j1", null);
+
+        assert.isNull(row.actor_id);
+        assert.strictEqual(row.actor_kind, "visitor");
+      });
+
+      it("stamps it in the table a query reads", () => {
+        LocalDatabase.actorEntityId = "u1";
+
+        const row = Overlay.foldTable(JOB, {}).j1;
+
+        assert.strictEqual(row.actor_id, "u1");
+        assert.strictEqual(row.actor_kind, "user");
+      });
+
+      it("answers the base row as the server stamped it", () => {
+        LocalDatabase.actorEntityId = "u1";
+
+        const row = {actor_id: null, actor_kind: "server", id: "j1"};
+
+        assert.strictEqual(Overlay.foldRow(JOB, "j1", row), row);
+      });
     });
 
     it("timestamps a create from the moment its writer made it", () => {
@@ -803,7 +868,7 @@ describe("Overlay", () => {
         constraints: {},
         defaults: {},
         enumValues: {},
-        frameworkAttributes: [],
+        frameworkFields: [],
         inverses: {
           todos: {
             forward: "labels",
@@ -1214,7 +1279,7 @@ describe("Overlay", () => {
           constraints: {},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           inverses: {
             todos: {
               forward: "labels",

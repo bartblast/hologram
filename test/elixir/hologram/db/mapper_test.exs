@@ -18,6 +18,7 @@ defmodule Hologram.DB.MapperTest do
   alias Hologram.Test.Fixtures.Entity.Module29
   alias Hologram.Test.Fixtures.Entity.Module3
   alias Hologram.Test.Fixtures.Entity.Module4
+  alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
   alias Hologram.Test.Fixtures.Role
 
   defp column(entity_type, name) do
@@ -335,6 +336,21 @@ defmodule Hologram.DB.MapperTest do
                {:search_key, :secret_note},
                {:search_key, :token}
              ]
+    end
+
+    test "derives a job's actor reference column, which holds the user entity type's rows" do
+      assert column(JobModule1, "actor_id") == %{
+               name: "actor_id",
+               type: :id,
+               sql_type: "uuid",
+               collation: nil,
+               enum_values: nil,
+               default: nil,
+               null: true,
+               references: "test_fixtures_entity_module14",
+               fk_constraint: "test_fixtures_job_module1_actor_id_$fk",
+               source: {:relationship, :actor}
+             }
     end
 
     test "derives to-one relationship reference columns and excludes to-many relationships" do

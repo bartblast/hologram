@@ -417,7 +417,7 @@ defmodule HologramClusterTests.MigrationTest do
       # Identical rows, timestamps included: the nodes found the chain applied and
       # recorded nothing of their own.
       assert applied_version_rows() == applied_by_release_step
-      assert length(applied_by_release_step) == 6
+      assert length(applied_by_release_step) == length(migrations())
     end
   end
 end

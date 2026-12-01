@@ -3,6 +3,8 @@ defmodule Hologram.Migration.Diff do
 
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Model
+  alias Hologram.Job
+  alias Hologram.Reflection
 
   @doc """
   Returns the migration plan from the replayed model term to the current one - :ops,
@@ -63,7 +65,8 @@ defmodule Hologram.Migration.Diff do
     Enum.sort(type_changes ++ opts_delta(old_opts, new_opts, excluded_keys))
   end
 
-  # The to-ones the target gains to the given type, with those it had to another type.
+  # The to-ones the target gains to the given type, with those it had to another type. A job's actor
+  # is left out, since the framework sets it.
   defp arriving_links(entity_type, target, replayed, current) do
     old_links =
       case replayed.entities[target] do
@@ -71,7 +74,10 @@ defmodule Hologram.Migration.Diff do
         old_entry -> Enum.map(old_entry.relationships, &{elem(&1, 0), elem(&1, 1)})
       end
 
+    framework_names = framework_names(target)
+
     for {name, ^entity_type, _opts} <- current.entities[target].relationships,
+        name not in framework_names,
         {name, entity_type} not in old_links,
         do: name
   end
@@ -203,7 +209,7 @@ defmodule Hologram.Migration.Diff do
         entity: entity_type,
         deleted: deleted,
         added: added,
-        hints: member_rename_hints(deleted_members, added_members),
+        hints: member_rename_hints(entity_type, deleted_members, added_members),
         withheld_ops: withheld_ops
       }
     end
@@ -420,7 +426,7 @@ defmodule Hologram.Migration.Diff do
         entity: entity_type,
         deleted: deleted,
         added: added,
-        hints: member_rename_hints(deleted_members, added_members),
+        hints: member_rename_hints(entity_type, deleted_members, added_members),
         withheld_ops: withheld_ops
       }
     end
@@ -572,13 +578,14 @@ defmodule Hologram.Migration.Diff do
   defp extends_delta(%{extends: extends}), do: extends
 
   # The created rows hold what the source rows hold in the attributes both types declare, and
-  # point back at them through the to-ones the target gains.
+  # point back at them through the to-ones the target gains. The framework fields of a job take no
+  # values, since the framework sets them.
   defp extract_moves(op, entity_type, target, deleted_members, replayed, current) do
     with %{attributes: target_members} <- current.entities[target],
          [_name | _names] = names <-
            deleted_members
            |> shared_names(target_members)
-           |> Enum.filter(&readable?/1) do
+           |> Enum.filter(&(readable?(&1) and &1 not in framework_names(target))) do
       links = back_links(entity_type, target, replayed, current)
       pairs = Enum.map(names, &{&1, &1}) ++ Enum.map(links, &{&1, :id})
 
@@ -603,7 +610,8 @@ defmodule Hologram.Migration.Diff do
   end
 
   # The type a create backfill on the op would make rows of. A to-one turning required takes one
-  # for its rows holding nil, and is withheld whenever it can.
+  # for its rows holding nil, and is withheld whenever it can. A job's actor takes none, since the
+  # framework sets it.
   defp extract_target(%{op: :add_relationship, type: type}, _new_entry, _withheld?)
        when not is_list(type),
        do: type
@@ -631,6 +639,10 @@ defmodule Hologram.Migration.Diff do
     }
   end
 
+  defp framework_names(entity_type) do
+    if Reflection.job?(entity_type), do: Job.framework_field_names(), else: []
+  end
+
   defp frees_column?(%{op: op}) when op in [:delete_attribute, :delete_relationship], do: true
 
   # A to-one turning into a to-many leaves its column for a join table.
@@ -644,10 +656,12 @@ defmodule Hologram.Migration.Diff do
   end
 
   # A deleted and an added member of the same type look like a rename - only when each
-  # is the single member of that type on its side, so the pairing is unambiguous.
-  defp member_rename_hints(deleted_members, added_members) do
-    deleted_by_type = Enum.group_by(deleted_members, &elem(&1, 1))
-    added_by_type = Enum.group_by(added_members, &elem(&1, 1))
+  # is the single member of that type on its side, so the pairing is unambiguous. A job's framework
+  # fields are left out: the framework sets them, so none of them is an app's member renamed.
+  defp member_rename_hints(entity_type, deleted_members, added_members) do
+    framework_names = framework_names(entity_type)
+    deleted_by_type = rename_candidates(deleted_members, framework_names)
+    added_by_type = rename_candidates(added_members, framework_names)
 
     deleted_by_type
     |> Enum.flat_map(fn {type, deleted_of_type} ->
@@ -754,9 +768,11 @@ defmodule Hologram.Migration.Diff do
     new_entry = current.entities[entity_type]
     new_names = attribute_names(new_entry)
     deleted_members = Enum.reject(old_entry.attributes, &(elem(&1, 0) in new_names))
+    framework_names = framework_names(entity_type)
 
     moves_fun = fn op, withheld? ->
-      target = extract_target(op, new_entry, withheld?)
+      target =
+        if op[:name] not in framework_names, do: extract_target(op, new_entry, withheld?)
 
       extract_moves(op, entity_type, target, deleted_members, replayed, current)
     end
@@ -943,6 +959,13 @@ defmodule Hologram.Migration.Diff do
     |> Atom.to_string()
     |> Code.string_to_quoted()
     |> then(&match?({:ok, {^name, _meta, nil}}, &1))
+  end
+
+  # The given members by type, with the named ones left out.
+  defp rename_candidates(members, left_out_names) do
+    members
+    |> Enum.reject(&(elem(&1, 0) in left_out_names))
+    |> Enum.group_by(&elem(&1, 1))
   end
 
   # A backfill is typed strictly, and an enum's values only go into one holding them all.

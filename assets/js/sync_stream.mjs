@@ -33,6 +33,13 @@ export default class SyncStream {
   // write goes out under.
   static awaitingPair = false;
 
+  // Whether the server refused a batch of this tab because its history can't place the model this
+  // bundle was built against (see Batches.flush). It would refuse every other batch the same way,
+  // so the tab holds its writes. Kept for the life of the page, like stopReason, but not shared
+  // with the group: a tab that leads after this one asks once for itself, as a server of a rolling
+  // deploy may place a model another one can't.
+  static buildRefused = false;
+
   // The identity tag this tab last followed, so the start-over the server sends for the same change
   // isn't taken as another one.
   static followedTag = null;
@@ -517,8 +524,8 @@ export default class SyncStream {
       //
       // Stopped once, rendered once: a second notice is about the same bundle. Except that the
       // model outranks any other reason. The server checks the protocol first, so a deploy
-      // changing both stops the tab over the protocol - and it is the model that the write
-      // endpoint refuses by, which a refused write then says (see holdsWrites).
+      // changing both stops the tab over the protocol - and a write refused over the model then
+      // says that it changed too. The stop itself holds no writes (see holdsWrites).
       case "sync_reload":
         Logger.debug(`Hologram: bundle behind the server (${frame.reason})`);
 
@@ -974,16 +981,17 @@ export default class SyncStream {
     }
   }
 
-  // Whether this tab has to hold its writes: the server would refuse them. That is a stop over the
-  // model rather than the protocol, because the write endpoint compares only the model - under a
-  // protocol stop, writes still land. Or the tab moved to another user and has no pair for them
-  // yet. Any pair it holds after the move ends the wait: the one the store keeps for the new user,
-  // the one the new user's group hands it, or a handshake's. All are the new user's, since the move
-  // dropped the previous user's. Or the session's cookie still names the previous user (see
-  // laggingCookie).
+  // Whether this tab has to hold its writes: the server would refuse them. It refused one already,
+  // because it can't place this bundle's model (see buildRefused). A stop alone says nothing about
+  // that, whatever its reason: the write endpoint doesn't compare protocols, and it translates a
+  // batch of an older model its history places. Or the tab moved to another user and has no pair
+  // for them yet. Any pair it holds after the move ends the wait: the one the store keeps for the
+  // new user, the one the new user's group hands it, or a handshake's. All are the new user's, since
+  // the move dropped the previous user's. Or the session's cookie still names the previous user
+  // (see laggingCookie).
   static holdsWrites() {
     return (
-      $.stopReason === "model_hash" ||
+      $.buildRefused ||
       ($.awaitingPair && Replica.id === null) ||
       $.laggingCookie
     );

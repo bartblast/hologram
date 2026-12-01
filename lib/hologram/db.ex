@@ -618,7 +618,7 @@ defmodule Hologram.DB do
   variant. Changes (a map or keyword list) are keyed by declared attribute names and to-one
   reference fields
   (`<relationship name>_id`) - a to-one reference is set, reassigned, or cleared (nil) through
-  its reference field. Changing any other name, system attributes and the attributes the framework
+  its reference field. Changing any other name, system attributes and the fields the framework
   sets on a job included, raises Hologram.MisuseError - as do empty changes, an id that names no
   entity and a change to `%Hologram.Entity.ServerOnly{}`, which stands for a server-only value and
   isn't one.
@@ -676,7 +676,7 @@ defmodule Hologram.DB do
 
   Only recorded changes are written: a field set directly on the struct is not among them, and a
   struct carrying nothing recorded raises Hologram.MisuseError, as do an id that names no entity,
-  a change to an attribute the framework sets on a job and a put of
+  a change to a field the framework sets on a job and a put of
   `%Hologram.Entity.ServerOnly{}`, which stands for a server-only value and isn't one, whatever the
   claim. One the entity holds in a field the update doesn't change is left alone.
   The attribute changes go first and the edges follow, so a refused value leaves the edges unapplied

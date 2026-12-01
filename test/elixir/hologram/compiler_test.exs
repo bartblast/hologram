@@ -90,6 +90,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Entity.Module53, as: Entity53
   alias Hologram.Test.Fixtures.Entity.Module62, as: Entity62
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
+  alias Hologram.Test.Fixtures.Job.Module5, as: JobModule5
   alias Hologram.Test.Fixtures.Page.Module10, as: PageModule10
   alias Hologram.Test.Fixtures.Page.Module11, as: PageModule11
   alias Hologram.Test.Fixtures.Page.Module13, as: PageModule13
@@ -3307,7 +3308,7 @@ defmodule Hologram.CompilerTest do
                  ~s/"server_created_at":"datetime","server_created_seq":"integer","server_updated_at":"datetime","server_updated_seq":"integer",/ <>
                  ~s/"updated_at":"datetime"},"constraints":{},"creatorRoles":[],/ <>
                  ~s/"defaults":{"c":Type.atom("x")},"derived":{},/ <>
-                 ~s/"enumValues":{"c":["x","y"]},"expandedRoles":{},"frameworkAttributes":[],"inverses":{},/ <>
+                 ~s/"enumValues":{"c":["x","y"]},"expandedRoles":{},"frameworkFields":[],"inverses":{},/ <>
                  ~s/"operations":["create","delete","grant_role","read","read_roles",/ <>
                  ~s/"revoke_role","update"],"policy":{},/ <>
                  ~s/"relationships":{},"roles":[],"serverOnly":[],"verdicts":{}}}/
@@ -3611,7 +3612,28 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/"frameworkAttributes":["actor_id","attempt","error","run_as_server","scheduled_at","status"]/
+               ~s/"frameworkFields":["actor","actor_id","actor_kind","attempt","error","scheduled_at","status"]/
+             )
+    end
+
+    test "injects a job type's actor relationship to the user entity type, and its inverse there" do
+      put_derived_definitions([JobModule5, UserEntity])
+
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([JobModule5, UserEntity])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"relationships":{"actor":{"optional":true,"toMany":false,"type":"Hologram.Test.Fixtures.Entity.Module14"}}/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"inverses":{"jobs":{"forward":"actor","reference":true,"sort":[],"toMany":true,"type":"Hologram.Test.Fixtures.Job.Module5"}}/
              )
     end
 
@@ -3778,6 +3800,8 @@ defmodule Hologram.CompilerTest do
     end
 
     test "bakes quantified conditions in the shape the query kernel's filters take" do
+      put_derived_definitions([UserEntity])
+
       entity_types =
         MapSet.new([
           BakedProject,
@@ -3812,6 +3836,8 @@ defmodule Hologram.CompilerTest do
     # everyone, so neither operation has a verdict. The publish line reads a member's user, which a
     # reader may not hold, so it has one too.
     test "bakes a deciding quantifier as it is and its operation's verdict key and reads" do
+      put_derived_definitions([UserEntity])
+
       entity_types =
         MapSet.new([
           BakedProject,
@@ -4147,6 +4173,8 @@ defmodule Hologram.CompilerTest do
     # user's creation through a path from a member, and the join time inside a quantifier whose set
     # is read on the row above. Spelled as an id, a time would lose its microseconds.
     test "bakes a value inside a quantifier spelled by the type of the row it is read on" do
+      put_derived_definitions([UserEntity])
+
       entity_types =
         MapSet.new([
           BakedProject,
@@ -4327,7 +4355,7 @@ defmodule Hologram.CompilerTest do
 
       js = build_sync_constants_js(sync_constants)
 
-      assert String.contains?(js, ~s/"frameworkAttributes":[],/)
+      assert String.contains?(js, ~s/"frameworkFields":[],/)
     end
   end
 

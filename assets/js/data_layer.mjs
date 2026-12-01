@@ -17,6 +17,7 @@ import ManuallyPortedElixirHologramEntity, {
 import ManuallyPortedElixirHologramJob from "./elixir/hologram/job.mjs";
 import ManuallyPortedElixirHologramQueryStage from "./elixir/hologram/query/stage.mjs";
 import Model from "./model.mjs";
+import OldDatabases from "./old_databases.mjs";
 import Overlay from "./overlay.mjs";
 import QueryCheck from "./query_check.mjs";
 import QueryKernel from "./query_kernel.mjs";
@@ -244,6 +245,11 @@ export default class DataLayer {
     // synchronous - everything from the mount onwards runs in one continuation, so the first local
     // write cannot land ahead of what a previous page load left.
     await Durability.load();
+
+    // The stamps of the writes still waiting in other bundles' databases, for this tab's own to be
+    // above once they are read. Not awaited, since the page doesn't wait for those databases, so a
+    // write made in its first moments can be stamped without them.
+    Durability.observeOldClocks();
 
     // A store that opened and then could not be read, or that another tab took away while it was
     // being read, leaves nothing to share - so the tab leads itself, as it would had the open
@@ -736,9 +742,9 @@ export default class DataLayer {
 
     Interpreter.defineManuallyPortedFunction(
       "Hologram.Job",
-      "framework_attribute_names/0",
+      "framework_field_names/0",
       "public",
-      ManuallyPortedElixirHologramJob["framework_attribute_names/0"],
+      ManuallyPortedElixirHologramJob["framework_field_names/0"],
     );
   }
 
@@ -763,8 +769,8 @@ export default class DataLayer {
   }
 
   // Whether this tab holds writes only in its memory that it can still send, which a reload would
-  // lose. A tab stopped over its model, or refused an identity, is left out: only a reload moves it
-  // on.
+  // lose. A tab refused a batch over its model, or refused an identity, is left out: only a reload
+  // moves it on.
   static holdsUnsentWrites() {
     return (
       Durability.mode === "memory" &&
@@ -1101,7 +1107,7 @@ export default class DataLayer {
     }
 
     if (replica?.id) {
-      Replica.fresh = {id: replica.id, token: replica.token};
+      Replica.keepFresh(replica);
 
       // A leader sends only under a pair it has written down, and a slot that belongs to another
       // user isn't its to write.
@@ -1466,6 +1472,12 @@ export default class DataLayer {
     return SyncStream.laggingCookie;
   }
 
+  // Whether the server refused this tab's pair, and writes wait for a handshake to bring one to
+  // switch to (see Replica.requestFresh).
+  static awaitsFreshPair() {
+    return Replica.awaitingFresh;
+  }
+
   // Whether this tab followed a change of user and waits for a handshake to bring the new user's
   // pair: it dropped the previous user's, so it has none to show (see replicaToReplace).
   static awaitsPair() {
@@ -1545,6 +1557,9 @@ export default class DataLayer {
     // Tabs.sends), so an action the mount ran flushed nothing, and the stream opens only after
     // this. Without it these batches would wait for the user to do something.
     Batches.flush();
+
+    // And the sender of what older bundles left queued for this user.
+    OldDatabases.drain();
   }
 
   // A page is about to be mounted from its snapshot, with the last ready answers the snapshot saved,
@@ -1635,8 +1650,12 @@ export default class DataLayer {
 
   // The one signal that actually means the network is worth trying again. A batch whose send got
   // no answer is still pending, and this is what wakes the queue that stopped behind it.
+  //
+  // The handshake before it can have brought the pair a batch of an old database waits for, so this
+  // wakes their sender too.
   static streamOpened() {
     Batches.flush();
+    OldDatabases.drain();
   }
 
   // A batch whose tab closed before saying it filed one has nothing to wake the sender, so with
@@ -1644,12 +1663,16 @@ export default class DataLayer {
   // already has, and it stops while offline, where there is nothing to send to anyway.
   //
   // Only with an empty queue, so a beat can never send a batch a second time. A queue holding one
-  // may be sending it, waiting out a retry's backoff, holding it for a stopped tab, or stopped by
-  // a send that raised.
+  // may be sending it, waiting out a retry's backoff, holding it (see SyncStream.holdsWrites), or
+  // stopped by a send that raised.
   static streamBeat() {
     if (Batches.pendingCount() === 0) {
       Batches.flush();
     }
+
+    // Whatever the own queue holds, as it says nothing about the old databases. A run of theirs
+    // never starts beside another, so a beat can't send a batch of theirs twice either.
+    OldDatabases.beat();
   }
 
   // Takes up the identity a stream handshake brought, if this tab asked for one, and wakes the

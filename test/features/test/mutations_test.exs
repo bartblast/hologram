@@ -3,12 +3,10 @@ defmodule HologramFeatureTests.MutationsTest do
   use HologramFeatureTests.TestCase, async: false
 
   alias Hologram.Auth
-  alias Hologram.Auth.RoleGrant
   alias Hologram.DB
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
-  alias Hologram.DB.Mapper
   alias Hologram.DB.Oplog
   alias Hologram.Entity
   alias Hologram.Entity.Model
@@ -17,9 +15,7 @@ defmodule HologramFeatureTests.MutationsTest do
   alias Hologram.Runtime.ReplicaIdentity
   alias Hologram.Runtime.Serializer
   alias HologramFeatureTests.Entities.Item
-  alias HologramFeatureTests.Entities.Memo
   alias HologramFeatureTests.Entities.Note
-  alias HologramFeatureTests.Entities.ProjectMember
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.Jobs.FlakyRun
   alias HologramFeatureTests.Jobs.HoldRun
@@ -28,34 +24,9 @@ defmodule HologramFeatureTests.MutationsTest do
   alias HologramFeatureTests.Jobs.SlowRun
   alias HologramFeatureTests.MutationsPage
 
-  # Every table truncates in one statement: the memo, note, project member and role grant tables'
-  # foreign keys to the user table and the restock job's to the item table make Postgres reject truncating a
-  # referenced table alone.
+  # Other tables reference the user table, so every table truncates with it.
   setup do
-    tables =
-      Enum.map_join(
-        [
-          FlakyRun,
-          HoldRun,
-          Item,
-          KillRun,
-          Memo,
-          Note,
-          ProjectMember,
-          RestockItem,
-          RoleGrant,
-          SlowRun,
-          User
-        ],
-        ", ",
-        fn entity_type ->
-          ~s("hologram_data"."#{Mapper.table_name(entity_type)}")
-        end
-      )
-
-    {:ok, _result} = Connection.query("TRUNCATE #{tables}", [])
-
-    :ok
+    truncate_every_entity_table()
   end
 
   # Polls for the answer the posted batch left behind, and clears it so a second post in the same
@@ -594,7 +565,9 @@ defmodule HologramFeatureTests.MutationsTest do
     |> assert_text(css("#jobs"), "1:done")
     |> assert_same_page_load()
 
-    assert [%RestockItem{status: :done, error: nil, actor_id: actor_id}] = DB.read(RestockItem)
+    assert [%RestockItem{status: :done, error: nil, actor_id: actor_id, actor_kind: :user}] =
+             DB.read(RestockItem)
+
     assert actor_id == session_user().id
   end
 
@@ -743,7 +716,9 @@ defmodule HologramFeatureTests.MutationsTest do
     |> assert_text(css("#jobs"), "1:done")
     |> assert_same_page_load()
 
-    assert [%RestockItem{status: :done, actor_id: actor_id}] = DB.read(RestockItem)
+    assert [%RestockItem{status: :done, actor_id: actor_id, actor_kind: :user}] =
+             DB.read(RestockItem)
+
     assert actor_id == session_user().id
   end
 

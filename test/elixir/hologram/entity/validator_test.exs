@@ -4050,6 +4050,26 @@ defmodule Hologram.Entity.ValidatorTest do
       end
     end
 
+    test "rejects a key naming a job's actor, which the framework sets" do
+      line = __ENV__.line + 14
+
+      expected_msg =
+        "#{location(line)}invalid unique [kind, actor] in Hologram.Entity.ValidatorTest.InlineEntityFixture204 - :actor is managed by the framework"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture204 do
+          use Hologram.Job
+
+          attribute :kind, :string
+
+          @impl Hologram.Job
+          def run(_job), do: :ok
+
+          unique [kind, actor]
+        end
+      end
+    end
+
     test "rejects a key naming a job's error, which the framework sets" do
       line = __ENV__.line + 14
 

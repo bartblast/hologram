@@ -85,6 +85,7 @@ describe("SyncStream", () => {
 
     SyncStream.awaitingIdentity = false;
     SyncStream.awaitingPair = false;
+    SyncStream.buildRefused = false;
     SyncStream.followedTag = null;
     SyncStream.heldSync = false;
     SyncStream.renderScheduled = false;
@@ -139,7 +140,7 @@ describe("SyncStream", () => {
             constraints: {},
             defaults: {},
             enumValues: {},
-            frameworkAttributes: [],
+            frameworkFields: [],
             relationships: {},
             serverOnly: [],
           },
@@ -2312,7 +2313,7 @@ describe("SyncStream", () => {
       assert.isTrue(SyncStream.servedAcrossModels());
     });
 
-    // Its writes still go: only a stop over the model holds them.
+    // Its writes still go, as those of a stopped tab do.
     it("holds no writes", () => {
       SyncStream.noteServedModel("b7e1d4");
 
@@ -2723,11 +2724,19 @@ describe("SyncStream", () => {
       }
     });
 
-    // The write endpoint refuses a batch built against a model its history can't place.
-    it("is true when the model stopped the tab", () => {
-      SyncStream.stopReason = "model_hash";
+    // Every other batch would be refused the same way.
+    it("is true once the server refused a batch over its model", () => {
+      SyncStream.buildRefused = true;
 
       assert.isTrue(SyncStream.holdsWrites());
+    });
+
+    // The write endpoint translates a batch of an older model its history places.
+    it("is false when the model stopped the tab", () => {
+      SyncStream.receiveFrame("sync_reload", {reason: "model_hash"});
+
+      assert.equal(SyncStream.stopReason, "model_hash");
+      assert.isFalse(SyncStream.holdsWrites());
     });
 
     // The write endpoint does not compare protocols, so writes still land.

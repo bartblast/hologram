@@ -85,6 +85,8 @@ function buildStruct(entityType, entry, pairs) {
     data.push([Type.atom(name), attributeValue(entry, given, name)]);
   }
 
+  data.push(...Model.absentActor(entry));
+
   for (const [name, relationship] of Object.entries(entry.relationships)) {
     if (!relationship.toMany) {
       const referenceField = referenceFieldName(name);
@@ -139,8 +141,8 @@ function newEntity(entityType, values) {
   const entry = Model.entry(type);
 
   refuseDerivedAssignment(entry, type, pairs);
+  refuseFrameworkField(entry, type, pairs);
   refuseRelationshipAssignment(entry, type, pairs);
-  refuseFrameworkAttribute(entry, type, pairs);
   refuseUnknownField(entry, pairs);
 
   return buildStruct(entityType, entry, pairs);
@@ -150,8 +152,8 @@ function referenceFieldName(relationshipName) {
   return `${relationshipName}_id`;
 }
 
-// A derived field is computed from its definition, so nothing assigns one - asked about before the
-// relationships, the order the server's own check runs in.
+// A derived field is computed from its definition, so nothing assigns one - asked about first, the
+// order the server's own check runs in.
 function refuseDerivedAssignment(entry, type, pairs) {
   const given = new Map(pairs);
   const name = Object.keys(entry.derived).find((each) => given.has(each));
@@ -162,12 +164,14 @@ function refuseDerivedAssignment(entry, type, pairs) {
 }
 
 // A job is enqueued as queued, by whoever is acting, and what happens to it afterwards is the
-// worker's to record - so the attributes carrying that are refused by name. The names are walked
-// in the order the model lists them, which is the order the server's own search walks, so a
-// construction naming two of them is refused for the same one on both tiers.
-function refuseFrameworkAttribute(entry, type, pairs) {
+// worker's to record - so the fields carrying that are refused by name. The names are walked in the
+// order the model lists them, which is the order the server's own search walks, so a construction
+// naming two of them is refused for the same one on both tiers. Asked about before the
+// relationships, so that a relationship the framework sets isn't answered with advice to set its
+// reference, which is refused too.
+function refuseFrameworkField(entry, type, pairs) {
   const given = new Map(pairs);
-  const name = entry.frameworkAttributes.find((each) => given.has(each));
+  const name = entry.frameworkFields.find((each) => given.has(each));
 
   if (name) {
     Interpreter.raiseMisuseError(

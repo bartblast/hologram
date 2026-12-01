@@ -35,6 +35,7 @@ defmodule Hologram.DB.Writer do
   alias Hologram.DB.EntityOperations
   alias Hologram.Entity
   alias Hologram.Entity.Metadata
+  alias Hologram.Entity.Model
   alias Hologram.Entity.Validator
   alias Hologram.Job
   alias Hologram.MisuseError
@@ -125,7 +126,7 @@ defmodule Hologram.DB.Writer do
 
     entity_type = entity.__struct__
 
-    refuse_framework_attributes!(entity_type, Map.keys(attribute_ops))
+    refuse_framework_fields!(entity_type, Map.keys(attribute_ops))
 
     {attribute_changes, attribute_deltas} = split_attribute_ops(attribute_ops)
 
@@ -173,11 +174,14 @@ defmodule Hologram.DB.Writer do
   @spec update(module, String.t(), map | keyword) ::
           :ok | {:error, %{atom => list(atom | {atom, any})}}
   def update(entity_type, id, changes) do
+    # Before the names are judged, which calls a job's framework field unknown when the model gives
+    # it no column.
+    refuse_framework_fields!(entity_type, change_names(changes))
+
     EntityOperations.validate_update!(entity_type, changes)
 
-    names = Enum.map(changes, fn {name, _value} -> name end)
+    names = change_names(changes)
 
-    refuse_framework_attributes!(entity_type, names)
     refuse_server_only_placeholder!(entity_type, Map.new(changes))
 
     authority = Authority.resolve(nil)
@@ -234,6 +238,38 @@ defmodule Hologram.DB.Writer do
 
     check_fields!(row, fields, change).unjudged
   end
+
+  @doc false
+  @spec stamp_job(struct) :: struct
+  # A job records who enqueued it, and that is a fact of the write rather than of the struct: the
+  # ambient actor as a user entity's id at the moment it is written, nobody on the trusted tier or
+  # for an actor no user entity can be, which is any actor in an app with no user entity type, and
+  # whether it runs as that user, a visitor or the server.
+  # Stamped before the claim is evaluated, so a policy naming either field judges the value the row
+  # will hold - and stamped over whatever the struct carries, the way the executor stamps the
+  # timestamps.
+  #
+  # It is due from now, by this node's clock: a browser's own clock can be set as far back as it
+  # likes, and the queue is ordered by this time, so a job it wrote must not be able to jump it.
+  def stamp_job(entity) do
+    if Reflection.job?(entity.__struct__) do
+      actor_id = if Model.user_entity(), do: Context.actor_entity_id()
+
+      %{
+        entity
+        | actor_id: actor_id,
+          actor_kind: actor_kind(entity, actor_id),
+          scheduled_at: DateTime.utc_now()
+      }
+    else
+      entity
+    end
+  end
+
+  # Who a job whose recorded user is the given id runs as.
+  defp actor_kind(job, nil), do: if(run_as_server?(job), do: :server, else: :visitor)
+
+  defp actor_kind(_job, _actor_id), do: :user
 
   defp apply_relationship_op(:add, entity_type, id, relationship_name, target_id) do
     EntityOperations.add_relationship(entity_type, id, relationship_name, target_id)
@@ -383,6 +419,10 @@ defmodule Hologram.DB.Writer do
     Enum.uniq(attribute_fields ++ relationship_fields)
   end
 
+  # The names the given changes set - the entries that aren't pairs are left for the checks that
+  # refuse them.
+  defp change_names(changes), do: for({name, _value} <- changes, do: name)
+
   # Asked with :held, as an operation is, so what the answer rests on stays as read until the write
   # commits. A refusal names every field no rule lets the acting user change.
   defp check_fields!(row, fields, change) do
@@ -504,16 +544,14 @@ defmodule Hologram.DB.Writer do
   # What a job records decides who it runs as, so no update may set it, whatever the claim: request
   # code forwarding params could otherwise choose the user a job runs as, or make it run as the
   # server. The worker records a job's progress through EntityOperations, below this check.
-  defp refuse_framework_attributes!(entity_type, names) do
+  defp refuse_framework_fields!(entity_type, names) do
     framework_name =
       if Reflection.job?(entity_type) do
-        Enum.find(Job.framework_attribute_names(), &(&1 in names))
+        Enum.find(Job.framework_field_names(), &(&1 in names))
       end
 
     if framework_name do
-      raise MisuseError,
-        message:
-          "#{inspect(framework_name)} of #{inspect(entity_type)} is set by the framework - an update can't change it"
+      raise MisuseError, message: Job.framework_field_update_message(entity_type, framework_name)
     end
 
     :ok
@@ -534,38 +572,14 @@ defmodule Hologram.DB.Writer do
     :ok
   end
 
-  # Only code the server trusts runs a job as the server: code outside a session, or a trust claim
-  # with no user to record. A client's write never does, and a job with no mark runs as an anonymous
-  # session, so anything unforeseen fails closed.
+  # Asked of a job with no user to record. Only code the server trusts runs a job as the server: code
+  # outside a session, or a trust claim. A client's write never does, and a job with no user that isn't the
+  # server's runs as an anonymous session, so anything unforeseen fails closed.
   defp run_as_server?(%{__meta__: %Metadata{claim: :client}}), do: false
 
-  defp run_as_server?(%{__meta__: %Metadata{claim: :trust}}) do
-    Context.actor_entity_id() == nil
-  end
+  defp run_as_server?(%{__meta__: %Metadata{claim: :trust}}), do: true
 
   defp run_as_server?(_entity), do: not Context.session?()
-
-  # A job records who enqueued it, and that is a fact of the write rather than of the struct: the
-  # ambient actor as a user entity's id at the moment it is written, nobody on the trusted tier or
-  # for an actor no user entity can be, and whether it runs as the server. Stamped before the claim
-  # is evaluated, so a policy naming the field judges the value the row will
-  # hold - and stamped over whatever the struct carries, the way the executor stamps the
-  # timestamps.
-  #
-  # It is due from now, by this node's clock: a browser's own clock can be set as far back as it
-  # likes, and the queue is ordered by this time, so a job it wrote must not be able to jump it.
-  defp stamp_job(entity) do
-    if Reflection.job?(entity.__struct__) do
-      %{
-        entity
-        | actor_id: Context.actor_entity_id(),
-          run_as_server: run_as_server?(entity),
-          scheduled_at: DateTime.utc_now()
-      }
-    else
-      entity
-    end
-  end
 
   defp update_as(entity_type, id, changes, opts, authority) do
     Authority.with_authority(authority, fn ->

@@ -62,8 +62,8 @@ export default class Batches {
 
   // The retry waiting to fire, and nothing while none is. Not cleared by the other wake-ups, and
   // deliberately: a run of the loop ends with the queue empty, with a retry it has just
-  // rescheduled itself, or - in a tab the server stopped - with its batches held, so a timer left
-  // standing by an earlier run never finds work - it is the guard, the empty queue and the hold
+  // rescheduled itself, or - in a tab that holds its writes - with its batches held, so a timer
+  // left standing by an earlier run never finds work - it is the guard, the empty queue and the hold
   // that make it harmless, and a clear on every entry would be a line nothing could ever observe.
   static #retryTimer = null;
 
@@ -102,7 +102,7 @@ export default class Batches {
   // while it runs, for a caller that has to know when it has finished.
   static #drain = null;
 
-  // Whether a request carrying a batch is out, unanswered (see isSending).
+  // Whether a request carrying a batch of this tab's queue is out, unanswered (see isSending).
   static #isRequestOut = false;
 
   // Batches let go of while their filing was still in flight (see disown).
@@ -179,6 +179,25 @@ export default class Batches {
     if (taken) {
       Batches.#sort();
       SyncStream.scheduleRender();
+    }
+  }
+
+  // A network failure and a status carrying no verdict are the same thing to a sender: nobody said
+  // anything about the writes. A malformed envelope is NOT - that is this client's own bug, and it
+  // is raised rather than retried forever.
+  //
+  // The origin is what a batch of an older bundle goes out under (see Mutations.send).
+  static async answerFor(batch, origin) {
+    try {
+      return await Mutations.send(batch, origin);
+    } catch (error) {
+      if (error instanceof HologramRuntimeError) {
+        batch.mark("pending");
+
+        throw error;
+      }
+
+      return {httpStatus: error.message, status: "failed"};
     }
   }
 
@@ -609,15 +628,15 @@ export default class Batches {
           return;
         }
 
-        // A tab the server stopped over its model holds its writes rather than sending them to be
-        // refused: the server would roll back what the person did over a mismatch they did not
-        // cause. They stay in the queue, on the screen and in the store, until a reload takes the
-        // page to the new model - the store they are in is the old model's, which is where a
-        // reload leaves them.
+        // A tab the server refused a batch over its model holds its writes rather than sending them
+        // to be refused the same way (see below). They stay in the queue, on the screen and in the
+        // store, until a reload takes the page to the new model - the store they are in is the old
+        // model's, which the new bundle sends them from (see OldDatabases). A tab that is only
+        // stopped sends: the server translates a batch of an older model its history places.
         //
         // Asked here, after the store has been read and right before the send, rather than once on
         // the way in: the queue is still taken up, so a batch another tab filed is on this tab's
-        // screen too, and a stop that arrives while a send is out stops the drain behind it.
+        // screen too, and a hold that starts while a send is out stops the drain behind it.
         //
         // A hold that ends during that read is asked about once more: the flush its end starts
         // finds this sender busy, so nothing else sends the queue.
@@ -664,7 +683,14 @@ export default class Batches {
         batch.mark("sending");
 
         const sentUnder = Durability.sentUnder();
-        const answer = await Batches.#answerFor(batch);
+        const answer = await Batches.#answerForOwn(batch);
+
+        // The server has another batch recorded under this one's number, and none under its id, so
+        // this one was never applied. That's about the pair, not the writes: two loads of one page
+        // out of the browser's cache take up the same pair and each count from 1 (see
+        // Replica.requestMint).
+        const isNumberTaken = Batches.refusalAtom(answer) === "number_taken";
+        const refusesPair = Batches.refusesPair(answer);
 
         // No verdict about the writes, so the batch stays exactly where it is and the queue stops
         // behind it - a later batch may name a row this one created.
@@ -676,7 +702,7 @@ export default class Batches {
         // Three things wake it: the next action's close, the connection coming back, and - since
         // neither of those is coming when the stream stays up while the endpoint fails - a retry
         // on the stream's own backoff, scheduled below.
-        if (answer.status === "failed") {
+        if (answer.status === "failed" || isNumberTaken) {
           // Let go of while it was out, so it waits in the store for its owner. Its failure says
           // nothing about the pair or the server this tab goes on with.
           if (!Batches.pending.includes(batch)) {
@@ -685,14 +711,14 @@ export default class Batches {
             continue;
           }
 
+          if (isNumberTaken) {
+            batch.numberTakenUnder = sentUnder.replicaId;
+          }
+
           // Refused with no store to record a new identity in, a stored batch can't move to one:
           // another tab may be sending it, and this tab would never hear that answer. It waits in
           // the store for the next page load.
-          if (
-            answer.httpStatus === 403 &&
-            batch.filed &&
-            Durability.mode === "memory"
-          ) {
+          if (refusesPair && batch.filed && Durability.mode === "memory") {
             batch.mark("pending");
             Batches.#letFiledGo();
 
@@ -701,16 +727,18 @@ export default class Batches {
 
           // A 403 says the IDENTITY was refused, before the writes were read - a stored statement
           // stops verifying when the session it was bound to is gone, and after the server's
-          // signing key is rotated every stored one does. Presenting it again would be refused
-          // again forever, and the recovery is a pair this page is already holding: the fresh one
-          // the server minted for this render.
+          // signing key is rotated every stored one does. A taken number says the pair can't carry
+          // the batch either. Presenting it again would be refused again forever, and the recovery
+          // is a pair this page is already holding: the fresh one the server minted for this render
+          // or handed over in the last handshake.
           //
           // The stream is restarted so the server serves the NEW replica - the one this stream was
           // opened for is the refused one, and its frames would name no watermark, which is what
           // stops this client applying its own writes twice. The batch keeps its number: nothing
-          // has been recorded against a pair minted for this render. If an earlier send landed, the
-          // server finds its record by the batch's id, and its answer says the record is another
-          // replica's (see settle).
+          // has been recorded against a pair a handshake minted for this tab, and where the pair of
+          // a cached page has that number taken too, the batch switches once more. If an earlier
+          // send landed, the server finds its record by the batch's id, and its answer says the
+          // record is another replica's (see settle).
           //
           // Once per backoff: a batch refused again under the pair it switched to waits for the
           // retry timer, which lets it switch again (see #scheduleRetry). Every handshake hands the
@@ -724,11 +752,7 @@ export default class Batches {
           // before the write commits would take up the REFUSED pair again while the counter had
           // moved on - and the batch that followed would be refused a second time before this path
           // could recover it.
-          if (
-            answer.httpStatus === 403 &&
-            !batch.switchedPair &&
-            Replica.refresh()
-          ) {
+          if (refusesPair && !batch.switchedPair && Replica.refresh()) {
             batch.switchedPair = true;
 
             await Durability.persistReplica(Replica.current());
@@ -739,13 +763,52 @@ export default class Batches {
 
             Sse.reconnect();
 
+            // After the old stream is closed, whose frames would put the marks back. Not once the
+            // batch has left the queue: the tab can have followed another user during the write, and
+            // the marks of that user's batches are from another pair.
+            //
+            // Also where the taken number was an earlier answer, with no pair to switch to then.
+            if (
+              batch.numberTakenUnder === sentUnder.replicaId &&
+              Batches.pending.includes(batch)
+            ) {
+              Batches.#clearLanded();
+            }
+
             continue;
+          }
+
+          // No fresh pair to switch to: the sender of the old databases took it (see
+          // Replica.takeSpare), or the one in use was minted for this tab (see Replica.takeMinted).
+          // So the next handshake is asked for now, and the batch may switch to the pair it hands
+          // once the retry set below is due. Once per backoff, as a switch is. Not while a handshake
+          // is coming anyway, as before the first one answers: asking would abort it, and one slower
+          // than the backoff would never answer. That one gets a deadline instead, so that one that
+          // never answers is given up on. The stream's opening sends the batch again.
+          //
+          // For a taken number also where the fresh pair is the one in use, a cached page's own:
+          // another pair cures that, where a 403 of the pair minted for this render would be one of
+          // the next too.
+          if (
+            refusesPair &&
+            !batch.switchedPair &&
+            (Replica.fresh === null || isNumberTaken)
+          ) {
+            Replica.requestFresh();
+
+            if (Sse.hasStream()) {
+              batch.switchedPair = true;
+
+              Sse.reconnect();
+            } else {
+              Sse.limitHandshake();
+            }
           }
 
           batch.mark("pending");
 
           console.warn(
-            `Hologram: batch ${batch.seq} was not answered (${answer.httpStatus}) - it stays pending and goes again shortly, on the next write, or on reconnect`,
+            `Hologram: batch ${batch.seq} was not answered (${isNumberTaken ? "number_taken" : answer.httpStatus}) - it stays pending and goes again shortly, on the next write, or on reconnect`,
           );
 
           // Before the retry is set: one firing during this read would find the sender busy and
@@ -777,16 +840,22 @@ export default class Batches {
 
         // A refusal that judges the BUILD rather than the writes is no verdict about them. The
         // server refused the batch because its history can't place the model this bundle was built
-        // against, which is what a stop over the model says - and a send can reach the server before
-        // the stream does, since opening the stream is what wakes the queue. So it is taken as that
-        // stop: the batch goes back to waiting, nothing is forgotten, settled or told to the group
-        // as answered, and the drain stops, with no retry - a reload is what moves it on. The server
-        // records nothing for such a refusal, so a later send of the same batch is judged afresh.
+        // against. Every batch behind it would be refused the same way, so from here on this tab
+        // holds its writes: the batch goes back to waiting, nothing is forgotten, settled or told to
+        // the group as answered, and the drain stops, with no retry - a reload is what moves it on.
+        // The server records nothing for such a refusal, so a later send of the same batch is judged
+        // afresh.
         //
-        // Kept while the tab lives, and no longer than that: after a reload the new bundle opens
-        // another model's store, and the batch stays in the old one.
-        if (Batches.#refusesBuild(answer)) {
+        // It's taken as a stop over the model too, which the whole group hears of: a send can reach
+        // the server before the stream does, since opening the stream is what wakes the queue. The
+        // hold is this tab's own (see SyncStream.buildRefused).
+        //
+        // After a reload the new bundle opens another model's store, and sends what is left in this
+        // one from there (see OldDatabases).
+        if (Batches.refusalAtom(answer) === "stale_build") {
           batch.mark("pending");
+
+          SyncStream.buildRefused = true;
 
           const frame = {reason: "model_hash"};
 
@@ -847,11 +916,15 @@ export default class Batches {
   // confirmed above it. Taking every batch at or below a maximum would then be wrong, were it not
   // for how the queue drains - flush() keeps ONE batch in flight and takes the head off `pending`
   // BEFORE it reads the answer, so a refused batch leaves with the answer that refused it. (A batch
-  // refused for the bundle rather than for its writes stays, but it was never applied, and nothing
-  // is sent after it once the tab holds its writes.) While
+  // refused for the bundle or for a taken number rather than for its writes stays, but it was never
+  // applied, and nothing is sent after it until it is settled or its tab lets it go.) While
   // batch N is pending, nothing above N has been sent, so nothing above N can be confirmed, so a
   // number at or above N can only mean N ITSELF was confirmed - which is exactly when its effects
   // are in the base and landing it is right, answer lost or not.
+  //
+  // The exception is a pair another load of the same cached page counted under too: its number
+  // covers that load's batches, and this queue's are marked by it until the switch of pairs a taken
+  // number leads to (see #clearLanded).
   //
   // Anything that changes how the queue drains has to keep that property or replace this test. A
   // durable queue, or one leader draining several tabs, is where it would go: batches of one
@@ -927,6 +1000,19 @@ export default class Batches {
     }
   }
 
+  // A refused batch on the list of them, with the reason the answer gives.
+  static listRejected(batch, answer) {
+    batch.mark("rejected");
+
+    // Read HERE and nowhere earlier: the reason is a serialized term, and the answer carrying it
+    // stays a plain JSON value until it reaches the one reader that needs the term itself.
+    batch.reason = Deserializer.deserialize(answer.reason);
+
+    batch.write = answer.write;
+
+    Batches.rejected.push(batch);
+  }
+
   // The batch is in the overlay from the moment it opens, so a write is readable on the next line
   // of the action that made it.
   // How long the oldest unsent batch has been waiting, named by its sequence number - null when no
@@ -935,14 +1021,35 @@ export default class Batches {
     return Batches.pending[0]?.seq ?? null;
   }
 
-  // Whether a batch is on its way to the server right now. Not between two tries of one, while the
-  // retry waits out its backoff.
+  // Whether a batch of this tab's queue is on its way to the server right now. Not between two
+  // tries of one, while the retry waits out its backoff.
   static isSending() {
     return Batches.#isRequestOut;
   }
 
   static pendingCount() {
     return Batches.pending.length;
+  }
+
+  // The atom an answer refuses a batch with, as a string, or null where it refuses nothing or the
+  // reason is another term. For the refusals that are no verdict about the writes.
+  static refusalAtom(answer) {
+    if (answer.status !== "rejected") {
+      return null;
+    }
+
+    const reason = Deserializer.deserialize(answer.reason);
+
+    return Type.isAtom(reason) ? reason.value : null;
+  }
+
+  // Whether an answer is about the pair the batch went out under rather than about its writes: the
+  // server didn't accept the pair (a 403), or has another batch recorded under the number.
+  static refusesPair(answer) {
+    return (
+      answer.httpStatus === 403 ||
+      Batches.refusalAtom(answer) === "number_taken"
+    );
   }
 
   // The refused batches as something a person can read: the reason INSPECTED rather than boxed,
@@ -1315,37 +1422,31 @@ export default class Batches {
     await Batches.#readQueue();
   }
 
-  // A network failure and a status carrying no verdict are the same thing to this loop: nobody
-  // said anything about the writes. A malformed envelope is NOT - that is this client's own bug,
-  // and it is raised rather than retried forever.
-  static async #answerFor(batch) {
+  static async #answerForOwn(batch) {
     Batches.#isRequestOut = true;
 
     try {
-      return await Mutations.send(batch);
-    } catch (error) {
-      if (error instanceof HologramRuntimeError) {
-        batch.mark("pending");
-
-        throw error;
-      }
-
-      return {httpStatus: error.message, status: "failed"};
+      return await Batches.answerFor(batch);
     } finally {
       Batches.#isRequestOut = false;
     }
   }
 
-  // Whether the server refused a batch because its history can't place the model this bundle was
-  // built against.
-  static #refusesBuild(answer) {
-    if (answer.status !== "rejected") {
-      return false;
+  // Takes the marks off every batch this tab holds, for a pair whose numbers another load spent
+  // too: the numbers its frames and fill markers named were that load's. A batch marked by them
+  // would be off the screen, and its answer would file nothing.
+  //
+  // One whose send under that pair did land can lose a true mark. Its answer says the record is
+  // another replica's, so it isn't promoted over a row that holds it already (see settle).
+  //
+  // In this tab's memory only. The stored marks and the other tabs' stay, and there the stream
+  // brings the rows.
+  static #clearLanded() {
+    for (const batch of Batches.pending) {
+      batch.landed.clear();
     }
 
-    const reason = Deserializer.deserialize(answer.reason);
-
-    return Type.isAtom(reason) && reason.value === "stale_build";
+    SyncStream.scheduleRender();
   }
 
   static #clearRetry() {
@@ -1400,15 +1501,7 @@ export default class Batches {
   static #reject(batch, answer) {
     Overlay.remove(batch);
 
-    batch.mark("rejected");
-
-    // Read HERE and nowhere earlier: the reason is a serialized term, and the answer carrying it
-    // stays a plain JSON value until it reaches the one reader that needs the term itself.
-    batch.reason = Deserializer.deserialize(answer.reason);
-
-    batch.write = answer.write;
-
-    Batches.rejected.push(batch);
+    Batches.listRejected(batch, answer);
   }
 
   // The one wake-up that needs nothing to happen. The stream is up, so no reconnect is coming, and

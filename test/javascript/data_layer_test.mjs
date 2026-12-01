@@ -32,6 +32,7 @@ import ManuallyPortedElixirHologramEntity from "../../assets/js/elixir/hologram/
 import ManuallyPortedElixirHologramJob from "../../assets/js/elixir/hologram/job.mjs";
 import ManuallyPortedElixirHologramQueryStage from "../../assets/js/elixir/hologram/query/stage.mjs";
 import Model from "../../assets/js/model.mjs";
+import OldDatabases from "../../assets/js/old_databases.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import QueryCheck from "../../assets/js/query_check.mjs";
 import QueryKernel from "../../assets/js/query_kernel.mjs";
@@ -632,7 +633,7 @@ describe("DataLayer", () => {
             constraints: {},
             defaults: {},
             enumValues: {},
-            frameworkAttributes: [],
+            frameworkFields: [],
           });
 
           Model.reset();
@@ -1766,6 +1767,18 @@ describe("DataLayer", () => {
       sinon.assert.notCalled(joining);
     });
 
+    // The page doesn't wait for other bundles' databases.
+    it("takes up the clocks of other bundles' databases without waiting", async () => {
+      const observing = sinon
+        .stub(Durability, "observeOldClocks")
+        .returns(new Promise(() => {}));
+
+      await DataLayer.boot(identity());
+
+      sinon.assert.calledOnceWithExactly(observing);
+      assert.isTrue(observing.calledAfter(loading));
+    });
+
     // The store opened, the group was joined, and then the read failed: nothing is left to share,
     // so the tab leads itself as it would had the open failed.
     it("leaves the group when the store could not be read", async () => {
@@ -2150,7 +2163,7 @@ describe("DataLayer", () => {
           "create/1",
           "create/2",
           "create/3",
-          "framework_attribute_names/0",
+          "framework_field_names/0",
         ]),
       );
 
@@ -2271,7 +2284,18 @@ describe("DataLayer", () => {
       assert.isFalse(DataLayer.holdsUnsentWrites());
     });
 
-    it("is false for a tab stopped over its model", () => {
+    it("is true for a tab stopped over its model, which still sends", () => {
+      SyncStream.holdsWrites.callThrough();
+      SyncStream.stopReason = "model_hash";
+
+      try {
+        assert.isTrue(DataLayer.holdsUnsentWrites());
+      } finally {
+        SyncStream.stopReason = null;
+      }
+    });
+
+    it("is false for a tab that holds its writes", () => {
       SyncStream.holdsWrites.returns(true);
 
       assert.isFalse(DataLayer.holdsUnsentWrites());
@@ -3821,6 +3845,18 @@ describe("DataLayer", () => {
           assert.equal(SyncStream.syncCursor, "place-2");
         });
 
+        it("wakes the sender of the old databases once it has moved", async () => {
+          const draining = sinon.stub(OldDatabases, "drain");
+
+          followToSecondUser();
+          sinon.assert.notCalled(draining);
+
+          await settle();
+
+          sinon.assert.calledOnceWithExactly(draining);
+          assert.isTrue(draining.calledAfter(readying));
+        });
+
         // A store of another user's gives no place, and the tab readies as one that read it.
         it("takes up a store of another user's with no place", async () => {
           Tabs.leader = false;
@@ -4937,6 +4973,14 @@ describe("DataLayer", () => {
         });
       });
 
+      it("can be taken as a spare", () => {
+        Replica.adopt({id: "replica-1", token: "token-1"});
+
+        DataLayer.takeHandshake(answer());
+
+        assert.deepStrictEqual(Replica.takeSpare(), pair);
+      });
+
       it("is taken up by a tab in no group that holds none", () => {
         DataLayer.takeHandshake(answer());
 
@@ -5700,6 +5744,19 @@ describe("DataLayer", () => {
       // The stream can have opened, and flushed an empty queue, before these batches were taken
       // up - so the sender is woken after them.
       assert.isTrue(flushing.calledAfter(adopting));
+    });
+
+    it("wakes the sender of the old databases once the tab is ready", () => {
+      const draining = sinon.stub(OldDatabases, "drain");
+
+      sinon
+        .stub(Durability, "restore")
+        .returns({batches: [], cursor: null, seq: 1});
+
+      DataLayer.restore();
+
+      sinon.assert.calledOnceWithExactly(draining);
+      assert.isTrue(draining.calledAfter(readying));
     });
 
     it("takes up the store as one that leads from its place when it led from the join", () => {
@@ -6519,6 +6576,16 @@ describe("DataLayer", () => {
 
       sinon.assert.calledOnceWithExactly(flushing);
     });
+
+    it("wakes the sender of the old databases", () => {
+      sinon.stub(Batches, "flush");
+
+      const draining = sinon.stub(OldDatabases, "drain");
+
+      DataLayer.streamOpened();
+
+      sinon.assert.calledOnceWithExactly(draining);
+    });
   });
 
   describe("streamBeat()", () => {
@@ -6542,6 +6609,18 @@ describe("DataLayer", () => {
       DataLayer.streamBeat();
 
       sinon.assert.notCalled(flushing);
+    });
+
+    it("counts the beat for the old databases, whatever the queue holds", () => {
+      const beating = sinon.stub(OldDatabases, "beat");
+
+      sinon.stub(Batches, "flush");
+      sinon.stub(Batches, "pendingCount").onFirstCall().returns(0).returns(1);
+
+      DataLayer.streamBeat();
+      DataLayer.streamBeat();
+
+      sinon.assert.calledTwice(beating);
     });
   });
 });

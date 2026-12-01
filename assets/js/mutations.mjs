@@ -20,14 +20,23 @@ export default class Mutations {
   // mints them at an initial page render, and the token is its signed statement of whom the id
   // belongs to, which is what stops a stranger who learns an id from spending its sequence
   // numbers.
-  static buildPayload(batch) {
+  //
+  // A batch an earlier bundle queued goes out under the model hash and the pair it was queued under,
+  // which the caller hands in.
+  static buildPayload(
+    batch,
+    {
+      modelHash = globalThis.Hologram.sync.modelHash,
+      replica = Replica.current(),
+    } = {},
+  ) {
     return {
       actor_user_id: batch.actorUserId,
       batch_id: batch.id,
       instance_id: App.instanceId,
-      model_hash: globalThis.Hologram.sync.modelHash,
-      replica_id: Replica.id,
-      replica_token: Replica.token,
+      model_hash: modelHash,
+      replica_id: replica.id,
+      replica_token: replica.token,
       seq: batch.seq,
       writes: batch.writes,
     };
@@ -36,9 +45,9 @@ export default class Mutations {
   // The envelope's JSON as bytes, since a browser adds a content type to a string and none to
   // bytes. The host's Plug.Parsers leaves a body without one unread, whatever it is configured with,
   // so the server's mutation endpoint reads it, with a limit of its own.
-  static encodePayload(batch) {
+  static encodePayload(batch, origin) {
     return new TextEncoder().encode(
-      Utils.stringifyWellFormed($.buildPayload(batch)),
+      Utils.stringifyWellFormed($.buildPayload(batch, origin)),
     );
   }
 
@@ -74,8 +83,10 @@ export default class Mutations {
   // the queue for the life of the page rather than for one send. Aborting makes it an ordinary
   // no-verdict answer, which the loop already keeps pending and tries again. A big body gets longer,
   // since it can't be told from a dead connection while it uploads.
-  static async send(batch) {
-    const body = $.encodePayload(batch);
+  //
+  // The origin is {modelHash, replica}, each half defaulting to the one in use (see buildPayload).
+  static async send(batch, origin) {
+    const body = $.encodePayload(batch, origin);
     const controller = new AbortController();
 
     const opts = {
