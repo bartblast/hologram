@@ -200,12 +200,15 @@ defmodule Hologram.Test.SandboxOwnerTest do
   describe "stop!/1" do
     test "rolls the transaction back" do
       owner_pid = start!(DB.pool_name())
-      :ok = allow(owner_pid)
 
-      query!("CREATE TABLE sandbox_owner_test_rollback (id integer)")
-      assert table_exists?("sandbox_owner_test_rollback")
+      try do
+        :ok = allow(owner_pid)
 
-      assert stop!(owner_pid) == :ok
+        query!("CREATE TABLE sandbox_owner_test_rollback (id integer)")
+        assert table_exists?("sandbox_owner_test_rollback")
+      after
+        assert stop!(owner_pid) == :ok
+      end
 
       next_owner_pid = start!(DB.pool_name())
       on_exit(fn -> stop!(next_owner_pid) end)
@@ -225,7 +228,11 @@ defmodule Hologram.Test.SandboxOwnerTest do
 
     test "raises when the owner has ended" do
       owner_pid = start!(DB.pool_name())
+      monitor_ref = Process.monitor(owner_pid)
       stop!(owner_pid)
+
+      # It answers before it ends.
+      assert_receive {:DOWN, ^monitor_ref, :process, ^owner_pid, :normal}, 5_000
 
       assert_raise RuntimeError,
                    "sandbox owner process crashed before rollback: :noproc",
