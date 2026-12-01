@@ -40,6 +40,7 @@ defmodule Hologram.Mutation do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Entity.Validator
+  alias Hologram.Job
   alias Hologram.Migration.History
   alias Hologram.Mutation.Envelope
   alias Hologram.Mutation.Record
@@ -164,8 +165,10 @@ defmodule Hologram.Mutation do
     end
   end
 
+  # A job's framework fields don't count when its delete is weighed: no app code can write them, so
+  # there's no edit to keep, and a job kept for one of them could run again after a retry.
   defp apply_delete(write, row, index) do
-    case Merge.resolve_delete(write.based_on, write.stamp, row.__meta__.revisions) do
+    case Merge.resolve_delete(write.based_on, write.stamp, weighed_revisions(row)) do
       :delete -> {run_delete(write, index), nil}
       :drop -> {lost_values(write, stored_columns(row)), :row}
     end
@@ -293,8 +296,11 @@ defmodule Hologram.Mutation do
       |> Writer.create()
 
     case result do
-      {:ok, _entity} -> {%{}, nil}
-      {:error, violations} -> Connection.rollback({:rejected, index, violations})
+      {:ok, _entity} ->
+        {%{}, nil}
+
+      {:error, violations} ->
+        Connection.rollback({:rejected, index, create_refusal(write, violations)})
     end
   end
 
@@ -482,6 +488,14 @@ defmodule Hologram.Mutation do
         reason -> Connection.rollback({:rejected, index, reason})
       end
   end
+
+  # A job records the signed-in user, whose own row may be gone. That reference is the framework's to
+  # set, so the browser is told its user is gone rather than of a field it never sent.
+  defp create_refusal(%Write{entity_type: entity_type}, %{actor_id: [:not_found]} = violations) do
+    if Reflection.job?(entity_type), do: :actor_not_found, else: violations
+  end
+
+  defp create_refusal(_write, violations), do: violations
 
   # A record answers as the batch first landed, and a grant row that answer carries may have been
   # revoked or hidden from its user since. A browser files such a row with no frame ever coming to
@@ -1318,6 +1332,15 @@ defmodule Hologram.Mutation do
     end
 
     :ok
+  end
+
+  # The revisions a delete of the row is weighed against.
+  defp weighed_revisions(%{__struct__: entity_type, __meta__: %{revisions: revisions}}) do
+    if Reflection.job?(entity_type) do
+      Map.drop(revisions, Job.framework_field_names())
+    else
+      revisions
+    end
   end
 
   # An answer's row, keyed the way a frame keys one, for the lens to read. A key naming no field

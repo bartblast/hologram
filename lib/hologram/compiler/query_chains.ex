@@ -19,6 +19,9 @@ defmodule Hologram.Compiler.QueryChains do
   #
   # A query assembled across variables, helpers or a reduce has no chain with a literal root, and is
   # left to the run-time check.
+  #
+  # An entity module handed to a database read as it is, with no stage, is a chain too: it reads every
+  # row of the type, or the one with the given id.
 
   alias Hologram.Commons.PLT
   alias Hologram.Compiler.IR
@@ -60,14 +63,20 @@ defmodule Hologram.Compiler.QueryChains do
 
   @stage_modules [Hologram.Query, Stage]
 
+  # What becomes of a value nothing is known to read.
+  @unread %{as_is?: false, db_read: nil}
+
   @typedoc """
   One query written as a chain of stage calls: the function of the browser code it is written in,
   the entity module it starts from, each stage up to the first that holds something only known at
   run time other than a pinned value, with its arguments after the query and its line, whether its
-  order is the one it is read in, and the line of its first call, which a chain cut before any step
-  is told at.
+  order is the one it is read in, the line of its first call, which a chain cut before any step
+  is told at, and the database read it is handed to, if any, with that call's line. A bare one is an
+  entity module handed to a database read with no stage.
   """
   @type t :: %{
+          bare?: boolean,
+          db_read: {:line, non_neg_integer | nil} | nil,
           final_sort?: boolean,
           line: non_neg_integer | nil,
           mfa: mfa,
@@ -97,6 +106,10 @@ defmodule Hologram.Compiler.QueryChains do
   order: a derived field's own query, or one handed straight to `Hologram.DB.read/1`, with no stage
   after the cut that could. Anywhere else, like a query a variable or a helper hands on, a sort on
   a server-only attribute isn't refused here.
+
+  A query handed to `Hologram.DB.read/1` or `Hologram.DB.read/2` is refused too, at that call, when it
+  reads a lazy type (see `Hologram.Component.Derived.QueryCheck.lazy_refusal/1`). A bare entity module
+  is checked for nothing else.
   """
   @spec validate!(t, PLT.t() | nil) :: :ok
   def validate!(%{root: root} = chain, module_info_plt) do
@@ -107,10 +120,14 @@ defmodule Hologram.Compiler.QueryChains do
       # The whole query decides, since a later stage can drop what an earlier one asked for, like a
       # sort replaced by another. The stage it is told at is the first whose query is refused the
       # same way.
-      if refusal = refusal(term, chain.final_sort?) do
+      refusal = if not chain.bare?, do: refusal(term, chain.final_sort?)
+
+      if refusal do
         line = refusal_line(prefixes, refusal, chain.final_sort?, last_line)
         raise_compile_error!(chain.mfa, line, "#{subject(chain.mfa)} #{refusal}")
       end
+
+      validate_db_read!(chain, term)
     end
 
     :ok
@@ -298,6 +315,10 @@ defmodule Hologram.Compiler.QueryChains do
 
   defp placeholder(_ir), do: %Placeholder{name: :pinned}
 
+  defp module_ir?(%IR.AtomType{value: value}), do: value not in [nil, true, false]
+
+  defp module_ir?(_ir), do: false
+
   defp predicates!(%IR.ListType{data: entries}), do: Enum.map(entries, &entry/1)
 
   defp predicates!(_ir), do: throw(:cut)
@@ -308,6 +329,8 @@ defmodule Hologram.Compiler.QueryChains do
       file: Reflection.source_path(module),
       line: line
   end
+
+  defp reorders?(calls), do: Enum.any?(calls, &(&1.function in [:count, :sort]))
 
   # The calls of a chain from its innermost outwards, and its root - what the innermost call's query
   # is.
@@ -414,6 +437,19 @@ defmodule Hologram.Compiler.QueryChains do
     end
   end
 
+  # A chain cut before a stage that can sort the query again or count it is judged without its sort.
+  # No stage takes back its type, its filter or its includes: a count keeps them in its term, which
+  # the read is refused by when it runs.
+  defp validate_db_read!(%{db_read: {:line, line}, mfa: mfa} = chain, term) do
+    read_term = if chain.final_sort?, do: term, else: %{term | sort: []}
+
+    if refusal = QueryCheck.lazy_refusal(read_term) do
+      raise_compile_error!(mfa, line, "#{subject(mfa)} #{refusal}")
+    end
+  end
+
+  defp validate_db_read!(_chain, _term), do: :ok
+
   # A component's or a page's derived field is spelled by its name, the function its body is hoisted
   # into an implementation detail.
   defp subject({module, function, _arity} = mfa) do
@@ -432,16 +468,30 @@ defmodule Hologram.Compiler.QueryChains do
            module: %IR.AtomType{value: Hologram.DB},
            function: :read,
            args: [query]
-         },
+         } = call,
          mfa,
          acc
        ) do
-    walk_value(query, mfa, acc, true)
+    walk_value(query, mfa, acc, %{as_is?: true, db_read: {:line, call.line}})
+  end
+
+  defp walk(
+         %IR.RemoteFunctionCall{
+           module: %IR.AtomType{value: Hologram.DB},
+           function: :read,
+           args: [entity_type, id]
+         } = call,
+         mfa,
+         acc
+       ) do
+    id_acc = walk(id, mfa, acc)
+
+    walk_value(entity_type, mfa, id_acc, %{@unread | db_read: {:line, call.line}})
   end
 
   defp walk(%IR.RemoteFunctionCall{} = call, mfa, acc) do
     if stage_call?(call) do
-      walk_query(call, mfa, acc, false)
+      walk_query(call, mfa, acc, @unread)
     else
       call
       |> Map.from_struct()
@@ -475,73 +525,73 @@ defmodule Hologram.Compiler.QueryChains do
        when expressions != [] do
     acc = walk([clause.params, clause.guards], mfa, acc)
 
-    walk_tail(expressions, mfa, acc, derived_body?(mfa))
+    walk_tail(expressions, mfa, acc, %{@unread | as_is?: derived_body?(mfa)})
   end
 
   defp walk_clause(clause, mfa, acc), do: walk(clause, mfa, acc)
 
   # A block's value is its last expression's: a derived field's body of several expressions is a
   # block inside the clause's own.
-  defp walk_tail(expressions, mfa, acc, read_as_is?) do
+  defp walk_tail(expressions, mfa, acc, reader) do
     {init, [tail]} = Enum.split(expressions, -1)
 
-    walk_value(tail, mfa, walk(init, mfa, acc), read_as_is?)
+    walk_value(tail, mfa, walk(init, mfa, acc), reader)
   end
 
-  # A value, read as is when nothing can sort it again once it is built. A block's, case's, cond's,
-  # with's or try's is the value of the expression or clause body it ends with - an if, unless, &&
-  # and || are cases here - while what picks the clause is a value like any other. A try with else
-  # clauses hands its body's value to them, and its after block's value is never the try's.
+  # A value, with what reads it (see walk_query/4). A block's, case's, cond's, with's or try's is the
+  # value of the expression or clause body it ends with - an if, unless, && and || are cases here -
+  # while what picks the clause is a value like any other. A try with else clauses hands its body's
+  # value to them, and its after block's value is never the try's.
   defp walk_value(
          %IR.Block{expressions: [_expression | _expressions] = expressions},
          mfa,
          acc,
-         read_as_is?
+         reader
        ) do
-    walk_tail(expressions, mfa, acc, read_as_is?)
+    walk_tail(expressions, mfa, acc, reader)
   end
 
-  defp walk_value(%IR.Case{condition: condition, clauses: clauses}, mfa, acc, read_as_is?) do
-    walk_clauses(clauses, mfa, walk(condition, mfa, acc), read_as_is?)
+  defp walk_value(%IR.Case{condition: condition, clauses: clauses}, mfa, acc, reader) do
+    walk_clauses(clauses, mfa, walk(condition, mfa, acc), reader)
   end
 
-  defp walk_value(%IR.Cond{clauses: clauses}, mfa, acc, read_as_is?) do
+  defp walk_value(%IR.Cond{clauses: clauses}, mfa, acc, reader) do
     Enum.reduce(clauses, acc, fn clause, clause_acc ->
-      walk_value(clause.body, mfa, walk(clause.condition, mfa, clause_acc), read_as_is?)
+      walk_value(clause.body, mfa, walk(clause.condition, mfa, clause_acc), reader)
     end)
   end
 
-  defp walk_value(%IR.With{} = with_ir, mfa, acc, read_as_is?) do
-    body_acc = walk_value(with_ir.body, mfa, walk(with_ir.clauses, mfa, acc), read_as_is?)
+  defp walk_value(%IR.With{} = with_ir, mfa, acc, reader) do
+    body_acc = walk_value(with_ir.body, mfa, walk(with_ir.clauses, mfa, acc), reader)
 
-    walk_clauses(with_ir.else_clauses, mfa, body_acc, read_as_is?)
+    walk_clauses(with_ir.else_clauses, mfa, body_acc, reader)
   end
 
-  defp walk_value(%IR.Try{} = try_ir, mfa, acc, read_as_is?) do
+  defp walk_value(%IR.Try{} = try_ir, mfa, acc, reader) do
     after_acc = walk(try_ir.after_block, mfa, acc)
 
     body_acc =
       if try_ir.else_clauses == [] do
-        walk_value(try_ir.body, mfa, after_acc, read_as_is?)
+        walk_value(try_ir.body, mfa, after_acc, reader)
       else
-        walk_clauses(try_ir.else_clauses, mfa, walk(try_ir.body, mfa, after_acc), read_as_is?)
+        walk_clauses(try_ir.else_clauses, mfa, walk(try_ir.body, mfa, after_acc), reader)
       end
 
-    catch_acc = walk_clauses(try_ir.catch_clauses, mfa, body_acc, read_as_is?)
+    catch_acc = walk_clauses(try_ir.catch_clauses, mfa, body_acc, reader)
 
-    Enum.reduce(try_ir.rescue_clauses, catch_acc, &walk_value(&1.body, mfa, &2, read_as_is?))
+    Enum.reduce(try_ir.rescue_clauses, catch_acc, &walk_value(&1.body, mfa, &2, reader))
   end
 
   # A match's value is its right-hand side's.
-  defp walk_value(%IR.MatchOperator{left: left, right: right}, mfa, acc, read_as_is?) do
-    walk_value(right, mfa, walk(left, mfa, acc), read_as_is?)
+  defp walk_value(%IR.MatchOperator{left: left, right: right}, mfa, acc, reader) do
+    walk_value(right, mfa, walk(left, mfa, acc), reader)
   end
 
-  defp walk_value(ir, mfa, acc, read_as_is?), do: walk_query(ir, mfa, acc, read_as_is?)
+  defp walk_value(ir, mfa, acc, reader), do: walk_query(ir, mfa, acc, reader)
 
   # The clauses of a case, a with's or a try's else or a try's catch: what each matches against is
   # a value like any other, and its body is the value.
-  defp walk_clauses(clauses, mfa, acc, read_as_is?) do
+  defp walk_clauses(clauses, mfa, acc, reader) do
     Enum.reduce(clauses, acc, fn clause, clause_acc ->
       clause_acc =
         clause
@@ -550,7 +600,7 @@ defmodule Hologram.Compiler.QueryChains do
         |> Map.values()
         |> walk(mfa, clause_acc)
 
-      walk_value(clause.body, mfa, clause_acc, read_as_is?)
+      walk_value(clause.body, mfa, clause_acc, reader)
     end)
   end
 
@@ -561,39 +611,59 @@ defmodule Hologram.Compiler.QueryChains do
     end
   end
 
-  # A query, read as is when nothing can sort it again once it is built.
-  defp walk_query(ir, mfa, acc, read_as_is?) do
+  # A query and what reads it: as it is, when nothing can sort it again once it is built, and the
+  # database read it is handed to, whatever stages come between.
+  defp walk_query(ir, mfa, acc, reader) do
     if stage_call?(ir) do
       {root, calls} = unwind(ir, [])
 
       acc =
-        case root do
-          %IR.AtomType{value: module} when is_atom(module) and module not in [nil, true, false] ->
-            {steps, unread_calls} = chain_steps(calls)
-            reorders? = Enum.any?(unread_calls, &(&1.function in [:count, :sort]))
+        if module_ir?(root) do
+          {steps, unread_calls} = chain_steps(calls)
 
-            chain = %{
-              final_sort?: read_as_is? and not reorders?,
-              line: hd(calls).line,
-              mfa: mfa,
-              root: module,
-              steps: steps
-            }
+          chain = %{
+            bare?: false,
+            db_read: reader.db_read,
+            final_sort?: reader.as_is? and not reorders?(unread_calls),
+            line: hd(calls).line,
+            mfa: mfa,
+            root: root.value,
+            steps: steps
+          }
 
-            [chain | acc]
-
+          [chain | acc]
+        else
           # A chain built on a case's or a block's value reads that value as the chain does, unless
           # a stage of the chain can sort it again.
-          _root ->
-            reorders? = Enum.any?(calls, &(&1.function in [:count, :sort]))
-            walk_value(root, mfa, acc, read_as_is? and not reorders?)
+          root_reader = %{reader | as_is?: reader.as_is? and not reorders?(calls)}
+          walk_value(root, mfa, acc, root_reader)
         end
 
       Enum.reduce(calls, acc, fn %{args: [_query | args]}, inner_acc ->
         walk(args, mfa, inner_acc)
       end)
     else
+      walk_unstaged(ir, mfa, acc, reader)
+    end
+  end
+
+  defp walk_unstaged(ir, mfa, acc, %{db_read: {:line, line}} = reader) do
+    if module_ir?(ir) do
+      chain = %{
+        bare?: true,
+        db_read: reader.db_read,
+        final_sort?: reader.as_is?,
+        line: line,
+        mfa: mfa,
+        root: ir.value,
+        steps: []
+      }
+
+      [chain | acc]
+    else
       walk(ir, mfa, acc)
     end
   end
+
+  defp walk_unstaged(ir, mfa, acc, _reader), do: walk(ir, mfa, acc)
 end

@@ -9,6 +9,7 @@ import {
 import Elixir_Hologram_Entity from "./entity.mjs";
 import Elixir_Hologram_Query_Stage from "./query/stage.mjs";
 import Interpreter from "../../interpreter.mjs";
+import LocalDatabase from "../../local_database.mjs";
 import Model from "../../model.mjs";
 import Type from "../../type.mjs";
 
@@ -36,15 +37,18 @@ function applyClaim(job, claim) {
   return Elixir_Hologram_Query_Stage["trust/1"](job);
 }
 
-// The job the enqueue writes: constructed the way any entity is. Built here rather than in each
-// verb so the bang has the job in hand and can name the values a refusal objected to.
+// The job the enqueue writes: constructed the way any entity is, and stamped with who it runs as.
+// Built here rather than in each verb so the bang has the job in hand and can name the values a
+// refusal objected to.
 function build(jobType, values, opts) {
-  validateJobType(jobType);
+  const type = validateJobType(jobType);
 
-  return applyClaim(
+  const job = applyClaim(
     Elixir_Hologram_Entity["new/2"](jobType, values),
     parseClaim(opts),
   );
+
+  return stampActor(job, type);
 }
 
 // null for no claim, or "trust".
@@ -66,7 +70,28 @@ function parseClaim(opts) {
   );
 }
 
-// A job type is one the build baked framework attributes for - the ones only the framework sets.
+// The stamp only shows who the job will run as. The write carries no framework field, so it isn't
+// sent, and the server decides for itself.
+function stampActor(job, type) {
+  const stamped = Type.cloneMap(job);
+
+  const {actor_id: actorId, actor_kind: actorKind} = Model.jobActor(
+    type,
+    LocalDatabase.actorEntityId,
+  );
+
+  for (const [name, value] of [
+    ["actor_id", Model.boxValue(actorId, "id")],
+    ["actor_kind", Model.boxValue(actorKind, "enum")],
+  ]) {
+    const key = Type.atom(name);
+    stamped.data[Type.encodeMapKey(key)] = [key, value];
+  }
+
+  return stamped;
+}
+
+// A job type is one the build baked framework fields for - the ones only the framework sets.
 // Nothing else carries them, which is the client's whole notion of Reflection.job?/1.
 function validateJobType(jobType) {
   const type = Type.isAlias(jobType)
@@ -79,7 +104,7 @@ function validateJobType(jobType) {
     );
   }
 
-  if (Model.entry(type).frameworkAttributes.length === 0) {
+  if (Model.entry(type).frameworkFields.length === 0) {
     Interpreter.raiseMisuseError(
       `${type} is not a job type - Job.create takes a module defined with use Hologram.Job`,
     );
@@ -120,15 +145,16 @@ const Elixir_Hologram_Job = {
   "create/3": (jobType, values, opts) =>
     createEntity(build(jobType, values, opts), validateJobType(jobType)),
 
-  // Sorted, the way every job type's are - the acting user at the enqueue, how many runs have
-  // started, the failure record, whether it runs as the server, when the job is next due, and the
-  // status.
-  "framework_attribute_names/0": () =>
+  // Sorted, the way every job type's are - the acting user at the enqueue and the reference to that
+  // user, who the job runs as, how many runs have started, the failure record, when the job is next
+  // due, and the status.
+  "framework_field_names/0": () =>
     Type.list([
+      Type.atom("actor"),
       Type.atom("actor_id"),
+      Type.atom("actor_kind"),
       Type.atom("attempt"),
       Type.atom("error"),
-      Type.atom("run_as_server"),
       Type.atom("scheduled_at"),
       Type.atom("status"),
     ]),

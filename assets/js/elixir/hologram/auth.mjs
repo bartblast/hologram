@@ -1068,8 +1068,8 @@ function canonicalId(value) {
 // stored fields differ from the row's - changed in an action and not written yet - and one asked
 // while a write of this client's that the server has not answered names a type the operation's
 // rules read, since that write may have moved the answer. So is one about a row that came with no
-// verdict, and one about a row held from before the rules changed, whose verdicts the resync took
-// until the refill sends it again (see LocalDatabase.forgetVerdicts).
+// verdict, and one about a row held from before the rules changed or a rebuild, whose verdicts the
+// resync took until the refill sends it again (see LocalDatabase.forgetVerdicts).
 //
 // An answer can settle a batch before the frame carrying its round arrives, and between the two
 // the verdict predates the write again: the answer files the write's values into the base row,

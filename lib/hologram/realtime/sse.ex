@@ -24,6 +24,8 @@ defmodule Hologram.Realtime.SSE do
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Handshake, as: SyncHandshake
+  alias Hologram.Sync.Rebuild
+  alias Hologram.Sync.Request, as: SyncRequest
   alias Hologram.Sync.Rules
   alias Hologram.Sync.Session, as: SyncSession
   alias Hologram.Template.Renderer
@@ -39,6 +41,11 @@ defmodule Hologram.Realtime.SSE do
 
   @heartbeat_interval_ms 15_000
   @max_heap_size_words 1_000_000
+
+  # How much the requests a client's sync session has yet to run may come to, as
+  # `Hologram.Sync.Request.size/1` counts them.
+  @max_waiting_sync_size 16_000_000
+
   @receipts_refresh_interval_ms 12 * 60 * 60 * 1000
 
   @doc """
@@ -187,6 +194,7 @@ defmodule Hologram.Realtime.SSE do
           params ->
         %{
           cursor: params["cursor"],
+          lazy_types: parse_synced_types(params["lazy_types"]),
           model_hash: model_hash,
           page: page_module(page),
           policy_hash: conn.assigns[:hologram_sync_policy_hash] || params["policy_hash"],
@@ -321,6 +329,24 @@ defmodule Hologram.Realtime.SSE do
           {:ok, conn} -> {:cont, conn}
           {:error, _reason} -> {:halt, conn}
         end
+
+      # What the client asks of its sync session, sent by its own POST (see
+      # `Hologram.Controller.handle_sync_request/1`). One reaching a stream with no session, or
+      # whose session waits for a held data model, is dropped: the client asks again once it hears
+      # of a session.
+      {:sync_request, token, request} when is_pid(sync_session) ->
+        forward_sync_request(conn, sync_session, token, request)
+
+      {:sync_request, _token, _request} ->
+        {:cont, conn}
+
+      # The session ran requests of the given size.
+      {:sync_requests_run, ^sync_session, size} ->
+        {:cont, put_waiting_sync_size(conn, sync_session, -size)}
+
+      # One from a session this stream replaced.
+      {:sync_requests_run, _other_session, _size} ->
+        {:cont, conn}
 
       {:sync_resync, reason} ->
         id = System.unique_integer([:positive, :monotonic])
@@ -627,27 +653,38 @@ defmodule Hologram.Realtime.SSE do
     synced_types = serving.types || QueryCache.synced_types()
 
     # The types this build syncs, which a place names beside the rules: a client filled with others
-    # holds no rows of a type added since. Whether its browser checks permissions: a client filled
-    # without the checks holds rows carrying no verdicts. And the model the rows were read under,
-    # which a migration can change at rest. Read once, so the place and the check of an old client's
-    # lens below are of one model.
+    # holds no rows of a type added since. Which of them sync lazily: a client filled while one
+    # synced whole holds rows no query of its asks for. Whether its browser checks permissions: a
+    # client filled without the checks holds rows carrying no verdicts. And the model the rows were
+    # read under, which a migration can change at rest. Read once, so the place and the check of an
+    # old client's lens below are of one model.
     model_hash = Model.hash()
 
+    lazy_types = Enum.filter(synced_types, &QueryCache.lazy?/1)
+
     types_hash =
-      Cursor.types_hash(synced_types, QueryCache.permission_checking?(), model_hash)
+      Cursor.types_hash(synced_types, lazy_types, QueryCache.permission_checking?(), model_hash)
 
     resumes = resume? and cursor != nil
 
+    # Read once, so the door and the places name the same number.
+    rebuild_seq = Rebuild.seq()
+
     {check_refused?, resync_reason} =
-      if resumes, do: check_place(cursor, cursor_hash, types_hash), else: {false, nil}
+      if resumes,
+        do: check_place(cursor, cursor_hash, types_hash, rebuild_seq),
+        else: {false, nil}
+
+    resumed_cursor = if resumes and resync_reason == nil, do: cursor
 
     # Only whether the client resumes at all, from where, and whether the pool turned the check away
     # travels on: the session reads the gap for itself, once its turn comes.
     start = %{
       check_refused?: check_refused?,
-      cursor: if(resumes and resync_reason == nil, do: cursor),
+      cursor: resumed_cursor,
       cursor_hash: cursor_hash,
       lens: serving.lens,
+      rebuild_seq: start_rebuild_seq(resumed_cursor, rebuild_seq),
       resync_reason: resync_reason,
       rules: rules,
       synced_types: serving.types,
@@ -659,6 +696,20 @@ defmodule Hologram.Realtime.SSE do
       else: :rules_changed
   rescue
     StaleModelError -> :held
+  end
+
+  # The number of the last rebuild the places the session hands over name: the node's, or the one
+  # the client resumes with when it's higher. Two nodes of one deploy can hold different numbers, and
+  # naming the lower one would rebuild a browser each time it moves from one node to the other. A
+  # client that's filled again, or whose cursor can't be read and so will be, has done the node's.
+  defp start_rebuild_seq(resumed_cursor, node_seq) do
+    case Cursor.decode(resumed_cursor) do
+      {:ok, _place, _log_id, _policy_hash, _types_hash, rebuild_seq} ->
+        max(rebuild_seq, node_seq)
+
+      :error ->
+        node_seq
+    end
   end
 
   # Whether the rules are still the ones the start was read under, both by the hash the client
@@ -689,7 +740,13 @@ defmodule Hologram.Realtime.SSE do
     cursor = start.cursor
     cursor_hash = start.cursor_hash
     types_hash = start.types_hash
-    read_gap = cursor && fn -> Catchup.gap(cursor, user_id, cursor_hash, types_hash) end
+
+    # The higher of the cursor's number and the node's (see `read_sync_start/6`), which a cursor is
+    # below only when it's below the node's.
+    rebuild_seq = start.rebuild_seq
+
+    read_gap =
+      cursor && fn -> Catchup.gap(cursor, user_id, cursor_hash, types_hash, rebuild_seq) end
 
     [
       actor_user_id: user_id,
@@ -699,6 +756,7 @@ defmodule Hologram.Realtime.SSE do
       page: page,
       policy_hash: cursor_hash,
       read_gap: read_gap,
+      rebuild_seq: rebuild_seq,
       replica_id: connection.replica_id,
       synced_types: start[:synced_types],
       types_hash: types_hash
@@ -1080,6 +1138,22 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
+  # A session runs what its client asks only once the fill or the catch-up ended, and one request
+  # after another, so a client sending faster than that would pile them up in its session for as
+  # long as it liked. A stream whose session has too much to run ends, and the session with it.
+  defp forward_sync_request(conn, session, token, request) do
+    waiting_conn = put_waiting_sync_size(conn, session, SyncRequest.size(request))
+    {_session, waiting_size} = waiting_conn.assigns.hologram_sync_waiting
+
+    if waiting_size > @max_waiting_sync_size do
+      {:halt, conn}
+    else
+      send(session, {:sync_request, token, request})
+
+      {:cont, waiting_conn}
+    end
+  end
+
   defp has_excluded_identity?(instance_id, session_id, user_id, excluded_identities) do
     instance_id
     |> own_identities(session_id, user_id)
@@ -1227,7 +1301,7 @@ defmodule Hologram.Realtime.SSE do
   # way a first arrival is. Deciding it here rather than in the session puts the answer beside the
   # reload notice it stands next to, both sent before the session's first frame.
   #
-  # Asked without reading what the client missed (see `Hologram.Sync.Catchup.check/3`): a wave of
+  # Asked without reading what the client missed (see `Hologram.Sync.Catchup.check/4`): a wave of
   # clients coming back after a deploy asks this once each, all at once, before any of them waits
   # its turn to be caught up. A few indexed statements, so on the app's own pool rather than
   # queued behind the fills and catch-ups on sync's.
@@ -1240,8 +1314,8 @@ defmodule Hologram.Realtime.SSE do
   # answers the same doors, and has the stream fill it again from nothing when it can't be caught up.
   # A pool that's down exits rather than raises, and stays a crash: it is the supervisor's to
   # restart, where an overloaded pool is a moment to wait out.
-  defp check_place(cursor, cursor_hash, types_hash) do
-    case Catchup.check(cursor, cursor_hash, types_hash) do
+  defp check_place(cursor, cursor_hash, types_hash, rebuild_seq) do
+    case Catchup.check(cursor, cursor_hash, types_hash, rebuild_seq) do
       :ok -> {false, nil}
       {:full_resync, reason} -> {false, reason}
     end
@@ -1278,6 +1352,18 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
+  # Kept beside the session it is of: one replaced on a change of identity takes its requests with
+  # it.
+  defp put_waiting_sync_size(conn, session, added_size) do
+    waiting_size =
+      case conn.assigns[:hologram_sync_waiting] do
+        {^session, size} -> size
+        _none_of_this_session -> 0
+      end
+
+    Plug.Conn.assign(conn, :hologram_sync_waiting, {session, waiting_size + added_size})
+  end
+
   # sobelow_skip ["XSS.SendResp"]
   defp reject_4xx(conn, message) do
     conn
@@ -1293,9 +1379,9 @@ defmodule Hologram.Realtime.SSE do
     ArgumentError -> page
   end
 
-  # The entity types a bundle names, as a frame spells them, and an empty list for a bundle reading
-  # rows of no type. Nil when the greeting doesn't say: a bundle built before bundles named them,
-  # one whose list is too long to carry, or a value that isn't one string.
+  # The entity types a bundle names, or those of them it syncs lazily, as a frame spells them, and
+  # an empty list for a bundle naming none. Nil when the greeting doesn't say: a bundle built before
+  # bundles named them, one whose list is too long to carry, or a value that isn't one string.
   defp parse_synced_types(nil), do: nil
 
   defp parse_synced_types(""), do: []

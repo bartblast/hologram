@@ -129,14 +129,16 @@ defmodule Hologram.Test.Stubs do
 
   @doc """
   Writes the query cache dump the given stub reads, holding no derived definitions, whether a page
-  checks permissions on the client, and the given synced types, every entity type unless a test
-  names the ones that sync - the compile task's artifact, for a chosen build.
+  checks permissions on the client, the given synced types, every entity type unless a test names
+  the ones that sync, and the given lazy types, those of the synced types declared lazy unless a
+  test names them - the compile task's artifact, for a chosen build.
   """
-  @spec dump_query_cache(module, boolean, list(module)) :: :ok
+  @spec dump_query_cache(module, boolean, list(module), list(module) | nil) :: :ok
   def dump_query_cache(
         stub,
         permission_checking? \\ false,
-        synced_types \\ Reflection.list_entities()
+        synced_types \\ Reflection.list_entities(),
+        lazy_types \\ nil
       ) do
     dump_path = stub.dump_path()
 
@@ -145,6 +147,7 @@ defmodule Hologram.Test.Stubs do
     PLT.start()
     |> PLT.put(
       derived: %{},
+      lazy_types: lazy_types || Enum.filter(synced_types, &Reflection.lazy_entity?/1),
       permission_checking?: permission_checking?,
       synced_types: synced_types
     )

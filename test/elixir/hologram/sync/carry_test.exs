@@ -21,6 +21,7 @@ defmodule Hologram.Sync.CarryTest do
   alias Hologram.Test.Fixtures.Entity.Module28
   alias Hologram.Test.Fixtures.Entity.Module29
   alias Hologram.Test.Fixtures.Entity.Module3
+  alias Hologram.Test.Fixtures.Entity.Module30
   alias Hologram.Test.Fixtures.Entity.Module38
 
   @module_2_type "Hologram.Test.Fixtures.Entity.Module2"
@@ -75,9 +76,18 @@ defmodule Hologram.Sync.CarryTest do
       take(nil)
       take_counts()
       take_grant_scopes()
+      take_lazy_keys()
     end)
 
     :ok
+  end
+
+  # A build whose given entity types sync lazily.
+  defp lazy_types(types) do
+    stub_with(QueryCacheMock, QueryCacheStub)
+    :persistent_term.put(QueryCacheStub.persistent_term_key(), %{lazy_types: types})
+
+    on_exit(fn -> :persistent_term.erase(QueryCacheStub.persistent_term_key()) end)
   end
 
   defp module_2(overrides \\ []) do
@@ -436,6 +446,132 @@ defmodule Hologram.Sync.CarryTest do
     end
   end
 
+  describe "collect_lazy_key/2" do
+    test "records the spelling of a query reading a lazy type" do
+      lazy_types([Module2])
+
+      term =
+        Module2
+        |> Stage.filter(c: "p1")
+        |> Stage.normalize()
+
+      collect_lazy_key(term, [])
+
+      assert take_lazy_keys() == %{spell_query(term) => []}
+    end
+
+    test "records the ids of the rows of a set in its order" do
+      lazy_types([Module2])
+
+      term = Stage.normalize(Module2)
+
+      collect_lazy_key(term, [%Module2{id: "r2"}, %Module2{id: "r1"}])
+
+      assert take_lazy_keys() == %{spell_query(term) => ["r2", "r1"]}
+    end
+
+    test "records the id of the row a query of one row answered with" do
+      lazy_types([Module2])
+
+      term =
+        Module2
+        |> Stage.one()
+        |> Stage.normalize()
+
+      collect_lazy_key(term, %Module2{id: "r1"})
+
+      assert take_lazy_keys() == %{spell_query(term) => ["r1"]}
+    end
+
+    test "records no ids for a query of one row that matched none" do
+      lazy_types([Module2])
+
+      term =
+        Module2
+        |> Stage.one()
+        |> Stage.normalize()
+
+      collect_lazy_key(term, nil)
+
+      assert take_lazy_keys() == %{spell_query(term) => []}
+    end
+
+    test "records a count reading a lazy type, with no rows" do
+      lazy_types([Module2])
+
+      collect_lazy_key(total_term(), 3)
+
+      assert take_lazy_keys() == %{spell_query(total_term()) => nil}
+    end
+
+    test "records a query whose path reads a lazy type" do
+      lazy_types([Module1])
+
+      term =
+        Module3
+        |> Stage.filter([{[:c, :id], {:!=, nil}}])
+        |> Stage.normalize()
+
+      collect_lazy_key(term, [])
+
+      assert take_lazy_keys() == %{spell_query(term) => []}
+    end
+
+    test "records nothing for a query reading eager types only" do
+      lazy_types([Module1])
+
+      collect_lazy_key(Stage.normalize(Module2), [])
+
+      assert take_lazy_keys() == %{}
+    end
+
+    # The client never subscribes to a term it can't build.
+    test "records nothing for a trusted term" do
+      lazy_types([Module2])
+
+      collect_lazy_key(%{Stage.normalize(Module2) | trust: true}, [])
+
+      assert take_lazy_keys() == %{}
+    end
+
+    test "records nothing for a term with a source" do
+      lazy_types([Module2])
+
+      collect_lazy_key(%{Stage.normalize(Module2) | source: {Module26, [:messages]}}, [])
+
+      assert take_lazy_keys() == %{}
+    end
+
+    # The key names the query alone, so two fields running it share one subscription.
+    test "records a query run twice once" do
+      lazy_types([Module2])
+
+      collect_lazy_key(total_term(), 3)
+      collect_lazy_key(total_term(), 3)
+
+      assert take_lazy_keys() == %{spell_query(total_term()) => nil}
+    end
+  end
+
+  describe "entities/1" do
+    test "returns the rows and the ones embedded under them, however deep" do
+      deepest = %Module30{id: "r3"}
+      deep = %Module30{id: "r2", replies: [deepest]}
+      row = %Module30{id: "r1", parent: nil, replies: [deep]}
+
+      assert entities([row]) == [row, deep, deepest]
+    end
+
+    test "returns the one row of a query of one" do
+      assert entities(%Module30{id: "r1"}) == [%Module30{id: "r1"}]
+    end
+
+    test "returns none of no row or a count" do
+      assert entities(nil) == []
+      assert entities(3) == []
+    end
+  end
+
   describe "record_grant_scope/2" do
     test "records the question a permission check asked" do
       start()
@@ -471,6 +607,27 @@ defmodule Hologram.Sync.CarryTest do
       record_grant_scope("user-1", :global)
 
       assert take_grant_scopes() == MapSet.new()
+    end
+  end
+
+  describe "root_ids/1" do
+    test "returns the ids of a set's rows in its order, not of the rows embedded under them" do
+      embedded = %Module30{id: "r3"}
+      rows = [%Module30{id: "r2", replies: [embedded]}, %Module30{id: "r1"}]
+
+      assert root_ids(rows) == ["r2", "r1"]
+    end
+
+    test "returns the id of the one row of a query of one" do
+      assert root_ids(%Module30{id: "r1"}) == ["r1"]
+    end
+
+    test "returns no ids of no row" do
+      assert root_ids(nil) == []
+    end
+
+    test "returns nil for a count" do
+      assert root_ids(3) == nil
     end
   end
 
@@ -908,6 +1065,16 @@ defmodule Hologram.Sync.CarryTest do
       assert take_count_types() == %{}
     end
 
+    test "clears the lazy query keys a previous render gathered" do
+      lazy_types([Module2])
+
+      collect_lazy_key(total_term(), 3)
+
+      start()
+
+      assert take_lazy_keys() == %{}
+    end
+
     test "arms the grant-scope recorder" do
       take_grant_scopes()
       start()
@@ -997,6 +1164,30 @@ defmodule Hologram.Sync.CarryTest do
       take_counts()
 
       assert take_counts() == %{}
+    end
+  end
+
+  describe "take_lazy_keys/0" do
+    test "returns each key with the ids of the rows its query was answered with" do
+      lazy_types([Module2])
+
+      first = c_count_term("p1")
+      second = Stage.normalize(Module2)
+
+      collect_lazy_key(first, 3)
+      collect_lazy_key(second, [%Module2{id: "r1"}])
+
+      assert take_lazy_keys() == %{spell_query(first) => nil, spell_query(second) => ["r1"]}
+    end
+
+    test "leaves nothing behind for the next render" do
+      lazy_types([Module2])
+
+      collect_lazy_key(total_term(), 3)
+
+      take_lazy_keys()
+
+      assert take_lazy_keys() == %{}
     end
   end
 end

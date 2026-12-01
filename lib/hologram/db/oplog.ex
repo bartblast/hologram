@@ -421,7 +421,7 @@ defmodule Hologram.DB.Oplog do
   for a returning client as it did for a connected one. Everything here is committed, but a serial
   below an effect returned can belong to a save still running, which commits after - so a caller
   dating a place by what this returns takes the final limit before (see
-  `Hologram.Sync.FinalLimit` and `Hologram.Sync.Catchup.gap/4`).
+  `Hologram.Sync.FinalLimit` and `Hologram.Sync.Catchup.gap/5`).
 
   The limit is not a page - nothing here resumes from where it stopped. It is what keeps a reader
   from pulling an unbounded tail into memory, and a caller that gets `limit` rows back should treat

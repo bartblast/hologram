@@ -24,6 +24,33 @@ describe("Model", () => {
   const PROJECT = "MyApp.Project";
   const TASK = "MyApp.Task";
 
+  // Bakes the job type the way a build with no user entity type does.
+  const declareAbsentActor = () => {
+    const entry = globalThis.Hologram.sync.model[NOTIFY];
+
+    delete entry.attributes.actor_id;
+
+    entry.frameworkFields = ["actor", ...entry.frameworkFields];
+
+    Model.reset();
+  };
+
+  // Gives the job type a relationship the framework sets, beside one of the app's own.
+  const declareActorRelationship = () => {
+    const entry = globalThis.Hologram.sync.model[NOTIFY];
+
+    delete entry.attributes.actor_id;
+
+    entry.frameworkFields = ["actor", ...entry.frameworkFields];
+
+    entry.relationships = {
+      actor: {optional: true, toMany: false, type: "MyApp.User"},
+      project: {optional: true, toMany: false, type: PROJECT},
+    };
+
+    Model.reset();
+  };
+
   // A derived field's query over a project's tasks, as the build bakes one.
   const taskQuery = (overrides = {}) =>
     Object.assign(
@@ -120,7 +147,7 @@ describe("Model", () => {
             },
           },
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           operations: [
             "archive",
             "create",
@@ -141,6 +168,7 @@ describe("Model", () => {
         [NOTIFY]: {
           attributes: {
             actor_id: "id",
+            actor_kind: "enum",
             created_at: "datetime",
             error: "string",
             id: "id",
@@ -149,12 +177,16 @@ describe("Model", () => {
           },
           constraints: {},
           defaults: {},
-          enumValues: {reason: ["created"], status: ["queued", "running"]},
-          frameworkAttributes: [
+          enumValues: {
+            actor_kind: ["user", "visitor", "server"],
+            reason: ["created"],
+            status: ["queued", "running"],
+          },
+          frameworkFields: [
             "actor_id",
+            "actor_kind",
             "attempt",
             "error",
-            "run_as_server",
             "scheduled_at",
             "status",
           ],
@@ -196,7 +228,7 @@ describe("Model", () => {
           },
           defaults: {done: Type.boolean(false), position: Type.integer(7)},
           enumValues: {status: ["open", "done"]},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {
             project: {optional: false, toMany: false, type: "MyApp.Project"},
             tags: {optional: true, toMany: true, type: "MyApp.Tag"},
@@ -689,6 +721,47 @@ describe("Model", () => {
       const boxed = Model.box(TASK, row(), {tags: tags});
 
       assert.deepEqual(field(boxed, "tags"), tags);
+    });
+
+    it("boxes a job's actor as any to-one", () => {
+      declareActorRelationship();
+
+      const actor = Type.map([[Type.atom("id"), Type.bitstring("u1")]]);
+      const boxed = Model.box(NOTIFY, {id: "n1", actor_id: "u1"}, {actor});
+
+      assert.deepEqual(field(boxed, "actor_id"), Type.bitstring("u1"));
+      assert.deepEqual(field(boxed, "actor"), actor);
+    });
+
+    // The server's struct has both fields either way.
+    it("boxes a job's actor in a model with no user entity type", () => {
+      declareAbsentActor();
+
+      const boxed = Model.box(NOTIFY, {id: "n1"});
+
+      assert.deepEqual(field(boxed, "actor_id"), Type.nil());
+      assert.deepEqual(field(boxed, "actor"), Model.notIncluded("actor"));
+    });
+  });
+
+  describe("absentActor()", () => {
+    it("answers the actor's fields for a job with no actor relationship", () => {
+      declareAbsentActor();
+
+      assert.deepEqual(Model.absentActor(Model.entry(NOTIFY)), [
+        [Type.atom("actor_id"), Type.nil()],
+        [Type.atom("actor"), Model.notIncluded("actor")],
+      ]);
+    });
+
+    it("answers no fields for a job with the actor relationship", () => {
+      declareActorRelationship();
+
+      assert.deepEqual(Model.absentActor(Model.entry(NOTIFY)), []);
+    });
+
+    it("answers no fields for a type that is no job", () => {
+      assert.deepEqual(Model.absentActor(Model.entry(TASK)), []);
     });
   });
 
@@ -1568,7 +1641,7 @@ describe("Model", () => {
     });
 
     it("returns the framework-owned attribute names", () => {
-      assert.deepEqual(Model.entry(TASK).frameworkAttributes, []);
+      assert.deepEqual(Model.entry(TASK).frameworkFields, []);
     });
 
     it("returns whether a relationship is optional", () => {
@@ -1644,6 +1717,41 @@ describe("Model", () => {
   describe("inverses()", () => {
     it("returns no inverses for an entry baked without any", () => {
       assert.deepEqual(Model.inverses(TASK), {});
+    });
+  });
+
+  describe("jobActor()", () => {
+    const USER_ID = "0aGJ5mNcXSwoOBqfO8DkYM";
+
+    it("answers the given user", () => {
+      declareActorRelationship();
+
+      assert.deepStrictEqual(Model.jobActor(NOTIFY, USER_ID), {
+        actor_id: USER_ID,
+        actor_kind: "user",
+      });
+    });
+
+    it("answers a visitor for no user", () => {
+      declareActorRelationship();
+
+      assert.deepStrictEqual(Model.jobActor(NOTIFY, null), {
+        actor_id: null,
+        actor_kind: "visitor",
+      });
+    });
+
+    it("answers a visitor when the app has no user entity type", () => {
+      declareAbsentActor();
+
+      assert.deepStrictEqual(Model.jobActor(NOTIFY, USER_ID), {
+        actor_id: null,
+        actor_kind: "visitor",
+      });
+    });
+
+    it("answers nothing for a type that isn't a job", () => {
+      assert.deepStrictEqual(Model.jobActor(TASK, USER_ID), {});
     });
   });
 
@@ -1780,6 +1888,15 @@ describe("Model", () => {
 
     it("leaves out the attributes a job's framework fills", () => {
       assert.deepStrictEqual(Model.settableFields(NOTIFY), ["reason"]);
+    });
+
+    it("leaves out the reference of a relationship a job's framework fills", () => {
+      declareActorRelationship();
+
+      assert.deepStrictEqual(Model.settableFields(NOTIFY), [
+        "project_id",
+        "reason",
+      ]);
     });
   });
 
@@ -2506,6 +2623,20 @@ describe("Model", () => {
           ),
         "Hologram.MisuseError",
         "unknown operation {:update, []} for MyApp.Task - {:update, fields} names at least one field",
+      );
+    });
+
+    it("raises on an update tuple naming a relationship a job's framework fills", () => {
+      declareActorRelationship();
+
+      assertBoxedError(
+        () =>
+          Model.validateOperation(
+            NOTIFY,
+            Type.tuple([Type.atom("update"), Type.atom("actor")]),
+          ),
+        "Hologram.MisuseError",
+        `unknown field :actor in {:update, :actor} for ${NOTIFY} - the fields an update sets are :project, :reason`,
       );
     });
 

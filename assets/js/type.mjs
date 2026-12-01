@@ -127,10 +127,23 @@ export default class Type {
     ]);
   }
 
+  static componentMetadataStruct(data = {}) {
+    let {unready} = data;
+
+    if (typeof unready === "undefined") {
+      unready = Type.map();
+    }
+
+    return Type.struct("Hologram.Component.Metadata", [
+      [Type.atom("unready"), unready],
+    ]);
+  }
+
   static componentStruct(data = {}) {
     let {
       derived,
       emittedContext,
+      meta,
       nextAction,
       nextCommand,
       nextPage,
@@ -144,6 +157,10 @@ export default class Type {
 
     if (typeof emittedContext === "undefined") {
       emittedContext = Type.map();
+    }
+
+    if (typeof meta === "undefined") {
+      meta = Type.componentMetadataStruct();
     }
 
     if (typeof nextAction === "undefined") {
@@ -174,6 +191,7 @@ export default class Type {
       [Type.atom("next_page"), nextPage],
       [Type.atom("props"), props],
       [Type.atom("state"), state],
+      [Type.atom("__meta__"), meta],
     ]);
   }
 

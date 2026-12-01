@@ -20,7 +20,9 @@ defmodule Hologram.Sync.Live do
   alias Hologram.DB.QueryCache
   alias Hologram.Policy
   alias Hologram.Policy.Edges
+  alias Hologram.Reflection
   alias Hologram.Sync.PackedIds
+  alias Hologram.Sync.Pot
   alias Hologram.Sync.Recheck
   alias Hologram.Sync.Search
   alias Hologram.Sync.Sessions
@@ -126,9 +128,14 @@ defmodule Hologram.Sync.Live do
     backwards search finds the rows whose verdicts the batch may have moved together with those
     whose read access it may have
   - `written` - per readable row, the names of the attributes the batch's puts and patches wrote, as
-    the log spells them - all a patch needs, and only for a row a patch can go out for
-  - `whole_types` - the entity types a grant change in the batch may have moved every row of for
-    the user, which no row by row list can name
+    the log spells them - all a patch needs, and only for a row a patch can go out for. The rows are
+    read after the effects, so one can already carry the number of a later batch. For such a row of
+    a lazy type (`sync_mode: :lazy`) it names every attribute: a client coming back presents the
+    number it holds of the row (see `Hologram.Sync.Pot.verify/5`), and is taken to hold the values
+    that go with it
+  - `whole_types` - the entity types the batch may have moved every row of for the user, which no
+    row by row list can name: a grant change does it for its holder, and one that reaches too many
+    rows of a lazy type does it for every user (see `Hologram.Sync.Search.candidates/2`)
 
   Only the given synced types are asked about: a row of another type is never sent, and the
   backwards search follows only the edges of synced types. An effect of an entity type this node
@@ -582,6 +589,24 @@ defmodule Hologram.Sync.Live do
     end)
   end
 
+  # The names of every attribute of the given type and of its reference fields, bar the id, as the
+  # log spells them.
+  defp attribute_names(entity_type) do
+    attributes = entity_type.__attributes__() ++ entity_type.__system_attributes__()
+
+    names =
+      for {name, _type, _opts} <- attributes,
+          name != :id,
+          do: Atom.to_string(name)
+
+    reference_names =
+      for {name, type, _opts} <- entity_type.__relationships__(),
+          not is_list(type),
+          do: "#{name}_id"
+
+    MapSet.new(names ++ reference_names)
+  end
+
   # The dispatcher hands over only batches holding an effect, so there is always a range.
   defp seq_range(effects) do
     seqs = Enum.map(effects, & &1.seq)
@@ -609,22 +634,24 @@ defmodule Hologram.Sync.Live do
   end
 
   # A grant's holder is stored as the canonical id every write is validated to, the spelling the
-  # sessions are listed by. An anonymous user holds no grant. The types are synced ones already,
-  # since only the edges of those were followed.
-  defp whole_types_for(_whole_types, nil), do: []
-
+  # sessions are listed by. An anonymous user holds no grant, and so is no member. The types are
+  # synced ones already, since only the edges of those were followed.
   defp whole_types_for(whole_types, user_id) do
     for {entity_type, user_ids} <- whole_types,
-        MapSet.member?(user_ids, user_id),
+        user_ids == :all or MapSet.member?(user_ids, user_id),
         do: entity_type
   end
 
+  # The names the effects wrote of each row, with the highest number they gave it.
   defp written(effects) do
     Enum.reduce(effects, %{}, fn
-      %{op: op, data: data, entity_id: id}, written when op in @written_ops and is_map(data) ->
+      %{op: op, data: data, entity_id: id, seq: seq}, written
+      when op in @written_ops and is_map(data) ->
         names = MapSet.new(Map.keys(data) ++ sequence_names(op))
 
-        Map.update(written, id, names, &MapSet.union(&1, names))
+        Map.update(written, id, {names, seq}, fn {more_names, other_seq} ->
+          {MapSet.union(more_names, names), max(other_seq, seq)}
+        end)
 
       _effect, written ->
         written
@@ -632,11 +659,15 @@ defmodule Hologram.Sync.Live do
   end
 
   defp written_for(written, readable) do
-    readable_ids =
-      readable
-      |> Map.values()
-      |> Enum.flat_map(&Map.keys/1)
+    for {entity_type, rows} <- readable,
+        {id, row} <- rows,
+        is_map_key(written, id),
+        into: %{} do
+      {names, seq} = Map.fetch!(written, id)
 
-    Map.take(written, readable_ids)
+      if Pot.row_seq(row) != seq and Reflection.lazy_entity?(entity_type),
+        do: {id, attribute_names(entity_type)},
+        else: {id, names}
+    end
   end
 end

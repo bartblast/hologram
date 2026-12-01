@@ -4,6 +4,7 @@ defmodule Hologram.Sync.SessionTest do
   # the node can hold at a time.
   use Hologram.Test.DatabaseCase, async: false
 
+  import ExUnit.CaptureLog
   import Hologram.Test.Stubs
   import Mox
 
@@ -21,19 +22,25 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Mutation.Record
   alias Hologram.Policy
   alias Hologram.Policy.Edges
+  alias Hologram.Query.Stage
   alias Hologram.Realtime.SSE
+  alias Hologram.Runtime.Serializer
+  alias Hologram.Sync.Carry
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Dispatcher
   alias Hologram.Sync.Fill
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Gate
+  alias Hologram.Sync.Held
   alias Hologram.Sync.Lens
   alias Hologram.Sync.Live
   alias Hologram.Sync.PackedIds
   alias Hologram.Sync.PageTypes
   alias Hologram.Sync.Pool
+  alias Hologram.Sync.Request
   alias Hologram.Sync.Session
   alias Hologram.Sync.Sessions
+  alias Hologram.Sync.Subscription
   alias Hologram.Sync.WireData
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module2
@@ -42,6 +49,9 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Test.Fixtures.Entity.Module3
   alias Hologram.Test.Fixtures.Entity.Module39
   alias Hologram.Test.Fixtures.Entity.Module40
+  alias Hologram.Test.Fixtures.Entity.Module60, as: LazyHolder
+  alias Hologram.Test.Fixtures.Entity.Module61, as: LazyItem
+  alias Hologram.Test.Fixtures.Entity.Module62, as: LazyModule
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module17, as: PolicyProject
   alias Hologram.Test.Fixtures.Policy.Module19, as: PolicyLabel
@@ -49,6 +59,8 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Test.Fixtures.Policy.Module21, as: PolicyTag
   alias Hologram.Test.Fixtures.Policy.Module3, as: PolicyParent
   alias Hologram.Test.Fixtures.Policy.Module5, as: PolicyModule5
+  alias Hologram.Test.Fixtures.Policy.Module65, as: LazyChild
+  alias Hologram.Test.Fixtures.Policy.Module66, as: LazyPolicy
 
   use_module_stub :query_cache
   use_module_stub :sync_page_types
@@ -59,6 +71,7 @@ defmodule Hologram.Sync.SessionTest do
   @logged_at ~U[2026-11-24 00:00:00Z]
   @logged_tx 900
   @made_up_seqs_below 1_000_000
+  @max_memory 10 * 1024 * 1024
   @other_page MyApp.SettingsPage
   @page MyApp.BoardPage
   @other_log_id "00112233445566778899aabbccddeeff"
@@ -135,16 +148,16 @@ defmodule Hologram.Sync.SessionTest do
 
   defp at_seq(seq), do: Oplog.place(%{inserted_at: @logged_at, seq: seq, tx: @logged_tx})
 
-  defp cursor_at(seq) do
+  defp cursor_at(seq, rebuild_seq \\ 0) do
     seq
     |> at_seq()
-    |> Cursor.encode(@log_id, @policy_hash, @types_hash)
+    |> Cursor.encode(@log_id, @policy_hash, @types_hash, rebuild_seq)
   end
 
   # Let into the sandbox, since the session reads the rows and the grant store itself to decide what
   # this client may see, so without this it judges every rule against the committed database rather
-  # than against what the test wrote. The fill and the held ids let the session in themselves too,
-  # since a session can reach either of them before the test could let it in.
+  # than against what the test wrote. Its readers let the session in themselves too, since it can
+  # reach its first statement before the test could let it in.
   #
   # A test names what a returning client missed as `gap:`, which the session reads through
   # `:read_gap`, and the seq of the node's read edge as `edge:`, which it reads through `:read_edge`.
@@ -153,19 +166,27 @@ defmodule Hologram.Sync.SessionTest do
   defp start_session!(opts) do
     test_pid = self()
 
-    # A session reads before the test can let it in, so its first read lets it in itself, whichever
-    # reader a test gave it: the fill for a first arrival, the held ids for a client coming back. It
-    # traps exits from here on, so the end of a test stops it between two messages rather than in
-    # the middle of a read: a process killed while it reads takes the test's connection down with
-    # it, and the test's rollback fails.
+    # A session reads before the test can let it in, so it lets itself in when it asks for the read
+    # edge, which every session does before any statement. The readers below let in the processes
+    # they run in.
+    let_in = fn ->
+      allow_into_sandbox(self(), test_pid)
+      read_in_sandbox()
+    end
+
+    # A session traps exits from its first reader on, so the end of a test stops it between two
+    # messages rather than in the middle of a read: a process killed while it reads takes the test's
+    # connection down with it, and the test's rollback fails.
     enter_sandbox = fn ->
       Process.flag(:trap_exit, true)
-      allow_into_sandbox(self(), test_pid)
+      let_in.()
     end
 
     read_applied_seq = Keyword.get(opts, :read_applied_seq, &Record.highest_confirmed_seq/1)
     read_fill = Keyword.get(opts, :read_fill, &read_fill_in_sandbox/4)
+    read_held_rows = Keyword.get(opts, :read_held_rows, &Fill.read_held_rows_now/5)
     read_ids = Keyword.get_lazy(opts, :read_ids, &read_ids_in_sandbox/0)
+    read_query = Keyword.get(opts, :read_query, &Subscription.read_now/3)
 
     opts =
       opts
@@ -176,16 +197,29 @@ defmodule Hologram.Sync.SessionTest do
       |> Keyword.put_new(:read_final, fn -> 0 end)
       |> Keyword.put_new(:read_log_id, fn -> @log_id end)
       |> Keyword.put_new(:policy_hash, @policy_hash)
+      |> Keyword.put_new(:rebuild_seq, 0)
       |> Keyword.put_new(:types_hash, @types_hash)
       |> Keyword.put(:read_applied_seq, fn replica_id ->
         enter_sandbox.()
 
         read_applied_seq.(replica_id)
       end)
+      |> Keyword.update!(:read_edge, fn read_edge ->
+        fn ->
+          let_in.()
+
+          read_edge.()
+        end
+      end)
       |> Keyword.put(:read_fill, fn entity_type, actor_user_id, replica_id, synced_types ->
         enter_sandbox.()
 
         read_fill.(entity_type, actor_user_id, replica_id, synced_types)
+      end)
+      |> Keyword.put(:read_held_rows, fn entity_type, ids, actor_user_id, replica_id, types ->
+        enter_sandbox.()
+
+        read_held_rows.(entity_type, ids, actor_user_id, replica_id, types)
       end)
       |> Keyword.put(:read_ids, fn entity_type, actor_user_id ->
         enter_sandbox.()
@@ -193,12 +227,24 @@ defmodule Hologram.Sync.SessionTest do
         read_ids.(entity_type, actor_user_id)
       end)
       |> Keyword.put_new(:read_part, read_part_in_sandbox())
+      |> Keyword.put(:read_query, fn read_term, actor_user_id, replica_id ->
+        enter_sandbox.()
+
+        read_query.(read_term, actor_user_id, replica_id)
+      end)
 
     session = start_supervised!(Supervisor.child_spec({Session, opts}, id: make_ref()))
 
     allow_into_sandbox(session)
 
     session
+  end
+
+  # A query is read in a process of its own, which takes over what the session's statements go
+  # through (see `Hologram.DB.Connection.capture/1`): in the sandbox's mode, it checks no connection
+  # out before its reader lets it in. A session on a pool of sync's own stays on it.
+  defp read_in_sandbox do
+    if Process.whereis(Pool.name()) == nil, do: Connection.enter_sandbox()
   end
 
   # The session's readers let it in themselves when it calls them, which can be before this test
@@ -275,6 +321,28 @@ defmodule Hologram.Sync.SessionTest do
     Enum.any?(Sessions.list(), fn {pid, _user_id} -> pid == self() end)
   end
 
+  # The client hears it holds everything before it hears of a query.
+  defp assert_read_after_synced(session) do
+    assert_receive {:sync_requests_run, ^session, _size}, 1_000
+
+    {:messages, messages} = Process.info(self(), :messages)
+
+    told =
+      Enum.filter(
+        messages,
+        &(match?({:sync_synced, :all, _cursor, _final_seq}, &1) or
+            match?({:read_query, _read_term}, &1) or match?({:sync_query, _scope}, &1))
+      )
+
+    assert [
+             {:sync_synced, :all, _cursor, _final_seq},
+             {:read_query, _read_term},
+             {:sync_query, {:ready, _key, ids, nil}}
+           ] = told
+
+    ids
+  end
+
   # A round read from the edge, as the round whose list the session was in is, reaches the client
   # with its limit.
   defp assert_told_from_edge(edge_seq, final_seq) do
@@ -307,6 +375,7 @@ defmodule Hologram.Sync.SessionTest do
     fn effects, actor_user_id, edges, synced_types, place, overtaken_above ->
       Process.flag(:trap_exit, true)
       allow_into_sandbox(self(), test_pid)
+      read_in_sandbox()
 
       Live.part_now(effects, actor_user_id, edges, synced_types, place, overtaken_above)
     end
@@ -321,8 +390,28 @@ defmodule Hologram.Sync.SessionTest do
     fn entity_type, actor_user_id ->
       Process.flag(:trap_exit, true)
       allow_into_sandbox(self(), test_pid)
+      read_in_sandbox()
 
       Fill.read_ids(entity_type, actor_user_id)
+    end
+  end
+
+  # The deltas the session has sent so far, flushed from the mailbox.
+  defp flush_deltas(acc \\ []) do
+    receive do
+      {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq} -> flush_deltas(acc ++ deltas)
+    after
+      0 -> acc
+    end
+  end
+
+  # The next ready frame, as {key, ids, deltas}, with the deltas a query's read sent before it.
+  defp await_ready(acc \\ []) do
+    receive do
+      {:sync_deltas, nil, deltas, nil, nil} -> await_ready(acc ++ deltas)
+      {:sync_query, {:ready, key, ids, nil}} -> {key, ids, acc}
+    after
+      1_000 -> flunk("the client was never told the query is ready")
     end
   end
 
@@ -399,6 +488,19 @@ defmodule Hologram.Sync.SessionTest do
         |> Map.get(entity_type, [])
         |> PackedIds.pack()
       end
+    end
+
+    test "names the rebuild it was started with in the places it hands over" do
+      renamed = create("renamed")
+      gap = [logged(:patch_entity, Module2, renamed.id, %{"c" => "renamed"}, 301)]
+
+      start_session!(gap: gap, rebuild_seq: 4)
+
+      assert_receive {:sync_deltas, cursor, [_delta], _seq, _final_seq}
+      assert cursor == cursor_at(301, 4)
+
+      assert_receive {:sync_synced, :all, all_cursor, _final_seq}
+      assert all_cursor == cursor_at(301, 4)
     end
 
     test "hands a row written several times while away over whole, once, as it stands" do
@@ -493,6 +595,24 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_receive {:sync_synced, :all, _cursor, _final_seq}
       refute_received {:sync_deltas, _cursor, _deltas, _seq, _final_seq}
+    end
+
+    # A client holds only the rows of a lazy type its queries brought, never every row its user
+    # may read.
+    test "reads no held ids of a lazy type" do
+      test_pid = self()
+
+      read_ids = fn entity_type, _actor_user_id ->
+        send(test_pid, {:read_ids, entity_type})
+
+        PackedIds.pack([])
+      end
+
+      start_session!(gap: [], read_ids: read_ids, synced_types: [LazyModule, Module2])
+
+      assert_receive {:sync_synced, :all, _cursor, _final_seq}
+      assert_received {:read_ids, Module2}
+      refute_received {:read_ids, LazyModule}
     end
 
     # Every save at or below the edge ended before the gap was read, so the numbers up to it are
@@ -1210,6 +1330,77 @@ defmodule Hologram.Sync.SessionTest do
     end
   end
 
+  # Every chunk reads the rows after the whole gap, so an earlier chunk can find a row whose creation
+  # a later one holds.
+  describe "start_link/1 - coming back to rows the client created" do
+    setup do
+      put_sync_limits(rows_per_frame: 1)
+      page_types(%{})
+
+      :ok
+    end
+
+    defp come_back(gap, entity_type) do
+      session = start_session!(gap: gap, replica_id: @replica_id, synced_types: [entity_type])
+      deltas = await_fill()
+
+      {deltas, Held.ids(:sys.get_state(session).pot.held, entity_type)}
+    end
+
+    test "keeps a row an earlier chunk handed over" do
+      %{id: id} = create("created")
+      own_ref = ref(@replica_id, 4)
+
+      gap = [
+        logged(:patch_entity, Module2, id, %{"c" => "created"}, 301),
+        logged(:put_entity, Module2, id, %{"a" => true, "c" => "created"}, 302, own_ref)
+      ]
+
+      {deltas, held_ids} = come_back(gap, Module2)
+
+      assert [%{id: ^id, op: :put_entity}] = deltas
+      assert held_ids == [id]
+    end
+
+    test "hands over a row of a lazy type an earlier chunk checked and didn't hand over" do
+      %{id: id} =
+        %{name: "shoes"}
+        |> LazyModule.new()
+        |> DB.create!()
+
+      own_ref = ref(@replica_id, 4)
+
+      gap = [
+        logged(:patch_entity, LazyModule, id, %{"name" => "shoes"}, 301),
+        logged(:put_entity, LazyModule, id, %{"name" => "shoes"}, 302, own_ref)
+      ]
+
+      {deltas, held_ids} = come_back(gap, LazyModule)
+
+      assert [%{data: %{"$own": true}, id: ^id, op: :put_entity}] = deltas
+      assert held_ids == [id]
+    end
+
+    test "hands over a row of a lazy type an earlier chunk took as moved and didn't hand over" do
+      %{id: id} =
+        %{name: "shoes"}
+        |> LazyModule.new()
+        |> DB.create!()
+
+      own_ref = ref(@replica_id, 4)
+
+      gap = [
+        logged(:put_entity, LazyModule, id, %{"name" => "shoes"}, 301),
+        logged(:put_entity, LazyModule, id, %{"name" => "shoes"}, 302, own_ref)
+      ]
+
+      {deltas, held_ids} = come_back(gap, LazyModule)
+
+      assert [%{data: %{"$own": true}, id: ^id, op: :put_entity}] = deltas
+      assert held_ids == [id]
+    end
+  end
+
   describe "start_link/1 - coming back to a type-wide grant" do
     setup do
       user =
@@ -1486,6 +1677,37 @@ defmodule Hologram.Sync.SessionTest do
              end)
     end
 
+    # The client holds only the rows of a lazy type its queries brought, so a list of the ones to
+    # keep would drop the rest of what its user may read.
+    test "tells no keep list of a lazy type once a grant on all of it is gone", %{user: user} do
+      test_pid = self()
+
+      LazyPolicy.new()
+      |> DB.create!()
+      |> then(&Auth.grant_role(user, :viewer, &1))
+
+      read_held_rows = fn entity_type, ids, actor_user_id, replica_id, synced_types ->
+        send(test_pid, {:read_held_rows, entity_type, ids})
+
+        Fill.read_held_rows_now(entity_type, ids, actor_user_id, replica_id, synced_types)
+      end
+
+      grant = %{type_grant(user) | "entity_type" => "Hologram.Test.Fixtures.Policy.Module66"}
+
+      start_session!(
+        actor_user_id: user.id,
+        gap: [logged_grant_delete(grant)],
+        read_held_rows: read_held_rows,
+        synced_types: [LazyPolicy]
+      )
+
+      refute Enum.any?(await_frames(), fn {deltas, _seq} ->
+               Enum.any?(deltas, &(&1.op == :keep_hashed))
+             end)
+
+      assert_received {:read_held_rows, LazyPolicy, []}
+    end
+
     # The reread hands every row of the type over, so a later chunk writing one of them sends it no
     # second time.
     test "hands a row of a type read again whole over once, whatever later chunks write", %{
@@ -1594,6 +1816,46 @@ defmodule Hologram.Sync.SessionTest do
     end
   end
 
+  describe "start_link/1 - first frame" do
+    test "names the session by a token of its own" do
+      page_types(%{})
+
+      first = start_session!([])
+      assert_receive {:sync_session, first_token}
+
+      second = start_session!([])
+      assert_receive {:sync_session, second_token}
+
+      assert byte_size(Base.url_decode64!(first_token, padding: false)) == 16
+      assert second_token != first_token
+      assert :sys.get_state(first).token == first_token
+      assert :sys.get_state(second).token == second_token
+    end
+
+    test "sends the token before anything else" do
+      page_types(%{})
+
+      start_session!([])
+
+      first_message =
+        receive do
+          message -> message
+        after
+          1_000 -> nil
+        end
+
+      assert {:sync_session, _token} = first_message
+    end
+
+    test "sends the token before the dispatcher has an edge to read" do
+      page_types(%{})
+
+      start_session!(read_edge: fn -> nil end)
+
+      assert_receive {:sync_session, _token}
+    end
+  end
+
   describe "start_link/1 - the node's read edge" do
     # Gives the edge on the first read, then waits for the test's go and finds it gone, as a session
     # joining while the dispatcher clears it does.
@@ -1627,6 +1889,7 @@ defmodule Hologram.Sync.SessionTest do
 
           case {event, Jason.decode!(json)} do
             {"sync_deltas", data} -> told_chunks([data | deltas], markers)
+            {"sync_session", _data} -> told_chunks(deltas, markers)
             {"synced", %{"scope" => "all"} = data} -> {deltas, [data | markers]}
             {"synced", data} -> told_chunks(deltas, [data | markers])
           end
@@ -1662,7 +1925,7 @@ defmodule Hologram.Sync.SessionTest do
       start_session!(read_edge: fn -> {edge, log_id} end, read_log_id: fn -> log_id end)
 
       assert_receive {:sync_synced, :all, cursor, _final_seq}, 1_000
-      assert cursor == Cursor.encode(edge, log_id, @policy_hash, @types_hash)
+      assert cursor == Cursor.encode(edge, log_id, @policy_hash, @types_hash, 0)
     end
 
     test "names the log the edge is in on every frame a first arrival is sent" do
@@ -2260,6 +2523,7 @@ defmodule Hologram.Sync.SessionTest do
            read_edge: fn -> {at_seq(0), @log_id} end,
            read_fill: fn Module3, _actor_user_id, _replica_id, _synced_types -> {rows, nil} end,
            read_log_id: fn -> @log_id end,
+           rebuild_seq: 0,
            types_hash: @types_hash}
         )
 
@@ -2277,8 +2541,9 @@ defmodule Hologram.Sync.SessionTest do
   end
 
   describe "start_link/1 - a client that falls behind" do
-    # The fill's chunks go out only once all but a few of those before them are written - here all
-    # but none, with every type sending its marker alone. A type is read before its chunks wait.
+    # The session's first frame and the fill's chunks go out only once all but a few of those before
+    # them are written - here all but one, with every type sending its marker alone. A type is read
+    # before its chunks wait.
     defp start_paced_session!(outbox_opts) do
       page_types(%{})
       test_pid = self()
@@ -2305,7 +2570,7 @@ defmodule Hologram.Sync.SessionTest do
     end
 
     test "cuts a client that takes nothing for as long as the session waits" do
-      {session, ref} = start_paced_session!(max_unwritten: 1, stall_ms: 0)
+      {session, ref} = start_paced_session!(max_unwritten: 2, stall_ms: 0)
 
       assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :client_stalled}}
 
@@ -2326,7 +2591,7 @@ defmodule Hologram.Sync.SessionTest do
     end
 
     test "stops with nothing to report when the stream asks while it waits" do
-      {session, ref} = start_paced_session!(max_unwritten: 1, stall_ms: 5_000)
+      {session, ref} = start_paced_session!(max_unwritten: 2, stall_ms: 5_000)
 
       # The second type's marker is the one waiting for room.
       assert_receive {:read, PolicyModule1}
@@ -2363,9 +2628,14 @@ defmodule Hologram.Sync.SessionTest do
     test "takes an answer that arrives while it is idle" do
       {session, ref} = start_paced_session!([])
 
-      # A marker for each of the three types, then the one saying the client holds everything: as
-      # many chunks as go out unanswered.
+      # The first frame, a marker for each of the three types, then the one saying the client holds
+      # everything, one chunk more than go out unanswered.
       for _chunk <- 1..4, do: assert_receive({:sync_frame, ^session, _chunk_data})
+
+      send(session, :sync_written)
+
+      assert_receive {:sync_frame, ^session, _chunk_data}
+      assert %{outbox: %{unwritten: 4}} = :sys.get_state(session)
 
       send(session, :sync_written)
 
@@ -2401,6 +2671,41 @@ defmodule Hologram.Sync.SessionTest do
                {:types, [PolicyModule5], nil},
                :all
              ]
+    end
+
+    # Only the queries reading a lazy type send its rows, so none is filled, even the page's own.
+    test "fills no lazy type and never says one is complete" do
+      page_types(%{@page => [LazyModule, PolicyModule1]})
+
+      lazy =
+        %{name: "lazy"}
+        |> LazyModule.new()
+        |> DB.create!()
+
+      test_pid = self()
+
+      read_fill = fn entity_type, actor_user_id, replica_id, synced_types ->
+        send(test_pid, {:read, entity_type})
+
+        read_fill_in_sandbox(entity_type, actor_user_id, replica_id, synced_types)
+      end
+
+      start_session!(
+        read_fill: read_fill,
+        synced_types: [LazyModule, Module2, PolicyModule1, PolicyModule5]
+      )
+
+      assert synced_scopes() == [
+               {:types, [PolicyModule1], nil},
+               {:types, [Module2], nil},
+               {:types, [PolicyModule5], nil},
+               :all
+             ]
+
+      assert_received {:read, PolicyModule1}
+      refute_received {:read, LazyModule}
+
+      refute lazy.id in Enum.map(flush_deltas(), & &1.id)
     end
 
     test "fills every synced type for a build with no page types" do
@@ -2465,6 +2770,15 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_receive {:sync_synced, :all, cursor, _final_seq}
       assert cursor == cursor_at(200)
+    end
+
+    test "names the rebuild it was started with in a first arrival's place" do
+      page_types(%{@page => [Module2]})
+
+      start_session!(edge: 200, rebuild_seq: 4)
+
+      assert_receive {:sync_synced, :all, cursor, _final_seq}
+      assert cursor == cursor_at(200, 4)
     end
 
     # The claim a place makes is "everything up to here is applied", which a client holding some
@@ -2951,6 +3265,204 @@ defmodule Hologram.Sync.SessionTest do
                       _final_seq}
     end
 
+    test "drops a held row of a lazy type once a grant on all of it is taken" do
+      user =
+        %{email: "viewer@example.com"}
+        |> Module14.new()
+        |> DB.create!()
+
+      held = DB.create!(LazyPolicy.new())
+
+      Auth.grant_role(user, :viewer, LazyPolicy)
+      page_types(%{})
+
+      session = start_session!(actor_user_id: user.id, synced_types: [LazyPolicy])
+      await_fill()
+      hold(session, LazyPolicy, [held.id])
+
+      Auth.revoke_role(user, :viewer, LazyPolicy)
+
+      send(
+        session,
+        {:live, hand_built_part(synced_types: [LazyPolicy], whole_types: [LazyPolicy])}
+      )
+
+      assert_receive {:sync_deltas, _cursor, [%{id: id, op: :unsync_entity}], _applied_seq,
+                      _final_seq}
+
+      assert id == held.id
+    end
+
+    # Only the queries reading a lazy type send its rows, so the grant reads only the held ones.
+    test "hands over no row of a lazy type a grant on all of it opens, and keeps the held ones" do
+      test_pid = self()
+
+      user =
+        %{email: "viewer@example.com"}
+        |> Module14.new()
+        |> DB.create!()
+
+      held = DB.create!(LazyPolicy.new())
+      DB.create!(LazyPolicy.new())
+
+      read_held_rows = fn entity_type, ids, actor_user_id, replica_id, synced_types ->
+        send(test_pid, {:read_held_rows, entity_type, ids})
+
+        Fill.read_held_rows_now(entity_type, ids, actor_user_id, replica_id, synced_types)
+      end
+
+      page_types(%{})
+
+      session =
+        start_session!(
+          actor_user_id: user.id,
+          read_held_rows: read_held_rows,
+          synced_types: [LazyPolicy]
+        )
+
+      await_fill()
+      hold(session, LazyPolicy, [held.id])
+
+      Auth.grant_role(user, :viewer, LazyPolicy)
+
+      send(
+        session,
+        {:live, hand_built_part(synced_types: [LazyPolicy], whole_types: [LazyPolicy])}
+      )
+
+      await_live(session)
+
+      assert_received {:read_held_rows, LazyPolicy, [held_id]}
+      assert held_id == held.id
+
+      refute_received {:sync_deltas, _cursor, [_delta | _deltas], _applied_seq, _final_seq}
+      assert Held.ids(:sys.get_state(session).pot.held, LazyPolicy) == [held.id]
+    end
+
+    # As a batch that moved too many rows of the type to list names it.
+    test "drops a held row of a lazy type read again for an anonymous user" do
+      [held, kept, _unheld] =
+        for _index <- 1..3 do
+          [public: true]
+          |> LazyPolicy.new()
+          |> DB.create!()
+        end
+
+      page_types(%{})
+
+      session = start_session!(synced_types: [LazyPolicy])
+      await_fill()
+      hold(session, LazyPolicy, [held.id, kept.id])
+
+      DB.update!(LazyPolicy, held.id, public: false)
+
+      send(
+        session,
+        {:live, hand_built_part(synced_types: [LazyPolicy], whole_types: [LazyPolicy])}
+      )
+
+      assert_receive {:sync_deltas, _cursor, [%{id: id, op: :unsync_entity}], _applied_seq,
+                      _final_seq}
+
+      assert id == held.id
+      assert Held.ids(:sys.get_state(session).pot.held, LazyPolicy) == [kept.id]
+    end
+
+    test "tells the verdicts of a lazy type read again that moved on the held rows" do
+      top =
+        [priority: 1, public: true]
+        |> PolicyModule1.new()
+        |> DB.create!()
+
+      middle =
+        [parent_id: top.id]
+        |> PolicyModule5.new()
+        |> DB.create!()
+
+      [held, _unheld] =
+        for _index <- 1..2 do
+          [parent_id: middle.id]
+          |> LazyChild.new()
+          |> DB.create!()
+        end
+
+      page_types(%{})
+
+      session = start_session!(synced_types: [LazyChild])
+      await_fill()
+      hold(session, LazyChild, [held.id])
+
+      part = [synced_types: [LazyChild], whole_types: [LazyChild]]
+      send(session, {:live, hand_built_part(part)})
+
+      verdicts = %{
+        Policy.verdict_key(LazyChild, :delete) => true,
+        Policy.verdict_key(LazyChild, :read) => true,
+        Policy.verdict_key(LazyChild, :update) => false
+      }
+
+      assert_receive {:sync_deltas, _cursor, [%{data: data, id: id, op: :patch_entity}],
+                      _applied_seq, _final_seq}
+
+      assert id == held.id
+      assert data == %{"$revisions": %{}, "$verdicts": verdicts}
+
+      DB.update!(PolicyModule1, top.id, priority: 2)
+      send(session, {:live, hand_built_part(part)})
+
+      assert_receive {:sync_deltas, _cursor, [%{data: data, id: id, op: :patch_entity}],
+                      _applied_seq, _final_seq}
+
+      assert id == held.id
+
+      assert data[:"$verdicts"] == %{
+               verdicts
+               | Policy.verdict_key(LazyChild, :delete) => false
+             }
+
+      send(session, {:live, hand_built_part(part)})
+
+      await_live(session)
+
+      assert flush_deltas() == []
+    end
+
+    # Its verdicts are read after it was, in one recheck of all the rows.
+    test "tells no verdicts of a held row of a lazy type hidden since the type was read again" do
+      top =
+        [priority: 1, public: false]
+        |> PolicyModule1.new()
+        |> DB.create!()
+
+      middle =
+        [parent_id: top.id]
+        |> PolicyModule5.new()
+        |> DB.create!()
+
+      held =
+        [parent_id: middle.id]
+        |> LazyChild.new()
+        |> DB.create!()
+
+      page_types(%{})
+
+      session =
+        start_session!(
+          read_held_rows: fn _type, _ids, _user_id, _replica_id, _types -> {[held], 0} end,
+          synced_types: [LazyChild]
+        )
+
+      await_fill()
+      hold(session, LazyChild, [held.id])
+
+      part = hand_built_part(synced_types: [LazyChild], whole_types: [LazyChild])
+      send(session, {:live, part})
+
+      await_live(session)
+
+      assert flush_deltas() == []
+    end
+
     # The client's batch 8 commits after the batch holding its batch 7 was read, and before the
     # rows were, so the frame claims 8 - and hands the row over whole, since a patch of what batch 7
     # wrote would leave the client showing nothing of batch 8's other writes to it. The session
@@ -3188,6 +3700,7 @@ defmodule Hologram.Sync.SessionTest do
           policy_hash: @policy_hash,
           read_edge: fn -> {at_seq(0), @log_id} end,
           read_fill: read_fill,
+          rebuild_seq: 0,
           types_hash: @types_hash
         )
 
@@ -3283,6 +3796,1388 @@ defmodule Hologram.Sync.SessionTest do
 
       assert status.message == {:live, :redacted}
     end
+
+    test "reports what a client asks without what it asks" do
+      status =
+        Session.format_status(%{
+          message: {:sync_request, "my_token", [{:release, "my_key"}]},
+          state: %{}
+        })
+
+      assert status.message == {:sync_request, :redacted}
+    end
+
+    test "reports the state without what a client asked and the queries it has open" do
+      status =
+        Session.format_status(%{
+          message: :my_message,
+          state: %{client_ops: [[{:release, "my_key"}]], place: :my_place, queries: %{"k" => %{}}}
+        })
+
+      assert status.state == %{client_ops: :redacted, place: :my_place, queries: :redacted}
+    end
+  end
+
+  describe "handle :sync_request" do
+    defmodule Listing do
+      use Hologram.Entity, sync_mode: :lazy
+
+      relationship :shop, Module2, optional: true
+
+      allow :read, when: shop.a == true
+    end
+
+    defmodule Stock do
+      use Hologram.Entity, sync_mode: :lazy
+
+      relationship :shop, Module2, optional: true
+
+      allow :read
+    end
+
+    defmodule Catalog do
+      use Hologram.Component
+      use Hologram.DB
+
+      prop :nickname, :string
+
+      derived :all, [LazyModule], fn -> LazyModule end
+      derived :by_name, [LazyModule], fn -> sort(LazyModule, name) end
+      derived :count, :integer, fn -> count(LazyModule) end
+      derived :endless, [LazyModule], fn nickname -> sleep_for_good(nickname) end
+      derived :greedy, [LazyModule], fn nickname -> take_memory(nickname) end
+      derived :held, [LazyModule], fn -> raise(Hologram.StaleModelError, message: "held") end
+      derived :latest, LazyModule, fn -> one(sort(LazyModule, name: :desc)) end
+      derived :listings, [Listing], fn -> Listing end
+      derived :named, [LazyModule], fn nickname -> filter(LazyModule, name == ^nickname) end
+      derived :page, [LazyModule], fn -> take(sort(LazyModule, name: :desc), 2) end
+      derived :policies, [LazyPolicy], fn -> LazyPolicy end
+      derived :stocked, [Stock], fn -> filter(Stock, shop.a == true) end
+
+      @impl Component
+      def template do
+        ~HOLO""
+      end
+
+      defp sleep_for_good(_nickname), do: Process.sleep(:infinity)
+
+      defp take_memory(nickname), do: List.duplicate(nickname, 100_000_000)
+    end
+
+    setup do
+      page_types(%{})
+
+      :ok
+    end
+
+    defp catalog(name) do
+      %{name: name}
+      |> LazyModule.new()
+      |> DB.create!()
+    end
+
+    defp start_lazy_session!(opts \\ []) do
+      session = start_session!(Keyword.put_new(opts, :synced_types, [LazyModule, Module2]))
+      await_fill()
+
+      session
+    end
+
+    defp subscribe(query, field, args \\ []) do
+      {:subscribe, key(query), inspect(Catalog), field, args}
+    end
+
+    defp key(query) do
+      query
+      |> Stage.normalize()
+      |> Carry.spell_query()
+    end
+
+    defp read_term(query) do
+      query
+      |> Stage.normalize()
+      |> Subscription.read_term()
+    end
+
+    defp by_name, do: Stage.sort(LazyModule, :name)
+
+    defp latest do
+      LazyModule
+      |> Stage.sort(name: :desc)
+      |> Stage.one()
+    end
+
+    defp named(name), do: Stage.filter(LazyModule, name: name)
+
+    defp sorted_page do
+      LazyModule
+      |> Stage.sort(name: :desc)
+      |> Stage.take(2)
+    end
+
+    # Numbered past every request asked before, as a browser numbers them, unless given a number.
+    defp ask(session, ops, number \\ next_number(), replaced \\ []) do
+      Process.put(:last_number, max(number, Process.get(:last_number, 0)))
+      request = encode(ops, number, replaced)
+      send(session, {:sync_request, :sys.get_state(session).token, request})
+    end
+
+    defp next_number, do: Process.get(:last_number, 0) + 1
+
+    # The request a browser asking for the given ops has its session handed.
+    defp encode(ops, number \\ 1, replaced \\ []) do
+      {:ok, request} = Request.encode(number, replaced, Enum.map(ops, &spell/1))
+
+      request
+    end
+
+    # What a request for the given ops counts for while it waits.
+    defp size(ops) do
+      ops
+      |> encode()
+      |> Request.size()
+    end
+
+    defp spell({:hold, rows_by_type}) do
+      rows_by_label =
+        Map.new(rows_by_type, fn {type, rows} ->
+          {label(type), Enum.map(rows, &Tuple.to_list/1)}
+        end)
+
+      ["hold", rows_by_label]
+    end
+
+    defp spell({:release, key}), do: ["release", key]
+
+    defp spell({:subscribe, key, module, field, args}) do
+      spelled_args =
+        args
+        |> Serializer.serialize!()
+        |> Jason.decode!()
+
+      ["subscribe", key, module, field, spelled_args]
+    end
+
+    defp label(type) when is_atom(type), do: Codec.encode_enum_value(type)
+
+    defp label(label), do: label
+
+    # The number of the row's last write, spelled as a browser presents it.
+    defp presented_seq(row) do
+      Integer.to_string(row.server_updated_seq || row.server_created_seq)
+    end
+
+    # Reads nothing, and tells the test of each read.
+    defp spied_read do
+      test_pid = self()
+
+      fn read_term, _actor_user_id, _replica_id ->
+        send(test_pid, {:read_query, read_term})
+
+        {:ok, [], nil}
+      end
+    end
+
+    test "hands over the rows of a query, then says it is ready" do
+      row = catalog("shoes")
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(named("shoes"), "named", ["shoes"])])
+
+      key = key(named("shoes"))
+
+      assert {^key, _ids, [%{id: id, op: :put_entity}]} = await_ready()
+      assert id == row.id
+      assert Held.ids(:sys.get_state(session).pot.held, LazyModule) == [row.id]
+    end
+
+    test "sends the rows before it says the query is ready" do
+      catalog("shoes")
+      session = start_lazy_session!()
+      flush_messages()
+
+      ask(session, [subscribe(LazyModule, "all")])
+      :sys.get_state(session)
+
+      {:messages, messages} = Process.info(self(), :messages)
+
+      assert Enum.map(messages, &elem(&1, 0)) == [:sync_deltas, :sync_query, :sync_requests_run]
+    end
+
+    test "hands over only the rows the client doesn't hold" do
+      held = catalog("held")
+      new = catalog("new")
+      session = start_lazy_session!()
+      hold(session, LazyModule, [held.id])
+
+      ask(session, [subscribe(LazyModule, "all")])
+
+      id = new.id
+      assert {_key, ids, [%{id: ^id, op: :put_entity}]} = await_ready()
+      assert Enum.sort(ids) == Enum.sort([held.id, new.id])
+      assert_receive {:sync_requests_run, ^session, _size}
+      refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
+    end
+
+    test "says a query is ready with no rows to hand over" do
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(LazyModule, "all")])
+
+      key = key(LazyModule)
+      assert_receive {:sync_query, {:ready, ^key, _ids, nil}}
+      assert_receive {:sync_requests_run, ^session, _size}
+      refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
+    end
+
+    test "says a query is ready with the ids of the rows answering it, in its order" do
+      catalog("a")
+      second = catalog("b")
+      third = catalog("c")
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(sorted_page(), "page")])
+
+      assert_receive {:sync_query, {:ready, _key, ids, nil}}
+      assert ids == [third.id, second.id]
+    end
+
+    test "says a query no row answers is ready with no ids" do
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(LazyModule, "all")])
+
+      assert_receive {:sync_query, {:ready, _key, [], nil}}
+    end
+
+    test "says a query of one row is ready with its id" do
+      catalog("a")
+      last = catalog("b")
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(latest(), "latest")])
+
+      assert_receive {:sync_query, {:ready, _key, [id], nil}}
+      assert id == last.id
+    end
+
+    test "keeps the ids of the rows answering a query with it" do
+      row = catalog("shoes")
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(LazyModule, "all")])
+
+      key = key(LazyModule)
+      id = row.id
+      assert %{^key => %{root_ids: [^id]}} = :sys.get_state(session).queries
+    end
+
+    test "claims the higher of the number read and the session's own, and keeps its own" do
+      row = catalog("shoes")
+      read_query = fn _read_term, _actor_user_id, _replica_id -> {:ok, [row], 9} end
+      session = start_lazy_session!(applied_seq: 7, read_query: read_query)
+
+      ask(session, [subscribe(LazyModule, "all")])
+
+      assert_receive {:sync_deltas, nil, [_put], 9, nil}
+      assert_receive {:sync_query, {:ready, _key, _ids, 9}}
+      assert :sys.get_state(session).applied_seq == 7
+    end
+
+    test "answers a counting query with the count, and no rows" do
+      catalog("one")
+      catalog("two")
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(Stage.count(LazyModule), "count")])
+
+      key = key(Stage.count(LazyModule))
+      assert_receive {:sync_query, {:count, ^key, 2, nil}}
+      assert_receive {:sync_requests_run, ^session, _size}
+      refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
+      assert %{^key => %{count: 2}} = :sys.get_state(session).queries
+    end
+
+    test "reads as the session's user and replica" do
+      test_pid = self()
+
+      read_query = fn _read_term, actor_user_id, replica_id ->
+        send(test_pid, {:read_as, actor_user_id, replica_id})
+
+        {:ok, [], nil}
+      end
+
+      user =
+        %{email: "reader@example.com"}
+        |> Module14.new()
+        |> DB.create!()
+
+      session =
+        start_lazy_session!(
+          actor_user_id: user.id,
+          read_query: read_query,
+          replica_id: @replica_id
+        )
+
+      ask(session, [subscribe(LazyModule, "all")])
+
+      assert_receive {:read_as, user_id, @replica_id}
+      assert user_id == user.id
+    end
+
+    test "reads through sync's own pool when it is started" do
+      put_app_env(:sync, pool_size: 1)
+      start_supervised!(Pool.child_spec())
+
+      test_pid = self()
+
+      read_query = fn _read_term, _actor_user_id, _replica_id ->
+        {:ok, %Postgrex.Result{rows: [[name]]}} =
+          Connection.query("SELECT current_setting('application_name')")
+
+        send(test_pid, {:read_on, name})
+
+        {:ok, [], nil}
+      end
+
+      session =
+        start_session!(
+          read_fill: fn _entity_type, _actor_user_id, _replica_id, _synced_types -> {[], nil} end,
+          read_query: read_query,
+          synced_types: [LazyModule]
+        )
+
+      await_fill()
+      ask(session, [subscribe(LazyModule, "all")])
+
+      assert_receive {:read_on, "hologram_sync"}, 1_000
+    end
+
+    test "keeps the query open" do
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(LazyModule, "all")])
+
+      key = key(LazyModule)
+      term = Stage.normalize(LazyModule)
+
+      assert %{^key => %{term: ^term, types: [LazyModule]}} = :sys.get_state(session).queries
+    end
+
+    test "keeps the types of the rows the query's read rules are judged over" do
+      session = start_lazy_session!(read_query: spied_read(), synced_types: [Listing, Module2])
+
+      ask(session, [subscribe(Listing, "listings")])
+
+      key = key(Listing)
+      assert %{^key => %{types: types}} = :sys.get_state(session).queries
+      assert types == Enum.sort([Listing, Module2])
+    end
+
+    test "answers a query already open again" do
+      session = start_lazy_session!(read_query: spied_read())
+
+      ask(session, [subscribe(LazyModule, "all")], 1)
+      ask(session, [subscribe(LazyModule, "all")], 2)
+
+      assert_receive {:read_query, _first}
+      assert_receive {:read_query, _second}
+      assert_receive {:sync_query, {:ready, _key, _ids, nil}}
+      assert_receive {:sync_query, {:ready, _key, _ids, nil}}
+      assert map_size(:sys.get_state(session).queries) == 1
+    end
+
+    test "reads a query a request asks for several times once" do
+      session = start_lazy_session!(read_query: spied_read())
+
+      ask(session, [
+        subscribe(LazyModule, "all"),
+        subscribe(named("a"), "named", ["a"]),
+        subscribe(LazyModule, "all")
+      ])
+
+      :sys.get_state(session)
+
+      assert_received {:read_query, _first}
+      assert_received {:read_query, _second}
+      refute_received {:read_query, _read_term}
+      assert map_size(:sys.get_state(session).queries) == 2
+    end
+
+    test "refuses a query a request asks for several times once" do
+      session = start_lazy_session!()
+
+      unbuilt = {:subscribe, key(LazyModule), inspect(Catalog), "none", []}
+      ask(session, [unbuilt, unbuilt])
+      :sys.get_state(session)
+
+      assert_received {:sync_query, {:refused, _key, :stale}}
+      refute_received {:sync_query, _scope}
+    end
+
+    test "leaves open what a request asks for last" do
+      session = start_lazy_session!()
+      release = {:release, key(LazyModule)}
+
+      ask(session, [subscribe(LazyModule, "all"), release, subscribe(LazyModule, "all")], 1)
+      assert Map.keys(:sys.get_state(session).queries) == [key(LazyModule)]
+
+      ask(session, [subscribe(LazyModule, "all"), subscribe(LazyModule, "all"), release], 2)
+      assert :sys.get_state(session).queries == %{}
+    end
+
+    test "keeps a query open that a release made before it was opened again comes for late" do
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(LazyModule, "all")], 1)
+      ask(session, [subscribe(LazyModule, "all")], 3)
+      ask(session, [{:release, key(LazyModule)}], 2)
+
+      assert Map.keys(:sys.get_state(session).queries) == [key(LazyModule)]
+
+      ask(session, [{:release, key(LazyModule)}], 4)
+
+      assert :sys.get_state(session).queries == %{}
+    end
+
+    test "keeps a query open when a request made in place of a failed one opened it again" do
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(LazyModule, "all")], 2, [1])
+      ask(session, [subscribe(LazyModule, "all")], 5, [4])
+      ask(session, [{:release, key(LazyModule)}], 3)
+
+      assert Map.keys(:sys.get_state(session).queries) == [key(LazyModule)]
+    end
+
+    test "passes over a subscribe that comes after a later one of the same query" do
+      session = start_lazy_session!(read_query: spied_read())
+
+      ask(session, [subscribe(LazyModule, "all")], 2)
+      ask(session, [{:subscribe, key(LazyModule), inspect(Catalog), "none", []}], 1)
+
+      assert Map.keys(:sys.get_state(session).queries) == [key(LazyModule)]
+      refute_received {:sync_query, {:refused, _key, _reason}}
+    end
+
+    test "closes a released query, its rows still held" do
+      row = catalog("shoes")
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(LazyModule, "all"), {:release, key(LazyModule)}])
+
+      state = :sys.get_state(session)
+      assert state.queries == %{}
+      assert Held.ids(state.pot.held, LazyModule) == [row.id]
+    end
+
+    test "passes over releasing a query that isn't open" do
+      session = start_lazy_session!()
+
+      ask(session, [{:release, "my_key"}])
+
+      assert :sys.get_state(session).queries == %{}
+    end
+
+    test "drops what is asked of another session" do
+      session = start_lazy_session!(read_query: spied_read())
+
+      send(session, {:sync_request, "other_token", encode([subscribe(LazyModule, "all")])})
+
+      assert :sys.get_state(session).queries == %{}
+      refute_received {:read_query, _read_term}
+      refute_received {:sync_query, _scope}
+    end
+
+    test "runs what a first arrival asks before its fill ends once it has ended" do
+      test_pid = self()
+
+      read_fill = fn _entity_type, _actor_user_id, _replica_id, _synced_types ->
+        send(test_pid, :reading)
+
+        receive do
+          :release_read -> {[], nil}
+        end
+      end
+
+      session =
+        start_session!(
+          read_fill: read_fill,
+          read_query: spied_read(),
+          synced_types: [LazyModule, Module2]
+        )
+
+      assert_receive {:sync_session, token}
+      assert_receive :reading, 1_000
+      send(session, {:sync_request, token, encode([subscribe(LazyModule, "all")])})
+      refute_receive {:read_query, _read_term}, 50
+
+      send(session, :release_read)
+
+      assert_read_after_synced(session)
+    end
+
+    test "keeps what is asked before the dispatcher has an edge, and runs it in order after" do
+      {:ok, edge} = Agent.start_link(fn -> nil end)
+
+      session =
+        start_session!(
+          read_edge: fn -> Agent.get(edge, & &1) end,
+          read_query: spied_read(),
+          synced_types: [LazyModule, Module2]
+        )
+
+      ask(session, [subscribe(named("a"), "named", ["a"])])
+      ask(session, [subscribe(named("b"), "named", ["b"]), {:release, key(named("a"))}], 2)
+
+      :sys.get_state(session)
+      refute_received {:read_query, _read_term}
+
+      Agent.update(edge, fn _edge -> {at_seq(0), @log_id} end)
+      await_fill()
+
+      state = :sys.get_state(session)
+      assert Map.keys(state.queries) == [key(named("b"))]
+      assert state.client_ops == []
+      assert_received {:read_query, _first}
+      assert_received {:read_query, _second}
+    end
+
+    test "runs what a returning client asks before its catch-up ends once it has ended" do
+      test_pid = self()
+
+      session =
+        start_session!(
+          gap: [],
+          read_ids: fn _entity_type, _actor_user_id ->
+            send(test_pid, :reading)
+
+            receive do
+              :release_read -> ""
+            end
+          end,
+          read_query: spied_read(),
+          synced_types: [LazyModule, Module2]
+        )
+
+      assert_receive {:sync_session, token}
+      assert_receive :reading, 1_000
+      send(session, {:sync_request, token, encode([subscribe(LazyModule, "all")])})
+      refute_receive {:read_query, _read_term}, 50
+
+      send(session, :release_read)
+
+      assert_read_after_synced(session)
+    end
+
+    test "tells the stream the size of the requests it ran" do
+      session = start_lazy_session!(read_query: spied_read())
+      ops = [subscribe(LazyModule, "all")]
+
+      ask(session, ops)
+
+      size = size(ops)
+      assert_receive {:sync_requests_run, ^session, ^size}
+    end
+
+    test "tells the stream the size of requests that waited once it ran them" do
+      {:ok, edge} = Agent.start_link(fn -> nil end)
+
+      session =
+        start_session!(
+          read_edge: fn -> Agent.get(edge, & &1) end,
+          read_query: spied_read(),
+          synced_types: [LazyModule, Module2]
+        )
+
+      ops_1 = [subscribe(named("a"), "named", ["a"])]
+      ops_2 = [{:release, key(named("a"))}]
+
+      ask(session, ops_1)
+      ask(session, ops_2, 2)
+
+      :sys.get_state(session)
+      refute_received {:sync_requests_run, _session, _size}
+
+      Agent.update(edge, fn _edge -> {at_seq(0), @log_id} end)
+
+      size = size(ops_1) + size(ops_2)
+      assert_receive {:sync_requests_run, ^session, ^size}
+    end
+
+    test "tells the stream the size of a request made to another session" do
+      session = start_lazy_session!()
+      ops = [subscribe(LazyModule, "all")]
+
+      send(session, {:sync_request, "other_token", encode(ops)})
+
+      size = size(ops)
+      assert_receive {:sync_requests_run, ^session, ^size}
+    end
+
+    test "drops a request another it took replaces, and tells the stream its size" do
+      session = start_lazy_session!(read_query: spied_read())
+      late = [subscribe(named("a"), "named", ["a"])]
+
+      ask(session, [{:release, key(named("a"))}], 2, [1])
+      assert_receive {:sync_requests_run, ^session, _size}
+
+      ask(session, late, 1)
+
+      size = size(late)
+      assert_receive {:sync_requests_run, ^session, ^size}
+      assert :sys.get_state(session).queries == %{}
+      refute_received {:read_query, _read_term}
+    end
+
+    test "drops every request that one made after several replaces" do
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(named("c"), "named", ["c"])], 3, [1, 2])
+      ask(session, [subscribe(named("b"), "named", ["b"])], 2, [1])
+      ask(session, [subscribe(named("a"), "named", ["a"])], 1)
+
+      assert Map.keys(:sys.get_state(session).queries) == [key(named("c"))]
+    end
+
+    test "drops a request another that waits replaces" do
+      {:ok, edge} = Agent.start_link(fn -> nil end)
+
+      session =
+        start_session!(
+          read_edge: fn -> Agent.get(edge, & &1) end,
+          read_query: spied_read(),
+          synced_types: [LazyModule, Module2]
+        )
+
+      ask(session, [subscribe(named("b"), "named", ["b"])], 2, [1])
+      ask(session, [subscribe(named("a"), "named", ["a"])], 1)
+
+      # Both are taken before the fill can end.
+      assert length(:sys.get_state(session).client_ops) == 1
+
+      Agent.update(edge, fn _edge -> {at_seq(0), @log_id} end)
+      await_fill()
+
+      assert Map.keys(:sys.get_state(session).queries) == [key(named("b"))]
+    end
+
+    test "drops a request that waits when one that replaces it comes" do
+      {:ok, edge} = Agent.start_link(fn -> nil end)
+
+      session =
+        start_session!(
+          read_edge: fn -> Agent.get(edge, & &1) end,
+          read_query: spied_read(),
+          synced_types: [LazyModule, Module2]
+        )
+
+      first = [subscribe(named("a"), "named", ["a"])]
+      second = [subscribe(named("b"), "named", ["b"])]
+
+      total_size =
+        Enum.sum([Request.size(encode(first, 1)), Request.size(encode(second, 2, [1]))])
+
+      ask(session, first, 1)
+      ask(session, second, 2, [1])
+
+      # Both are taken before the fill can end.
+      assert length(:sys.get_state(session).client_ops) == 2
+
+      Agent.update(edge, fn _edge -> {at_seq(0), @log_id} end)
+      await_fill()
+
+      assert Map.keys(:sys.get_state(session).queries) == [key(named("b"))]
+
+      replaced_term = read_term(named("a"))
+      refute_received {:read_query, ^replaced_term}
+
+      # The stream counted the dropped one too.
+      assert_receive {:sync_requests_run, ^session, ^total_size}
+    end
+
+    test "runs a request none it took replaces, however late it comes" do
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(named("c"), "named", ["c"])], 3, [2])
+      ask(session, [subscribe(named("a"), "named", ["a"])], 1)
+
+      assert map_size(:sys.get_state(session).queries) == 2
+    end
+
+    test "runs a request made in place of one it ran" do
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(named("a"), "named", ["a"])], 1)
+      ask(session, [subscribe(named("b"), "named", ["b"])], 2, [1])
+
+      assert map_size(:sys.get_state(session).queries) == 2
+    end
+
+    test "remembers the highest numbers replaced, up to a limit" do
+      session = start_lazy_session!()
+
+      ask(session, [], 1_000, [500, 1])
+      ask(session, [], 1_001, Enum.to_list(901..1_000))
+      ask(session, [], 1_002, Enum.to_list(801..900))
+      ask(session, [], 1_003, Enum.to_list(700..756))
+
+      assert :sys.get_state(session).replaced_requests ==
+               Enum.to_list(1_000..801//-1) ++ Enum.to_list(756..701//-1)
+    end
+
+    test "refuses arguments that can't be read" do
+      session = start_lazy_session!(read_query: spied_read())
+
+      key = key(named("a"))
+
+      {:ok, request} =
+        Request.encode(1, [], [["subscribe", key, inspect(Catalog), "named", "my_args"]])
+
+      send(session, {:sync_request, :sys.get_state(session).token, request})
+
+      assert_receive {:sync_query, {:refused, ^key, :stale}}
+    end
+
+    test "refuses a query the field doesn't build" do
+      session = start_lazy_session!(read_query: spied_read())
+
+      ask(session, [subscribe(named("a"), "named", ["b"])])
+
+      key = key(named("a"))
+      assert_receive {:sync_query, {:refused, ^key, :stale}}
+      refute_received {:read_query, _read_term}
+      assert :sys.get_state(session).queries == %{}
+    end
+
+    test "refuses a query whose read is refused" do
+      read_query = fn _read_term, _actor_user_id, _replica_id -> {:refused, :raised} end
+      session = start_lazy_session!(read_query: read_query)
+
+      ask(session, [subscribe(LazyModule, "all")])
+
+      key = key(LazyModule)
+      assert_receive {:sync_query, {:refused, ^key, :raised}}
+      assert :sys.get_state(session).queries == %{}
+    end
+
+    test "refuses a query whose field's function takes too much memory, and only it" do
+      row = catalog("shoes")
+      session = start_lazy_session!(read_limits: [max_memory: @max_memory])
+      key = key(named("my_secret"))
+
+      log =
+        capture_log(fn ->
+          ask(session, [
+            {:subscribe, key, inspect(Catalog), "greedy", ["my_secret"]},
+            subscribe(LazyModule, "all")
+          ])
+
+          assert_receive {:sync_query, {:refused, ^key, :raised}}, 5_000
+        end)
+
+      all_key = key(LazyModule)
+      id = row.id
+
+      assert_receive {:sync_query, {:ready, ^all_key, [^id], nil}}, 1_000
+      assert Map.keys(:sys.get_state(session).queries) == [all_key]
+      assert log =~ "refused a lazy query of the derived field :greedy of #{inspect(Catalog)}"
+      assert log =~ "took too much memory"
+      refute log =~ "my_secret"
+    end
+
+    test "refuses a query whose field's function doesn't end, and only it" do
+      row = catalog("shoes")
+      session = start_lazy_session!(read_limits: [max_time_ms: 2_000])
+      key = key(named("my_secret"))
+
+      log =
+        capture_log(fn ->
+          ask(session, [
+            {:subscribe, key, inspect(Catalog), "endless", ["my_secret"]},
+            subscribe(LazyModule, "all")
+          ])
+
+          assert_receive {:sync_query, {:refused, ^key, :raised}}, 5_000
+        end)
+
+      all_key = key(LazyModule)
+      id = row.id
+
+      assert_receive {:sync_query, {:ready, ^all_key, [^id], nil}}, 1_000
+      assert Map.keys(:sys.get_state(session).queries) == [all_key]
+      assert log =~ "refused a lazy query of the derived field :endless of #{inspect(Catalog)}"
+      assert log =~ "took too long"
+      refute log =~ "my_secret"
+    end
+
+    test "refuses a query whose read takes too much memory" do
+      read_query = fn _read_term, _actor_user_id, _replica_id ->
+        {:ok, Enum.to_list(1..10_000_000), nil}
+      end
+
+      session =
+        start_lazy_session!(read_limits: [max_memory: @max_memory], read_query: read_query)
+
+      log =
+        capture_log(fn ->
+          ask(session, [subscribe(named("my_secret"), "named", ["my_secret"])])
+
+          assert_receive {:sync_query, {:refused, _key, :raised}}, 5_000
+        end)
+
+      assert :sys.get_state(session).queries == %{}
+      assert log =~ "refused a lazy query of the derived field :named of #{inspect(Catalog)}"
+      assert log =~ "took too much memory"
+      refute log =~ "my_secret"
+    end
+
+    test "reads the next query on the connection of one that was stopped" do
+      put_app_env(:sync, pool_size: 1)
+      start_supervised!(Pool.child_spec())
+
+      stopped_term = read_term(LazyModule)
+      test_pid = self()
+
+      read_query = fn read_term, _actor_user_id, _replica_id ->
+        {:ok, %Postgrex.Result{rows: [[1]]}} = Connection.query("SELECT 1")
+
+        if read_term == stopped_term do
+          send(test_pid, :connected)
+          Connection.query("SELECT pg_sleep(60)")
+        end
+
+        {:ok, [], nil}
+      end
+
+      session =
+        start_session!(
+          read_fill: fn _entity_type, _actor_user_id, _replica_id, _synced_types -> {[], nil} end,
+          read_limits: [max_time_ms: 2_000],
+          read_query: read_query,
+          synced_types: [LazyModule]
+        )
+
+      await_fill()
+
+      # The driver logs that it closes the connection too.
+      log =
+        capture_log(fn ->
+          ask(session, [subscribe(LazyModule, "all"), subscribe(named("a"), "named", ["a"])])
+
+          all_key = key(LazyModule)
+          named_key = key(named("a"))
+
+          assert_receive {:sync_query, {:refused, ^all_key, :raised}}, 5_000
+          assert_received :connected
+          assert_receive {:sync_query, {:ready, ^named_key, [], nil}}, 5_000
+        end)
+
+      assert log =~ "reading it took too long"
+    end
+
+    test "closes an open query that is refused when asked again" do
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(LazyModule, "all")])
+      assert map_size(:sys.get_state(session).queries) == 1
+
+      ask(session, [{:subscribe, key(LazyModule), inspect(Catalog), "none", []}])
+
+      assert_receive {:sync_query, {:refused, _key, :stale}}
+      assert :sys.get_state(session).queries == %{}
+    end
+
+    test "refuses a query past the number it keeps open, until one is released" do
+      session = start_lazy_session!(read_query: spied_read())
+
+      ask(session, for(n <- 1..256, do: subscribe(named("#{n}"), "named", ["#{n}"])))
+      assert map_size(:sys.get_state(session).queries) == 256
+      refute_received {:sync_query, {:refused, _key, _reason}}
+
+      ask(session, [subscribe(LazyModule, "all")])
+      key = key(LazyModule)
+      assert_receive {:sync_query, {:refused, ^key, :limit}}
+
+      ask(session, [subscribe(named("1"), "named", ["1"])])
+      :sys.get_state(session)
+      refute_received {:sync_query, {:refused, _key, _reason}}
+
+      ask(session, [{:release, key(named("1"))}, subscribe(LazyModule, "all")])
+      assert_receive {:sync_query, {:ready, ^key, _ids, nil}}
+    end
+
+    test "refuses every query of a client served through a lens" do
+      {:ok, lens} = Lens.build(Model.empty(), [])
+      resolved = %{Lens.resolve(lens, [LazyModule, Module2]) | model_hash: Model.hash()}
+      session = start_lazy_session!(lens: resolved, read_query: spied_read())
+
+      ask(session, [subscribe(LazyModule, "all")])
+
+      assert_receive {:sync_query, {:refused, _key, :stale}}
+      refute_received {:read_query, _read_term}
+    end
+
+    test "hands over no row of a type the client isn't sent" do
+      unsent = create("unsent")
+      read_query = fn _read_term, _actor_user_id, _replica_id -> {:ok, [unsent], nil} end
+      session = start_lazy_session!(read_query: read_query, synced_types: [LazyModule])
+
+      ask(session, [subscribe(LazyModule, "all")])
+
+      assert_receive {:sync_query, {:ready, _key, _ids, nil}}
+      assert_receive {:sync_requests_run, ^session, _size}
+
+      refute Enum.any?(flush_deltas(), &(&1.id == unsent.id))
+    end
+
+    test "ends when the model is held" do
+      session = start_lazy_session!()
+      ref = Process.monitor(session)
+
+      ask(session, [
+        {:subscribe, key(LazyModule), inspect(Catalog), "held", []},
+        subscribe(named("a"), "named", ["a"])
+      ])
+
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}
+      refute_received {:sync_query, _scope}
+    end
+
+    test "ends when a query's read finds the model held" do
+      read_query = fn _read_term, _actor_user_id, _replica_id ->
+        raise Hologram.StaleModelError, message: "held"
+      end
+
+      session = start_lazy_session!(read_query: read_query)
+      ref = Process.monitor(session)
+
+      ask(session, [subscribe(LazyModule, "all")])
+
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}
+    end
+  end
+
+  describe "handle :sync_request presenting rows" do
+    alias Hologram.Sync.SessionTest.Listing
+    alias Hologram.Sync.SessionTest.Stock
+
+    # Its delete rule reads a row a reader may not hold, so the server answers it.
+    defmodule Judged do
+      use Hologram.Entity, sync_mode: :lazy
+
+      relationship :project, PolicyProject, optional: true
+
+      allow :read
+      allow :delete, when: project.public == true
+    end
+
+    setup do
+      page_types(%{})
+
+      :ok
+    end
+
+    defp lazy_label, do: Codec.encode_enum_value(LazyModule)
+
+    # The row as a session reads it, with its numbers.
+    defp stored(%entity_type{id: id}) do
+      {[row], _read_seq} = Fill.read_held_rows_now(entity_type, [id], nil, nil, [])
+
+      row
+    end
+
+    # The session's answer to the given rows presented, and what it sent after it.
+    defp present(session, rows_by_type) do
+      flush_messages()
+      ask(session, [{:hold, rows_by_type}])
+      assert_receive {:sync_requests_run, ^session, _size}, 1_000
+
+      assert_received {:sync_query, {:held, ids_by_label, _links}}
+
+      {ids_by_label, flush_deltas()}
+    end
+
+    test "holds a row whose number the client holds, and sends nothing of it" do
+      row = stored(catalog("shoes"))
+      session = start_lazy_session!()
+
+      {held, deltas} = present(session, %{LazyModule => [{row.id, presented_seq(row)}]})
+
+      assert held == %{lazy_label() => [row.id]}
+      assert deltas == []
+      assert Held.ids(:sys.get_state(session).pot.held, LazyModule) == [row.id]
+    end
+
+    test "hands over a row updated since, whole" do
+      row = stored(catalog("shoes"))
+      DB.update!(LazyModule, row.id, name: "boots")
+      session = start_lazy_session!()
+
+      {held, deltas} = present(session, %{LazyModule => [{row.id, presented_seq(row)}]})
+
+      assert held == %{lazy_label() => [row.id]}
+      assert [%{data: %{name: "boots"}, op: :put_entity}] = deltas
+      assert Held.ids(:sys.get_state(session).pot.held, LazyModule) == [row.id]
+    end
+
+    test "hands over a row presented with no number" do
+      row = catalog("shoes")
+      session = start_lazy_session!()
+
+      {held, deltas} = present(session, %{LazyModule => [{row.id, nil}]})
+
+      assert held == %{lazy_label() => [row.id]}
+      assert [%{data: %{name: "shoes"}, op: :put_entity}] = deltas
+    end
+
+    test "tells to drop a row the user may not read, or that is gone" do
+      row =
+        %{public: false}
+        |> LazyPolicy.new()
+        |> DB.create!()
+
+      gone = Entity.generate_id()
+      session = start_lazy_session!(synced_types: [LazyPolicy])
+
+      {held, deltas} = present(session, %{LazyPolicy => [{row.id, "1"}, {gone, nil}]})
+
+      assert held == %{Codec.encode_enum_value(LazyPolicy) => []}
+
+      told = Enum.map(deltas, &{&1.id, &1.op})
+      assert told == Enum.sort([{gone, :unsync_entity}, {row.id, :unsync_entity}])
+
+      assert Held.ids(:sys.get_state(session).pot.held, LazyPolicy) == []
+    end
+
+    test "says which rows are held before what changed of them" do
+      row = catalog("shoes")
+      session = start_lazy_session!()
+      flush_messages()
+
+      ask(session, [{:hold, %{LazyModule => [{row.id, nil}]}}])
+      :sys.get_state(session)
+
+      assert {:messages,
+              [
+                {:sync_query, {:held, _ids, _links}},
+                {:sync_deltas, nil, [%{op: :put_entity}], nil, nil},
+                {:sync_requests_run, ^session, _size}
+              ]} = Process.info(self(), :messages)
+    end
+
+    test "says with them which links stand among them, whatever number the client holds" do
+      holder = DB.create!(LazyHolder.new())
+      item = DB.create!(LazyItem.new())
+      :ok = EntityOperations.add_relationship(LazyHolder, holder.id, :items, item.id)
+
+      session = start_lazy_session!(synced_types: [LazyHolder, LazyItem])
+      flush_messages()
+
+      ask(session, [
+        {:hold,
+         %{
+           LazyHolder => [{holder.id, presented_seq(stored(holder))}],
+           LazyItem => [{item.id, nil}]
+         }}
+      ])
+
+      assert_receive {:sync_query, {:held, _ids, links}}
+
+      assert links == [
+               %{
+                 data: %{relationship: "items", target_id: item.id},
+                 id: holder.id,
+                 op: :add_relationship,
+                 type: Codec.encode_enum_value(LazyHolder)
+               },
+               %{
+                 data: %{relationship: "holders", target_id: holder.id},
+                 id: item.id,
+                 op: :add_relationship,
+                 type: Codec.encode_enum_value(LazyItem)
+               }
+             ]
+    end
+
+    test "says with a row its links with the rows it took the client to hold before" do
+      holder = DB.create!(LazyHolder.new())
+      item = DB.create!(LazyItem.new())
+      :ok = EntityOperations.add_relationship(LazyHolder, holder.id, :items, item.id)
+
+      session = start_lazy_session!(synced_types: [LazyHolder, LazyItem])
+      present(session, %{LazyHolder => [{holder.id, nil}]})
+      ask(session, [{:hold, %{LazyItem => [{item.id, nil}]}}])
+
+      assert_receive {:sync_query, {:held, _ids, links}}
+
+      assert Enum.map(links, &{&1.id, &1.data.relationship, &1.data.target_id}) == [
+               {holder.id, "items", item.id},
+               {item.id, "holders", holder.id}
+             ]
+    end
+
+    test "takes a number past 2^53 by its every digit" do
+      row = catalog("shoes")
+
+      read = %{row | server_created_seq: 9_007_199_254_740_993}
+      read_held_rows = fn _type, _ids, _user_id, _replica_id, _types -> {[read], nil} end
+      session = start_lazy_session!(read_held_rows: read_held_rows)
+
+      {_held, same_deltas} = present(session, %{LazyModule => [{row.id, "9007199254740993"}]})
+      assert same_deltas == []
+
+      {_held, other_deltas} = present(session, %{LazyModule => [{row.id, "9007199254740992"}]})
+      assert [%{op: :put_entity}] = other_deltas
+    end
+
+    test "patches a held row a batch changes after" do
+      :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
+        permission_checking?: true,
+        synced_types: [LazyModule, Module2]
+      })
+
+      row = stored(catalog("shoes"))
+      session = start_lazy_session!()
+      present(session, %{LazyModule => [{row.id, presented_seq(row)}]})
+
+      DB.update!(LazyModule, row.id, name: "boots")
+      route([live_effect(:patch_entity, LazyModule, row.id, %{"name" => "boots"})])
+
+      id = row.id
+
+      assert_receive {:sync_deltas, _cursor,
+                      [%{data: %{name: "boots"}, id: ^id, op: :patch_entity}], _seq, _final_seq},
+                     1_000
+    end
+
+    test "adds to the rows a catch-up took the client to hold" do
+      eager = create("held")
+      row = stored(catalog("shoes"))
+      session = start_session!(gap: [], synced_types: [LazyModule, Module2])
+      await_fill()
+
+      present(session, %{LazyModule => [{row.id, presented_seq(row)}]})
+
+      %{pot: pot} = :sys.get_state(session)
+      assert Held.ids(pot.held, LazyModule) == [row.id]
+      assert Held.ids(pot.held, Module2) == [eager.id]
+    end
+
+    test "runs before the other requests that waited, whatever their order" do
+      row = stored(catalog("shoes"))
+      {:ok, edge} = Agent.start_link(fn -> nil end)
+
+      session =
+        start_session!(
+          read_edge: fn -> Agent.get(edge, & &1) end,
+          synced_types: [LazyModule, Module2]
+        )
+
+      ask(session, [subscribe(LazyModule, "all")])
+      ask(session, [{:hold, %{LazyModule => [{row.id, presented_seq(row)}]}}], 2)
+      :sys.get_state(session)
+
+      Agent.update(edge, fn _edge -> {at_seq(0), @log_id} end)
+
+      id = row.id
+      assert_receive {:sync_query, first}, 1_000
+      assert_receive {:sync_query, second}, 1_000
+      assert {:held, _ids, _links} = first
+      assert {:ready, _key, [^id], nil} = second
+      assert_receive {:sync_requests_run, ^session, _size}, 1_000
+      refute Enum.any?(flush_deltas(), &(&1.op == :put_entity))
+    end
+
+    test "passes over labels of no lazy type the client is sent, and answers all the same" do
+      eager = create("eager")
+      listing = Entity.generate_id()
+      session = start_lazy_session!()
+
+      assert {%{} = held, []} =
+               present(session, %{
+                 Listing => [{listing, nil}],
+                 Module2 => [{eager.id, nil}],
+                 "MyApp.Unknown" => [{listing, nil}],
+                 String.duplicate("a", 300) => [{listing, nil}]
+               })
+
+      assert held == %{}
+    end
+
+    test "names the number the read found on the rows handed over" do
+      row = catalog("shoes")
+      read_held_rows = fn _type, _ids, _user_id, _replica_id, _types -> {[row], 9} end
+
+      session = start_lazy_session!(read_held_rows: read_held_rows, replica_id: @replica_id)
+      flush_messages()
+      ask(session, [{:hold, %{LazyModule => [{row.id, nil}]}}])
+
+      assert_receive {:sync_deltas, nil, [%{op: :put_entity}], 9, nil}
+      assert :sys.get_state(session).applied_seq == nil
+    end
+
+    test "names on each type's rows the number its own read found" do
+      row = catalog("shoes")
+      judged = %Judged{id: Entity.generate_id(), server_created_seq: 3}
+
+      read_held_rows = fn
+        LazyModule, _ids, _user_id, _replica_id, _types -> {[row], 5}
+        Judged, _ids, _user_id, _replica_id, _types -> {[judged], 6}
+      end
+
+      session =
+        start_lazy_session!(
+          read_held_rows: read_held_rows,
+          replica_id: @replica_id,
+          synced_types: [Judged, LazyModule]
+        )
+
+      flush_messages()
+      ask(session, [{:hold, %{Judged => [{judged.id, nil}], LazyModule => [{row.id, nil}]}}])
+
+      row_id = row.id
+      judged_id = judged.id
+      assert_receive {:sync_deltas, nil, [%{id: ^row_id, op: :put_entity}], 5, nil}
+      assert_receive {:sync_deltas, nil, [%{id: ^judged_id, op: :put_entity}], 6, nil}
+    end
+
+    # Each type has a set of the other, so one verified before the other lacks a row of it.
+    test "states the sets of linked rows of two types with each other, at once" do
+      holder = DB.create!(LazyHolder.new())
+      item = DB.create!(LazyItem.new())
+      :ok = EntityOperations.add_relationship(LazyHolder, holder.id, :items, item.id)
+
+      session = start_lazy_session!(synced_types: [LazyHolder, LazyItem])
+
+      {_held, deltas} =
+        present(session, %{
+          LazyHolder => [{holder.id, presented_seq(stored(holder))}],
+          LazyItem => [{item.id, presented_seq(stored(item))}]
+        })
+
+      assert Enum.map(deltas, & &1.op) == [:patch_entity, :patch_entity]
+
+      data_by_id = Map.new(deltas, &{&1.id, &1.data})
+      assert data_by_id[holder.id].items == [item.id]
+      assert data_by_id[item.id].holders == [holder.id]
+    end
+
+    test "sends the verdicts of a row the client holds as it is, under the session's number" do
+      row = %Judged{id: Entity.generate_id(), server_created_seq: 3}
+      read_held_rows = fn _type, _ids, _user_id, _replica_id, _types -> {[row], 9} end
+
+      session =
+        start_lazy_session!(
+          read_held_rows: read_held_rows,
+          replica_id: @replica_id,
+          synced_types: [Judged, Module2]
+        )
+
+      flush_messages()
+      ask(session, [{:hold, %{Judged => [{row.id, "3"}]}}])
+
+      assert_receive {:sync_deltas, nil, [%{data: data, op: :patch_entity}], nil, nil}
+      assert data == %{"$revisions": %{}, "$verdicts": Frame.row_verdicts(nil, row)}
+      assert map_size(data[:"$verdicts"]) > 0
+    end
+
+    test "answers a client served through a lens under the labels it spelled" do
+      row = stored(catalog("shoes"))
+      old_label = Codec.encode_enum_value(MyApp.OldLazy)
+
+      {:ok, lens} =
+        Lens.build(Model.empty(), [%{op: :rename_entity, from: MyApp.OldLazy, to: LazyModule}])
+
+      resolved = %{Lens.resolve(lens, [LazyModule, Module2]) | model_hash: Model.hash()}
+      session = start_lazy_session!(lens: resolved)
+
+      {held, deltas} =
+        present(session, %{
+          old_label => [{row.id, nil}],
+          Stock => [{row.id, nil}],
+          String.duplicate("a", 300) => [{row.id, nil}]
+        })
+
+      assert held == %{old_label => [row.id]}
+      assert [%{op: :put_entity, type: ^old_label}] = deltas
+    end
+  end
+
+  describe "handle :sync_request - a log replaced before the node finds it" do
+    setup do
+      page_types(%{})
+
+      :ok
+    end
+
+    # A session filled from the log the node's edge is in, whose database holds another as soon as it
+    # read what it's asked for.
+    defp assert_request_cut(ops) do
+      test_pid = self()
+      log = start_supervised!({Agent, fn -> {:filling, @log_id} end})
+
+      replace_log = fn ->
+        Agent.update(log, fn
+          {:asked, _log_id} -> {:asked, @other_log_id}
+          filling -> filling
+        end)
+      end
+
+      session =
+        start_lazy_session!(
+          read_held_rows: fn entity_type, ids, actor_user_id, replica_id, synced_types ->
+            rows =
+              Fill.read_held_rows_now(entity_type, ids, actor_user_id, replica_id, synced_types)
+
+            replace_log.()
+            rows
+          end,
+          read_log_id: fn -> Agent.get(log, &elem(&1, 1)) end,
+          read_query: fn read_term, actor_user_id, replica_id ->
+            result = Subscription.read_now(read_term, actor_user_id, replica_id)
+            replace_log.()
+            result
+          end,
+          wake_dispatcher: fn -> send(test_pid, :woken) end
+        )
+
+      flush_messages()
+
+      Agent.update(log, fn {:filling, log_id} -> {:asked, log_id} end)
+      ref = Process.monitor(session)
+      ask(session, ops)
+
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :log_changed}}, 1_000
+      assert_received :woken
+      refute_received :woken
+
+      refute_told()
+      refute_received {:sync_query, _scope}
+    end
+
+    test "sends neither the rows of a query read from it nor its answer" do
+      catalog("shoes")
+
+      assert_request_cut([subscribe(LazyModule, "all")])
+    end
+
+    test "sends no answer of a query with no row to hand over" do
+      assert_request_cut([subscribe(named("shoes"), "named", ["shoes"])])
+    end
+
+    test "sends no count read from it" do
+      catalog("shoes")
+
+      assert_request_cut([subscribe(Stage.count(LazyModule), "count")])
+    end
+
+    test "sends nothing of the rows presented" do
+      row = stored(catalog("shoes"))
+      DB.update!(LazyModule, row.id, name: "boots")
+
+      assert_request_cut([{:hold, %{LazyModule => [{row.id, presented_seq(row)}]}}])
+    end
   end
 
   # A client built against an older model reads only some of the types this build syncs, and is
@@ -3318,8 +5213,9 @@ defmodule Hologram.Sync.SessionTest do
         synced_types: [Module2]
       )
 
-      assert_receive {:read_ids, Module2}
-      refute_receive {:read_ids, _other_type}, 100
+      assert_receive {:sync_synced, :all, _cursor, _final_seq}, 1_000
+      assert_received {:read_ids, Module2}
+      refute_received {:read_ids, _other_type}
     end
 
     test "tells a returning client nothing of the gap's rows of a type it isn't given" do
@@ -3342,7 +5238,8 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq}
       assert [%{id: id, op: :put_entity}] = deltas
       assert id == task.id
-      refute_receive {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}, 100
+      assert_receive {:sync_synced, :all, _synced_cursor, _synced_final_seq}, 1_000
+      refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
     end
 
     # A grant change can move every row of a type for a user, which the session reads again whole -
@@ -3364,7 +5261,7 @@ defmodule Hologram.Sync.SessionTest do
       send(session, {:live, hand_built_part(whole_types: [PolicyModule1])})
       await_live(session)
 
-      refute_receive {:read_fill, _entity_type}, 100
+      refute_received {:read_fill, _entity_type}
     end
 
     # A part a returning client can't trust what it holds against tells the rows the batch may have
@@ -3913,7 +5810,9 @@ defmodule Hologram.Sync.SessionTest do
       assert final_read_first?
       assert_receive {:sync_synced, {:types, [Module2], _applied_seq}, nil, 209}
       assert_receive {:sync_synced, :all, cursor, 209}
-      assert {:ok, {200, _tx, _at}, _log_id, _policy_hash, _types_hash} = Cursor.decode(cursor)
+
+      assert {:ok, {200, _tx, _at}, _log_id, _policy_hash, _types_hash, _rebuild_seq} =
+               Cursor.decode(cursor)
 
       assert_told_from_edge(200, 209)
     end
@@ -3987,7 +5886,7 @@ defmodule Hologram.Sync.SessionTest do
     test "sends nothing for a batch with nothing for the client when they are final no further" do
       page_types(%{})
 
-      start_session!([])
+      session = start_session!([])
       await_fill()
 
       hidden =
@@ -4002,7 +5901,8 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_deltas, _cursor, [], nil, ^seq}
 
       route([effect], seq)
-      refute_receive {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}, 100
+      await_live(session)
+      refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
     end
 
     test "tells how far they are when the limit moves with nothing to read" do
@@ -4024,8 +5924,9 @@ defmodule Hologram.Sync.SessionTest do
 
       send(session, {:final, 200})
       send(session, {:final, 150})
+      await_live(session)
 
-      refute_receive {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}, 100
+      refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
     end
 
     test "tells nothing once cut" do
@@ -4251,14 +6152,6 @@ defmodule Hologram.Sync.SessionTest do
     end
 
     # The deltas of every frame that arrives until none has for a while.
-    defp routed_deltas(acc \\ []) do
-      receive do
-        {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq} -> routed_deltas(acc ++ deltas)
-      after
-        200 -> acc
-      end
-    end
-
     defp names?(deltas, id), do: inspect(deltas, limit: :infinity) =~ id
 
     defp subject_patch(task, subject) do
@@ -4270,11 +6163,12 @@ defmodule Hologram.Sync.SessionTest do
       open = task("open")
       tag = tag([closed, open])
 
-      start_session!(
-        applied_seq: 7,
-        read_fill: read_fill_pausing_before(PolicyTag),
-        replica_id: @replica_id
-      )
+      session =
+        start_session!(
+          applied_seq: 7,
+          read_fill: read_fill_pausing_before(PolicyTag),
+          replica_id: @replica_id
+        )
 
       between_reads(fn -> DB.update!(PolicyTask, open.id, subject: "closed") end)
 
@@ -4287,18 +6181,20 @@ defmodule Hologram.Sync.SessionTest do
       assert Enum.all?(row_frames, &match?({:sync_deltas, nil, _deltas, 7, nil}, &1))
 
       route([subject_patch(open, "closed")], 1)
+      await_live(session)
 
-      refute names?(routed_deltas(), tag.id)
+      refute names?(flush_deltas(), tag.id)
     end
 
     test "drops by id a row read first that a set read after it names" do
       task = task("closed")
       tag = tag([task])
 
-      start_session!(
-        read_fill: read_fill_pausing_before(PolicyTask),
-        synced_types: [PolicyTag, PolicyTask]
-      )
+      session =
+        start_session!(
+          read_fill: read_fill_pausing_before(PolicyTask),
+          synced_types: [PolicyTag, PolicyTask]
+        )
 
       between_reads(fn -> DB.update!(PolicyTask, task.id, subject: "open") end)
 
@@ -4309,8 +6205,9 @@ defmodule Hologram.Sync.SessionTest do
 
       route([subject_patch(task, "open")], 1)
       route([subject_patch(task, "closed")], 1)
+      await_live(session)
 
-      refute names?(routed_deltas(), tag.id)
+      refute names?(flush_deltas(), tag.id)
     end
 
     test "hands over whole a dropped row the write between the reads made readable" do
@@ -4318,10 +6215,11 @@ defmodule Hologram.Sync.SessionTest do
       second = task("closed")
       tag = tag([first, second])
 
-      start_session!(
-        read_fill: read_fill_pausing_before(PolicyTask),
-        synced_types: [PolicyTag, PolicyTask]
-      )
+      session =
+        start_session!(
+          read_fill: read_fill_pausing_before(PolicyTask),
+          synced_types: [PolicyTag, PolicyTask]
+        )
 
       between_reads(fn -> DB.update!(PolicyTask, second.id, subject: "open") end)
 
@@ -4329,8 +6227,9 @@ defmodule Hologram.Sync.SessionTest do
                {:sync_deltas, nil, [Frame.unsync_entity(tag.id, PolicyTag)], nil, nil}
 
       route([subject_patch(second, "open")], 1)
+      await_live(session)
 
-      deltas = routed_deltas()
+      deltas = flush_deltas()
 
       assert [%{data: tag_data}] =
                Enum.filter(deltas, &(&1.op == :put_entity and &1.id == tag.id))
@@ -4355,11 +6254,12 @@ defmodule Hologram.Sync.SessionTest do
     test "hands over whole a row the client's own batch created between the reads" do
       task = task("open")
 
-      start_session!(
-        read_fill: read_fill_pausing_before(PolicyTask),
-        replica_id: @replica_id,
-        synced_types: [PolicyTag, PolicyTask]
-      )
+      session =
+        start_session!(
+          read_fill: read_fill_pausing_before(PolicyTask),
+          replica_id: @replica_id,
+          synced_types: [PolicyTag, PolicyTask]
+        )
 
       tag = between_reads(fn -> tag([task]) end)
 
@@ -4376,7 +6276,9 @@ defmodule Hologram.Sync.SessionTest do
         1
       )
 
-      deltas = routed_deltas()
+      await_live(session)
+
+      deltas = flush_deltas()
 
       assert [%{data: tag_data}] =
                Enum.filter(deltas, &(&1.op == :put_entity and &1.id == tag.id))
@@ -4446,15 +6348,15 @@ defmodule Hologram.Sync.SessionTest do
 
       route([effect], batch_seq)
 
-      assert_receive {:sync_deltas, rows_cursor, [%{id: label_id, op: :put_entity}], 8,
-                      rows_final}
+      assert_receive {:sync_deltas, rows_cursor, row_deltas, rows_applied, rows_final}
+      assert_receive {:sync_deltas, pairs_cursor, pair_deltas, pairs_applied, pairs_final}
 
-      assert label_id == label.id
+      assert Enum.map(row_deltas, &{&1.op, &1.id}) == [{:put_entity, label.id}]
 
-      assert_receive {:sync_deltas, pairs_cursor, [%{data: data, id: holder_id, op: op}], 7,
-                      pairs_final}
-
+      assert [%{data: data, id: holder_id, op: op}] = pair_deltas
       assert {op, holder_id, data.target_id} == {:add_relationship, message.id, label.id}
+
+      assert {rows_applied, pairs_applied} == {8, 7}
 
       # The pairs frame is the batch's last, so it alone claims the batch's place and its limit.
       assert {rows_cursor, rows_final} == {nil, nil}
@@ -4676,8 +6578,9 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_deltas, _cursor, [_patch], _applied_seq, _final_seq}
 
       send(session, {:live, whole_type_part()})
+      await_live(session)
 
-      refute_receive {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}, 100
+      refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
     end
 
     test "tells the verdicts a whole type read again moved in frames of the frame size", %{
@@ -4718,8 +6621,9 @@ defmodule Hologram.Sync.SessionTest do
       assert last_cursor != nil
 
       send(session, {:live, whole_type_part()})
+      await_live(session)
 
-      refute_receive {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}, 100
+      refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
     end
 
     test "tells nothing of a held row's verdicts a whole type read again left as they were" do
@@ -4853,6 +6757,656 @@ defmodule Hologram.Sync.SessionTest do
     end
   end
 
+  describe "handle :live with lazy queries open" do
+    alias Hologram.Sync.SessionTest.Catalog
+    alias Hologram.Sync.SessionTest.Listing
+    alias Hologram.Sync.SessionTest.Stock
+
+    setup do
+      :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
+        permission_checking?: true,
+        synced_types: [LazyModule, Module2]
+      })
+
+      page_types(%{})
+
+      :ok
+    end
+
+    # A session with the given query open, and nothing it told so far left to read.
+    defp start_subscribed!(query, field, args \\ [], opts \\ []) do
+      session = start_lazy_session!(opts)
+
+      ask(session, [subscribe(query, field, args)])
+      assert_receive {:sync_requests_run, ^session, _size}, 1_000
+      assert is_map_key(:sys.get_state(session).queries, key(query))
+      flush_messages()
+
+      session
+    end
+
+    # Reads as a session does, and tells the test of each read.
+    defp watched_read do
+      test_pid = self()
+
+      fn read_term, actor_user_id, replica_id ->
+        send(test_pid, {:read_query, read_term})
+
+        Subscription.read_now(read_term, actor_user_id, replica_id)
+      end
+    end
+
+    # Answers each read with the next of the given results, and the last one from then on.
+    defp scripted_read(results) do
+      {:ok, script} = Agent.start_link(fn -> results end)
+
+      fn _read_term, _actor_user_id, _replica_id ->
+        Agent.get_and_update(script, fn
+          [last] -> {last, [last]}
+          [next | rest] -> {next, rest}
+        end)
+      end
+    end
+
+    defp route_created(row, mutation_ref \\ nil) do
+      route([live_effect(:put_entity, LazyModule, row.id, %{"name" => row.name}, mutation_ref)])
+    end
+
+    defp rename(row, name) do
+      DB.update!(LazyModule, row.id, name: name)
+      route([live_effect(:patch_entity, LazyModule, row.id, %{"name" => name})])
+    end
+
+    test "hands over a row that came to answer a query, then says it is ready again" do
+      session = start_subscribed!(named("shoes"), "named", ["shoes"])
+
+      row = catalog("shoes")
+      route_created(row)
+
+      key = key(named("shoes"))
+      id = row.id
+
+      assert {^key, [^id], [%{id: ^id, op: :put_entity}]} = await_ready()
+      assert Held.ids(:sys.get_state(session).pot.held, LazyModule) == [id]
+    end
+
+    test "tells the batch's place before what the rerun tells" do
+      session = start_subscribed!(LazyModule, "all")
+
+      route_created(catalog("shoes"))
+      await_live(session)
+
+      {:messages, messages} = Process.info(self(), :messages)
+
+      assert [
+               {:sync_deltas, cursor, [], nil, _final_seq},
+               {:sync_deltas, nil, [_put], nil, nil},
+               {:sync_query, {:ready, _key, _ids, nil}}
+             ] = messages
+
+      assert is_binary(cursor)
+    end
+
+    test "tells nothing of a row that doesn't answer the query" do
+      session = start_subscribed!(named("shoes"), "named", ["shoes"])
+
+      route_created(catalog("hats"))
+      await_live(session)
+
+      refute_received {:sync_query, _scope}
+      refute_received {:sync_deltas, _cursor, [_delta | _deltas], _applied_seq, _final_seq}
+      assert Held.ids(:sys.get_state(session).pot.held, LazyModule) == []
+    end
+
+    test "takes a row that stopped answering a query out of its ids, the row still held" do
+      row = catalog("shoes")
+      session = start_subscribed!(named("shoes"), "named", ["shoes"])
+
+      rename(row, "hats")
+
+      assert_receive {:sync_query, {:ready, _key, [], nil}}, 1_000
+      assert Held.ids(:sys.get_state(session).pot.held, LazyModule) == [row.id]
+    end
+
+    test "takes a deleted row out of a query's ids" do
+      row = catalog("shoes")
+      kept = catalog("shoes")
+      start_subscribed!(named("shoes"), "named", ["shoes"])
+
+      DB.delete!(LazyModule, row.id)
+      route([live_effect(:del_entity, LazyModule, row.id, %{"name" => "shoes"})])
+
+      kept_id = kept.id
+      assert_receive {:sync_query, {:ready, _key, [^kept_id], nil}}, 1_000
+    end
+
+    test "reads a query of one type and no window only for the batch's rows" do
+      row = catalog("shoes")
+      opts = [read_query: watched_read()]
+      session = start_subscribed!(named("shoes"), "named", ["shoes"], opts)
+
+      rename(row, "hats")
+      await_live(session)
+
+      query = named("shoes")
+
+      restricted =
+        query
+        |> Stage.normalize()
+        |> Subscription.restrict([row.id])
+
+      assert_received {:read_query, ^restricted}
+      refute_received {:read_query, _read_term}
+    end
+
+    test "reads a query in full to place a row that came to answer it" do
+      opts = [read_query: watched_read()]
+      session = start_subscribed!(named("shoes"), "named", ["shoes"], opts)
+
+      row = catalog("shoes")
+      route_created(row)
+      await_live(session)
+
+      query = named("shoes")
+      full = Stage.normalize(query)
+      restricted = Subscription.restrict(full, [row.id])
+
+      assert_received {:read_query, first_read}
+      assert_received {:read_query, second_read}
+      assert [first_read, second_read] == [restricted, full]
+
+      refute_received {:read_query, _read_term}
+    end
+
+    test "reads a query in full when the batch holds too many rows to ask about" do
+      opts = [read_query: watched_read()]
+      session = start_subscribed!(LazyModule, "all", [], opts)
+      ids = for _index <- 1..501, do: LazyModule.new().id
+
+      send(session, {:live, hand_built_part(checked: %{LazyModule => PackedIds.pack(ids)})})
+      await_live(session)
+
+      full = Stage.normalize(LazyModule)
+      assert_received {:read_query, ^full}
+      refute_received {:read_query, _read_term}
+    end
+
+    test "reads a query in full after a grant on its whole type" do
+      opts = [read_query: watched_read()]
+      session = start_subscribed!(LazyModule, "all", [], opts)
+
+      row = catalog("opened")
+      send(session, {:live, hand_built_part(whole_types: [LazyModule])})
+
+      id = row.id
+      assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
+
+      full = Stage.normalize(LazyModule)
+      assert_received {:read_query, ^full}
+      refute_received {:read_query, _read_term}
+    end
+
+    test "places a row again when the batch wrote what its query is sorted by" do
+      first = catalog("a")
+      second = catalog("b")
+      start_subscribed!(by_name(), "by_name")
+
+      rename(first, "c")
+
+      ids = [second.id, first.id]
+      assert_receive {:sync_query, {:ready, _key, ^ids, nil}}, 1_000
+    end
+
+    test "hands over the row that moved into a query's window" do
+      first = catalog("a")
+      second = catalog("b")
+      third = catalog("c")
+      session = start_subscribed!(sorted_page(), "page")
+
+      assert Held.ids(:sys.get_state(session).pot.held, LazyModule) ==
+               Enum.sort([second.id, third.id])
+
+      rename(first, "d")
+
+      ids = [first.id, third.id]
+      first_id = first.id
+
+      assert {_key, ^ids, [%{id: ^first_id, op: :put_entity}]} = await_ready()
+    end
+
+    test "says a query of one row is ready with the row that took its place" do
+      catalog("a")
+      start_subscribed!(latest(), "latest")
+
+      row = catalog("b")
+      route_created(row)
+
+      id = row.id
+      assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
+    end
+
+    test "reads a query again for a batch touching a row its read rules are judged over" do
+      listing = Listing.new()
+      read_query = scripted_read([{:ok, [], nil}, {:ok, [listing], nil}])
+      opts = [read_query: read_query, synced_types: [Listing, Module2]]
+      session = start_subscribed!(Listing, "listings", [], opts)
+      shop = create("shop")
+
+      send(session, {:live, hand_built_part(checked: %{Module2 => PackedIds.pack([shop.id])})})
+
+      id = listing.id
+      assert {_key, [^id], [%{id: ^id, op: :put_entity}]} = await_ready()
+    end
+
+    test "reads a query again for a batch touching a row its filter goes through" do
+      stock = Stock.new()
+      read_query = scripted_read([{:ok, [], nil}, {:ok, [stock], nil}])
+      opts = [read_query: read_query, synced_types: [Stock, Module2]]
+      session = start_subscribed!(Stage.filter(Stock, [{[:shop, :a], true}]), "stocked", [], opts)
+      shop = create("shop")
+
+      send(session, {:live, hand_built_part(checked: %{Module2 => PackedIds.pack([shop.id])})})
+
+      id = stock.id
+      assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
+    end
+
+    test "reads no query again for a batch touching none of its types" do
+      session = start_subscribed!(LazyModule, "all", [], read_query: watched_read())
+
+      task = create("task")
+      route([live_effect(:put_entity, Module2, task.id, %{"c" => "task"})])
+      await_live(session)
+
+      refute_received {:read_query, _read_term}
+    end
+
+    test "keeps a query open whose release comes late after a batch answered it again" do
+      session = start_lazy_session!()
+
+      ask(session, [subscribe(LazyModule, "all")], 3)
+      :sys.get_state(session)
+
+      row = catalog("shoes")
+      route_created(row)
+
+      id = row.id
+      assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
+
+      ask(session, [{:release, key(LazyModule)}], 2)
+
+      assert Map.keys(:sys.get_state(session).queries) == [key(LazyModule)]
+    end
+
+    test "reads a released query no more" do
+      session = start_subscribed!(LazyModule, "all", [], read_query: watched_read())
+
+      ask(session, [{:release, key(LazyModule)}])
+      route_created(catalog("shoes"))
+      await_live(session)
+
+      refute_received {:read_query, _read_term}
+    end
+
+    test "tells a count when it changed" do
+      start_subscribed!(Stage.count(LazyModule), "count")
+
+      route_created(catalog("one"))
+
+      key = key(Stage.count(LazyModule))
+      assert_receive {:sync_query, {:count, ^key, 1, nil}}, 1_000
+    end
+
+    test "tells no count that didn't change, even for the client's own batch" do
+      row = catalog("one")
+      session = start_subscribed!(Stage.count(LazyModule), "count", [], replica_id: @replica_id)
+
+      DB.update!(LazyModule, row.id, name: "two")
+      ref = ref(@replica_id, 5)
+      route([live_effect(:patch_entity, LazyModule, row.id, %{"name" => "two"}, ref)])
+      await_live(session)
+
+      refute_received {:sync_query, _scope}
+    end
+
+    test "says a query is ready again with the same ids for the client's own batch" do
+      row = catalog("shoes")
+      start_subscribed!(LazyModule, "all", [], replica_id: @replica_id)
+
+      DB.update!(LazyModule, row.id, name: "hats")
+      ref = ref(@replica_id, 5)
+      route([live_effect(:patch_entity, LazyModule, row.id, %{"name" => "hats"}, ref)])
+
+      id = row.id
+      assert_receive {:sync_query, {:ready, _key, [^id], 5}}, 1_000
+    end
+
+    test "doesn't say a query is ready again with the same ids for another client's batch" do
+      row = catalog("shoes")
+      session = start_subscribed!(LazyModule, "all", [], replica_id: @replica_id)
+
+      DB.update!(LazyModule, row.id, name: "hats")
+      ref = ref(@other_replica, 5)
+      route([live_effect(:patch_entity, LazyModule, row.id, %{"name" => "hats"}, ref)])
+      await_live(session)
+
+      refute_received {:sync_query, _scope}
+    end
+
+    test "claims no less than the query's last answer did" do
+      row = catalog("shoes")
+      read_query = scripted_read([{:ok, [row], 9}, {:ok, [], nil}])
+
+      start_subscribed!(named("shoes"), "named", ["shoes"],
+        read_query: read_query,
+        replica_id: @replica_id
+      )
+
+      rename(row, "hats")
+
+      assert_receive {:sync_query, {:ready, _key, [], 9}}, 1_000
+    end
+
+    # The rows the restricted read leaves out can lack what it found.
+    test "claims the session's own number when only the batch's rows were read" do
+      row = catalog("shoes")
+      read_query = scripted_read([{:ok, [row], nil}, {:ok, [], 9}])
+
+      session =
+        start_subscribed!(named("shoes"), "named", ["shoes"],
+          read_query: read_query,
+          replica_id: @replica_id
+        )
+
+      rename(row, "hats")
+
+      assert_receive {:sync_query, {:ready, _key, [], nil}}, 1_000
+      assert :sys.get_state(session).applied_seq == nil
+    end
+
+    test "marks a row the client's own batch created as its own when a rerun handed it over first" do
+      session = start_subscribed!(LazyModule, "all", [], replica_id: @replica_id)
+
+      row = catalog("shoes")
+      rename(row, "hats")
+      await_live(session)
+      assert_received {:sync_deltas, nil, [%{data: data, op: :put_entity}], nil, nil}
+      refute Map.has_key?(data, :"$own")
+      flush_messages()
+
+      route_created(row, ref(@replica_id, 4))
+
+      assert_receive {:sync_deltas, _cursor, [%{data: own_data, id: id, op: :put_entity}], 4,
+                      _final_seq},
+                     1_000
+
+      assert id == row.id
+      assert own_data[:"$own"] == true
+      assert Held.ids(:sys.get_state(session).pot.held, LazyModule) == [row.id]
+    end
+
+    test "refuses a query whose read is refused, and closes it" do
+      read_query = scripted_read([{:ok, [], nil}, {:refused, :raised}])
+      session = start_subscribed!(LazyModule, "all", [], read_query: read_query)
+
+      route_created(catalog("shoes"))
+
+      assert_receive {:sync_query, {:refused, _key, :raised}}, 1_000
+      assert :sys.get_state(session).queries == %{}
+    end
+
+    test "refuses a query whose rerun takes too much memory, closes it, and keeps the others" do
+      {:ok, reads} = Agent.start_link(fn -> 0 end)
+      stopped_term = read_term(by_name())
+
+      # The query asked for first is read for the second time by its rerun.
+      read_query = fn read_term, actor_user_id, replica_id ->
+        if read_term == stopped_term and
+             Agent.get_and_update(reads, &{&1, &1 + 1}) > 0 do
+          {:ok, Enum.to_list(1..10_000_000), nil}
+        else
+          Subscription.read_now(read_term, actor_user_id, replica_id)
+        end
+      end
+
+      session =
+        start_subscribed!(by_name(), "by_name", [],
+          read_limits: [max_memory: @max_memory],
+          read_query: read_query
+        )
+
+      ask(session, [subscribe(LazyModule, "all")], 2)
+      key = key(by_name())
+      all_key = key(LazyModule)
+      assert_receive {:sync_query, {:ready, ^all_key, [], nil}}, 1_000
+
+      row = catalog("shoes")
+      id = row.id
+
+      log =
+        capture_log(fn ->
+          route_created(row)
+
+          assert_receive {:sync_query, {:refused, ^key, :raised}}, 5_000
+          assert_receive {:sync_query, {:ready, ^all_key, [^id], nil}}, 1_000
+        end)
+
+      assert Map.keys(:sys.get_state(session).queries) == [all_key]
+      assert log =~ "refused a lazy query of the derived field :by_name of #{inspect(Catalog)}"
+      assert log =~ "took too much memory"
+    end
+
+    test "refuses a query whose rerun in full takes too long, and closes it" do
+      {:ok, reads} = Agent.start_link(fn -> 0 end)
+
+      read_query = fn _read_term, _actor_user_id, _replica_id ->
+        if Agent.get_and_update(reads, &{&1, &1 + 1}) > 0, do: Process.sleep(:infinity)
+
+        {:ok, [], nil}
+      end
+
+      session =
+        start_subscribed!(sorted_page(), "page", [],
+          read_limits: [max_time_ms: 2_000],
+          read_query: read_query
+        )
+
+      log =
+        capture_log(fn ->
+          route_created(catalog("shoes"))
+
+          assert_receive {:sync_query, {:refused, _key, :raised}}, 5_000
+        end)
+
+      assert :sys.get_state(session).queries == %{}
+      assert log =~ "refused a lazy query of the derived field :page of #{inspect(Catalog)}"
+      assert log =~ "took too long"
+    end
+
+    test "ends when a rerun finds the model held" do
+      {:ok, reads} = Agent.start_link(fn -> 0 end)
+
+      read_query = fn _read_term, _actor_user_id, _replica_id ->
+        if Agent.get_and_update(reads, &{&1, &1 + 1}) > 0 do
+          raise Hologram.StaleModelError, message: "held"
+        end
+
+        {:ok, [], nil}
+      end
+
+      session = start_subscribed!(LazyModule, "all", [], read_query: read_query)
+      ref = Process.monitor(session)
+
+      route_created(catalog("shoes"))
+
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}, 1_000
+    end
+
+    test "drops a held row the user may no longer read before the query's ids leave it" do
+      user =
+        %{email: "viewer@example.com"}
+        |> Module14.new()
+        |> DB.create!()
+
+      row =
+        %{public: true}
+        |> LazyPolicy.new()
+        |> DB.create!()
+
+      session =
+        start_subscribed!(LazyPolicy, "policies", [],
+          actor_user_id: user.id,
+          synced_types: [LazyPolicy]
+        )
+
+      DB.update!(LazyPolicy, row.id, public: false)
+
+      part =
+        hand_built_part(
+          checked: %{LazyPolicy => PackedIds.pack([row.id])},
+          synced_types: [LazyPolicy]
+        )
+
+      send(session, {:live, part})
+      await_live(session)
+
+      id = row.id
+
+      assert {:messages,
+              [
+                {:sync_deltas, _cursor, [%{id: ^id, op: :unsync_entity}], nil, _final_seq},
+                {:sync_query, {:ready, _key, [], nil}}
+              ]} = Process.info(self(), :messages)
+    end
+
+    test "reads no query again for a catch-up's chunks, only answers it after" do
+      row = catalog("shoes")
+      test_pid = self()
+
+      session =
+        start_session!(
+          gap: [logged(:put_entity, LazyModule, row.id, %{"name" => "shoes"}, 5)],
+          read_ids: fn _entity_type, _actor_user_id ->
+            send(test_pid, :reading_ids)
+
+            receive do
+              :release_read -> ""
+            end
+          end,
+          read_query: watched_read(),
+          synced_types: [LazyModule, Module2]
+        )
+
+      assert_receive {:sync_session, token}, 1_000
+      send(session, {:sync_request, token, encode([subscribe(LazyModule, "all")])})
+      assert_receive :reading_ids, 1_000
+      send(session, :release_read)
+
+      assert assert_read_after_synced(session) == [row.id]
+    end
+  end
+
+  describe "the user's own row of a lazy user type" do
+    defmodule LazyUser do
+      use Hologram.Entity, sync_mode: :lazy, user: true
+
+      attribute :email, :string
+
+      allow :read, when: id == user_id()
+    end
+
+    setup do
+      page_types(%{})
+
+      [user: LazyUser.new(%{email: "reader@example.com"})]
+    end
+
+    defp reading(rows) do
+      fn _entity_type, ids, _actor_user_id, _replica_id, _synced_types ->
+        {Enum.filter(rows, &(&1.id in ids)), nil}
+      end
+    end
+
+    test "is handed over before the fill is told over", %{user: user} do
+      other = LazyUser.new(%{email: "other@example.com"})
+
+      session =
+        start_session!(
+          actor_user_id: user.id,
+          read_held_rows: reading([user, other]),
+          synced_types: [LazyUser]
+        )
+
+      assert [%{id: id, op: :put_entity}] = await_fill()
+      assert id == user.id
+      assert Held.ids(:sys.get_state(session).pot.held, LazyUser) == [user.id]
+    end
+
+    test "is handed over once the catch-up is told", %{user: user} do
+      start_session!(
+        actor_user_id: user.id,
+        gap: [],
+        read_held_rows: reading([user]),
+        synced_types: [LazyUser]
+      )
+
+      assert [%{id: id, op: :put_entity}] = await_fill()
+      assert id == user.id
+    end
+
+    test "isn't read for a visitor, nor for an id naming no entity" do
+      test_pid = self()
+
+      read_held_rows = fn _entity_type, _ids, _actor_user_id, _replica_id, _synced_types ->
+        send(test_pid, :read_held_rows)
+
+        {[], nil}
+      end
+
+      for actor_user_id <- [nil, 7, "someone"] do
+        start_session!(
+          actor_user_id: actor_user_id,
+          read_held_rows: read_held_rows,
+          synced_types: [LazyUser]
+        )
+
+        await_fill()
+      end
+
+      refute_received :read_held_rows
+    end
+
+    test "is handed over once a batch makes it readable", %{user: user} do
+      {:ok, rows} = Agent.start_link(fn -> [] end)
+
+      read_held_rows = fn _entity_type, _ids, _actor_user_id, _replica_id, _synced_types ->
+        {Agent.get(rows, & &1), nil}
+      end
+
+      session =
+        start_session!(
+          actor_user_id: user.id,
+          read_held_rows: read_held_rows,
+          synced_types: [LazyUser]
+        )
+
+      await_fill()
+      Agent.update(rows, fn _rows -> [user] end)
+
+      part =
+        hand_built_part(
+          checked: %{LazyUser => PackedIds.pack([user.id])},
+          readable: %{LazyUser => %{user.id => user}},
+          synced_types: [LazyUser]
+        )
+
+      send(session, {:live, part})
+
+      assert_receive {:sync_deltas, nil, [%{id: id, op: :put_entity}], nil, nil}, 1_000
+      assert id == user.id
+    end
+  end
+
   describe "handle {:cut, ...}" do
     test "stops with the reason as a shutdown, logging no error" do
       page_types(%{})
@@ -4909,6 +7463,14 @@ defmodule Hologram.Sync.SessionTest do
     }
     |> Map.merge(Map.new(fields))
     |> then(&Map.put_new(&1, :final_seq, elem(&1.place, 0)))
+  end
+
+  # Has the session take the client to hold the given rows of the given type, as the rows of a lazy
+  # type a client's queries brought are held.
+  defp hold(session, entity_type, ids) do
+    :sys.replace_state(session, fn state ->
+      %{state | pot: %{state.pot | held: Held.add(state.pot.held, entity_type, ids)}}
+    end)
   end
 
   # Drops what the session sent so far, so a test reads only what follows.

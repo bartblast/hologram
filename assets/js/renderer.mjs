@@ -127,6 +127,10 @@ const STYLE_TEXT_ESCAPES = {
 // One character class over the keys above, so the replace is a single pass.
 const STYLE_TEXT_ESCAPABLE_CHARS = /[\\"'\n\r\f\0<]/g;
 
+// The key the names of the props and derived fields that aren't ready are put under in the vars a
+// template gets (see Hologram.Component.ready_in_vars?/2).
+const UNREADY_KEY = "__hologram_unready__";
+
 // The tag names whose case the HTML parser restores inside <svg>. Everywhere else a tag name has
 // no case at all: the tokenizer lowercases it before anything else sees it, and only these names
 // are given their spelling back.
@@ -303,16 +307,25 @@ export default class Renderer {
       ComponentRegistry.getComponentModule(cid),
     );
 
+    const props = Erlang_Maps["get/2"](Type.atom("props"), componentStruct);
+    const unready = Renderer.#unreadyPropNames(componentStruct, props);
+
     const derived = Renderer.#computeDerived(
       moduleProxy,
       Renderer.#getDerivedEntries(moduleProxy),
-      Erlang_Maps["get/2"](Type.atom("props"), componentStruct),
+      props,
       Erlang_Maps["get/2"](Type.atom("state"), componentStruct),
       Type.map(),
       false,
+      cid,
+      unready,
     );
 
-    ComponentRegistry.putComponentDerived(cid, derived);
+    ComponentRegistry.putComponentDerived(
+      cid,
+      derived,
+      Renderer.#unreadyMap(unready),
+    );
   }
 
   // Reads the session user again for the props of the target that take it from the context, when no
@@ -339,14 +352,14 @@ export default class Renderer {
       ],
     ]);
 
-    const props = Erlang_Maps["get/2"](
-      Type.atom("props"),
-      ComponentRegistry.getComponentStruct(cid),
-    );
+    const componentStruct = ComponentRegistry.getComponentStruct(cid);
+    const props = Erlang_Maps["get/2"](Type.atom("props"), componentStruct);
 
+    // The props the parent's template set are as ready as they were.
     ComponentRegistry.putComponentProps(
       cid,
       Renderer.#injectPropsFromContext(props, moduleProxy, context),
+      ComponentRegistry.getUnready(componentStruct),
     );
   }
 
@@ -551,6 +564,8 @@ export default class Renderer {
 
     // Computed on every render, as a stateful component's are: the params, the state or the rows
     // they read may have changed since the last one.
+    const unready = new Set();
+
     ComponentRegistry.putComponentDerived(
       cid,
       Renderer.#computeDerived(
@@ -560,7 +575,10 @@ export default class Renderer {
         ComponentRegistry.getComponentState(cid),
         Type.map(),
         false,
+        cid,
+        unready,
       ),
+      Renderer.#unreadyMap(unready),
     );
 
     ComponentRegistry.unmarkForPreviousUser(cid);
@@ -1102,7 +1120,10 @@ export default class Renderer {
 
   // Based on build_layout_props_dom/2
   // Deps: [:maps.from_list/1, :maps.merge/2]
-  static #buildLayoutPropsDom(pageModuleProxy, pageValues) {
+  //
+  // The page's values are passed by name with no template in between, so a layout prop holding a
+  // field that isn't ready, by the page's unready map, is told so here.
+  static #buildLayoutPropsDom(pageModuleProxy, pageValues, unreadyMap) {
     const propsFromPage = Erlang_Maps["from_list/1"](
       pageModuleProxy["__layout_props__/0"](),
     );
@@ -1118,25 +1139,50 @@ export default class Renderer {
     );
 
     return Type.list(
-      Object.values(propsWithPageValues.data).map(([name, value]) =>
-        Type.tuple([
+      Object.values(propsWithPageValues.data).map(([name, value]) => {
+        const propDom = Type.tuple([
           Type.bitstring(name.value),
           Type.keywordList([[Type.atom("expression"), Type.tuple([value])]]),
-        ]),
-      ),
+        ]);
+
+        return Type.encodeMapKey(name) in unreadyMap.data
+          ? Renderer.#markPropUnready(propDom)
+          : propDom;
+      }),
     );
   }
 
   // Based on cast_props/2
+  //
+  // Returns the props and the set of the names of those that aren't ready, which on the server there
+  // are none of. The entry that gives a prop its value, the last one under its name, tells whether
+  // it is ready.
   static #castProps(propsDom, moduleProxy) {
-    const propsTuples = Renderer.#filterAllowedProps(
+    const allowedPropDoms = Renderer.#filterAllowedProps(
       Renderer.#expandPropSpreads(propsDom),
       moduleProxy,
-    )
+    );
+
+    const propsTuples = allowedPropDoms
       .map((propDom) => Renderer.#evalutatePropValue(propDom))
       .map((propDom) => Renderer.#normalizePropName(propDom));
 
-    return Erlang_Maps["from_list/1"](Type.list(propsTuples));
+    const unready = new Set();
+
+    for (const propDom of allowedPropDoms) {
+      const name = Bitstring.toText(propDom.data[0]);
+
+      if (Renderer.#isPropUnready(propDom)) {
+        unready.add(name);
+      } else {
+        unready.delete(name);
+      }
+    }
+
+    return {
+      props: Erlang_Maps["from_list/1"](Type.list(propsTuples)),
+      unready,
+    };
   }
 
   // Records each $click_outside attribute on the element as a document-level "click" binding: it
@@ -1463,6 +1509,12 @@ export default class Renderer {
   // any other result is checked against the field's type. Returns the computed values with the new
   // ones added.
   //
+  // The fields that aren't ready (see DataLayer.answerDerivedQuery) are added to the given set of
+  // names, the unready set, which the props that aren't ready and the fields computed before them
+  // are already in: a field reading a prop or a field that isn't ready isn't ready either, since its
+  // value comes from the old answer. The cid is the component's, or null for one rendered without a
+  // cid.
+  //
   // WARNING: must match compute/6 on the server, messages included - but for a value each tier
   // spells with its own inspect, which spell structs and the key order of maps differently, for a
   // claim of trust, which the client's trust/1 refuses in its own words where the field's function
@@ -1476,6 +1528,8 @@ export default class Renderer {
     state,
     computed,
     stateless,
+    cid = null,
+    unready = new Set(),
   ) {
     if (entries.length === 0) {
       return computed;
@@ -1498,13 +1552,18 @@ export default class Renderer {
         ),
       );
 
-      const value = Renderer.#derivedValue(
+      const {ready, value} = Renderer.#derivedValue(
         Interpreter.callAnonymousFunction(entry.function, args),
         entry,
         moduleProxy,
         module,
         args,
+        cid,
       );
+
+      if (!ready || entry.args.some((name) => unready.has(name.value))) {
+        unready.add(entry.name.value);
+      }
 
       acc = Erlang_Maps["put/3"](entry.name, value, acc);
     }
@@ -1725,14 +1784,19 @@ export default class Renderer {
   // The data layer answers the query (see DataLayer.answerDerivedQuery). The handle is read without
   // `?.`: a query reads rows of entity types, which only a build that declares them has, and that
   // build ships the data layer.
-  static #derivedValue(value, entry, moduleProxy, module, args) {
+  //
+  // Returns {ready, value}: a query's answer may not be ready yet (see
+  // DataLayer.answerDerivedQuery), any other value is.
+  static #derivedValue(value, entry, moduleProxy, module, args, cid) {
     if (Renderer.#isDerivedQuery(value, entry.type)) {
       const term = Hologram.dataLayer.normalizeQuery(value);
 
       Renderer.#validateDerivedQueryType(term, entry, module);
       Renderer.#validateDerivedQuery(term, entry, module);
+      Renderer.#validateDerivedArgs(term, entry, module, args);
 
       return Hologram.dataLayer.answerDerivedQuery(
+        cid,
         module,
         entry.name,
         args,
@@ -1742,7 +1806,9 @@ export default class Renderer {
 
     Renderer.#validateDerivedValueType(value, entry, module);
 
-    return value;
+    Hologram.dataLayer?.forgetAnswer(cid, module, entry.name);
+
+    return {ready: true, value};
   }
 
   static #determineInputType(tagName, attrs) {
@@ -1803,13 +1869,14 @@ export default class Renderer {
     );
   }
 
-  // A spread entry is {:spread, {value}} - its name slot holds the :spread atom rather than a
-  // bitstring name. Event bindings can never come from a spread, since "$"-prefixed keys are
-  // rejected during expansion, so the binding collectors read names through this and skip spreads.
-  // They walk the unexpanded attribute list on purpose: their positional slot keys (debounce and
-  // throttle windows, once state) must not shift when a spread's entry count changes.
+  // A spread entry is {:spread, {value}} (see #isSpread) - its name slot holds the :spread atom
+  // rather than a bitstring name. Event bindings can never come from a spread, since "$"-prefixed
+  // keys are rejected during expansion, so the binding collectors read names through this and skip
+  // spreads. They walk the unexpanded attribute list on purpose: their positional slot keys
+  // (debounce and throttle windows, once state) must not shift when a spread's entry count
+  // changes.
   static #eventAttributeName(attrDom) {
-    return Type.isRecordTuple(attrDom, "spread", 2)
+    return Renderer.#isSpread(attrDom)
       ? null
       : Bitstring.toText(attrDom.data[0]);
   }
@@ -1823,7 +1890,7 @@ export default class Renderer {
   // later-wins rule intact. Only the block a single spread expands to is sorted, so attributes
   // written literally in the markup keep their authored position.
   static #expandAttribute(attrDom) {
-    if (!Type.isRecordTuple(attrDom, "spread", 2)) {
+    if (!Renderer.#isSpread(attrDom)) {
       return [[Bitstring.toText(attrDom.data[0]), attrDom.data[1]]];
     }
 
@@ -1840,7 +1907,7 @@ export default class Renderer {
   // literally keep behaving as they did.
   static #expandAttributeSpreads(attrsDom) {
     const hasSpread = attrsDom.data.some((attrDom) =>
-      Type.isRecordTuple(attrDom, "spread", 2),
+      Renderer.#isSpread(attrDom),
     );
 
     const expanded = attrsDom.data.flatMap((attrDom) =>
@@ -1851,10 +1918,20 @@ export default class Renderer {
   }
 
   // Based on expand_prop/1
+  //
+  // A spread that isn't ready makes each prop it sets not ready.
   static #expandProp(propDom) {
-    return Type.isRecordTuple(propDom, "spread", 2)
-      ? $.#expandSpreadProps(propDom.data[1].data[0])
-      : [propDom];
+    if (!Renderer.#isSpread(propDom)) {
+      return [propDom];
+    }
+
+    const propDoms = $.#expandSpreadProps(propDom.data[1].data[0]);
+
+    return Renderer.#isPropUnready(propDom)
+      ? propDoms.map((spreadPropDom) =>
+          Renderer.#markPropUnready(spreadPropDom),
+        )
+      : propDoms;
   }
 
   // Based on expand_prop_spreads/1
@@ -1867,7 +1944,7 @@ export default class Renderer {
   // Returns an array of prop tuples rather than a boxed list, since the caller iterates it anyway.
   static #expandPropSpreads(propsDom) {
     const hasSpread = propsDom.data.some((propDom) =>
-      Type.isRecordTuple(propDom, "spread", 2),
+      Renderer.#isSpread(propDom),
     );
 
     return hasSpread
@@ -2045,7 +2122,7 @@ export default class Renderer {
   // map per render, the catch nothing until something raises.
   // The new error carries the KeyError's stacktrace, as the server's reraise does, since that's
   // where the template's own frame is - a raise from here would only see the renderer's.
-  // Deps: [:maps.get/2, :maps.put/3]
+  // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
   static #evaluateTemplate(moduleProxy, vars) {
     const markedVars = Erlang_Maps["put/3"](
       Type.atom("__hologram_vars__"),
@@ -2053,8 +2130,10 @@ export default class Renderer {
       vars,
     );
 
+    let dom;
+
     try {
-      return Interpreter.callAnonymousFunction(moduleProxy["template/0"](), [
+      dom = Interpreter.callAnonymousFunction(moduleProxy["template/0"](), [
         markedVars,
       ]);
     } catch (error) {
@@ -2076,6 +2155,14 @@ export default class Renderer {
 
       throw misuseError;
     }
+
+    // The names recorded with its props are this template's own, while what it renders as slot
+    // content is rendered by another component, so they are looked up here.
+    const unreadyMap = Erlang_Maps["get/3"](Type.atom(UNREADY_KEY), vars, null);
+
+    return unreadyMap === null
+      ? dom
+      : Renderer.#markUnreadyProps(dom, unreadyMap);
   }
 
   // Decides whether a live event satisfies an attribute's modifier filters. Modifiers are a
@@ -2101,7 +2188,7 @@ export default class Renderer {
   static #explicitKey(propsDom) {
     for (const propDom of propsDom.data) {
       if (
-        Type.isRecordTuple(propDom, "spread", 2) ||
+        Renderer.#isSpread(propDom) ||
         Bitstring.toText(propDom.data[0]) !== "$key"
       ) {
         continue;
@@ -2432,6 +2519,28 @@ export default class Renderer {
     return inputType !== "checkbox" && inputType !== "radio";
   }
 
+  // Based on Hologram.Component.Derived's holds_query?/1
+  //
+  // Whether the value holds a query, anywhere inside it. Besides the struct a query the server built
+  // arrives as, a query is the plain object the ported query stages build, which has no boxed type.
+  static #holdsQuery(value) {
+    if ($.#isQueryObject(value) || Type.isStruct(value, "Hologram.Query")) {
+      return true;
+    }
+
+    if (Type.isList(value) || Type.isTuple(value)) {
+      return value.data.some((item) => $.#holdsQuery(item));
+    }
+
+    if (Type.isMap(value)) {
+      return Object.values(value.data).some(
+        ([key, item]) => $.#holdsQuery(key) || $.#holdsQuery(item),
+      );
+    }
+
+    return false;
+  }
+
   // Based on Hologram.Component.Derived's query?/2
   //
   // A query term is the plain object the ported query stages build, or the struct a query the
@@ -2439,11 +2548,7 @@ export default class Renderer {
   // for every row of it - for a field declared to hold its rows, since one holding a module as a
   // plain value, like one declared :atom, never is.
   static #isDerivedQuery(value, type) {
-    if (value !== null && typeof value === "object" && "entity" in value) {
-      return true;
-    }
-
-    if (Type.isStruct(value, "Hologram.Query")) {
+    if ($.#isQueryObject(value) || Type.isStruct(value, "Hologram.Query")) {
       return true;
     }
 
@@ -2557,12 +2662,34 @@ export default class Renderer {
     );
   }
 
+  // Whether the value is the plain object the ported query stages build.
+  static #isQueryObject(value) {
+    return value !== null && typeof value === "object" && "entity" in value;
+  }
+
   // Whether the value is what Phoenix.HTML.raw/1 returns.
   static #isPhoenixSafeTuple(value) {
     return (
       Type.isTuple(value) &&
       value.data.length === 2 &&
       Interpreter.isStrictlyEqual(value.data[0], Type.atom("safe"))
+    );
+  }
+
+  // Whether the given prop was told not ready (see #markPropUnready). One that wasn't can still hold
+  // the names Hologram.Template.PropReads records, as a list or the :all atom.
+  static #isPropUnready(propDom) {
+    return (
+      propDom.data.length === 3 &&
+      Interpreter.isStrictlyEqual(propDom.data[2], Type.atom("unready"))
+    );
+  }
+
+  // A prop's spread may hold what Hologram.Template.PropReads records after its value.
+  static #isSpread(attrDom) {
+    return (
+      Type.isRecordTuple(attrDom, "spread", 2) ||
+      Type.isRecordTuple(attrDom, "spread", 3)
     );
   }
 
@@ -2702,12 +2829,67 @@ export default class Renderer {
     return eventName;
   }
 
+  // The given prop, or a prop's spread, told not ready. What is told takes the place of the names
+  // recorded with it.
+  static #markPropUnready(propDom) {
+    return Type.tuple([propDom.data[0], propDom.data[1], Type.atom("unready")]);
+  }
+
+  // The given DOM of an evaluated template with each prop told not ready whose recorded names (see
+  // Hologram.Template.PropReads) hold one in the unready map of the template's vars, which isn't
+  // empty.
+  static #markUnreadyProps(dom, unreadyMap) {
+    if (Type.isList(dom)) {
+      return Type.list(
+        dom.data.map((node) => Renderer.#markUnreadyProps(node, unreadyMap)),
+      );
+    }
+
+    if (!Type.isTuple(dom)) {
+      return dom;
+    }
+
+    switch (dom.data[0].value) {
+      case "component":
+      case "dynamic_tag": {
+        const [nodeType, tag, propsDom, childrenDom] = dom.data;
+
+        return Type.tuple([
+          nodeType,
+          tag,
+          Type.list(
+            propsDom.data.map((propDom) =>
+              Renderer.#readsUnready(propDom, unreadyMap)
+                ? Renderer.#markPropUnready(propDom)
+                : propDom,
+            ),
+          ),
+          Renderer.#markUnreadyProps(childrenDom, unreadyMap),
+        ]);
+      }
+
+      case "element":
+      case "loop_item":
+      case "public_comment":
+        return Type.tuple([
+          ...dom.data.slice(0, -1),
+          Renderer.#markUnreadyProps(dom.data.at(-1), unreadyMap),
+        ]);
+
+      default:
+        return dom;
+    }
+  }
+
   // A stateful component's identity is {module, cid}. When the module rendered under a cid changes
   // between renders, the registered entry describes a different component, so it is discarded and
   // the new module initializes fresh - state, emitted context, and action/command targeting all
   // follow the new module.
+  //
+  // The given unready set holds the props that aren't ready, and the derived fields computed here
+  // that aren't ready are added to it.
   // Deps: [:maps.get/2, :maps.merge/2, :maps.put/3]
-  static #maybeInitComponent(cid, moduleProxy, props) {
+  static #maybeInitComponent(cid, moduleProxy, props, unready) {
     let componentState = Renderer.#isModuleRegisteredForCid(cid, moduleProxy)
       ? ComponentRegistry.getComponentState(cid)
       : null;
@@ -2729,6 +2911,13 @@ export default class Renderer {
       const afterInit = entries.filter((entry) => entry.readsState);
       const stateDefaults = Renderer.#getStateDefaults(moduleProxy);
 
+      // A new component starts with no last answers, also under a cid another one had.
+      const module = Interpreter.moduleExName(moduleProxy.__exModule__);
+
+      for (const entry of entries) {
+        Hologram.dataLayer?.forgetAnswer(cid, module, entry.name);
+      }
+
       const computedBeforeInit = Renderer.#computeDerived(
         moduleProxy,
         beforeInit,
@@ -2736,6 +2925,8 @@ export default class Renderer {
         stateDefaults,
         Type.map(),
         false,
+        cid,
+        unready,
       );
 
       const initialComponentStruct = Type.componentStruct({
@@ -2743,6 +2934,9 @@ export default class Renderer {
           computedBeforeInit,
           Renderer.#notComputed(afterInit),
         ),
+        meta: Type.componentMetadataStruct({
+          unready: Renderer.#unreadyMap(unready),
+        }),
         props,
         state: stateDefaults,
       });
@@ -2772,11 +2966,21 @@ export default class Renderer {
         initState,
         computedBeforeInit,
         false,
+        cid,
+        unready,
       );
 
       componentStruct = Erlang_Maps["put/3"](
         Type.atom("derived"),
         derived,
+        componentStruct,
+      );
+
+      // Put anew as the derived fields are, so that the struct init/2 got keeps the names that agree
+      // with the derived fields it holds.
+      componentStruct = Erlang_Maps["put/3"](
+        Type.atom("__meta__"),
+        Type.componentMetadataStruct({unready: Renderer.#unreadyMap(unready)}),
         componentStruct,
       );
 
@@ -3142,6 +3346,20 @@ export default class Renderer {
     );
   }
 
+  // Whether the names Hologram.Template.PropReads recorded with the given prop hold one in the given
+  // unready map, which isn't empty. An event's modifiers, a map, are no record.
+  static #readsUnready(propDom, unreadyMap) {
+    const reads = propDom.data[2];
+
+    if (reads === undefined) {
+      return false;
+    }
+
+    return Type.isList(reads)
+      ? reads.data.some((name) => Type.encodeMapKey(name) in unreadyMap.data)
+      : Interpreter.isStrictlyEqual(reads, Type.atom("all"));
+  }
+
   // Based on ref_example/1
   static #refExample(ref) {
     const text = Interpreter.inspect(ref);
@@ -3333,8 +3551,13 @@ export default class Renderer {
       slotsParentModule,
     );
 
+    const {props: castProps, unready} = Renderer.#castProps(
+      propsDom,
+      moduleProxy,
+    );
+
     let props = Renderer.#injectPropsFromContext(
-      Renderer.#castProps(propsDom, moduleProxy),
+      castProps,
       moduleProxy,
       context,
     );
@@ -3358,6 +3581,7 @@ export default class Renderer {
         parentTagName,
         parentModule,
         componentKeyScope,
+        unready,
       );
     } else {
       // A component rendered without a cid has no struct and no state, so its derived fields are
@@ -3366,7 +3590,7 @@ export default class Renderer {
       // WARNING: must match the stateless branch of render_tree/3 on the server.
       const entries = Renderer.#getDerivedEntries(moduleProxy);
 
-      const vars =
+      const propsAndDerived =
         entries.length === 0
           ? props
           : Erlang_Maps["merge/2"](
@@ -3378,8 +3602,15 @@ export default class Renderer {
                 Type.map(),
                 Type.map(),
                 true,
+                null,
+                unready,
               ),
             );
+
+      const vars = Renderer.#withUnready(
+        propsAndDerived,
+        Renderer.#unreadyMap(unready),
+      );
 
       return Renderer.#renderTemplate(
         moduleProxy,
@@ -3949,7 +4180,7 @@ export default class Renderer {
     for (let index = attrsDom.data.length - 1; index >= 0; index -= 1) {
       const attrDom = attrsDom.data[index];
 
-      if (Type.isRecordTuple(attrDom, "spread", 2)) {
+      if (Renderer.#isSpread(attrDom)) {
         continue;
       }
 
@@ -4083,9 +4314,14 @@ export default class Renderer {
       pageComponentStruct,
     );
 
-    const vars = Erlang_Maps["merge/2"](
-      Erlang_Maps["merge/2"](pageParams, pageState),
-      pageDerived,
+    const unreadyMap = ComponentRegistry.getUnready(pageComponentStruct);
+
+    const vars = Renderer.#withUnready(
+      Erlang_Maps["merge/2"](
+        Erlang_Maps["merge/2"](pageParams, pageState),
+        pageDerived,
+      ),
+      unreadyMap,
     );
 
     const pageDom = Renderer.#evaluateTemplate(pageModuleProxy, vars);
@@ -4096,6 +4332,7 @@ export default class Renderer {
     const layoutPropsDom = Renderer.#buildLayoutPropsDom(
       pageModuleProxy,
       Erlang_Maps["merge/2"](pageState, pageDerived),
+      unreadyMap,
     );
 
     const pageNodes = Type.tuple([Type.atom("page"), pageDom]);
@@ -4190,7 +4427,7 @@ export default class Renderer {
     for (let index = attrsDom.data.length - 1; index >= 0; index -= 1) {
       const attrDom = attrsDom.data[index];
 
-      if (Type.isRecordTuple(attrDom, "spread", 2)) {
+      if (Renderer.#isSpread(attrDom)) {
         continue;
       }
 
@@ -4260,6 +4497,8 @@ export default class Renderer {
   }
 
   // Based on render_stateful_component/7
+  //
+  // The given unready set holds the props that aren't ready.
   // Deps: [:maps.get/2, :maps.merge/2]
   static #renderStatefulComponent(
     moduleProxy,
@@ -4269,16 +4508,21 @@ export default class Renderer {
     parentTagName,
     parentModule,
     keyScope,
+    unready,
   ) {
     const cid = Erlang_Maps["get/2"](Type.atom("cid"), props);
 
     const [componentState, componentEmittedContext, initDerived] =
-      Renderer.#maybeInitComponent(cid, moduleProxy, props);
+      Renderer.#maybeInitComponent(cid, moduleProxy, props, unready);
 
     // Rewritten on every render rather than only at init, so a handler reading a prop gets the
     // value the latest render used rather than one taken when the component mounted. Runs after
     // #maybeInitComponent, which is what creates the registry entry on a first render.
-    ComponentRegistry.putComponentProps(cid, props);
+    ComponentRegistry.putComponentProps(
+      cid,
+      props,
+      Renderer.#unreadyMap(unready),
+    );
 
     // Computed again on every render after the first, which init's computed: the props, the state
     // or the rows they read may have changed since the last one. A handler reads what the latest
@@ -4296,20 +4540,27 @@ export default class Renderer {
         componentState,
         Type.map(),
         false,
+        cid,
+        unready,
       );
+
+    const unreadyMap = Renderer.#unreadyMap(unready);
 
     // Written even for a component that declares none, since the write is what tells
     // executeAction the render reached it (see ComponentRegistry.isDerivedCurrent).
-    ComponentRegistry.putComponentDerived(cid, derived);
+    ComponentRegistry.putComponentDerived(cid, derived, unreadyMap);
     ComponentRegistry.unmarkForPreviousUser(cid);
 
     // WARNING: must match the vars of render_stateful_component/7 on the server.
     const propsAndState = Erlang_Maps["merge/2"](props, componentState);
 
-    const vars =
+    const vars = Renderer.#withUnready(
       entries.length === 0
         ? propsAndState
-        : Erlang_Maps["merge/2"](propsAndState, derived);
+        : Erlang_Maps["merge/2"](propsAndState, derived),
+      unreadyMap,
+    );
+
     const mergedContext = Erlang_Maps["merge/2"](
       context,
       componentEmittedContext,
@@ -4484,6 +4735,34 @@ export default class Renderer {
     );
   }
 
+  // The given unready set of names as the map Hologram.Component.ready?/2 reads.
+  static #unreadyMap(unready) {
+    return Type.map(
+      [...unready].map((name) => [Type.atom(name), Type.boolean(true)]),
+    );
+  }
+
+  // The set of the names of the props the given component struct holds that aren't ready. Derived
+  // fields never go by the name of a prop, so the names of props can be told from theirs.
+  static #unreadyPropNames(componentStruct, props) {
+    const unreadyMap = ComponentRegistry.getUnready(componentStruct);
+
+    const names = Object.entries(unreadyMap.data)
+      .filter(([key]) => key in props.data)
+      .map(([_key, [name]]) => name.value);
+
+    return new Set(names);
+  }
+
+  // The given vars with the given unready map put in (see #unreadyMap), as
+  // Hologram.Component.ready_in_vars?/2 reads it, or as they are when it is empty.
+  // Deps: [:maps.put/3]
+  static #withUnready(vars, unreadyMap) {
+    return Object.keys(unreadyMap.data).length === 0
+      ? vars
+      : Erlang_Maps["put/3"](Type.atom(UNREADY_KEY), unreadyMap, vars);
+  }
+
   // Based on undefined_var_message/3
   //
   // WARNING: must match undefined_var_message/3 on the server character for character.
@@ -4492,7 +4771,7 @@ export default class Renderer {
   static #undefinedVarMessage(key, module, vars) {
     const names = Object.values(vars.data)
       .map(([name]) => name)
-      .filter((name) => Type.isAtom(name))
+      .filter((name) => Type.isAtom(name) && name.value !== UNREADY_KEY)
       .sort(Interpreter.compareTerms);
 
     const availableVars =
@@ -4555,6 +4834,26 @@ export default class Renderer {
     if (!matches) {
       Interpreter.raiseMisuseError(
         `derived field ${Interpreter.inspect(entry.name)} in ${module} is declared ${Interpreter.inspect(type)}, but its query is ${Renderer.#derivedQueryDescription(term)}`,
+      );
+    }
+  }
+
+  // Based on Hologram.Component.Derived's validate_lazy_args!/4
+  //
+  // The server builds a lazy query again from the values of the field's arguments, which the browser
+  // sends it.
+  //
+  // WARNING: must match validate_query_args!/3 in Hologram.Component.Derived, message included.
+  static #validateDerivedArgs(term, entry, module, args) {
+    if (!Hologram.dataLayer.readsLazyType(term)) {
+      return;
+    }
+
+    const index = args.findIndex((arg) => $.#holdsQuery(arg));
+
+    if (index !== -1) {
+      Interpreter.raiseMisuseError(
+        `derived field ${Interpreter.inspect(entry.name)} in ${module} reads a lazy entity type (sync_mode: :lazy), but its argument ${Interpreter.inspect(entry.args[index])} holds a query, and the server can build a lazy query again only from plain values - build it in the child's field from plain values`,
       );
     }
   }

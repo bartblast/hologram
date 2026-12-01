@@ -83,6 +83,18 @@ defmodule Hologram.Test.SyncClientTest do
       refute Keyword.has_key?(params, :synced_types)
     end
 
+    test "names the entity types a bundle syncs lazily, joined as the browser joins them" do
+      params = greeting_params(page: "MyApp.BoardPage", lazy_types: [MyApp.Card, "MyApp.List"])
+
+      assert params[:lazy_types] == "MyApp.Card,MyApp.List"
+    end
+
+    test "names no lazy types unless told to" do
+      params = greeting_params(page: "MyApp.BoardPage")
+
+      refute Keyword.has_key?(params, :lazy_types)
+    end
+
     test "names no place on a first visit" do
       params = greeting_params(page: "MyApp.BoardPage")
 

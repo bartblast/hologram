@@ -109,7 +109,7 @@ describe("LocalDatabase", () => {
             constraints: {},
             defaults: {},
             enumValues: {},
-            frameworkAttributes: [],
+            frameworkFields: [],
             relationships: {},
             serverOnly: [],
           },
@@ -344,6 +344,855 @@ describe("LocalDatabase", () => {
     });
   });
 
+  describe("lazy queries and rows", () => {
+    const PROJECT = "MyApp.Project";
+    const TASK = "MyApp.Task";
+
+    let originalSync;
+
+    beforeEach(() => {
+      originalSync = globalThis.Hologram.sync;
+      globalThis.Hologram.sync = {...originalSync, lazyTypes: [TASK]};
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.sync = originalSync;
+    });
+
+    it("forgets a query with its live count", () => {
+      LocalDatabase.readyQuery("my_key", ["t1"], null);
+      LocalDatabase.putLiveCount("my_key", 3);
+
+      LocalDatabase.dropQuery("my_key");
+
+      assert.isNull(LocalDatabase.queryState("my_key"));
+      assert.isNull(LocalDatabase.liveCount("my_key"));
+    });
+
+    it("keeps the ids of a query that went stale, and no live count", () => {
+      LocalDatabase.readyQuery("my_key", ["t1"], 4);
+      LocalDatabase.putLiveCount("my_key", 3);
+
+      LocalDatabase.staleQuery("my_key");
+
+      assert.equal(LocalDatabase.queryState("my_key"), "stale");
+      assert.deepStrictEqual(LocalDatabase.queryRootIds("my_key"), ["t1"]);
+      assert.isNull(LocalDatabase.liveCount("my_key"));
+    });
+
+    for (const forget of ["dropQuery", "staleQuery"]) {
+      it(`drops the numbers pages carried for a count, and no other's (${forget})`, () => {
+        LocalDatabase.syncCounts = {
+          'MyApp.Board/total/{"a":1}': 3,
+          'MyApp.Board/total/{"a":2}': 4,
+          'MyApp.Other/count/{"a":1}': 3,
+        };
+
+        LocalDatabase[forget]('{"a":1}');
+
+        assert.deepStrictEqual(LocalDatabase.syncCounts, {
+          'MyApp.Board/total/{"a":2}': 4,
+        });
+      });
+    }
+
+    it("drops the live count of a query a page carries again", () => {
+      LocalDatabase.putLiveCount("my_key", 3);
+
+      LocalDatabase.carryQueries({my_key: null});
+
+      assert.isNull(LocalDatabase.liveCount("my_key"));
+    });
+
+    it("drops the live counts on a reset", () => {
+      LocalDatabase.putLiveCount("my_key", 3);
+
+      LocalDatabase.reset();
+
+      assert.isNull(LocalDatabase.liveCount("my_key"));
+    });
+
+    it("answers the rows of lazy types, and the carried ones of them", () => {
+      LocalDatabase.putRow(PROJECT, {id: "p1"});
+      LocalDatabase.markCarried(PROJECT, "p1");
+      LocalDatabase.putRow(TASK, {id: "t1"});
+      LocalDatabase.putRow(TASK, {id: "t2"});
+      LocalDatabase.markCarried(TASK, "t2");
+      LocalDatabase.markCarried(TASK, "t3");
+
+      assert.deepStrictEqual(LocalDatabase.lazyRows(), [
+        [TASK, "t1"],
+        [TASK, "t2"],
+      ]);
+      assert.deepStrictEqual(LocalDatabase.carriedLazyRows(), [[TASK, "t2"]]);
+    });
+
+    describe("presentedSeq()", () => {
+      const put = (row) =>
+        LocalDatabase.putRow(TASK, LocalDatabase.holdNumbers(TASK, row));
+
+      const seq = () => LocalDatabase.presentedSeq(TASK, "t1");
+
+      it("is the row's updated number", () => {
+        put({id: "t1", server_created_seq: 3, server_updated_seq: 5});
+
+        assert.strictEqual(seq(), "5");
+      });
+
+      it("is the created number of a row never updated", () => {
+        put({id: "t1", server_created_seq: 3, server_updated_seq: null});
+
+        assert.strictEqual(seq(), "3");
+      });
+
+      it("is the number waiting beside the row, when it has one", () => {
+        LocalDatabase.raiseFinal(4);
+
+        put({id: "t1", server_created_seq: 3, server_updated_seq: 4});
+        put({id: "t1", server_created_seq: 3, server_updated_seq: 9});
+
+        assert.strictEqual(seq(), "9");
+      });
+
+      it("is the number a page showed, when it is above the final point", () => {
+        LocalDatabase.raiseFinal(4);
+
+        const row = {id: "t1", server_created_seq: 3, server_updated_seq: 9};
+        LocalDatabase.putRow(TASK, LocalDatabase.carryNumbers(TASK, row));
+
+        assert.strictEqual(seq(), "9");
+      });
+
+      it("keeps the digits of a number past 2^53", () => {
+        LocalDatabase.putRow(TASK, {
+          id: "t1",
+          server_updated_seq: "9007199254740993",
+        });
+
+        assert.strictEqual(seq(), "9007199254740993");
+      });
+
+      it("is null for a row with no number, or none held", () => {
+        LocalDatabase.putRow(TASK, {id: "t1", server_created_seq: null});
+
+        assert.isNull(seq());
+        assert.isNull(LocalDatabase.presentedSeq(TASK, "t2"));
+      });
+
+      it("is null for a row kept from before a refill, until the stream vouches for it", () => {
+        LocalDatabase.putRow(TASK, {id: "t1", server_updated_seq: 5});
+
+        LocalDatabase.beginRefill();
+        assert.isNull(seq());
+
+        LocalDatabase.unmarkCarried(TASK, "t1");
+        assert.strictEqual(seq(), "5");
+      });
+
+      it("is null for a row another tab kept from before a refill", () => {
+        LocalDatabase.putRow(TASK, {id: "t1", server_updated_seq: 5});
+        assert.isFalse(LocalDatabase.isRefilled(TASK, "t1"));
+
+        LocalDatabase.markRefilled(TASK, "t1");
+
+        assert.isTrue(LocalDatabase.isRefilled(TASK, "t1"));
+        assert.isNull(seq());
+      });
+    });
+
+    it("marks the carried rows of lazy types refilled", () => {
+      LocalDatabase.putRow(PROJECT, {id: "p1"});
+      LocalDatabase.markCarried(PROJECT, "p1");
+      LocalDatabase.putRow(TASK, {id: "t1"});
+      LocalDatabase.putRow(TASK, {id: "t2"});
+      LocalDatabase.markCarried(TASK, "t2");
+
+      LocalDatabase.markCarriedRefilled();
+
+      assert.isFalse(LocalDatabase.isRefilled(PROJECT, "p1"));
+      assert.isFalse(LocalDatabase.isRefilled(TASK, "t1"));
+      assert.isTrue(LocalDatabase.isRefilled(TASK, "t2"));
+    });
+
+    // The fill never sends a lazy type, so only the session takes such a row away.
+    describe("restored over the rows of a page rendered before a rebuild", () => {
+      const restoreStore = (rebuildSeq, leadsFromStore = true) =>
+        LocalDatabase.restore(
+          [
+            {
+              facts: {},
+              id: "t_stored",
+              row: {id: "t_stored", server_updated_seq: 4},
+              type: TASK,
+            },
+          ],
+          null,
+          `${place("12")}${rebuildSeq}`,
+          leadsFromStore,
+          "log-1",
+        );
+
+      const refilled = () =>
+        [
+          [PROJECT, "p1"],
+          [TASK, "t_page"],
+          [TASK, "t_stored"],
+        ]
+          .filter(([type, id]) => LocalDatabase.isRefilled(type, id))
+          .map(([_type, id]) => id);
+
+      beforeEach(() => {
+        for (const [type, id] of [
+          [PROJECT, "p1"],
+          [TASK, "t_page"],
+          [TASK, "t_stored"],
+        ]) {
+          LocalDatabase.putRow(type, {id, server_updated_seq: 5});
+          LocalDatabase.markCarried(type, id);
+        }
+      });
+
+      for (const [tab, leads] of [
+        ["leads", true],
+        ["follows", false],
+      ]) {
+        it(`presents with no number the lazy rows only the page had, in a tab that ${tab}`, () => {
+          LocalDatabase.noteCarriedPoint("100", "log-1", 1);
+          restoreStore(".2", leads);
+
+          assert.deepStrictEqual(refilled(), ["t_page"]);
+          assert.isNull(LocalDatabase.presentedSeq(TASK, "t_page"));
+          assert.equal(LocalDatabase.presentedSeq(TASK, "t_stored"), "4");
+        });
+
+        for (const [title, pageSeq, storeSeq] of [
+          ["the same", 2, ".2"],
+          ["an earlier", 3, ".2"],
+          ["no", 0, ""],
+        ]) {
+          it(`presents the number of each for a store of ${title} rebuild, in a tab that ${tab}`, () => {
+            LocalDatabase.noteCarriedPoint("100", "log-1", pageSeq);
+            restoreStore(storeSeq, leads);
+
+            assert.deepStrictEqual(refilled(), []);
+            assert.equal(LocalDatabase.presentedSeq(TASK, "t_page"), "5");
+          });
+        }
+      }
+
+      it("reads an unknown point as of any rebuild", () => {
+        LocalDatabase.noteCarriedPoint(null, null);
+        restoreStore(".2");
+
+        assert.deepStrictEqual(refilled(), ["t_page"]);
+      });
+
+      it("isn't vouched for by a page noted before one of an unknown point", () => {
+        LocalDatabase.noteCarriedPoint("100", "log-1", 2);
+        LocalDatabase.noteCarriedPoint(null, null);
+        restoreStore(".2");
+
+        assert.deepStrictEqual(refilled(), ["t_page"]);
+      });
+
+      it("marks nothing for an unknown point and a store of no rebuild", () => {
+        LocalDatabase.noteCarriedPoint(null, null);
+        restoreStore("");
+
+        assert.deepStrictEqual(refilled(), []);
+      });
+    });
+  });
+
+  describe("carryQueries()", () => {
+    it("marks each of the given lazy queries carried", () => {
+      LocalDatabase.carryQueries({'{"a":1}': [], '{"b":2}': []});
+
+      assert.equal(LocalDatabase.queryState('{"a":1}'), "carried");
+      assert.equal(LocalDatabase.queryState('{"b":2}'), "carried");
+    });
+
+    it("keeps the queries an earlier page carried", () => {
+      LocalDatabase.carryQueries({'{"a":1}': []});
+      LocalDatabase.carryQueries({'{"b":2}': []});
+
+      assert.equal(LocalDatabase.queryState('{"a":1}'), "carried");
+      assert.equal(LocalDatabase.queryState('{"b":2}'), "carried");
+    });
+  });
+
+  describe("keepAnswer() and keptAnswer()", () => {
+    it("answers null for a slot with no answer kept", () => {
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+    });
+
+    it("keeps each slot's latest answer", () => {
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+      LocalDatabase.keepAnswer("other_slot", {count: 2, key: "b"});
+      LocalDatabase.keepAnswer("my_slot", {count: 3, key: "c"});
+
+      assert.deepStrictEqual(LocalDatabase.keptAnswer("my_slot"), {
+        count: 3,
+        key: "c",
+      });
+    });
+  });
+
+  describe("dropAnswer()", () => {
+    it("drops the answer of the given slot only", () => {
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+      LocalDatabase.keepAnswer("other_slot", {count: 2, key: "b"});
+
+      LocalDatabase.dropAnswer("my_slot");
+
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+      assert.isNotNull(LocalDatabase.keptAnswer("other_slot"));
+    });
+  });
+
+  describe("keepAnswersOf()", () => {
+    it("drops the answers of every slot but the given ones", () => {
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+      LocalDatabase.keepAnswer("other_slot", {count: 2, key: "b"});
+
+      LocalDatabase.keepAnswersOf(new Set(["other_slot"]));
+
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+      assert.isNotNull(LocalDatabase.keptAnswer("other_slot"));
+    });
+  });
+
+  describe("dropAnswers()", () => {
+    it("drops the answers of every slot", () => {
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+
+      LocalDatabase.dropAnswers();
+
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+    });
+
+    it("drops the answers of a page being restored", () => {
+      LocalDatabase.restoreAnswers([["my_slot", {count: 1, key: "a"}]]);
+
+      LocalDatabase.dropAnswers();
+
+      assert.deepStrictEqual(LocalDatabase.answerEntries(), []);
+
+      LocalDatabase.mountAnswers();
+
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+    });
+  });
+
+  describe("answerEntries()", () => {
+    it("gives each slot with its answer", () => {
+      const rows = {key: "b", rootIds: ["t1"], term: {entity: "MyApp.Task"}};
+
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+      LocalDatabase.keepAnswer("other_slot", rows);
+
+      assert.deepStrictEqual(LocalDatabase.answerEntries(), [
+        ["my_slot", {count: 1, key: "a"}],
+        ["other_slot", rows],
+      ]);
+    });
+
+    it("gives the answers of a page being restored instead", () => {
+      const entries = [["other_slot", {count: 2, key: "b"}]];
+
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+      LocalDatabase.restoreAnswers(entries);
+
+      assert.deepStrictEqual(LocalDatabase.answerEntries(), entries);
+    });
+
+    it("leaves out an answer too long for a snapshot and gives the ones after it that fit", () => {
+      const ids = (length) =>
+        Array.from({length}, (_id, index) => String(index).padStart(22, "0"));
+
+      const long = {key: "a", rootIds: ids(20_000), term: {}};
+      const short = {key: "b", rootIds: ids(2), term: {}};
+
+      LocalDatabase.keepAnswer("my_slot", long);
+      LocalDatabase.keepAnswer("other_slot", short);
+
+      assert.deepStrictEqual(LocalDatabase.answerEntries(), [
+        ["other_slot", short],
+      ]);
+    });
+
+    it("leaves out an answer whose key is too long beside the ones before it", () => {
+      const first = {count: 1, key: "x".repeat(100_000)};
+      const second = {count: 2, key: "y".repeat(100_000)};
+
+      LocalDatabase.keepAnswer("my_slot", first);
+      LocalDatabase.keepAnswer("other_slot", second);
+
+      assert.deepStrictEqual(LocalDatabase.answerEntries(), [
+        ["my_slot", first],
+      ]);
+    });
+  });
+
+  describe("restoreAnswers() and mountAnswers()", () => {
+    it("leave the answers kept until the mount", () => {
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+
+      LocalDatabase.restoreAnswers([["other_slot", {count: 2, key: "b"}]]);
+
+      assert.deepStrictEqual(LocalDatabase.keptAnswer("my_slot"), {
+        count: 1,
+        key: "a",
+      });
+
+      assert.isNull(LocalDatabase.keptAnswer("other_slot"));
+    });
+
+    it("replace the answers kept at the mount", () => {
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+
+      LocalDatabase.restoreAnswers([["other_slot", {count: 2, key: "b"}]]);
+      LocalDatabase.mountAnswers();
+
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+
+      assert.deepStrictEqual(LocalDatabase.keptAnswer("other_slot"), {
+        count: 2,
+        key: "b",
+      });
+    });
+
+    it("keep the answers of the page mounted after it", () => {
+      LocalDatabase.restoreAnswers([["my_slot", {count: 1, key: "a"}]]);
+      LocalDatabase.mountAnswers();
+      LocalDatabase.keepAnswer("my_slot", {count: 2, key: "b"});
+
+      assert.deepStrictEqual(LocalDatabase.answerEntries(), [
+        ["my_slot", {count: 2, key: "b"}],
+      ]);
+    });
+
+    it("drop the answers kept at a mount nothing was restored for", () => {
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+
+      LocalDatabase.mountAnswers();
+
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+    });
+  });
+
+  describe("queryOwnIds()", () => {
+    const KEY = "my_key";
+
+    const pending = (seq = null) => {
+      const batch = new Batch("cid");
+
+      batch.append({id: "t1", op: "delete", stamp: 1, type: "MyApp.Task"});
+      batch.seq = seq;
+      Overlay.push(batch);
+
+      return batch;
+    };
+
+    const ownIds = () => [...LocalDatabase.queryOwnIds(KEY)];
+
+    const own = (ids, batch) => new Map(ids.map((id) => [id, [batch]]));
+
+    beforeEach(() => {
+      LocalDatabase.readyQuery(KEY, ["t1"], null);
+    });
+
+    it("answers none for a query this tab knows nothing of", () => {
+      assert.equal(LocalDatabase.queryOwnIds("other_key").size, 0);
+    });
+
+    it("answers the ids a pending batch changed", () => {
+      LocalDatabase.noteOwnRows(KEY, own(["t1", "t2"], pending()));
+
+      assert.deepStrictEqual(ownIds(), ["t1", "t2"]);
+    });
+
+    it("answers the ids a confirmed batch changed", () => {
+      const batch = pending(4);
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], batch));
+
+      Overlay.promote(batch, {}, {});
+
+      assert.deepStrictEqual(ownIds(), ["t1"]);
+    });
+
+    it("answers no ids a batch let go of unconfirmed changed", () => {
+      const batch = pending(4);
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], batch));
+
+      Overlay.remove(batch);
+
+      assert.deepStrictEqual(ownIds(), []);
+    });
+
+    it("answers an id while one of the batches that changed it stands", () => {
+      const refused = pending(5);
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], pending(4)));
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], refused));
+
+      Overlay.remove(refused);
+
+      assert.deepStrictEqual(ownIds(), ["t1"]);
+    });
+
+    it("answers an id while the newer of the batches that changed it stands", () => {
+      const first = pending(4);
+      const second = pending(5);
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], first));
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], second));
+
+      Overlay.remove(first);
+      assert.deepStrictEqual(ownIds(), ["t1"]);
+
+      Overlay.remove(second);
+      assert.deepStrictEqual(ownIds(), []);
+    });
+
+    it("answers no ids the query was read with the batch of", () => {
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], pending(4)));
+
+      LocalDatabase.readyQuery(KEY, ["t1"], 4);
+
+      assert.deepStrictEqual(ownIds(), []);
+    });
+
+    it("keeps the ids of a batch numbered above the one the query was read with", () => {
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], pending(5)));
+
+      LocalDatabase.readyQuery(KEY, ["t1"], 4);
+
+      assert.deepStrictEqual(ownIds(), ["t1"]);
+    });
+
+    it("keeps the ids of a batch not numbered yet", () => {
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], pending()));
+
+      LocalDatabase.readyQuery(KEY, ["t1"], 4);
+
+      assert.deepStrictEqual(ownIds(), ["t1"]);
+    });
+
+    it("keeps the ids when the query is carried again", () => {
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], pending()));
+
+      LocalDatabase.carryQueries({[KEY]: ["t1"]});
+
+      assert.deepStrictEqual(ownIds(), ["t1"]);
+    });
+  });
+
+  describe("queryOwnBatches()", () => {
+    const KEY = "my_key";
+
+    const pending = () => {
+      const batch = new Batch("cid");
+
+      batch.append({id: "t1", op: "delete", stamp: 1, type: "MyApp.Task"});
+      Overlay.push(batch);
+
+      return batch;
+    };
+
+    beforeEach(() => {
+      LocalDatabase.readyQuery(KEY, ["t1"], null);
+    });
+
+    it("answers none for a query this tab knows nothing of", () => {
+      assert.deepStrictEqual(LocalDatabase.queryOwnBatches("other_key"), []);
+    });
+
+    it("answers each batch the rows were told with, and one that changed no row", () => {
+      const first = pending();
+      const second = pending();
+
+      LocalDatabase.noteOwnRows(KEY, new Map([["t1", [second]]]), [first]);
+      LocalDatabase.noteOwnRows(KEY, new Map(), [first, second]);
+
+      const batches = LocalDatabase.queryOwnBatches(KEY);
+
+      assert.lengthOf(batches, 2);
+      assert.strictEqual(batches[0], first);
+      assert.strictEqual(batches[1], second);
+    });
+
+    it("keeps a confirmed batch and leaves out one let go of unconfirmed", () => {
+      const confirmed = pending();
+      const refused = pending();
+
+      LocalDatabase.noteOwnRows(KEY, new Map(), [confirmed, refused]);
+
+      Overlay.promote(confirmed, {}, {});
+      Overlay.remove(refused);
+
+      const batches = LocalDatabase.queryOwnBatches(KEY);
+
+      assert.lengthOf(batches, 1);
+      assert.strictEqual(batches[0], confirmed);
+    });
+
+    it("keeps only the batches the query wasn't read with", () => {
+      const read = pending();
+      read.seq = 4;
+
+      const unread = pending();
+      unread.seq = 5;
+
+      LocalDatabase.noteOwnRows(KEY, new Map(), [read, unread]);
+      LocalDatabase.readyQuery(KEY, ["t1"], 4);
+
+      const batches = LocalDatabase.queryOwnBatches(KEY);
+
+      assert.lengthOf(batches, 1);
+      assert.strictEqual(batches[0], unread);
+    });
+
+    it("keeps the batches when the query is carried again", () => {
+      const batch = pending();
+      LocalDatabase.noteOwnRows(KEY, new Map(), [batch]);
+
+      LocalDatabase.carryQueries({[KEY]: ["t1"]});
+
+      const batches = LocalDatabase.queryOwnBatches(KEY);
+
+      assert.lengthOf(batches, 1);
+      assert.strictEqual(batches[0], batch);
+    });
+  });
+
+  describe("wasTypeSynced()", () => {
+    afterEach(() => {
+      delete globalThis.Hologram.sync;
+      LocalDatabase.reset();
+    });
+
+    it("is false for a type not marked", () => {
+      LocalDatabase.markTypesSynced(["MyApp.Note"]);
+
+      assert.isFalse(LocalDatabase.wasTypeSynced("MyApp.Task"));
+    });
+
+    it("is true for a type marked before a refill", () => {
+      LocalDatabase.markTypesSynced(["MyApp.Task"]);
+      LocalDatabase.beginRefill();
+
+      assert.isTrue(LocalDatabase.wasTypeSynced("MyApp.Task"));
+      assert.isFalse(LocalDatabase.isTypeSynced("MyApp.Task"));
+    });
+
+    it("is true for every type once all are marked", () => {
+      LocalDatabase.markAllSynced();
+
+      assert.isTrue(LocalDatabase.wasTypeSynced("MyApp.Task"));
+    });
+
+    it("is false for a lazy type", () => {
+      globalThis.Hologram.sync = {lazyTypes: ["MyApp.Task"], model: {}};
+      LocalDatabase.markAllSynced();
+
+      assert.isFalse(LocalDatabase.wasTypeSynced("MyApp.Task"));
+    });
+  });
+
+  describe("readyQuery()", () => {
+    it("marks the query ready with the ids answering it, over the ones it was carried with", () => {
+      LocalDatabase.carryQueries({my_key: ["r1"]});
+
+      LocalDatabase.readyQuery("my_key", ["r2", "r1"], 3);
+
+      assert.equal(LocalDatabase.queryState("my_key"), "ready");
+      assert.deepStrictEqual(LocalDatabase.queryRootIds("my_key"), [
+        "r2",
+        "r1",
+      ]);
+    });
+  });
+
+  describe("isQueryAnswered()", () => {
+    it("is true for a carried query and a ready one", () => {
+      LocalDatabase.carryQueries({a: ["t1"]});
+      LocalDatabase.readyQuery("b", [], null);
+
+      assert.isTrue(LocalDatabase.isQueryAnswered("a"));
+      assert.isTrue(LocalDatabase.isQueryAnswered("b"));
+    });
+
+    it("is false for a stale query and an unknown one", () => {
+      LocalDatabase.readyQuery("a", [], null);
+      LocalDatabase.staleQuery("a");
+
+      assert.isFalse(LocalDatabase.isQueryAnswered("a"));
+      assert.isFalse(LocalDatabase.isQueryAnswered("b"));
+    });
+  });
+
+  describe("ownBasis()", () => {
+    it("gives what was noted for the query's answer", () => {
+      LocalDatabase.readyQuery("a", [], null);
+      LocalDatabase.noteOwnBasis("a", [1]);
+
+      assert.deepStrictEqual(LocalDatabase.ownBasis("a"), [1]);
+    });
+
+    it("is null once another answer comes, and for a query with none noted", () => {
+      LocalDatabase.readyQuery("a", [], null);
+      LocalDatabase.noteOwnBasis("a", [1]);
+      LocalDatabase.readyQuery("a", [], null);
+
+      assert.isNull(LocalDatabase.ownBasis("a"));
+      assert.isNull(LocalDatabase.ownBasis("b"));
+    });
+  });
+
+  describe("changes()", () => {
+    const TYPE = "MyApp.Thing";
+
+    beforeEach(() => {
+      LocalDatabase.putRow(TYPE, {id: "x"});
+      LocalDatabase.addFact(TYPE, "r", "x", "y");
+    });
+
+    for (const [what, change, isDone] of [
+      [
+        "a row is filed",
+        () => LocalDatabase.putRow(TYPE, {id: "z"}),
+        () => LocalDatabase.baseRow(TYPE, "z") !== null,
+      ],
+      [
+        "a row goes",
+        () => LocalDatabase.deleteRow(TYPE, "x"),
+        () => LocalDatabase.baseRow(TYPE, "x") === null,
+      ],
+      [
+        "a pair is filed",
+        () => LocalDatabase.addFact(TYPE, "r", "x", "z"),
+        () => LocalDatabase.baseTargetIds(TYPE, "r", "x").has("z"),
+      ],
+      [
+        "a pair goes",
+        () => LocalDatabase.deleteFact(TYPE, "r", "x", "y"),
+        () => LocalDatabase.baseTargetIds(TYPE, "r", "x").size === 0,
+      ],
+      [
+        "a set is filed",
+        () => LocalDatabase.replaceFacts(TYPE, "r", "x", []),
+        () => LocalDatabase.baseTargetIds(TYPE, "r", "x").size === 0,
+      ],
+      [
+        "everything goes",
+        () => LocalDatabase.reset(),
+        () => LocalDatabase.baseRow(TYPE, "x") === null,
+      ],
+    ]) {
+      it(`moves when ${what}`, () => {
+        assert.isFalse(isDone());
+
+        const before = LocalDatabase.changes();
+
+        assert.equal(LocalDatabase.changes(), before);
+
+        change();
+
+        assert.isTrue(isDone());
+        assert.notEqual(LocalDatabase.changes(), before);
+      });
+    }
+  });
+
+  describe("uncoveredBatches()", () => {
+    const pending = (seq) => {
+      const batch = new Batch("cid");
+
+      batch.append({id: "t1", op: "delete", stamp: 1, type: "MyApp.Task"});
+      batch.seq = seq;
+      Overlay.push(batch);
+
+      return batch;
+    };
+
+    it("answers the batches the query wasn't read with", () => {
+      pending(3);
+      const higher = pending(4);
+      const unnumbered = pending(null);
+
+      LocalDatabase.readyQuery("my_key", [], 3);
+
+      const batches = LocalDatabase.uncoveredBatches("my_key", ["MyApp.Task"]);
+
+      assert.lengthOf(batches, 2);
+      assert.strictEqual(batches[0], higher);
+      assert.strictEqual(batches[1], unnumbered);
+    });
+
+    it("answers every batch of a carried query", () => {
+      const batch = pending(1);
+
+      LocalDatabase.carryQueries({my_key: []});
+
+      const batches = LocalDatabase.uncoveredBatches("my_key", ["MyApp.Task"]);
+
+      assert.lengthOf(batches, 1);
+      assert.strictEqual(batches[0], batch);
+    });
+
+    it("leaves out the batches writing other types", () => {
+      pending(1);
+
+      LocalDatabase.carryQueries({my_key: []});
+
+      assert.deepStrictEqual(
+        LocalDatabase.uncoveredBatches("my_key", ["MyApp.Note"]),
+        [],
+      );
+    });
+  });
+
+  describe("queryAppliedSeq()", () => {
+    it("answers the number the query was read with", () => {
+      LocalDatabase.readyQuery("a", ["r1"], 4);
+
+      assert.equal(LocalDatabase.queryAppliedSeq("a"), 4);
+    });
+
+    it("answers null for a carried query, and for one this tab knows nothing of", () => {
+      LocalDatabase.carryQueries({a: ["r1"]});
+
+      assert.isNull(LocalDatabase.queryAppliedSeq("a"));
+      assert.isNull(LocalDatabase.queryAppliedSeq("b"));
+    });
+  });
+
+  describe("queryRootIds()", () => {
+    it("answers the ids of the rows a carried query was answered with, in order", () => {
+      LocalDatabase.carryQueries({'{"a":1}': ["r2", "r1"]});
+
+      assert.deepStrictEqual(LocalDatabase.queryRootIds('{"a":1}'), [
+        "r2",
+        "r1",
+      ]);
+    });
+
+    it("answers null for a carried count", () => {
+      LocalDatabase.carryQueries({'{"a":1}': null});
+
+      assert.isNull(LocalDatabase.queryRootIds('{"a":1}'));
+    });
+
+    it("answers null for a query this tab knows nothing of", () => {
+      assert.isNull(LocalDatabase.queryRootIds('{"a":1}'));
+    });
+  });
+
+  describe("queryState()", () => {
+    it("answers null for a query this tab knows nothing of", () => {
+      assert.isNull(LocalDatabase.queryState('{"a":1}'));
+    });
+  });
+
   describe("countsLocally()", () => {
     const NOTE = "MyApp.Note";
     const TASK = "MyApp.Task";
@@ -375,6 +1224,203 @@ describe("LocalDatabase", () => {
     });
   });
 
+  // The client holds only the rows of a lazy type its queries loaded, so no marker makes one whole.
+  describe("a lazy type", () => {
+    const NOTE = "MyApp.Note";
+    const PRODUCT = "MyApp.Product";
+    const SHOP = "MyApp.Shop";
+
+    beforeEach(() => {
+      globalThis.Hologram.sync = {
+        lazyTypes: [PRODUCT],
+        model: {
+          [NOTE]: {
+            attributes: {id: "id", shop_id: "id"},
+            relationships: {},
+            serverOnly: [],
+          },
+          [PRODUCT]: {
+            attributes: {id: "id"},
+            relationships: {},
+            serverOnly: [],
+          },
+          [SHOP]: {
+            attributes: {id: "id"},
+            relationships: {
+              notes: {toMany: true, type: NOTE},
+              products: {toMany: true, type: PRODUCT},
+            },
+            serverOnly: [],
+          },
+        },
+      };
+
+      Model.reset();
+    });
+
+    afterEach(() => {
+      delete globalThis.Hologram.sync;
+      Model.reset();
+    });
+
+    it("isLazyType() answers whether the bundle declares the type lazy", () => {
+      assert.isTrue(LocalDatabase.isLazyType(PRODUCT));
+      assert.isFalse(LocalDatabase.isLazyType(NOTE));
+    });
+
+    it("isLazyType() answers false for a bundle with no list", () => {
+      delete globalThis.Hologram.sync.lazyTypes;
+
+      assert.isFalse(LocalDatabase.isLazyType(PRODUCT));
+    });
+
+    it("hasLazyTypes() answers whether the bundle declares any type lazy", () => {
+      assert.isTrue(LocalDatabase.hasLazyTypes());
+
+      globalThis.Hologram.sync.lazyTypes = [];
+
+      assert.isFalse(LocalDatabase.hasLazyTypes());
+    });
+
+    it("lazyTypes() answers the types the bundle declares lazy", () => {
+      assert.deepStrictEqual(LocalDatabase.lazyTypes(), [PRODUCT]);
+
+      delete globalThis.Hologram.sync.lazyTypes;
+
+      assert.deepStrictEqual(LocalDatabase.lazyTypes(), []);
+    });
+
+    it("declaresLazyTypes() compares the given types in any order", () => {
+      globalThis.Hologram.sync.lazyTypes = [PRODUCT, NOTE];
+
+      assert.isTrue(LocalDatabase.declaresLazyTypes([NOTE, PRODUCT]));
+      assert.isFalse(LocalDatabase.declaresLazyTypes([PRODUCT]));
+      assert.isFalse(LocalDatabase.declaresLazyTypes([PRODUCT, "MyApp.Other"]));
+    });
+
+    it("markAllSynced() keeps a carried lazy row and sweeps an eager one", () => {
+      LocalDatabase.putRow(PRODUCT, {id: "p1"});
+      LocalDatabase.putRow(NOTE, {id: "n1"});
+      LocalDatabase.markCarried(PRODUCT, "p1");
+      LocalDatabase.markCarried(NOTE, "n1");
+
+      LocalDatabase.markAllSynced();
+
+      assert.isNotNull(LocalDatabase.getRow(PRODUCT, "p1"));
+      assert.isNull(LocalDatabase.getRow(NOTE, "n1"));
+      assert.deepEqual(LocalDatabase.carriedEntries(), [[PRODUCT, "p1"]]);
+    });
+
+    it("markAllSynced() keeps a lazy row an answer filed during the fill carried", () => {
+      LocalDatabase.putRow(PRODUCT, {id: "p1"});
+      LocalDatabase.putRow(NOTE, {id: "n1"});
+      LocalDatabase.markPromoted(PRODUCT, "p1", 3);
+      LocalDatabase.markPromoted(NOTE, "n1", 3);
+
+      LocalDatabase.markAllSynced();
+
+      assert.isNotNull(LocalDatabase.getRow(PRODUCT, "p1"));
+      assert.isNotNull(LocalDatabase.getRow(NOTE, "n1"));
+      assert.deepEqual(LocalDatabase.carriedLazyRows(), [[PRODUCT, "p1"]]);
+      assert.deepEqual(LocalDatabase.carriedEntries(), [[PRODUCT, "p1"]]);
+    });
+
+    it("markTypesSynced() neither marks a lazy type nor sweeps its carried rows", () => {
+      LocalDatabase.putRow(PRODUCT, {id: "p1"});
+      LocalDatabase.markCarried(PRODUCT, "p1");
+
+      LocalDatabase.markTypesSynced([PRODUCT]);
+
+      assert.isNotNull(LocalDatabase.getRow(PRODUCT, "p1"));
+      assert.deepEqual(LocalDatabase.carriedEntries(), [[PRODUCT, "p1"]]);
+      assert.deepEqual(LocalDatabase.syncedState().types, []);
+    });
+
+    it("isTypeSynced() answers false once everything is marked", () => {
+      LocalDatabase.markAllSynced();
+
+      assert.isFalse(LocalDatabase.isTypeSynced(PRODUCT));
+      assert.isTrue(LocalDatabase.isTypeSynced(NOTE));
+    });
+
+    it("countsLocally() answers false for a count reading it once everything is marked", () => {
+      LocalDatabase.syncCountTypes = {"a/count/": [NOTE, PRODUCT]};
+
+      LocalDatabase.markAllSynced();
+
+      assert.isFalse(LocalDatabase.countsLocally("a/count/"));
+    });
+
+    // A snapshot of an earlier build can hold a count with no types, which may read a lazy type.
+    it("countsLocally() answers false for a count with no types once everything is marked", () => {
+      LocalDatabase.markAllSynced();
+
+      assert.isFalse(LocalDatabase.countsLocally("a/count/"));
+    });
+
+    it("carryCounts() keeps a count reading it once everything is marked", () => {
+      LocalDatabase.markAllSynced();
+
+      LocalDatabase.carryCounts({"a/count/": 3}, {"a/count/": [PRODUCT]});
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 3});
+    });
+
+    it("restoreCountEntries() files a count reading it that the client counted before a refill", () => {
+      LocalDatabase.markAllSynced();
+      LocalDatabase.beginRefill();
+
+      LocalDatabase.restoreCountEntries([["a/count/", 3, [PRODUCT]]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 3});
+    });
+
+    it("restoreCountEntries() files a count saved with no types that the client counted before a refill", () => {
+      LocalDatabase.markAllSynced();
+      LocalDatabase.beginRefill();
+
+      LocalDatabase.restoreCountEntries([["a/count/", 3, null]]);
+
+      assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 3});
+    });
+
+    describe("withoutStoredTypes()", () => {
+      const records = () => [
+        {facts: {}, id: "p1", row: {id: "p1"}, type: PRODUCT},
+        {facts: {}, id: "n1", row: {id: "n1"}, type: NOTE},
+        {
+          facts: {notes: ["n1"], products: ["p1"]},
+          id: "s1",
+          row: {id: "s1"},
+          type: SHOP,
+        },
+      ];
+
+      it("takes away the rows of the given types and the pairs naming them", () => {
+        const [, note] = records();
+
+        const shop = {
+          facts: {notes: ["n1"]},
+          id: "s1",
+          row: {id: "s1"},
+          type: SHOP,
+        };
+
+        assert.deepStrictEqual(
+          LocalDatabase.withoutStoredTypes(records(), new Set([PRODUCT])),
+          {kept: [note, shop], removed: [[PRODUCT, "p1"]], rewritten: [shop]},
+        );
+      });
+
+      it("keeps every record when no type is given", () => {
+        assert.deepStrictEqual(
+          LocalDatabase.withoutStoredTypes(records(), new Set()),
+          {kept: records(), removed: [], rewritten: []},
+        );
+      });
+    });
+  });
+
   describe("countEntries()", () => {
     const TASK = "MyApp.Task";
 
@@ -403,6 +1449,44 @@ describe("LocalDatabase", () => {
       LocalDatabase.markTypesSynced([TASK]);
 
       assert.deepStrictEqual(LocalDatabase.countEntries(["a/count/"]), []);
+    });
+
+    describe("in a bundle that declares a lazy type", () => {
+      let originalSync;
+
+      beforeEach(() => {
+        originalSync = globalThis.Hologram.sync;
+        globalThis.Hologram.sync = {...originalSync, lazyTypes: [TASK]};
+      });
+
+      afterEach(() => {
+        globalThis.Hologram.sync = originalSync;
+      });
+
+      // It comes back as its field's last answer, which is never ready.
+      it("leaves out a count reading it", () => {
+        LocalDatabase.carryCounts(
+          {"a/count/": 3, "b/count/": 4},
+          {"a/count/": [TASK], "b/count/": ["MyApp.Project"]},
+        );
+
+        assert.deepStrictEqual(LocalDatabase.syncCounts, {
+          "a/count/": 3,
+          "b/count/": 4,
+        });
+
+        assert.deepStrictEqual(
+          LocalDatabase.countEntries(["a/count/", "b/count/"]),
+          [["b/count/", 4, ["MyApp.Project"]]],
+        );
+      });
+
+      it("leaves out a count with no types, which may read it", () => {
+        LocalDatabase.carryCounts({"a/count/": 3}, {});
+        assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 3});
+
+        assert.deepStrictEqual(LocalDatabase.countEntries(["a/count/"]), []);
+      });
     });
 
     it("stops before the keys hold too much text for a snapshot", () => {
@@ -564,6 +1648,28 @@ describe("LocalDatabase", () => {
       assert.deepStrictEqual(LocalDatabase.syncCountTypes, {});
       assert.isFalse(LocalDatabase.isAllSynced());
       assert.isFalse(LocalDatabase.isTypeSynced(TASK));
+    });
+
+    it("keeps the live counts", () => {
+      LocalDatabase.putLiveCount("my_key", 3);
+
+      LocalDatabase.beginRefill();
+
+      assert.equal(LocalDatabase.liveCount("my_key"), 3);
+    });
+
+    // The rows the render carried stay held, so they still answer its queries.
+    it("keeps the queries a page carried", () => {
+      LocalDatabase.carryQueries({'{"a":1}': ["t2", "t1"]});
+
+      LocalDatabase.beginRefill();
+
+      assert.equal(LocalDatabase.queryState('{"a":1}'), "carried");
+
+      assert.deepStrictEqual(LocalDatabase.queryRootIds('{"a":1}'), [
+        "t2",
+        "t1",
+      ]);
     });
 
     it("keeps a count the client can't count yet", () => {
@@ -1842,6 +2948,113 @@ describe("LocalDatabase", () => {
         assert.deepStrictEqual(tasks(), ["t1"]);
       });
 
+      // The page's node can have run the code the rebuild repairs, so its point says nothing.
+      describe("by being of a later rebuild", () => {
+        const restoreOf = (rebuildSeq, seq = "12") =>
+          LocalDatabase.restore(
+            [stored()],
+            12,
+            `${place(seq)}${rebuildSeq}`,
+            true,
+            "log-1",
+          );
+
+        const name = () => LocalDatabase.baseRow(PROJECT, "p1").name;
+
+        for (const seq of ["90", "100"]) {
+          it(`puts the stored row over the page's, with the place's seq at ${seq} and the point at 100`, () => {
+            carry();
+            LocalDatabase.noteCarriedPoint("100", "log-1", 1);
+            restoreOf(".2", seq);
+
+            assert.deepStrictEqual(
+              LocalDatabase.baseRow(PROJECT, "p1"),
+              stored().row,
+            );
+            assert.deepStrictEqual(tasks(), ["t1", "t2"]);
+            assert.deepStrictEqual(LocalDatabase.carriedEntries(), []);
+          });
+        }
+
+        it("compares the rebuilds as numbers", () => {
+          carry();
+          LocalDatabase.noteCarriedPoint("100", "log-1", 9);
+          restoreOf(".10");
+
+          assert.equal(name(), "Website v2");
+        });
+
+        for (const [title, pageSeq, storeSeq] of [
+          ["the same", 2, ".2"],
+          ["an earlier", 3, ".2"],
+          ["no", 0, ""],
+        ]) {
+          it(`goes by the points for a store of ${title} rebuild`, () => {
+            carry();
+            LocalDatabase.noteCarriedPoint("100", "log-1", pageSeq);
+            restoreOf(storeSeq);
+
+            assert.equal(name(), "Website");
+          });
+
+          it(`takes a store past the point and of ${title} rebuild`, () => {
+            carry();
+            LocalDatabase.noteCarriedPoint("10", "log-1", pageSeq);
+            restoreOf(storeSeq);
+
+            assert.equal(name(), "Website v2");
+          });
+        }
+
+        it("reads a page naming no rebuild as of none", () => {
+          carry();
+          LocalDatabase.noteCarriedPoint("100", "log-1");
+          restoreOf(".1");
+
+          assert.equal(name(), "Website v2");
+        });
+
+        it("reads a store naming no rebuild as of none", () => {
+          carry();
+          LocalDatabase.noteCarriedPoint("100", "log-1", 1);
+          restoreOf("");
+
+          assert.equal(name(), "Website");
+        });
+
+        // The lowest seq need not come with the lowest point.
+        for (const seqs of [
+          [1, 2],
+          [2, 1],
+        ]) {
+          it(`judges the pages noted by the lowest rebuild, noted as ${seqs}`, () => {
+            carry();
+            LocalDatabase.noteCarriedPoint("100", "log-1", seqs[0]);
+            LocalDatabase.noteCarriedPoint("200", "log-1", seqs[1]);
+            restoreOf(".2");
+
+            assert.equal(name(), "Website v2");
+          });
+        }
+
+        for (const [title, clear] of [
+          ["a reset", () => LocalDatabase.reset()],
+          ["a restore", () => restoreOf(".2")],
+        ]) {
+          it(`isn't judged by a page noted before ${title}`, () => {
+            LocalDatabase.noteCarriedPoint("100", "log-1", 1);
+            clear();
+            LocalDatabase.deleteRow(PROJECT, "p1");
+
+            carry();
+            LocalDatabase.noteCarriedPoint("100", "log-1", 2);
+            restoreOf(".2");
+
+            assert.equal(name(), "Website");
+          });
+        }
+      });
+
       // The log was replaced after the page's render, and another tab stored rows of the new one.
       // Its places start over, so the stored one is below the page's point and the row isn't sent
       // again.
@@ -2104,6 +3317,24 @@ describe("LocalDatabase", () => {
         });
       }
     });
+  });
+
+  describe("rebuildSeqOf()", () => {
+    it("reads the seventh field", () => {
+      assert.equal(LocalDatabase.rebuildSeqOf(`${place("12")}.34`), 34);
+    });
+
+    for (const [name, cursor] of [
+      ["no place", null],
+      ["a cursor naming no rebuild", place("12")],
+      ["a seventh field that's empty", `${place("12")}.`],
+      ["a seventh field that isn't digits", `${place("12")}.3a`],
+      ["a cursor that isn't a string", 12],
+    ]) {
+      it(`answers 0 for ${name}`, () => {
+        assert.equal(LocalDatabase.rebuildSeqOf(cursor), 0);
+      });
+    }
   });
 
   describe("syncedState()", () => {
@@ -3608,6 +4839,31 @@ describe("LocalDatabase", () => {
   });
 
   describe("reset()", () => {
+    it("drops the answers kept for derived fields", () => {
+      LocalDatabase.keepAnswer("my_slot", {count: 1, key: "a"});
+
+      LocalDatabase.reset();
+
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+    });
+
+    it("drops the answers of a page being restored", () => {
+      LocalDatabase.restoreAnswers([["my_slot", {count: 1, key: "a"}]]);
+
+      LocalDatabase.reset();
+      LocalDatabase.mountAnswers();
+
+      assert.isNull(LocalDatabase.keptAnswer("my_slot"));
+    });
+
+    it("drops the queries a page carried", () => {
+      LocalDatabase.carryQueries({'{"a":1}': []});
+
+      LocalDatabase.reset();
+
+      assert.isNull(LocalDatabase.queryState('{"a":1}'));
+    });
+
     it("drops the rows, the facts, the completeness marks and what a page carried", () => {
       LocalDatabase.putRow("MyApp.Task", {id: "t1", title: "Draft copy"});
       LocalDatabase.addFact("MyApp.Project", "tasks", "p1", "t1");

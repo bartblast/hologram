@@ -8,6 +8,7 @@ defmodule Hologram.Auth.RoleGrantTest do
   alias Hologram.Entity.Validator
   alias Hologram.MisuseError
   alias Hologram.Test.Fixtures.Compiler.ImplReach
+  alias Hologram.Test.Fixtures.Compiler.QueryChains
   alias Hologram.Test.Fixtures.Entity
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module14
@@ -44,6 +45,7 @@ defmodule Hologram.Auth.RoleGrantTest do
                     ImplReach.Entity7,
                     ImplReach.Entity8,
                     ImplReach.Entity9,
+                    QueryChains.Module3,
                     Entity.Module1,
                     Entity.Module10,
                     Entity.Module11,
@@ -100,12 +102,18 @@ defmodule Hologram.Auth.RoleGrantTest do
                     Entity.Module58,
                     Entity.Module59,
                     Entity.Module6,
+                    Entity.Module60,
+                    Entity.Module61,
+                    Entity.Module62,
                     Entity.Module7,
                     Entity.Module8,
                     Entity.Module9,
                     Job.Module1,
                     Job.Module2,
                     Job.Module3,
+                    Job.Module4,
+                    Job.Module5,
+                    Job.Module6,
                     CompileHologram.Module12,
                     Mutation.Module1,
                     Mutation.Module2,
@@ -176,6 +184,8 @@ defmodule Hologram.Auth.RoleGrantTest do
                     Policy.Module62,
                     Policy.Module63,
                     Policy.Module64,
+                    Policy.Module65,
+                    Policy.Module66,
                     Policy.Module7,
                     Policy.Module8,
                     Policy.Module9,

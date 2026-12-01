@@ -20,6 +20,16 @@ export default class Overlay {
   // so the order their effects stack.
   static #batches = [];
 
+  // The batches holding a write of any of the given types, in the order they were made - a write whose
+  // frame has come back included, as for namesType/1.
+  static batchesOf(types) {
+    const read = new Set(types);
+
+    return Overlay.#batches.filter((batch) =>
+      batch.writes.some((write) => read.has(write.type)),
+    );
+  }
+
   // Whether any pending write names this row - "applied" for as long as one does, "confirmed" once
   // none does. A row never reads as rejected: a refused batch is dropped, and what is left is the
   // server's row.
@@ -93,6 +103,24 @@ export default class Overlay {
     }
 
     return targetIds;
+  }
+
+  // What the pending batches holding a write of any of the given types fold over the rows, as a list
+  // that stays equal, value by value, while they fold the same. An action that takes writes back and
+  // makes others can leave as many, so the last one is in it.
+  static foldedOf(types) {
+    return Overlay.batchesOf(types).flatMap((batch) => [
+      batch,
+      batch.seq,
+      batch.writes.length,
+      batch.writes.at(-1),
+      batch.landed.size,
+    ]);
+  }
+
+  // Whether the given batch is pending and folded over the rows.
+  static holds(batch) {
+    return Overlay.#batches.includes(batch);
   }
 
   // Whether any pending batch has anything to say about this row - which INCLUDES a write whose
@@ -194,6 +222,8 @@ export default class Overlay {
       }
     });
 
+    batch.promoted = true;
+
     Overlay.remove(batch);
   }
 
@@ -234,6 +264,21 @@ export default class Overlay {
   // what this client has written and not yet sent is not the server's to take away.
   static reset() {
     Overlay.#batches = [];
+  }
+
+  // Answers the given function run with the given batches' writes folded over nothing, so it reads the
+  // rows as they stand without them. The function must not write or wait for anything.
+  static without(batches, fun) {
+    const held = Overlay.#batches;
+    const left = new Set(batches);
+
+    Overlay.#batches = held.filter((batch) => !left.has(batch));
+
+    try {
+      return fun();
+    } finally {
+      Overlay.#batches = held;
+    }
   }
 
   // What the server kept where this write lost, written into the base as the answer lands.
@@ -351,7 +396,7 @@ export default class Overlay {
       // to keep the row - so it keeps standing here too, rather than being gone until an answer
       // says it never went.
       case "delete":
-        return Overlay.#deleteWins(row, write) ? null : row;
+        return Overlay.#deleteWins(type, row, write) ? null : row;
 
       // A row the client no longer holds cannot be updated onto anything - the write still ships,
       // and the server answers for it against the row it has.
@@ -369,8 +414,10 @@ export default class Overlay {
   // server's pair is nil: it is the moment the row reaches the server, which has not happened
   // yet, and the server's own row brings it.
   // Every settable field takes that stamp as its revision, which is what the server's insert does
-  // with the same number. A job's framework attributes aren't in the write, so the ones with a
+  // with the same number. A job's framework fields aren't in the write, so the ones with a
   // default take it here: an absent attempt would box to nil, which compares above every number.
+  // Who the job runs as is the current user, whose batches are the only ones folded. The server
+  // decides it for itself.
   //
   // Reached only while the base holds no such row - once one is there, it is the server's own
   // copy and stands on its own.
@@ -385,6 +432,7 @@ export default class Overlay {
       {id: write.id},
       Overlay.#frameworkDefaults(type),
       write.data,
+      Model.jobActor(type, LocalDatabase.actorEntityId),
       {
         created_at: timestamp,
         server_created_at: null,
@@ -402,16 +450,23 @@ export default class Overlay {
   // Whether a delete still stands against the base - the mirror of the server's rule for one,
   // which takes the row only when the write wins against EVERY revision it holds. One column
   // moved past the stamp is enough to keep the whole row, because a delete is a claim about all
-  // of them at once.
+  // of them at once. A job's framework fields don't count, since no app code can write them and so
+  // there's no edit to keep.
   //
   // A row holding no revisions has nothing that could have moved, and a row that is already gone
   // has nothing to keep - both answer that the delete stands.
-  static #deleteWins(row, write) {
-    return (
-      row === null ||
-      Object.keys(row["$revisions"] ?? {}).every((field) =>
-        Overlay.#wins(row, write, field),
-      )
+  static #deleteWins(type, row, write) {
+    if (row === null) {
+      return true;
+    }
+
+    const frameworkFields = Model.isEntityType(type)
+      ? Model.entry(type).frameworkFields
+      : [];
+
+    return Object.keys(row["$revisions"] ?? {}).every(
+      (field) =>
+        frameworkFields.includes(field) || Overlay.#wins(row, write, field),
     );
   }
 
@@ -456,12 +511,12 @@ export default class Overlay {
     return sourceIds;
   }
 
-  // The defaults of the given type's framework attributes, as a row spells them.
+  // The defaults of the given type's framework fields, as a row spells them.
   static #frameworkDefaults(type) {
     const entry = Model.entry(type);
 
     return Object.fromEntries(
-      entry.frameworkAttributes
+      entry.frameworkFields
         .filter((name) => Object.hasOwn(entry.defaults, name))
         .map((name) => [
           name,

@@ -4272,6 +4272,7 @@ describe("Hologram", () => {
         const carriedCounts = [["App.Page/total/", 42, ["App.Task"]]];
 
         Hologram.dataLayer = {
+          pageAnswers: () => [],
           pageCounts: () => carriedCounts,
           saved: async () => null,
           stopped: () => false,
@@ -4286,6 +4287,35 @@ describe("Hologram", () => {
         const snapshot = serializeStub.firstCall.args[0];
 
         assert.deepStrictEqual(snapshot.carriedCounts, carriedCounts);
+      });
+
+      it("holds the answers the data layer says the page is showing", async () => {
+        const lazyAnswers = [["c1/App.Page/total", {count: 42, key: "{}"}]];
+
+        Hologram.dataLayer = {
+          pageAnswers: () => lazyAnswers,
+          pageCounts: () => [],
+          saved: async () => null,
+          stopped: () => false,
+        };
+
+        try {
+          await Hologram.loadNewPage("/target", payloadFor("new"));
+        } finally {
+          Hologram.dataLayer = null;
+        }
+
+        const snapshot = serializeStub.firstCall.args[0];
+
+        assert.deepStrictEqual(snapshot.lazyAnswers, lazyAnswers);
+      });
+
+      it("holds no answers in a build with no data layer", async () => {
+        await Hologram.loadNewPage("/target", payloadFor("new"));
+
+        const snapshot = serializeStub.firstCall.args[0];
+
+        assert.deepStrictEqual(snapshot.lazyAnswers, []);
       });
 
       it("holds no counts in a build with no data layer", async () => {
@@ -4343,6 +4373,174 @@ describe("Hologram", () => {
 
         assert.deepStrictEqual(assignedUrls, []);
         sinon.assert.calledOnce(requestAnimationFrameSpy);
+      });
+    });
+
+    // The tab keeps the code it holds, whatever digest the server serves the page under now.
+    describe("the digest recorded for a page's code", () => {
+      let assetManifest,
+        assetPathEntries,
+        dataLayer,
+        frames,
+        pageCount = 0,
+        pageModule,
+        sandbox;
+
+      // The module differs in each test, since the tab holds the code of a page it has mounted.
+      const visit = async (pageDigest) => {
+        await Hologram.loadNewPage("/target", {
+          ...payloadFor(pageDigest),
+          pageModule: serialized(pageModule),
+        });
+
+        frames.splice(0).forEach((frame) => frame());
+
+        ScriptRegistry.statuses.set(pageDigest, "loaded");
+        MountGate.settle();
+
+        frames.splice(0).forEach((frame) => frame());
+      };
+
+      beforeEach(() => {
+        pageCount += 1;
+
+        pageModule = Type.atom(
+          `Elixir.Hologram.Test.Fixtures.RecordedPage${pageCount}`,
+        );
+
+        frames = [];
+        window.requestAnimationFrame = (callback) => frames.push(callback);
+
+        assetManifest = globalThis.Hologram.assetManifest;
+        assetPathEntries = AssetPathRegistry.entries;
+        globalThis.Hologram.assetManifest = {};
+
+        dataLayer = {
+          closeBatch: sinon.spy(),
+          discardBatch: sinon.spy(),
+          ingestMountData: sinon.spy(),
+          pageAnswers: () => [],
+          pageCounts: () => [],
+          restore: sinon.spy(),
+          saved: async () => null,
+          stopped: () => false,
+        };
+
+        Hologram.dataLayer = dataLayer;
+
+        sandbox = sinon.createSandbox();
+        sandbox.stub(Hologram, "render");
+        sandbox.stub(Hologram, "queueActionsFromServerInits");
+        sandbox.stub(Hologram, "queueSelfEchoes");
+        sandbox.stub(Sse, "start");
+        sandbox.stub(history, "pushState");
+
+        seedCurrentPage();
+      });
+
+      afterEach(() => {
+        sandbox.restore();
+        delete window.requestAnimationFrame;
+        globalThis.Hologram.assetManifest = assetManifest;
+        globalThis.Hologram.config.liveReload = false;
+        AssetPathRegistry.entries = assetPathEntries;
+        LiveReload.pageBundleDigests = new Map();
+        Hologram.dataLayer = null;
+        Hologram.isPageShown = false;
+        Hologram.virtualDocument = null;
+        ComponentRegistry.clear();
+        removeBundleScripts();
+      });
+
+      it("is the one a page's first visit loaded", async () => {
+        await visit("first");
+
+        sinon.assert.calledOnce(dataLayer.ingestMountData);
+        assert.equal(LiveReload.heldPageDigest(pageModule), "first");
+      });
+
+      it("stays when the page is visited again after a deploy", async () => {
+        await visit("first");
+        await visit("second");
+
+        sinon.assert.calledTwice(dataLayer.ingestMountData);
+        assert.equal(LiveReload.heldPageDigest(pageModule), "first");
+      });
+
+      it("has the page loaded afresh where live reload rebuilt it", async () => {
+        globalThis.Hologram.config.liveReload = true;
+
+        await visit("first");
+        await visit("second");
+
+        assert.deepStrictEqual(assignedUrls, ["/target"]);
+        sinon.assert.calledOnce(dataLayer.ingestMountData);
+      });
+
+      it("has the page shown in the app where live reload left it as it was", async () => {
+        globalThis.Hologram.config.liveReload = true;
+
+        await visit("first");
+        await visit("first");
+
+        assert.deepStrictEqual(assignedUrls, []);
+        sinon.assert.calledTwice(dataLayer.ingestMountData);
+      });
+
+      it("is the document's for the page its first mount shows", async () => {
+        const bootFieldNames = [
+          "csrfToken",
+          "identityTag",
+          "initialChunkDigests",
+          "initialPageDigest",
+          "instanceId",
+          "replicaId",
+          "replicaToken",
+        ];
+
+        const bootFields = Object.fromEntries(
+          bootFieldNames.map((name) => [name, globalThis.Hologram[name]]),
+        );
+
+        const block = document.createElement("script");
+        block.type = "application/json";
+        block.id = "hologram-boot-data";
+
+        block.textContent = JSON.stringify({
+          assetManifest: {},
+          chunks: [],
+          componentRegistry: serializedComponentRegistry,
+          pageDigest: "document",
+          pageModule: serialized(pageModule),
+          pageParams: serializedNoParams,
+          selfEchoes: serializedEmptyList,
+          subReceiptAdds: serializedEmptyList,
+          subReceiptDrops: serializedEmptyList,
+        });
+
+        document.body.appendChild(block);
+
+        try {
+          Hologram.readBootData();
+
+          await Hologram.mountDocument(
+            null,
+            Math.max(Hologram.domEpoch, Hologram.registryEpoch),
+          );
+
+          ScriptRegistry.statuses.set("document", "loaded");
+          MountGate.settle();
+
+          sinon.assert.calledOnce(dataLayer.ingestMountData);
+          assert.equal(LiveReload.heldPageDigest(pageModule), "document");
+        } finally {
+          block.remove();
+          Hologram.readBootData();
+
+          for (const name of bootFieldNames) {
+            globalThis.Hologram[name] = bootFields[name];
+          }
+        }
       });
     });
 
@@ -5271,7 +5469,12 @@ describe("Hologram", () => {
       it("is handed to the browser when the stop arrives before the frame that shows it", async () => {
         const stopped = sinon.stub().returns(false);
 
-        Hologram.dataLayer = {saved: async () => null, stopped};
+        Hologram.dataLayer = {
+          pageAnswers: () => [],
+          pageCounts: () => [],
+          saved: async () => null,
+          stopped,
+        };
 
         await Hologram.loadNewPage("/target", payloadFor("stopped-5"));
 
@@ -5285,7 +5488,12 @@ describe("Hologram", () => {
       });
 
       it("is shown as usual in a tab the server serves", async () => {
-        Hologram.dataLayer = {stopped: () => false};
+        Hologram.dataLayer = {
+          pageAnswers: () => [],
+          pageCounts: () => [],
+          saved: async () => null,
+          stopped: () => false,
+        };
 
         await Hologram.loadNewPage("/target", payloadFor("served-1"));
 
@@ -5549,9 +5757,12 @@ describe("Hologram", () => {
             discardBatch: sinon.spy(),
             holdsOtherUser: sinon.stub().returns(true),
             ingestMountData: sinon.spy(),
+            mountRestoredPage: sinon.stub(),
+            pageAnswers: () => [],
             pageCounts: () => [],
             reconnectIfFollowed: sinon.spy(),
             restore: sinon.spy(),
+            restoreAnswers: sinon.spy(),
             restoreCounts: sinon.spy(),
             stopped: () => false,
           };
@@ -5704,6 +5915,27 @@ describe("Hologram", () => {
             sinon.assert.notCalled(reloadStub);
           });
 
+          // The answers are the left page's, and no mount data comes to say it was left. The call
+          // raises so the mount stops there, before it registers the page for the tests after.
+          it("mounts the restored page in the left one's place", async () => {
+            dataLayer.mountRestoredPage.throws(new Error("mount failed"));
+
+            await restore("history-snapshot-answers", "restored-answers");
+
+            sinon.assert.notCalled(dataLayer.mountRestoredPage);
+
+            try {
+              assert.throws(
+                () => bundleArrives("restored-answers"),
+                "mount failed",
+              );
+            } finally {
+              Hologram.isMounting = false;
+            }
+
+            sinon.assert.calledOnce(dataLayer.mountRestoredPage);
+          });
+
           // A page that never got to mount left its data behind.
           it("doesn't mistake a page it took over from for the one to ask for", async () => {
             await showPage("abandoned-1");
@@ -5798,6 +6030,7 @@ describe("Hologram", () => {
             identityPeriod: IdentityTracker.period,
             syncLogId: "log-1",
             syncPoint: "9007199254740993",
+            syncRebuildSeq: 3,
             syncRows: {},
           });
 
@@ -5818,6 +6051,7 @@ describe("Hologram", () => {
             pageDigest: "pointed-1",
             syncLogId: "log-1",
             syncPoint: "9007199254740993",
+            syncRebuildSeq: 3,
           });
         });
 
@@ -6691,6 +6925,7 @@ describe("Hologram", () => {
         reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
 
         Hologram.dataLayer = {
+          pageAnswers: () => [],
           pageCounts: () => [],
           saved: () =>
             new Promise((resolve) => {
@@ -6747,7 +6982,12 @@ describe("Hologram", () => {
         stopped.onFirstCall().returns(false);
         stopped.returns(true);
 
-        Hologram.dataLayer = {pageCounts: () => [], saved: saving, stopped};
+        Hologram.dataLayer = {
+          pageAnswers: () => [],
+          pageCounts: () => [],
+          saved: saving,
+          stopped,
+        };
 
         await Hologram.handlePopstateEvent({state: "history-stopped-4"});
 
@@ -6760,7 +7000,12 @@ describe("Hologram", () => {
         const saving = sinon.stub().resolves(null);
         const stopped = sinon.stub().returns(false);
 
-        Hologram.dataLayer = {pageCounts: () => [], saved: saving, stopped};
+        Hologram.dataLayer = {
+          pageAnswers: () => [],
+          pageCounts: () => [],
+          saved: saving,
+          stopped,
+        };
 
         sessionStorage.setItem(
           snapshotKeyOf("history-stopped-5"),
@@ -6941,6 +7186,9 @@ describe("Hologram", () => {
       ];
 
       const carriedCounts = [["App.Page/total/", 3, ["App.Task"]]];
+      const lazyAnswers = [["c1/App.Page/total", {count: 3, key: "{}"}]];
+
+      const syncLazyKeys = {lazy_key: ["task-2", "task-1"]};
 
       // A snapshot of this document's by default. One a previous document took names a period of
       // that document's, and the tag it was stamped with.
@@ -6962,6 +7210,7 @@ describe("Hologram", () => {
               identityPeriod,
               ...(identityTag === undefined ? {} : {identityTag}),
               instanceId: "restored-instance",
+              lazyAnswers,
               pageModule: snapshotPageModule,
               pageParams: Type.map(),
               scrollPosition: [0, 0],
@@ -7000,8 +7249,10 @@ describe("Hologram", () => {
           actorUserId: "u02x9QDX4pOzriCIlt0xKjn",
           syncCountTypes: {},
           syncCounts: {},
+          syncLazyKeys,
           syncLogId: "log-1",
           syncPoint: "9007199254740993",
+          syncRebuildSeq: 3,
           syncRows,
         });
 
@@ -7013,7 +7264,9 @@ describe("Hologram", () => {
           discardBatch: sinon.spy(),
           ingestMountData: sinon.spy(),
           isStoreRestored: false,
+          pageAnswers: () => [],
           pageCounts: () => [],
+          restoreAnswers: sinon.spy(),
           restoreCounts: sinon.spy(),
           stopped: () => false,
         };
@@ -7074,8 +7327,10 @@ describe("Hologram", () => {
           identityPeriod: IdentityTracker.documentPeriod,
           syncCountTypes: {},
           syncCounts: {},
+          syncLazyKeys,
           syncLogId: "log-1",
           syncPoint: "9007199254740993",
+          syncRebuildSeq: 3,
           syncRows,
         });
       });
@@ -7117,6 +7372,24 @@ describe("Hologram", () => {
         );
       });
 
+      // The ingest lets go of the answers kept too.
+      it("takes it in before the snapshot's answers", async () => {
+        seedSnapshot("history-unmounted-answers");
+
+        await Hologram.handlePopstateEvent({
+          state: "history-unmounted-answers",
+        });
+
+        sinon.assert.calledOnceWithExactly(
+          dataLayer.restoreAnswers,
+          lazyAnswers,
+        );
+
+        assert.isTrue(
+          dataLayer.ingestMountData.calledBefore(dataLayer.restoreAnswers),
+        );
+      });
+
       // Another entry with a snapshot of its own is restored, wherever the document was rendered.
       it("restores another entry under another URL", async () => {
         Hologram.documentUrl = "/rendered-for-another-url";
@@ -7148,6 +7421,7 @@ describe("Hologram", () => {
 
         sinon.assert.calledOnce(fetchStub);
         sinon.assert.notCalled(dataLayer.ingestMountData);
+        sinon.assert.notCalled(dataLayer.restoreAnswers);
         sinon.assert.notCalled(dataLayer.restoreCounts);
       });
 
@@ -8490,6 +8764,7 @@ describe("Hologram", () => {
         const originalDataLayer = Hologram.dataLayer;
 
         Hologram.dataLayer = {
+          pageAnswers: () => [],
           pageCounts: () => [],
           saved: sinon.stub().resolves(null),
           stopped: () => true,
@@ -9753,6 +10028,125 @@ describe("Hologram", () => {
         Hologram.registryEpoch = 0;
       });
 
+      describe("the answers it saved", () => {
+        const lazyAnswers = [
+          ["c1/App.Page/total", {count: 42, key: "{}"}],
+          [
+            "c1/App.Page/tasks",
+            {key: '{"entity":"App.Task"}', rootIds: ["t1"], term: {limit: 5n}},
+          ],
+        ];
+
+        let dataLayer, originalAssetManifest;
+
+        // A snapshot stamped with the build this document runs, but for the given fields.
+        const restoreStamped = async (historyId, fields) => {
+          seedSnapshot(historyId, {
+            dataModelDigest: "MODEL1",
+            identityPeriod: "a-period-of-another-document",
+            identityTag: "1.tag-1",
+            lazyAnswers,
+            pageDigest: "restored-for-identity-1",
+            runtimeDigest: "RUNTIME1",
+            ...fields,
+          });
+
+          globalThis.Hologram.assetManifest = {
+            "hologram/data-model.js": "/hologram/data-model-MODEL1.js",
+            "hologram/runtime.js": "/hologram/runtime-RUNTIME1.js",
+          };
+
+          await Hologram.handlePopstateEvent({state: historyId});
+          await flushPromises();
+        };
+
+        beforeEach(() => {
+          originalAssetManifest = globalThis.Hologram.assetManifest;
+
+          dataLayer = {
+            ingestMountData: sinon.spy(),
+            pageAnswers: () => [],
+            pageCounts: () => [],
+            restoreAnswers: sinon.spy(),
+            restoreCounts: sinon.spy(),
+            saved: async () => null,
+            stopped: () => false,
+          };
+
+          Hologram.dataLayer = dataLayer;
+        });
+
+        afterEach(() => {
+          Hologram.dataLayer = null;
+          globalThis.Hologram.assetManifest = originalAssetManifest;
+        });
+
+        it("go to the data layer when another document took it", async () => {
+          seedSnapshot("history-answers-1", {
+            identityPeriod: "a-period-of-another-document",
+            identityTag: "1.tag-1",
+            lazyAnswers,
+          });
+
+          await Hologram.handlePopstateEvent({state: "history-answers-1"});
+          await flushPromises();
+
+          sinon.assert.calledOnceWithExactly(
+            dataLayer.restoreAnswers,
+            lazyAnswers,
+          );
+        });
+
+        it("go to the data layer when this document took it", async () => {
+          seedSnapshot("history-answers-2", {
+            identityPeriod: IdentityTracker.period,
+            lazyAnswers,
+          });
+
+          await Hologram.handlePopstateEvent({state: "history-answers-2"});
+          await flushPromises();
+
+          sinon.assert.calledOnceWithExactly(
+            dataLayer.restoreAnswers,
+            lazyAnswers,
+          );
+        });
+
+        // Code of another build can read something else in the field.
+        for (const [digest, fields] of [
+          ["page bundle", {pageDigest: "restored-for-identity-0"}],
+          ["runtime", {runtimeDigest: "RUNTIME0"}],
+          ["data model", {dataModelDigest: "MODEL0"}],
+        ]) {
+          it(`stay out of a build with another ${digest}`, async () => {
+            await restoreStamped(`history-answers-${digest}`, fields);
+
+            sinon.assert.calledOnceWithExactly(dataLayer.restoreAnswers, []);
+          });
+        }
+
+        it("go to the data layer in the build they were taken with", async () => {
+          await restoreStamped("history-answers-4", {});
+
+          sinon.assert.calledOnceWithExactly(
+            dataLayer.restoreAnswers,
+            lazyAnswers,
+          );
+        });
+
+        it("stay out when the identity changed since it was taken", async () => {
+          seedSnapshot("history-answers-3", {
+            identityPeriod: endPeriod(),
+            lazyAnswers,
+          });
+
+          await Hologram.handlePopstateEvent({state: "history-answers-3"});
+          await flushPromises();
+
+          sinon.assert.notCalled(dataLayer.restoreAnswers);
+        });
+      });
+
       describe("the counts it saved", () => {
         const carriedCounts = [
           ["App.Page/total/", 42, ["App.Task"]],
@@ -9765,7 +10159,9 @@ describe("Hologram", () => {
           restoreCounts = sinon.spy();
 
           Hologram.dataLayer = {
+            pageAnswers: () => [],
             pageCounts: () => [],
+            restoreAnswers: () => {},
             restoreCounts,
             saved: async () => null,
             stopped: () => false,
@@ -10949,6 +11345,7 @@ describe("Hologram", () => {
         syncCounts: {},
         syncLogId: "log-1",
         syncPoint: "9007199254740993",
+        syncRebuildSeq: 3,
         syncRows: {},
       });
 
@@ -10980,6 +11377,7 @@ describe("Hologram", () => {
           pageModule,
           syncLogId: "log-1",
           syncPoint: "9007199254740993",
+          syncRebuildSeq: 3,
         });
       } finally {
         Hologram.isMounting = false;
@@ -12229,7 +12627,7 @@ describe("Hologram", () => {
       "replicaToken",
     ];
 
-    let ingestMountDataSpy, instanceId, originalBootFields;
+    let ingestMountDataSpy, instanceId, originalBootFields, restoreAnswersSpy;
 
     beforeEach(() => {
       instanceId = App.instanceId;
@@ -12248,8 +12646,10 @@ describe("Hologram", () => {
         actorUserId: "02x9QDX4pOzriCIlt0xKjn",
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
+        syncLazyKeys: {'{"entity":"App.Task"}': []},
         syncLogId: "log-1",
         syncPoint: "9007199254740993",
+        syncRebuildSeq: 3,
         syncRows: syncRows,
       });
 
@@ -12257,7 +12657,12 @@ describe("Hologram", () => {
       Hologram.readBootData();
 
       ingestMountDataSpy = sinon.spy();
-      Hologram.dataLayer = {ingestMountData: ingestMountDataSpy};
+      restoreAnswersSpy = sinon.spy();
+
+      Hologram.dataLayer = {
+        ingestMountData: ingestMountDataSpy,
+        restoreAnswers: restoreAnswersSpy,
+      };
     });
 
     afterEach(() => {
@@ -12301,10 +12706,42 @@ describe("Hologram", () => {
         identityPeriod: IdentityTracker.documentPeriod,
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
+        syncLazyKeys: {'{"entity":"App.Task"}': []},
         syncLogId: "log-1",
         syncPoint: "9007199254740993",
+        syncRebuildSeq: 3,
         syncRows: syncRows,
       });
+    });
+
+    // The ingest lets go of the answers kept, so the snapshot's have to come after it.
+    it("hands the data layer the answers the snapshot saved after them", () => {
+      const lazyAnswers = [["c1/App.Page/total", {count: 3, key: "{}"}]];
+
+      globalThis.Hologram.initialPageDigest = "PAGE1";
+
+      Hologram.restoreDocumentSnapshot({
+        ...pageSnapshot,
+        lazyAnswers,
+        pageDigest: "PAGE1",
+        runtimeDigest: null,
+      });
+
+      sinon.assert.calledOnceWithExactly(restoreAnswersSpy, lazyAnswers);
+      assert.isTrue(ingestMountDataSpy.calledBefore(restoreAnswersSpy));
+    });
+
+    it("hands the data layer no answers another build's page saved", () => {
+      globalThis.Hologram.initialPageDigest = "PAGE1";
+
+      Hologram.restoreDocumentSnapshot({
+        ...pageSnapshot,
+        lazyAnswers: [["c1/App.Page/total", {count: 3, key: "{}"}]],
+        pageDigest: "PAGE0",
+        runtimeDigest: null,
+      });
+
+      sinon.assert.calledOnceWithExactly(restoreAnswersSpy, []);
     });
 
     it("restores a page whose build has no data layer", () => {

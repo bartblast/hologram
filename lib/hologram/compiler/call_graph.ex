@@ -469,7 +469,7 @@ defmodule Hologram.Compiler.CallGraph do
     {Hologram.Job, :create!, 1},
     {Hologram.Job, :create!, 2},
     {Hologram.Job, :create!, 3},
-    {Hologram.Job, :framework_attribute_names, 0},
+    {Hologram.Job, :framework_field_names, 0},
     {Hologram.Query.Stage, :add_relationship, 3},
     {Hologram.Query.Stage, :count, 1},
     {Hologram.Query.Stage, :decrement, 3},

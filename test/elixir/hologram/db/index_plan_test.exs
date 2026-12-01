@@ -1417,6 +1417,12 @@ defmodule Hologram.DB.IndexPlanTest do
                need("test_fixtures_job_module1", ["status"], "scheduled_at", [], [], true)
              ]
     end
+
+    test "needs a job's actor reference column" do
+      mapping = Mapper.derive!([Module14, JobModule1], [])
+
+      assert need("test_fixtures_job_module1", ["actor_id"]) in framework_needs(mapping)
+    end
   end
 
   describe "select/2" do

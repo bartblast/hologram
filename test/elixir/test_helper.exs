@@ -58,6 +58,7 @@ PLT.stop(module_info_plt)
 # in this list.
 Hologram.Test.Helpers.put_derived_definitions([
   Hologram.Test.Fixtures.Entity.Module42,
+  Hologram.Test.Fixtures.Job.Module6,
   Hologram.Test.Fixtures.Policy.Module22,
   Hologram.Test.Fixtures.Policy.Module30,
   Hologram.Test.Fixtures.Policy.Module31,

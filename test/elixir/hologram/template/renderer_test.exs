@@ -15,6 +15,7 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Server.Broadcast
   alias Hologram.Server.Metadata
   alias Hologram.Sync.FinalSeq
+  alias Hologram.Sync.Rebuild
   alias Hologram.Template.Renderer
   alias Hologram.Template.TrustedHTML
   alias Hologram.Test.Fixtures.Entity.Module15, as: ServerOnlyEntity
@@ -63,6 +64,7 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module2
   alias Hologram.Test.Fixtures.Template.Renderer.Module200
   alias Hologram.Test.Fixtures.Template.Renderer.Module201
+  alias Hologram.Test.Fixtures.Template.Renderer.Module204
   alias Hologram.Test.Fixtures.Template.Renderer.Module21
   alias Hologram.Test.Fixtures.Template.Renderer.Module24
   alias Hologram.Test.Fixtures.Template.Renderer.Module25
@@ -1000,6 +1002,19 @@ defmodule Hologram.Template.RendererTest do
       assert render_dom(node, @env, @server) ==
                {"component vars = %{__hologram_vars__: true}", %{}, @server}
     end
+
+    test "recorded prop reads change nothing" do
+      node =
+        {:component, Module2,
+         [
+           {"a", [text: "ddd"]},
+           {"b", [expression: {222}], [:x]},
+           {"c", [text: "fff", expression: {333}, text: "hhh"], :all}
+         ], []}
+
+      assert render_dom(node, @env, @server) ==
+               {"<div>prop_a = ddd, prop_b = 222, prop_c = fff333hhh</div>", %{}, @server}
+    end
   end
 
   describe "component prop spread" do
@@ -1174,6 +1189,18 @@ defmodule Hologram.Template.RendererTest do
       assert_raise ArgumentError,
                    ~s(event bindings can't be set through a spread, got the "$click" key),
                    fn -> render_dom(node, @env, @server) end
+    end
+
+    test "recorded prop reads change nothing" do
+      node =
+        {:component, Module16,
+         [
+           {:spread, {%{prop_1: "my_value_1", prop_2: 1}}, [:x]},
+           {"prop_2", [expression: {2}], [:y]}
+         ], []}
+
+      assert {~s'component vars = %{__hologram_vars__: true, prop_1: &quot;my_value_1&quot;, prop_2: 2}',
+              _registry, _server_struct} = render_dom(node, @env, @server)
     end
   end
 
@@ -1787,6 +1814,19 @@ defmodule Hologram.Template.RendererTest do
 
       assert render_dom(node, @env, @server) == {~s(<img attr_1="aaa" />), %{}, @server}
     end
+
+    test "recorded prop reads change nothing" do
+      node =
+        {:dynamic_tag, {"div"},
+         [
+           {"title", [expression: {123}], [:x]},
+           {:spread, {%{lang: "aaa"}}, :all},
+           {"$click", [text: "my_action"], [debounce: 300]}
+         ], []}
+
+      assert render_dom(node, @env, @server) ==
+               {~s(<div title="123" lang="aaa"></div>), %{}, @server}
+    end
   end
 
   describe "dynamic tag node, component branch" do
@@ -1863,6 +1903,19 @@ defmodule Hologram.Template.RendererTest do
 
       assert render_dom(node, @env, @server) ==
                {"<div>prop_a = ddd, prop_b = 222, prop_c = fff</div>", %{}, @server}
+    end
+
+    test "recorded prop reads change nothing" do
+      node =
+        {:dynamic_tag, {Module2},
+         [
+           {"a", [text: "ddd"]},
+           {"b", [expression: {222}], [:x]},
+           {:spread, {%{c: "ccc"}}, :all}
+         ], []}
+
+      assert render_dom(node, @env, @server) ==
+               {"<div>prop_a = ddd, prop_b = 222, prop_c = ccc</div>", %{}, @server}
     end
   end
 
@@ -3233,8 +3286,10 @@ defmodule Hologram.Template.RendererTest do
                :page_params,
                :sync_count_types,
                :sync_counts,
+               :sync_lazy_keys,
                :sync_log_id,
                :sync_point,
+               :sync_rebuild_seq,
                :sync_rows
              ]
 
@@ -3243,6 +3298,7 @@ defmodule Hologram.Template.RendererTest do
       assert mount_data.page_params == %{}
       assert mount_data.sync_count_types == %{}
       assert mount_data.sync_counts == %{}
+      assert mount_data.sync_lazy_keys == %{}
       assert mount_data.sync_rows == %{}
       assert %{"page" => %{module: Module48}} = mount_data.component_registry
     end
@@ -3297,6 +3353,43 @@ defmodule Hologram.Template.RendererTest do
 
       assert mount_data.sync_log_id == nil
       assert mount_data.sync_point == "4216"
+    end
+
+    # The browser tells from it whether the page was rendered before the last rebuild it did.
+    test "carries the node's rebuild seq" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module48,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      seq = Rebuild.seq()
+      on_exit(fn -> Rebuild.put_seq(seq) end)
+
+      Rebuild.put_seq(3)
+
+      %{mount_data: mount_data} = render_page(Module48, @params, @server, @opts)
+
+      assert mount_data.sync_rebuild_seq == 3
+    end
+
+    test "carries the rebuild seq the node had when the render started" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module204,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      seq = Rebuild.seq()
+      on_exit(fn -> Rebuild.put_seq(seq) end)
+
+      Rebuild.put_seq(3)
+
+      # The page's init/3 raises the seq to 4.
+      %{mount_data: mount_data} = render_page(Module204, @params, @server, @opts)
+
+      assert Rebuild.seq() == 4
+      assert mount_data.sync_rebuild_seq == 3
     end
   end
 

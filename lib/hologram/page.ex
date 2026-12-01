@@ -47,7 +47,10 @@ defmodule Hologram.Page do
 
         import Hologram.Component,
           only:
-            unquote([derived: 3, state: 2, state: 3] ++ Hologram.Component.__helper_imports__())
+            unquote(
+              [derived: 3, ready?: 1, ready?: 2, state: 2, state: 3] ++
+                Hologram.Component.__helper_imports__()
+            )
 
         import Hologram.Page, only: [layout: 1, layout: 2, param: 2, param: 3, route: 1]
         import Hologram.Router.Helpers, only: [asset_path: 1, page_path: 1, page_path: 2]

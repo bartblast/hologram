@@ -50,6 +50,21 @@ export default class Batch {
   // pending, still the user's unanswered work, and only the fold passes over it.
   landed = new Set();
 
+  // The hash of the model the writes are spelled under, where it isn't this bundle's: set on a
+  // refused batch an older bundle queued (see OldDatabases), whose names this bundle may not know.
+  // Not part of `record()`: the database a batch is kept in is named for its model.
+  modelHash = null;
+
+  // The id of the replica its number was last found taken under, or null. The marks made under that
+  // one can be another page load's (see Batches.flush).
+  numberTakenUnder = null;
+
+  // Whether the server confirmed this batch and its writes moved into the base rows, the ones the
+  // answer let this client keep. What tells it apart from one the overlay let go of for another
+  // reason, whose writes no longer fold (see LocalDatabase.queryOwnIds). Not part of `record()`: a
+  // batch that was kept is one nothing has answered.
+  promoted = false;
+
   // Why it was refused, as the answer spells it - a deserialized term. A batch that was never
   // refused carries none. Nothing app-facing reads it yet: a rejection after the client has
   // navigated away arrives when the component's page bundle is not even loaded, so the channel
@@ -74,9 +89,10 @@ export default class Batch {
   // dropped, so nothing is left to hold a state.
   state = "open";
 
-  // Whether a refusal of it switched pairs since the last backoff retry. Every handshake hands the
-  // tab a new pair (see DataLayer.takeHandshake), so without it a refusal no pair cures would
-  // switch and resend with no pause for as long as the server refuses (see Batches.flush).
+  // Whether a refusal of it switched pairs, or asked for one to switch to, since the last backoff
+  // retry. Every handshake hands the tab a new pair (see DataLayer.takeHandshake), so without it a
+  // refusal no pair cures would switch and resend with no pause for as long as the server refuses
+  // (see Batches.flush).
   switchedPair = false;
 
   // The cid of the component whose action opened it, so what the server says about these writes
@@ -188,10 +204,14 @@ export default class Batch {
   // What is kept of this batch, and the whole of what a later page load rebuilds it from.
   //
   // THE SHAPE IS FROZEN. A bundle reads what an older bundle wrote - a deploy that changes the
-  // model leaves the old model's database standing with its unsent batches in it, and draining
-  // that is a later step's - so a field is added only with a reader that tolerates its absence,
-  // and none is ever renamed or given a second meaning. The rule starts with the first release:
-  // nothing was written by a bundle from before it.
+  // model leaves the old model's database standing with its unsent batches in it, and a later
+  // bundle sends them (see OldDatabases) - so a field is added only with a reader that tolerates
+  // its absence, and none is ever renamed or given a second meaning. The rule starts with the first
+  // release: nothing was written by a bundle from before it.
+  //
+  // That goes for the server too. The writes are sent as they were stored, whatever sync protocol
+  // their bundle spoke, and the write endpoint is told the model alone. So a server that changes
+  // how a batch is spelled has to go on reading the spelling before it.
   //
   // Five things, each here because rebuilding without it would be wrong: the writes, which are
   // what gets sent; the number, which identifies the batch under one replica id and is the order it

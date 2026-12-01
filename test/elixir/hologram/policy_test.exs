@@ -1084,8 +1084,23 @@ defmodule Hologram.PolicyTest do
       assert update_fields(UpdateFieldsFixture) == [:parent, :tags, :topic]
     end
 
-    test "leaves out a job type's framework-owned attributes" do
+    test "leaves out a job type's framework-owned fields" do
       assert update_fields(Hologram.Test.Fixtures.Job.Module1) == []
+    end
+
+    test "keeps the fields a job type declares itself" do
+      defmodule UpdateFieldsJobFixture do
+        use Hologram.Job
+
+        attribute :topic, :string
+
+        relationship :parent, Hologram.Test.Fixtures.Entity.Module1, optional: true
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      assert update_fields(UpdateFieldsJobFixture) == [:parent, :topic]
     end
   end
 
@@ -3595,6 +3610,22 @@ defmodule Hologram.PolicyTest do
     # Control: every session reads every channel.
     test "returns nothing for rules reading only rows every session may read" do
       assert verdict_operations(Policy.Module39) == []
+    end
+
+    defmodule LazyHopPost do
+      use Hologram.Entity
+
+      relationship :catalog, Hologram.Test.Fixtures.Entity.Module62, optional: true
+
+      allow :read
+      allow :update, when: catalog.name == "x"
+    end
+
+    # Every session reads every catalog, but a client holds only the catalogs its queries brought.
+    test "returns an operation reading a related row of a lazy type every session may read" do
+      assert verdict_operations(LazyHopPost) == [
+               {verdict_key(LazyHopPost, :update), :update}
+             ]
     end
 
     # Control: a crate is read through its workshop, and a box by the workshop's members, whom the

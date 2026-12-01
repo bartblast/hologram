@@ -65,6 +65,32 @@ defmodule Hologram.Sync.OutboxTest do
       assert chunk == Frame.encode_deltas_envelope(id, @cursor, deltas, 7, 9, nil)
     end
 
+    test "sends a query message as the chunk the frame encodes, beside the session sending it" do
+      {:ok, _outbox} =
+        self()
+        |> new([])
+        |> put({:sync_query, {:ready, "my_key", ["my_id"], 7}})
+
+      session = self()
+      assert_receive {:sync_frame, ^session, chunk}
+
+      id = event_id(chunk)
+      assert chunk == Frame.encode_query_envelope(id, {:ready, "my_key", ["my_id"], 7})
+    end
+
+    test "sends a session message as the chunk the frame encodes, beside the session sending it" do
+      {:ok, _outbox} =
+        self()
+        |> new([])
+        |> put({:sync_session, "my_token"})
+
+      session = self()
+      assert_receive {:sync_frame, ^session, chunk}
+
+      id = event_id(chunk)
+      assert chunk == Frame.encode_session_envelope(id, "my_token")
+    end
+
     test "sends a synced message as the chunk the frame encodes, beside the session sending it" do
       {:ok, _outbox} =
         self()

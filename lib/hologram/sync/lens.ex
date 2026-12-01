@@ -225,8 +225,9 @@ defmodule Hologram.Sync.Lens do
   end
 
   @doc """
-  Returns the given message of a sync session to its client - deltas or a completeness marker -
-  translated into the tab's names, and any other message as it is (see `resolve/2`).
+  Returns the given message of a sync session to its client - deltas, the links at held rows or a
+  completeness marker - translated into the tab's names, and any other message as it is (see
+  `resolve/2`).
 
   Every delta's type takes its old label, and a delta of a type new since is dropped. A row's data
   and revisions take the old keys, without the keys of what is new since, and its enum values
@@ -254,6 +255,10 @@ defmodule Hologram.Sync.Lens do
       |> Enum.reject(&(&1 == @new))
 
     {:sync_synced, {:types, old_types, applied_seq}, cursor, final_seq}
+  end
+
+  def message(lens, {:sync_query, {:held, ids_by_label, links}}) do
+    {:sync_query, {:held, ids_by_label, Enum.flat_map(links, &delta(lens, &1))}}
   end
 
   def message(_lens, message), do: message
@@ -469,7 +474,8 @@ defmodule Hologram.Sync.Lens do
   defp existing_module(label) do
     String.to_existing_atom("Elixir." <> label)
   rescue
-    ArgumentError -> nil
+    # No atom spells the label, or it is longer than any atom.
+    _error in [ArgumentError, SystemLimitError] -> nil
   end
 
   defp grant_role(resolved, nil, role), do: Map.get(resolved.grant_global_roles, role, role)
