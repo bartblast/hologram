@@ -141,8 +141,8 @@ defmodule HologramFeatureTests.E2EIsolationTest do
     assert_starts_empty(session)
   end
 
-  # The second row of each is the proof for the first one: a page that was to show the other's row
-  # would do so before a later row of its own.
+  # The last row of each is the proof: it's written once the other's page shows the row before it, so a
+  # page that was to show the other's row would do so before its own last one.
   feature "keeps rows and live updates of two tests apart", %{session: session} do
     other = start_other_test()
     other_session = start_other_session(other)
@@ -162,18 +162,22 @@ defmodule HologramFeatureTests.E2EIsolationTest do
 
     create_todo("mine_2")
     in_other_test(other, fn -> create_todo("other_2") end)
+
+    assert_text(other_session, css("#todos"), ~r/^other_1 0\s+other_2 0$/)
     create_todo("mine_3")
 
     session
     |> assert_text(css("#todos"), ~r/^mine_1 0\s+mine_2 0\s+mine_3 0$/)
     |> assert_same_page_load()
 
+    in_other_test(other, fn -> create_todo("other_3") end)
+
     other_session
-    |> assert_text(css("#todos"), ~r/^other_1 0\s+other_2 0$/)
+    |> assert_text(css("#todos"), ~r/^other_1 0\s+other_2 0\s+other_3 0$/)
     |> assert_same_page_load()
 
     assert length(DB.read(Todo)) == 3
-    assert length(in_other_test(other, fn -> DB.read(Todo) end)) == 2
+    assert length(in_other_test(other, fn -> DB.read(Todo) end)) == 3
   end
 
   feature "keeps queued writes of two tests apart", %{session: session} do
@@ -356,7 +360,9 @@ defmodule HologramFeatureTests.E2EIsolationTest do
     # A test that comes after it, which may have got its database.
     next = start_other_test()
 
-    assert_receive {:DOWN, ^run_ref, :process, _run, _reason}, 5_000
+    # A run that was let end by itself would end normally.
+    assert_receive {:DOWN, ^run_ref, :process, _run, reason}, 5_000
+    assert reason != :normal
 
     send(leftover, :go)
 
@@ -371,7 +377,14 @@ defmodule HologramFeatureTests.E2EIsolationTest do
     visit(left_session, "/write-queue")
     assert_script_result(left_session, "return document.querySelector('#todos') === null;", true)
 
-    in_other_test(next, fn -> assert_nothing_written() end)
+    assert %HTTPoison.Response{status_code: 503} =
+             HTTPoison.get!(http_url() <> "/write-queue", [{"user-agent", marker}])
+
+    in_other_test(next, fn ->
+      assert_nothing_written()
+      assert DB.read(HoldRun) == []
+    end)
+
     assert_nothing_written()
 
     session
