@@ -240,8 +240,9 @@ defmodule Hologram.Migration.Diff do
 
   # The required attributes of the target the source rows can hold nil for, which the create is
   # refused over. The target's declared default doesn't step in for a nil given. A create on an
-  # optional to-one passes over a row whose every given value is nil, so a lone value is never refused.
-  defp create_nil_notes(op, pairs, source_members, target_members) do
+  # optional to-one passes over a row whose every given value is nil, so a value is never refused when
+  # it's the only one, with none to be added by hand.
+  defp create_nil_notes(op, pairs, notes, source_members, target_members) do
     passes_over_nil? = op.op == :add_relationship and op.opts[:optional] == true
 
     names =
@@ -252,7 +253,9 @@ defmodule Hologram.Migration.Diff do
           source_opts[:optional] == true and target_opts[:optional] != true,
           do: name
 
-    if names == [] or (passes_over_nil? and match?([_pair], pairs)),
+    lone? = match?([_pair], pairs) and not Keyword.has_key?(notes, :gives)
+
+    if names == [] or (passes_over_nil? and lone?),
       do: [],
       else: [nils_refused: names]
   end
@@ -582,7 +585,7 @@ defmodule Hologram.Migration.Diff do
       notes =
         create_notes(pairs, deleted_members, replayed.entities[target], current.entities[target])
 
-      nil_notes = create_nil_notes(op, pairs, deleted_members, target_members)
+      nil_notes = create_nil_notes(op, pairs, notes, deleted_members, target_members)
 
       [
         %{

@@ -866,6 +866,20 @@ defmodule Hologram.Migration.DiffTest do
       assert notes.([], [nilable], optional: true) == []
     end
 
+    test "notes a nil given alone by a create that needs another value" do
+      replayed = model(%{MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}})
+
+      current =
+        model(%{
+          MyApp.Address => %{attributes: [{:street, :string, []}, {:zip, :string, []}]},
+          MyApp.Trip => %{relationships: [{:address, MyApp.Address, [optional: true]}]}
+        })
+
+      assert %{questions: [%{kind: :move, moves: [move]}]} = diff(replayed, current)
+      assert move.value == {:create, [street: :street]}
+      assert move.notes == [gives: [:zip], nils_refused: [:street]]
+    end
+
     test "notes a nil given by a create on a to-one turning required or on a temporary one" do
       address = fn relationships ->
         %{attributes: [{:street, :string, []}], relationships: relationships}
