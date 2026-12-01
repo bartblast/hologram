@@ -53,10 +53,11 @@ import Utils from "./utils.mjs";
 // yields. The price is one refill per model change, which is what a model change costs anyway.
 //
 // What an older bundle's database can still hold that is nobody else's copy is its queue, which the
-// bundle that replaced it reads (see oldDatabases). Such a database can be told from one in use by
-// two marks, neither of which the database itself would give. A tab holds a lock named for its
-// database from before it opens it until it lets go of it (see #holdOpenLock), and each page load
-// writes down when it opened it (see #recordOpening).
+// bundle that replaced it reads (see oldDatabases). Once that is empty, the database is deleted
+// (see deleteOldDatabase), or every model change would leave one behind for good. Such a database
+// can be told from one in use by two marks, neither of which the database itself would give. A tab
+// holds a lock named for its database from before it opens it until it lets go of it (see
+// #holdOpenLock), and each page load writes down when it opened it (see #recordOpening).
 //
 // Where the browser offers no durable storage - private browsing, an odd embedder, a failed
 // transaction - the whole thing degrades to memory mode: fully functional, and honest about it
@@ -130,6 +131,10 @@ export default class Durability {
   static writeId = null;
 
   static #db = null;
+
+  // The names of the old databases this tab has asked the browser to delete, until it's done. A
+  // connection to one would only wait behind the delete.
+  static #deleting = new Set();
 
   // Lets go of the lock that marks the database as open, or null when this tab holds none.
   static #releaseOpenLock = null;
@@ -323,6 +328,55 @@ export default class Durability {
     });
 
     return Durability.#replicaWrite;
+  }
+
+  // Deletes an old database no tab has open and no batch waits in, of any user's. Answers whether
+  // the delete was asked for, without waiting for it: a connection made for one piece of work by a
+  // tab that can't answer, like a frozen one, holds it up for as long as that tab stays so.
+  //
+  // Under the lock every tab on the database holds (see #holdOpenLock), so no tab is using it, none
+  // starts to, and the delete closes it under nobody. Never queued for: a request waiting for the
+  // exclusive lock would hold up every tab that opens the database after it.
+  //
+  // What the caller saw of the database is from before the lock, so it's all read again under it. A
+  // tab can have come and gone since, and left a batch, or an opening time that makes the database
+  // no longer an old one.
+  //
+  // This tab's clock goes down in this page's database first, moved up to the one stored there (see
+  // observeOldClock). Until now every page load read it there (see observeOldClocks), and the rows
+  // that carry the stamps may not have come back yet.
+  //
+  // The lock is held until the browser is done with the delete, also while that is blocked. Let go
+  // before, a tab could open the database meanwhile, only to wait behind the delete with no end.
+  static deleteOldDatabase(name) {
+    return new Promise((resolve) => {
+      navigator.locks
+        .request(`${name}.open`, {ifAvailable: true}, async (lock) => {
+          if (
+            lock === null ||
+            !(await Durability.#isSpentDatabase(name)) ||
+            !(await Durability.#storeClock())
+          ) {
+            resolve(false);
+
+            return;
+          }
+
+          const request = globalThis.indexedDB.deleteDatabase(name);
+
+          Durability.#deleting.add(name);
+          resolve(true);
+
+          // Not #request, which takes a blocked request for a failed one.
+          await new Promise((settle) => {
+            request.onerror = settle;
+            request.onsuccess = settle;
+          });
+
+          Durability.#deleting.delete(name);
+        })
+        .catch(() => resolve(false));
+    });
   }
 
   // Lets go of the database without touching what it holds. For a tab told that the tab leading its
@@ -1014,9 +1068,7 @@ export default class Durability {
   // A database gone or unreadable is left out, and so is everything where the browser can't list
   // its databases: there is no other list of their names. Never throws.
   static async oldDatabases(owner) {
-    const ownOpenedAt = Durability.openedAt;
-
-    if (ownOpenedAt === null) {
+    if (Durability.openedAt === null) {
       return [];
     }
 
@@ -1034,7 +1086,7 @@ export default class Durability {
             Durability.#firstQueued(transaction.objectStore(QUEUE), owner),
           ]);
 
-          if (openedAt !== undefined && openedAt >= ownOpenedAt) {
+          if (!Durability.#isOlder(openedAt)) {
             return null;
           }
 
@@ -1475,7 +1527,7 @@ export default class Durability {
   }
 
   // Drops the database entirely and puts this module back as it starts. For tests - nothing in the
-  // framework throws away what a browser has kept.
+  // framework throws away the database of its own bundle.
   static async reset() {
     Durability.#close();
 
@@ -1493,6 +1545,7 @@ export default class Durability {
     Durability.storedBatches = 0;
     Durability.writeId = null;
 
+    Durability.#deleting.clear();
     Durability.#listingMissingLogged = false;
     Durability.#loaded = null;
     Durability.#lastFiling = null;
@@ -1665,8 +1718,9 @@ export default class Durability {
   // bundle (see oldDatabases), which yield to whoever deletes the database. And for transactions
   // still running when a tab let go, which IndexedDB finishes before a delete.
   //
-  // An exclusive holder is meant to be brief, but the page load waits for this, so it gives up
-  // after a while and goes on from memory rather than never mounting.
+  // An exclusive holder is a tab deleting the database, which is brief unless the delete is blocked
+  // (see deleteOldDatabase). The page load waits for this, so it gives up after a while and goes on
+  // from memory rather than never mounting.
   static #holdOpenLock() {
     const waiting = new AbortController();
 
@@ -1697,6 +1751,38 @@ export default class Durability {
           reject(error);
         });
     });
+  }
+
+  // Whether a database last opened at the given time, undefined when none is written down, was last
+  // opened before this page opened its own (see oldDatabases).
+  static #isOlder(openedAt) {
+    return (
+      Durability.openedAt !== null &&
+      (openedAt === undefined || openedAt < Durability.openedAt)
+    );
+  }
+
+  // Whether another bundle's database is an old one with nothing queued in it. Takes up its clock
+  // (see observeOldClock). False when it can't be read. The connection is closed by the time this
+  // answers.
+  static async #isSpentDatabase(name) {
+    const isSpent = await Durability.#overConnection(name, async (db) => {
+      const transaction = db.transaction([META, QUEUE], "readonly");
+
+      const meta = transaction.objectStore(META);
+
+      const [clock, openedAt, queued] = await Promise.all([
+        Durability.#request(meta.get("clock")),
+        Durability.#request(meta.get("openedAt")),
+        Durability.#request(transaction.objectStore(QUEUE).count()),
+      ]);
+
+      Durability.observeOldClock(clock ?? 0);
+
+      return queued === 0 && Durability.#isOlder(openedAt);
+    });
+
+    return isSpent === true;
   }
 
   // Closes the store for the rest of this page. A tab that has taken up nothing from it, and now
@@ -1904,7 +1990,12 @@ export default class Durability {
     const pattern = new RegExp(`^hologram\\.${LAYOUT}\\.\\d+\\.([0-9a-f]+)$`);
 
     return databases
-      .filter(({name}) => name !== ownName && pattern.test(name))
+      .filter(
+        ({name}) =>
+          name !== ownName &&
+          pattern.test(name) &&
+          !Durability.#deleting.has(name),
+      )
       .map(({name}) => ({modelHash: pattern.exec(name)[1], name}));
   }
 
@@ -2039,6 +2130,32 @@ export default class Durability {
     db.createObjectStore(ENTITIES, {keyPath: ["type", "id"]});
     db.createObjectStore(META);
     db.createObjectStore(QUEUE, {keyPath: "seq"});
+  }
+
+  // Answers whether the clock was written down. In a transaction of its own rather than through
+  // #write, as a failure there turns the storage off, and here it only keeps an old database for a
+  // later run.
+  static async #storeClock() {
+    if (Durability.mode === "memory") {
+      return false;
+    }
+
+    Durability.inFlight += 1;
+
+    try {
+      const transaction = Durability.#db.transaction([META], "readwrite", {
+        durability: "relaxed",
+      });
+
+      Durability.#putClock(transaction.objectStore(META));
+      await Durability.#complete(transaction);
+
+      return true;
+    } catch {
+      return false;
+    } finally {
+      Durability.inFlight -= 1;
+    }
   }
 
   // Where this tab's clock stands, unless the store's already stands further. Every user's tabs

@@ -4605,6 +4605,36 @@ describe("Batches", () => {
     });
   });
 
+  describe("refusesPair()", () => {
+    const rejected = (atom) => ({
+      reason: Serializer.serialize(Type.atom(atom)),
+      status: "rejected",
+      write: 0,
+    });
+
+    it("is true for a 403", () => {
+      assert.isTrue(Batches.refusesPair({httpStatus: 403, status: "failed"}));
+    });
+
+    it("is true where the number is taken", () => {
+      assert.isTrue(Batches.refusesPair(rejected("number_taken")));
+    });
+
+    it("is false for another failure", () => {
+      assert.isFalse(Batches.refusesPair({httpStatus: 500, status: "failed"}));
+    });
+
+    it("is false for another refusal", () => {
+      assert.isFalse(Batches.refusesPair(rejected("stale_build")));
+    });
+
+    it("is false where nothing is refused", () => {
+      assert.isFalse(
+        Batches.refusesPair({dropped: {}, kept: {}, status: "confirmed"}),
+      );
+    });
+  });
+
   describe("carryAcrossSuspension()", () => {
     const ids = (batch) => batch.writes.map((write) => write.id);
 

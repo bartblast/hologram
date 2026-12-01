@@ -1833,6 +1833,307 @@ describe("Durability", () => {
       });
     });
 
+    describe("deleteOldDatabase()", () => {
+      const LOCK_NAME = `${OLD_NAME}.open`;
+
+      let releases;
+
+      beforeEach(() => {
+        releases = [];
+      });
+
+      afterEach(() => releases.forEach((release) => release()));
+
+      // Holds the old database open the way a tab of its bundle does.
+      const holdOpen = () =>
+        new Promise((resolve) => {
+          navigator.locks.request(
+            LOCK_NAME,
+            {mode: "shared"},
+            () =>
+              new Promise((release) => {
+                releases.push(release);
+                resolve();
+              }),
+          );
+        });
+
+      const isLockFree = () =>
+        navigator.locks.request(
+          LOCK_NAME,
+          {ifAvailable: true, mode: "shared"},
+          (lock) => lock !== null,
+        );
+
+      // Granted once the delete is over, since its lock is held until then.
+      const deleteDone = () =>
+        navigator.locks.request(LOCK_NAME, {mode: "shared"}, () => {});
+
+      // The connections of the test's own are closed, since they would block the delete.
+      const seedClosed = async (options) => {
+        await seedOld(OLD_NAME, options);
+        closeRaw();
+      };
+
+      it("deletes a database with nothing queued that no tab has open", async () => {
+        await seedClosed();
+        await openAt(2_000);
+
+        assert.isTrue(await Durability.deleteOldDatabase(OLD_NAME));
+        await deleteDone();
+
+        assert.deepStrictEqual(await databaseNames(), [DATABASE_NAME]);
+        assert.isTrue(await isLockFree());
+      });
+
+      it("deletes a database with no time written down", async () => {
+        await createSchema(OLD_NAME);
+        closeRaw();
+        await openAt(2_000);
+
+        assert.isTrue(await Durability.deleteOldDatabase(OLD_NAME));
+        await deleteDone();
+
+        assert.notInclude(await databaseNames(), OLD_NAME);
+      });
+
+      it("keeps one a tab has open, and doesn't wait for that tab", async () => {
+        await seedClosed();
+        await openAt(2_000);
+        await holdOpen();
+
+        assert.isFalse(await Durability.deleteOldDatabase(OLD_NAME));
+        assert.include(await databaseNames(), OLD_NAME);
+
+        const {pending} = await navigator.locks.query();
+
+        assert.deepStrictEqual(
+          pending.filter(({name}) => name === LOCK_NAME),
+          [],
+        );
+      });
+
+      it("keeps one with a batch queued, of any user", async () => {
+        await seedClosed({records: [batchRecord(1, "u2")]});
+        await openAt(2_000);
+
+        assert.isFalse(await Durability.deleteOldDatabase(OLD_NAME));
+        assert.include(await databaseNames(), OLD_NAME);
+        assert.isTrue(await isLockFree());
+      });
+
+      for (const [what, openedAt] of [
+        ["after this page's", 3_000],
+        ["in the same millisecond", 2_000],
+      ]) {
+        it(`keeps one opened ${what}`, async () => {
+          await seedClosed({meta: {openedAt}});
+          await openAt(2_000);
+
+          assert.isFalse(await Durability.deleteOldDatabase(OLD_NAME));
+          assert.include(await databaseNames(), OLD_NAME);
+        });
+      }
+
+      it("keeps this page's own", async () => {
+        await openAt(2_000);
+
+        assert.isFalse(await Durability.deleteOldDatabase(DATABASE_NAME));
+        assert.include(await databaseNames(), DATABASE_NAME);
+      });
+
+      it("keeps one when this page has opened no database", async () => {
+        await seedClosed();
+
+        assert.isFalse(await Durability.deleteOldDatabase(OLD_NAME));
+        assert.include(await databaseNames(), OLD_NAME);
+      });
+
+      it("keeps one it can't read", async () => {
+        const {db} = await rawOpen(undefined, OLD_NAME);
+        db.close();
+
+        await openAt(2_000);
+
+        assert.isFalse(await Durability.deleteOldDatabase(OLD_NAME));
+        assert.include(await databaseNames(), OLD_NAME);
+      });
+
+      it("doesn't bring back one that is gone", async () => {
+        await openAt(2_000);
+
+        assert.isFalse(await Durability.deleteOldDatabase(OLD_NAME));
+        assert.notInclude(await databaseNames(), OLD_NAME);
+      });
+
+      it("reads the database under the lock, and closes it before the delete", async () => {
+        await seedClosed();
+        await openAt(2_000);
+
+        const opening = sinon.spy(globalThis.indexedDB, "open");
+        const closing = sinon.spy(FDBDatabase.prototype, "close");
+        const deleting = sinon.spy(globalThis.indexedDB, "deleteDatabase");
+        const locking = sinon.spy(navigator.locks, "request");
+
+        await Durability.deleteOldDatabase(OLD_NAME);
+
+        sinon.assert.callOrder(locking, opening, closing, deleting);
+
+        await deleteDone();
+      });
+
+      it("holds the lock while the delete is blocked, until it's done", async () => {
+        await seedOld(OLD_NAME);
+        await openAt(2_000);
+
+        const deleting = sinon.spy(globalThis.indexedDB, "deleteDatabase");
+
+        assert.isTrue(await Durability.deleteOldDatabase(OLD_NAME));
+
+        await new Promise((resolve) => {
+          deleting.firstCall.returnValue.addEventListener("blocked", resolve);
+        });
+
+        await waitForEventLoop();
+
+        assert.isFalse(await isLockFree());
+
+        closeRaw();
+        await deleteDone();
+
+        assert.notInclude(await databaseNames(), OLD_NAME);
+      });
+
+      it("lists the database no more while the delete is blocked", async () => {
+        await seedOld(OLD_NAME);
+        await openAt(2_000);
+
+        assert.deepStrictEqual(await listedNames(), [OLD_NAME]);
+
+        await Durability.deleteOldDatabase(OLD_NAME);
+
+        const opening = sinon.spy(globalThis.indexedDB, "open");
+
+        assert.deepStrictEqual(await listedNames(), []);
+        sinon.assert.notCalled(opening);
+
+        closeRaw();
+        await deleteDone();
+      });
+
+      it("moves the clock past the database's and writes it down first", async () => {
+        const clock = (Date.now() + 60_000) * 1024;
+
+        await seedClosed({meta: {clock}});
+        await openAt(2_000);
+
+        // Refused, so that what is stored by then is seen.
+        const deleting = sinon
+          .stub(globalThis.indexedDB, "deleteDatabase")
+          .throws(new Error("no delete"));
+
+        await Durability.deleteOldDatabase(OLD_NAME);
+        deleting.restore();
+
+        sinon.assert.calledOnce(deleting);
+        assert.equal(Clock.last(), clock);
+        assert.equal(await readMeta("clock"), clock);
+      });
+
+      it("leaves the clock where the database's is too far ahead", async () => {
+        await seedClosed({meta: {clock: (Date.now() + 600_000) * 1024}});
+        await openAt(2_000);
+
+        assert.isTrue(await Durability.deleteOldDatabase(OLD_NAME));
+        await deleteDone();
+
+        assert.equal(Clock.last(), 0);
+      });
+
+      for (const [what, breakWrite] of [
+        [
+          "can't be started",
+          () => {
+            throw new Error("no write");
+          },
+        ],
+        [
+          "is aborted",
+          (transaction) => {
+            queueMicrotask(() => transaction.abort());
+
+            return transaction;
+          },
+        ],
+      ]) {
+        it(`keeps the database, and the storage, when the clock's write ${what}`, async () => {
+          await seedClosed();
+          await openAt(2_000);
+
+          const transacting = FDBDatabase.prototype.transaction;
+
+          sinon
+            .stub(FDBDatabase.prototype, "transaction")
+            .callsFake(function (stores, mode, options) {
+              if (this.name !== DATABASE_NAME || mode !== "readwrite") {
+                return transacting.call(this, stores, mode, options);
+              }
+
+              return breakWrite(transacting.call(this, stores, mode, options));
+            });
+
+          assert.isFalse(await Durability.deleteOldDatabase(OLD_NAME));
+          FDBDatabase.prototype.transaction.restore();
+
+          assert.include(await databaseNames(), OLD_NAME);
+          assert.isTrue(await isLockFree());
+          assert.equal(Durability.mode, "indexeddb");
+          assert.equal(Durability.inFlight, 0);
+        });
+      }
+
+      it("lists the database again when the delete fails, and lets go of the lock", async () => {
+        await seedClosed();
+        await openAt(2_000);
+
+        const request = {};
+
+        const deleting = sinon
+          .stub(globalThis.indexedDB, "deleteDatabase")
+          .returns(request);
+
+        assert.isTrue(await Durability.deleteOldDatabase(OLD_NAME));
+        deleting.restore();
+
+        assert.isFalse(await isLockFree());
+
+        request.onerror();
+        await deleteDone();
+
+        assert.isTrue(await isLockFree());
+        assert.deepStrictEqual(await listedNames(), [OLD_NAME]);
+      });
+
+      it("answers false when the lock or the delete can't be asked for", async () => {
+        await seedClosed();
+        await openAt(2_000);
+
+        const deleting = sinon
+          .stub(globalThis.indexedDB, "deleteDatabase")
+          .throws(new Error("no delete"));
+
+        assert.isFalse(await Durability.deleteOldDatabase(OLD_NAME));
+        deleting.restore();
+
+        sinon.stub(navigator.locks, "request").rejects(new Error("no lock"));
+
+        assert.isFalse(await Durability.deleteOldDatabase(OLD_NAME));
+        navigator.locks.request.restore();
+
+        assert.include(await databaseNames(), OLD_NAME);
+      });
+    });
+
     describe("observeOldClock()", () => {
       const NOW = 1_756_100_000_000;
 

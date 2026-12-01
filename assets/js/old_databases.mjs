@@ -10,8 +10,9 @@ import Sse from "./sse.mjs";
 import SyncStream from "./sync_stream.mjs";
 import Tabs from "./tabs.mjs";
 
-// What sending the first batch of an old database leaves to do: send the one behind it, go on to
-// the next database, or end the run.
+// What sending the first batch of an old database leaves to do: send the one behind it, delete the
+// database, go on to the next one, or end the run.
+const DELETE = "delete";
 const NEXT_BATCH = "next_batch";
 const NEXT_DATABASE = "next_database";
 const END = "end";
@@ -34,6 +35,8 @@ const BEATS_PER_RUN = 4;
 // own, so what's sent here is what no such tab leads: each batch goes out under the old group's
 // lead, taken for that batch alone. A tab of the old bundle opened meanwhile gets the lead between
 // two batches and sends the rest itself.
+//
+// A database with nothing left in it is deleted, unless a tab has it open.
 export default class OldDatabases {
   // The run that is sending, or null.
   static #running = null;
@@ -79,9 +82,10 @@ export default class OldDatabases {
     }
   }
 
-  // Sends what's queued, one database after another and one batch at a time. One run at a time, and
-  // one asked for meanwhile starts when that ends, so that what changed behind it isn't missed,
-  // like the user. Never rejects, since the wake-ups don't wait for it.
+  // Sends what's queued, one database after another and one batch at a time, and deletes what is
+  // left empty. One run at a time, and one asked for meanwhile starts when that ends, so that what
+  // changed behind it isn't missed, like the user. Never rejects, since the wake-ups don't wait for
+  // it.
   static drain() {
     if (!$.#maySend()) {
       return Promise.resolve();
@@ -172,15 +176,6 @@ export default class OldDatabases {
     return LocalDatabase.actorUserId ?? null;
   }
 
-  // Whether an answer is about the pair the batch went out under rather than about its writes: the
-  // server didn't accept the pair (a 403), or has another batch recorded under the number.
-  static #refusesPair(answer) {
-    return (
-      answer.httpStatus === 403 ||
-      Batches.refusalAtom(answer) === "number_taken"
-    );
-  }
-
   static async #run() {
     $.#clearRetry();
 
@@ -246,6 +241,12 @@ export default class OldDatabases {
       if (outcome === END) {
         return;
       }
+
+      // Not under the group's lead, since it's the lock on the whole database that says nobody uses
+      // it. One that can't be deleted now is seen again by a later run.
+      if (outcome === DELETE) {
+        await Durability.deleteOldDatabase(database.name);
+      }
     }
   }
 
@@ -255,8 +256,13 @@ export default class OldDatabases {
     const queued = await Durability.oldBatch(name, owner);
 
     // Gone, or on its way to being deleted.
-    if (queued === null || queued.record === null) {
+    if (queued === null) {
       return NEXT_DATABASE;
+    }
+
+    // Another user's batches can still wait there, which the delete looks for.
+    if (queued.record === null) {
+      return DELETE;
     }
 
     const {record, replica} = queued;
@@ -278,7 +284,7 @@ export default class OldDatabases {
           });
         }
 
-        if (answer === null || $.#refusesPair(answer)) {
+        if (answer === null || Batches.refusesPair(answer)) {
           if (!$.#maySendFor(owner)) {
             return END;
           }
@@ -312,7 +318,7 @@ export default class OldDatabases {
       }
 
       // Only the spare's answer can still be one, and no verdict either.
-      if ($.#refusesPair(answer)) {
+      if (Batches.refusesPair(answer)) {
         $.#spare = null;
 
         return $.#fail(owner);

@@ -246,6 +246,20 @@ describe("OldDatabases", () => {
     return request;
   };
 
+  // Marks a database as open the way a tab of its bundle does.
+  const holdOpen = (name = OLD_NAME) =>
+    new Promise((resolve) => {
+      navigator.locks.request(
+        `${name}.open`,
+        {mode: "shared"},
+        () =>
+          new Promise((release) => {
+            releases.push(release);
+            resolve();
+          }),
+      );
+    });
+
   // What a tab of the old bundle hears on its group's channel.
   const listen = (group = OLD_GROUP) => {
     const channel = new BroadcastChannel(group);
@@ -321,6 +335,7 @@ describe("OldDatabases", () => {
 
     it("goes on while an old database is left, with nothing queued", async () => {
       await seed(OLD_NAME, []);
+      await holdOpen();
       await OldDatabases.drain();
 
       draining.resetHistory();
@@ -1148,6 +1163,176 @@ describe("OldDatabases", () => {
       await OldDatabases.drain();
 
       assert.isFalse(sending);
+    });
+  });
+
+  describe("drain(), what it deletes", () => {
+    const databaseNames = async () =>
+      (await globalThis.indexedDB.databases()).map(({name}) => name);
+
+    // The lock a delete holds until it's over.
+    const deletesDone = (name = OLD_NAME) =>
+      navigator.locks.request(`${name}.open`, {mode: "shared"}, () => {});
+
+    const drain = async () => {
+      await OldDatabases.drain();
+      await deletesDone();
+    };
+
+    it("deletes a database once its batches are answered", async () => {
+      await seed(OLD_NAME, [record("b1", 1), record("b2", 2)]);
+
+      await drain();
+
+      assert.deepStrictEqual(sent, ["b1", "b2"]);
+      assert.deepStrictEqual(await databaseNames(), [
+        Durability.databaseName(),
+      ]);
+    });
+
+    it("deletes a database it found empty", async () => {
+      await seed(OLD_NAME, []);
+
+      await drain();
+
+      sinon.assert.notCalled(sendStub);
+      assert.notInclude(await databaseNames(), OLD_NAME);
+    });
+
+    it("keeps a database a tab has open, and goes on to the next one", async () => {
+      await seed(OLD_NAME, [record("b1", 1)]);
+      await seedOther();
+      await holdOpen();
+
+      await OldDatabases.drain();
+      await deletesDone(OTHER_NAME);
+
+      assert.deepStrictEqual(sent, ["b1", "b9"]);
+
+      const names = await databaseNames();
+
+      assert.include(names, OLD_NAME);
+      assert.notInclude(names, OTHER_NAME);
+    });
+
+    it("deletes a database kept for a tab that had it open, once that tab is gone", async () => {
+      await seed(OLD_NAME, []);
+      await holdOpen();
+      await OldDatabases.drain();
+
+      releases.forEach((release) => release());
+      await drain();
+
+      assert.notInclude(await databaseNames(), OLD_NAME);
+    });
+
+    it("keeps a database while a tab leads its group", async () => {
+      await seed(OLD_NAME, []);
+      await lead().grant;
+
+      await drain();
+
+      assert.include(await databaseNames(), OLD_NAME);
+    });
+
+    it("keeps a database with another user's batch", async () => {
+      await seed(OLD_NAME, [
+        record("b1", 1),
+        record("b2", 2, {actorUserId: "u2"}),
+      ]);
+
+      await drain();
+
+      assert.deepStrictEqual(sent, ["b1"]);
+      assert.deepStrictEqual(await queuedIds(), ["b2"]);
+    });
+
+    it("keeps a database a batch was filed in since its queue was read", async () => {
+      await seed(OLD_NAME, []);
+
+      const read = Durability.oldBatch;
+
+      sinon.stub(Durability, "oldBatch").callsFake(async (name, owner) => {
+        const queued = await read(name, owner);
+
+        await seed(OLD_NAME, [record("b1", 1)]);
+
+        return queued;
+      });
+
+      await drain();
+
+      sinon.assert.notCalled(sendStub);
+      assert.deepStrictEqual(await queuedIds(), ["b1"]);
+    });
+
+    it("keeps a database whose batch wasn't answered", async () => {
+      await seed(OLD_NAME, [record("b1", 1)]);
+      sendStub.resolves({status: "failed"});
+
+      await drain();
+
+      assert.deepStrictEqual(await queuedIds(), ["b1"]);
+    });
+
+    it("keeps a newer database and its own", async () => {
+      await seed(OLD_NAME, []);
+
+      await inDatabase(OLD_NAME, (meta) =>
+        settled(meta.put(Durability.openedAt + 1, "openedAt")),
+      );
+
+      await drain();
+
+      const names = await databaseNames();
+
+      assert.include(names, OLD_NAME);
+      assert.include(names, Durability.databaseName());
+    });
+
+    it("doesn't wait for a delete that is blocked", async () => {
+      await seed(OLD_NAME, []);
+      await seedOther();
+
+      const request = {};
+
+      const deleting = sinon.stub(globalThis.indexedDB, "deleteDatabase");
+
+      deleting.callThrough();
+      deleting.withArgs(OLD_NAME).returns(request);
+
+      await OldDatabases.drain();
+      await deletesDone(OTHER_NAME);
+      deleting.restore();
+
+      assert.deepStrictEqual(sent, ["b9"]);
+      assert.notInclude(await databaseNames(), OTHER_NAME);
+
+      request.onsuccess();
+      await deletesDone();
+    });
+
+    it("asks for nothing while a delete is blocked", async () => {
+      await seed(OLD_NAME, []);
+
+      const request = {};
+
+      const deleting = sinon
+        .stub(globalThis.indexedDB, "deleteDatabase")
+        .returns(request);
+
+      await OldDatabases.drain();
+
+      const opening = sinon.spy(globalThis.indexedDB, "open");
+
+      await OldDatabases.drain();
+
+      sinon.assert.notCalled(opening);
+      sinon.assert.calledOnce(deleting);
+      deleting.restore();
+
+      request.onsuccess();
+      await deletesDone();
     });
   });
 

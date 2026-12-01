@@ -690,7 +690,7 @@ export default class Batches {
         // out of the browser's cache take up the same pair and each count from 1 (see
         // Replica.requestMint).
         const isNumberTaken = Batches.refusalAtom(answer) === "number_taken";
-        const refusesPair = answer.httpStatus === 403 || isNumberTaken;
+        const refusesPair = Batches.refusesPair(answer);
 
         // No verdict about the writes, so the batch stays exactly where it is and the queue stops
         // behind it - a later batch may name a row this one created.
@@ -1019,6 +1019,15 @@ export default class Batches {
     const reason = Deserializer.deserialize(answer.reason);
 
     return Type.isAtom(reason) ? reason.value : null;
+  }
+
+  // Whether an answer is about the pair the batch went out under rather than about its writes: the
+  // server didn't accept the pair (a 403), or has another batch recorded under the number.
+  static refusesPair(answer) {
+    return (
+      answer.httpStatus === 403 ||
+      Batches.refusalAtom(answer) === "number_taken"
+    );
   }
 
   // The refused batches as something a person can read: the reason INSPECTED rather than boxed,
