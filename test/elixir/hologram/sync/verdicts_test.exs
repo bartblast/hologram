@@ -89,14 +89,24 @@ defmodule Hologram.Sync.VerdictsTest do
       last = child(priority: 2, public: true)
 
       for user_id <- [nil, "not_an_entity_id", 42, Entity.generate_id(), author.id] do
-        told_verdicts = %{told.id => Frame.row_verdicts(user_id, told)}
+        update_key = Policy.verdict_key(LazyChild, :update)
+
+        stale_verdicts =
+          user_id
+          |> Frame.row_verdicts(first)
+          |> Map.update!(update_key, &(not &1))
+
+        told_verdicts = %{
+          first.id => stale_verdicts,
+          told.id => Frame.row_verdicts(user_id, told)
+        }
 
         assert [{^last, last_verdicts}, {^first, first_verdicts}] =
                  recheck_stale(LazyChild, [last, told, first], told_verdicts, user_id)
 
         assert last_verdicts == Frame.row_verdicts(user_id, last)
         assert first_verdicts == Frame.row_verdicts(user_id, first)
-        assert first_verdicts[Policy.verdict_key(LazyChild, :update)] == (user_id == author.id)
+        assert first_verdicts[update_key] == (user_id == author.id)
       end
     end
 

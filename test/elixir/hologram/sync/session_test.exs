@@ -3976,8 +3976,10 @@ defmodule Hologram.Sync.SessionTest do
 
       ask(session, [subscribe(LazyModule, "all")])
 
-      assert_receive {:sync_deltas, nil, [%{id: id}], nil, nil}
-      assert id == new.id
+      id = new.id
+      assert {_key, _ids, [%{id: ^id, op: :put_entity}]} = await_ready()
+      assert_receive {:sync_requests_run, ^session, _size}
+      refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
     end
 
     test "says a query is ready with no rows to hand over" do
@@ -5055,20 +5057,40 @@ defmodule Hologram.Sync.SessionTest do
       :ok
     end
 
-    # A session filled from the log the node's edge is in, asked once the database holds another.
+    # A session filled from the log the node's edge is in, whose database holds another as soon as it
+    # read what it's asked for.
     defp assert_request_cut(ops) do
       test_pid = self()
-      log_id = start_supervised!({Agent, fn -> @log_id end})
+      log = start_supervised!({Agent, fn -> {:filling, @log_id} end})
+
+      replace_log = fn ->
+        Agent.update(log, fn
+          {:asked, _log_id} -> {:asked, @other_log_id}
+          filling -> filling
+        end)
+      end
 
       session =
         start_lazy_session!(
-          read_log_id: fn -> Agent.get(log_id, & &1) end,
+          read_held_rows: fn entity_type, ids, actor_user_id, replica_id, synced_types ->
+            rows =
+              Fill.read_held_rows_now(entity_type, ids, actor_user_id, replica_id, synced_types)
+
+            replace_log.()
+            rows
+          end,
+          read_log_id: fn -> Agent.get(log, &elem(&1, 1)) end,
+          read_query: fn read_term, actor_user_id, replica_id ->
+            result = Subscription.read_now(read_term, actor_user_id, replica_id)
+            replace_log.()
+            result
+          end,
           wake_dispatcher: fn -> send(test_pid, :woken) end
         )
 
       flush_messages()
 
-      Agent.update(log_id, fn _log_id -> @other_log_id end)
+      Agent.update(log, fn {:filling, log_id} -> {:asked, log_id} end)
       ref = Process.monitor(session)
       ask(session, ops)
 
@@ -6917,8 +6939,7 @@ defmodule Hologram.Sync.SessionTest do
       send(session, {:live, hand_built_part(checked: %{Module2 => PackedIds.pack([shop.id])})})
 
       id = listing.id
-      assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
-      assert_received {:sync_deltas, nil, [%{id: ^id, op: :put_entity}], nil, nil}
+      assert {_key, [^id], [%{id: ^id, op: :put_entity}]} = await_ready()
     end
 
     test "reads a query again for a batch touching a row its filter goes through" do
@@ -7018,12 +7039,7 @@ defmodule Hologram.Sync.SessionTest do
 
     test "claims no less than the query's last answer did" do
       row = catalog("shoes")
-
-      read_query = fn read_term, _actor_user_id, _replica_id ->
-        {:ok, rows, _seq} = Subscription.read_now(read_term, nil, nil)
-
-        {:ok, rows, 9}
-      end
+      read_query = scripted_read([{:ok, [row], 9}, {:ok, [], nil}])
 
       start_subscribed!(named("shoes"), "named", ["shoes"],
         read_query: read_query,
@@ -7230,9 +7246,22 @@ defmodule Hologram.Sync.SessionTest do
       send(session, :release_read)
 
       id = row.id
-      assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
-      assert_received {:read_query, _read_term}
-      refute_received {:read_query, _read_term}
+      assert_receive {:sync_requests_run, ^session, _size}, 1_000
+
+      {:messages, messages} = Process.info(self(), :messages)
+
+      told =
+        Enum.filter(
+          messages,
+          &(match?({:sync_synced, :all, _cursor, _final_seq}, &1) or
+              match?({:read_query, _read_term}, &1) or match?({:sync_query, _scope}, &1))
+        )
+
+      assert [
+               {:sync_synced, :all, _cursor, _final_seq},
+               {:read_query, _read_term},
+               {:sync_query, {:ready, _key, [^id], nil}}
+             ] = told
     end
   end
 
