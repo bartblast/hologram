@@ -9,15 +9,15 @@ defmodule HologramFeatureTests.StoppedTabTest do
   alias HologramFeatureTests.StoppedTabPage
   alias HologramFeatureTests.WriteQueuePage
 
-  # What a tab does once the server stops serving it after a deploy: it says so, holds the writes
-  # the server would refuse, and leaves for its next page by loading it afresh - and never reloads
-  # on its own.
+  # What a tab does once the server stops serving it after a deploy: it says so, sends its writes
+  # until the server refuses one for the model and holds them from then on, and leaves for its next
+  # page by loading it afresh - and never reloads on its own.
   #
   # The tab is made stale by hand: its model hash changed, which is what a bundle from before a
   # deploy that changed the model looks like. The server then stops it when its stream connects
   # again, or when a write reaches the server first. The local database keeps the name the page
   # opened it under, so a reload here finds the held writes and sends them; after a real deploy the
-  # new bundle opens another model's database and they stay in the old one.
+  # new bundle opens another model's database and sends them from the old one (see OldDatabaseTest).
   setup do
     table = ~s("hologram_data"."#{Mapper.table_name(Todo)}")
 
@@ -45,24 +45,36 @@ defmodule HologramFeatureTests.StoppedTabTest do
     assert_has(session, notice())
   end
 
-  # Counts the writes this tab sends, from here on.
+  # Counts the batches this tab sends and the answers it gets, from here on.
   defp count_mutation_requests(session) do
     execute_script(session, """
     const send = window.fetch;
+
+    globalThis.__mutationAnswers = 0;
     globalThis.__mutationRequests = 0;
 
-    window.fetch = (resource, ...rest) => {
-      if (String(resource).includes("/hologram/mutation")) {
-        globalThis.__mutationRequests += 1;
+    window.fetch = async (resource, ...rest) => {
+      if (!String(resource).includes("/hologram/mutation")) {
+        return send(resource, ...rest);
       }
 
-      return send(resource, ...rest);
+      globalThis.__mutationRequests += 1;
+
+      const response = await send(resource, ...rest);
+
+      globalThis.__mutationAnswers += 1;
+
+      return response;
     };
     """)
   end
 
   defp assert_mutation_requests(session, count) do
     assert_script_result(session, "return globalThis.__mutationRequests;", count)
+  end
+
+  defp await_mutation_answers(session, count) do
+    await_script(session, "return globalThis.__mutationAnswers === #{count};")
   end
 
   feature "shows a notice in a tab the server stopped serving", %{session: session} do
@@ -73,20 +85,24 @@ defmodule HologramFeatureTests.StoppedTabTest do
     |> assert_same_page_load()
   end
 
-  # What the person writes stays on the screen and in the browser, rather than being sent to be
-  # refused and rolled back.
-  feature "holds a write made in a tab the server stopped serving", %{session: session} do
+  # A server can stop a tab's stream and still take its writes, so the tab asks once. Once a write is
+  # refused for the model, what the person writes stays on the screen and in the browser.
+  feature "holds its writes once the server refused one in a tab it stopped serving", %{
+    session: session
+  } do
     session
     |> visit(StoppedTabPage)
     |> mark_this_page_load()
     |> stop()
     |> count_mutation_requests()
     |> click(button("Create alpha"))
-    |> assert_text(css("#todos"), "alpha")
-    |> await_durable_writes()
+    |> await_mutation_answers(1)
     |> await_pending_writes(1)
-    |> assert_mutation_requests(0)
-    |> assert_text(css("#todos"), "alpha")
+    |> click(button("Create alpha"))
+    |> await_pending_writes(2)
+    |> await_durable_writes()
+    |> assert_mutation_requests(1)
+    |> assert_has(css("#todos li", count: 2))
     |> assert_same_page_load()
 
     assert DB.read(Todo) == []
