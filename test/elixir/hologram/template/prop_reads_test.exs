@@ -215,6 +215,24 @@ defmodule Hologram.Template.PropReadsTest do
              ]
     end
 
+    test "a bitstring generator with a size bound around it" do
+      assert reads("{%for w <- @w, <<y::size(w) <- @x>>}<MyComponent a={y} />{/for}") == [
+               {"a", [:w, :x]}
+             ]
+    end
+
+    test "a bitstring pattern with a size bound around it" do
+      assert reads("{%for w <- @w, <<y::size(w)>> <- @x}<MyComponent a={y} />{/for}") == [
+               {"a", [:w, :x]}
+             ]
+    end
+
+    test "a map pattern with a pinned key" do
+      assert reads("{%for k <- @k, %{^k => y} <- @x}<MyComponent a={y} />{/for}") == [
+               {"a", [:k, :x]}
+             ]
+    end
+
     test "a generator over the variable of an earlier one" do
       assert reads("{%for y <- @x, z <- y.items}<MyComponent a={z} />{/for}") == [{"a", [:x]}]
     end

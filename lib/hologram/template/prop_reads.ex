@@ -52,14 +52,15 @@ defmodule Hologram.Template.PropReads do
   end
 
   # A generator's pattern is bound after the generator's source ran, so a variable in the source is
-  # the outer one.
+  # the outer one. What the pattern takes a value by is read by all its variables.
   defp bind_generator(scope, pattern, source) do
     scope = bind_matches(scope, source)
-    source_reads = reads(source, scope)
+
+    bound_reads = reads([source | pattern_selectors(pattern)], scope)
 
     pattern
     |> pattern_vars()
-    |> Enum.reduce(scope, &Map.put(&2, &1, source_reads))
+    |> Enum.reduce(scope, &Map.put(&2, &1, bound_reads))
   end
 
   # A match anywhere in a condition binds its variables for what follows. All of them are taken to
@@ -116,6 +117,19 @@ defmodule Hologram.Template.PropReads do
       end)
 
     patterns
+  end
+
+  # What tells which part of the source the variables of a pattern are bound to: the specs of
+  # bitstring segments and the keys of maps.
+  defp pattern_selectors(pattern) do
+    {_pattern, selectors} =
+      Macro.prewalk(pattern, [], fn
+        {:"::", _meta, [_segment, spec]} = node, acc -> {node, [spec | acc]}
+        {:%{}, _meta, pairs} = node, acc -> {node, Enum.map(pairs, &elem(&1, 0)) ++ acc}
+        node, acc -> {node, acc}
+      end)
+
+    selectors
   end
 
   # A pinned variable and a size in a bitstring segment are read, not bound, and so are the
