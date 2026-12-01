@@ -1,7 +1,7 @@
 defmodule Hologram.JobCreateTest do
   use Hologram.Test.DatabaseCase, async: true
 
-  import Hologram.Job, only: [create: 1, create: 2, create: 3, create!: 1, create!: 2]
+  import Hologram.Job, only: [create: 1, create: 2, create: 3, create!: 1, create!: 2, create!: 3]
   import Hologram.Query, only: [filter: 2]
   import Hologram.Test, only: [as_user: 2]
 
@@ -348,8 +348,20 @@ defmodule Hologram.JobCreateTest do
     end
 
     test "raises on an acting user whose own row is gone" do
-      assert_raise WriteError, ~r/actor_id/, fn ->
-        as_user(Entity.generate_id(), fn -> create!(Module1) end)
+      user_id = Entity.generate_id()
+
+      expected_msg =
+        normalize_newlines("""
+        cannot create Hologram.Test.Fixtures.Job.Module1:
+          * reference :actor_id "#{user_id}" names no existing entity\
+        """)
+
+      assert_error WriteError, expected_msg, fn ->
+        as_user(user_id, fn -> create!(Module1) end)
+      end
+
+      assert_error WriteError, expected_msg, fn ->
+        as_user(user_id, fn -> create!(Module1, %{}, trust: true) end)
       end
     end
 

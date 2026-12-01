@@ -183,6 +183,68 @@ defmodule Hologram.JobWithoutUserEntityTest do
     assert Policy.update_fields(Module1) == []
   end
 
+  test "an only or except list naming the actor names a framework field" do
+    defmodule OnlyActorFixture do
+      use Hologram.Job
+
+      attribute :reason, :string, optional: true
+
+      allow :update, only: [actor]
+
+      @impl Hologram.Job
+      def run(_job), do: :ok
+    end
+
+    defmodule OnlyActorIdFixture do
+      use Hologram.Job
+
+      attribute :reason, :string, optional: true
+
+      allow :update, only: [actor_id]
+
+      @impl Hologram.Job
+      def run(_job), do: :ok
+    end
+
+    defmodule ExceptActorFixture do
+      use Hologram.Job
+
+      attribute :reason, :string, optional: true
+
+      allow :update, except: [actor]
+
+      @impl Hologram.Job
+      def run(_job), do: :ok
+    end
+
+    defmodule ExceptActorIdFixture do
+      use Hologram.Job
+
+      attribute :reason, :string, optional: true
+
+      allow :update, except: [actor_id]
+
+      @impl Hologram.Job
+      def run(_job), do: :ok
+    end
+
+    fixtures = [
+      {OnlyActorFixture, :only, :actor},
+      {OnlyActorIdFixture, :only, :actor_id},
+      {ExceptActorFixture, :except, :actor},
+      {ExceptActorIdFixture, :except, :actor_id}
+    ]
+
+    for {job_type, key, name} <- fixtures do
+      expected_msg =
+        "invalid #{key} option [#{name}] for allow :update in #{inspect(job_type)} - #{inspect(name)} is the framework's to set, so no only or except list names it"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        Validator.validate_model!([job_type], [])
+      end
+    end
+  end
+
   test "a query naming the actor names no field" do
     expected_msg =
       "unknown attribute :actor_id in Hologram.Test.Fixtures.Job.Module1 - known attributes: :actor_kind, :attempt, :created_at, :error, :id, :scheduled_at, :server_created_at, :server_created_seq, :server_updated_at, :server_updated_seq, :status, :updated_at"

@@ -289,10 +289,16 @@ defmodule Hologram.Job do
         written_job
 
       {:error, violations} ->
+        # The write stamps its own copy, so the job in hand doesn't hold the actor a refusal can name.
+        values =
+          job
+          |> Writer.stamp_job()
+          |> DB.create_values()
+
         raise WriteError,
           message:
             "cannot create #{inspect(job_type)}:\n" <>
-              DB.refusal_lines(job_type, violations, DB.create_values(job)),
+              DB.refusal_lines(job_type, violations, values),
           reason: violations
     end
   end

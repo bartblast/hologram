@@ -2989,6 +2989,74 @@ defmodule Hologram.Policy.ValidatorTest do
       end
     end
 
+    test "rejects a job's actor and its reference field in an only list" do
+      defmodule OnlyActorJobFixture do
+        use Hologram.Job
+
+        attribute :reason, :string, optional: true
+
+        allow :update, only: [actor]
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      defmodule OnlyActorIdJobFixture do
+        use Hologram.Job
+
+        attribute :reason, :string, optional: true
+
+        allow :update, only: [actor_id]
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      for {job_type, name} <- [{OnlyActorJobFixture, :actor}, {OnlyActorIdJobFixture, :actor_id}] do
+        expected_msg =
+          "invalid only option [#{name}] for allow :update in #{inspect(job_type)} - #{inspect(name)} is the framework's to set, so no only or except list names it"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          validate_model!([job_type], [])
+        end
+      end
+    end
+
+    test "rejects a job's actor and its reference field in an except list" do
+      defmodule ExceptActorJobFixture do
+        use Hologram.Job
+
+        attribute :reason, :string, optional: true
+
+        allow :update, except: [actor]
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      defmodule ExceptActorIdJobFixture do
+        use Hologram.Job
+
+        attribute :reason, :string, optional: true
+
+        allow :update, except: [actor_id]
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      fixtures = [{ExceptActorJobFixture, :actor}, {ExceptActorIdJobFixture, :actor_id}]
+
+      for {job_type, name} <- fixtures do
+        expected_msg =
+          "invalid except option [#{name}] for allow :update in #{inspect(job_type)} - #{inspect(name)} is the framework's to set, so no only or except list names it"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          validate_model!([job_type], [])
+        end
+      end
+    end
+
     test "rejects an inverse relationship" do
       defmodule InverseFieldChild do
         use Hologram.Entity

@@ -239,6 +239,33 @@ defmodule Hologram.DB.Writer do
     check_fields!(row, fields, change).unjudged
   end
 
+  @doc false
+  @spec stamp_job(struct) :: struct
+  # A job records who enqueued it, and that is a fact of the write rather than of the struct: the
+  # ambient actor as a user entity's id at the moment it is written, nobody on the trusted tier or
+  # for an actor no user entity can be, which is any actor in an app with no user entity type, and
+  # whether it runs as that user, a visitor or the server.
+  # Stamped before the claim is evaluated, so a policy naming either field judges the value the row
+  # will hold - and stamped over whatever the struct carries, the way the executor stamps the
+  # timestamps.
+  #
+  # It is due from now, by this node's clock: a browser's own clock can be set as far back as it
+  # likes, and the queue is ordered by this time, so a job it wrote must not be able to jump it.
+  def stamp_job(entity) do
+    if Reflection.job?(entity.__struct__) do
+      actor_id = if Model.user_entity(), do: Context.actor_entity_id()
+
+      %{
+        entity
+        | actor_id: actor_id,
+          actor_kind: actor_kind(entity, actor_id),
+          scheduled_at: DateTime.utc_now()
+      }
+    else
+      entity
+    end
+  end
+
   # Who a job whose recorded user is the given id runs as.
   defp actor_kind(job, nil), do: if(run_as_server?(job), do: :server, else: :visitor)
 
@@ -553,31 +580,6 @@ defmodule Hologram.DB.Writer do
   defp run_as_server?(%{__meta__: %Metadata{claim: :trust}}), do: true
 
   defp run_as_server?(_entity), do: not Context.session?()
-
-  # A job records who enqueued it, and that is a fact of the write rather than of the struct: the
-  # ambient actor as a user entity's id at the moment it is written, nobody on the trusted tier or
-  # for an actor no user entity can be, which is any actor in an app with no user entity type, and
-  # whether it runs as that user, a visitor or the server.
-  # Stamped before the claim is evaluated, so a policy naming either field judges the value the row
-  # will hold - and stamped over whatever the struct carries, the way the executor stamps the
-  # timestamps.
-  #
-  # It is due from now, by this node's clock: a browser's own clock can be set as far back as it
-  # likes, and the queue is ordered by this time, so a job it wrote must not be able to jump it.
-  defp stamp_job(entity) do
-    if Reflection.job?(entity.__struct__) do
-      actor_id = if Model.user_entity(), do: Context.actor_entity_id()
-
-      %{
-        entity
-        | actor_id: actor_id,
-          actor_kind: actor_kind(entity, actor_id),
-          scheduled_at: DateTime.utc_now()
-      }
-    else
-      entity
-    end
-  end
 
   defp update_as(entity_type, id, changes, opts, authority) do
     Authority.with_authority(authority, fn ->
