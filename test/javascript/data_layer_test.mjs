@@ -3418,6 +3418,14 @@ describe("DataLayer", () => {
         });
       });
 
+      it("can be taken as a spare", () => {
+        Replica.adopt({id: "replica-1", token: "token-1"});
+
+        DataLayer.takeHandshake(answer());
+
+        assert.deepStrictEqual(Replica.takeSpare(), pair);
+      });
+
       it("is taken up by a tab in no group that holds none", () => {
         DataLayer.takeHandshake(answer());
 

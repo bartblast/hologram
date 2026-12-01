@@ -87,6 +87,90 @@ describe("Replica", () => {
     });
   });
 
+  describe("keepFresh()", () => {
+    it("keeps the pair as the fresh one, not in use", () => {
+      Replica.adopt(stored);
+      Replica.keepFresh(fresh);
+
+      assert.deepStrictEqual(Replica.fresh, fresh);
+      assert.deepStrictEqual(Replica.current(), stored);
+    });
+  });
+
+  describe("takeSpare()", () => {
+    beforeEach(() => {
+      Replica.adopt(stored);
+    });
+
+    it("hands over the pair a handshake minted, once", () => {
+      Replica.keepFresh(fresh);
+
+      assert.deepStrictEqual(Replica.takeSpare(), fresh);
+      assert.isNull(Replica.takeSpare());
+      assert.deepStrictEqual(Replica.current(), stored);
+    });
+
+    it("hands over the next pair a handshake mints", () => {
+      const next = {id: "replica-next", token: "token-next"};
+
+      Replica.keepFresh(fresh);
+      Replica.takeSpare();
+      Replica.keepFresh(next);
+
+      assert.deepStrictEqual(Replica.takeSpare(), next);
+    });
+
+    it("leaves refresh() nothing to switch to", () => {
+      Replica.keepFresh(fresh);
+      Replica.takeSpare();
+
+      assert.isFalse(Replica.refresh());
+      assert.deepStrictEqual(Replica.current(), stored);
+    });
+
+    it("answers null when nothing was handed to the tab", () => {
+      assert.isNull(Replica.takeSpare());
+    });
+
+    it("answers null when the fresh pair was let go of", () => {
+      Replica.keepFresh(fresh);
+      Replica.fresh = null;
+
+      assert.isNull(Replica.takeSpare());
+    });
+
+    // A browser can hand the same cached page to another tab, which could number batches under it.
+    it("never hands over the page's pair", () => {
+      Replica.offer(fresh);
+
+      assert.isNull(Replica.takeSpare());
+      assert.deepStrictEqual(Replica.fresh, fresh);
+    });
+
+    it("never hands over the page's pair offered after a handshake's", () => {
+      Replica.keepFresh({id: "replica-handshake", token: "token-handshake"});
+      Replica.offer(fresh);
+
+      assert.isNull(Replica.takeSpare());
+    });
+
+    it("answers null when the fresh pair is in use", () => {
+      Replica.keepFresh(fresh);
+      Replica.refresh();
+
+      assert.isNull(Replica.takeSpare());
+    });
+
+    // Numbers may be spent under it.
+    it("answers null when the fresh pair was in use before", () => {
+      Replica.keepFresh(fresh);
+      Replica.refresh();
+      Replica.adopt(stored);
+
+      assert.isNull(Replica.takeSpare());
+    });
+  });
+
   describe("requestMint()", () => {
     it("marks the tab as waiting for a pair", () => {
       Replica.requestMint();

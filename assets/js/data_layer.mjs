@@ -976,7 +976,7 @@ export default class DataLayer {
     }
 
     if (replica?.id) {
-      Replica.fresh = {id: replica.id, token: replica.token};
+      Replica.keepFresh(replica);
 
       // A leader sends only under a pair it has written down, and a slot that belongs to another
       // user isn't its to write.
