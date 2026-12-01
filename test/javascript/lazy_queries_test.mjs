@@ -552,9 +552,15 @@ describe("LazyQueries", () => {
     it("isn't kept open when the session refused it", async () => {
       LazyQueries.show(shown("a"));
       await settle();
+      answer("a");
 
-      LazyQueries.refused("a", "stale", [LazyQueries.askedAs("a")]);
+      const ways = [LazyQueries.askedAs("a")];
+
+      LazyQueries.refused("a", "stale", ways);
       LocalDatabase.staleQuery("a");
+
+      assert.deepStrictEqual(LazyQueries.refusedWays("a"), ways);
+
       LazyQueries.show(shown("b"));
 
       assert.isFalse(LazyQueries.isOpen("a"));
@@ -1189,6 +1195,47 @@ describe("LazyQueries", () => {
       await clock.tickAsync(LazyQueries.RETRY_DELAY_MS);
 
       assert.equal(posting.callCount, 2);
+    });
+
+    it("lets a query too long to go with it go out once the server refused it", async () => {
+      const key = "a".repeat(LazyQueries.MAX_LENGTH + 1);
+      const hold = ["hold", {[TASK]: [["t0", "0"]]}];
+
+      putTasks(1);
+      LocalDatabase.markCarried(TASK, "t0");
+
+      posting.onFirstCall().resolves(403);
+      posting.onSecondCall().resolves(403);
+
+      LazyQueries.started("token_1");
+      LazyQueries.show(shown(key));
+      await settle();
+
+      assert.deepStrictEqual(posted(), [[hold], [subscribe(key)]]);
+
+      // The next session is presented the rows.
+      LazyQueries.started("token_2");
+      await settle();
+
+      assert.deepStrictEqual(posted().slice(2), [[hold], [subscribe(key)]]);
+    });
+
+    it("goes out again after the server refused it once more rows were carried", async () => {
+      putTasks(1);
+      LocalDatabase.markCarried(TASK, "t0");
+      posting.onFirstCall().resolves(403);
+
+      LazyQueries.started("token_1");
+      await settle();
+
+      LazyQueries.pageCarried([]);
+      LazyQueries.show(shown("a"));
+      await settle();
+
+      assert.deepStrictEqual(posted().at(-1), [
+        ["hold", {[TASK]: [["t0", "0"]]}],
+        subscribe("a"),
+      ]);
     });
   });
 

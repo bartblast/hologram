@@ -83,6 +83,10 @@ export default class LazyQueries {
   // asked, since a session takes a request with a lower number to be an earlier one.
   static #number = 1;
 
+  // Whether the session refused a page of rows. It would refuse the rows again, so the ones carried
+  // go out again only once more were.
+  static #isHoldRefused = false;
+
   // Whether the page that showed what is on screen was left, and the next page's render hasn't
   // finished yet.
   static #isPageLeft = false;
@@ -651,6 +655,7 @@ export default class LazyQueries {
   // Forgets what a session was asked and answered.
   static #forget() {
     $.#failed = [];
+    $.#isHoldRefused = false;
     $.#limited = new Set();
     $.#refused = new Map();
     $.#releases = 0;
@@ -796,7 +801,10 @@ export default class LazyQueries {
     if (status >= 400) {
       // Asked again it would be refused again, and nothing will answer the page it presented. The
       // session heard nothing of it, so the next one names the failed ones again.
-      $.#awaited = request.page === null ? $.#awaited : null;
+      if (request.page !== null) {
+        $.#awaited = null;
+        $.#isHoldRefused = true;
+      }
 
       if (status === TOO_BIG_STATUS) {
         for (const query of request.subscribed.values()) {
@@ -881,7 +889,8 @@ export default class LazyQueries {
 
   // The next page of rows to present, or null when there is none or the one before it wasn't
   // answered yet. The rows pages of the app carried since are among them, whenever anything else is
-  // asked too, so the rows a query reads are known to the session first.
+  // asked too, so the rows a query reads are known to the session first. Not once it refused some:
+  // a query too long to go with them would never go out.
   static #takePage(asksMore) {
     if ($.#awaited !== null) {
       return null;
@@ -889,7 +898,7 @@ export default class LazyQueries {
 
     let page = $.#takeQueuedPage();
 
-    if (page === null && ($.#carriedDue || asksMore)) {
+    if (page === null && ($.#carriedDue || (asksMore && !$.#isHoldRefused))) {
       $.#carriedDue = false;
       $.#pages = $.#paged(LocalDatabase.carriedLazyRows());
       page = $.#takeQueuedPage();
