@@ -308,6 +308,23 @@ defmodule Hologram.Sync.SessionTest do
     Enum.any?(Sessions.list(), fn {pid, _user_id} -> pid == self() end)
   end
 
+  # The client hears it holds everything before it hears of a query.
+  defp assert_ready_after_synced(synced? \\ false) do
+    assert_receive message
+                   when elem(message, 0) == :sync_query or
+                          (elem(message, 0) == :sync_synced and elem(message, 1) == :all)
+
+    case message do
+      {:sync_synced, :all, _cursor, _final_seq} ->
+        refute synced?
+        assert_ready_after_synced(true)
+
+      {:sync_query, scope} ->
+        assert {:ready, _key, _ids, nil} = scope
+        assert synced?
+    end
+  end
+
   # A round read from the edge, as the round whose list the session was in is, reaches the client
   # with its limit.
   defp assert_told_from_edge(edge_seq, final_seq) do
@@ -2623,7 +2640,18 @@ defmodule Hologram.Sync.SessionTest do
         |> LazyModule.new()
         |> DB.create!()
 
-      start_session!(synced_types: [LazyModule, Module2, PolicyModule1, PolicyModule5])
+      test_pid = self()
+
+      read_fill = fn entity_type, actor_user_id, replica_id, synced_types ->
+        send(test_pid, {:read, entity_type})
+
+        read_fill_in_sandbox(entity_type, actor_user_id, replica_id, synced_types)
+      end
+
+      start_session!(
+        read_fill: read_fill,
+        synced_types: [LazyModule, Module2, PolicyModule1, PolicyModule5]
+      )
 
       assert synced_scopes() == [
                {:types, [PolicyModule1], nil},
@@ -2631,6 +2659,9 @@ defmodule Hologram.Sync.SessionTest do
                {:types, [PolicyModule5], nil},
                :all
              ]
+
+      assert_received {:read, PolicyModule1}
+      refute_received {:read, LazyModule}
 
       refute lazy.id in Enum.map(flush_deltas(), & &1.id)
     end
@@ -4228,7 +4259,7 @@ defmodule Hologram.Sync.SessionTest do
 
       send(session, :release_read)
 
-      assert_receive {:sync_query, {:ready, _key, _ids, nil}}
+      assert_ready_after_synced()
     end
 
     test "keeps what is asked before the dispatcher has an edge, and runs it in order after" do
@@ -4276,8 +4307,7 @@ defmodule Hologram.Sync.SessionTest do
 
       send(session, :release_read)
 
-      assert_receive {:sync_synced, :all, _cursor, _final_seq}
-      assert_receive {:sync_query, {:ready, _key, _ids, nil}}
+      assert_ready_after_synced()
     end
 
     test "tells the stream the size of the requests it ran" do

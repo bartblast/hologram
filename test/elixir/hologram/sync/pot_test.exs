@@ -726,7 +726,7 @@ defmodule Hologram.Sync.PotTest do
 
       {news, told} = decide(Pot.new(), part)
 
-      assert news.appeared == []
+      assert news == %{appeared: [], edges: [], hidden: [], patched: [], unsynced: []}
       assert Held.ids(told.held, Catalog) == []
     end
 
@@ -735,7 +735,7 @@ defmodule Hologram.Sync.PotTest do
 
       {news, told} = decide(Pot.new(), part, trust_held?: false)
 
-      assert news.appeared == []
+      assert news == %{appeared: [], edges: [], hidden: [], patched: [], unsynced: []}
       assert Held.ids(told.held, Catalog) == []
     end
 
