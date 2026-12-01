@@ -89,6 +89,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Entity.Module52, as: Entity52
   alias Hologram.Test.Fixtures.Entity.Module53, as: Entity53
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
+  alias Hologram.Test.Fixtures.Job.Module5, as: JobModule5
   alias Hologram.Test.Fixtures.Page.Module10, as: PageModule10
   alias Hologram.Test.Fixtures.Page.Module11, as: PageModule11
   alias Hologram.Test.Fixtures.Page.Module13, as: PageModule13
@@ -3571,6 +3572,25 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(
                js,
                ~s/"frameworkFields":["actor","actor_id","actor_kind","attempt","error","scheduled_at","status"]/
+             )
+    end
+
+    test "injects a job type's actor relationship to the user entity type, and its inverse there" do
+      sync_constants = %{
+        @empty_sync_constants
+        | entity_types: MapSet.new([JobModule5, UserEntity])
+      }
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"relationships":{"actor":{"optional":true,"toMany":false,"type":"Hologram.Test.Fixtures.Entity.Module14"}}/
+             )
+
+      assert String.contains?(
+               js,
+               ~s/"inverses":{"jobs":{"forward":"actor","reference":true,"sort":[],"toMany":true,"type":"Hologram.Test.Fixtures.Job.Module5"}}/
              )
     end
 
