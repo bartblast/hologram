@@ -1471,6 +1471,80 @@ defmodule Hologram.Mutation.TranslationTest do
     assert cast["data"] == %{"level" => 8}
   end
 
+  test "casts a value once per chunk, from the type at its start to the one it leaves" do
+    write = update(%{"stage" => "007", "signed_by" => "1.5"})
+
+    chunk = [
+      retype(:stage, :integer),
+      retype(:signed_by, :integer),
+      retype(:stage, :string),
+      retype(:signed_by, :float)
+    ]
+
+    assert {:ok, %{"writes" => [translated]}, _info} =
+             translate(batch([write]), one_chunk(steps(chunk)))
+
+    assert translated["data"] == %{"stage" => "007", "signed_by" => 1.5}
+
+    # Each op a chunk of its own casts it at each.
+    assert {:ok, %{"writes" => [translated]}, _info} =
+             translate(
+               batch([update(%{"stage" => "007"})]),
+               steps([retype(:stage, :integer), retype(:stage, :string)])
+             )
+
+    assert translated["data"] == %{"stage" => "7"}
+  end
+
+  test "casts a nil filled between two type changes of its chunk to the type the chunk leaves" do
+    chunk = [
+      retype(:stage, :integer),
+      %{op: :change_attribute, entity: Task, line: 1, name: :stage, changes: [optional: true]},
+      %{
+        op: :change_attribute,
+        entity: Task,
+        line: 1,
+        name: :stage,
+        changes: [optional: false, default: 7]
+      },
+      retype(:stage, :string)
+    ]
+
+    assert {:ok, %{"writes" => [translated]}, _info} =
+             translate(batch([update(%{"stage" => nil})]), one_chunk(steps(chunk)))
+
+    assert translated["data"] == %{"stage" => "7"}
+  end
+
+  test "moves a counter its chunk leaves an integer" do
+    tally = %{op: :add_attribute, entity: Task, name: :tally, type: :integer, opts: []}
+    write = update(%{"tally" => 3}, deltas: %{"tally" => 1})
+
+    chunk =
+      steps([retype(:tally, :float), retype(:tally, :integer)], Model.fold_op(@old_model, tally))
+
+    assert {:ok, %{"writes" => [^write]}, _info} = translate(batch([write]), one_chunk(chunk))
+  end
+
+  test "casts a value of an attribute deleted and added again under its name after a cast in the chunk" do
+    change = fn changes ->
+      %{op: :change_attribute, entity: Task, line: 1, name: :stage, changes: changes}
+    end
+
+    chunk = [
+      retype(:stage, :integer),
+      delete(:stage),
+      add(:stage, :integer, optional: true),
+      change.(optional: false, default: 5),
+      change.(type: :string, optional: true, default: nil)
+    ]
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"stage" => "007"})]), one_chunk(steps(chunk)))
+
+    assert created["data"] == %{"stage" => "5"}
+  end
+
   test "casts no default filled in the type its chunk leaves, retyped away from and back in the chunk" do
     ops = [
       add(:level, :string, default: "low"),

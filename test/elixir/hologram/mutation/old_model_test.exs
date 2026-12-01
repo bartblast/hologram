@@ -2193,8 +2193,8 @@ defmodule Hologram.Mutation.OldModelTest do
         before: [
           %{op: :rename_attribute, entity: Note, from: :c, to: :d},
           %{op: :change_attribute, entity: Note, name: :d, changes: [type: :string]},
-          %{op: :change_attribute, entity: Note, name: :d, changes: [type: :integer]},
           %{op: :rename_attribute, entity: Note, from: :d, to: :c},
+          %{op: :change_attribute, entity: Note, name: :c, changes: [type: :integer]},
           %{
             op: :add_attribute,
             entity: Note,

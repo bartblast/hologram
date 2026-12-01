@@ -129,7 +129,7 @@ defmodule Hologram.Mutation.Translation do
         walked = %{
           actor_id: actor_id,
           chunk: nil,
-          chunk_filled: MapSet.new(),
+          chunk_typed: MapSet.new(),
           current: current_model(steps),
           filled: %{},
           hidden: %{},
@@ -184,11 +184,12 @@ defmodule Hologram.Mutation.Translation do
     post_model
   end
 
-  # A field filled with the default its chunk leaves is in the type the chunk leaves until it ends.
+  # A field filled with the default its chunk leaves, or cast in it, is in the type the chunk leaves
+  # until it ends.
   defp enter_chunk(%{chunk: chunk} = walked, {_op, _pre_model, _post_model, chunk}), do: walked
 
   defp enter_chunk(walked, {_op, _pre_model, _post_model, chunk_model}) do
-    %{walked | chunk: chunk_model, chunk_filled: MapSet.new()}
+    %{walked | chunk: chunk_model, chunk_typed: MapSet.new()}
   end
 
   # The index each write's call starts at in the batch as it arrived, the way the envelope reads a
@@ -454,19 +455,21 @@ defmodule Hologram.Mutation.Translation do
   end
 
   # A value of an attribute retyped is cast as the column holding it was, at the op's place in the
-  # walk, so the ops after it read the value it was cast to. A value the cast refuses refuses the
-  # write, and so does an amount moving a counter no longer an integer, the only type one moves -
-  # unless a later op takes the field from the write, which then has nothing wrong to write.
-  # A nil the op makes required is filled after the cast, as the column was cast before its nulls
-  # were filled.
-  defp step({%{op: :change_attribute} = op, pre_model, post_model, _chunk_model} = step, walked) do
+  # walk, so the ops after it read the value it was cast to. The column is cast once per chunk, to
+  # the type the chunk leaves, so a value is too, whatever types the chunk's ops go through. A value
+  # the cast refuses refuses the write, and so does an amount moving a counter no longer an integer,
+  # the only type one moves - unless a later op takes the field from the write, which then has
+  # nothing wrong to write. A nil the op makes required is filled after the cast, as the column was
+  # cast before its nulls were filled.
+  defp step({%{op: :change_attribute} = op, pre_model, post_model, chunk_model} = step, walked) do
     {from_type, from_opts} = attribute_member(pre_model, op.entity, op.name)
-    {to_type, _to_opts} = attribute_member(post_model, op.entity, op.name)
+    {op_type, _op_opts} = attribute_member(post_model, op.entity, op.name)
 
     cast =
-      if from_type == to_type,
+      if from_type == op_type,
         do: walked,
-        else: cast_writes(walked, op, {from_type, from_opts}, to_type)
+        else:
+          cast_writes(walked, op, {from_type, from_opts}, chunk_type(chunk_model, op, op_type))
 
     fill_writes(cast, step, walked)
   end
@@ -727,6 +730,16 @@ defmodule Hologram.Mutation.Translation do
 
   defp first_refused(_earlier, refused), do: refused
 
+  # The type the chunk leaves the attribute, the op's own when the chunk deletes it.
+  defp chunk_type(chunk_model, op, op_type) do
+    with {:ok, %{attributes: attributes}} <- Map.fetch(chunk_model.entities, op.entity),
+         {_name, type, _opts} <- List.keyfind(attributes, op.name, 0) do
+      type
+    else
+      _deleted -> op_type
+    end
+  end
+
   defp cast_writes(walked, op, from, to_type) do
     label = Codec.encode_enum_value(op.entity)
     field = Atom.to_string(op.name)
@@ -735,7 +748,7 @@ defmodule Hologram.Mutation.Translation do
     {writes, walked} =
       Enum.map_reduce(walked.writes, walked, fn {entry, index} = write, acc ->
         if is_map(entry) and type_label(entry) == label and not uncast?(acc, index, field) and
-             {index, field} not in walked.chunk_filled,
+             {index, field} not in walked.chunk_typed,
            do: cast_write(write, acc, {field, spelled}, from, to_type),
            else: {write, acc}
       end)
@@ -755,7 +768,7 @@ defmodule Hologram.Mutation.Translation do
 
     case cast_violations ++ counter_violations do
       [] ->
-        {{cast, index}, walked}
+        {{cast, index}, put_chunk_typed(walked, index, cast, field)}
 
       violations ->
         uncast = Map.get(walked.uncast, index, %{})
@@ -764,6 +777,19 @@ defmodule Hologram.Mutation.Translation do
         {{entry, index}, %{walked | uncast: Map.put(walked.uncast, index, uncast)}}
     end
   end
+
+  # A nil a later op of the chunk fills is filled in the type of that op, so it isn't cast yet.
+  defp put_chunk_typed(walked, index, entry, field) do
+    case entry do
+      %{"data" => %{^field => value}} when value != nil ->
+        %{walked | chunk_typed: MapSet.put(walked.chunk_typed, {index, field})}
+
+      _no_value ->
+        walked
+    end
+  end
+
+  defp cast_value(entry, _field, {type, _opts}, type), do: {entry, []}
 
   defp cast_value(entry, field, {from_type, from_opts}, to_type) do
     with %{^field => value} = data <- Map.get(entry, "data"),
@@ -862,7 +888,7 @@ defmodule Hologram.Mutation.Translation do
     walked =
       walked
       |> put_hold(index, label, fill.field, read)
-      |> put_chunk_filled(index, fill)
+      |> put_chunk_default(index, fill)
       |> forget_unfilled(index, fill.field)
 
     # What a fill of a field no write may set any more read isn't in what lands.
@@ -1039,16 +1065,21 @@ defmodule Hologram.Mutation.Translation do
     walked
     |> forget_filled(index, field)
     |> forget_hidden(index, field)
+    |> forget_chunk_typed(index, field)
     |> forget_uncast(index, field)
     |> forget_unfilled(index, field)
     |> release(index, field)
   end
 
-  defp put_chunk_filled(walked, index, %{chunk_default: true} = fill) do
-    %{walked | chunk_filled: MapSet.put(walked.chunk_filled, {index, fill.field})}
+  defp forget_chunk_typed(walked, index, field) do
+    %{walked | chunk_typed: MapSet.delete(walked.chunk_typed, {index, field})}
   end
 
-  defp put_chunk_filled(walked, _index, _fill), do: walked
+  defp put_chunk_default(walked, index, %{chunk_default: true} = fill) do
+    %{walked | chunk_typed: MapSet.put(walked.chunk_typed, {index, fill.field})}
+  end
+
+  defp put_chunk_default(walked, _index, _fill), do: walked
 
   # Follows `rename_key/3`, which moves no value onto one the write carries already. A link a widened
   # reference became shares its write's index and holds no fields.
