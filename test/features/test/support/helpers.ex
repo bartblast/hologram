@@ -2178,11 +2178,14 @@ defmodule HologramFeatureTests.Helpers do
   @spec watch_shown(Wallaby.Session.t(), String.t()) :: Wallaby.Session.t()
   def watch_shown(session, css_selector) do
     script = """
-    const root = document.querySelector(arguments[0]);
+    const selector = arguments[0];
 
-    const readShown = () => [...root.querySelectorAll("p")].map(
-      (line) => line.textContent.replace(/\\s+/g, " ").trim()
-    );
+    // A render can replace the element, so it's looked up anew each time.
+    const readShown = () => {
+      const lines = document.querySelector(selector)?.querySelectorAll("p") ?? [];
+
+      return [...lines].map((line) => line.textContent.replace(/\\s+/g, " ").trim());
+    };
 
     const shown = [readShown()];
     globalThis.__shown = shown;
@@ -2195,7 +2198,7 @@ defmodule HologramFeatureTests.Helpers do
       }
     };
 
-    new MutationObserver(record).observe(root, {
+    new MutationObserver(record).observe(document, {
       characterData: true,
       childList: true,
       subtree: true,

@@ -48,7 +48,8 @@ defmodule HologramFeatureTests.LazyTotalsTest do
   end
 
   # The new rows come after the ones on screen, so only the total tells of them, and the browser is
-  # sent none of them. The hiking shoe comes first, so a total that counted it would be off by then.
+  # sent none of them. The hiking shoes come first, both at once, so a total that counted them would
+  # go past 6 without showing it.
   feature "counts a row created elsewhere that isn't sent to the browser", %{session: session} do
     shoes = Enum.map(~w(a b c d e), &create_shoe("running", &1))
     held_shoes = Enum.take(shoes, 3)
@@ -58,7 +59,13 @@ defmodule HologramFeatureTests.LazyTotalsTest do
       |> visit_running_shoes(held_shoes)
       |> assert_text(css("#totals"), ~r/^3 of 5$/)
 
-    create_shoe("hiking", "f")
+    DB.transaction(fn ->
+      create_shoe("hiking", "f")
+      create_shoe("hiking", "g")
+
+      :ok
+    end)
+
     create_shoe("running", "f")
 
     session
