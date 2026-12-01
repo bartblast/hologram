@@ -459,7 +459,11 @@ defmodule Hologram.Migration.RendererTest do
       position = Enum.find_index(transactional, &(&1.op == :create_rows))
 
       assert is_integer(position)
-      assert unique_index_position(transactional) < position
+
+      index_position = unique_index_position(transactional)
+
+      assert index_position < position
+      assert %{unique: true} = Enum.at(transactional, index_position)
 
       assert unique_index_position(tail) == nil
     end
@@ -470,7 +474,7 @@ defmodule Hologram.Migration.RendererTest do
       %{tail: tail, transactional: transactional} = render(ops, pre_model)
 
       assert unique_index_position(transactional) == nil
-      assert %{concurrently: true} = Enum.at(tail, unique_index_position(tail))
+      assert %{concurrently: true, unique: true} = Enum.at(tail, unique_index_position(tail))
     end
 
     test "never builds an index added and dropped below", %{pre_model: pre_model} do
