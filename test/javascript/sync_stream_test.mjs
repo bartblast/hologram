@@ -1635,6 +1635,7 @@ describe("SyncStream", () => {
         "t2",
         "t1",
       ]);
+      assert.equal(LocalDatabase.queryAppliedSeq("my_key"), 4);
       assert.equal(animationFrames.length, 1);
     });
 

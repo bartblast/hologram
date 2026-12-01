@@ -2338,9 +2338,22 @@ describe("Renderer derived fields", () => {
         defineRipeWithDependent("MyApp.PropActionOwn");
 
         render(statefulNode("MyApp.PropActionOwn"));
+
+        assert.deepStrictEqual(
+          structUnreadyNames(ComponentRegistry.getComponentStruct(CID)),
+          ["ripe", "ripe_count"],
+        );
+
         carryRipe(["r1"]);
         Renderer.refreshDerived(CID);
 
+        assert.deepStrictEqual(names(fieldOf(registeredDerived(), "ripe")), [
+          "banana",
+        ]);
+        assert.deepStrictEqual(
+          fieldOf(registeredDerived(), "ripe_count"),
+          Type.integer(1),
+        );
         assert.deepStrictEqual(
           structUnreadyNames(ComponentRegistry.getComponentStruct(CID)),
           [],

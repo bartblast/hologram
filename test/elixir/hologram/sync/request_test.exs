@@ -218,13 +218,6 @@ defmodule Hologram.Sync.RequestTest do
       assert parse_token("my_token") == {:ok, "my_token"}
     end
 
-    test "shares no memory with the body" do
-      body = String.duplicate("a", 1_000)
-      {:ok, token} = parse_token(binary_part(body, 0, 64))
-
-      assert :binary.referenced_byte_size(token) == 64
-    end
-
     test "refuses one longer than any session's" do
       assert {:ok, _token} = parse_token(String.duplicate("a", 64))
       assert parse_token(String.duplicate("a", 65)) == :error

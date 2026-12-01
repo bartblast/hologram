@@ -183,11 +183,16 @@ defmodule Hologram.Sync.PotTest do
       rows = [%Marker{id: @id_1}, %Marker{id: @id_2}]
 
       {news, _told} =
-        admit(Pot.new(), rows, read_pairs(%{@near => [{@id_1, @id_2}]}), [Marker, Note])
+        admit(
+          Pot.new(),
+          rows,
+          read_pairs(%{@near => [{@id_1, @id_2}, {@id_2, @id_1}]}),
+          [Marker, Note]
+        )
 
       assert [
                %Marker{id: @id_1, near: [%Marker{id: @id_2}], notes: []},
-               %Marker{id: @id_2, near: [], notes: []}
+               %Marker{id: @id_2, near: [%Marker{id: @id_1}], notes: []}
              ] = news.appeared
     end
 

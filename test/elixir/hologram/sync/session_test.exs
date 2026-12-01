@@ -3982,7 +3982,8 @@ defmodule Hologram.Sync.SessionTest do
       ask(session, [subscribe(LazyModule, "all")])
 
       id = new.id
-      assert {_key, _ids, [%{id: ^id, op: :put_entity}]} = await_ready()
+      assert {_key, ids, [%{id: ^id, op: :put_entity}]} = await_ready()
+      assert Enum.sort(ids) == Enum.sort([held.id, new.id])
       assert_receive {:sync_requests_run, ^session, _size}
       refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
     end
@@ -4258,7 +4259,11 @@ defmodule Hologram.Sync.SessionTest do
     end
 
     test "runs what a first arrival asks before its fill ends once it has ended" do
+      test_pid = self()
+
       read_fill = fn _entity_type, _actor_user_id, _replica_id, _synced_types ->
+        send(test_pid, :reading)
+
         receive do
           :release_read -> {[], nil}
         end
@@ -4272,6 +4277,7 @@ defmodule Hologram.Sync.SessionTest do
         )
 
       assert_receive {:sync_session, token}
+      assert_receive :reading, 1_000
       send(session, {:sync_request, token, encode([subscribe(LazyModule, "all")])})
       refute_receive {:read_query, _read_term}, 50
 
@@ -4307,10 +4313,14 @@ defmodule Hologram.Sync.SessionTest do
     end
 
     test "runs what a returning client asks before its catch-up ends once it has ended" do
+      test_pid = self()
+
       session =
         start_session!(
           gap: [],
           read_ids: fn _entity_type, _actor_user_id ->
+            send(test_pid, :reading)
+
             receive do
               :release_read -> ""
             end
@@ -4320,6 +4330,7 @@ defmodule Hologram.Sync.SessionTest do
         )
 
       assert_receive {:sync_session, token}
+      assert_receive :reading, 1_000
       send(session, {:sync_request, token, encode([subscribe(LazyModule, "all")])})
       refute_receive {:read_query, _read_term}, 50
 

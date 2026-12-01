@@ -1250,6 +1250,7 @@ describe("QueryKernel", () => {
 
       const changed = QueryKernel.ownChanges(term(), ["t1", "t2"], batches);
 
+      assert.deepEqual([...changed.keys()], ["t1"]);
       assertSameBatches(changed.get("t1"), batches);
     });
 

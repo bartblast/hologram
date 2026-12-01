@@ -6918,6 +6918,8 @@ describe("Hologram", () => {
       const carriedCounts = [["App.Page/total/", 3, ["App.Task"]]];
       const lazyAnswers = [["c1/App.Page/total", {count: 3, key: "{}"}]];
 
+      const syncLazyKeys = {lazy_key: ["task-2", "task-1"]};
+
       // A snapshot of this document's by default. One a previous document took names a period of
       // that document's, and the tag it was stamped with.
       const seedSnapshot = (
@@ -6977,7 +6979,7 @@ describe("Hologram", () => {
           actorUserId: "u02x9QDX4pOzriCIlt0xKjn",
           syncCountTypes: {},
           syncCounts: {},
-          syncLazyKeys: {},
+          syncLazyKeys,
           syncLogId: "log-1",
           syncPoint: "9007199254740993",
           syncRows,
@@ -7054,7 +7056,7 @@ describe("Hologram", () => {
           identityPeriod: IdentityTracker.documentPeriod,
           syncCountTypes: {},
           syncCounts: {},
-          syncLazyKeys: {},
+          syncLazyKeys,
           syncLogId: "log-1",
           syncPoint: "9007199254740993",
           syncRows,

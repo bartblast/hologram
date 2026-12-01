@@ -274,42 +274,67 @@ describe("DataLayer", () => {
       };
     };
 
-    // Whichever page the component is on, and whether or not the stream connected on it: a type's
-    // marker is a claim about the rows the client holds.
-    it("counts locally once every type the count reads is complete", () => {
-      countReading("MyApp.NavigatedTo", [TASK, "MyApp.Project"]);
-      LocalDatabase.syncCounts = {
-        [carriedKey("MyApp.NavigatedTo", "count", notDoneCount())]: 42,
-      };
-      LocalDatabase.markTypesSynced([TASK, "MyApp.Project"]);
+    describe("of rows filtered through a relationship", () => {
+      const PROJECT = "MyApp.Project";
 
-      const result = DataLayer.answerDerivedQuery(
-        null,
-        "MyApp.NavigatedTo",
-        Type.atom("count"),
-        [],
-        notDoneCount(),
-      ).value;
+      const inProjectCount = () => ({
+        ...notDoneCount(),
+        filter: [[["project", "id"], "==", "p1"]],
+      });
 
-      assert.deepStrictEqual(result, Type.integer(1));
-    });
+      const answerCount = () =>
+        DataLayer.answerDerivedQuery(
+          null,
+          "MyApp.NavigatedTo",
+          Type.atom("count"),
+          [],
+          inProjectCount(),
+        ).value;
 
-    it("keeps carrying while a type the count reads is not complete", () => {
-      countReading("MyApp.NavigatedTo", [TASK, "MyApp.Project"]);
-      LocalDatabase.syncCounts = {
-        [carriedKey("MyApp.NavigatedTo", "count", notDoneCount())]: 42,
-      };
-      LocalDatabase.markTypesSynced([TASK]);
+      beforeEach(() => {
+        const model = globalThis.Hologram.sync.model;
 
-      const result = DataLayer.answerDerivedQuery(
-        null,
-        "MyApp.NavigatedTo",
-        Type.atom("count"),
-        [],
-        notDoneCount(),
-      ).value;
+        model[PROJECT] = {
+          attributes: {id: "id"},
+          relationships: {},
+          serverOnly: [],
+        };
 
-      assert.deepStrictEqual(result, Type.integer(42));
+        model[TASK].relationships = {
+          project: {toMany: false, type: PROJECT},
+        };
+
+        Model.reset();
+
+        LocalDatabase.putRow(PROJECT, {id: "p1"});
+        LocalDatabase.putRow(TASK, {
+          ...LocalDatabase.baseRow(TASK, "t1"),
+          project_id: "p1",
+        });
+
+        const key = carriedKey("MyApp.NavigatedTo", "count", inProjectCount());
+
+        LocalDatabase.syncCountTypes = {[key]: [TASK, PROJECT]};
+        LocalDatabase.syncCounts = {[key]: 42};
+      });
+
+      afterEach(() => {
+        Model.reset();
+      });
+
+      // Whichever page the component is on, and whether or not the stream connected on it: a
+      // type's marker is a claim about the rows the client holds.
+      it("counts locally once every type the count reads is complete", () => {
+        LocalDatabase.markTypesSynced([TASK, PROJECT]);
+
+        assert.deepStrictEqual(answerCount(), Type.integer(1));
+      });
+
+      it("keeps carrying while a type the count reads is not complete", () => {
+        LocalDatabase.markTypesSynced([TASK]);
+
+        assert.deepStrictEqual(answerCount(), Type.integer(42));
+      });
     });
 
     // A tab that took over the stream greets with the page it is on, which may not be the page the
@@ -739,7 +764,12 @@ describe("DataLayer", () => {
           describe("notes the writes", () => {
             let noting, batch;
 
+            const isTagged = () =>
+              LocalDatabase.baseTargetIds(TASK, "tags", "t1").has("x");
+
             beforeEach(() => {
+              LocalDatabase.addFact(TASK, "tags", "t1", "x");
+
               ready(sortedByTitle(), ["t1", "t2"]);
               render(sortedByTitle());
 
@@ -789,7 +819,11 @@ describe("DataLayer", () => {
               ["a row goes", () => LocalDatabase.deleteRow(TASK, "t2")],
               [
                 "a pair goes",
-                () => LocalDatabase.deleteFact(TASK, "tags", "t1", "x"),
+                () => {
+                  assert.isTrue(isTagged());
+                  LocalDatabase.deleteFact(TASK, "tags", "t1", "x");
+                  assert.isFalse(isTagged());
+                },
               ],
               [
                 "the query is answered again",

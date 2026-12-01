@@ -737,6 +737,19 @@ describe("LocalDatabase", () => {
       assert.deepStrictEqual(ownIds(), ["t1"]);
     });
 
+    it("answers an id while the newer of the batches that changed it stands", () => {
+      const first = pending(4);
+      const second = pending(5);
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], first));
+      LocalDatabase.noteOwnRows(KEY, own(["t1"], second));
+
+      Overlay.remove(first);
+      assert.deepStrictEqual(ownIds(), ["t1"]);
+
+      Overlay.remove(second);
+      assert.deepStrictEqual(ownIds(), []);
+    });
+
     it("answers no ids the query was read with the batch of", () => {
       LocalDatabase.noteOwnRows(KEY, own(["t1"], pending(4)));
 

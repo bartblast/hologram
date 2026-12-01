@@ -3248,6 +3248,8 @@ describe("Elixir_Hologram_DB", () => {
     });
   });
 
+  const lazyMsg = `DB.read can't answer the query: it reads ${TASK} (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command.`;
+
   describe("read/1", () => {
     it("answers every row of a type as a list of structs", () => {
       LocalDatabase.putRow(TASK, row(ID_1));
@@ -3288,8 +3290,6 @@ describe("Elixir_Hologram_DB", () => {
         `DB.read can't answer the query: it filters or sorts on server_only attributes (${DOC} :api_token) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows through the trusted backend API.`,
       );
     });
-
-    const lazyMsg = `DB.read can't answer the query: it reads ${TASK} (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command.`;
 
     // The browser holds only the rows of a lazy type its derived fields loaded.
     it("refuses a query reading a lazy type", () => {
@@ -3401,7 +3401,7 @@ describe("Elixir_Hologram_DB", () => {
       assertBoxedError(
         () => readById(task, Type.bitstring(ID_1)),
         "Hologram.MisuseError",
-        `DB.read can't answer the query: it reads ${TASK} (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command.`,
+        lazyMsg,
       );
     });
 

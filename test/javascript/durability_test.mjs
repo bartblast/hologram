@@ -3770,10 +3770,13 @@ describe("Durability", () => {
         await Durability.open();
         await Durability.load();
 
+        const stored = await readAll("entities");
+        assert.deepInclude(stored[2].facts, {products: ["p1"]});
+
         sinon.stub(Durability, "claim");
         Durability.restore(true);
 
-        assert.equal((await readAll("entities")).length, 3);
+        assert.deepStrictEqual(await readAll("entities"), stored);
         assert.isUndefined(await readMeta("lazyTypes"));
       });
 
