@@ -26,13 +26,16 @@ defmodule Hologram.Migration.Value.Check do
 
   A `change_attribute` or `change_relationship` may carry one only while turning an optional member
   required, with no type change. A to-many takes none, and a backfill is never nil. A computed one
-  resolves against the model right before its op. A constant one must suit the member's type and
+  resolves against the model right before its op. A create one fills a to-one whose target stands
+  there and isn't the op's own type, and gives the target's own fields and to-ones, with each
+  required one given or declaring a default. A constant one must suit the member's type and
   its declared rules as they stand after the op, and fit the byte bound of any unique index over
   the member standing while it fills - one the table had before the file - and, unless the file
   later casts the member to another type, converting the value, of any the file leaves, which it
   builds after it commits. The renderer renders a file's ops in chunks, each from the model at its
   start to the one at its end, so type changes within a chunk that end on the type it started
-  with cast nothing.
+  with cast nothing. A table the file creates is empty until the first create backfill into it,
+  and from there on one standing before the file, with the indexes it has by then.
 
   An op stating an attribute's type or default must also leave it a default that suits the type,
   since a later fill would otherwise crash encoding it.
@@ -81,9 +84,10 @@ defmodule Hologram.Migration.Value.Check do
   @doc """
   Returns the given ops, one file's, with each computed fill of an attribute carrying :max_bytes,
   the most its value may hold so that the unique indexes over the attribute can carry it, or nil
-  with none: the ones standing while it fills, which the table had before the file, and the ones
-  the file leaves, unless the file later casts the attribute to another type, converting the
-  value, as validate_ops!/2 has it.
+  with none: the ones standing while it fills, as validate_ops!/2 has them, and the ones the file
+  leaves, unless the file later casts the attribute to another type, converting the value, as
+  validate_ops!/2 has it. An op with a create backfill carries :created_max_bytes instead, the
+  bound of each attribute of the target that has one, by name.
   """
   @spec put_byte_bounds(list(%{atom => any}), %{atom => any}) :: list(%{atom => any})
   def put_byte_bounds(ops, pre_model) do
@@ -274,6 +278,27 @@ defmodule Hologram.Migration.Value.Check do
     end
   end
 
+  # The bound of every attribute the rows made may hold, given or not.
+  defp created_max_bytes(op, bounds) do
+    {:relationship, {_name, target, _opts}} = Value.fill_member(op, bounds.next_model)
+
+    for {name, _type, _opts} <- bounds.next_model.entities[target].attributes,
+        bound = max_bytes(%{entity: target, name: name}, bounds),
+        into: %{},
+        do: {name, bound}
+  end
+
+  defp created_names(entry) do
+    names =
+      for {name, type, _opts} <- entry.attributes ++ entry.relationships,
+          not is_list(type),
+          do: Atom.to_string(name)
+
+    names
+    |> Enum.sort()
+    |> Enum.join(", ")
+  end
+
   # An enum is asked about its values at the file's end too, since a generated file changes the
   # default above the op adding the value. A rule the type can't take is left to the declaration,
   # since the validator can't run it, and the others still apply.
@@ -321,16 +346,21 @@ defmodule Hologram.Migration.Value.Check do
     "as a #{inspect(type)} #{requirement_description(reason)}"
   end
 
+  # The given entity type's unique keys, as follow_keys/2 takes them, and a key of no fields, which
+  # tells a table that can hold rows from an empty one the file creates.
+  defp entity_keys(entity, entry) do
+    unique_names = for {name, _type, opts} <- entry.attributes, opts[:unique] == true, do: [name]
+
+    for fields <- [[] | unique_names ++ entry.uniques], do: {entity, Enum.sort(fields)}
+  end
+
   # The unique keys each entity type's table has before the file, as follow_keys/2 takes them.
   defp file_keys(model) do
     for {entity, entry} <- model.entities,
-        fields <-
-          Enum.concat(
-            for({name, _type, opts} <- entry.attributes, opts[:unique] == true, do: [name]),
-            entry.uniques
-          ),
-        into: MapSet.new(),
-        do: {entity, Enum.sort(fields)}
+        key <- entity_keys(entity, entry),
+        into: MapSet.new() do
+      key
+    end
   end
 
   defp fill_word(%{fill_source: :backfill}), do: "backfill"
@@ -357,8 +387,9 @@ defmodule Hologram.Migration.Value.Check do
     Enum.reduce_while(later_ops, {entity, name}, &follow_member/2)
   end
 
-  # Where the unique keys the table had before the file go as the given op renames or deletes
-  # their fields or their entity type, each as its entity type and its fields sorted.
+  # Where the unique keys the table had before the file, or at the first create backfill into it, go
+  # as the given op renames or deletes their fields or their entity type, each as its entity type
+  # and its fields sorted.
   defp follow_keys(keys, %{op: :rename_entity, from: from, to: to}) do
     MapSet.new(keys, fn
       {^from, fields} -> {to, fields}
@@ -448,13 +479,36 @@ defmodule Hologram.Migration.Value.Check do
     end
   end
 
+  # A create backfill into a table the file creates makes it one that can hold rows, so the keys
+  # it has there stand like the ones of a table standing before the file, and later ones are built
+  # after the file commits.
+  defp mark_created(keys, op, next_model) do
+    with {:ok, %Value{term: {:create, _pairs}}} <- Value.fetch_backfill(op),
+         {:relationship, {_name, target, _opts}} when is_atom(target) <-
+           Value.fill_member(op, next_model),
+         {:ok, entry} <- Map.fetch(next_model.entities, target),
+         false <- MapSet.member?(keys, {target, []}) do
+      target
+      |> entity_keys(entry)
+      |> MapSet.new()
+      |> MapSet.union(keys)
+    else
+      _adds_no_keys -> keys
+    end
+  end
+
   defp op_bounds(op, {later_ops, later_ends}, model, keys, final_model) do
+    next_model = Model.fold_op(model, op)
+
     %{
       final_model: final_model,
-      keys: follow_keys(keys, op),
+      keys:
+        keys
+        |> follow_keys(op)
+        |> mark_created(op, next_model),
       later_ends: later_ends,
       later_ops: later_ops,
-      next_model: Model.fold_op(model, op)
+      next_model: next_model
     }
   end
 
@@ -478,10 +532,12 @@ defmodule Hologram.Migration.Value.Check do
     end
   end
 
-  defp put_byte_bound(%{op: kind} = op, bounds)
-       when kind in [:add_attribute, :change_attribute] do
+  defp put_byte_bound(op, bounds) do
     case Value.fetch_backfill(op) do
-      {:ok, %Value{}} ->
+      {:ok, %Value{term: {:create, _pairs}}} ->
+        Map.put(op, :created_max_bytes, created_max_bytes(op, bounds))
+
+      {:ok, %Value{}} when op.op in [:add_attribute, :change_attribute] ->
         Map.put(op, :max_bytes, max_bytes(op, bounds))
 
       _constant_or_none ->
@@ -489,18 +545,16 @@ defmodule Hologram.Migration.Value.Check do
     end
   end
 
-  defp put_byte_bound(op, _bounds), do: op
-
   @spec refuse!(%{atom => any}, String.t()) :: no_return
   defp refuse!(op, message) do
     raise Hologram.CompileError, message: "#{location(op)} #{message}"
   end
 
-  @spec refuse_unfit_rule!(%{atom => any}, {atom, any}, any) :: no_return
-  defp refuse_unfit_rule!(op, {key, rule_value}, type) do
+  @spec refuse_unfit_rule!(%{atom => any}, {atom, any}, any, String.t()) :: no_return
+  defp refuse_unfit_rule!(op, {key, rule_value}, type, filled) do
     refuse!(
       op,
-      "fills an attribute declaring #{key}: #{printed(rule_value)}, which a " <>
+      "fills #{filled} declaring #{key}: #{printed(rule_value)}, which a " <>
         "#{inspect(type)} attribute can't take"
     )
   end
@@ -532,7 +586,7 @@ defmodule Hologram.Migration.Value.Check do
   # counts even when the file drops it and adds it back, since a chunk doing both over the same
   # fields in the same order leaves its index standing. Across chunks, or in another order, the
   # index drops before the fill, which then gets bound more than it has to, never less. A table
-  # born in the file has no rows to fill.
+  # born in the file has no rows to fill until a create backfill makes some (see mark_created/3).
   defp standing_entry(entry, entity, keys) do
     attributes =
       Enum.map(entry.attributes, fn {name, type, opts} = attribute ->
@@ -564,7 +618,7 @@ defmodule Hologram.Migration.Value.Check do
     added
   end
 
-  defp track_enum_values(%{op: :fill_column} = op, added) do
+  defp track_enum_values(%{op: kind} = op, added) when kind in [:create_rows, :fill_column] do
     case Enum.find(op.enum_uses, &MapSet.member?(added, &1)) do
       {_enum_type, value} ->
         refuse!(
@@ -696,6 +750,65 @@ defmodule Hologram.Migration.Value.Check do
     end
   end
 
+  defp validate_create!(_pairs, :attribute, _member, op, _model) do
+    refuse!(op, "creates rows to point at, and an attribute holds no reference - add a to-one")
+  end
+
+  # Rows made of the op's own type would need the new to-one too, and a type created below the op
+  # or deleted above it has no table there.
+  defp validate_create!(pairs, :relationship, {_name, target, _opts}, op, model) do
+    entry = model.entities[target]
+
+    cond do
+      target == op.entity ->
+        refuse!(
+          op,
+          "creates rows of #{inspect(target)} from its own rows, and each would need a row of " <>
+            "its own to point at - a create makes rows of another type"
+        )
+
+      is_nil(entry) ->
+        refuse!(
+          op,
+          "creates rows of #{inspect(target)}, which the model doesn't hold at this op - " <>
+            "move the backfill to where the entity type stands"
+        )
+
+      true ->
+        Enum.each(pairs, fn {name, _term} -> validate_created_member!(name, target, entry, op) end)
+
+        validate_required_given!(pairs, target, entry, op)
+    end
+  end
+
+  defp validate_created_member!(name, target, entry, op) do
+    case {List.keyfind(entry.attributes, name, 0), List.keyfind(entry.relationships, name, 0)} do
+      {nil, {_name, [_related], _opts}} ->
+        refuse!(
+          op,
+          "gives #{name}: in its create, a to-many of #{inspect(target)} - a create gives fields " <>
+            "and to-ones"
+        )
+
+      {nil, nil} ->
+        refuse!(
+          op,
+          "gives #{name}: in its create, which #{inspect(target)} can't be given at this op - " <>
+            "it takes: #{created_names(entry)}"
+        )
+
+      {{_name, _type, _opts}, {_rel_name, _rel_type, _rel_opts}} ->
+        refuse!(
+          op,
+          "gives #{name}: in its create, which is both a relationship and a field of " <>
+            "#{inspect(target)} at this op - rename one of them in an op above the backfill"
+        )
+
+      _one_member ->
+        :ok
+    end
+  end
+
   # A default fills rows when a column turns required, so one its type can't hold would crash there,
   # possibly files later. Asked only of an op stating a type or a default.
   defp validate_default!(%{op: kind} = op, next_model, bounds)
@@ -731,12 +844,36 @@ defmodule Hologram.Migration.Value.Check do
 
   defp validate_present!(_backfill, _op), do: :ok
 
+  defp validate_required_given!(pairs, target, entry, op) do
+    missing =
+      for {members, defaults?} <- [{entry.attributes, true}, {entry.relationships, false}],
+          {name, type, opts} <- members,
+          not is_list(type),
+          opts[:optional] != true,
+          not (defaults? and not is_nil(opts[:default])),
+          not Keyword.has_key?(pairs, name),
+          do: "#{name}:"
+
+    if missing != [] do
+      names =
+        missing
+        |> Enum.sort()
+        |> Enum.join(", ")
+
+      refuse!(
+        op,
+        "creates rows of #{inspect(target)} without #{names} - give every required to-one, and " <>
+          "every required field that declares no default"
+      )
+    end
+  end
+
   # A computed fill's values are checked against the rules once it has run, so the rules have to
   # be ones the validator can run.
   defp validate_rules_fit!({_name, type, opts}, op) do
     case unfit_rule(type, opts) do
       nil -> :ok
-      rule -> refuse_unfit_rule!(op, rule, type)
+      rule -> refuse_unfit_rule!(op, rule, type, "an attribute")
     end
   end
 
@@ -772,6 +909,19 @@ defmodule Hologram.Migration.Value.Check do
 
   defp validate_to_one!(_kind, _member, _op), do: :ok
 
+  defp validate_value!(%Value{term: {:create, pairs}}, kind, member, op, model, _bounds) do
+    validate_create!(pairs, kind, member, op, model)
+
+    %{create: %{columns: columns}} = Value.fill(op, model)
+
+    for %{kind: :attribute, member: {name, type, opts}} <- columns,
+        rule = unfit_rule(type, opts) do
+      refuse_unfit_rule!(op, rule, type, "the attribute #{inspect(name)} of the created rows,")
+    end
+
+    :ok
+  end
+
   defp validate_value!(%Value{} = value, kind, member, op, model, _bounds) do
     if kind == :attribute, do: validate_rules_fit!(member, op)
 
@@ -803,7 +953,7 @@ defmodule Hologram.Migration.Value.Check do
         :ok
 
       {:unfit_rule, rule} ->
-        refuse_unfit_rule!(op, rule, type)
+        refuse_unfit_rule!(op, rule, type, "an attribute")
 
       reason ->
         refuse!(op, "holds #{printed(value)}, which #{describe_refusal(value, type, reason)}")

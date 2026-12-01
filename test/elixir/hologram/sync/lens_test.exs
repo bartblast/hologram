@@ -7,6 +7,7 @@ defmodule Hologram.Sync.LensTest do
   alias Hologram.DB.Codec
   alias Hologram.Entity.Metadata
   alias Hologram.Entity.Model
+  alias Hologram.Migration.Value
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Lens
   alias Hologram.Test.Fixtures.Entity.Module21
@@ -428,6 +429,64 @@ defmodule Hologram.Sync.LensTest do
 
       assert build(@model, [%{op: :change_role, role: @admin, changes: [other: 1]}]) ==
                :unservable
+    end
+
+    test "a create backfill makes the chain unservable, whatever becomes of the attributes it read" do
+      create = %Value{term: {:create, [street: {:name, [:street]}]}}
+
+      extracts = [
+        [
+          %{
+            op: :add_relationship,
+            entity: @trip,
+            name: :stop,
+            type: @stop,
+            opts: [backfill: create]
+          }
+        ],
+        [
+          %{
+            op: :add_relationship,
+            entity: @trip,
+            name: :stop,
+            type: @stop,
+            opts: [backfill: create, optional: true]
+          }
+        ],
+        [
+          %{
+            op: :change_relationship,
+            entity: @trip,
+            name: :stop,
+            changes: [optional: false, backfill: create]
+          }
+        ]
+      ]
+
+      for extract <- extracts do
+        assert build(@model, extract) == :unservable
+
+        deletes = [%{op: :delete_attribute, entity: @trip, name: :street}]
+
+        assert build(@model, extract ++ deletes) == :unservable
+      end
+    end
+
+    test "a relationship added with another backfill is new" do
+      for backfill <- ["0198c0c8-0000-7000-8000-000000000000", %Value{term: {:name, [:owner]}}] do
+        lens =
+          lens!([
+            %{
+              op: :add_relationship,
+              entity: @trip,
+              name: :stop,
+              type: @stop,
+              opts: [backfill: backfill]
+            }
+          ])
+
+        assert old_relationship(lens, @trip, :stop) == new_since()
+      end
     end
 
     test "an unservable op anywhere in the chain makes it unservable" do

@@ -257,6 +257,557 @@ defmodule Hologram.Migration.RendererTest do
     end
   end
 
+  describe "render/2, a create backfill" do
+    setup do
+      pre_model =
+        model(%{
+          MyApp.Trip => %{
+            attributes: [
+              {:city, :string, [optional: true]},
+              {:kind, :enum, [values: [:draft, :live]]},
+              {:street, :string, [optional: true]}
+            ],
+            relationships: [
+              {:owner, MyApp.User, [optional: true]},
+              {:stops, [MyApp.Stop], []}
+            ]
+          },
+          MyApp.Stop => %{
+            attributes: [{:label, :string, []}],
+            relationships: [{:trip, MyApp.Trip, [optional: true]}]
+          },
+          MyApp.User => %{attributes: [{:name, :string, [optional: true]}]}
+        })
+
+      [pre_model: pre_model]
+    end
+
+    defp added(entity, name, type, opts) do
+      %{op: :add_attribute, entity: entity, name: name, type: type, opts: opts, line: 4}
+    end
+
+    defp address_ops(later_ops) do
+      [
+        %{op: :create_entity, entity: MyApp.Address, line: 3},
+        added(MyApp.Address, :street, :string, max_length: 40),
+        added(MyApp.Address, :city, :string, optional: true),
+        added(MyApp.Address, :level, :integer, default: 3) | later_ops
+      ]
+    end
+
+    defp extract(pairs, opts \\ []) do
+      %{
+        op: :add_relationship,
+        entity: MyApp.Trip,
+        name: :address,
+        type: MyApp.Address,
+        opts: Keyword.put(opts, :backfill, %Value{term: {:create, pairs}}),
+        line: 7
+      }
+    end
+
+    defp unique_op(kind) do
+      %{op: kind, entity: MyApp.Address, fields: [:street, :city], line: 8}
+    end
+
+    defp unique_index_position(ops) do
+      Enum.find_index(
+        ops,
+        &(&1.op == :create_index and &1.columns == ["street", "city"])
+      )
+    end
+
+    test "adds the column, creates the rows and then tightens", %{pre_model: pre_model} do
+      ops = address_ops([extract(street: {:name, [:street]})])
+
+      %{transactional: transactional} = render(ops, pre_model)
+
+      position = Enum.find_index(transactional, &(&1.op == :create_rows))
+
+      assert %{op: :add_column, table: "my_app_trip", column: "address_id"} =
+               added_op =
+               Enum.find(transactional, &(&1.op == :add_column and &1.table == "my_app_trip"))
+
+      assert added_op.definition.null
+
+      add_position = Enum.find_index(transactional, &(&1 == added_op))
+
+      assert add_position < position
+
+      assert %{before: %{null: true}, after: %{null: false}, filled: true} =
+               tighten_op =
+               Enum.find(transactional, &(&1.op == :alter_column and &1.column == "address_id"))
+
+      tighten_position = Enum.find_index(transactional, &(&1 == tighten_op))
+
+      assert tighten_position > position
+
+      assert Enum.find_index(
+               transactional,
+               &(&1.op == :create_table and &1.table == "my_app_address")
+             ) < position
+    end
+
+    test "describes the rows made", %{pre_model: pre_model} do
+      ops = address_ops([extract(street: {:name, [:street]})])
+
+      %{transactional: transactional} = render(ops, pre_model)
+
+      assert %{
+               column: "address_id",
+               columns: columns,
+               entity: MyApp.Trip,
+               entry: %{table: "my_app_address"},
+               fill_target: MyApp.Address,
+               given_sql: nil,
+               member: :address,
+               nulls_only: false,
+               required: true,
+               table: "my_app_trip"
+             } = create_op = Enum.find(transactional, &(&1.op == :create_rows))
+
+      described = Enum.map(columns, &{&1.column, &1.kind, &1.required})
+
+      assert Enum.sort(described) == [
+               {"level", :attribute, true},
+               {"street", :attribute, true}
+             ]
+
+      assert %{
+               companions: [sort_key: "street_$sort", search_key: "street_$search"],
+               max_bytes: nil,
+               member: :street,
+               nulls_only: true,
+               references: nil,
+               rules: [max_length: 40],
+               table: "my_app_address",
+               type: :string
+             } = Enum.find(columns, &(&1.column == "street"))
+
+      refute Map.has_key?(create_op, :enum_uses)
+      refute Map.has_key?(create_op, :mapping)
+      refute Map.has_key?(create_op, :sort_keys)
+    end
+
+    test "renders the given values alone when an optional to-one skips rows",
+         %{pre_model: pre_model} do
+      ops = address_ops([extract([street: {:name, [:street]}], optional: true)])
+
+      %{transactional: transactional} = render(ops, pre_model)
+
+      assert %{given_sql: {[{"street", _sql}], "", []}, required: false} =
+               Enum.find(transactional, &(&1.op == :create_rows))
+
+      refute Enum.any?(transactional, &(&1.op == :alter_column))
+    end
+
+    test "gives a to-one no rules, whatever its op declares", %{pre_model: pre_model} do
+      resident = %{
+        op: :add_relationship,
+        entity: MyApp.Address,
+        name: :resident,
+        type: MyApp.Trip,
+        opts: [optional: true, max: 3],
+        line: 5
+      }
+
+      ops = address_ops([resident, extract(street: {:name, [:street]}, resident: {:name, [:id]})])
+
+      %{transactional: transactional} = render(ops, pre_model)
+      create_op = Enum.find(transactional, &(&1.op == :create_rows))
+
+      assert %{kind: :relationship, rules: []} =
+               Enum.find(create_op.columns, &(&1.column == "resident_id"))
+    end
+
+    test "carries the bound of a unique string", %{pre_model: pre_model} do
+      ops = address_ops([unique_op(:add_unique), extract(street: {:name, [:street]})])
+
+      %{transactional: transactional} = render(ops, pre_model)
+      create_op = Enum.find(transactional, &(&1.op == :create_rows))
+
+      assert %{max_bytes: 1335} = Enum.find(create_op.columns, &(&1.column == "street"))
+    end
+
+    test "creates rows before a tightening", %{pre_model: pre_model} do
+      op = %{
+        op: :change_relationship,
+        entity: MyApp.Trip,
+        name: :owner,
+        changes: [optional: false, backfill: %Value{term: {:create, [name: {:name, [:street]}]}}],
+        line: 7
+      }
+
+      assert %{
+               transactional: [
+                 %{
+                   op: :create_rows,
+                   column: "owner_id",
+                   given_sql: nil,
+                   nulls_only: true,
+                   required: true
+                 },
+                 %{
+                   op: :alter_column,
+                   column: "owner_id",
+                   before: %{null: true},
+                   after: %{null: false},
+                   filled: true
+                 }
+               ]
+             } = render([op], pre_model)
+    end
+
+    test "builds an index added above in the transaction, before the rows",
+         %{pre_model: pre_model} do
+      ops = address_ops([unique_op(:add_unique), extract(street: {:name, [:street]})])
+
+      %{tail: tail, transactional: transactional} = render(ops, pre_model)
+
+      position = Enum.find_index(transactional, &(&1.op == :create_rows))
+
+      assert is_integer(position)
+
+      index_position = unique_index_position(transactional)
+
+      assert index_position < position
+      assert %{unique: true} = Enum.at(transactional, index_position)
+
+      assert unique_index_position(tail) == nil
+    end
+
+    test "builds an index added below in the tail", %{pre_model: pre_model} do
+      ops = address_ops([extract(street: {:name, [:street]}), unique_op(:add_unique)])
+
+      %{tail: tail, transactional: transactional} = render(ops, pre_model)
+
+      assert unique_index_position(transactional) == nil
+      assert %{concurrently: true, unique: true} = Enum.at(tail, unique_index_position(tail))
+    end
+
+    test "never builds an index added and dropped below", %{pre_model: pre_model} do
+      ops =
+        address_ops([
+          extract(street: {:name, [:street]}),
+          unique_op(:add_unique),
+          unique_op(:delete_unique)
+        ])
+
+      %{tail: tail, transactional: transactional} = render(ops, pre_model)
+
+      assert unique_index_position(transactional) == nil
+      assert unique_index_position(tail) == nil
+      refute Enum.any?(transactional, &(&1.op == :drop_index))
+    end
+
+    test "fills a sort key the file adds before the rows order by it", %{pre_model: pre_model} do
+      name = added(MyApp.Stop, :name, :string, optional: true)
+
+      ops =
+        address_ops([
+          name,
+          extract(
+            street: {:coalesce, [{:most_common, {:relationship, [:stops]}, :name}, {:value, "x"}]}
+          )
+        ])
+
+      %{transactional: transactional} = render(ops, pre_model)
+
+      position = Enum.find_index(transactional, &(&1.op == :create_rows))
+
+      assert %{op: :fill_companions, columns: [%{column: "name_$sort", table: "my_app_stop"}]} =
+               Enum.at(transactional, position - 1)
+    end
+
+    test "refuses a given enum value the file adds to the target's type",
+         %{pre_model: pre_model} do
+      with_phase =
+        put_in(pre_model, [:entities, MyApp.User, :attributes], [
+          {:phase, :enum, [values: [:draft], optional: true]}
+        ])
+
+      ops = [
+        %{
+          op: :add_enum_value,
+          entity: MyApp.User,
+          attribute: :phase,
+          value: :fresh,
+          opts: [],
+          line: 5
+        },
+        %{
+          op: :add_relationship,
+          entity: MyApp.Trip,
+          name: :guide,
+          type: MyApp.User,
+          opts: [backfill: %Value{term: {:create, [phase: {:value, :fresh}]}}],
+          line: 7
+        }
+      ]
+
+      assert_raise Hologram.CompileError,
+                   ~r/uses the enum value "fresh", which this file adds to its type/,
+                   fn -> render(ops, with_phase) end
+    end
+
+    test "refuses a defaulted enum value the file adds to the target's type",
+         %{pre_model: pre_model} do
+      with_phase =
+        put_in(pre_model, [:entities, MyApp.User, :attributes], [
+          {:name, :string, [optional: true]},
+          {:phase, :enum, [values: [:draft]]}
+        ])
+
+      ops = [
+        %{
+          op: :add_enum_value,
+          entity: MyApp.User,
+          attribute: :phase,
+          value: :fresh,
+          opts: [],
+          line: 5
+        },
+        %{
+          op: :change_attribute,
+          entity: MyApp.User,
+          name: :phase,
+          changes: [default: :fresh],
+          line: 6
+        },
+        %{
+          op: :add_relationship,
+          entity: MyApp.Trip,
+          name: :guide,
+          type: MyApp.User,
+          opts: [backfill: %Value{term: {:create, [name: {:name, [:street]}]}}],
+          line: 7
+        }
+      ]
+
+      assert_raise Hologram.CompileError,
+                   ~r/uses the enum value "fresh", which this file adds to its type/,
+                   fn -> render(ops, with_phase) end
+    end
+
+    test "refuses an enum value an op above deletes", %{pre_model: pre_model} do
+      ops =
+        address_ops([
+          added(MyApp.Address, :kind, :enum, values: [:draft, :live]),
+          %{
+            op: :delete_enum_value,
+            entity: MyApp.Address,
+            attribute: :kind,
+            value: :live,
+            line: 6
+          },
+          extract(street: {:name, [:street]}, kind: {:value, :live})
+        ])
+
+      assert_raise Hologram.CompileError, ~r/in kind: of its create/, fn ->
+        render(ops, pre_model)
+      end
+    end
+  end
+
+  describe "render/2, following the rows of a create backfill" do
+    setup do
+      pre_model =
+        model(%{MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}})
+
+      [pre_model: pre_model]
+    end
+
+    defp drop_link(entity, name) do
+      %{op: :delete_relationship, entity: entity, name: name, line: 9}
+    end
+
+    defp followed(later_ops, pre_model) do
+      ops = [
+        %{op: :create_entity, entity: MyApp.Address, line: 3},
+        added(MyApp.Address, :street, :string, optional: true),
+        extract(street: {:name, [:street]})
+        | later_ops
+      ]
+
+      %{created_rows: created_rows, transactional: transactional} = render(ops, pre_model)
+
+      marks =
+        for %{op: :create_rows} = op <- transactional, do: {op.number, op.link_kept}
+
+      {created_rows, marks}
+    end
+
+    defp widen(name) do
+      %{
+        op: :change_relationship,
+        entity: MyApp.Trip,
+        name: name,
+        changes: [type: [MyApp.Address], optional: false],
+        line: 8
+      }
+    end
+
+    test "names where they are when nothing below moves them", %{pre_model: pre_model} do
+      assert followed([], pre_model) ==
+               {[
+                  %{
+                    link: %{column: "address_id", table: "my_app_trip"},
+                    number: 1,
+                    pairs_table: nil,
+                    target_table: "my_app_address"
+                  }
+                ], [{1, true}]}
+    end
+
+    test "numbers the creates in the file's order", %{pre_model: pre_model} do
+      billing = %{extract(street: {:name, [:street]}) | name: :billing}
+
+      {created_rows, marks} =
+        followed([billing, drop_link(MyApp.Trip, :address)], pre_model)
+
+      assert created_rows == [
+               %{link: nil, number: 1, pairs_table: nil, target_table: "my_app_address"},
+               %{
+                 link: %{column: "billing_id", table: "my_app_trip"},
+                 number: 2,
+                 pairs_table: nil,
+                 target_table: "my_app_address"
+               }
+             ]
+
+      assert marks == [{1, false}, {2, true}]
+    end
+
+    test "follows renames of both types and of the to-one", %{pre_model: pre_model} do
+      later_ops = [
+        %{op: :rename_entity, from: MyApp.Trip, to: MyApp.Tour, line: 8},
+        %{op: :rename_relationship, entity: MyApp.Tour, from: :address, to: :stay, line: 9},
+        %{op: :rename_entity, from: MyApp.Address, to: MyApp.Place, line: 10}
+      ]
+
+      assert followed(later_ops, pre_model) ==
+               {[
+                  %{
+                    link: %{column: "stay_id", table: "my_app_tour"},
+                    number: 1,
+                    pairs_table: nil,
+                    target_table: "my_app_place"
+                  }
+                ], [{1, true}]}
+    end
+
+    test "loses a link dropped under a name a rename gave it", %{pre_model: pre_model} do
+      later_ops = [
+        %{op: :rename_relationship, entity: MyApp.Trip, from: :address, to: :stay, line: 8},
+        drop_link(MyApp.Trip, :stay)
+      ]
+
+      assert followed(later_ops, pre_model) ==
+               {[%{link: nil, number: 1, pairs_table: nil, target_table: "my_app_address"}],
+                [{1, false}]}
+    end
+
+    test "loses a link whose name the file gives a new to-one", %{pre_model: pre_model} do
+      again = %{
+        op: :add_relationship,
+        entity: MyApp.Trip,
+        name: :address,
+        type: MyApp.Address,
+        opts: [optional: true],
+        line: 10
+      }
+
+      assert followed([drop_link(MyApp.Trip, :address), again], pre_model) ==
+               {[%{link: nil, number: 1, pairs_table: nil, target_table: "my_app_address"}],
+                [{1, false}]}
+    end
+
+    test "loses the link and the rows of a target type dropped", %{pre_model: pre_model} do
+      later_ops = [
+        drop_link(MyApp.Trip, :address),
+        %{op: :delete_entity, entity: MyApp.Address, line: 10}
+      ]
+
+      assert followed(later_ops, pre_model) ==
+               {[%{link: nil, number: 1, pairs_table: nil, target_table: nil}], [{1, false}]}
+    end
+
+    test "loses the link of a source type dropped, and not the rows", %{pre_model: pre_model} do
+      later_ops = [%{op: :delete_entity, entity: MyApp.Trip, line: 10}]
+
+      assert followed(later_ops, pre_model) ==
+               {[%{link: nil, number: 1, pairs_table: nil, target_table: "my_app_address"}],
+                [{1, false}]}
+    end
+
+    test "follows a link the file widens through renames", %{pre_model: pre_model} do
+      later_ops = [
+        widen(:address),
+        %{op: :rename_relationship, entity: MyApp.Trip, from: :address, to: :stays, line: 9},
+        %{op: :rename_entity, from: MyApp.Trip, to: MyApp.Tour, line: 10},
+        %{op: :rename_entity, from: MyApp.Address, to: MyApp.Place, line: 11}
+      ]
+
+      assert followed(later_ops, pre_model) ==
+               {[
+                  %{
+                    link: nil,
+                    number: 1,
+                    pairs_table: "my_app_tour_stays_$join",
+                    target_table: "my_app_place"
+                  }
+                ], [{1, false}]}
+    end
+
+    test "widens a link under the name a rename gave it", %{pre_model: pre_model} do
+      later_ops = [
+        %{op: :rename_relationship, entity: MyApp.Trip, from: :address, to: :stays, line: 8},
+        widen(:stays)
+      ]
+
+      assert {[%{link: nil, pairs_table: "my_app_trip_stays_$join"}], [{1, false}]} =
+               followed(later_ops, pre_model)
+    end
+
+    test "leaves out the pairs of another link's widening", %{pre_model: pre_model} do
+      billing = %{extract(street: {:name, [:street]}) | name: :billing}
+
+      assert {[%{link: nil, pairs_table: "my_app_trip_address_$join"}, kept],
+              [{1, false}, {2, true}]} = followed([billing, widen(:address)], pre_model)
+
+      assert %{link: %{column: "billing_id"}, pairs_table: nil} = kept
+    end
+
+    test "loses the pairs of a source type dropped", %{pre_model: pre_model} do
+      later_ops = [widen(:address), %{op: :delete_entity, entity: MyApp.Trip, line: 10}]
+
+      assert {[%{link: nil, pairs_table: nil, target_table: "my_app_address"}], [{1, false}]} =
+               followed(later_ops, pre_model)
+    end
+
+    test "loses the pairs of a to-many dropped and added again", %{pre_model: pre_model} do
+      again = %{
+        op: :add_relationship,
+        entity: MyApp.Trip,
+        name: :address,
+        type: [MyApp.Address],
+        opts: [],
+        line: 10
+      }
+
+      later_ops = [widen(:address), drop_link(MyApp.Trip, :address), again]
+
+      assert {[%{link: nil, pairs_table: nil}], [{1, false}]} =
+               followed(later_ops, pre_model)
+    end
+
+    test "loses the pairs of a widened link dropped", %{pre_model: pre_model} do
+      assert followed([widen(:address), drop_link(MyApp.Trip, :address)], pre_model) ==
+               {[%{link: nil, number: 1, pairs_table: nil, target_table: "my_app_address"}],
+                [{1, false}]}
+    end
+  end
+
   describe "render/2, a cut leaving a delete apart from its cleanup" do
     setup do
       pre_model =
@@ -3465,7 +4016,8 @@ defmodule Hologram.Migration.RendererTest do
       assert %{
                column: "note",
                fill: "Zed",
-               fill_companions: [sort_key: "note_$sort", search_key: "note_$search"]
+               fill_companions: [sort_key: "note_$sort", search_key: "note_$search"],
+               fill_member: {MyApp.Task, :note}
              } = Enum.find(result.transactional, &(&1.op == :alter_column))
     end
 
