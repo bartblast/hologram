@@ -484,6 +484,64 @@ describe("Sse", () => {
     });
   });
 
+  describe("limitHandshake()", () => {
+    let timers;
+
+    beforeEach(() => {
+      timers = sinon.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
+
+      stubHandshakeResponse();
+    });
+
+    afterEach(() => {
+      timers.restore();
+    });
+
+    it("sets a deadline on a handshake on its way, counted from the first call", () => {
+      fetchStub.returns(new Promise(() => {}));
+
+      Sse.connect();
+
+      const {signal} = fetchStub.firstCall.args[1];
+
+      timers.tick(Config.mutationTimeoutMs);
+      assert.isFalse(signal.aborted);
+
+      Sse.limitHandshake();
+      timers.tick(Config.mutationTimeoutMs - 1);
+      Sse.limitHandshake();
+      assert.isFalse(signal.aborted);
+
+      timers.tick(1);
+      assert.isTrue(signal.aborted);
+
+      sinon.assert.calledOnce(fetchStub);
+    });
+
+    it("leaves a handshake that answers in time to open its stream", async () => {
+      const connecting = Sse.connect();
+
+      Sse.limitHandshake();
+      await connecting;
+
+      const {signal} = fetchStub.firstCall.args[1];
+
+      timers.tick(Config.mutationTimeoutMs);
+
+      assert.isFalse(signal.aborted);
+      sinon.assert.calledOnce(globalThis.EventSource);
+    });
+
+    it("does nothing once the handshake is over", async () => {
+      await Sse.connect();
+
+      Sse.limitHandshake();
+      timers.tick(Config.mutationTimeoutMs);
+
+      assert.isFalse(fetchStub.firstCall.args[1].signal.aborted);
+    });
+  });
+
   describe("reconnect()", () => {
     // Answered late, it would close the stream the restart opened and open one of its own.
     it("drops a handshake already in flight", async () => {

@@ -774,7 +774,8 @@ export default class Batches {
           // So the next handshake is asked for now, and the batch may switch to the pair it hands
           // once the retry set below is due. Once per backoff, as a switch is. Not while a handshake
           // is coming anyway, as before the first one answers: asking would abort it, and one slower
-          // than the backoff would never answer. The stream's opening sends the batch again.
+          // than the backoff would never answer. That one gets a deadline instead, so that one that
+          // never answers is given up on. The stream's opening sends the batch again.
           //
           // For a taken number also where the fresh pair is the one in use, a cached page's own:
           // another pair cures that, where a 403 of the pair minted for this render would be one of
@@ -782,13 +783,17 @@ export default class Batches {
           if (
             refusesPair &&
             !batch.switchedPair &&
-            (Replica.fresh === null || isNumberTaken) &&
-            Sse.hasStream()
+            (Replica.fresh === null || isNumberTaken)
           ) {
-            batch.switchedPair = true;
-
             Replica.requestFresh();
-            Sse.reconnect();
+
+            if (Sse.hasStream()) {
+              batch.switchedPair = true;
+
+              Sse.reconnect();
+            } else {
+              Sse.limitHandshake();
+            }
           }
 
           batch.mark("pending");

@@ -3120,11 +3120,18 @@ describe("Batches", () => {
 
       // The stream's opening flushes the queue, with the pair its handshake handed.
       it("asks for none while one is coming, and switches as soon as it has come", async () => {
+        const limiting = sinon.spy(Sse, "limitHandshake");
+
         hasStream.returns(false);
 
         const batch = sealed(creating("t1", "first"));
 
         await Batches.flush();
+
+        // The one coming is given up on if it never answers, and so is the next one.
+        sinon.assert.calledOnce(limiting);
+        assert.isTrue(Replica.awaitingFresh);
+
         await timers.tickAsync(60_000);
 
         sinon.assert.calledTwice(sendStub);

@@ -94,6 +94,9 @@ export default class Sse {
 
   static stabilityTimer = null;
 
+  // Sets the deadline of the last handshake started, null when it's over (see limitHandshake).
+  static #limitPending = null;
+
   // Exponential backoff with ±RECONNECT_JITTER noise. Mirrors the established
   // pattern in `Hologram.Connection` so consecutive SSE reconnect failures
   // don't hammer the handshake endpoint.
@@ -233,7 +236,18 @@ export default class Sse {
 
     const presented = Hologram.dataLayer?.replicaToReplace();
 
-    const deadline =
+    let deadline = null;
+
+    const limit = () => {
+      deadline ??= setTimeout(
+        () => controller.abort(),
+        Config.mutationTimeoutMs,
+      );
+    };
+
+    $.#limitPending = limit;
+
+    if (
       presented ||
       Hologram.dataLayer?.awaitsPair() ||
       Hologram.dataLayer?.awaitsFreshPair() ||
@@ -241,8 +255,9 @@ export default class Sse {
       Hologram.dataLayer?.waitsForCookie() ||
       Hologram.dataLayer?.holdsUnsentWrites() ||
       $.reloadDeferrals > 0
-        ? setTimeout(() => controller.abort(), Config.mutationTimeoutMs)
-        : null;
+    ) {
+      limit();
+    }
 
     try {
       const presentedReceipts = new Map(
@@ -476,6 +491,10 @@ export default class Sse {
       $.scheduleReconnect();
     } finally {
       clearTimeout(deadline);
+
+      if ($.#limitPending === limit) {
+        $.#limitPending = null;
+      }
     }
   }
 
@@ -495,6 +514,12 @@ export default class Sse {
     return (
       $.eventSource !== null && $.eventSource.readyState !== EventSource.CLOSED
     );
+  }
+
+  // Sets a deadline on the handshake on its way, if there is one without, for a tab that came to
+  // wait for its answer only after it started (see connect).
+  static limitHandshake() {
+    $.#limitPending?.();
   }
 
   // Drops the stream and opens a new one, for a client whose greeting has changed since it
