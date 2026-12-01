@@ -770,7 +770,7 @@ defmodule HologramFeatureTests.Helpers do
 
     stored_ids =
       session
-      |> await_durable_writes()
+      |> await_durable_writes(start_time)
       |> stored_row_ids(entity_type)
 
     cond do
