@@ -1235,6 +1235,242 @@ describe("Durability", () => {
     });
   });
 
+  describe("the lock that marks the database as open", () => {
+    const LOCK_NAME = `${DATABASE_NAME}.open`;
+
+    let releases;
+
+    beforeEach(() => {
+      releases = [];
+    });
+
+    afterEach(() => releases.forEach((release) => release()));
+
+    // Takes the lock the way another tab would, and answers what lets it go, once it's granted.
+    const holdLock = (mode) =>
+      new Promise((resolve) => {
+        navigator.locks.request(
+          LOCK_NAME,
+          {mode},
+          () =>
+            new Promise((release) => {
+              releases.push(release);
+              resolve(release);
+            }),
+        );
+      });
+
+    const isLockFree = () =>
+      navigator.locks.request(
+        LOCK_NAME,
+        {ifAvailable: true},
+        (lock) => lock !== null,
+      );
+
+    const heldModes = async () => {
+      const {held} = await navigator.locks.query();
+
+      return held
+        .filter((lock) => lock.name === LOCK_NAME)
+        .map((lock) => lock.mode);
+    };
+
+    it("is held once the database is open", async () => {
+      assert.isTrue(await isLockFree());
+
+      await Durability.open();
+
+      assert.isFalse(await isLockFree());
+    });
+
+    it("is held before the database is opened", async () => {
+      const opening = sinon.spy(globalThis.indexedDB, "open");
+      const release = await holdLock("exclusive");
+
+      const opened = Durability.open();
+      await waitForEventLoop();
+
+      sinon.assert.notCalled(opening);
+      assert.equal(Durability.mode, "memory");
+
+      release();
+      await opened;
+
+      sinon.assert.calledOnce(opening);
+      assert.equal(Durability.mode, "indexeddb");
+    });
+
+    it("is held together with another tab", async () => {
+      await holdLock("shared");
+      await Durability.open();
+
+      assert.equal(Durability.mode, "indexeddb");
+      assert.deepStrictEqual(await heldModes(), ["shared", "shared"]);
+    });
+
+    it("is let go when the database is let go", async () => {
+      await Durability.open();
+
+      Durability.detach();
+
+      await waitForEventLoop();
+
+      assert.isTrue(await isLockFree());
+    });
+
+    it("is let go when the store fails", async () => {
+      sinon.stub(Tabs, "storeLost");
+
+      await Durability.open();
+      await Durability.load();
+      await Durability.persistFrame([unstorableRecord()], "place-1");
+
+      assert.equal(Durability.mode, "memory");
+      await waitForEventLoop();
+
+      assert.isTrue(await isLockFree());
+    });
+
+    it("is let go when the database doesn't open", async () => {
+      const {db} = await rawOpen(2);
+      db.close();
+
+      await Durability.open();
+
+      assert.equal(Durability.mode, "memory");
+      await waitForEventLoop();
+
+      assert.isTrue(await isLockFree());
+    });
+
+    it("leaves the page in memory mode when it isn't granted in time", async () => {
+      sinon.stub(Durability, "OPEN_LOCK_TIMEOUT_MS").value(10);
+
+      const opening = sinon.spy(globalThis.indexedDB, "open");
+      const release = await holdLock("exclusive");
+
+      await Durability.open();
+
+      sinon.assert.notCalled(opening);
+      assert.equal(Durability.mode, "memory");
+
+      assert.include(Logger.getLogs(), "the open lock is held elsewhere");
+
+      // Not taken later, by a page that has given up on it.
+      release();
+      await waitForEventLoop();
+
+      assert.isTrue(await isLockFree());
+    });
+
+    it("leaves the page in memory mode when it can't be asked for", async () => {
+      sinon
+        .stub(navigator.locks, "request")
+        .rejects(new DOMException("denied", "SecurityError"));
+
+      await Durability.open();
+
+      assert.equal(Durability.mode, "memory");
+      assert.isTrue(Replica.awaitingMint);
+    });
+
+    it("stays held after the time to wait for it has passed", async () => {
+      sinon.stub(Durability, "OPEN_LOCK_TIMEOUT_MS").value(10);
+
+      await Durability.open();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+
+      assert.equal(Durability.mode, "indexeddb");
+      assert.isFalse(await isLockFree());
+    });
+  });
+
+  describe("the time the database was opened", () => {
+    it("is written down and kept", async () => {
+      sinon.stub(Date, "now").returns(1_000);
+
+      await Durability.open();
+
+      assert.equal(Durability.openedAt, 1_000);
+      assert.equal(await readMeta("openedAt"), 1_000);
+      assert.equal(Durability.inFlight, 0);
+    });
+
+    it("moves with each page load", async () => {
+      await createSchema();
+      await writeMeta({openedAt: 1_000});
+
+      sinon.stub(Date, "now").returns(2_000);
+
+      await Durability.open();
+
+      assert.equal(Durability.openedAt, 2_000);
+      assert.equal(await readMeta("openedAt"), 2_000);
+    });
+
+    it("is never stored older than the one before", async () => {
+      await createSchema();
+      await writeMeta({openedAt: 3_000});
+
+      sinon.stub(Date, "now").returns(2_000);
+
+      await Durability.open();
+
+      assert.equal(await readMeta("openedAt"), 3_000);
+
+      // What other databases are compared against, which a raised time would make pass for older.
+      assert.equal(Durability.openedAt, 2_000);
+    });
+
+    it("outlives a clear", async () => {
+      sinon.stub(Date, "now").returns(1_000);
+
+      await Durability.open();
+      await Durability.load();
+      await Durability.clear();
+
+      assert.equal(await readMeta("openedAt"), 1_000);
+    });
+
+    // The tab hasn't joined its group yet, so it can't tell whether the rows are its to wipe.
+    it("keeps the store when it can't be written", async () => {
+      await seedPreviousLoad();
+
+      sinon.stub(Date, "now").returns(1_000);
+
+      const put = sinon
+        .stub(FDBObjectStore.prototype, "put")
+        .throws(new DOMException("full", "QuotaExceededError"));
+
+      await Durability.open();
+
+      sinon.assert.calledOnce(put);
+      put.restore();
+
+      assert.equal(Durability.mode, "indexeddb");
+      assert.equal(Durability.inFlight, 0);
+      assert.equal(Durability.openedAt, 1_000);
+      assert.equal(await readMeta("cursor"), "place-1");
+      assert.equal((await readAll("entities")).length, 1);
+    });
+
+    it("is none when no database opens", async () => {
+      const {db} = await rawOpen(2);
+      db.close();
+
+      await Durability.open();
+
+      assert.isNull(Durability.openedAt);
+    });
+
+    it("is forgotten by a reset", async () => {
+      await Durability.open();
+      await Durability.reset();
+
+      assert.isNull(Durability.openedAt);
+    });
+  });
+
   describe("groupName()", () => {
     it("names a visitor's group", () => {
       assert.equal(Durability.groupName(null), `${DATABASE_NAME}.anonymous`);

@@ -51,8 +51,11 @@ import Utils from "./utils.mjs";
 // lens code ships to the browser to translate them. Named apart, they cannot meet: every tab is
 // durable the whole time, in its own bundle's shape, and nothing has to decide which of them
 // yields. The price is one refill per model change, which is what a model change costs anyway.
-// (Draining an old model's database and deleting it once its tabs are gone is version skew's to
-// build - what this step owes is only that the two never share.)
+//
+// An older model's database can be told from one in use by two marks, neither of which the database
+// itself would give. A tab holds a lock named for its database from before it opens it until it lets
+// go of it (see #holdOpenLock), and each page load writes down when it opened it (see
+// #recordOpening).
 //
 // Where the browser offers no durable storage - private browsing, an odd embedder, a failed
 // transaction - the whole thing degrades to memory mode: fully functional, and honest about it
@@ -81,12 +84,18 @@ const REPLICA_PREFIX = "replica:";
 const VERSION = 1;
 
 export default class Durability {
+  // How long a page load waits for the lock that marks its database as open.
+  static OPEN_LOCK_TIMEOUT_MS = 5_000;
+
   // Transactions started and not yet complete. A test waits on it, a devtools panel reads it, and a
   // tab that can't read the queue hands its group's lead over only once it's 0 (see Batches.flush).
   static inFlight = 0;
 
   // "indexeddb" once a database is open, "memory" before that and after anything goes wrong.
   static mode = "memory";
+
+  // When this page load opened its database, or null when it has opened none (see #recordOpening).
+  static openedAt = null;
 
   // Whether the browser has agreed to keep this origin's storage rather than evicting it under
   // pressure, and nothing until it has been asked or where it cannot be. A devtools read; nothing
@@ -109,6 +118,9 @@ export default class Durability {
   static writeId = null;
 
   static #db = null;
+
+  // Lets go of the lock that marks the database as open, or null when this tab holds none.
+  static #releaseOpenLock = null;
 
   // What load() read, held until restore() consumes it. Read before the mount so that restore has
   // nothing to await: it runs after the page has mounted, and everything after the mount happens
@@ -623,8 +635,8 @@ export default class Durability {
     Durability.storedBatches = loaded.queue.length;
   }
 
-  // Opens the database and reads nothing from it - load() does that, once the tab has joined the
-  // group sharing it (see DataLayer.boot).
+  // Opens the database, marks it as open and takes up nothing from it - load() does that, once the
+  // tab has joined the group sharing it (see DataLayer.boot).
   //
   // Answers nothing, and never throws: a browser that cannot store is a browser that carries on
   // from memory. Every way that can happen is named, because the reason is what a developer needs
@@ -654,6 +666,9 @@ export default class Durability {
       if (!globalThis.navigator?.locks) {
         return Durability.#memoryMode("no Web Locks");
       }
+
+      // Before the database is opened, so that this page never uses it before holding the lock.
+      await Durability.#holdOpenLock();
 
       const request = globalThis.indexedDB.open(
         Durability.databaseName(),
@@ -690,6 +705,8 @@ export default class Durability {
 
     Durability.hadStore = true;
     Durability.mode = "indexeddb";
+
+    await Durability.#recordOpening();
   }
 
   // One frame, one transaction: the rows it wrote, the place those rows are dated at, and where
@@ -1325,6 +1342,7 @@ export default class Durability {
 
     Durability.hadStore = false;
     Durability.inFlight = 0;
+    Durability.openedAt = null;
     Durability.persisted = null;
     Durability.storedBatches = 0;
     Durability.writeId = null;
@@ -1353,6 +1371,11 @@ export default class Durability {
     if (Durability.#db !== null) {
       Durability.#db.close();
       Durability.#db = null;
+    }
+
+    if (Durability.#releaseOpenLock !== null) {
+      Durability.#releaseOpenLock();
+      Durability.#releaseOpenLock = null;
     }
 
     Durability.mode = "memory";
@@ -1432,6 +1455,47 @@ export default class Durability {
     Tabs.storeLost();
   }
 
+  // Marks this tab's database as open, for tabs on any bundle, until #close lets go of the lock or
+  // the tab dies. Shared, so every tab on the database holds it at once, and one that asks for it
+  // exclusively gets it only while no tab has the database open. Except for the one delete of a tab
+  // that has let go of it, whose connection yields to whoever deletes the database (see
+  // #forgetWithoutStore), and for transactions still running when it let go, which IndexedDB
+  // finishes before a delete.
+  //
+  // An exclusive holder is meant to be brief, but the page load waits for this, so it gives up
+  // after a while and goes on from memory rather than never mounting.
+  static #holdOpenLock() {
+    const waiting = new AbortController();
+
+    const timer = setTimeout(
+      () => waiting.abort(new Error("the open lock is held elsewhere")),
+      Durability.OPEN_LOCK_TIMEOUT_MS,
+    );
+
+    return new Promise((resolve, reject) => {
+      // The request's own promise settles only once the lock is let go, so the grant is answered
+      // from inside the callback.
+      navigator.locks
+        .request(
+          `${Durability.databaseName()}.open`,
+          {mode: "shared", signal: waiting.signal},
+          () => {
+            clearTimeout(timer);
+
+            return new Promise((release) => {
+              Durability.#releaseOpenLock = release;
+
+              resolve();
+            });
+          },
+        )
+        .catch((error) => {
+          clearTimeout(timer);
+          reject(error);
+        });
+    });
+  }
+
   // Closes the store for the rest of this page. A tab that has taken up nothing from it, and now
   // never will, counts from 1 under whatever pair it presents, so it asks for one of its own. Every
   // way a boot can end without a store comes through here.
@@ -1449,6 +1513,43 @@ export default class Durability {
     );
 
     Durability.#letGo();
+  }
+
+  // Writes down when this page load opened its database, so that another bundle's tab can tell a
+  // database last opened before its own from one opened later.
+  //
+  // Never earlier than the time already stored, which a device clock set back would otherwise make
+  // it. Only the stored time is raised like that. The one this page keeps is what it compares other
+  // databases against, and raised, it would make a newer one pass for older.
+  //
+  // Not through #write, since a failure here isn't a failure of the store: it would wipe the rows
+  // before this tab has joined its group and learned whether it leads. With the time not written,
+  // this database can pass for an older one once no tab has it open, and nothing stored becomes
+  // untrue.
+  static async #recordOpening() {
+    const openedAt = Date.now();
+
+    Durability.inFlight += 1;
+    Durability.openedAt = openedAt;
+
+    try {
+      const transaction = Durability.#db.transaction([META], "readwrite", {
+        durability: "relaxed",
+      });
+
+      const meta = transaction.objectStore(META);
+      const stored = meta.get("openedAt");
+
+      stored.onsuccess = () => {
+        meta.put(Math.max(stored.result ?? 0, openedAt), "openedAt");
+      };
+
+      await Durability.#complete(transaction);
+      // eslint-disable-next-line no-empty
+    } catch {
+    } finally {
+      Durability.inFlight -= 1;
+    }
   }
 
   // Asks the browser to exempt this origin from eviction - and NEVER puts a dialog in front of
