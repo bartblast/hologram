@@ -24,8 +24,25 @@ defmodule Hologram.Test.E2ECase do
   waits while no database is free, which counts towards its timeout. One that opens no browser runs
   faster in `Hologram.Test.DatabaseCase`.
 
-  The case opens no browser. A browser's requests use the test's database when its user agent is the one
-  `Hologram.Test.user_agent/1` returns.
+  The case opens no browser. With Wallaby's Chrome driver, put `use Wallaby.Feature` after the case, and
+  the browsers it starts use the test's database:
+
+      defmodule MyApp.PostFeature do
+        use Hologram.Test.E2ECase, async: true
+        use Wallaby.Feature
+
+        feature "shows a new post", %{session: session} do
+          # ...
+        end
+      end
+
+  It can be used next to Ecto's sandbox, as the metadata Wallaby adds to the user agent stays in it.
+  Wallaby adds it only when the `chromeOptions` of the capabilities have a `--user-agent=` switch. A
+  user agent set by `mobileEmulation` gets no marker, so such a browser's requests don't count as the
+  test's.
+
+  Any other browser's requests, and those of a Wallaby session the test starts itself, use the test's
+  database when the user agent is the one `Hologram.Test.user_agent/1` returns.
 
   The processes the test starts use the same database: tasks, spawned processes, those
   `start_supervised!/1` starts and the ones these start. One still running after the test gets
@@ -42,8 +59,14 @@ defmodule Hologram.Test.E2ECase do
 
   use ExUnit.CaseTemplate
 
+  # Wallaby is not a Hologram dependency. An app that tests with it brings its own.
+  @compile {:no_warn_undefined, Wallaby.WebdriverClient}
+
   alias Hologram.DB.Instance.Store
+  alias Hologram.Test.BrowserSession
   alias Hologram.Test.Databases
+  alias Hologram.Test.RequestToken
+  alias Wallaby.WebdriverClient
 
   using do
     quote do
@@ -51,7 +74,7 @@ defmodule Hologram.Test.E2ECase do
     end
   end
 
-  setup %{async: async?} do
+  setup %{async: async?} = context do
     test_pid = self()
 
     # Registered first, so it runs after the test's own on_exit callbacks, and also when the test ends
@@ -62,6 +85,13 @@ defmodule Hologram.Test.E2ECase do
 
     if not async?, do: Store.put_shared(instance)
 
-    :ok
+    # Wallaby.Feature starts its browsers with the function of this name in the context.
+    create_session_fn =
+      BrowserSession.with_user_agent(
+        context[:create_session_fn] || (&WebdriverClient.create_session/2),
+        &RequestToken.put(&1, instance.id)
+      )
+
+    [create_session_fn: create_session_fn]
   end
 end

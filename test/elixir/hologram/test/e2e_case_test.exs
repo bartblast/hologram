@@ -265,6 +265,42 @@ defmodule Hologram.Test.E2ECaseTest do
     end
   end
 
+  # What stands for `use Wallaby.Feature` here: a setup of its own after the case's, which creates the
+  # sessions with the context's function.
+  defmodule BrowserModule do
+    use E2ECase, async: true, register: false
+
+    alias Hologram.Test.E2ECaseTest
+
+    setup context do
+      capabilities = %{chromeOptions: %{args: ["--user-agent=Mozilla/5.0/BeamMetadata (abc==)"]}}
+
+      {:ok, %{chromeOptions: %{args: ["--user-agent=" <> user_agent]}}} =
+        context.create_session_fn.("http://localhost:9515/", capabilities)
+
+      [user_agent: user_agent]
+    end
+
+    @tag create_session_fn: &E2ECaseTest.answer_capabilities/2
+    test "has its browser use its database", %{user_agent: user_agent} do
+      E2ECaseTest.write("a")
+
+      assert user_agent == user_agent("Mozilla/5.0/BeamMetadata (abc==)")
+      assert E2ECaseTest.read_in_request(user_agent) == ["a"]
+    end
+  end
+
+  # What the function calls can't be told by calling it, as no ChromeDriver runs here.
+  defmodule BrowserDefaultModule do
+    use E2ECase, async: true, register: false
+
+    test "has Wallaby's own function create its sessions", %{create_session_fn: create_session_fn} do
+      {:env, env} = Function.info(create_session_fn, :env)
+
+      assert (&Wallaby.WebdriverClient.create_session/2) in env
+    end
+  end
+
   setup_all do
     start_databases!()
   end
@@ -279,6 +315,10 @@ defmodule Hologram.Test.E2ECaseTest do
 
     :ok
   end
+
+  @doc false
+  @spec answer_capabilities(String.t(), map) :: {:ok, map}
+  def answer_capabilities(_base_url, capabilities), do: {:ok, capabilities}
 
   @doc false
   @spec await_values(list(String.t()), integer) :: :ok
@@ -409,6 +449,14 @@ defmodule Hologram.Test.E2ECaseTest do
 
   test "has the processes and the requests of a test use its database" do
     assert_pass([ProcessesModule])
+  end
+
+  test "has the browsers of a test use its database" do
+    assert_pass([BrowserModule])
+  end
+
+  test "has Wallaby's own function create the browser sessions of a test that names none" do
+    assert_pass([BrowserDefaultModule])
   end
 
   test "has the jobs of a test run by a worker" do

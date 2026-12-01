@@ -293,9 +293,10 @@ defmodule Hologram.Test.FeatureHelpers do
 
   The registered value is either a count or per-session options. Sessions carry
   the test's ownership metadata, so a session's requests reach the same
-  checked-out state the test holds.
+  checked-out state the test holds. A `:create_session_fn` in the context, like the
+  one of `Hologram.Test.E2ECase`, creates them.
 
-  A session start that gets no answer is retried, and the test's exit waits for
+  Without one, a session start that gets no answer is retried. The test's exit waits for
   Wallaby to end its sessions, restarting a session store stuck on a browser that
   stopped answering, so it doesn't fail the tests after it.
   """

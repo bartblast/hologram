@@ -46,6 +46,9 @@ defmodule Hologram.Test.BrowserSession do
   # the same.
   @default_warm_up_timeout 180_000
 
+  # ChromeDriver takes Chrome's options under both, and the second goes before the first.
+  @chrome_options_keys [:chromeOptions, :"goog:chromeOptions"]
+
   # A Chrome switch of our own, which Chrome ignores. Its value is the OS pid of the
   # BEAM whose run started the browser.
   @run_marker_switch "--hologram-test-run="
@@ -274,6 +277,37 @@ defmodule Hologram.Test.BrowserSession do
     warm_up(opts)
   end
 
+  @doc """
+  Returns a function for Wallaby's `:create_session_fn` that creates a session with
+  the given one, with each user agent of the capabilities changed by
+  `user_agent_fn`. Capabilities with no user agent get Wallaby's default one,
+  changed the same way.
+
+  Wallaby puts the session's metadata into the user agent of a `--user-agent=` switch
+  in `chromeOptions` before that, so `user_agent_fn` gets it too. Capabilities with no Chrome args, like Firefox's, are
+  left as they are.
+
+  ## Options
+
+    * `:default_capabilities_fn` - gives the capabilities the default user agent is
+      taken from, defaults to `&Wallaby.Chrome.default_capabilities/0`
+  """
+  @spec with_user_agent(
+          (String.t(), map -> {:ok, map} | {:error, term}),
+          (String.t() -> String.t()),
+          keyword
+        ) :: (String.t(), map -> {:ok, map} | {:error, term})
+  def with_user_agent(create_session_fn, user_agent_fn, opts \\ []) do
+    default_capabilities_fn =
+      Keyword.get(opts, :default_capabilities_fn, &Wallaby.Chrome.default_capabilities/0)
+
+    fn base_url, capabilities ->
+      capabilities = change_user_agent(capabilities, user_agent_fn, default_capabilities_fn)
+
+      create_session_fn.(base_url, capabilities)
+    end
+  end
+
   defp await_exit(pid) do
     ref = Process.monitor(pid)
 
@@ -294,6 +328,40 @@ defmodule Hologram.Test.BrowserSession do
         Process.sleep(10)
         await_sessions_ended(test_pid, sessions_fn, deadline)
     end
+  end
+
+  defp change_user_agent(capabilities, user_agent_fn, default_capabilities_fn) do
+    Enum.reduce(@chrome_options_keys, capabilities, fn key, capabilities ->
+      case capabilities do
+        %{^key => %{args: args}} ->
+          args = change_user_agent_args(args, user_agent_fn, default_capabilities_fn)
+
+          put_in(capabilities, [key, :args], args)
+
+        _no_args ->
+          capabilities
+      end
+    end)
+  end
+
+  defp change_user_agent_args(args, user_agent_fn, default_capabilities_fn) do
+    args =
+      if Enum.any?(args, &user_agent_switch?/1) do
+        args
+      else
+        args ++ Enum.filter(default_capabilities_fn.().chromeOptions.args, &user_agent_switch?/1)
+      end
+
+    Enum.map(args, fn arg ->
+      if user_agent_switch?(arg), do: change_user_agent_switch(arg, user_agent_fn), else: arg
+    end)
+  end
+
+  # Split at the first equals sign only, since a user agent can have more of them.
+  defp change_user_agent_switch(arg, user_agent_fn) do
+    [name, user_agent] = String.split(arg, "=", parts: 2)
+
+    name <> "=" <> user_agent_fn.(user_agent)
   end
 
   # A shell or an editor can have a test browser's switches among its args, so the
@@ -693,6 +761,9 @@ defmodule Hologram.Test.BrowserSession do
 
     :erlang.raise(kind, reason, stacktrace ++ caller_stacktrace)
   end
+
+  # ChromeDriver takes a switch with or without its dashes.
+  defp user_agent_switch?(arg), do: String.starts_with?(arg, ["--user-agent=", "user-agent="])
 
   defp warm_up(opts) do
     opts

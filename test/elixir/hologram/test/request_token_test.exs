@@ -3,6 +3,8 @@ defmodule Hologram.Test.RequestTokenTest do
 
   import Hologram.Test.RequestToken
 
+  alias Wallaby.Metadata
+
   defp conn(user_agent) do
     :get
     |> Plug.Test.conn("/")
@@ -16,6 +18,12 @@ defmodule Hologram.Test.RequestTokenTest do
 
     test "returns the token when something follows it" do
       assert get(conn("Mozilla/5.0 HologramTest (0a1b2c) Other/1.0")) == "0a1b2c"
+    end
+
+    test "returns the token when Wallaby's metadata follows it" do
+      user_agent = Metadata.append("Mozilla/5.0 HologramTest (0a1b2c)", %{owner: self()})
+
+      assert get(conn(user_agent)) == "0a1b2c"
     end
 
     test "returns the last token when the user agent has more than one" do
@@ -44,6 +52,17 @@ defmodule Hologram.Test.RequestTokenTest do
     test "writes what get/1 reads" do
       user_agent = put("Mozilla/5.0 Chrome/131.0.0.0", "0a1b2c")
 
+      assert get(conn(user_agent)) == "0a1b2c"
+    end
+
+    # Phoenix.Ecto.SQL.Sandbox reads it the same way.
+    test "keeps Wallaby's metadata where it's read" do
+      user_agent =
+        "Mozilla/5.0 Safari/537.36"
+        |> Metadata.append(%{owner: self()})
+        |> put("0a1b2c")
+
+      assert Metadata.extract(user_agent) == %{owner: self()}
       assert get(conn(user_agent)) == "0a1b2c"
     end
 
