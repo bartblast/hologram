@@ -1258,8 +1258,10 @@ defmodule Hologram.Migration.ExtractTest do
 
         [[trip_seq]] = rows("my_app_trip", ["server_updated_seq"], "id")
 
-        assert [%{data: %{"billing_id" => _id}, seq: ^trip_seq}] =
+        assert [%{data: %{"billing_id" => _id} = data, seq: ^trip_seq}] =
                  entries("patch_entity", "MyApp.Trip")
+
+        refute Map.has_key?(data, "address_id")
 
         assert length(entries("put_entity", "MyApp.Address")) == 2
       end)
