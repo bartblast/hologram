@@ -15,6 +15,7 @@ import Durability from "../../assets/js/durability.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Logger from "../../assets/js/logger.mjs";
 import Model from "../../assets/js/model.mjs";
+import OldDatabases from "../../assets/js/old_databases.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Sse from "../../assets/js/sse.mjs";
@@ -833,6 +834,14 @@ describe("Tabs", () => {
       assert.isTrue(reconnecting.calledOnce);
       assert.isTrue(flushing.calledOnce);
       assert.isTrue(Tabs.postState.calledOnce);
+    });
+
+    it("wakes the sender of the old databases", async () => {
+      const draining = sinon.stub(OldDatabases, "drain");
+
+      await succeed(nextGroup());
+
+      sinon.assert.calledOnceWithExactly(draining);
     });
 
     // The tab that was leading can have written something down and closed before telling the group,

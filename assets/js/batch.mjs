@@ -79,7 +79,8 @@ export default class Batch {
   // dropped, so nothing is left to hold a state.
   state = "open";
 
-  // Whether a refusal of it switched pairs since the last backoff retry. Every handshake hands the
+  // Whether a refusal of it switched pairs, or asked for one to switch to, since the last backoff
+  // retry. Every handshake hands the
   // tab a new pair (see DataLayer.takeHandshake), so without it a refusal no pair cures would
   // switch and resend with no pause for as long as the server refuses (see Batches.flush).
   switchedPair = false;

@@ -16,6 +16,7 @@ import ManuallyPortedElixirHologramEntity, {
 import ManuallyPortedElixirHologramJob from "./elixir/hologram/job.mjs";
 import ManuallyPortedElixirHologramQueryStage from "./elixir/hologram/query/stage.mjs";
 import Model from "./model.mjs";
+import OldDatabases from "./old_databases.mjs";
 import QueryCheck from "./query_check.mjs";
 import QueryKernel from "./query_kernel.mjs";
 import QuerySpelling from "./query_spelling.mjs";
@@ -1340,6 +1341,9 @@ export default class DataLayer {
     // Tabs.sends), so an action the mount ran flushed nothing, and the stream opens only after
     // this. Without it these batches would wait for the user to do something.
     Batches.flush();
+
+    // And the sender of what older bundles left queued for this user.
+    OldDatabases.drain();
   }
 
   // A page is back on screen from its snapshot, with the counts the snapshot saved. They are the
@@ -1412,8 +1416,12 @@ export default class DataLayer {
 
   // The one signal that actually means the network is worth trying again. A batch whose send got
   // no answer is still pending, and this is what wakes the queue that stopped behind it.
+  //
+  // The handshake before it can have brought the pair a batch of an old database waits for, so this
+  // wakes their sender too.
   static streamOpened() {
     Batches.flush();
+    OldDatabases.drain();
   }
 
   // A batch whose tab closed before saying it filed one has nothing to wake the sender, so with
@@ -1427,6 +1435,10 @@ export default class DataLayer {
     if (Batches.pendingCount() === 0) {
       Batches.flush();
     }
+
+    // Whatever the own queue holds, as it says nothing about the old databases. A run of theirs
+    // never starts beside another, so a beat can't send a batch of theirs twice either.
+    OldDatabases.beat();
   }
 
   // Takes up the identity a stream handshake brought, if this tab asked for one, and wakes the

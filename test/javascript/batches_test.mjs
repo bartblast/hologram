@@ -2932,6 +2932,148 @@ describe("Batches", () => {
       assert.deepStrictEqual(Batches.pending, [batch]);
     });
 
+    // The sender of the old databases takes the fresh pair (see Replica.takeSpare), and without a
+    // new handshake there would be none to switch to for as long as the stream stays up.
+    describe("a 403 with no fresh pair to switch to", () => {
+      let persisting, reconnecting, timers, wasStarted;
+
+      beforeEach(() => {
+        timers = sinon.useFakeTimers();
+        wasStarted = Sse.isStarted;
+
+        Sse.isStarted = true;
+
+        persisting = sinon.stub(Durability, "persistReplica");
+
+        sinon.stub(Sse, "computeReconnectDelay").returns(60_000);
+
+        reconnecting = sinon.stub(Sse, "reconnect").callsFake(() => {
+          Replica.keepFresh({id: "r-next", token: "statement-next"});
+        });
+
+        Replica.adopt({id: "r-stored", token: "statement-stored"});
+        Replica.keepFresh({id: "r-spare", token: "statement-spare"});
+        Replica.takeSpare();
+
+        sendStub.callsFake(async () =>
+          Replica.id === "r-stored"
+            ? {httpStatus: 403, status: "failed"}
+            : confirmed(),
+        );
+      });
+
+      afterEach(() => {
+        Sse.isStarted = wasStarted;
+        timers.restore();
+      });
+
+      it("asks for a handshake and waits out the backoff", async () => {
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.calledOnce(reconnecting);
+        sinon.assert.calledOnce(sendStub);
+        assert.equal(Replica.id, "r-stored");
+        assert.equal(batch.state, "pending");
+        assert.deepStrictEqual(Batches.pending, [batch]);
+      });
+
+      it("switches to the pair the handshake hands once the backoff ends", async () => {
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+        await timers.tickAsync(59_999);
+
+        assert.equal(Replica.id, "r-stored");
+
+        await timers.tickAsync(1);
+
+        assert.equal(Replica.id, "r-next");
+
+        sinon.assert.calledOnceWithExactly(persisting, {
+          id: "r-next",
+          token: "statement-next",
+        });
+
+        // Refused, refused again by the retry, then confirmed under the new pair.
+        sinon.assert.calledThrice(sendStub);
+        assert.equal(sendStub.thirdCall.args[0].seq, 1);
+        assert.deepStrictEqual(Batches.pending, []);
+
+        // The switch opens a stream under the new pair.
+        sinon.assert.calledTwice(reconnecting);
+      });
+
+      // The new stream's opening and the user's actions flush the queue meanwhile.
+      it("still switches once the backoff ends, through flushes that come before it", async () => {
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+        await Batches.flush();
+        await timers.tickAsync(30_000);
+        await Batches.flush();
+
+        assert.equal(Replica.id, "r-stored");
+        sinon.assert.calledOnce(reconnecting);
+
+        await timers.tickAsync(30_000);
+
+        assert.equal(Replica.id, "r-next");
+        assert.deepStrictEqual(Batches.pending, []);
+      });
+
+      it("asks again once the backoff ends, when the handshake handed none", async () => {
+        reconnecting.callsFake(() => {});
+
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+        await Batches.flush();
+
+        sinon.assert.calledOnce(reconnecting);
+
+        await timers.tickAsync(60_000);
+
+        sinon.assert.calledTwice(reconnecting);
+        assert.deepStrictEqual(Batches.pending, [batch]);
+      });
+
+      it("asks for none when the fresh pair is the one in use", async () => {
+        Replica.offer({id: "r-stored", token: "statement-stored"});
+
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+        await timers.tickAsync(60_000);
+
+        sinon.assert.calledTwice(sendStub);
+        sinon.assert.notCalled(reconnecting);
+        assert.isFalse(batch.switchedPair);
+      });
+
+      it("asks for none after another failure", async () => {
+        sendStub.callsFake(async () => ({httpStatus: 503, status: "failed"}));
+
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.notCalled(reconnecting);
+      });
+
+      it("asks for none before the stream has started", async () => {
+        Sse.isStarted = false;
+
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.notCalled(reconnecting);
+        assert.isFalse(batch.switchedPair);
+      });
+    });
+
     // Every handshake hands the tab a new pair, so a refusal no pair cures would otherwise switch
     // and send again for as long as it lasts, with no pause.
     describe("a 403 of a batch sent under the pair it switched to", () => {

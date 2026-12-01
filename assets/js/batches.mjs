@@ -761,6 +761,22 @@ export default class Batches {
             continue;
           }
 
+          // No fresh pair to switch to: the sender of the old databases took it (see
+          // Replica.takeSpare), or the one in use was minted for this tab (see Replica.takeMinted).
+          // So the next handshake is asked for now, and the batch may switch to the pair it hands
+          // once the retry set below is due. Once per backoff, as a switch is. A stream that hasn't
+          // started has its handshake coming.
+          if (
+            answer.httpStatus === 403 &&
+            !batch.switchedPair &&
+            Replica.fresh === null &&
+            Sse.isStarted
+          ) {
+            batch.switchedPair = true;
+
+            Sse.reconnect();
+          }
+
           batch.mark("pending");
 
           console.warn(

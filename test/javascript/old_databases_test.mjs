@@ -22,6 +22,7 @@ import OldDatabases from "../../assets/js/old_databases.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
+import Sse from "../../assets/js/sse.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
 import Tabs from "../../assets/js/tabs.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -68,7 +69,7 @@ describe("OldDatabases", () => {
   const OTHER_PAIR = {id: "r-other", token: "statement-other"};
 
   let channels, originalIndexedDB, originalKeyRange, originalSync, releases;
-  let sendStub, sent, warnStub;
+  let delayStub, sendStub, sent, warnStub;
 
   before(() => {
     originalIndexedDB = globalThis.indexedDB;
@@ -110,6 +111,8 @@ describe("OldDatabases", () => {
 
     Replica.adopt({id: "r-new", token: "statement-new"});
 
+    // Longer than any test, so that a retry runs only where a test asks for one.
+    delayStub = sinon.stub(Sse, "computeReconnectDelay").returns(60_000);
     warnStub = sinon.stub(console, "warn");
 
     sendStub = sinon.stub(Mutations, "send").callsFake(async (batch) => {
@@ -259,6 +262,83 @@ describe("OldDatabases", () => {
     await waitForEventLoop();
   };
 
+  // Resolves once the given condition holds. A run reads the store, so how many turns of the event
+  // loop it takes isn't the test's to know.
+  const until = async (condition) => {
+    for (let turn = 0; turn < 500; turn++) {
+      if (await condition()) {
+        return;
+      }
+
+      await waitForEventLoop();
+    }
+
+    assert.fail("the condition never held");
+  };
+
+  describe("beat()", () => {
+    let draining;
+
+    beforeEach(() => {
+      draining = sinon.spy(OldDatabases, "drain");
+    });
+
+    const beat = (times) => {
+      for (let count = 0; count < times; count++) {
+        OldDatabases.beat();
+      }
+    };
+
+    it("wakes the sender on every fourth beat", () => {
+      beat(3);
+      sinon.assert.notCalled(draining);
+
+      beat(1);
+      sinon.assert.calledOnce(draining);
+
+      beat(3);
+      sinon.assert.calledOnce(draining);
+
+      beat(1);
+      sinon.assert.calledTwice(draining);
+    });
+
+    it("sends what a tab of the old bundle left when it closed", async () => {
+      await seed(OLD_NAME, [record("b1", 1)]);
+      await lead().grant;
+
+      await OldDatabases.drain();
+
+      sinon.assert.notCalled(sendStub);
+
+      releases.forEach((release) => release());
+
+      beat(4);
+      await until(() => sent.length === 1);
+
+      assert.deepStrictEqual(sent, ["b1"]);
+    });
+
+    it("goes on while an old database is left, with nothing queued", async () => {
+      await seed(OLD_NAME, []);
+      await OldDatabases.drain();
+
+      draining.resetHistory();
+      beat(4);
+
+      sinon.assert.calledOnce(draining);
+    });
+
+    it("does nothing once a run found no old database", async () => {
+      await OldDatabases.drain();
+
+      draining.resetHistory();
+      beat(4);
+
+      sinon.assert.notCalled(draining);
+    });
+  });
+
   describe("drain()", () => {
     it("sends the batches in order, under the old model and pair", async () => {
       await seed(OLD_NAME, [record("b2", 2), record("b1", 1)]);
@@ -382,7 +462,7 @@ describe("OldDatabases", () => {
       assert.equal(Batches.pendingCount(), 0);
     });
 
-    it("keeps a batch whose database holds no pair, and goes on to the next one", async () => {
+    it("keeps a batch whose database holds no pair where there's no spare one, and goes on to the next one", async () => {
       await seed(OLD_NAME, [record("b1", 1)], {});
 
       await seed(OTHER_NAME, [record("b2", 1, {stamp: 9_000})], {
@@ -887,7 +967,7 @@ describe("OldDatabases", () => {
       sinon.assert.calledOnce(warnStub);
     });
 
-    it("keeps a batch whose number is taken, and goes on to the next database", async () => {
+    it("keeps a batch whose number is taken where there's no spare pair, and goes on to the next database", async () => {
       await seedOther();
 
       const heard = listen();
@@ -906,6 +986,137 @@ describe("OldDatabases", () => {
       await OldDatabases.drain();
 
       assert.deepStrictEqual(sent, ["b9", "b1"]);
+    });
+
+    it("retries after a send that failed", async () => {
+      delayStub.returns(0);
+
+      sendStub.onFirstCall().resolves({httpStatus: 503, status: "failed"});
+      sendStub.onSecondCall().rejects(new Error("offline"));
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(await queuedIds(), ["b1"]);
+
+      await until(async () => (await queuedIds()).length === 0);
+
+      sinon.assert.calledThrice(sendStub);
+
+      assert.deepStrictEqual(
+        delayStub.args.map(([attempts]) => attempts),
+        [1, 2],
+      );
+    });
+
+    it("retries after a delete that failed", async () => {
+      delayStub.returns(0);
+
+      sinon
+        .stub(Durability, "forgetOldBatch")
+        .callThrough()
+        .onFirstCall()
+        .resolves(false);
+
+      await OldDatabases.drain();
+      await until(async () => (await queuedIds()).length === 0);
+
+      assert.deepStrictEqual(sent, ["b1"]);
+    });
+
+    it("counts the tries afresh after an answer", async () => {
+      await seed(OLD_NAME, [record("b2", 2)]);
+
+      const failed = {httpStatus: 503, status: "failed"};
+
+      sendStub.onFirstCall().resolves(failed);
+      sendStub.onSecondCall().resolves(confirmed());
+      sendStub.onThirdCall().resolves(failed);
+
+      await OldDatabases.drain();
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(
+        delayStub.args.map(([attempts]) => attempts),
+        [1, 1],
+      );
+    });
+
+    it("waits out no delay left from before a run", async () => {
+      const clearing = sinon.spy(globalThis, "clearTimeout");
+      const timing = sinon.spy(globalThis, "setTimeout");
+
+      sendStub.onFirstCall().resolves({httpStatus: 503, status: "failed"});
+
+      await OldDatabases.drain();
+
+      const index = timing.args.findIndex(([, delay]) => delay === 60_000);
+      const timer = timing.returnValues[index];
+
+      clearing.resetHistory();
+      await OldDatabases.drain();
+
+      sinon.assert.calledWithExactly(clearing, timer);
+      assert.deepStrictEqual(sent, ["b1"]);
+    });
+
+    it("doesn't retry after a send that failed as the user changed", async () => {
+      sendStub.callsFake(async () => {
+        LocalDatabase.actorUserId = "u2";
+
+        return {httpStatus: 409, status: "failed"};
+      });
+
+      await OldDatabases.drain();
+
+      sinon.assert.notCalled(delayStub);
+    });
+
+    it("says what a run raised, and retries", async () => {
+      const errorStub = sinon.stub(console, "error");
+      const raised = new Error("no locks");
+
+      delayStub.returns(0);
+
+      sinon
+        .stub(navigator.locks, "request")
+        .callThrough()
+        .onFirstCall()
+        .rejects(raised);
+
+      await OldDatabases.drain();
+
+      sinon.assert.calledOnceWithExactly(
+        errorStub,
+        "Hologram: sending the writes queued before an update failed",
+        raised,
+      );
+
+      await until(async () => (await queuedIds()).length === 0);
+
+      assert.deepStrictEqual(sent, ["b1"]);
+    });
+
+    it("is run again by a wake during a run that raised as the user changed", async () => {
+      sinon.stub(console, "error");
+
+      await seed(OLD_NAME, [record("b2", 2, {actorUserId: "u2"})], {
+        "replica:u2": OTHER_PAIR,
+      });
+
+      sinon
+        .stub(navigator.locks, "request")
+        .callThrough()
+        .onFirstCall()
+        .callsFake(async () => {
+          LocalDatabase.actorUserId = "u2";
+          OldDatabases.drain();
+
+          throw new Error("no locks");
+        });
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b2"]);
     });
 
     it("passes over a database with a malformed batch for the page load", async () => {
@@ -937,6 +1148,303 @@ describe("OldDatabases", () => {
       await OldDatabases.drain();
 
       assert.isFalse(sending);
+    });
+  });
+
+  describe("drain(), under a spare pair", () => {
+    const FORBIDDEN = {httpStatus: 403, status: "failed"};
+    const SPARE = {id: "r-spare", token: "statement-spare"};
+    const NEXT_SPARE = {id: "r-spare-2", token: "statement-spare-2"};
+
+    // What each send carried: the batch's id, its number and the id of its pair.
+    const sends = () =>
+      sendStub.args.map(([batch, {replica}]) => [
+        batch.id,
+        batch.seq,
+        replica.id,
+      ]);
+
+    // Answers the sends under the given pair, and confirms the others.
+    const answerUnder = (pair, answer) =>
+      sendStub.callsFake(async (_batch, {replica}) =>
+        replica.id === pair.id ? answer : confirmed(),
+      );
+
+    beforeEach(() => Replica.keepFresh(SPARE));
+
+    it("sends a batch whose database holds no pair", async () => {
+      await seed(OLD_NAME, [record("b4", 4)], {});
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sends(), [["b4", 1, "r-spare"]]);
+
+      assert.deepStrictEqual(sendStub.firstCall.args[1], {
+        modelHash: "a1",
+        replica: SPARE,
+      });
+
+      assert.deepStrictEqual(await queuedIds(), []);
+    });
+
+    it("sends a batch whose pair the server refused", async () => {
+      await seed(OLD_NAME, [record("b4", 4)]);
+      answerUnder(OLD_PAIR, FORBIDDEN);
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sends(), [
+        ["b4", 4, "r-old"],
+        ["b4", 1, "r-spare"],
+      ]);
+
+      assert.deepStrictEqual(await queuedIds(), []);
+      sinon.assert.notCalled(delayStub);
+    });
+
+    it("sends a batch whose number is taken", async () => {
+      await seed(OLD_NAME, [record("b4", 4)]);
+      answerUnder(OLD_PAIR, refused("number_taken"));
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sends(), [
+        ["b4", 4, "r-old"],
+        ["b4", 1, "r-spare"],
+      ]);
+
+      assert.deepStrictEqual(await queuedIds(), []);
+      assert.deepStrictEqual(Batches.rejected, []);
+    });
+
+    it("takes none where the stored pair does", async () => {
+      await seed(OLD_NAME, [record("b1", 1)]);
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(Replica.takeSpare(), SPARE);
+    });
+
+    it("takes none for another failure", async () => {
+      await seed(OLD_NAME, [record("b1", 1)]);
+      answerUnder(OLD_PAIR, {httpStatus: 409, status: "failed"});
+
+      await OldDatabases.drain();
+
+      sinon.assert.calledOnce(sendStub);
+      assert.deepStrictEqual(Replica.takeSpare(), SPARE);
+    });
+
+    it("sends every database under the same one, counting on", async () => {
+      await seed(OLD_NAME, [record("b4", 4), record("b5", 5)], {});
+      await seed(OTHER_NAME, [record("b9", 1, {stamp: 9_000})], {});
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sends(), [
+        ["b4", 1, "r-spare"],
+        ["b5", 2, "r-spare"],
+        ["b9", 3, "r-spare"],
+      ]);
+    });
+
+    it("keeps it across runs, and spends no number twice", async () => {
+      await seed(OLD_NAME, [record("b4", 4)], {});
+      sendStub.onFirstCall().rejects(new Error("offline"));
+
+      await OldDatabases.drain();
+
+      // A handshake since brought another.
+      Replica.keepFresh(NEXT_SPARE);
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sends(), [
+        ["b4", 1, "r-spare"],
+        ["b4", 2, "r-spare"],
+      ]);
+
+      assert.deepStrictEqual(Replica.takeSpare(), NEXT_SPARE);
+    });
+
+    it("tells the old group the batch's own number, and that it went under another pair", async () => {
+      await seed(OLD_NAME, [record("b4", 4)], {});
+
+      const heard = listen();
+
+      await OldDatabases.drain();
+      await deliveries();
+
+      assert.deepStrictEqual(heard, [
+        {
+          answer: {...confirmed(), other_replica: true},
+          kind: "answered",
+          seq: 4,
+        },
+      ]);
+    });
+
+    it("lists a refused batch under its own number", async () => {
+      await seed(OLD_NAME, [record("b4", 4)], {});
+      sendStub.resolves(refused("not_found"));
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(
+        Batches.rejected.map(({id, seq}) => [id, seq]),
+        [["b4", 4]],
+      );
+
+      assert.deepStrictEqual(await queuedIds(), []);
+    });
+
+    [
+      ["the server refused", FORBIDDEN],
+      ["whose number is taken", refused("number_taken")],
+    ].forEach(([what, answer]) => {
+      it(`drops one ${what}, and takes another after a delay`, async () => {
+        await seed(OLD_NAME, [record("b4", 4), record("b5", 5)], {});
+
+        const heard = listen();
+
+        answerUnder(SPARE, answer);
+
+        await OldDatabases.drain();
+        await deliveries();
+
+        assert.deepStrictEqual(sends(), [["b4", 1, "r-spare"]]);
+        assert.deepStrictEqual(heard, []);
+        assert.deepStrictEqual(Batches.rejected, []);
+        assert.deepStrictEqual(await queuedIds(), ["b4", "b5"]);
+        sinon.assert.calledOnceWithExactly(delayStub, 1);
+
+        Replica.keepFresh(NEXT_SPARE);
+
+        await OldDatabases.drain();
+
+        assert.deepStrictEqual(sends().slice(1), [
+          ["b4", 1, "r-spare-2"],
+          ["b5", 2, "r-spare-2"],
+        ]);
+
+        assert.deepStrictEqual(await queuedIds(), []);
+      });
+    });
+
+    it("keeps it where the server can't place the model of a batch sent under it", async () => {
+      await seed(OLD_NAME, [record("b4", 4)], {});
+      await seed(OTHER_NAME, [record("b9", 1, {stamp: 9_000})], {});
+
+      sendStub.onFirstCall().resolves(refused("stale_build"));
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sends(), [
+        ["b4", 1, "r-spare"],
+        ["b9", 2, "r-spare"],
+      ]);
+
+      assert.deepStrictEqual(await queuedIds(), ["b4"]);
+      assert.deepStrictEqual(Batches.rejected, []);
+    });
+
+    it("waits for a handshake to bring one", async () => {
+      Replica.takeSpare();
+
+      await seed(OLD_NAME, [record("b4", 4)], {});
+      await OldDatabases.drain();
+
+      sinon.assert.notCalled(sendStub);
+      sinon.assert.notCalled(delayStub);
+      assert.deepStrictEqual(await queuedIds(), ["b4"]);
+
+      Replica.keepFresh(SPARE);
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sends(), [["b4", 1, "r-spare"]]);
+    });
+
+    it("never takes the page's pair, or the one in use", async () => {
+      Replica.offer({id: "r-page", token: "statement-page"});
+
+      await seed(OLD_NAME, [record("b4", 4)]);
+      answerUnder(OLD_PAIR, FORBIDDEN);
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sends(), [["b4", 4, "r-old"]]);
+      assert.equal(Replica.fresh.id, "r-page");
+      assert.equal(Replica.id, "r-new");
+      assert.deepStrictEqual(await queuedIds(), ["b4"]);
+    });
+
+    it("takes another once the user changes", async () => {
+      await seed(
+        OLD_NAME,
+        [record("b4", 4), record("b5", 5, {actorUserId: "u2"})],
+        {},
+      );
+
+      await OldDatabases.drain();
+
+      LocalDatabase.actorUserId = "u2";
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sends(), [["b4", 1, "r-spare"]]);
+
+      Replica.keepFresh(NEXT_SPARE);
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sends().slice(1), [["b5", 1, "r-spare-2"]]);
+    });
+
+    it("isn't sent under one once the user changed during the send under its own", async () => {
+      await seed(OLD_NAME, [record("b4", 4)]);
+
+      sendStub.callsFake(async () => {
+        LocalDatabase.actorUserId = "u2";
+
+        return FORBIDDEN;
+      });
+
+      await OldDatabases.drain();
+
+      sinon.assert.calledOnce(sendStub);
+      assert.deepStrictEqual(Replica.takeSpare(), SPARE);
+      assert.deepStrictEqual(await queuedIds(), ["b4"]);
+    });
+
+    it("isn't sent under one once the tab may not send", async () => {
+      await seed(OLD_NAME, [record("b4", 4)]);
+
+      sendStub.callsFake(async () => {
+        SyncStream.stopReason = "protocol_version";
+
+        return FORBIDDEN;
+      });
+
+      await OldDatabases.drain();
+
+      sinon.assert.calledOnce(sendStub);
+      assert.deepStrictEqual(Replica.takeSpare(), SPARE);
+    });
+
+    it("passes over a database whose batch is malformed under one", async () => {
+      const errorStub = sinon.stub(console, "error");
+
+      await seed(OLD_NAME, [record("b4", 4)], {});
+      await seedOther();
+
+      sendStub
+        .onFirstCall()
+        .rejects(new HologramRuntimeError("mutation failed: nope"));
+
+      await OldDatabases.drain();
+      await OldDatabases.drain();
+
+      sinon.assert.calledOnce(errorStub);
+      assert.deepStrictEqual(sent, ["b9"]);
+      assert.deepStrictEqual(await queuedIds(), ["b4"]);
     });
   });
 });
