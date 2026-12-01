@@ -652,7 +652,8 @@ defmodule Hologram.Migration.Value do
 
   defp create_pair({key, nil}, call, scope) do
     compile_error!(
-      "create leaves a member nil when it's left out, got: #{key}: nil - leave #{key} out",
+      "create takes no nil for a member, got: #{key}: nil - leave #{key} out, and it gets its " <>
+        "declared default, or nil when it has none",
       call,
       scope
     )

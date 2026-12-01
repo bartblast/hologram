@@ -1281,7 +1281,8 @@ defmodule Hologram.Migration.ValueTest do
 
     test "refuses a nil value naming leaving the member out" do
       assert refusal("create(street: street, city: nil)") ==
-               "create leaves a member nil when it's left out, got: city: nil - leave city out"
+               "create takes no nil for a member, got: city: nil - leave city out, and it gets its " <>
+                 "declared default, or nil when it has none"
     end
 
     test "refuses a value that is no word" do
