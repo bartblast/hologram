@@ -953,7 +953,7 @@ defmodule Hologram.Migration.Diff do
         1 -> "tmp_#{base}"
         number -> "tmp_#{base}_#{number}"
       end)
-      |> Enum.find(&(&1 not in taken and "#{&1}_id" not in taken))
+      |> Enum.find(&(&1 not in taken and Mapper.fit_identifier([], [&1], "id") not in taken))
       |> temporary_name()
 
     %{

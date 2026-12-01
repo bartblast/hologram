@@ -675,6 +675,30 @@ defmodule Hologram.Migration.DiffTest do
       refute Enum.any?(ops, &(&1.entity == MyApp.Trip and &1.op == :add_relationship))
     end
 
+    test "gives a temporary to-one no name whose column, cut to fit, an attribute has" do
+      target = MyApp.ShippingAddressOfTheCustomerWhoPlacedTheOriginalPurchaseOrder
+
+      kept = [
+        {:tmp_shipping_address_of_the_customer_who_placed_the_1b760c54_id, :string, []}
+      ]
+
+      replayed = model(%{MyApp.Trip => %{attributes: [{:street, :string, []} | kept]}})
+
+      current =
+        model(%{
+          target => %{
+            attributes: [{:street, :string, []}],
+            relationships: [{:trip, MyApp.Trip, []}]
+          },
+          MyApp.Trip => %{attributes: kept}
+        })
+
+      assert %{questions: [%{kind: :move, moves: [%{op: op}]}]} = diff(replayed, current)
+
+      assert op.name ==
+               :tmp_shipping_address_of_the_customer_who_placed_the_original_purchase_order_2
+    end
+
     test "asks about links both ways once, pointing the created rows back" do
       replayed = model(%{MyApp.Trip => %{attributes: [{:street, :string, []}]}})
 
