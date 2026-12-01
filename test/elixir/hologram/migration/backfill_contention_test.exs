@@ -584,6 +584,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
 
     # Without a lock on the team, the delete would hold its row and wait for the trips, which its own
     # check reads, while the file's second write of them waits for the row.
+    @tag :requires_superuser
     test "finishes when the session deletes a row the trips point at",
          %{scratch: scratch, scratch_opts: scratch_opts} = context do
       # Stops the file at its first write of the trips, under all its locks.
@@ -645,6 +646,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
     end
 
     # The session looks for no deadlock itself, so it's the boot that would find one.
+    @tag :requires_superuser
     test "finish when the session read one renamed table and then reads another",
          %{scratch: scratch} = context do
       for table <- ["my_app_account", "my_app_trip"] do

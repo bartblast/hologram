@@ -109,9 +109,9 @@ else
     :ok = DBConnection.Ownership.ownership_checkin(pool_name, [])
   end
 
-  # The suite needs a role that can create databases. A test that revokes a catalog grant needs a
-  # superuser, so it's left out for a role that isn't one - but never on CI, where leaving it out
-  # would mean nothing runs it.
+  # The suite needs a role that can create databases. A test that revokes a catalog grant or
+  # sets a superuser's setting needs a superuser, so it's left out for a role that isn't one - but
+  # never on CI, where leaving it out would mean nothing runs it.
   {:ok, role_session} =
     []
     |> Hologram.DB.Config.connection_opts()

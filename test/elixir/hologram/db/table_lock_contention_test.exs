@@ -11,6 +11,9 @@ defmodule Hologram.DB.TableLockContentionTest do
 
   alias Hologram.DB.Connection
 
+  # The setup sets deadlock_timeout, which takes a superuser.
+  @moduletag :requires_superuser
+
   # Holds the write lock of b, and once told to go on runs the given function, then commits.
   defp hold_b(scratch_opts, test_pid, fun) do
     in_own_transaction(scratch_opts, fn ->
