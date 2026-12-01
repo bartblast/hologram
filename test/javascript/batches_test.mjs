@@ -3664,7 +3664,7 @@ describe("Batches", () => {
           await Batches.flush();
 
           assert.deepStrictEqual(sent, ["r-page:1", "r-next:1"]);
-          assert.equal(LocalDatabase.getRow(TODO, "t1").title, "first");
+          assert.equal(LocalDatabase.baseRow(TODO, "t1")?.title, "first");
         });
 
         it("shows its row again while its new send is out", async () => {
@@ -3707,7 +3707,7 @@ describe("Batches", () => {
 
           await Batches.flush();
 
-          assert.equal(LocalDatabase.getRow(TODO, "t2").title, "second");
+          assert.equal(LocalDatabase.baseRow(TODO, "t2")?.title, "second");
         });
 
         // The old stream can deliver a frame until it is closed.
@@ -3721,7 +3721,7 @@ describe("Batches", () => {
 
           await Batches.flush();
 
-          assert.equal(LocalDatabase.getRow(TODO, "t1").title, "first");
+          assert.equal(LocalDatabase.baseRow(TODO, "t1")?.title, "first");
         });
 
         // The batches in the queue by then are that user's, marked under another pair.
