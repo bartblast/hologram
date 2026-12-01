@@ -156,8 +156,8 @@ defmodule Hologram.Sync.SessionTest do
 
   # Let into the sandbox, since the session reads the rows and the grant store itself to decide what
   # this client may see, so without this it judges every rule against the committed database rather
-  # than against what the test wrote. The fill and the held ids let the session in themselves too,
-  # since a session can reach either of them before the test could let it in.
+  # than against what the test wrote. Its readers let the session in themselves too, since it can
+  # reach its first statement before the test could let it in.
   #
   # A test names what a returning client missed as `gap:`, which the session reads through
   # `:read_gap`, and the seq of the node's read edge as `edge:`, which it reads through `:read_edge`.
@@ -166,15 +166,20 @@ defmodule Hologram.Sync.SessionTest do
   defp start_session!(opts) do
     test_pid = self()
 
-    # A session reads before the test can let it in, so its first read lets it in itself, whichever
-    # reader a test gave it: the fill for a first arrival, the held ids for a client coming back. It
-    # traps exits from here on, so the end of a test stops it between two messages rather than in
-    # the middle of a read: a process killed while it reads takes the test's connection down with
-    # it, and the test's rollback fails.
-    enter_sandbox = fn ->
-      Process.flag(:trap_exit, true)
+    # A session reads before the test can let it in, so it lets itself in when it asks for the read
+    # edge, which every session does before any statement. The readers below let in the processes
+    # they run in.
+    let_in = fn ->
       allow_into_sandbox(self(), test_pid)
       read_in_sandbox()
+    end
+
+    # A session traps exits from its first reader on, so the end of a test stops it between two
+    # messages rather than in the middle of a read: a process killed while it reads takes the test's
+    # connection down with it, and the test's rollback fails.
+    enter_sandbox = fn ->
+      Process.flag(:trap_exit, true)
+      let_in.()
     end
 
     read_applied_seq = Keyword.get(opts, :read_applied_seq, &Record.highest_confirmed_seq/1)
@@ -197,6 +202,13 @@ defmodule Hologram.Sync.SessionTest do
         enter_sandbox.()
 
         read_applied_seq.(replica_id)
+      end)
+      |> Keyword.update!(:read_edge, fn read_edge ->
+        fn ->
+          let_in.()
+
+          read_edge.()
+        end
       end)
       |> Keyword.put(:read_fill, fn entity_type, actor_user_id, replica_id, synced_types ->
         enter_sandbox.()
@@ -3842,12 +3854,6 @@ defmodule Hologram.Sync.SessionTest do
     defp start_lazy_session!(opts \\ []) do
       session = start_session!(Keyword.put_new(opts, :synced_types, [LazyModule, Module2]))
       await_fill()
-
-      # A session given lazy types alone has read nothing by now.
-      :sys.replace_state(session, fn state ->
-        read_in_sandbox()
-        state
-      end)
 
       session
     end
