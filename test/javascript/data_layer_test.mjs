@@ -822,7 +822,10 @@ describe("DataLayer", () => {
 
           ready(sortedByTitle(), ["t1", "t2"], 4);
 
-          assert.notInclude(shown(sortedByTitle()), "Buy tea");
+          assert.deepStrictEqual(shown(sortedByTitle()), [
+            "Buy milk",
+            "Call Al",
+          ]);
         });
 
         it("takes back what a refused batch changed", () => {

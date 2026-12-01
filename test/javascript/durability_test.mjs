@@ -3844,12 +3844,14 @@ describe("Durability", () => {
         await Durability.open();
         await Durability.load();
 
-        const put = sinon.spy(FDBObjectStore.prototype, "put");
+        const writes = ["add", "clear", "delete", "put"].map((name) =>
+          sinon.spy(FDBObjectStore.prototype, name),
+        );
 
         Durability.restore(true);
         await readAll("entities");
 
-        sinon.assert.notCalled(put);
+        writes.forEach((write) => sinon.assert.notCalled(write));
       });
 
       it("keeps the rows it stored while lazy", async () => {
