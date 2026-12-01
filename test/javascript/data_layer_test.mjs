@@ -1316,6 +1316,10 @@ describe("DataLayer", () => {
           DataLayer.leavePage();
         });
 
+        afterEach(() => {
+          LazyQueries.reset();
+        });
+
         it("answers with the rows it showed, not ready", () => {
           carry(sortedByTitle(), ["t2", "t1"]);
           answer(CID, sortedByTitle());

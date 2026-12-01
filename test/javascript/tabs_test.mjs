@@ -4413,10 +4413,22 @@ describe("Tabs", () => {
       return release;
     };
 
+    const barriers = new Map();
+
+    let lastBarrier = 0;
+
+    const onMessage = (message) => {
+      if (message.kind === "barrier") {
+        barriers.get(message.id)();
+      } else {
+        Tabs.receive(message);
+      }
+    };
+
     const lead = async () => {
       const group = nextGroup();
 
-      await Tabs.join(group, {onLead: () => {}, onMessage: Tabs.receive});
+      await Tabs.join(group, {onLead: () => {}, onMessage});
       Tabs.ready();
 
       return {channel: sibling(group), group};
@@ -4426,15 +4438,25 @@ describe("Tabs", () => {
       const group = nextGroup();
 
       await holdLeaderLock(group);
-      await Tabs.join(group, {onLead: () => {}, onMessage: Tabs.receive});
+      await Tabs.join(group, {onLead: () => {}, onMessage});
       Tabs.ready();
 
       return {channel: sibling(group), group};
     };
 
+    // Says the message from another tab, with one nothing acts on after it: a channel keeps one
+    // sender's order, so once that one is in, this tab has taken the message too.
     const say = async (channel, message) => {
-      channel.postMessage(message);
+      const barrier = {id: ++lastBarrier, kind: "barrier"};
 
+      const heard = new Promise((resolve) => {
+        barriers.set(barrier.id, resolve);
+      });
+
+      channel.postMessage(message);
+      channel.postMessage(barrier);
+
+      await heard;
       await settle();
     };
 
@@ -4911,7 +4933,7 @@ describe("Tabs", () => {
       it("takes no answer another tab speaks of, held from its start either", async () => {
         const group = nextGroup();
 
-        await Tabs.join(group, {onLead: () => {}, onMessage: Tabs.receive});
+        await Tabs.join(group, {onLead: () => {}, onMessage});
 
         LazyQueries.show(shown("a"));
 
@@ -5311,7 +5333,7 @@ describe("Tabs", () => {
       const group = nextGroup();
 
       await holdLeaderLock(group);
-      await Tabs.join(group, {onLead: () => {}, onMessage: Tabs.receive});
+      await Tabs.join(group, {onLead: () => {}, onMessage});
 
       LazyQueries.show(shown("a"));
 
@@ -5341,13 +5363,14 @@ describe("Tabs", () => {
 
       assert.isTrue(LazyQueries.isServed());
       assert.equal(LocalDatabase.queryState("a"), "ready");
+      assert.isTrue(LazyQueries.keepsCurrent("a"));
       assert.isNotNull(LocalDatabase.baseRow(TASK, "t1"));
     });
 
     it("of another tab are held until a tab that leads has started up", async () => {
       const group = nextGroup();
 
-      await Tabs.join(group, {onLead: () => {}, onMessage: Tabs.receive});
+      await Tabs.join(group, {onLead: () => {}, onMessage});
       await holdPresence(group, "tab_2");
 
       await say(sibling(group), {

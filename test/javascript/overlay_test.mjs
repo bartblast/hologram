@@ -189,6 +189,11 @@ describe("Overlay", () => {
 
       assert.equal(row.title, "Draft copy");
       assert.equal(row.votes, 9);
+
+      const after = Overlay.foldRow(TODO, "t1", base());
+
+      assert.equal(after.title, "Left");
+      assert.equal(after.votes, 9);
     });
 
     it("puts the batches back once the function raises", () => {

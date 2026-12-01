@@ -3815,11 +3815,13 @@ describe("Durability", () => {
 
           Durability.writeId = "write-1";
 
+          const before = await readAll("entities");
+
           assert.isTrue(
-            await Durability.repair([taskRecord("t1", "Draft copy")], cursor),
+            await Durability.repair([taskRecord("t1", "Other copy")], cursor),
           );
 
-          assert.equal((await readAll("entities")).length, 3);
+          assert.deepStrictEqual(await readAll("entities"), before);
           assert.isUndefined(await readMeta("lazyTypes"));
           assert.equal(await readMeta("write"), "write-1");
         });

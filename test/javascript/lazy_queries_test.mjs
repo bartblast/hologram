@@ -747,13 +747,14 @@ describe("LazyQueries", () => {
       LazyQueries.started("token_2");
       await settle();
 
+      const tokens = () => posting.args.map(([token]) => token);
+
+      assert.deepStrictEqual(tokens(), ["token_1", "token_2"]);
+
       answer(null);
       await clock.tickAsync(LazyQueries.RETRY_DELAY_MS);
 
-      assert.deepStrictEqual(
-        posting.args.map(([token]) => token),
-        ["token_1", "token_2"],
-      );
+      assert.deepStrictEqual(tokens(), ["token_1", "token_2"]);
     });
 
     it("sends a page of rows once the one before it was answered, and the queries with the first", async () => {
