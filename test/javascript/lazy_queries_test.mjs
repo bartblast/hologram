@@ -1093,19 +1093,22 @@ describe("LazyQueries", () => {
       );
     });
 
-    it("tells so of every query it asked for", async () => {
+    it("tells so of every field it asked for", async () => {
       const logging = sinon.stub(console, "error");
       posting.resolves(413);
 
       LazyQueries.started("token_1");
-      LazyQueries.show(shown("a", "b"));
+      LazyQueries.show(shown("a").set("b", {...query("b"), field: "done"}));
       await settle();
 
       sinon.assert.calledOnce(posting);
       sinon.assert.calledTwice(logging);
+
+      assert.include(logging.firstCall.args[0], "field tasks in MyApp.Board");
+      assert.include(logging.secondCall.args[0], "field done in MyApp.Board");
     });
 
-    it("tells so once per key, whichever sessions refuse it", async () => {
+    it("tells so once per field, whichever of its queries is refused", async () => {
       const logging = sinon.stub(console, "error");
       posting.resolves(413);
 
@@ -1117,7 +1120,8 @@ describe("LazyQueries", () => {
       LazyQueries.show(shown("a", "b"));
       await settle();
 
-      sinon.assert.calledTwice(logging);
+      sinon.assert.calledThrice(posting);
+      sinon.assert.calledOnce(logging);
     });
 
     it("tells nothing of the query of one refused for something else", async () => {
@@ -1423,6 +1427,10 @@ describe("LazyQueries", () => {
 
     it("is false for a query whose answer a reset wiped", () => {
       LazyQueries.answered("a");
+      LocalDatabase.readyQuery("a", [], null);
+      assert.isTrue(LazyQueries.keepsCurrent("a"));
+
+      LocalDatabase.reset();
 
       assert.isFalse(LazyQueries.keepsCurrent("a"));
     });

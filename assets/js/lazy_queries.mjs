@@ -128,7 +128,8 @@ export default class LazyQueries {
   // window it reads (see #windowOf), and the cids of the components that showed it last.
   static #shown = new Map();
 
-  // The keys of the queries told to be too big to send.
+  // The derived fields told to have a query too big to send, as "<module> <field>": a key holds the
+  // arguments, so one per key would keep every big one.
   static #toldTooBig = new Set();
 
   // The token of the session serving this tab, or null while none is known to.
@@ -780,8 +781,8 @@ export default class LazyQueries {
       $.#awaited = request.page === null ? $.#awaited : null;
 
       if (status === TOO_BIG_STATUS) {
-        for (const [key, query] of request.subscribed) {
-          $.#tellTooBig(key, query);
+        for (const query of request.subscribed.values()) {
+          $.#tellTooBig(query);
         }
       }
     } else {
@@ -814,7 +815,7 @@ export default class LazyQueries {
         spelledArgs.length + key.length + module.length + field.length;
 
       if (size > $.MAX_QUERY_LENGTH) {
-        $.#tellTooBig(key, {field, module});
+        $.#tellTooBig({field, module});
 
         return {args: null, field, module, size: 0, term, window: null};
       }
@@ -1019,11 +1020,13 @@ export default class LazyQueries {
     );
   }
 
-  // Tells in the console, once per key, that the given query is too big to send, which otherwise only
-  // shows as one that never gets ready.
-  static #tellTooBig(key, {field, module}) {
-    if (!$.#toldTooBig.has(key)) {
-      $.#toldTooBig.add(key);
+  // Tells in the console, once per derived field, that a query of it is too big to send, which
+  // otherwise only shows as one that never gets ready.
+  static #tellTooBig({field, module}) {
+    const name = `${module} ${field}`;
+
+    if (!$.#toldTooBig.has(name)) {
+      $.#toldTooBig.add(name);
 
       console.error(
         `Hologram: the server can't answer the derived field ${field} in ${module}, because its arguments are too big to send`,
