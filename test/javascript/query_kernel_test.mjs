@@ -1098,7 +1098,7 @@ describe("QueryKernel", () => {
         constraints: {},
         defaults: {},
         enumValues: {},
-        frameworkAttributes: [],
+        frameworkFields: [],
         relationships: {},
         serverOnly: [],
       });

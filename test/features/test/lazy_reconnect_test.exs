@@ -5,18 +5,15 @@ defmodule HologramFeatureTests.LazyReconnectTest do
   import Hologram.DB.EntityOperations, only: [delete: 2, update: 3]
 
   alias Hologram.Auth
-  alias Hologram.Auth.RoleGrant
   alias Hologram.DB
-  alias HologramFeatureTests.Entities.Memo
-  alias HologramFeatureTests.Entities.Note
-  alias HologramFeatureTests.Entities.ProjectMember
   alias HologramFeatureTests.Entities.Shoe
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.LazyListPage
   alias HologramFeatureTests.LazyTotalsPage
 
+  # Other tables reference the user table, so every table truncates with it.
   setup do
-    truncate_entity_tables([Memo, Note, ProjectMember, RoleGrant, Shoe, User])
+    truncate_every_entity_table()
   end
 
   defp create_shoe(category, name, opts \\ []) do

@@ -3617,6 +3617,8 @@ defmodule Hologram.CompilerTest do
     end
 
     test "injects a job type's actor relationship to the user entity type, and its inverse there" do
+      put_derived_definitions([JobModule5, UserEntity])
+
       sync_constants = %{
         @empty_sync_constants
         | entity_types: MapSet.new([JobModule5, UserEntity])
@@ -3798,6 +3800,8 @@ defmodule Hologram.CompilerTest do
     end
 
     test "bakes quantified conditions in the shape the query kernel's filters take" do
+      put_derived_definitions([UserEntity])
+
       entity_types =
         MapSet.new([
           BakedProject,
@@ -3832,6 +3836,8 @@ defmodule Hologram.CompilerTest do
     # everyone, so neither operation has a verdict. The publish line reads a member's user, which a
     # reader may not hold, so it has one too.
     test "bakes a deciding quantifier as it is and its operation's verdict key and reads" do
+      put_derived_definitions([UserEntity])
+
       entity_types =
         MapSet.new([
           BakedProject,
@@ -4167,6 +4173,8 @@ defmodule Hologram.CompilerTest do
     # user's creation through a path from a member, and the join time inside a quantifier whose set
     # is read on the row above. Spelled as an id, a time would lose its microseconds.
     test "bakes a value inside a quantifier spelled by the type of the row it is read on" do
+      put_derived_definitions([UserEntity])
+
       entity_types =
         MapSet.new([
           BakedProject,

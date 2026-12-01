@@ -632,7 +632,7 @@ describe("DataLayer", () => {
             constraints: {},
             defaults: {},
             enumValues: {},
-            frameworkAttributes: [],
+            frameworkFields: [],
           });
 
           Model.reset();
