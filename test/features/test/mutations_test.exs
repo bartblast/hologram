@@ -12,6 +12,7 @@ defmodule HologramFeatureTests.MutationsTest do
   alias Hologram.DB.Oplog
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Entity.Validator
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Runtime.ReplicaIdentity
   alias Hologram.Runtime.Serializer
@@ -150,6 +151,16 @@ defmodule HologramFeatureTests.MutationsTest do
       "type" => inspect(SlowRun),
       "id" => Entity.generate_id(),
       "data" => %{"label" => label},
+      "stamp" => System.os_time(:millisecond) * 1024
+    }
+  end
+
+  defp delete_user_write(id) do
+    %{
+      "op" => "delete",
+      "type" => inspect(User),
+      "id" => id,
+      "based_on" => %{},
       "stamp" => System.os_time(:millisecond) * 1024
     }
   end
@@ -341,6 +352,21 @@ defmodule HologramFeatureTests.MutationsTest do
     assert response["reason"] =~ "not allowed to create"
 
     assert DB.read(Note) == []
+  end
+
+  feature "refuses a batch that deletes the session's user", %{session: session} do
+    session = log_in(session)
+    user = session_user()
+
+    post_batch(session, 1, [delete_user_write(user.id)])
+
+    response = await_response(session)
+
+    assert response["status"] == "rejected"
+    assert response["write"] == 0
+    assert response["reason"] =~ Validator.user_delete_message(User)
+
+    assert session_user() == user
   end
 
   feature "applies a batch that arrives twice once", %{session: session} do
@@ -719,6 +745,37 @@ defmodule HologramFeatureTests.MutationsTest do
 
     assert [%RestockItem{status: :done, actor_id: actor_id}] = DB.read(RestockItem)
     assert actor_id == session_user().id
+  end
+
+  feature "refuses deleting a user in the browser", %{session: session} do
+    # The browser's message is a copy of the server's, so it's compared with the server's here.
+    assert_client_error session, Hologram.MisuseError, Validator.user_delete_message(User), fn ->
+      session
+      |> visit(MutationsPage)
+      |> click(button("Delete user"))
+    end
+  end
+
+  feature "refuses deleting the session's user in a command", %{session: session} do
+    session = log_in(session)
+    user = session_user()
+
+    session
+    |> click(button("Delete own user"))
+    |> assert_text(css("#result"), Validator.user_delete_message(User))
+
+    assert session_user() == user
+  end
+
+  feature "refuses deleting a trusted user in a command", %{session: session} do
+    session = log_in(session)
+    user = session_user()
+
+    session
+    |> click(button("Delete trusted user"))
+    |> assert_text(css("#result"), Validator.user_delete_message(User))
+
+    assert session_user() == user
   end
 
   feature "refuses putting a relationship as an attribute in the browser", %{session: session} do
