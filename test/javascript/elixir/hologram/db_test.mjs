@@ -2808,7 +2808,7 @@ describe("Elixir_Hologram_DB", () => {
 
   describe("a delete of a user", () => {
     const REFUSAL =
-      "cannot delete MyApp.User - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign the user out with delete_user_id";
+      "cannot delete MyApp.User - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign out each of their sessions with delete_user_id";
 
     const user = Type.alias(USER);
 

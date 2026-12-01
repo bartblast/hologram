@@ -552,10 +552,11 @@ defmodule Hologram.Mutation do
   end
 
   # A creator's grant names the session's own user as both granter and grantee, so either key
-  # failing means that user's row is gone, deleted around the framework, which deletes no user, and
-  # the database may report either. A browser-sent grant's missing grantee never gets here: the
-  # grant verb answers it first. The reason is no field of the write, which may have a user of its
-  # own. A model with no user entity type has no grant store to ask.
+  # failing means that user's row isn't there, and the database may report either. The row may never
+  # have existed, as put_user_id/2 checks no row, or was deleted around the framework, which deletes
+  # no user. A browser-sent grant's missing grantee never gets here: the grant verb answers it first.
+  # The reason is no field of the write, which may have a user of its own. A model with no user
+  # entity type has no grant store to ask.
   defp granter_refusal(mapping, constraint) do
     with %{columns: columns} <- Map.get(mapping, RoleGrant),
          %{name: name} when name in ["granted_by_id", "user_id"] <-

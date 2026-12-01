@@ -686,7 +686,7 @@ function deleteRow(entityType, id) {
   // WARNING: the message must match user_delete_message/1 in Hologram.Entity.Validator.
   if (entityType === globalThis.Hologram.sync?.userEntity) {
     Interpreter.raiseMisuseError(
-      `cannot delete ${entityType} - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign the user out with delete_user_id`,
+      `cannot delete ${entityType} - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign out each of their sessions with delete_user_id`,
     );
   }
 

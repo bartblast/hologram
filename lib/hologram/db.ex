@@ -190,7 +190,8 @@ defmodule Hologram.DB do
   A user can't be deleted yet: for a row of the user entity type this raises Hologram.MisuseError,
   in a session or not, trusted or not, and whether or not the row exists. To close an account,
   overwrite its personal fields with update/1, revoke the roles the user holds with
-  Auth.revoke_role and sign the user out with delete_user_id.
+  Auth.revoke_role and sign out each of their sessions with delete_user_id, which signs out only the
+  session it runs in.
 
   In a session, the delete is evaluated against the session user's policies for :delete, an
   anonymous session's for a signed-out visitor, against the row as it stands, read FOR UPDATE -
@@ -225,7 +226,8 @@ defmodule Hologram.DB do
   A user can't be deleted yet: for a row of the user entity type this raises Hologram.MisuseError,
   in a session or not, trusted or not, and whether or not the row exists. To close an account,
   overwrite its personal fields with update/1, revoke the roles the user holds with
-  Auth.revoke_role and sign the user out with delete_user_id.
+  Auth.revoke_role and sign out each of their sessions with delete_user_id, which signs out only the
+  session it runs in.
 
   In a session, the delete is evaluated against the session user's policies for :delete, an
   anonymous session's for a signed-out visitor, against the row as it stands, read FOR UPDATE, and
