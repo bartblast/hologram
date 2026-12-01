@@ -12,9 +12,23 @@ export default class ComponentRegistry {
   // they read.
   static currentDerivedCids = new Set();
 
+  // The cids no render finished with since the tab last moved to another user, keyed by encoded cid,
+  // so their props can be the previous user's. A component that left the page before the move stays
+  // in.
+  static previousUserCids = new Set();
+
   static clear() {
     ComponentRegistry.entries = Type.map();
     ComponentRegistry.currentDerivedCids = new Set();
+    ComponentRegistry.previousUserCids = new Set();
+  }
+
+  // Optimized (mutates derived field in-place)
+  //
+  // The struct holds no derived fields until they are computed again, so reading one raises.
+  static clearComponentDerived(cid) {
+    ComponentRegistry.putComponentDerived(cid, Type.map());
+    ComponentRegistry.currentDerivedCids.delete(Type.encodeMapKey(cid));
   }
 
   // Optimized (mutates next_action field in-place)
@@ -79,11 +93,26 @@ export default class ComponentRegistry {
     return ComponentRegistry.currentDerivedCids.has(Type.encodeMapKey(cid));
   }
 
+  // Whether no render finished with the component since the tab last moved to another user.
+  static isForPreviousUser(cid) {
+    return ComponentRegistry.previousUserCids.has(Type.encodeMapKey(cid));
+  }
+
+  // Called when the tab moves to another user: every component's props can be the previous user's
+  // until a render finishes with it.
+  static markForPreviousUser() {
+    ComponentRegistry.previousUserCids = new Set(
+      Object.keys(ComponentRegistry.entries.data),
+    );
+  }
+
   // The entries come from the server or a page snapshot, so no render since they were loaded
-  // computed their derived fields.
+  // computed their derived fields. Their props are taken as those of the user the tab holds, unless
+  // the caller marks them again, when the tab moved and no page has rendered since.
   static populate(entries) {
     ComponentRegistry.entries = entries;
     ComponentRegistry.currentDerivedCids = new Set();
+    ComponentRegistry.previousUserCids = new Set();
   }
 
   // Optimized (mutates derived field in-place)
@@ -126,6 +155,13 @@ export default class ComponentRegistry {
   // begins.
   static resetCurrentDerived() {
     ComponentRegistry.currentDerivedCids = new Set();
+  }
+
+  // Called by a render once it computed the component's derived fields.
+  static unmarkForPreviousUser(cid) {
+    if (ComponentRegistry.previousUserCids.size > 0) {
+      ComponentRegistry.previousUserCids.delete(Type.encodeMapKey(cid));
+    }
   }
 
   // Optimized (mutates entries field in-place)

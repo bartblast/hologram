@@ -4122,6 +4122,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     # built-in type implementations would break rendering of primitives on every page,
     # while any extra entry means implementations of unreachable types (and their
     # dependency subtrees) are getting pulled into the runtime bundle again.
+    # The Function implementation is a test fixture (Template.Renderer.Module202).
     test "includes exactly the built-in type implementations of String.Chars", %{
       runtime_mfas: result
     } do
@@ -4136,6 +4137,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                String.Chars.Atom,
                String.Chars.BitString,
                String.Chars.Float,
+               String.Chars.Function,
                String.Chars.Integer,
                String.Chars.List
              ]

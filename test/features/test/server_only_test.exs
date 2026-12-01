@@ -72,4 +72,26 @@ defmodule HologramFeatureTests.ServerOnlyTest do
     |> assert_text(css("#component_api_token"), "server_only")
     |> assert_text(css("#derived_api_token"), "server_only")
   end
+
+  feature "keeps the server-only value of a prop's default out of what a component renders", %{
+    session: session
+  } do
+    %{api_token: "api_token_2nK6", public: true, title: "server_only_html"}
+    |> Document.new()
+    |> DB.create!()
+
+    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/server-only-html")
+
+    refute String.contains?(html, "default-value-kept-on-server")
+
+    for id <- ["default_template_code", "default_derived_code", "default_init_code"] do
+      assert html =~ ~r/id="#{id}"><code>server_only<\/code>/
+    end
+
+    session
+    |> visit(ServerOnlyHtmlPage)
+    |> assert_text(css("#default_template_code"), "server_only")
+    |> assert_text(css("#default_derived_code"), "server_only")
+    |> assert_text(css("#default_init_code"), "server_only")
+  end
 end

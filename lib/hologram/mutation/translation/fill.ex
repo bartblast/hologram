@@ -1,0 +1,1242 @@
+defmodule Hologram.Mutation.Translation.Fill do
+  @moduledoc false
+
+  # What a write built against an older model is given for a member added since, or made required
+  # since, the way the rows at rest were given it: the member's backfill, or the default declared
+  # for it, as `Hologram.Migration.Value.fills/2` reads them for a single row. A computed backfill
+  # runs on the row as the whole batch leaves it, spelled by the names the model there gives its
+  # members. So does what it reads of any other row the batch writes: one it makes is what its writes
+  # say of it, one it deletes is gone, and one it changes is the row at rest under the values its
+  # writes set, where those win their merge. Every other row is read as it is at rest, and so are the
+  # system fields of a row the batch changes.
+  #
+  # The sender chooses what a write links to, so a row at rest other than the write's own is read only
+  # when the acting user may read it as it stands there, and counts as missing otherwise: left out of
+  # a set, as a row that is nowhere is, and not to be read through a reference.
+  #
+  # A field server-only in the running model is one no client is told of, so a fill reads it of
+  # the write's own row alone, and of any other row only as the sender itself set it, its merge
+  # won or not: what such a row holds of it at rest, or a fill gave the batch's write of it, can't
+  # be read. Neither can a value of another row of the batch that a fill made from such a field.
+  # Both are the hidden fields of a write.
+  #
+  # What is read at rest is read under the names it has now, and cast back to the types the model at
+  # the op gives it, an enum value to the label it had there. A to-one a write of the batch sets is
+  # followed by the reference it sets, into the type the to-one points at in that model, whatever
+  # became of the relationship since.
+
+  alias Hologram.Auth
+  alias Hologram.DB
+  alias Hologram.DB.Codec
+  alias Hologram.DB.Connection
+  alias Hologram.DB.EntityOperations
+  alias Hologram.DB.Merge
+  alias Hologram.Entity
+  alias Hologram.Entity.Validator
+  alias Hologram.Job
+  alias Hologram.Migration.History
+  alias Hologram.Migration.Value
+  alias Hologram.Migration.Value.Evaluator
+  alias Hologram.Migration.Value.Loader
+  alias Hologram.Migration.Value.Resolver
+  alias Hologram.Mutation.Translation.BatchRows
+  alias Hologram.Mutation.Translation.Cast
+  alias Hologram.Reflection
+
+  @edge_ops ["add_relationship", "delete_relationship"]
+
+  # The ops that change what an enum attribute's values are called.
+  @label_ops [:add_enum_value, :delete_enum_value, :rename_enum_value]
+
+  @framework_owned Enum.map(Job.framework_attribute_names(), &Atom.to_string/1)
+
+  @system_fields Enum.map(Entity.system_attributes(), &elem(&1, 0))
+
+  @type t :: %{
+          backfill: {:constant, any} | {:computed, Resolver.resolved()},
+          chunk_default: boolean,
+          field: String.t(),
+          kind: :attribute | :relationship,
+          member: atom,
+          nulls_only: boolean,
+          required: boolean,
+          type: atom
+        }
+
+  # Where the walk stands when a write is filled: the acting user, the rows the batch writes as
+  # they're spelled right before the op, the write's type, the index it arrived at and the model right
+  # before the op, the steps after it and the running model. The hidden fields are, by the index of the
+  # write holding them, those no other row's fill may read, as the batch right before the op spells
+  # them. The unreadable fields are those of the write whose values can't be known: one a fill couldn't
+  # give it, and one holding a value no cast took.
+  @type context :: %{
+          actor_id: Entity.id() | nil,
+          batch: BatchRows.t(),
+          current: %{atom => any},
+          entity: module,
+          hidden: %{non_neg_integer => MapSet.t(field)},
+          index: non_neg_integer,
+          later: list(History.step()),
+          model: %{atom => any},
+          unreadable: MapSet.t(field)
+        }
+
+  # A field as the wire spells it, or the links of a to-many.
+  @type field :: String.t() | {:links, String.t()}
+
+  # A row a fill reads: what the batch does to it, and the row at rest under that, with the revisions
+  # it holds when the batch writes it. The row at rest is `:unread` as long as only the batch is read,
+  # and of a row the batch makes.
+  @typep source :: %{
+           id: String.t(),
+           life: BatchRows.life(),
+           revisions: %{atom => pos_integer},
+           stored: Evaluator.row() | :missing | :unread
+         }
+
+  @doc """
+  Returns what the op of the given step fills, or nil when it fills nothing: its backfill, or for a
+  required attribute it adds, or one it makes required keeping its type, the default declared for
+  it. The member is the one the op names, the field the one a write sets, a to-one's reference field
+  for a relationship, and the type the one its value has after the op.
+
+  A declared default is the one the op's chunk of its migration file leaves, as the rows at rest
+  took it, and so is whether the attribute is required and unique. An attribute added and retyped in
+  one chunk takes it in the type the chunk leaves, as its column never had another, so a declared
+  default read off the chunk, which `chunk_default` says, is cast by none of the chunk's later ops.
+  One made required and retyped in one chunk keeps what is declared right after the op.
+  """
+  @spec of(History.step()) :: t | nil
+  def of({op, pre_model, post_model, chunk_model}) do
+    case Value.fills([op], pre_model) do
+      [fill] -> from_backfill(fill, post_model)
+      [] -> declared_default(op, pre_model, post_model, chunk_model)
+    end
+  end
+
+  @doc """
+  Returns the entity type and name the member of the given fill has in the running model, or `:error`
+  when it is gone.
+  """
+  @spec forward(t, context) :: {:ok, {module, atom}} | :error
+  def forward(fill, context) do
+    kind = if fill.kind == :relationship, do: :relationship, else: :field
+
+    forward(context, context.entity, kind, fill.member)
+  end
+
+  @doc """
+  Returns whether no write may set the given attribute of the given entity type of the given model:
+  it is server-only, or the framework's own of a job. A name of no attribute is not one.
+  """
+  @spec withheld?(%{atom => any}, module, String.t()) :: boolean
+  def withheld?(model, entity_type, field) do
+    model.entities
+    |> Map.fetch!(entity_type)
+    |> Map.fetch!(:attributes)
+    |> Enum.any?(fn {name, _type, opts} ->
+      Atom.to_string(name) == field and
+        (opts[:server_only] == true or
+           (field in @framework_owned and Reflection.job?(entity_type)))
+    end)
+  end
+
+  @doc """
+  Returns whether the given update carries a field the given fill reads that no current write
+  can carry, or would but for a fill that couldn't give it: the input of a split or a merge, which
+  the rows at rest were filled from before it went, or a field no write may set any more (see
+  `withheld?/3`). A reference of a relationship only widened since
+  still lands, as a link, so it is not one.
+  """
+  @spec reads_gone_field?(t, map, context) :: boolean
+  def reads_gone_field?(%{backfill: {:computed, term}}, %{"data" => %{} = data}, context) do
+    term
+    |> own_reads(context.model, context.entity)
+    |> Enum.any?(fn {field, name} ->
+      (Map.has_key?(data, field) or field in context.unreadable) and not carriable?(context, name)
+    end)
+  end
+
+  def reads_gone_field?(_fill, _entry, _context), do: false
+
+  @doc """
+  Returns the value the given fill gives the given create or update, as the wire carries it, with
+  the fields of the write the fill read, spelled by the names the model at the op gives them, and
+  whether the field is hidden from the fills of other rows: it is server-only in the running model, or
+  the fill made it from a field that is, or from a hidden one, and not as the sender set it.
+
+  Returns `:skip` when the write's values, or the values or ids it reads of the batch, don't decode,
+  for the parse to refuse, when an update's row is neither at rest nor made by the batch, and when the
+  fill can't read its source: a field or a row gone since, a row the acting user may not read, a field
+  of another row that is server-only in the running model, at rest or as a fill gave it, or a hidden
+  one, a field of a write of the batch whose value can't be known, or a value at rest no cast takes
+  back to the type the field had, as an enum value that had no label at the op. A fill that raises is
+  skipped too. Returns `:unfillable` instead for a create of a member required right after the op and
+  in the running model.
+  """
+  @spec value(t, map, context) :: {:ok, any, list(String.t()), boolean} | :skip | :unfillable
+  def value(%{backfill: {:constant, value}} = fill, _entry, context) do
+    {:ok, Codec.encode_wire(value, fill.type), [], server_only_fill?(fill, context)}
+  end
+
+  def value(%{backfill: {:computed, term}} = fill, entry, context) do
+    own = own_fields(context.model, context.entity)
+
+    # A write of a type gone since is refused or dropped further on in the walk.
+    with {:ok, _current_type} <- skip_gone(forward_type(context, context.entity)),
+         {:ok, carried} <- carried_values(entry, own, context),
+         {:ok, row, made_from_hidden?} <- read_row(term, entry, context),
+         {:ok, value} <- evaluate(term, row, fill.type) do
+      read =
+        term
+        |> own_reads(context.model, context.entity)
+        |> Enum.filter(fn {_field, name} -> Map.has_key?(carried, name) end)
+        |> Enum.map(&elem(&1, 0))
+
+      {:ok, value, read, made_from_hidden? or server_only_fill?(fill, context)}
+    else
+      :unreadable ->
+        if entry["op"] == "create" and fill.required and required?(fill, context),
+          do: :unfillable,
+          else: :skip
+
+      :skip ->
+        :skip
+    end
+  end
+
+  defp skip_gone(:error), do: :skip
+
+  defp skip_gone(found), do: found
+
+  defp required?(fill, context) do
+    with {:ok, {entity_type, name}} <- forward(fill, context),
+         {_name, type, opts} <- member(context.current, entity_type, fill.kind, name) do
+      not is_list(type) and opts[:optional] != true
+    else
+      _gone -> false
+    end
+  end
+
+  # A fill gives a relationship a reference, which is never server-only.
+  defp server_only_fill?(%{kind: :relationship}, _context), do: false
+
+  defp server_only_fill?(fill, context),
+    do: server_only?(context, context.entity, fill.member)
+
+  # Read from the batch alone, and when anything at rest has to be read too, all over, from one
+  # snapshot. With the row comes whether the fill made its value from a hidden field, or from a
+  # server-only one not as the sender set it.
+  defp read_row(term, entry, context) do
+    label = Codec.encode_enum_value(context.entity)
+    life = BatchRows.of_write(context.batch, label, entry["id"], context.index)
+    row = {entry["id"], life}
+    paths = read_paths(term)
+
+    # A row the batch deletes is filled with what it and the rows deleted with it were. A row a create
+    # makes is nowhere at rest, so a row there under its id isn't the write's own.
+    context =
+      Map.merge(context, %{
+        at_rest?: false,
+        hide_own?: false,
+        keep_gone?: life.gone,
+        own: {context.entity, entry["id"], life.base}
+      })
+
+    case read_marked(row, paths, context) do
+      :at_rest ->
+        {:ok, read} =
+          Connection.snapshot(fn -> read_marked(row, paths, %{context | at_rest?: true}) end)
+
+        read
+
+      read ->
+        read
+    end
+  end
+
+  # What is read of the write's own row is made from a hidden field when it can't be read with its own
+  # hidden fields kept back as any other row's are, which only a read naming one has to be asked.
+  defp read_marked({_id, life} = row, paths, context) do
+    with {:ok, read} <- read_own(row, paths, context) do
+      hidden? =
+        names_hidden?(paths, life, context) and
+          not match?({:ok, _read}, read_own(row, paths, %{context | hide_own?: true}))
+
+      {:ok, read, hidden?}
+    end
+  end
+
+  defp names_hidden?(paths, life, context) do
+    hidden =
+      Enum.reduce(life.changes, MapSet.new(), fn {_entry, index, _unreadable}, acc ->
+        MapSet.union(acc, Map.get(context.hidden, index, MapSet.new()))
+      end)
+
+    paths
+    |> Enum.flat_map(&path_fields(&1, context.entity, context.model))
+    |> Enum.any?(fn {entity_type, name} ->
+      server_only?(context, entity_type, name) or
+        (entity_type == context.entity and
+           (Atom.to_string(name) in hidden or {:links, Atom.to_string(name)} in hidden))
+    end)
+  end
+
+  # The fields the given path reads, each with its type, a reference it goes through by its field and a
+  # to-many by itself.
+  defp path_fields([], _entity_type, _model), do: []
+
+  defp path_fields([{type, ref} | rest], _entity_type, model),
+    do: [{type, reference_key(ref)} | path_fields(rest, type, model)]
+
+  defp path_fields([name | rest], entity_type, model) do
+    case member(model, entity_type, :relationship, name) do
+      {_name, [type], _opts} ->
+        [{entity_type, name} | path_fields(rest, type, model)]
+
+      {_name, type, _opts} ->
+        [
+          {entity_type, name},
+          {entity_type, reference_key(name)} | path_fields(rest, type, model)
+        ]
+
+      _field ->
+        [{entity_type, name}]
+    end
+  end
+
+  # Whether the field the given one of a type at the op is in the running model is server-only.
+  defp server_only?(context, entity_type, name) do
+    with {:ok, {current_type, current}} <- forward(context, entity_type, :field, name),
+         {_name, _type, opts} <- member(context.current, current_type, :attribute, current) do
+      opts[:server_only] == true
+    else
+      _gone_or_no_attribute -> false
+    end
+  end
+
+  # Whether a fill has the hidden fields of the given row to read: those of the write's own row alone.
+  defp reads_hidden?(source, entity_type, context),
+    do: not context.hide_own? and own?({source.id, source.life}, entity_type, context)
+
+  defp own?({id, life}, entity_type, context),
+    do: context.own == {entity_type, id, life.base}
+
+  defp hidden?(index, field, context) do
+    context.hidden
+    |> Map.get(index, MapSet.new())
+    |> MapSet.member?(field)
+  end
+
+  defp read_own({id, life}, paths, %{at_rest?: false} = context) do
+    id
+    |> source(life)
+    |> read_source(context.entity, paths, context)
+  end
+
+  defp read_own({id, life}, paths, context) do
+    with {:ok, sources} <- load_sources([{id, life}], context.entity, context) do
+      sources
+      |> Map.get(id, %{source(id, life) | stored: :missing})
+      |> read_source(context.entity, paths, context)
+    end
+  end
+
+  defp from_backfill(fill, post_model) do
+    {_name, member_type, opts} = member(post_model, fill.entity, fill.kind, fill.member)
+
+    {field, type} =
+      case fill.kind do
+        :attribute -> {Atom.to_string(fill.member), member_type}
+        :relationship -> {"#{fill.member}_id", :id}
+      end
+
+    backfill =
+      case fill.backfill do
+        {:computed, %{term: term}} -> {:computed, term}
+        constant -> constant
+      end
+
+    %{
+      backfill: backfill,
+      chunk_default: false,
+      field: field,
+      kind: fill.kind,
+      member: fill.member,
+      nulls_only: fill.nulls_only,
+      required: opts[:optional] != true,
+      type: type
+    }
+  end
+
+  # The default the rows at rest took, which a unique attribute takes none of, as one value would
+  # repeat its key.
+  defp declared_default(%{op: :add_attribute} = op, _pre_model, post_model, chunk_model) do
+    case member(chunk_model, op.entity, :attribute, op.name) do
+      nil ->
+        declared = member(post_model, op.entity, :attribute, op.name)
+
+        default_fill(op, declared, nulls_only: false, chunk_default: false)
+
+      chunk_declared ->
+        default_fill(op, chunk_declared, nulls_only: false, chunk_default: true)
+    end
+  end
+
+  defp declared_default(%{op: :change_attribute} = op, pre_model, post_model, chunk_model) do
+    {_name, from_type, from_opts} = member(pre_model, op.entity, :attribute, op.name)
+    {_name, to_type, _to_opts} = declared = member(post_model, op.entity, :attribute, op.name)
+
+    declared =
+      case member(chunk_model, op.entity, :attribute, op.name) do
+        {_name, ^to_type, _opts} = chunk_declared -> chunk_declared
+        _retyped_or_gone -> declared
+      end
+
+    if from_opts[:optional] == true and from_type == to_type,
+      do: default_fill(op, declared, nulls_only: true, chunk_default: false)
+  end
+
+  defp declared_default(_op, _pre_model, _post_model, _chunk_model), do: nil
+
+  defp default_fill(op, {_name, type, opts}, nulls_only: nulls_only, chunk_default: chunk?) do
+    if opts[:optional] != true and opts[:default] != nil and opts[:unique] != true do
+      %{
+        backfill: {:constant, opts[:default]},
+        chunk_default: chunk?,
+        field: Atom.to_string(op.name),
+        kind: :attribute,
+        member: op.name,
+        nulls_only: nulls_only,
+        required: true,
+        type: type
+      }
+    end
+  end
+
+  # The value as the wire carries it. One the field's type can't carry, as an Elixir fn can return,
+  # fails the same way a raise does.
+  defp evaluate(term, row, type) do
+    value =
+      term
+      |> Evaluator.evaluate(row)
+      |> Codec.encode_wire(type)
+
+    {:ok, value}
+  catch
+    _kind, _reason -> :unreadable
+  end
+
+  # An id a read goes by is one the database can hold, or the write is left for the parse to refuse.
+  defp check_ids(ids) do
+    if Enum.all?(ids, &Validator.attribute_value_valid?(&1, :id)), do: :ok, else: :skip
+  end
+
+  # The write's own values the model at the op knows, decoded as it types them, without those that
+  # can't be known.
+  defp carried_values(entry, own, context) do
+    entry
+    |> part("data")
+    |> Map.reject(fn {field, _value} -> field in context.unreadable end)
+    |> Enum.reduce_while({:ok, %{}}, fn {field, value}, {:ok, acc} ->
+      case decode_carried(own, field, value) do
+        {:ok, name, decoded} -> {:cont, {:ok, Map.put(acc, name, decoded)}}
+        :unknown -> {:cont, {:ok, acc}}
+        :error -> {:halt, :skip}
+      end
+    end)
+  end
+
+  defp decode_carried(own, field, value) do
+    with {:ok, {name, type}} <- fetch_own(own, field),
+         {:ok, decoded} <- Codec.decode_wire(value, type) do
+      {:ok, name, decoded}
+    end
+  end
+
+  defp fetch_own(own, field) do
+    case Map.fetch(own, field) do
+      {:ok, member} -> {:ok, member}
+      :error -> :unknown
+    end
+  end
+
+  # The paths of names the term reads from the row it fills: a set of rows pointing at it under
+  # its type and relationship, an attribute ranked over a set after the set's path.
+  defp read_paths({:name, path, _type}), do: [path]
+
+  defp read_paths({:function, _module, _function, args, _type}), do: Enum.map(args, &[&1])
+
+  defp read_paths({:value, _value, _type}), do: []
+
+  defp read_paths({kind, terms}) when kind in [:concat, :coalesce],
+    do: Enum.flat_map(terms, &read_paths/1)
+
+  defp read_paths({:at, {:split, text, _separator}, _position}), do: read_paths(text)
+
+  defp read_paths({:count, set}), do: [set_path(set)]
+
+  defp read_paths({:most_common, set, attribute, _type, _ranks}) do
+    path =
+      set
+      |> set_path()
+      |> List.insert_at(-1, attribute)
+
+    [path]
+  end
+
+  defp set_path({:relationship, path}), do: path
+
+  defp set_path({:referencing, type, ref}), do: [{type, ref}]
+
+  # The fields of the write's own row the term reads, a to-one it reads through by its reference,
+  # each as the wire spells it and as the row holds it.
+  defp own_reads(term, model, entity_type) do
+    term
+    |> read_paths()
+    |> Enum.flat_map(fn
+      [{_type, _ref} | _rest] ->
+        []
+
+      [name] ->
+        [{Atom.to_string(name), name}]
+
+      [hop | _rest] ->
+        if to_many?(model, entity_type, hop), do: [], else: [{"#{hop}_id", reference_key(hop)}]
+    end)
+    |> Enum.uniq()
+  end
+
+  # What the given paths read of the row, as the model at the op names and types it.
+  @spec read_source(source, module, list(list(atom | {module, atom})), map) ::
+          {:ok, Evaluator.row()} | :at_rest | :skip | :unreadable
+  defp read_source(source, entity_type, paths, context) do
+    paths
+    |> Enum.group_by(&hd/1, &tl/1)
+    |> reduce_ok(%{id: source.id}, fn {head, rests}, acc ->
+      subpaths = Enum.reject(rests, &(&1 == []))
+
+      with {:ok, value} <- read_head(source, entity_type, head, subpaths, context) do
+        {:ok, Map.put(acc, head, value)}
+      end
+    end)
+  end
+
+  defp read_head(source, entity_type, {_type, _ref} = set, subpaths, context),
+    do: read_referencing(source, entity_type, set, subpaths, context)
+
+  defp read_head(source, entity_type, name, subpaths, context) do
+    cond do
+      subpaths == [] and field?(context.model, entity_type, name) ->
+        field_value(source, entity_type, name, context)
+
+      to_many?(context.model, entity_type, name) ->
+        read_links(source, entity_type, name, subpaths, context)
+
+      true ->
+        read_to_one(source, entity_type, name, subpaths, context)
+    end
+  end
+
+  # A row referred to that is neither at rest nor in the batch can't be read, and neither can one the
+  # acting user may not read.
+  defp read_to_one(source, entity_type, name, subpaths, context) do
+    target = target(context.model, entity_type, name)
+
+    with {:ok, id} when id != nil <-
+           field_value(source, entity_type, reference_key(name), context),
+         {:ok, sources} <- sources([id], target, context),
+         {:ok, related} <- Map.fetch(sources, id) do
+      read_source(related, target, subpaths, context)
+    else
+      {:ok, nil} -> {:ok, nil}
+      :error -> :unreadable
+      failed -> failed
+    end
+  end
+
+  # The rows a to-many holds: those at rest under the batch's edges. A target that is nowhere is left
+  # out, as one the acting user may not read is, so a count doesn't tell whether it's there.
+  defp read_links(source, entity_type, name, subpaths, context) do
+    target = target(context.model, entity_type, name)
+
+    with {:ok, linked} <- linked_ids(source, entity_type, name, context),
+         {:ok, sources} <- sources(linked, target, context) do
+      linked
+      |> Enum.filter(&Map.has_key?(sources, &1))
+      |> map_ok(&read_source(Map.fetch!(sources, &1), target, subpaths, context))
+    end
+  end
+
+  defp linked_ids(source, entity_type, name, context) do
+    field = Atom.to_string(name)
+    links = {:links, field}
+    changes = source.life.changes
+    reads_hidden? = reads_hidden?(source, entity_type, context)
+
+    unreadable? =
+      Enum.any?(changes, fn {_entry, index, unreadable} ->
+        links in unreadable or (hidden?(index, links, context) and not reads_hidden?)
+      end)
+
+    if unreadable? do
+      :unreadable
+    else
+      with {:ok, stored_ids} <- stored_ids(source, entity_type, {entity_type, name}, context) do
+        {:ok, put_edges(stored_ids, changes, field)}
+      end
+    end
+  end
+
+  # The ids the batch's edges of the relationship leave, the last linked first.
+  defp put_edges(stored_ids, changes, field) do
+    for {%{"op" => op, "relationship" => ^field} = edge, _index, _unreadable}
+        when op in @edge_ops <- changes,
+        reduce: stored_ids do
+      acc ->
+        unlinked = List.delete(acc, edge["target_id"])
+
+        if op == "add_relationship", do: [edge["target_id"] | unlinked], else: unlinked
+    end
+  end
+
+  # The rows pointing at the row by the given to-one: those at rest, and those the batch points at
+  # it, of both the ones the batch leaves pointing at it.
+  defp read_referencing(source, entity_type, {type, ref} = set, subpaths, context) do
+    key = reference_key(ref)
+
+    with {:ok, stored_ids} <- stored_ids(source, entity_type, set, context),
+         ids = Enum.uniq(stored_ids ++ batch_ids(type, key, context)),
+         {:ok, sources} <- sources(ids, type, context),
+         {:ok, pointing} <- pointing(sources, source.id, {type, key}, context) do
+      map_ok(pointing, &read_source(&1, type, subpaths, context))
+    end
+  end
+
+  # The rows of the given type whose given reference the batch sets.
+  defp batch_ids(type, key, context) do
+    field = Atom.to_string(key)
+
+    for {id, life} <- BatchRows.of_type(context.batch, Codec.encode_enum_value(type)),
+        Enum.any?(life.changes, fn {entry, _index, unreadable} ->
+          field in unreadable or Map.has_key?(part(entry, "data"), field)
+        end),
+        do: id
+  end
+
+  defp pointing(sources, id, {type, key}, context) do
+    sources
+    |> Map.values()
+    |> reduce_ok([], fn source, acc ->
+      with {:ok, reference} <- field_value(source, type, key, context) do
+        {:ok, if(reference == id, do: [source | acc], else: acc)}
+      end
+    end)
+  end
+
+  # The ids of the rows at rest the row has by the given relationship, its own to-many or a to-one
+  # pointing at it. Nothing at rest is linked to a row the batch makes.
+  defp stored_ids(%{life: %{base: :created}}, _entity_type, _relationship, _context),
+    do: {:ok, []}
+
+  defp stored_ids(%{stored: :unread}, _entity_type, _relationship, _context), do: :at_rest
+
+  defp stored_ids(%{stored: :missing}, _entity_type, _relationship, _context), do: :skip
+
+  defp stored_ids(source, entity_type, {owner, name}, context) do
+    if stands?(context, owner, :relationship, name) do
+      {:ok, {_current_owner, current_name} = current} =
+        forward(context, owner, :relationship, name)
+
+      read = if to_many?(context.model, owner, name), do: current_name, else: current
+      {:ok, current_type} = forward_type(context, entity_type)
+
+      case Loader.load(%{read => %{}}, current_type, [source.id], DB.mapping()) do
+        [row] -> {:ok, Enum.map(row[read], & &1.id)}
+        [] -> :unreadable
+      end
+    else
+      :unreadable
+    end
+  end
+
+  # What the batch leaves of the rows of the given type at the op with the given ids, by id, without
+  # those it deletes, those that are nowhere and those the acting user may not read.
+  defp sources(ids, entity_type, context) do
+    label = Codec.encode_enum_value(entity_type)
+
+    ids
+    |> Enum.reject(&gone?(&1, entity_type, context))
+    |> Enum.map(&{&1, BatchRows.last(context.batch, label, &1)})
+    |> load_sources(entity_type, context)
+  end
+
+  defp gone?(id, entity_type, context) do
+    label = Codec.encode_enum_value(entity_type)
+
+    not context.keep_gone? and BatchRows.last(context.batch, label, id).gone
+  end
+
+  defp load_sources(rows, entity_type, context) do
+    {created, rest} = Enum.split_with(rows, fn {_id, life} -> life.base == :created end)
+
+    with {:ok, loaded} <- load_rest(Map.new(rest), entity_type, context) do
+      {:ok, Enum.into(created, loaded, fn {id, life} -> {id, source(id, life)} end)}
+    end
+  end
+
+  defp load_rest(lives, _entity_type, _context) when lives == %{}, do: {:ok, %{}}
+
+  defp load_rest(_lives, _entity_type, %{at_rest?: false}), do: :at_rest
+
+  defp load_rest(lives, entity_type, context) do
+    ids = Map.keys(lives)
+
+    with {:ok, current_type} <- readable_type(entity_type, context),
+         :ok <- check_ids(ids) do
+      {:ok,
+       %{}
+       |> Loader.load(current_type, ids, DB.mapping())
+       |> Enum.flat_map(
+         &permitted_sources(&1, lives[&1.id], {entity_type, current_type}, context)
+       )
+       |> Map.new(&{&1.id, &1})}
+    end
+  end
+
+  # What the batch leaves of the given row at rest, unless the acting user may not read it. The
+  # write's own row is filled whether they may or not, as the rows at rest were. Only a write of the
+  # row's fields merges with the revisions it holds. A row gone between the two reads of it counts as
+  # missing.
+  defp permitted_sources(row, life, {entity_type, current_type}, context) do
+    own? = own?({row.id, life}, entity_type, context)
+    merges? = Enum.any?(life.changes, &changes_fields?/1)
+    reads? = merges? or not own?
+    stored = if reads?, do: EntityOperations.get(current_type, row.id)
+
+    cond do
+      reads? and stored == nil ->
+        []
+
+      own? or Auth.can?(context.actor_id, :read, stored) ->
+        revisions = if merges?, do: stored.__meta__.revisions, else: %{}
+
+        [%{source(row.id, life) | revisions: revisions, stored: row}]
+
+      true ->
+        []
+    end
+  end
+
+  defp readable_type(entity_type, context) do
+    with :error <- forward_type(context, entity_type), do: :unreadable
+  end
+
+  defp changes_fields?({entry, _index, _unreadable}),
+    do: part(entry, "data") != %{} or part(entry, "deltas") != %{}
+
+  defp source(id, life), do: %{id: id, life: life, revisions: %{}, stored: :unread}
+
+  # The value the batch leaves the field with: what it was before the batch, then what each write
+  # sets it to where that wins its merge, and the amounts they move it by. No write sets a system
+  # field.
+  defp field_value(source, _entity_type, :id, _context), do: {:ok, source.id}
+
+  defp field_value(source, entity_type, name, context) do
+    types = own_types(context.model, entity_type)
+    field = %{entity: entity_type, key: Atom.to_string(name), name: name, type: types[name]}
+
+    changes = if field.type == nil, do: [], else: source.life.changes
+
+    with {:ok, {value, _revision}} <-
+           reduce_ok(changes, {:base, nil}, &apply_change(&1, &2, source, field, context)) do
+      settled_value(value, source, field, context)
+    end
+  end
+
+  defp own_types(model, entity_type) do
+    model
+    |> own_fields(entity_type)
+    |> Map.values()
+    |> Map.new()
+  end
+
+  defp settled_value(:base, source, field, context), do: base_value(source, field, context)
+
+  defp settled_value(:unreadable, _source, _field, _context), do: :unreadable
+
+  defp settled_value({:set, value}, _source, _field, _context), do: {:ok, value}
+
+  defp base_value(%{life: %{base: :created}}, _field, _context), do: {:ok, nil}
+
+  defp base_value(%{stored: :unread}, _field, _context), do: :at_rest
+
+  defp base_value(%{stored: :missing}, _field, _context), do: :skip
+
+  # A field server-only in the running model is read at rest of the write's own row alone.
+  defp base_value(source, field, context) do
+    cond do
+      not stands?(context, field.entity, :field, field.name) ->
+        :unreadable
+
+      not reads_hidden?(source, field.entity, context) and
+          server_only?(context, field.entity, field.name) ->
+        :unreadable
+
+      true ->
+        back_value(source.stored, field.entity, field.name, field.type, context)
+    end
+  end
+
+  # What the field holds after one more write of the batch, with the revision it has then, nil as
+  # long as it's the one at rest.
+  defp apply_change({entry, index, unreadable}, {value, revision} = acc, source, field, context) do
+    unreadable? =
+      field.key in unreadable or
+        (hidden?(index, field.key, context) and
+           not reads_hidden?(source, field.entity, context))
+
+    case {unreadable?, part(entry, "data"), part(entry, "deltas")} do
+      {true, _data, _deltas} ->
+        {:ok, {:unreadable, revision}}
+
+      {false, data, _deltas} when is_map_key(data, field.key) ->
+        apply_value({entry, index}, acc, source, field, context)
+
+      {false, _data, deltas} when is_map_key(deltas, field.key) ->
+        with {:ok, amount} <- decode_amount(deltas[field.key]),
+             {:ok, moved} <- move(value, amount, source, field, context) do
+          {:ok, {moved, next_revision(entry, revision, source, field, context)}}
+        end
+
+      _not_written ->
+        {:ok, acc}
+    end
+  end
+
+  # The values of the write being filled count whether they win or not. So does any of a field that is
+  # server-only in the running model: no merge decides on one, as none can land, and whether it would
+  # win tells when the field last changed, which no client is told.
+  defp apply_value({entry, index}, {_value, revision} = acc, source, field, context) do
+    with {:ok, decoded} <- decode_set(entry["data"][field.key], field.type) do
+      set = {{:set, decoded}, revision}
+
+      case wins?(entry, revision, source, field, context) do
+        {:ok, true} ->
+          {:ok, {{:set, decoded}, next_revision(entry, revision, source, field, context)}}
+
+        _lost_or_unknown when index == context.index ->
+          {:ok, set}
+
+        {:ok, false} ->
+          {:ok, if(server_only?(context, field.entity, field.name), do: set, else: acc)}
+
+        failed ->
+          failed
+      end
+    end
+  end
+
+  defp decode_set(value, type) do
+    with :error <- Codec.decode_wire(value, type), do: :skip
+  end
+
+  # An amount that isn't a whole number, a nil the codec takes included, is left for the parse to
+  # refuse.
+  defp decode_amount(amount) do
+    case Codec.decode_wire(amount, :integer) do
+      {:ok, decoded} when is_integer(decoded) -> {:ok, decoded}
+      _malformed -> :skip
+    end
+  end
+
+  # What an amount leaves of the value it moves. A value that can't be known stays one, until a later
+  # write sets the field, and a nil stays nil, as it does in the column. What an amount leaves of a
+  # field that is no counter can't be known, whatever the field holds, so nothing tells whether it's
+  # nil.
+  defp move(_value, _amount, _source, %{type: type}, _context) when type != :integer,
+    do: {:ok, :unreadable}
+
+  defp move(value, amount, source, field, context) do
+    case settled_value(value, source, field, context) do
+      {:ok, nil} -> {:ok, {:set, nil}}
+      {:ok, number} when is_integer(number) -> {:ok, {:set, number + amount}}
+      :unreadable -> {:ok, :unreadable}
+      failed -> failed
+    end
+  end
+
+  # Nothing else wrote a row the batch makes, and a client stamps each write above the ones before.
+  defp wins?(_entry, _revision, %{life: %{base: :created}}, _field, _context), do: {:ok, true}
+
+  defp wins?(%{"stamp" => stamp} = entry, revision, source, field, context)
+       when is_integer(stamp) do
+    with {:ok, held} <- held_revision(revision, source, field, context) do
+      seen =
+        entry
+        |> part("based_on")
+        |> Map.get(field.key, 0)
+
+      {_winners, losers} =
+        Merge.resolve(%{field.name => nil}, %{field.name => seen}, stamp, %{field.name => held})
+
+      {:ok, losers == []}
+    end
+  end
+
+  defp wins?(_malformed, _revision, _source, _field, _context), do: :skip
+
+  # The revision a write that lands leaves the field with, as the update it makes does.
+  defp next_revision(entry, revision, source, field, context) do
+    with stamp when is_integer(stamp) <- entry["stamp"],
+         {:ok, held} <- held_revision(revision, source, field, context) do
+      max(stamp, held + 1)
+    else
+      _unknown -> revision
+    end
+  end
+
+  # A field gone since holds no revision.
+  defp held_revision(nil, %{stored: :unread}, _field, _context), do: :at_rest
+
+  defp held_revision(nil, %{stored: :missing}, _field, _context), do: :skip
+
+  defp held_revision(nil, source, field, context) do
+    case forward(context, field.entity, :field, field.name) do
+      {:ok, {_current_type, current}} -> {:ok, Map.get(source.revisions, current, 0)}
+      :error -> {:ok, 0}
+    end
+  end
+
+  defp held_revision(revision, _source, _field, _context), do: {:ok, revision}
+
+  defp part(entry, key) do
+    case Map.get(entry, key) do
+      %{} = part -> part
+      _absent -> %{}
+    end
+  end
+
+  # A value of an attribute retyped since is cast back to the type it had at the op, and one of an
+  # enum at the op to the label it had there.
+  defp back_value(row, entity_type, name, type, context) do
+    {:ok, {current_type, current}} = forward(context, entity_type, :field, name)
+
+    value = Map.get(row, current)
+
+    case member(context.current, current_type, :attribute, current) do
+      _nil when value == nil ->
+        {:ok, nil}
+
+      {_name, stored, _opts} when type == :enum ->
+        back_label(value, stored, entity_type, name, context)
+
+      {_name, stored, opts} when stored != type ->
+        back_cast(value, {stored, opts}, type)
+
+      _same_type_or_reference ->
+        {:ok, value}
+    end
+  end
+
+  defp back_cast(value, {stored, opts}, type) do
+    wire = Codec.encode_wire(value, stored)
+
+    with {:ok, cast} <- Cast.value(wire, stored, type, opts),
+         {:ok, decoded} <- Codec.decode_wire(cast, type) do
+      {:ok, decoded}
+    else
+      _not_cast -> :unreadable
+    end
+  end
+
+  # An enum turned to text since holds its labels as text, the only type one is cast to.
+  defp back_label(value, stored, entity_type, name, context) when stored in [:enum, :string] do
+    {_name, :enum, opts} = member(context.model, entity_type, :attribute, name)
+
+    back =
+      {entity_type, name}
+      |> label_chunks(context)
+      |> Enum.reverse()
+      |> reduce_ok(Codec.encode_wire(value, stored), &label_before_chunk/2)
+
+    with {:ok, label} <- back do
+      opts
+      |> Keyword.get(:values, [])
+      |> Enum.find_value(:unreadable, &if(Codec.encode_enum_value(&1) == label, do: {:ok, &1}))
+    end
+  end
+
+  defp back_label(_value, _stored, _entity_type, _name, _context), do: :unreadable
+
+  # The later steps that can change the labels of the given attribute at the op, in order, by the
+  # chunk they're in, each with the attribute as it's called there.
+  defp label_chunks(attribute, context) do
+    {steps, _current} =
+      Enum.flat_map_reduce(context.later, attribute, fn step, {type, member} ->
+        op = elem(step, 0)
+
+        case op do
+          %{op: kind, entity: ^type, attribute: ^member} when kind in @label_ops ->
+            {[{step, {type, member}}], {type, member}}
+
+          %{op: :change_attribute, entity: ^type, name: ^member} ->
+            {[{step, {type, member}}], {type, member}}
+
+          _other ->
+            {[], forward_op(op, type, :field, member)}
+        end
+      end)
+
+    Enum.chunk_by(steps, fn {{_op, _pre_model, _post_model, chunk_model}, _attribute} ->
+      chunk_model
+    end)
+  end
+
+  # What the value of the given label was called before the given chunk. The rows at rest take only
+  # what a chunk leaves, so a label it takes away and adds again, or turns to text, stayed on them,
+  # and none held a label the enum didn't have right before it. Neighboring chunks leaving the same
+  # model count as one, which lets no other label through, as the chunk after them checks its own.
+  defp label_before_chunk(chunk, label) do
+    [{{_op, pre_model, _post_model, _chunk_model}, {type, name}} | _later] = chunk
+
+    before =
+      chunk
+      |> Enum.reverse()
+      |> Enum.reduce(label, fn {step, _attribute}, acc -> label_before(elem(step, 0), acc) end)
+
+    case member(pre_model, type, :attribute, name) do
+      {_name, :enum, opts} -> if label?(opts, before), do: {:ok, before}, else: :unreadable
+      _text -> {:ok, before}
+    end
+  end
+
+  defp label?(opts, label) do
+    opts
+    |> Keyword.get(:values, [])
+    |> Enum.any?(&(Codec.encode_enum_value(&1) == label))
+  end
+
+  defp label_before(%{op: :rename_enum_value} = op, label) do
+    if label == Codec.encode_enum_value(op.to),
+      do: Codec.encode_enum_value(op.from),
+      else: label
+  end
+
+  defp label_before(_op, label), do: label
+
+  # Whether the given member of the given type at the op can be read from the rows at rest: it is
+  # still there, and a relationship, or the one whose reference the field is, still holds rows of
+  # the type it held, as many.
+  defp stands?(context, entity_type, kind, name) do
+    forward(context, entity_type, kind, name) != :error and
+      case relationship_of(context.model, entity_type, kind, name) do
+        nil -> true
+        {relationship, type, _opts} -> keeps_target?(context, entity_type, relationship, type)
+      end
+  end
+
+  defp keeps_target?(context, entity_type, name, type) do
+    case forward(context, entity_type, :relationship, name) do
+      {:ok, {current_type, current}} ->
+        {_name, current_target, _opts} =
+          member(context.current, current_type, :relationship, current)
+
+        is_list(type) == is_list(current_target) and
+          forward_type(context, related_type(type)) == {:ok, related_type(current_target)}
+
+      :error ->
+        false
+    end
+  end
+
+  defp relationship_of(model, entity_type, :relationship, name),
+    do: member(model, entity_type, :relationship, name)
+
+  defp relationship_of(model, entity_type, :field, name) do
+    if member(model, entity_type, :attribute, name) == nil do
+      model.entities
+      |> Map.fetch!(entity_type)
+      |> Map.fetch!(:relationships)
+      |> Enum.find(fn {relationship, _type, _opts} -> reference_key(relationship) == name end)
+    end
+  end
+
+  defp related_type([type]), do: type
+
+  defp related_type(type), do: type
+
+  # Whether a current write of the type can still carry what the given field of the write's own row
+  # set: the field, unless no write may set it any more, or the links of a relationship widened since.
+  defp carriable?(context, name) do
+    case forward_member(context, context.entity, :field, name) do
+      {type, member} ->
+        (field?(context.current, type, member) and
+           not withheld?(context.current, type, Atom.to_string(member))) or
+          reference?(context.current, type, member)
+
+      :error ->
+        false
+    end
+  end
+
+  defp reference?(model, entity_type, name) do
+    case Map.fetch(model.entities, entity_type) do
+      {:ok, entry} ->
+        Enum.any?(entry.relationships, fn {relationship, _type, _opts} ->
+          reference_key(relationship) == name
+        end)
+
+      :error ->
+        false
+    end
+  end
+
+  # The accumulator after the function took every element, or what it returned instead of one.
+  defp reduce_ok(elements, acc, fun) do
+    Enum.reduce_while(elements, {:ok, acc}, fn element, {:ok, acc} ->
+      case fun.(element, acc) do
+        {:ok, acc} -> {:cont, {:ok, acc}}
+        failed -> {:halt, failed}
+      end
+    end)
+  end
+
+  defp map_ok(elements, fun) do
+    mapped =
+      reduce_ok(elements, [], fn element, acc ->
+        with {:ok, result} <- fun.(element), do: {:ok, [result | acc]}
+      end)
+
+    with {:ok, reversed} <- mapped, do: {:ok, Enum.reverse(reversed)}
+  end
+
+  # The type and name the given field or relationship of the given type in the context's model has in
+  # the running model, or :error when it is gone.
+  defp forward(context, entity_type, kind, name) do
+    with {type, member} <- forward_member(context, entity_type, kind, name),
+         true <- stands_in?(context.current, type, kind, member) do
+      {:ok, {type, member}}
+    else
+      _gone -> :error
+    end
+  end
+
+  # The type and name the steps after the op leave the given member, or :error when one deletes it.
+  defp forward_member(context, entity_type, kind, name) do
+    Enum.reduce_while(context.later, {entity_type, name}, fn step, {type, member} ->
+      case forward_op(elem(step, 0), type, kind, member) do
+        :gone -> {:halt, :error}
+        moved -> {:cont, moved}
+      end
+    end)
+  end
+
+  defp forward_type(context, entity_type) do
+    found =
+      Enum.reduce_while(context.later, entity_type, fn
+        {%{op: :rename_entity, from: type, to: to}, _pre, _post, _chunk}, type -> {:cont, to}
+        {%{op: :delete_entity, entity: type}, _pre, _post, _chunk}, type -> {:halt, :error}
+        _step, type -> {:cont, type}
+      end)
+
+    if found != :error and Map.has_key?(context.current.entities, found),
+      do: {:ok, found},
+      else: :error
+  end
+
+  defp forward_op(%{op: :rename_entity, from: type, to: to}, type, _kind, member),
+    do: {to, member}
+
+  defp forward_op(%{op: :delete_entity, entity: type}, type, _kind, _member), do: :gone
+
+  defp forward_op(
+         %{op: :rename_attribute, entity: type, from: member, to: to},
+         type,
+         :field,
+         member
+       ),
+       do: {type, to}
+
+  defp forward_op(%{op: :delete_attribute, entity: type, name: member}, type, :field, member),
+    do: :gone
+
+  defp forward_op(%{op: :rename_relationship, entity: type} = op, type, kind, member) do
+    if member == relationship_key(op.from, kind),
+      do: {type, relationship_key(op.to, kind)},
+      else: {type, member}
+  end
+
+  defp forward_op(%{op: :delete_relationship, entity: type, name: name}, type, kind, member) do
+    if member == relationship_key(name, kind), do: :gone, else: {type, member}
+  end
+
+  defp forward_op(_op, type, _kind, member), do: {type, member}
+
+  # What the given relationship is called as itself, and as the field holding its reference.
+  defp relationship_key(name, :relationship), do: name
+
+  defp relationship_key(name, :field), do: reference_key(name)
+
+  defp stands_in?(model, entity_type, :field, name), do: field?(model, entity_type, name)
+
+  defp stands_in?(model, entity_type, :relationship, name),
+    do: member(model, entity_type, :relationship, name) != nil
+
+  # A system field, an attribute or a to-one's reference field of the type in the given model.
+  defp field?(model, entity_type, name) do
+    case Map.fetch(model.entities, entity_type) do
+      {:ok, entry} ->
+        name in @system_fields or List.keymember?(entry.attributes, name, 0) or
+          Enum.any?(entry.relationships, fn {relationship, type, _opts} ->
+            not is_list(type) and reference_key(relationship) == name
+          end)
+
+      :error ->
+        false
+    end
+  end
+
+  # The fields a write of the type sets in the given model, as the wire spells them, each with the
+  # name the row holds it under and its type.
+  defp own_fields(model, entity_type) do
+    entry = Map.fetch!(model.entities, entity_type)
+
+    attributes =
+      Map.new(entry.attributes, fn {name, type, _opts} -> {Atom.to_string(name), {name, type}} end)
+
+    for {name, type, _opts} <- entry.relationships, not is_list(type), into: attributes do
+      key = reference_key(name)
+
+      {Atom.to_string(key), {key, :id}}
+    end
+  end
+
+  # The attribute or relationship of the given type, or nil when it has none of the name. A type can
+  # have one of each while a file converts the one into the other.
+  defp member(model, entity_type, kind, name) do
+    list_key = if kind == :attribute, do: :attributes, else: :relationships
+
+    case Map.fetch(model.entities, entity_type) do
+      {:ok, %{^list_key => members}} -> List.keyfind(members, name, 0)
+      :error -> nil
+    end
+  end
+
+  defp target(model, entity_type, name) do
+    {_name, type, _opts} = member(model, entity_type, :relationship, name)
+
+    related_type(type)
+  end
+
+  defp to_many?(model, entity_type, name) do
+    match?({_name, [_type], _opts}, member(model, entity_type, :relationship, name))
+  end
+
+  # The name comes from the migration history, so it's bounded by the files.
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp reference_key(name) do
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+    :"#{name}_id"
+  end
+end

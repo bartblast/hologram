@@ -572,6 +572,20 @@ function settableFieldNames(entityType) {
   return [...declared, ...references];
 }
 
+// The target each to-one reference the update sets had in the row this client holds, its earlier
+// unsent writes included. It's for a deploy that turns the reference into a to-many while the write
+// is queued: the write becomes edges then, and nothing else names the edge to take out. A field the
+// row has no value for says nothing, since null would say it was unset.
+function previousTargets(entityType, held, data) {
+  return Object.fromEntries(
+    referenceFieldNames(entityType)
+      .filter(
+        (field) => Object.hasOwn(data, field) && held[field] !== undefined,
+      )
+      .map((field) => [field, held[field]]),
+  );
+}
+
 // The amounts no column can hold, each under its counter's name, to be judged beside the values a
 // write puts - as the server judges them, before any move lands. It can't be handed one, and a
 // batch carrying one would never leave the queue.
@@ -628,7 +642,7 @@ function validateEntityType(query) {
 }
 
 // One entry for the columns an update sets and moves - the values it puts, the amounts it moves,
-// and the revisions it saw for what it puts.
+// the revisions it saw for what it puts, and the targets the references it puts had before.
 function updateEntry(entity, entityType, id, held, data, deltas) {
   const entry = {
     id,
@@ -640,6 +654,12 @@ function updateEntry(entity, entityType, id, held, data, deltas) {
   if (Object.keys(data).length > 0) {
     entry.based_on = basedOn(held, data);
     entry.data = data;
+
+    const was = previousTargets(entityType, held, data);
+
+    if (Object.keys(was).length > 0) {
+      entry.was = was;
+    }
   }
 
   if (Object.keys(deltas).length > 0) {
@@ -796,6 +816,8 @@ const Elixir_Hologram_DB = {
     // holds, so a filter or sort on it would answer as if every row held nil, and a type sync
     // never sends would answer from rows that never change. A query written in one piece in browser
     // code is checked at build time too, and any other, like one the server built, only here.
+    //
+    // WARNING: the message must match assert_no_server_only_references!/1 in Hologram.DB.
     const refusal =
       QueryCheck.refusal(term) ?? QueryCheck.unsyncedRefusal(term);
 

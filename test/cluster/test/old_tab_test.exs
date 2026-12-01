@@ -24,16 +24,6 @@ defmodule HologramClusterTests.OldTabTest do
     %{old_hash: recorded_hash(@old_version), peer: peer}
   end
 
-  defp recorded_hash(version) do
-    statement = ~s(SELECT "model_hash" FROM "hologram_system"."migration" WHERE "version" = $1)
-
-    with_migrations_db(fn ->
-      {:ok, %{rows: [[model_hash]]}} = Connection.query(statement, [version])
-
-      model_hash
-    end)
-  end
-
   defp create_item(peer, attrs) do
     item = rpc(peer, DB, :create!, [Item.new(attrs)])
 
