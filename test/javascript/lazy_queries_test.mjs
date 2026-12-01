@@ -1074,6 +1074,12 @@ describe("LazyQueries", () => {
       // The next page doesn't wait for an answer that never comes.
       assert.equal(posting.callCount, 2);
       assert.equal(posted()[1][0][1][TASK][0][0], `t${LazyQueries.PAGE_SIZE}`);
+
+      // Nor does the refused one come back once that page is answered.
+      LazyQueries.held({});
+      await clock.tickAsync(LazyQueries.RETRY_DELAY_MS);
+
+      assert.equal(posting.callCount, 2);
     });
   });
 

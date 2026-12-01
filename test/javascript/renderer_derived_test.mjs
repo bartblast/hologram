@@ -1657,6 +1657,10 @@ describe("Renderer derived fields", () => {
       carryRipe(["r1"]);
 
       renderSearch("MyApp.LazySearchCleared", "ripe");
+
+      assert.deepStrictEqual(names(renderedVar("found")), ["banana"]);
+      assert.isFalse(hasUnready(renderedVars));
+
       renderSearch("MyApp.LazySearchCleared", "none");
       renderSearch("MyApp.LazySearchCleared", "all");
 
@@ -1668,6 +1672,10 @@ describe("Renderer derived fields", () => {
       carryRipe(["r1"]);
 
       renderSearch("MyApp.LazySearchAgain", "ripe");
+
+      assert.deepStrictEqual(names(renderedVar("found")), ["banana"]);
+      assert.isFalse(hasUnready(renderedVars));
+
       ComponentRegistry.clear();
       renderSearch("MyApp.LazySearchAgain", "all");
 
@@ -1854,6 +1862,8 @@ describe("Renderer derived fields", () => {
           "size",
           "steps",
         ]);
+
+        delete renderedVarsByModule["MyApp.PropFieldChild"];
 
         renderParent("MyApp.PropFieldParent");
 

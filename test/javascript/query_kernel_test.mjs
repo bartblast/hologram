@@ -1194,9 +1194,9 @@ describe("QueryKernel", () => {
 
     it("compares over the writes of the other batches", () => {
       update("t3", {done: false});
-      const batch = update("t1", {done: true});
+      const batch = update("t3", {done: false});
 
-      assert.deepEqual(changes(term(), ["t1", "t2"], batch), ["t1"]);
+      assert.deepEqual(changes(term(), ["t1", "t2"], batch), []);
     });
 
     it("passes over a row out of the answer moved into its window", () => {

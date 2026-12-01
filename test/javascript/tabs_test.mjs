@@ -3727,14 +3727,38 @@ describe("Tabs", () => {
           sinon.assert.calledOnceWithExactly(noting, "b7e1d4");
         });
 
+        // Takes what the tab hears, and a promise that a message nothing acts on is in: a channel
+        // keeps one sender's order, so once it is, the tab holds what was said before it.
+        const hearing = () => {
+          let arrived;
+
+          const hasHeard = new Promise((resolve) => {
+            arrived = resolve;
+          });
+
+          const onMessage = (message) => {
+            if (message.kind === "barrier") {
+              arrived();
+            } else {
+              Tabs.receive(message);
+            }
+          };
+
+          return {hasHeard, onMessage};
+        };
+
         // A lead granted while the tab started has it replay the state as the tab that leads.
         it("stays, and takes no claim, when it leads by now", async () => {
           const group = nextGroup();
           const release = await holdLeaderLock(group);
 
+          const heard = hearing();
           const led = sinon.spy();
 
-          await Tabs.join(group, {onLead: led});
+          await Tabs.join(group, {
+            onLead: led,
+            onMessage: heard.onMessage,
+          });
 
           const channel = new BroadcastChannel(group);
 
@@ -3742,8 +3766,14 @@ describe("Tabs", () => {
             state("place-1", {lazyTypes: [], stopReason: "sync_mode"}),
           );
 
+          channel.postMessage({kind: "barrier"});
+          await heard.hasHeard;
+
           release();
           await waitForEventLoop();
+
+          assert.isTrue(Tabs.leader);
+          assert.isFalse(led.called);
 
           Tabs.ready();
           channel.close();
@@ -3763,15 +3793,22 @@ describe("Tabs", () => {
 
           const group = nextGroup();
 
+          const heard = hearing();
+
           await holdLeaderLock(group);
-          await Tabs.join(group, {onLead: () => {}});
+
+          await Tabs.join(group, {
+            onLead: () => {},
+            onMessage: heard.onMessage,
+          });
 
           const channel = new BroadcastChannel(group);
 
           channel.postMessage(state("place-1", {lazyTypes: []}));
           channel.postMessage({event: "deltas", frame: {}, kind: "frame"});
+          channel.postMessage({kind: "barrier"});
 
-          await waitForEventLoop();
+          await heard.hasHeard;
 
           Tabs.ready();
           channel.close();
@@ -4953,6 +4990,7 @@ describe("Tabs", () => {
         const {channel, group} = await lead();
         await holdPresence(group, "tab_2");
 
+        LazyQueries.started("token_1");
         LazyQueries.show(shown("a"));
         LocalDatabase.readyQuery("a", [], null);
 

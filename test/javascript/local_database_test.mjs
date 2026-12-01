@@ -514,6 +514,7 @@ describe("LocalDatabase", () => {
       LocalDatabase.carryQueries({'{"b":2}': []});
 
       assert.equal(LocalDatabase.queryState('{"a":1}'), "carried");
+      assert.equal(LocalDatabase.queryState('{"b":2}'), "carried");
     });
   });
 

@@ -321,6 +321,28 @@ describe("LiveReload", () => {
       );
     });
 
+    it("another data model, taken with no code stamped", () => {
+      assert.isFalse(
+        LiveReload.snapshotMatches(
+          {dataModelDigest: "model-1"},
+          "page-1",
+          "runtime-1",
+          "model-2",
+        ),
+      );
+    });
+
+    it("the data model it was taken with, taken with no code stamped", () => {
+      assert.isTrue(
+        LiveReload.snapshotMatches(
+          {dataModelDigest: "model-1"},
+          "page-1",
+          "runtime-1",
+          "model-1",
+        ),
+      );
+    });
+
     for (const [name, digests] of [
       ["page bundle", ["page-2", "runtime-1", "model-1"]],
       ["runtime", ["page-1", "runtime-2", "model-1"]],

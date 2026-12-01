@@ -3891,13 +3891,16 @@ describe("Durability", () => {
       // A follower writes nothing; the leader of the group writes the set.
       it("drops the rows in a follower without writing the store", async () => {
         await seedWithProduct();
+
+        const stored = await readAll("entities");
+
         await Durability.open();
         await Durability.load();
 
         Durability.restore(false);
 
         assert.isNull(LocalDatabase.baseRow(PRODUCT, "p1"));
-        assert.equal((await readAll("entities")).length, 3);
+        assert.deepStrictEqual(await readAll("entities"), stored);
         assert.isUndefined(await readMeta("lazyTypes"));
       });
     });
