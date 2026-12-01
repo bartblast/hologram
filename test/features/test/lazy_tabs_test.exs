@@ -138,6 +138,7 @@ defmodule HologramFeatureTests.LazyTabsTest do
     survivor =
       following
       |> click(button("Show hiking"))
+      |> assert_text(css("#shoes"), ~r/^f,g,h$/)
       |> assert_text(css("#totals"), ~r/^3 of 4$/)
       |> focus_tab(first)
       |> close_tab(second)
