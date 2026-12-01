@@ -121,13 +121,20 @@ describe("Overlay", () => {
   });
 
   describe("foldedOf()", () => {
+    // As DataLayer compares what it noted.
+    const isSame = (after, before) =>
+      after.length === before.length &&
+      after.every((value, index) => value === before[index]);
+
     it("stays equal while the same writes fold, whatever other types' batches do", () => {
       pushed(createWrite());
       const before = Overlay.foldedOf([TODO]);
 
       pushed({...createWrite(), type: "MyApp.Note"});
 
-      assert.deepStrictEqual(Overlay.foldedOf([TODO]), before);
+      const after = Overlay.foldedOf([TODO]);
+
+      assert.isTrue(isSame(after, before));
     });
 
     for (const [what, change] of [
@@ -152,10 +159,7 @@ describe("Overlay", () => {
 
         const after = Overlay.foldedOf([TODO]);
 
-        assert.isFalse(
-          after.length === before.length &&
-            after.every((value, index) => value === before[index]),
-        );
+        assert.isFalse(isSame(after, before));
       });
     }
   });
