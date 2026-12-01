@@ -23,6 +23,16 @@ defmodule Hologram.DB.OplogTest do
     seq
   end
 
+  defp next_seqs(count) do
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(
+        ~s|SELECT "hologram_system"."next_seq"() FROM generate_series(1, $1)|,
+        [count]
+      )
+
+    Enum.map(rows, fn [seq] -> seq end)
+  end
+
   # Whether this connection holds the serial lock, shared. An advisory key of 64 bits shows in
   # pg_locks as its high and low halves.
   defp holds_serial_lock? do
@@ -909,7 +919,13 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "appends more effects than one statement can bind, in order" do
-      effects = Enum.map(1..7_300, &encoded_effect(%{data: %{"b" => &1}}))
+      effect = encoded_effect(%{})
+
+      effects =
+        7_300
+        |> next_seqs()
+        |> Enum.with_index(1)
+        |> Enum.map(fn {seq, index} -> %{effect | data: %{"b" => index}, seq: seq} end)
 
       assert append_encoded(effects, "abc") == :ok
       assert Enum.map(rows(), & &1.data["b"]) == Enum.to_list(1..7_300)
