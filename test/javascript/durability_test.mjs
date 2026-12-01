@@ -1735,21 +1735,27 @@ describe("Durability", () => {
         closeRaw();
 
         // A read that never ends, so that nothing but the delete closes its connection.
-        const reading = sinon
-          .stub(FDBObjectStore.prototype, "openCursor")
-          .returns({});
+        let reading;
+
+        const hasRead = new Promise((resolve) => {
+          reading = sinon
+            .stub(FDBObjectStore.prototype, "openCursor")
+            .callsFake(() => {
+              resolve();
+
+              return {};
+            });
+        });
 
         const opening = sinon.spy(globalThis.indexedDB, "open");
 
         Durability.oldBatch(OLD_NAME, "u1");
-
-        const deleting = deleteDatabase(OLD_NAME);
-        await waitForEventLoop();
+        await hasRead;
 
         // Closed with the rest in the cleanup, which would otherwise hang had it not yielded.
         raw.push(opening.firstCall.returnValue.result);
 
-        await deleting;
+        await deleteDatabase(OLD_NAME);
 
         sinon.assert.calledOnce(reading);
         assert.notInclude(await databaseNames(), OLD_NAME);
