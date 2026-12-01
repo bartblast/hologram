@@ -685,6 +685,13 @@ export default class Batches {
         const sentUnder = Durability.sentUnder();
         const answer = await Batches.#answerForOwn(batch);
 
+        // The server has another batch recorded under this one's number, and none under its id, so
+        // this one was never applied. That's about the pair, not the writes: two loads of one page
+        // out of the browser's cache take up the same pair and each count from 1 (see
+        // Replica.requestMint).
+        const isNumberTaken = Batches.refusalAtom(answer) === "number_taken";
+        const refusesPair = answer.httpStatus === 403 || isNumberTaken;
+
         // No verdict about the writes, so the batch stays exactly where it is and the queue stops
         // behind it - a later batch may name a row this one created.
         //
@@ -695,7 +702,7 @@ export default class Batches {
         // Three things wake it: the next action's close, the connection coming back, and - since
         // neither of those is coming when the stream stays up while the endpoint fails - a retry
         // on the stream's own backoff, scheduled below.
-        if (answer.status === "failed") {
+        if (answer.status === "failed" || isNumberTaken) {
           // Let go of while it was out, so it waits in the store for its owner. Its failure says
           // nothing about the pair or the server this tab goes on with.
           if (!Batches.pending.includes(batch)) {
@@ -707,11 +714,7 @@ export default class Batches {
           // Refused with no store to record a new identity in, a stored batch can't move to one:
           // another tab may be sending it, and this tab would never hear that answer. It waits in
           // the store for the next page load.
-          if (
-            answer.httpStatus === 403 &&
-            batch.filed &&
-            Durability.mode === "memory"
-          ) {
+          if (refusesPair && batch.filed && Durability.mode === "memory") {
             batch.mark("pending");
             Batches.#letFiledGo();
 
@@ -720,16 +723,18 @@ export default class Batches {
 
           // A 403 says the IDENTITY was refused, before the writes were read - a stored statement
           // stops verifying when the session it was bound to is gone, and after the server's
-          // signing key is rotated every stored one does. Presenting it again would be refused
-          // again forever, and the recovery is a pair this page is already holding: the fresh one
-          // the server minted for this render.
+          // signing key is rotated every stored one does. A taken number says the pair can't carry
+          // the batch either. Presenting it again would be refused again forever, and the recovery
+          // is a pair this page is already holding: the fresh one the server minted for this render
+          // or handed over in the last handshake.
           //
           // The stream is restarted so the server serves the NEW replica - the one this stream was
           // opened for is the refused one, and its frames would name no watermark, which is what
           // stops this client applying its own writes twice. The batch keeps its number: nothing
-          // has been recorded against a pair minted for this render. If an earlier send landed, the
-          // server finds its record by the batch's id, and its answer says the record is another
-          // replica's (see settle).
+          // has been recorded against a pair a handshake minted for this tab, and where the pair of
+          // a cached page has that number taken too, the batch switches once more. If an earlier
+          // send landed, the server finds its record by the batch's id, and its answer says the
+          // record is another replica's (see settle).
           //
           // Once per backoff: a batch refused again under the pair it switched to waits for the
           // retry timer, which lets it switch again (see #scheduleRetry). Every handshake hands the
@@ -743,11 +748,7 @@ export default class Batches {
           // before the write commits would take up the REFUSED pair again while the counter had
           // moved on - and the batch that followed would be refused a second time before this path
           // could recover it.
-          if (
-            answer.httpStatus === 403 &&
-            !batch.switchedPair &&
-            Replica.refresh()
-          ) {
+          if (refusesPair && !batch.switchedPair && Replica.refresh()) {
             batch.switchedPair = true;
 
             await Durability.persistReplica(Replica.current());
@@ -758,6 +759,11 @@ export default class Batches {
 
             Sse.reconnect();
 
+            // After the old stream is closed, whose frames would put the marks back.
+            if (isNumberTaken) {
+              Batches.#clearLanded();
+            }
+
             continue;
           }
 
@@ -766,11 +772,17 @@ export default class Batches {
           // So the next handshake is asked for now, and the batch may switch to the pair it hands
           // once the retry set below is due. Once per backoff, as a switch is. A stream that hasn't
           // started has its handshake coming.
+          //
+          // For a taken number also where the fresh pair is the one in use, a cached page's own:
+          // another pair cures that, where a 403 of the pair minted for this render would be one of
+          // the next too. Not while a handshake is coming anyway, as before the first one answers:
+          // asking would abort it, and the stream's opening sends the batch again.
           if (
-            answer.httpStatus === 403 &&
+            refusesPair &&
             !batch.switchedPair &&
-            Replica.fresh === null &&
-            Sse.isStarted
+            (Replica.fresh === null
+              ? Sse.isStarted
+              : isNumberTaken && Sse.hasStream())
           ) {
             batch.switchedPair = true;
 
@@ -780,7 +792,7 @@ export default class Batches {
           batch.mark("pending");
 
           console.warn(
-            `Hologram: batch ${batch.seq} was not answered (${answer.httpStatus}) - it stays pending and goes again shortly, on the next write, or on reconnect`,
+            `Hologram: batch ${batch.seq} was not answered (${isNumberTaken ? "number_taken" : answer.httpStatus}) - it stays pending and goes again shortly, on the next write, or on reconnect`,
           );
 
           // Before the retry is set: one firing during this read would find the sender busy and
@@ -882,11 +894,15 @@ export default class Batches {
   // confirmed above it. Taking every batch at or below a maximum would then be wrong, were it not
   // for how the queue drains - flush() keeps ONE batch in flight and takes the head off `pending`
   // BEFORE it reads the answer, so a refused batch leaves with the answer that refused it. (A batch
-  // refused for the bundle rather than for its writes stays, but it was never applied, and nothing
-  // is sent after it once the tab holds its writes.) While
+  // refused for the bundle or for a taken number rather than for its writes stays, but it was never
+  // applied, and nothing is sent after it until it is settled or its tab lets it go.) While
   // batch N is pending, nothing above N has been sent, so nothing above N can be confirmed, so a
   // number at or above N can only mean N ITSELF was confirmed - which is exactly when its effects
   // are in the base and landing it is right, answer lost or not.
+  //
+  // The exception is a pair another load of the same cached page counted under too: its number
+  // covers that load's batches, and this queue's are marked by it until the switch of pairs a taken
+  // number leads to (see #clearLanded).
   //
   // Anything that changes how the queue drains has to keep that property or replace this test. A
   // durable queue, or one leader draining several tabs, is where it would go: batches of one
@@ -1383,6 +1399,23 @@ export default class Batches {
     } finally {
       Batches.#isRequestOut = false;
     }
+  }
+
+  // Takes the marks off every batch this tab holds, for a pair whose numbers another load spent
+  // too: the numbers its frames and fill markers named were that load's. A batch marked by them
+  // would be off the screen, and its answer would file nothing.
+  //
+  // One whose send under that pair did land can lose a true mark. Its answer says the record is
+  // another replica's, so it isn't promoted over a row that holds it already (see settle).
+  //
+  // In this tab's memory only. The stored marks and the other tabs' stay, and there the stream
+  // brings the rows.
+  static #clearLanded() {
+    for (const batch of Batches.pending) {
+      batch.landed.clear();
+    }
+
+    SyncStream.scheduleRender();
   }
 
   static #clearRetry() {

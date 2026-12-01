@@ -486,6 +486,15 @@ export default class Sse {
     $.scheduleReconnect();
   }
 
+  // Whether there is a stream, open or opening. Its handshake is over, and without a reconnect the
+  // next one comes only once it is lost. Without a stream a handshake is on its way or scheduled, or
+  // comes with start() or resume().
+  static hasStream() {
+    return (
+      $.eventSource !== null && $.eventSource.readyState !== EventSource.CLOSED
+    );
+  }
+
   // Drops the stream and opens a new one, for a client whose greeting has changed since it
   // connected - a replica whose identity was refused and replaced is the case that needs it. The
   // server decides what a stream serves from what it was greeted with, so a client that becomes

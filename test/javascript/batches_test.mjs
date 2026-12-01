@@ -3281,6 +3281,353 @@ describe("Batches", () => {
       });
     });
 
+    // Two loads of one page out of the browser's cache take up the same pair and each count from 1.
+    // The server finds a record by the batch's own id first, so the refused batch was never applied.
+    describe("a number another load took under the same pair", () => {
+      const NEXT = {id: "r-next", token: "statement-next"};
+      const PAGE = {id: "r-page", token: "statement-page"};
+
+      const numberTaken = () => ({
+        reason: Serializer.serialize(Type.atom("number_taken")),
+        status: "rejected",
+        write: null,
+      });
+
+      let forgetting,
+        hasStream,
+        persisting,
+        posting,
+        reconnecting,
+        sent,
+        telling,
+        timers,
+        warning,
+        wasStarted;
+
+      beforeEach(() => {
+        timers = sinon.useFakeTimers();
+        wasStarted = Sse.isStarted;
+
+        Sse.isStarted = true;
+
+        forgetting = sinon.stub(Durability, "forgetBatch");
+        persisting = sinon.stub(Durability, "persistReplica");
+        posting = sinon.stub(Tabs, "post");
+        telling = sinon.stub(Tabs, "postState");
+        warning = sinon.stub(console, "warn");
+
+        sinon.stub(Sse, "computeReconnectDelay").returns(60_000);
+
+        hasStream = sinon.stub(Sse, "hasStream").returns(true);
+        reconnecting = sinon.stub(Sse, "reconnect");
+
+        sent = [];
+
+        sendStub.callsFake(async (batch) => {
+          sent.push(`${Replica.id}:${batch.seq}`);
+
+          return Replica.id === "r-page" ? numberTaken() : confirmed();
+        });
+
+        // A cached page's pair, taken up and offered alike.
+        Replica.offer(PAGE);
+      });
+
+      afterEach(() => {
+        Sse.isStarted = wasStarted;
+        Durability.noteStoredReplica({id: null});
+        timers.restore();
+      });
+
+      it("sends the batch again under the fresh pair, with its number", async () => {
+        Replica.keepFresh(NEXT);
+
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(sent, ["r-page:1", "r-next:1"]);
+        assert.deepStrictEqual(Batches.pending, []);
+        assert.equal(LocalDatabase.getRow(TODO, "t1").title, "first");
+      });
+
+      it("records the new pair, tells the group and opens a new stream", async () => {
+        Replica.keepFresh(NEXT);
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.calledOnceWithExactly(persisting, NEXT);
+        sinon.assert.calledOnce(telling);
+        sinon.assert.calledOnce(reconnecting);
+      });
+
+      it("refuses no write and tells the group of no refusal", async () => {
+        Replica.keepFresh(NEXT);
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        const answers = posting
+          .getCalls()
+          .map((call) => call.args[0])
+          .filter((message) => message.kind === "answered");
+
+        assert.deepStrictEqual(answers, [
+          {answer: confirmed(), kind: "answered", seq: 1},
+        ]);
+
+        assert.deepStrictEqual(Batches.rejected, []);
+      });
+
+      it("sends later batches under the new pair only", async () => {
+        Replica.keepFresh(NEXT);
+        sealed(creating("t1", "first"));
+        sealed(creating("t2", "second"));
+
+        await Batches.flush();
+
+        sealed(creating("t3", "third"));
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(sent, [
+          "r-page:1",
+          "r-next:1",
+          "r-next:2",
+          "r-next:3",
+        ]);
+      });
+
+      it("keeps the batch pending while the fresh pair is the one in use", async () => {
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(sent, ["r-page:1"]);
+        assert.equal(batch.state, "pending");
+        assert.deepStrictEqual(Batches.pending, [batch]);
+        assert.deepStrictEqual(Batches.rejected, []);
+        assert.equal(Overlay.durability(TODO, "t1"), "applied");
+        sinon.assert.notCalled(forgetting);
+        sinon.assert.notCalled(persisting);
+        sinon.assert.calledOnceWithMatch(warning, "(number_taken)");
+      });
+
+      it("asks for a handshake, and switches to its pair once the backoff ends", async () => {
+        reconnecting.callsFake(() => Replica.keepFresh(NEXT));
+
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.calledOnce(reconnecting);
+
+        // The new stream's opening flushes the queue.
+        await Batches.flush();
+        await timers.tickAsync(59_999);
+
+        assert.equal(Replica.id, "r-page");
+
+        await timers.tickAsync(1);
+
+        assert.equal(Replica.id, "r-next");
+        assert.equal(sent.at(-1), "r-next:1");
+        assert.deepStrictEqual(Batches.pending, []);
+      });
+
+      it("asks for a handshake once per backoff", async () => {
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+        await Batches.flush();
+
+        sinon.assert.calledOnce(reconnecting);
+
+        await timers.tickAsync(60_000);
+
+        sinon.assert.calledTwice(reconnecting);
+        assert.deepStrictEqual(Batches.pending, [batch]);
+      });
+
+      // The stream's opening flushes the queue, with the pair its handshake handed.
+      it("asks for none while one is coming, and switches as soon as it has come", async () => {
+        hasStream.returns(false);
+
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.notCalled(reconnecting);
+
+        Replica.keepFresh(NEXT);
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(sent, ["r-page:1", "r-page:1", "r-next:1"]);
+        assert.deepStrictEqual(Batches.pending, []);
+      });
+
+      it("asks for a handshake where there is no fresh pair", async () => {
+        Replica.keepFresh(NEXT);
+        Replica.takeSpare();
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        assert.isNull(Replica.fresh);
+        sinon.assert.calledOnce(reconnecting);
+      });
+
+      it("switches once per backoff", async () => {
+        Replica.keepFresh(NEXT);
+
+        sendStub.callsFake(async () => numberTaken());
+
+        reconnecting.callsFake(() =>
+          Replica.keepFresh({id: "r-third", token: "statement-third"}),
+        );
+
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+        await Batches.flush();
+
+        assert.equal(Replica.id, "r-next");
+        assert.deepStrictEqual(Batches.pending, [batch]);
+        sinon.assert.calledOnce(reconnecting);
+
+        await timers.tickAsync(60_000);
+
+        assert.equal(Replica.id, "r-third");
+      });
+
+      it("lets a stored batch wait in the store in a tab that has lost it", async () => {
+        Replica.keepFresh(NEXT);
+        Durability.noteStoredReplica(PAGE);
+
+        Batches.adopt([
+          {
+            actorUserId: null,
+            landed: [],
+            seq: 3,
+            writes: [creating("t1", "stored")],
+          },
+        ]);
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(sent, ["r-page:3"]);
+        assert.deepStrictEqual(Batches.pending, []);
+        assert.deepStrictEqual(Batches.rejected, []);
+        sinon.assert.notCalled(forgetting);
+        sinon.assert.notCalled(persisting);
+      });
+
+      it("leaves a batch let go of while it was out alone", async () => {
+        Replica.keepFresh(NEXT);
+
+        const batch = sealed(creating("t1", "first"));
+
+        sendStub.callsFake(async () => {
+          Batches.releaseForeign("u2");
+
+          return numberTaken();
+        });
+
+        await Batches.flush();
+
+        sinon.assert.calledOnce(sendStub);
+        sinon.assert.notCalled(persisting);
+        assert.equal(Replica.id, "r-page");
+
+        Batches.releaseForeign(batch.actorUserId);
+
+        assert.deepStrictEqual(Batches.pending, [batch]);
+      });
+
+      // The pair's watermark counts the other load's batches too.
+      describe("a batch landed by the other load's number", () => {
+        it("puts its row in the base once it is answered", async () => {
+          Replica.keepFresh(NEXT);
+          sealed(creating("t1", "first"));
+          Batches.land(1, new Set([`${TODO} t1`]));
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(sent, ["r-page:1", "r-next:1"]);
+          assert.equal(LocalDatabase.getRow(TODO, "t1").title, "first");
+        });
+
+        it("shows its row again while its new send is out", async () => {
+          Replica.keepFresh(NEXT);
+
+          const batch = sealed(creating("t1", "first"));
+
+          Batches.land(1, new Set([`${TODO} t1`]));
+
+          assert.isTrue(batch.isLanded(0));
+
+          let hasLandedWhileOut;
+
+          sendStub.callsFake(async () => {
+            hasLandedWhileOut = batch.isLanded(0);
+
+            return Replica.id === "r-page" ? numberTaken() : confirmed();
+          });
+
+          renderStub.resetHistory();
+
+          await Batches.flush();
+
+          assert.isFalse(hasLandedWhileOut);
+          sinon.assert.called(renderStub);
+        });
+
+        it("takes the marks off the batches behind it too", async () => {
+          Replica.keepFresh(NEXT);
+          sealed(creating("t1", "first"));
+          sealed(creating("t2", "second"));
+          Batches.land(5, new Set([`${TODO} t2`]));
+
+          await Batches.flush();
+
+          assert.equal(LocalDatabase.getRow(TODO, "t2").title, "second");
+        });
+
+        // The old stream can deliver a frame until it is closed.
+        it("takes off a mark made while the new pair is recorded", async () => {
+          Replica.keepFresh(NEXT);
+          sealed(creating("t1", "first"));
+
+          persisting.callsFake(async () => {
+            Batches.land(1, new Set([`${TODO} t1`]));
+          });
+
+          await Batches.flush();
+
+          assert.equal(LocalDatabase.getRow(TODO, "t1").title, "first");
+        });
+
+        // The refused pair's numbers are this tab's own there.
+        it("keeps its marks through a 403", async () => {
+          Replica.keepFresh(NEXT);
+
+          const batch = sealed(creating("t1", "first"));
+
+          Batches.land(1, new Set([`${TODO} t1`]));
+
+          sendStub.resetBehavior();
+          sendStub.onFirstCall().resolves({httpStatus: 403, status: "failed"});
+          sendStub.onSecondCall().resolves(confirmed());
+
+          await Batches.flush();
+
+          assert.isTrue(batch.isLanded(0));
+        });
+      });
+    });
+
     // The pair's twin: a dropped connection says nothing about who this client is, so what it is
     // holding stays. Spending the page's fresh pair on a network blip would leave nothing to
     // answer a real refusal with, and would restart the stream for no reason.

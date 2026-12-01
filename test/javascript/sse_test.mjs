@@ -455,6 +455,35 @@ describe("Sse", () => {
     });
   });
 
+  describe("hasStream()", () => {
+    beforeEach(() => {
+      globalThis.EventSource.CLOSED = 2;
+      stubHandshakeResponse();
+    });
+
+    it("is false before the first handshake answers", () => {
+      Sse.connect();
+
+      assert.isFalse(Sse.hasStream());
+    });
+
+    it("is true once a handshake opened a stream", async () => {
+      mockEventSource.readyState = 0;
+
+      await Sse.connect();
+
+      assert.isTrue(Sse.hasStream());
+    });
+
+    it("is false once the stream is closed", async () => {
+      mockEventSource.readyState = 2;
+
+      await Sse.connect();
+
+      assert.isFalse(Sse.hasStream());
+    });
+  });
+
   describe("reconnect()", () => {
     // Answered late, it would close the stream the restart opened and open one of its own.
     it("drops a handshake already in flight", async () => {
