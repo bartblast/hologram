@@ -240,6 +240,40 @@ defmodule Hologram.Entity.Validator do
   end
 
   @doc """
+  Returns the most bytes each string may hold in a unique index over columns of the given types,
+  or nil when none of them is a string. A type is an attribute type, or :reference for a to-one.
+
+  A string alone in its index has the whole of a btree entry. The strings of a compound key share
+  one: what the key's other columns take is set aside, and the strings split the rest evenly, so
+  the bound is about one string's length whatever the other columns hold. The split is
+  conservative - an entry may fit past it - because a rule a developer can hold has to be about
+  one value's length alone.
+
+  WARNING: every replay of a migration history judges its constant backfills through this, and an
+  applied file can't be edited. Lowering a bound refuses files that already passed, so the
+  boundaries are pinned in Hologram.Migration.Value.CheckTest.
+  """
+  @spec key_string_max_bytes(nonempty_list(atom)) :: pos_integer | nil
+  def key_string_max_bytes([:string]), do: @unique_string_max_bytes
+
+  def key_string_max_bytes(types) do
+    {strings, others} = Enum.split_with(types, &(&1 == :string))
+
+    if strings != [] do
+      string_count = length(strings)
+
+      other_bytes =
+        others
+        |> Enum.map(&Map.fetch!(@unique_key_column_bytes, &1))
+        |> Enum.sum()
+
+      overhead_bytes = string_count * @unique_key_string_overhead_bytes
+
+      div(@unique_string_max_bytes - other_bytes - overhead_bytes, string_count)
+    end
+  end
+
+  @doc """
   Returns what the given violation reason requires of a value, as an error message says it.
   """
   @spec requirement_description({atom, any}) :: String.t()
@@ -304,12 +338,9 @@ defmodule Hologram.Entity.Validator do
   unique index over it can carry the value, by attribute name. A string no unique index holds
   is absent.
 
-  A `unique: true` string has the whole of a btree entry. The strings of a key declared with
-  unique share one: what the key's other columns take is set aside, and the strings split the
-  rest evenly, so each bound is about the attribute's own length whatever the other fields
-  hold. A string under several unique indexes takes the smallest of its bounds. The split is
-  conservative - an entry may fit past it - because a rule a developer can hold has to be
-  about one value's length alone.
+  A `unique: true` string has the whole of a btree entry, and the strings of a key declared with
+  unique share one (see `key_string_max_bytes/1`). A string under several unique indexes takes
+  the smallest of its bounds.
   """
   @spec unique_string_max_bytes(module) :: %{atom => pos_integer}
   def unique_string_max_bytes(entity_type) do
@@ -322,9 +353,8 @@ defmodule Hologram.Entity.Validator do
   `unique_string_max_bytes/1`). Takes them as data for a model at a point in a migration's
   history, which has no compiled module to ask.
 
-  WARNING: every replay of a migration history judges its constant backfills through this, and an
-  applied file can't be edited. Lowering a bound refuses files that already passed, so the
-  boundaries are pinned in Hologram.Migration.Value.CheckTest.
+  WARNING: every replay of a migration history judges its constant backfills through this (see
+  `key_string_max_bytes/1`), so a bound must never get lower.
   """
   @spec unique_string_max_bytes(list({atom, atom, keyword}), list(list(atom))) ::
           %{atom => pos_integer}
@@ -333,7 +363,7 @@ defmodule Hologram.Entity.Validator do
 
     own_bounds =
       for {name, :string, opts} <- attributes, Keyword.get(opts, :unique) == true, into: %{} do
-        {name, @unique_string_max_bytes}
+        {name, key_string_max_bytes([:string])}
       end
 
     Enum.reduce(uniques, own_bounds, fn fields, bounds ->
@@ -1137,19 +1167,11 @@ defmodule Hologram.Entity.Validator do
   # The share of one btree entry each string of the given key may fill, by name - empty for a
   # key over no string.
   defp key_string_bounds(fields, types) do
-    {strings, others} = Enum.split_with(fields, &(types[&1] == :string))
+    # A field that is no attribute is a to-one
+    key_types = Enum.map(fields, &Map.get(types, &1, :reference))
+    max_bytes = key_string_max_bytes(key_types)
 
-    other_bytes =
-      others
-      |> Enum.map(&Map.fetch!(@unique_key_column_bytes, Map.get(types, &1, :reference)))
-      |> Enum.sum()
-
-    string_count = length(strings)
-    overhead_bytes = string_count * @unique_key_string_overhead_bytes
-
-    Map.new(strings, fn name ->
-      {name, div(@unique_string_max_bytes - other_bytes - overhead_bytes, string_count)}
-    end)
+    for {name, :string} <- Enum.zip(fields, key_types), into: %{}, do: {name, max_bytes}
   end
 
   defp length_errors(name, value, opts) do

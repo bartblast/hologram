@@ -33,7 +33,11 @@ defmodule Hologram.Migration.Value do
 
   @type set :: {:relationship, list(atom)} | {:referencing, module, atom}
 
-  @type t :: %__MODULE__{args: list(atom), term: expression}
+  # A create backfill makes a row of a to-one's target for each row, its members given by name and
+  # read on the row, and points the row at it. It's only ever the whole backfill.
+  @type create :: {:create, list({atom, expression})}
+
+  @type t :: %__MODULE__{args: list(atom), term: expression | create}
 
   # How a fn body reads, before the module's own functions are known.
   @type fn_reading :: %{
@@ -59,12 +63,26 @@ defmodule Hologram.Migration.Value do
   @typep scope :: %{args: list(atom), env: Macro.Env.t(), in_fn: boolean}
 
   @type fill :: %{
-          backfill: {:constant, any} | {:computed, %{term: Resolver.resolved(), type: any}},
-          entity: module,
+          optional(:create) => created_rows,
+          required(:backfill) =>
+            {:constant, any} | {:computed, %{term: Resolver.resolved(), type: any}},
+          required(:entity) => module,
+          required(:kind) => :attribute | :relationship,
+          required(:line) => pos_integer,
+          required(:member) => atom,
+          required(:nulls_only) => boolean
+        }
+
+  # What the rows of a create backfill hold: the members it gives, in the order written, then the
+  # ones it leaves out that declare a default. With skip_nil, a row whose every given value is nil
+  # creates none.
+  @type created_rows :: %{columns: list(created_column), skip_nil: boolean, target: module}
+
+  @type created_column :: %{
+          given: boolean,
           kind: :attribute | :relationship,
-          line: pos_integer,
-          member: atom,
-          nulls_only: boolean
+          member: tuple,
+          value: %{term: Resolver.resolved(), type: Resolver.type()}
         }
 
   # The largest position `at` takes: it's rendered into the statement as a literal.
@@ -111,6 +129,19 @@ defmodule Hologram.Migration.Value do
     case op_backfills(op) do
       [backfill | _rest] -> {:ok, backfill}
       [] -> :error
+    end
+  end
+
+  @doc """
+  Returns what the given op fills, as `fills/2` does and with the model right before the op, but a
+  create backfill too, with the rows it makes under :create. Returns nil for an op carrying no
+  backfill.
+  """
+  @spec fill(%{atom => any}, %{atom => any}) :: fill | nil
+  def fill(op, model) do
+    case fetch_backfill(op) do
+      {:ok, backfill} -> build_fill(backfill, op, model, Model.fold_op(model, op))
+      :error -> nil
     end
   end
 
@@ -179,8 +210,13 @@ defmodule Hologram.Migration.Value do
   computed, a computed one resolved against the model right before its op. An entry fills only the
   rows holding nil when its op turns a member required.
 
-  This is the one reading of a file's backfills, for the fold, the renderer and anything running
-  them on a single row.
+  A create backfill is left out, which translating old queued writes rests on: it makes rows of
+  another type, and running a backfill on a single row can't make any. A file moving attributes
+  with one reads here as deleting them, so what an old write holds for them is reported, not
+  carried over. A backfill reading through a link a create backfill makes stays, and finds no row
+  there for an old write. `fill/2` reads a create backfill for the renderer.
+
+  This is the one reading of a file's backfills, for anything running them on a single row.
   """
   @spec fills(list(%{atom => any}), %{atom => any}) :: list(fill)
   def fills(ops, pre_model) do
@@ -343,8 +379,13 @@ defmodule Hologram.Migration.Value do
   it stays the caller's code, evaluated where the op's other arguments are. A `fn` is read by
   `read_fn/2` instead.
 
+  The whole value can also be `create(k: v, ...)`, which makes a row of a to-one's target from
+  each row: each key a member of the target, each value an expression in the words. `create` is
+  no word, so it's read only there, never nested in a word or in another `create`.
+
   Raises Hologram.CompileError, located at the offending node, on a capture, a call that is no
-  word, a word given the wrong arguments, and a value of the surrounding code left unpinned.
+  word, a word given the wrong arguments, a `create` that isn't the whole value or isn't given a
+  keyword list naming each member once, and a value of the surrounding code left unpinned.
   """
   @spec lower(Macro.t(), Macro.Env.t()) :: Macro.t()
   def lower({:^, _meta, [expr]}, _env), do: expr
@@ -352,10 +393,12 @@ defmodule Hologram.Migration.Value do
   def lower({:&, _meta, _args} = ast, env), do: refuse_capture(ast, bare_scope(env))
 
   def lower(ast, env) do
-    if constant?(ast) do
-      ast
-    else
-      value_ast(expression(ast, bare_scope(env)), [])
+    scope = bare_scope(env)
+
+    cond do
+      constant?(ast) -> ast
+      match?({:create, _meta, args} when is_list(args), unpipe(ast, scope)) -> create(ast, scope)
+      true -> value_ast(expression(ast, scope), [])
     end
   end
 
@@ -504,6 +547,25 @@ defmodule Hologram.Migration.Value do
 
   defp bare_scope(env), do: %{args: [], env: env, in_fn: false}
 
+  defp build_fill(backfill, op, model, next_model) do
+    {kind, member} = fill_member(op, next_model)
+
+    put_created_rows(
+      %{
+        backfill: resolved_backfill(backfill, op, kind, member, model),
+        entity: op.entity,
+        kind: kind,
+        line: op.line,
+        member: op.name,
+        nulls_only: op.op in [:change_attribute, :change_relationship]
+      },
+      backfill,
+      op,
+      member,
+      model
+    )
+  end
+
   # The outermost call, the stage Kernel's pipe passes its left side to. The migration's own pipe
   # is a call of its own.
   defp call_shape({:|>, _meta, [_left, {name, _call_meta, args}]} = pipe, env)
@@ -552,6 +614,62 @@ defmodule Hologram.Migration.Value do
   defp constant?({:__aliases__, _meta, [head | _rest]}), do: is_atom(head)
 
   defp constant?(ast), do: is_atom(ast) or is_number(ast) or is_binary(ast)
+
+  defp create(ast, scope) do
+    {:create, _meta, args} = call = unpipe(ast, scope)
+
+    pairs =
+      case args do
+        [[_first | _rest] = pairs] -> if Enum.all?(pairs, &pair?/1), do: pairs
+        _args -> nil
+      end
+
+    if pairs == nil do
+      compile_error!(
+        "create takes the target's members as a keyword list, like " <>
+          "create(street: street, city: city), got: #{Macro.to_string(call)}",
+        call,
+        scope
+      )
+    end
+
+    keys = Enum.map(pairs, &elem(&1, 0))
+
+    case keys -- Enum.uniq(keys) do
+      [] ->
+        :ok
+
+      [key | _rest] ->
+        compile_error!(
+          "create names #{key} more than once, got: #{Macro.to_string(call)}",
+          call,
+          scope
+        )
+    end
+
+    value_ast({:create, Enum.map(pairs, &create_pair(&1, call, scope))}, [])
+  end
+
+  defp create_pair({key, nil}, call, scope) do
+    compile_error!(
+      "create takes no nil for a member, got: #{key}: nil - leave #{key} out, and it gets its " <>
+        "declared default, or nil when it has none",
+      call,
+      scope
+    )
+  end
+
+  defp create_pair({key, value}, _call, scope), do: {key, expression(value, scope)}
+
+  defp created_column({name, value}, given, entry) do
+    {kind, member} =
+      case List.keyfind(entry.attributes, name, 0) do
+        nil -> {:relationship, List.keyfind(entry.relationships, name, 0)}
+        attribute -> {:attribute, attribute}
+      end
+
+    %{given: given, kind: kind, member: member, value: value}
+  end
 
   # A word imported from Hologram.Query is still the word, and the call check refuses the import.
   defp elixir_imports(env, {name, _arity} = call) do
@@ -604,6 +722,19 @@ defmodule Hologram.Migration.Value do
 
   defp expression({:<>, _meta, [_left, _right]} = ast, scope) do
     {:concat, operands(ast, scope)}
+  end
+
+  defp expression({:create, _meta, args} = ast, %{in_fn: true} = scope) when is_list(args) do
+    refuse_create_in_fn(ast, scope)
+  end
+
+  defp expression({:create, _meta, args} = ast, scope) when is_list(args) do
+    compile_error!(
+      "create is the whole backfill, never part of another value, got: " <>
+        "#{Macro.to_string(ast)} - write backfill: create(...)",
+      ast,
+      scope
+    )
   end
 
   defp expression({:at, _meta, [list, position]}, scope) do
@@ -1071,26 +1202,33 @@ defmodule Hologram.Migration.Value do
   end
 
   defp prepend_fill(acc, op, model, next_model) do
-    case op_backfills(op) do
-      [] ->
-        acc
-
-      [backfill | _rest] ->
-        {kind, member} = fill_member(op, next_model)
-
-        [
-          %{
-            backfill: resolved_backfill(backfill, op, kind, member, model),
-            entity: op.entity,
-            kind: kind,
-            line: op.line,
-            member: op.name,
-            nulls_only: op.op in [:change_attribute, :change_relationship]
-          }
-          | acc
-        ]
+    case fetch_backfill(op) do
+      {:ok, %__MODULE__{term: {:create, _pairs}}} -> acc
+      {:ok, backfill} -> [build_fill(backfill, op, model, next_model) | acc]
+      :error -> acc
     end
   end
+
+  defp put_created_rows(fill, %__MODULE__{term: {:create, _pairs}}, op, member, model) do
+    %{backfill: {:computed, %{term: {:create, given}}}} = fill
+    {_name, target, opts} = member
+    entry = Map.fetch!(model.entities, target)
+
+    defaults =
+      Resolver.create_defaults!(given, model, op.entity, fill_target(fill.kind, member, op))
+
+    columns =
+      Enum.map(given, &created_column(&1, true, entry)) ++
+        Enum.map(defaults, &created_column(&1, false, entry))
+
+    Map.put(fill, :create, %{
+      columns: columns,
+      skip_nil: opts[:optional] == true,
+      target: target
+    })
+  end
+
+  defp put_created_rows(fill, _backfill, _op, _member, _model), do: fill
 
   # Whether a quote with the given args unquotes its body: true or false as its options spell it,
   # or :unknown when only the compiler can read them, like an attribute. With separate options,
@@ -1259,6 +1397,17 @@ defmodule Hologram.Migration.Value do
     compile_error!(
       "a backfill fn reads the row, got: #{Macro.to_string(ast)} - for one value for every " <>
         "row, write it without the fn, like backfill: ^@default",
+      ast,
+      scope
+    )
+  end
+
+  @spec refuse_create_in_fn(Macro.t(), scope) :: no_return
+  defp refuse_create_in_fn(ast, scope) do
+    compile_error!(
+      "create is written bare as the whole backfill, never in a fn, got: " <>
+        "#{Macro.to_string(ast)} - its values read the row's fields by name, so write " <>
+        "backfill: create(...)",
       ast,
       scope
     )
@@ -1461,6 +1610,13 @@ defmodule Hologram.Migration.Value do
   defp settle_elixir!(reading, module) do
     scope = %{args: reading.args, env: reading.env, in_fn: true}
 
+    # create is no word, so a body made of it reads as Elixir, calling a create/1 the module may
+    # define or import.
+    if call_shape(reading.body, reading.env) == {:create, 1} and
+         not call_taken?({:create, 1}, reading, module) do
+      refuse_create_in_fn(reading.body, scope)
+    end
+
     if not reads_argument?(reading.body, reading.args, reading.env) do
       refuse_constant_fn(reading.body, scope)
     end
@@ -1562,13 +1718,20 @@ defmodule Hologram.Migration.Value do
   defp unpiped_call(node, _env), do: node
 
   # The resolver checks a value's args, and a function term runs on its own, so they must agree.
+  # A create is only ever bare, which takes none.
   defp function_args_match?({:function, _module, _function, term_args}, args),
     do: term_args == args
+
+  defp function_args_match?({:create, _pairs}, args), do: args == []
 
   defp function_args_match?(_term, _args), do: true
 
   defp valid_args?(args),
     do: is_list(args) and not List.improper?(args) and Enum.all?(args, &is_atom/1)
+
+  defp valid_create_pair?({key, term}) when is_atom(key), do: valid_term?(term)
+
+  defp valid_create_pair?(_pair), do: false
 
   defp valid_list?(list, min_length) do
     is_list(list) and not List.improper?(list) and length(list) >= min_length
@@ -1617,6 +1780,11 @@ defmodule Hologram.Migration.Value do
     module != nil and function_module == module and args != [] and
       {module, function, args} in backfill_functions and
       function_exported?(module, function, length(args))
+  end
+
+  defp valid_top_term?({:create, pairs}, _module, _backfill_functions) do
+    valid_list?(pairs, 1) and Enum.all?(pairs, &valid_create_pair?/1) and
+      length(Enum.uniq_by(pairs, &elem(&1, 0))) == length(pairs)
   end
 
   defp valid_top_term?(term, _module, _backfill_functions), do: valid_term?(term)
