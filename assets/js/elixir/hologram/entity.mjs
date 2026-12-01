@@ -85,6 +85,8 @@ function buildStruct(entityType, entry, pairs) {
     data.push([Type.atom(name), attributeValue(entry, given, name)]);
   }
 
+  data.push(...Model.absentActor(entry));
+
   for (const [name, relationship] of Object.entries(entry.relationships)) {
     if (!relationship.toMany) {
       const referenceField = referenceFieldName(name);

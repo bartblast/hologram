@@ -120,10 +120,12 @@ const Elixir_Hologram_Job = {
   "create/3": (jobType, values, opts) =>
     createEntity(build(jobType, values, opts), validateJobType(jobType)),
 
-  // Sorted, the way every job type's are - the acting user at the enqueue, who the job runs as, how
-  // many runs have started, the failure record, when the job is next due, and the status.
+  // Sorted, the way every job type's are - the acting user at the enqueue and the reference to that
+  // user, who the job runs as, how many runs have started, the failure record, when the job is next
+  // due, and the status.
   "framework_field_names/0": () =>
     Type.list([
+      Type.atom("actor"),
       Type.atom("actor_id"),
       Type.atom("actor_kind"),
       Type.atom("attempt"),

@@ -609,6 +609,20 @@ defmodule Hologram.Mutation.EnvelopeTest do
                 ~s[write 0: "scheduled_at" is not a field of Hologram.Test.Fixtures.Job.Module1 a client can write]}
     end
 
+    test "refuses a job's actor as a field, by its relationship name and by its reference" do
+      for field <- ["actor", "actor_id"] do
+        for entry <- [
+              create(JobModule1, %{field => nil}),
+              create(JobModule1, %{field => @id}),
+              update(JobModule1, %{field => nil})
+            ] do
+          assert parse(raw([entry])) ==
+                   {:error,
+                    ~s[write 0: "#{field}" is not a field of Hologram.Test.Fixtures.Job.Module1 a client can write]}
+        end
+      end
+    end
+
     test "refuses a job's actor kind as a field" do
       entry = create(JobModule1, %{"actor_kind" => "server"})
 

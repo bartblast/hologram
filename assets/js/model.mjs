@@ -96,6 +96,22 @@ export default class Model {
     `^${Model.#YEAR}-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d+))?Z$`,
   );
 
+  // The struct fields of a job's actor where the build baked no such relationship, its app having no
+  // user entity type for it to point at - the server's struct has them either way.
+  static absentActor(entry) {
+    if (
+      !entry.frameworkFields.includes("actor") ||
+      Object.hasOwn(entry.relationships, "actor")
+    ) {
+      return [];
+    }
+
+    return [
+      [Type.atom("actor_id"), Type.nil()],
+      [Type.atom("actor"), Model.notIncluded("actor")],
+    ];
+  }
+
   // Every relationship of a row is absent from the row itself: a to-many lives in the
   // relationship facts and a to-one behind the reference field, so both are assembled by whoever
   // reads them and handed over here. What no reader asked for stays unasked-for rather than
@@ -114,6 +130,8 @@ export default class Model {
         Model.#boxAttribute(entry, name, attributeType, row),
       ]);
     }
+
+    data.push(...Model.absentActor(entry));
 
     for (const [name, relationship] of Object.entries(entry.relationships)) {
       if (!relationship.toMany) {

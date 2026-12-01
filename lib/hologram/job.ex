@@ -82,11 +82,15 @@ defmodule Hologram.Job do
 
   Every job also carries what the framework records about it, readable like any attribute and the
   framework's alone to write: `status`, `attempt` (how many runs have started), `scheduled_at`
-  (when it is next due), `error` (server-only), `actor_kind` and `actor_id`. The names are taken, so
-  a job type can't declare its own attribute under one of them.
+  (when it is next due), `error` (server-only), `actor_kind` and `actor`, a relationship to the
+  app's user entity whose reference is `actor_id`. The names are taken, so a job type can't declare
+  its own attribute or relationship under one of them.
 
-  `actor_kind` says who the job runs as: `:user` for the user in `actor_id`, `:visitor` for a
-  signed-out visitor, or `:server` for the server. `actor_id` is nil for the last two.
+  `actor_kind` says who the job runs as: `:user` for the user in `actor`, `:visitor` for a
+  signed-out visitor, or `:server` for the server. There is no `actor` for the last two.
+
+  `actor` needs a user entity type to point at. In an app with none, `actor_id` is nil, `actor`
+  isn't included, no query or rule can name either, and a session's job runs as a visitor.
 
   Each node runs up to 10 jobs of a type at once. A job type that should run fewer at once, or
   more, says so in its use line, with the number written out:
@@ -148,12 +152,18 @@ defmodule Hologram.Job do
 
       @before_compile Hologram.Job
 
-      # The attributes every job carries and only the framework sets, declared as ordinary
-      # attributes so that storage, the mapping, migrations, revisions, the wire and policies
-      # treat them as they treat any attribute - and guarded from being set by anything else:
-      # Entity.new/2 refuses them, the wire refuses them from a client, and the enqueue stamps
-      # who the job runs as from the ambient context and the due time from the node's clock.
-      attribute :actor_id, :id, optional: true
+      # The fields every job carries and only the framework sets, declared as ordinary attributes
+      # and an ordinary relationship so that storage, the mapping, migrations, revisions, the wire
+      # and policies treat them as they treat any other - and guarded from being set by anything
+      # else: Entity.new/2 refuses them, the wire refuses them from a client, and the enqueue
+      # stamps who the job runs as from the ambient context and the due time from the node's clock.
+      #
+      # The actor's target is the app's user entity type, which isn't known here: that type may
+      # declare an inverse over this one. So the declaration holds a placeholder, which
+      # __relationships__/0 fills in at run time (see Entity.resolve_relationships/2), and goes
+      # straight into the accumulator, as relationship/3 takes only modules.
+      @__relationships__ {:actor, :user_entity, [optional: true]}
+
       attribute :actor_kind, :enum, values: [:user, :visitor, :server], default: :visitor
       attribute :attempt, :integer, default: 0
       attribute :error, :string, optional: true, server_only: true
@@ -227,24 +237,25 @@ defmodule Hologram.Job do
   short is tried again, up to the job type's max_attempts/1. A transaction that rolls back leaves
   no job, so nothing runs.
 
-  The create settles who the job runs as, recorded in its actor_kind and actor_id:
+  The create settles who the job runs as, recorded in its actor_kind and actor:
 
     * a signed-in user's job runs as that user, with or without a trust claim
     * a signed-out visitor's job runs as an anonymous session, judged by the rules, and so does one
-      from a user id no user entity can have, like an app's own serial id
+      from a user id no user entity can have, like an app's own serial id, and any session's in an
+      app with no user entity type
     * a job created outside a session, like in a seed, a Mix task, a console or an app's own plug or
       controller, runs as the server, and so does a trust claim with no user to record
 
   Returns {:ok, job} with the written job, or {:error, violations} naming each attribute or
   reference that broke its declaration - the same answers, and the same checks, as writing any
-  other row.
+  other row. A signed-in user whose own row is gone is a violation of `actor_id`.
 
   In a session, signed in or not, the write is evaluated for :create. The :trust option claims the
   server's own authority instead, which is what a webhook, a seed or a job enqueuing another job
   does. It is the only option.
 
   Raises Hologram.MisuseError for a module that is not a job type, for an unknown option, for a
-  value of an attribute the framework sets, and for `%Hologram.Entity.ServerOnly{}` in a declared
+  value of a field the framework sets, and for `%Hologram.Entity.ServerOnly{}` in a declared
   attribute that isn't server-only or in a to-one reference field. Raises
   Hologram.AccessDeniedError in a session when the job type declares no allow lines, since no rule
   can then grant the write, unless the call claims trust: true.
@@ -307,12 +318,27 @@ defmodule Hologram.Job do
   @spec timeout(module) :: pos_integer
   def timeout(job_type), do: job_type.__job_timeout__()
 
+  @doc false
+  @spec framework_attribute_names() :: list(atom)
+  # The framework's fields that are attributes, sorted - the ones a job type of any model has,
+  # whether or not the model has a user entity type for the actor to point at.
+  def framework_attribute_names do
+    [:actor_kind, :attempt, :error, :scheduled_at, :status]
+  end
+
   @doc """
-  Returns the names of the fields every job type carries and only the framework sets, sorted: the acting user at the enqueue, who the job runs as, how many runs have started, the failure record, when the job is next due, and the status.
+  Returns the names of the fields every job type carries and only the framework sets, sorted: the acting user at the enqueue and the reference to that user, who the job runs as, how many runs have started, the failure record, when the job is next due, and the status.
   """
   @spec framework_field_names() :: list(atom)
   def framework_field_names do
-    [:actor_id, :actor_kind, :attempt, :error, :scheduled_at, :status]
+    [:actor, :actor_id, :actor_kind, :attempt, :error, :scheduled_at, :status]
+  end
+
+  @doc false
+  @spec framework_field_update_message(module, atom) :: String.t()
+  # What a change of a job's framework field is refused with, where it is written or at the update.
+  def framework_field_update_message(job_type, name) do
+    "#{inspect(name)} of #{inspect(job_type)} is set by the framework - an update can't change it"
   end
 
   defp apply_claim(job, :none), do: job

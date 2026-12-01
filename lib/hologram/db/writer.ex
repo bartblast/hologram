@@ -35,6 +35,7 @@ defmodule Hologram.DB.Writer do
   alias Hologram.DB.EntityOperations
   alias Hologram.Entity
   alias Hologram.Entity.Metadata
+  alias Hologram.Entity.Model
   alias Hologram.Entity.Validator
   alias Hologram.Job
   alias Hologram.MisuseError
@@ -173,11 +174,14 @@ defmodule Hologram.DB.Writer do
   @spec update(module, String.t(), map | keyword) ::
           :ok | {:error, %{atom => list(atom | {atom, any})}}
   def update(entity_type, id, changes) do
+    # Before the names are judged, which calls a job's framework field unknown when the model gives
+    # it no column.
+    refuse_framework_fields!(entity_type, change_names(changes))
+
     EntityOperations.validate_update!(entity_type, changes)
 
-    names = Enum.map(changes, fn {name, _value} -> name end)
+    names = change_names(changes)
 
-    refuse_framework_fields!(entity_type, names)
     refuse_server_only_placeholder!(entity_type, Map.new(changes))
 
     authority = Authority.resolve(nil)
@@ -388,6 +392,10 @@ defmodule Hologram.DB.Writer do
     Enum.uniq(attribute_fields ++ relationship_fields)
   end
 
+  # The names the given changes set - the entries that aren't pairs are left for the checks that
+  # refuse them.
+  defp change_names(changes), do: for({name, _value} <- changes, do: name)
+
   # Asked with :held, as an operation is, so what the answer rests on stays as read until the write
   # commits. A refusal names every field no rule lets the acting user change.
   defp check_fields!(row, fields, change) do
@@ -516,9 +524,7 @@ defmodule Hologram.DB.Writer do
       end
 
     if framework_name do
-      raise MisuseError,
-        message:
-          "#{inspect(framework_name)} of #{inspect(entity_type)} is set by the framework - an update can't change it"
+      raise MisuseError, message: Job.framework_field_update_message(entity_type, framework_name)
     end
 
     :ok
@@ -539,20 +545,19 @@ defmodule Hologram.DB.Writer do
     :ok
   end
 
-  # Only code the server trusts runs a job as the server: code outside a session, or a trust claim
-  # with no user to record. A client's write never does, and a job with no user that isn't the
+  # Asked of a job with no user to record. Only code the server trusts runs a job as the server: code
+  # outside a session, or a trust claim. A client's write never does, and a job with no user that isn't the
   # server's runs as an anonymous session, so anything unforeseen fails closed.
   defp run_as_server?(%{__meta__: %Metadata{claim: :client}}), do: false
 
-  defp run_as_server?(%{__meta__: %Metadata{claim: :trust}}) do
-    Context.actor_entity_id() == nil
-  end
+  defp run_as_server?(%{__meta__: %Metadata{claim: :trust}}), do: true
 
   defp run_as_server?(_entity), do: not Context.session?()
 
   # A job records who enqueued it, and that is a fact of the write rather than of the struct: the
   # ambient actor as a user entity's id at the moment it is written, nobody on the trusted tier or
-  # for an actor no user entity can be, and whether it runs as that user, a visitor or the server.
+  # for an actor no user entity can be, which is any actor in an app with no user entity type, and
+  # whether it runs as that user, a visitor or the server.
   # Stamped before the claim is evaluated, so a policy naming either field judges the value the row
   # will hold - and stamped over whatever the struct carries, the way the executor stamps the
   # timestamps.
@@ -561,7 +566,7 @@ defmodule Hologram.DB.Writer do
   # likes, and the queue is ordered by this time, so a job it wrote must not be able to jump it.
   defp stamp_job(entity) do
     if Reflection.job?(entity.__struct__) do
-      actor_id = Context.actor_entity_id()
+      actor_id = if Model.user_entity(), do: Context.actor_entity_id()
 
       %{
         entity

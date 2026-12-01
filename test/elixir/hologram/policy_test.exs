@@ -1084,8 +1084,23 @@ defmodule Hologram.PolicyTest do
       assert update_fields(UpdateFieldsFixture) == [:parent, :tags, :topic]
     end
 
-    test "leaves out a job type's framework-owned attributes" do
+    test "leaves out a job type's framework-owned fields" do
       assert update_fields(Hologram.Test.Fixtures.Job.Module1) == []
+    end
+
+    test "keeps the fields a job type declares itself" do
+      defmodule UpdateFieldsJobFixture do
+        use Hologram.Job
+
+        attribute :topic, :string
+
+        relationship :parent, Hologram.Test.Fixtures.Entity.Module1, optional: true
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      assert update_fields(UpdateFieldsJobFixture) == [:parent, :topic]
     end
   end
 

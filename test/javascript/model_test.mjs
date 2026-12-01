@@ -24,6 +24,17 @@ describe("Model", () => {
   const PROJECT = "MyApp.Project";
   const TASK = "MyApp.Task";
 
+  // Bakes the job type the way a build with no user entity type does.
+  const declareAbsentActor = () => {
+    const entry = globalThis.Hologram.sync.model[NOTIFY];
+
+    delete entry.attributes.actor_id;
+
+    entry.frameworkFields = ["actor", ...entry.frameworkFields];
+
+    Model.reset();
+  };
+
   // Gives the job type a relationship the framework sets, beside one of the app's own.
   const declareActorRelationship = () => {
     const entry = globalThis.Hologram.sync.model[NOTIFY];
@@ -710,6 +721,47 @@ describe("Model", () => {
       const boxed = Model.box(TASK, row(), {tags: tags});
 
       assert.deepEqual(field(boxed, "tags"), tags);
+    });
+
+    it("boxes a job's actor as any to-one", () => {
+      declareActorRelationship();
+
+      const actor = Type.map([[Type.atom("id"), Type.bitstring("u1")]]);
+      const boxed = Model.box(NOTIFY, {id: "n1", actor_id: "u1"}, {actor});
+
+      assert.deepEqual(field(boxed, "actor_id"), Type.bitstring("u1"));
+      assert.deepEqual(field(boxed, "actor"), actor);
+    });
+
+    // The server's struct has both fields either way.
+    it("boxes a job's actor in a model with no user entity type", () => {
+      declareAbsentActor();
+
+      const boxed = Model.box(NOTIFY, {id: "n1"});
+
+      assert.deepEqual(field(boxed, "actor_id"), Type.nil());
+      assert.deepEqual(field(boxed, "actor"), Model.notIncluded("actor"));
+    });
+  });
+
+  describe("absentActor()", () => {
+    it("answers the actor's fields for a job with no actor relationship", () => {
+      declareAbsentActor();
+
+      assert.deepEqual(Model.absentActor(Model.entry(NOTIFY)), [
+        [Type.atom("actor_id"), Type.nil()],
+        [Type.atom("actor"), Model.notIncluded("actor")],
+      ]);
+    });
+
+    it("answers no fields for a job with the actor relationship", () => {
+      declareActorRelationship();
+
+      assert.deepEqual(Model.absentActor(Model.entry(NOTIFY)), []);
+    });
+
+    it("answers no fields for a type that is no job", () => {
+      assert.deepEqual(Model.absentActor(Model.entry(TASK)), []);
     });
   });
 

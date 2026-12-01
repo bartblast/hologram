@@ -596,12 +596,19 @@ defmodule Hologram.Mutation.TranslationTest do
   @job_label "Hologram.Test.Fixtures.Job.Module1"
 
   @job_attributes [
-    %{op: :add_attribute, entity: @job, name: :actor_id, type: :id, opts: [optional: true]},
     %{op: :add_attribute, entity: @job, name: :actor_kind, type: :string, opts: []},
     %{op: :add_attribute, entity: @job, name: :attempt, type: :integer, opts: []},
     %{op: :add_attribute, entity: @job, name: :error, type: :string, opts: [server_only: true]},
     %{op: :add_attribute, entity: @job, name: :scheduled_at, type: :datetime, opts: []}
   ]
+
+  @job_actor %{
+    op: :add_relationship,
+    entity: @job,
+    name: :actor,
+    type: Hologram.Test.Fixtures.Entity.Module14,
+    opts: [optional: true]
+  }
 
   @job_status %{op: :add_attribute, entity: @job, name: :status, type: :string, opts: []}
 
@@ -628,6 +635,86 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([write]), steps(@job_attributes, point))
 
     assert left_out == %{"0" => %{"status" => "done"}}
+  end
+
+  test "leaves a job's own actor reference from the batch's point for the parse" do
+    point =
+      Model.fold(Model.empty(), [
+        %{op: :create_entity, entity: @job},
+        @job_actor,
+        @job_status | @job_attributes
+      ])
+
+    write = update(%{"actor_id" => "8"}, type: @job_label)
+
+    assert {:ok, %{"writes" => [^write]}, %{left_out: left_out}} =
+             translate(batch([write]), steps([%{op: :delete_role_grants}], point))
+
+    assert left_out == %{}
+  end
+
+  test "leaves the actor reference of a job with no user entity at the batch's point for the parse" do
+    point =
+      Model.fold(Model.empty(), [
+        %{op: :create_entity, entity: @job},
+        @job_status | @job_attributes
+      ])
+
+    write = update(%{"actor_id" => "8"}, type: @job_label)
+
+    assert {:ok, %{"writes" => [^write]}, %{left_out: left_out}} =
+             translate(batch([write]), steps([@job_actor], point))
+
+    assert left_out == %{}
+  end
+
+  test "leaves out a reference of a type made a job since, which the framework now writes" do
+    point = Model.fold(Model.empty(), [%{op: :create_entity, entity: @job}, @job_actor])
+    write = update(%{"actor_id" => "8"}, type: @job_label)
+
+    assert {:ok, %{"writes" => []}, %{left_out: left_out}} =
+             translate(batch([write]), steps([@job_status | @job_attributes], point))
+
+    assert left_out == %{"0" => %{"actor_id" => "8"}}
+  end
+
+  test "leaves out an attribute under the actor reference's name of a type made a job since" do
+    point =
+      Model.fold(Model.empty(), [
+        %{op: :create_entity, entity: @job},
+        %{op: :add_attribute, entity: @job, name: :actor_id, type: :id, opts: [optional: true]}
+      ])
+
+    ops = [
+      %{op: :delete_attribute, entity: @job, name: :actor_id},
+      @job_actor,
+      @job_status | @job_attributes
+    ]
+
+    write = update(%{"actor_id" => "8"}, type: @job_label)
+
+    assert {:ok, %{"writes" => []}, %{left_out: left_out}} =
+             translate(batch([write]), steps(ops, point))
+
+    assert left_out == %{"0" => %{"actor_id" => "8"}}
+  end
+
+  test "keeps a reference of a job's own" do
+    parent = %{@job_actor | name: :parent}
+
+    point =
+      Model.fold(Model.empty(), [
+        %{op: :create_entity, entity: @job},
+        parent,
+        @job_status | @job_attributes
+      ])
+
+    write = update(%{"parent_id" => "8"}, type: @job_label)
+
+    assert {:ok, %{"writes" => [^write]}, %{left_out: left_out}} =
+             translate(batch([write]), steps([%{op: :delete_role_grants}], point))
+
+    assert left_out == %{}
   end
 
   test "takes the revision of a field the framework now writes out of a delete of a type made a job since" do
@@ -2142,6 +2229,33 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert created["data"] == %{}
     assert info.left_out == %{}
+  end
+
+  test "takes a filled reference the framework writes since" do
+    point = Model.fold(Model.empty(), [%{op: :create_entity, entity: @job}])
+    actor = Map.put(%{@job_actor | opts: [backfill: "9"]}, :line, 1)
+
+    assert {:ok, %{"writes" => [created]}, info} =
+             translate(
+               batch([create(%{}, type: @job_label)]),
+               steps([actor, @job_status | @job_attributes], point)
+             )
+
+    assert created["data"] == %{}
+    assert info.left_out == %{}
+  end
+
+  test "fills a reference of a type made a job since that is the app's own" do
+    point = Model.fold(Model.empty(), [%{op: :create_entity, entity: @job}])
+    parent = Map.put(%{@job_actor | name: :parent, opts: [backfill: "9"]}, :line, 1)
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(
+               batch([create(%{}, type: @job_label)]),
+               steps([parent, @job_status | @job_attributes], point)
+             )
+
+    assert created["data"] == %{"parent_id" => "9"}
   end
 
   test "fills an old update holding no reference whose fill reads a field through it gone since" do

@@ -691,16 +691,19 @@ defmodule Hologram.Mutation.Envelope do
   end
 
   # The fields a client may write: the declared attributes minus the server-only ones, which a
-  # client is never told exist, and the to-one references under their id spelling.
+  # client is never told exist, and the to-one references under their id spelling, without a job's
+  # framework fields.
   defp settable_fields(entity_type) do
     withheld = Entity.server_only_attribute_names(entity_type) ++ framework_owned(entity_type)
 
     attributes =
-      entity_type.__attributes__()
-      |> Enum.reject(fn {name, _type, _opts} -> name in withheld end)
-      |> Map.new(fn {name, type, _opts} -> {Atom.to_string(name), {name, type}} end)
+      Map.new(entity_type.__attributes__(), fn {name, type, _opts} ->
+        {Atom.to_string(name), {name, type}}
+      end)
 
-    Map.merge(attributes, reference_fields(entity_type))
+    attributes
+    |> Map.merge(reference_fields(entity_type))
+    |> Map.reject(fn {_field, {name, _type}} -> name in withheld end)
   end
 
   defp stamp(entry) do

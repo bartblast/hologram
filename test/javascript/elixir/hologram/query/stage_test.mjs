@@ -26,6 +26,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
   const ITEM = "MyApp.Item";
   const LABEL = "MyApp.Label";
   const MESSAGE = "MyApp.Message";
+  const NOTIFY = "MyApp.Jobs.Notify";
   const ORDER = "MyApp.Order";
   const TOPIC = "MyApp.Topic";
   const GADGET = "MyApp.Gadget";
@@ -98,6 +99,32 @@ describe("Elixir_Hologram_Query_Stage", () => {
   // An entity struct as a stage meets one: what a query read, boxed the way every result is.
   const entity = (entityType, row = {}) =>
     Model.box(entityType, {id: "t1", ...row});
+
+  // Adds a job type with the given relationships, baked empty in a model with no user entity type.
+  const declareJob = (relationships) => {
+    globalThis.Hologram.sync.model[NOTIFY] = {
+      attributes: {actor_kind: "enum", id: "id", status: "enum"},
+      constraints: {},
+      defaults: {},
+      enumValues: {
+        actor_kind: ["user", "visitor", "server"],
+        status: ["queued", "running", "done", "failed"],
+      },
+      frameworkFields: [
+        "actor",
+        "actor_id",
+        "actor_kind",
+        "attempt",
+        "error",
+        "scheduled_at",
+        "status",
+      ],
+      relationships,
+      serverOnly: [],
+    };
+
+    Model.reset();
+  };
 
   const edgeOps = (struct) =>
     field(field(struct, "__meta__"), "relationship_ops");
@@ -573,6 +600,28 @@ describe("Elixir_Hologram_Query_Stage", () => {
       );
     });
 
+    it("raises the update refusal on a name the framework sets on a job", () => {
+      for (const relationships of [
+        {actor: {optional: true, toMany: false, type: USER}},
+        {},
+      ]) {
+        declareJob(relationships);
+
+        for (const name of ["actor", "actor_id", "status"]) {
+          assertBoxedError(
+            () =>
+              addRelationship(
+                entity(NOTIFY),
+                Type.atom(name),
+                Type.bitstring("u1"),
+              ),
+            "Hologram.MisuseError",
+            `:${name} of MyApp.Jobs.Notify is set by the framework - an update can't change it`,
+          );
+        }
+      }
+    });
+
     it("raises on a to-one relationship name", () => {
       assertBoxedError(
         () =>
@@ -696,6 +745,28 @@ describe("Elixir_Hologram_Query_Stage", () => {
         "Hologram.MisuseError",
         ":messages is an inverse relationship in MyApp.Label - it reads the labels relationship of MyApp.Message, so record the edge on the MyApp.Message row via delete_relationship(:labels, id)",
       );
+    });
+
+    it("raises the update refusal on a name the framework sets on a job", () => {
+      for (const relationships of [
+        {actor: {optional: true, toMany: false, type: USER}},
+        {},
+      ]) {
+        declareJob(relationships);
+
+        for (const name of ["actor", "actor_id", "status"]) {
+          assertBoxedError(
+            () =>
+              deleteRelationship(
+                entity(NOTIFY),
+                Type.atom(name),
+                Type.bitstring("u1"),
+              ),
+            "Hologram.MisuseError",
+            `:${name} of MyApp.Jobs.Notify is set by the framework - an update can't change it`,
+          );
+        }
+      }
     });
 
     it("raises on a to-one relationship name", () => {
@@ -1282,6 +1353,22 @@ describe("Elixir_Hologram_Query_Stage", () => {
         "Hologram.MisuseError",
         "unknown attribute :nope in MyApp.Project - known attributes: :name, :owner_id",
       );
+    });
+
+    it("raises the update refusal on a job's actor", () => {
+      for (const relationships of [
+        {actor: {optional: true, toMany: false, type: USER}},
+        {},
+      ]) {
+        declareJob(relationships);
+
+        assertBoxedError(
+          () =>
+            putAttribute(entity(NOTIFY), predicates([["actor", Type.nil()]])),
+          "Hologram.MisuseError",
+          ":actor of MyApp.Jobs.Notify is set by the framework - an update can't change it",
+        );
+      }
     });
 
     it("raises when the entity is not an entity struct", () => {

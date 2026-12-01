@@ -2130,6 +2130,17 @@ function validateEdgeRelationshipName(name, entityType, stage) {
     );
   }
 
+  // Before the relationships, so that one the framework sets isn't answered with advice to set its
+  // reference, which the update refuses too.
+  if (
+    named !== null &&
+    Model.entry(entityType).frameworkFields.includes(named)
+  ) {
+    Interpreter.raiseMisuseError(
+      Model.frameworkFieldUpdateMessage(entityType, named),
+    );
+  }
+
   if (named !== null && toOneRelationshipNames(entityType).includes(named)) {
     Interpreter.raiseMisuseError(
       `${spelled} is a to-one relationship in ${entityType} - only to-many relationships hold edges - set its reference via put_attribute(:${named}_id, id)`,

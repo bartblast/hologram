@@ -4,6 +4,7 @@ defmodule Hologram.Migration.DiffTest do
   import Hologram.Migration.Diff
 
   alias Hologram.Entity.Model
+  alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
 
   defp model(entities, roles \\ %{}) do
     entries =
@@ -18,6 +19,17 @@ defmodule Hologram.Migration.DiffTest do
       end)
 
     %{Model.empty() | entities: entries, roles: roles, user_entity: nil}
+  end
+
+  # A model with a job type, whose actor points at the given user entity type.
+  defp job_model(user_entity) do
+    %{
+      MyApp.Account => %{},
+      MyApp.Job => %{relationships: [{:actor, user_entity, [optional: true]}]},
+      MyApp.Member => %{}
+    }
+    |> model()
+    |> Map.put(:user_entity, user_entity)
   end
 
   describe "diff/2" do
@@ -114,6 +126,70 @@ defmodule Hologram.Migration.DiffTest do
       ops = diff(Model.empty(), current).ops
 
       assert List.last(ops) == %{op: :designate_user_entity, entity: MyApp.Account}
+    end
+
+    test "adds a job's actor beside an arriving designation" do
+      replayed = model(%{MyApp.Account => %{}, MyApp.Job => %{}, MyApp.Member => %{}})
+      current = job_model(MyApp.Account)
+
+      assert diff(replayed, current) == %{
+               ops: [
+                 %{
+                   op: :add_relationship,
+                   entity: MyApp.Job,
+                   name: :actor,
+                   type: MyApp.Account,
+                   opts: [optional: true]
+                 },
+                 %{op: :designate_user_entity, entity: MyApp.Account}
+               ],
+               questions: []
+             }
+    end
+
+    test "deletes a job's actor beside a removed designation" do
+      replayed = job_model(MyApp.Account)
+      current = model(%{MyApp.Account => %{}, MyApp.Job => %{}, MyApp.Member => %{}})
+
+      assert %{
+               ops: [%{op: :delete_relationship, entity: MyApp.Job, name: :actor}],
+               questions: [%{kind: :user_entity, from: MyApp.Account, to: nil}]
+             } = diff(replayed, current)
+    end
+
+    test "changes the target of a job's actor beside a moved designation" do
+      replayed = job_model(MyApp.Account)
+      current = job_model(MyApp.Member)
+
+      assert %{
+               ops: [
+                 %{
+                   op: :change_relationship,
+                   entity: MyApp.Job,
+                   name: :actor,
+                   changes: [type: MyApp.Member]
+                 }
+               ],
+               questions: [%{kind: :user_entity, from: MyApp.Account, to: MyApp.Member}]
+             } = diff(replayed, current)
+    end
+
+    test "leaves a job's actor alone when the designated entity type was renamed" do
+      replayed =
+        MyApp.Account
+        |> job_model()
+        |> Model.fold([%{op: :rename_entity, from: MyApp.Account, to: MyApp.User, line: 3}])
+
+      current =
+        %{
+          MyApp.Job => %{relationships: [{:actor, MyApp.User, [optional: true]}]},
+          MyApp.Member => %{},
+          MyApp.User => %{}
+        }
+        |> model()
+        |> Map.put(:user_entity, MyApp.User)
+
+      assert diff(replayed, current) == %{ops: [], questions: []}
     end
 
     test "withholds a removed designation into a question" do
@@ -1139,6 +1215,90 @@ defmodule Hologram.Migration.DiffTest do
       assert question.hints == [{:rename, :name, :title}]
       assert question.deleted == [:name, :priority]
       assert question.added == [:title]
+    end
+
+    test "hints no rename of a job's relationship to the actor" do
+      replayed =
+        model(%{
+          JobModule1 => %{relationships: [{:owner, MyApp.Account, []}]},
+          MyApp.Account => %{}
+        })
+
+      current =
+        %{
+          JobModule1 => %{relationships: [{:actor, MyApp.Account, [optional: true]}]},
+          MyApp.Account => %{}
+        }
+        |> model()
+        |> Map.put(:user_entity, MyApp.Account)
+
+      assert %{questions: [question]} = diff(replayed, current)
+
+      assert question.hints == []
+      assert question.deleted == [:owner]
+      assert question.added == [:actor]
+    end
+
+    test "hints no rename of a job's actor to a relationship" do
+      replayed =
+        %{
+          JobModule1 => %{relationships: [{:actor, MyApp.Account, [optional: true]}]},
+          MyApp.Account => %{}
+        }
+        |> model()
+        |> Map.put(:user_entity, MyApp.Account)
+
+      current =
+        model(%{
+          JobModule1 => %{relationships: [{:owner, MyApp.Account, [optional: true]}]},
+          MyApp.Account => %{}
+        })
+
+      assert %{questions: questions} = diff(replayed, current)
+      assert [question] = Enum.filter(questions, &(&1.kind == :relationships))
+
+      assert question.hints == []
+      assert question.deleted == [:actor]
+      assert question.added == [:owner]
+    end
+
+    test "hints no rename of a job's attribute to a framework one" do
+      replayed = model(%{JobModule1 => %{attributes: [{:failure, :string, []}]}})
+      current = model(%{JobModule1 => %{attributes: [{:error, :string, []}]}})
+
+      assert %{questions: [%{kind: :attributes, hints: []}]} = diff(replayed, current)
+    end
+
+    test "hints a rename of a job's own members beside the actor" do
+      replayed =
+        model(%{
+          JobModule1 => %{relationships: [{:owner, MyApp.Account, [optional: true]}]},
+          MyApp.Account => %{}
+        })
+
+      current =
+        %{
+          JobModule1 => %{
+            relationships: [
+              {:actor, MyApp.Account, [optional: true]},
+              {:author, MyApp.Account, [optional: true]}
+            ]
+          },
+          MyApp.Account => %{}
+        }
+        |> model()
+        |> Map.put(:user_entity, MyApp.Account)
+
+      assert %{questions: [question]} = diff(replayed, current)
+
+      assert question.hints == [{:rename, :owner, :author}]
+    end
+
+    test "hints a rename to a framework field's name in an entity type that is no job" do
+      replayed = model(%{MyApp.Task => %{relationships: [{:owner, MyApp.Task, []}]}})
+      current = model(%{MyApp.Task => %{relationships: [{:actor, MyApp.Task, []}]}})
+
+      assert %{questions: [%{hints: [{:rename, :owner, :actor}]}]} = diff(replayed, current)
     end
 
     test "positions added enum values against the values already in place" do

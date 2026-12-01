@@ -2182,15 +2182,42 @@ defmodule Hologram.DB.WriterTest do
       end
     end
 
-    test "refuses a job's actor in a session" do
+    test "refuses a job's actor, by its relationship name and by its reference, in and out of a session" do
+      job = Job.create!(JobModule1)
+
+      for name <- [:actor, :actor_id] do
+        expected_msg =
+          "#{inspect(name)} of Hologram.Test.Fixtures.Job.Module1 is set by the framework - an update can't change it"
+
+        assert_error MisuseError, expected_msg, fn ->
+          update(JobModule1, job.id, [{name, nil}])
+        end
+
+        assert_error MisuseError, expected_msg, fn ->
+          update(JobModule1, job.id, %{name => Entity.generate_id()})
+        end
+
+        assert_error MisuseError, expected_msg, fn ->
+          as_user(nil, fn -> update(JobModule1, job.id, [{name, nil}]) end)
+        end
+      end
+    end
+
+    test "refuses a framework field before an unknown one" do
       job = Job.create!(JobModule1)
 
       expected_msg =
-        ":actor_id of Hologram.Test.Fixtures.Job.Module1 is set by the framework - an update can't change it"
+        ":actor of Hologram.Test.Fixtures.Job.Module1 is set by the framework - an update can't change it"
 
       assert_error MisuseError, expected_msg, fn ->
-        as_user(nil, fn -> update(JobModule1, job.id, actor_id: nil) end)
+        update(JobModule1, job.id, nope: 1, actor: nil)
       end
+    end
+
+    test "raises for an entry that is no name and value pair" do
+      job = Job.create!(JobModule1)
+
+      assert_raise ArgumentError, fn -> update(JobModule1, job.id, wrap_term([:actor])) end
     end
 
     test "raises for a role grant without an acting user" do

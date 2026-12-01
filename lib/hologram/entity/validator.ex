@@ -1332,7 +1332,7 @@ defmodule Hologram.Entity.Validator do
     do: "#{inspect(field)} is not an attribute or a to-one relationship of #{inspect(module)}"
 
   # The system attributes, and a job's actor and its kind, attempt count, failure record, due time
-  # and status - declared like any attribute, and set by the framework alone: construction refuses
+  # and status - declared like any field, and set by the framework alone: construction refuses
   # them by name, so no write of the app's could ever choose the value a key over one would compare.
   defp unique_framework_field?(module, field) do
     field in @reserved_names or

@@ -405,6 +405,19 @@ defmodule Hologram.Policy.ValidatorTest do
       end
     end
 
+    test "accepts a condition on a job's actor" do
+      defmodule InlinePolicyFixture206 do
+        use Hologram.Job
+
+        allow :read, when: actor_id == user_id()
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      assert validate_model!([InlinePolicyFixture206, Module14], []) == :ok
+    end
+
     test "rejects user_id() in an alternative without a user entity designation" do
       defmodule InlinePolicyFixture128 do
         use Hologram.Entity

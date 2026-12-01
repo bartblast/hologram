@@ -33,6 +33,8 @@ defmodule Hologram.Mutation.Translation do
   # fill a member.
   @fill_ops [:add_attribute, :add_relationship]
 
+  @framework_attributes Enum.map(Job.framework_attribute_names(), &Atom.to_string/1)
+
   @framework_owned Enum.map(Job.framework_field_names(), &Atom.to_string/1)
 
   @grant_label Codec.encode_enum_value(RoleGrant)
@@ -553,7 +555,7 @@ defmodule Hologram.Mutation.Translation do
   # the walk, since a field turns server-only through a change rather than an op of its own. A field
   # that was already either at the batch's point is no field its client could write, and is left
   # for the parse to refuse. The model doesn't say which types are jobs, so a type that carried
-  # every field the framework writes was one.
+  # every attribute the framework writes was one.
   defp leave_out_withheld(walked, []), do: walked
 
   defp leave_out_withheld(walked, [{_op, point_model, _post_model, _chunk_model} | _later]) do
@@ -607,12 +609,22 @@ defmodule Hologram.Mutation.Translation do
   defp settable?(model, entity_type, field) do
     case attribute_opts(model, entity_type, field) do
       {:ok, opts} -> opts[:server_only] != true
-      :error -> false
+      :error -> reference_field?(model, entity_type, field)
     end
   end
 
+  defp reference_field?(model, entity_type, field) do
+    model.entities
+    |> Map.fetch!(entity_type)
+    |> Map.fetch!(:relationships)
+    |> Enum.any?(fn {name, type, _opts} -> not is_list(type) and "#{name}_id" == field end)
+  end
+
   defp job_shaped?(model, entity_type) do
-    Enum.all?(@framework_owned, &match?({:ok, _opts}, attribute_opts(model, entity_type, &1)))
+    Enum.all?(
+      @framework_attributes,
+      &match?({:ok, _opts}, attribute_opts(model, entity_type, &1))
+    )
   end
 
   defp attribute_opts(model, entity_type, field) do
@@ -935,13 +947,12 @@ defmodule Hologram.Mutation.Translation do
 
   defp part_fields(_absent), do: []
 
-  # Only an attribute can be server-only or the framework's.
-  defp withheld_fill?(%{kind: :relationship}, _context), do: false
-
   defp withheld_fill?(fill, context) do
     case Fill.forward(fill, context) do
       {:ok, {entity_type, name}} ->
-        Fill.withheld?(context.current, entity_type, Atom.to_string(name))
+        field = if fill.kind == :relationship, do: "#{name}_id", else: Atom.to_string(name)
+
+        Fill.withheld?(context.current, entity_type, field)
 
       :error ->
         false

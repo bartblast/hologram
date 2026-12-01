@@ -134,6 +134,9 @@ defmodule Hologram.Entity.Model do
   states the designation as it stood at that point rather than as the current modules
   spell it.
 
+  A job type's actor points at the designated user entity type among the given ones, and a job
+  type has no actor when none of them is designated.
+
   A to-many's sort option is left out - it orders reads and changes nothing stored.
 
   :role_grant is the role grant store's fixed part - its fields with their types and options, and
@@ -152,13 +155,15 @@ defmodule Hologram.Entity.Model do
   """
   @spec from_modules(list(module), list(module)) :: %{atom => any}
   def from_modules(entity_types, role_modules \\ []) do
+    user_entity = Enum.find(entity_types, &Reflection.user_entity?/1)
+
     entities =
       entity_types
       |> Enum.reject(&(&1 == RoleGrant))
       |> Map.new(fn entity_type ->
         entry = %{
           attributes: normalize_members(entity_type.__attributes__()),
-          relationships: normalize_members(entity_type.__relationships__()),
+          relationships: normalize_members(relationships(entity_type, user_entity)),
           roles: normalize_roles(entity_type.__roles__()),
           uniques: entity_type.__uniques__()
         }
@@ -167,7 +172,6 @@ defmodule Hologram.Entity.Model do
       end)
 
     roles = Map.new(role_modules, &{&1, %{extends: Enum.sort(&1.__extends__())}})
-    user_entity = Enum.find(entity_types, &Reflection.user_entity?/1)
 
     %{
       entities: entities,
@@ -812,10 +816,13 @@ defmodule Hologram.Entity.Model do
   # Fills the cache from the module info dump, through a PLT that lives only for the read: the
   # running app keeps the three lists, not the info of every module.
   defp load_facts do
+    dump_path = Path.join(Reflection.build_dir(), Reflection.module_info_plt_dump_file_name())
+
+    refuse_first_build_read!(dump_path)
+
     module_info_plt = PLT.start()
 
     try do
-      dump_path = Path.join(Reflection.build_dir(), Reflection.module_info_plt_dump_file_name())
       PLT.load(module_info_plt, dump_path)
 
       put_facts(
@@ -954,6 +961,27 @@ defmodule Hologram.Entity.Model do
         "reorder_enum_values changes order only - #{segments} - " <>
           "a rename is rename_enum_value, a removal is delete_enum_value, " <>
           "an addition is add_enum_value"
+  end
+
+  # The first compile writes the dump once every module is compiled, so code that runs while one is,
+  # a module body's, finds none yet. Any other missing dump is left for the read to raise over.
+  defp refuse_first_build_read!(dump_path) do
+    if Code.can_await_module_compilation?() and File.stat(dump_path) == {:error, :enoent} do
+      raise Hologram.CompileError,
+        message:
+          "this code runs while its module compiles and needs the data model, which isn't built yet - move the code into a function"
+    end
+
+    :ok
+  end
+
+  # The relationships of the given type in a model whose user entity type is the given one.
+  defp relationships(entity_type, user_entity) do
+    if Reflection.job?(entity_type) do
+      Entity.resolve_relationships(entity_type.__declared_relationships__(), user_entity)
+    else
+      entity_type.__relationships__()
+    end
   end
 
   defp rename_enum_value_member(values, opts, op) do

@@ -125,6 +125,17 @@ defmodule Hologram.JobCreateTest do
       assert job.actor_kind == :user
     end
 
+    test "returns the violation of an acting user whose own row is gone" do
+      user_id = Entity.generate_id()
+
+      assert as_user(user_id, fn -> create(Module1) end) == {:error, %{actor_id: [:not_found]}}
+
+      assert as_user(user_id, fn -> create(Module1, %{}, trust: true) end) ==
+               {:error, %{actor_id: [:not_found]}}
+
+      assert DB.read(Module1) == []
+    end
+
     test "marks a signed-in user's trust claim to run as that user" do
       user = create_user("marked-trust@example.com")
 
@@ -229,6 +240,22 @@ defmodule Hologram.JobCreateTest do
       assert_error MisuseError, expected_msg, fn -> create(Module1, status: :done) end
     end
 
+    test "raises on a value of the actor" do
+      expected_msg =
+        ":actor of Hologram.Test.Fixtures.Job.Module1 is set by the framework - a job is enqueued as queued, and the worker records the rest"
+
+      assert_error MisuseError, expected_msg, fn -> create(Module1, actor: nil) end
+    end
+
+    test "raises on a value of the actor's reference" do
+      expected_msg =
+        ":actor_id of Hologram.Test.Fixtures.Job.Module1 is set by the framework - a job is enqueued as queued, and the worker records the rest"
+
+      assert_error MisuseError, expected_msg, fn ->
+        create(Module1, actor_id: Entity.generate_id())
+      end
+    end
+
     test "raises on a value of the attempt count" do
       expected_msg =
         ":attempt of Hologram.Test.Fixtures.Job.Module1 is set by the framework - a job is enqueued as queued, and the worker records the rest"
@@ -318,6 +345,12 @@ defmodule Hologram.JobCreateTest do
 
       assert job.status == :queued
       assert DB.read(Module1, job.id) != nil
+    end
+
+    test "raises on an acting user whose own row is gone" do
+      assert_raise WriteError, ~r/actor_id/, fn ->
+        as_user(Entity.generate_id(), fn -> create!(Module1) end)
+      end
     end
 
     test "raises on a value the declarations refuse" do

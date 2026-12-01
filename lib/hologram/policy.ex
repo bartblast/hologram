@@ -782,25 +782,21 @@ defmodule Hologram.Policy do
 
   @doc """
   Returns the fields an allow line can cover on the given entity type, sorted: its declared
-  attributes, but a job type's framework-owned ones (`Hologram.Job.framework_field_names/0`),
-  and its relationships, a to-one by its relationship name - the names `only:` and `except:` take
-  and `can?(user, {:update, field}, row)` asks about. Inverses, derived fields and system
-  attributes are left out, since no update sets them, and so are a job's framework-owned
-  attributes, the framework's to set: no update can change one.
+  attributes and its relationships, a to-one by its relationship name - the names `only:` and
+  `except:` take and `can?(user, {:update, field}, row)` asks about. Inverses, derived fields and
+  system attributes are left out, since no update sets them, and so are a job type's
+  framework-owned fields (`Hologram.Job.framework_field_names/0`), the framework's to set: no
+  update can change one.
   """
   @spec update_fields(module) :: list(atom)
   def update_fields(entity_type) do
     framework_names =
       if Reflection.job?(entity_type), do: Hologram.Job.framework_field_names(), else: []
 
-    attribute_names =
-      for {name, _type, _opts} <- entity_type.__attributes__(),
-          name not in framework_names,
-          do: name
+    declared = entity_type.__attributes__() ++ entity_type.__relationships__()
+    names = for {name, _type, _opts} <- declared, name not in framework_names, do: name
 
-    relationship_names = for {name, _type, _opts} <- entity_type.__relationships__(), do: name
-
-    Enum.sort(attribute_names ++ relationship_names)
+    Enum.sort(names)
   end
 
   @doc """

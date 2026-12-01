@@ -295,6 +295,7 @@ describe("Elixir_Hologram_Job", () => {
       assert.deepStrictEqual(
         Elixir_Hologram_Job["framework_field_names/0"](),
         Type.list([
+          Type.atom("actor"),
           Type.atom("actor_id"),
           Type.atom("actor_kind"),
           Type.atom("attempt"),

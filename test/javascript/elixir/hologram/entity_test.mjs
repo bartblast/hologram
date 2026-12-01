@@ -711,6 +711,41 @@ describe("Elixir_Hologram_Entity", () => {
       assert.deepEqual(field(entity, "author_id"), Type.nil());
     });
 
+    it("builds a job's actor, unset and unasked-for", () => {
+      const entry = globalThis.Hologram.sync.model[NOTIFY];
+
+      delete entry.attributes.actor_id;
+
+      entry.frameworkFields = ["actor", ...entry.frameworkFields];
+
+      entry.relationships = {
+        actor: {optional: true, toMany: false, type: "MyApp.User"},
+      };
+
+      Model.reset();
+
+      const job = newEntity(Type.alias(NOTIFY));
+
+      assert.deepEqual(field(job, "actor_id"), Type.nil());
+      assert.deepEqual(field(job, "actor"), Model.notIncluded("actor"));
+    });
+
+    // The server's struct has both fields either way.
+    it("builds a job's actor in a model with no user entity type", () => {
+      const entry = globalThis.Hologram.sync.model[NOTIFY];
+
+      delete entry.attributes.actor_id;
+
+      entry.frameworkFields = ["actor", ...entry.frameworkFields];
+
+      Model.reset();
+
+      const job = newEntity(Type.alias(NOTIFY));
+
+      assert.deepEqual(field(job, "actor_id"), Type.nil());
+      assert.deepEqual(field(job, "actor"), Model.notIncluded("actor"));
+    });
+
     it("carries the framework's own state empty", () => {
       const entity = newEntity(Type.alias(EMPTY));
 

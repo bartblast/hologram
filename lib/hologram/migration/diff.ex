@@ -3,6 +3,8 @@ defmodule Hologram.Migration.Diff do
 
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Model
+  alias Hologram.Job
+  alias Hologram.Reflection
 
   @doc """
   Returns the migration plan from the replayed model term to the current one - :ops,
@@ -168,7 +170,7 @@ defmodule Hologram.Migration.Diff do
         entity: entity_type,
         deleted: deleted,
         added: added,
-        hints: member_rename_hints(deleted_members, added_members),
+        hints: member_rename_hints(entity_type, deleted_members, added_members),
         withheld_ops: withheld_ops
       }
     end
@@ -327,7 +329,7 @@ defmodule Hologram.Migration.Diff do
         entity: entity_type,
         deleted: deleted,
         added: added,
-        hints: member_rename_hints(deleted_members, added_members),
+        hints: member_rename_hints(entity_type, deleted_members, added_members),
         withheld_ops: withheld_ops
       }
     end
@@ -482,6 +484,10 @@ defmodule Hologram.Migration.Diff do
 
   defp fill_member(op), do: {op.op, op.name, op.type, op.opts}
 
+  defp framework_names(entity_type) do
+    if Reflection.job?(entity_type), do: Job.framework_field_names(), else: []
+  end
+
   defp frees_column?(%{op: op}) when op in [:delete_attribute, :delete_relationship], do: true
 
   # A to-one turning into a to-many leaves its column for a join table.
@@ -495,10 +501,12 @@ defmodule Hologram.Migration.Diff do
   end
 
   # A deleted and an added member of the same type look like a rename - only when each
-  # is the single member of that type on its side, so the pairing is unambiguous.
-  defp member_rename_hints(deleted_members, added_members) do
-    deleted_by_type = Enum.group_by(deleted_members, &elem(&1, 1))
-    added_by_type = Enum.group_by(added_members, &elem(&1, 1))
+  # is the single member of that type on its side, so the pairing is unambiguous. A job's framework
+  # fields are left out: the framework sets them, so none of them is an app's member renamed.
+  defp member_rename_hints(entity_type, deleted_members, added_members) do
+    framework_names = framework_names(entity_type)
+    deleted_by_type = rename_candidates(deleted_members, framework_names)
+    added_by_type = rename_candidates(added_members, framework_names)
 
     deleted_by_type
     |> Enum.flat_map(fn {type, deleted_of_type} ->
@@ -641,6 +649,13 @@ defmodule Hologram.Migration.Diff do
           [%{op: :change_relationship, entity: entity_type, name: name, changes: changes}]
         end
     end
+  end
+
+  # The given members by type, with the named ones left out.
+  defp rename_candidates(members, left_out_names) do
+    members
+    |> Enum.reject(&(elem(&1, 0) in left_out_names))
+    |> Enum.group_by(&elem(&1, 1))
   end
 
   defp unfilled_add?(%{op: :add_attribute} = op) do

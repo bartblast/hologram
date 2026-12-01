@@ -5,6 +5,7 @@ defmodule Hologram.Query.StageTest do
 
   alias Hologram.Entity
   alias Hologram.Entity.Metadata
+  alias Hologram.Job
   alias Hologram.MisuseError
   alias Hologram.Query
   alias Hologram.Query.Placeholder
@@ -29,6 +30,7 @@ defmodule Hologram.Query.StageTest do
   alias Hologram.Test.Fixtures.Entity.Module4
   alias Hologram.Test.Fixtures.Entity.Module5
   alias Hologram.Test.Fixtures.Entity.Module58
+  alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
 
   defp assert_actor_refused(predicates) do
     expected_msg =
@@ -130,6 +132,20 @@ defmodule Hologram.Query.StageTest do
       assert_error MisuseError, expected_msg, fn ->
         add_relationship(entity, :messages, Entity.generate_id())
       end
+    end
+
+    test "raises the update refusal on a name the framework sets on a job" do
+      job = JobModule1.new()
+
+      for name <- Job.framework_field_names() do
+        assert_error MisuseError, Job.framework_field_update_message(JobModule1, name), fn ->
+          add_relationship(job, name, Entity.generate_id())
+        end
+      end
+
+      assert_error MisuseError,
+                   ":actor of Hologram.Test.Fixtures.Job.Module1 is set by the framework - an update can't change it",
+                   fn -> add_relationship(job, :actor, Entity.generate_id()) end
     end
 
     test "raises on a to-one relationship name" do
@@ -357,6 +373,20 @@ defmodule Hologram.Query.StageTest do
       assert_error MisuseError, expected_msg, fn ->
         delete_relationship(entity, :messages, Entity.generate_id())
       end
+    end
+
+    test "raises the update refusal on a name the framework sets on a job" do
+      job = JobModule1.new()
+
+      for name <- Job.framework_field_names() do
+        assert_error MisuseError, Job.framework_field_update_message(JobModule1, name), fn ->
+          delete_relationship(job, name, Entity.generate_id())
+        end
+      end
+
+      assert_error MisuseError,
+                   ":actor of Hologram.Test.Fixtures.Job.Module1 is set by the framework - an update can't change it",
+                   fn -> delete_relationship(job, :actor, Entity.generate_id()) end
     end
 
     test "raises on a to-one relationship name" do
@@ -4387,6 +4417,22 @@ defmodule Hologram.Query.StageTest do
       assert_error MisuseError, expected_msg, fn ->
         put_attribute(entity, messages: [])
       end
+    end
+
+    test "raises the update refusal on a job's actor" do
+      job = JobModule1.new()
+
+      expected_msg =
+        ":actor of Hologram.Test.Fixtures.Job.Module1 is set by the framework - an update can't change it"
+
+      assert_error MisuseError, expected_msg, fn -> put_attribute(job, :actor, nil) end
+      assert_error MisuseError, expected_msg, fn -> put_attribute(job, actor: nil) end
+    end
+
+    test "leaves a job's framework field the struct holds in its columns for the update to refuse" do
+      assert put_attribute(JobModule1.new(), :actor_id, nil).__meta__.attribute_ops == %{
+               actor_id: {:put, nil}
+             }
     end
 
     test "raises on a to-one relationship name" do
