@@ -70,18 +70,22 @@ defmodule HologramFeatureTests.LazyIdentityTest do
   feature "replaces the rows and the total with the new user's", %{
     session: session,
     ann_running: ann_running,
+    bob: bob,
     bob_running: bob_running,
     public_running: public_running
   } do
+    # One more than Ann reads, so the totals differ too.
+    bob_racing = create_private_shoe(bob, "running", "bob_racer")
+
     session
     |> visit_as_ann([ann_running, public_running])
     |> assert_text(css("#total"), ~r/^2$/)
     |> click(button("Log in as Bob"))
     |> assert_text(css("#result"), "logged_in_as_bob")
-    |> assert_text(css("#shoes"), ~r/^bob_runner,public_runner$/)
-    |> assert_text(css("#total"), ~r/^2$/)
+    |> assert_text(css("#shoes"), ~r/^bob_racer,bob_runner,public_runner$/)
+    |> assert_text(css("#total"), ~r/^3$/)
     |> refute_has(css("#loading"))
-    |> await_stored_rows(Shoe, [bob_running, public_running])
+    |> await_stored_rows(Shoe, [bob_racing, bob_running, public_running])
     |> assert_same_page_load()
   end
 
