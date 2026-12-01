@@ -1653,6 +1653,10 @@ describe("Durability", () => {
     });
 
     describe("oldBatch()", () => {
+      beforeEach(async () => {
+        await openAt(2_000);
+      });
+
       it("reads the owner's first batch and their pair", async () => {
         const pair = {id: "r-old", token: "statement-old"};
 
@@ -1697,6 +1701,16 @@ describe("Durability", () => {
           record: null,
           replica: null,
         });
+      });
+
+      it("answers null for a database opened later than this page's, and takes up its clock", async () => {
+        await seedOld(OLD_NAME, {
+          meta: {clock: 5, openedAt: 3_000},
+          records: [batchRecord(1)],
+        });
+
+        assert.isNull(await Durability.oldBatch(OLD_NAME, "u1"));
+        assert.equal(Clock.last(), 5);
       });
 
       it("moves the clock past the database's", async () => {
