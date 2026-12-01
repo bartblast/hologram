@@ -69,7 +69,7 @@ describe("OldDatabases", () => {
   const OTHER_PAIR = {id: "r-other", token: "statement-other"};
 
   let channels, originalIndexedDB, originalKeyRange, originalSync, releases;
-  let delayStub, sendStub, sent, warnStub;
+  let delayStub, draining, runs, sendStub, sent, warnStub;
 
   before(() => {
     originalIndexedDB = globalThis.indexedDB;
@@ -96,6 +96,7 @@ describe("OldDatabases", () => {
   beforeEach(async () => {
     channels = [];
     releases = [];
+    runs = [];
     sent = [];
 
     originalSync = globalThis.Hologram.sync;
@@ -110,6 +111,16 @@ describe("OldDatabases", () => {
     LocalDatabase.actorUserId = "u1";
 
     Replica.adopt({id: "r-new", token: "statement-new"});
+
+    const drain = OldDatabases.drain;
+
+    draining = sinon.stub(OldDatabases, "drain").callsFake(() => {
+      const run = drain();
+
+      runs.push(run);
+
+      return run;
+    });
 
     // Longer than any test, so that a retry runs only where a test asks for one.
     delayStub = sinon.stub(Sse, "computeReconnectDelay").returns(60_000);
@@ -133,6 +144,9 @@ describe("OldDatabases", () => {
   });
 
   afterEach(async () => {
+    // A beat or a retry doesn't wait for the run it starts, which would go on into the cleanup.
+    await Promise.all(runs);
+
     await Tabs.leave();
 
     releases.forEach((release) => release());
@@ -301,27 +315,6 @@ describe("OldDatabases", () => {
   };
 
   describe("beat()", () => {
-    let draining, runs;
-
-    beforeEach(() => {
-      const drain = OldDatabases.drain;
-
-      runs = [];
-
-      draining = sinon.stub(OldDatabases, "drain").callsFake(() => {
-        const run = drain();
-
-        runs.push(run);
-
-        return run;
-      });
-    });
-
-    // A beat doesn't wait for the run it starts, which would go on into the cleanup.
-    afterEach(async () => {
-      await Promise.all(runs);
-    });
-
     const beat = (times) => {
       for (let count = 0; count < times; count++) {
         OldDatabases.beat();
