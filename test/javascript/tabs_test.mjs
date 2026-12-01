@@ -5285,6 +5285,20 @@ describe("Tabs", () => {
         assert.equal(heard.length, 2);
       });
 
+      it("tells the group of a query another field shows now", async () => {
+        const {channel} = await follow();
+        const heard = listen(channel, "shown");
+        const queries = shown("a");
+
+        LazyQueries.show(queries);
+        LazyQueries.show(
+          new Map([["a", {...queries.get("a"), field: "my_tasks"}]]),
+        );
+        await settle();
+
+        assert.equal(heard.at(-1).queries[0][1].field, "my_tasks");
+      });
+
       it("takes the answers the group passes on to a query it no longer shows", async () => {
         const {channel} = await follow();
 

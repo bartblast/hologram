@@ -1260,6 +1260,36 @@ describe("LazyQueries", () => {
       assert.deepStrictEqual(posted()[2], [THEIR_SUBSCRIBE]);
     });
 
+    it("is asked again in another way once a tab that shows it changed to it", async () => {
+      LazyQueries.refused("a", "stale", [LazyQueries.askedAs("a")]);
+      await settle();
+
+      LazyQueries.refused("a", "stale", [LazyQueries.askedAs("a")]);
+      await settle();
+
+      LazyQueries.takeTab("tab_2", [["a", {...THEIRS, field: "my_cards"}]], []);
+      await settle();
+
+      assert.deepStrictEqual(posted()[2], [
+        ["subscribe", "a", "MyApp.Old", "my_cards", [1]],
+      ]);
+    });
+
+    it("is asked in the way of another field once that shows it", async () => {
+      LazyQueries.refused("a", "stale", [LazyQueries.askedAs("a")]);
+      await settle();
+
+      LazyQueries.refused("a", "stale", [LazyQueries.askedAs("a")]);
+      await settle();
+
+      LazyQueries.show(new Map([["a", {...query("a"), field: "my_tasks"}]]));
+      await settle();
+
+      assert.deepStrictEqual(posted()[2], [
+        ["subscribe", "a", "MyApp.Board", "my_tasks", SPELLED_ARGS],
+      ]);
+    });
+
     it("is refused again once the tab whose way was left to try went", async () => {
       // The refusal comes while a POST is out, so the next way isn't asked yet.
       let reply;

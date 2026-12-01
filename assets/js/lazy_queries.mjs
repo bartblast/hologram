@@ -261,7 +261,9 @@ export default class LazyQueries {
     $.#others.set(tab, after);
 
     for (const [key, query] of after) {
-      if (!before?.has(key)) {
+      const held = before?.get(key);
+
+      if (!held || $.#askedAs(held) !== $.#askedAs(query)) {
         $.#askAgain(key, query);
       }
 
@@ -493,19 +495,30 @@ export default class LazyQueries {
   // Takes the lazy queries the render that just finished showed, as key -> {args, cids, field,
   // module, term}, with the args boxed. One that left the screen stays open among the page's recent
   // ones (see #recentOf). The answer of one closed goes, since nothing keeps it current from here on.
+  // One another field shows than before is asked in that field's way from here on.
   static show(shown) {
     const before = new Map([...$.#recent, ...$.#shown]);
     const shownBefore = $.#shown;
 
+    let asksAnew = false;
+
     $.#shown = new Map();
 
     for (const [key, query] of shown) {
+      const held = before.get(key);
+      const isSameField =
+        held?.field === query.field && held?.module === query.module;
+
       $.#shown.set(key, {
-        ...(before.get(key) ?? $.#spelled(key, query)),
+        ...(isSameField ? held : $.#spelled(key, query)),
         cids: query.cids,
       });
 
-      if (!shownBefore.has(key)) {
+      if (!isSameField) {
+        asksAnew = true;
+      }
+
+      if (!isSameField || !shownBefore.has(key)) {
         $.#askAgain(key, $.#shown.get(key));
       }
     }
@@ -514,8 +527,7 @@ export default class LazyQueries {
     $.#isPageLeft = false;
 
     const changed =
-      [...before.keys()].some((key) => !$.#isOwn(key)) ||
-      [...$.#shown.keys()].some((key) => !before.has(key));
+      asksAnew || [...before.keys()].some((key) => !$.#isOwn(key));
 
     $.#closeLeft(before);
 
@@ -534,8 +546,9 @@ export default class LazyQueries {
     $.#send();
   }
 
-  // The given query came on a screen that didn't show it, so a refusal of it is asked about again,
-  // which tells that tab of one that stands. The other ways of asking it stay refused.
+  // The given query came on a screen that didn't show it, or not in this way, so a refusal
+  // of it is asked about again, which tells that tab of one that stands. The other ways of asking it
+  // stay refused.
   static #askAgain(key, query) {
     const wasLimited = $.#limited.delete(key);
 
