@@ -91,6 +91,7 @@ defmodule Hologram.Migration.History.StepsSinceTest do
 
     model_hash = Model.hash(model)
 
+    assert History.read(Model.hash()) == :error
     assert History.steps_since(model_hash) == :unknown
   end
 end
