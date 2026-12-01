@@ -50,6 +50,12 @@ export default class Batch {
   // pending, still the user's unanswered work, and only the fold passes over it.
   landed = new Set();
 
+  // Whether the server confirmed this batch and its writes moved into the base rows, the ones the
+  // answer let this client keep. What tells it apart from one the overlay let go of for another
+  // reason, whose writes no longer fold (see LocalDatabase.queryOwnIds). Not part of `record()`: a
+  // batch that was kept is one nothing has answered.
+  promoted = false;
+
   // Why it was refused, as the answer spells it - a deserialized term. A batch that was never
   // refused carries none. Nothing app-facing reads it yet: a rejection after the client has
   // navigated away arrives when the component's page bundle is not even loaded, so the channel

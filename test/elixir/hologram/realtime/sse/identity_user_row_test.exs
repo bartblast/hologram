@@ -27,6 +27,7 @@ defmodule Hologram.Realtime.SSE.IdentityUserRowTest do
     setup_query_cache(QueryCacheStub, false)
 
     :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
+      lazy_types: [],
       permission_checking?: false,
       synced_types: []
     })

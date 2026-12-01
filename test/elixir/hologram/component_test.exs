@@ -7,6 +7,7 @@ defmodule Hologram.ComponentTest do
   alias Hologram.Component
   alias Hologram.Component.Action
   alias Hologram.Component.Command
+  alias Hologram.Component.Metadata
   alias Hologram.Reflection
   alias Hologram.Server
   alias Hologram.Server.Broadcast
@@ -2312,6 +2313,110 @@ defmodule Hologram.ComponentTest do
 
     test "raises ArgumentError for an invalid channel" do
       assert_raise ArgumentError, fn -> put_subscription(@server, "not_a_valid_channel") end
+    end
+  end
+
+  describe "ready?/1" do
+    test "is true in a template for a field not named as not ready in its vars" do
+      {:module, module, _binary, _result} =
+        defmodule ReadyInTemplate do
+          use Hologram.Component
+
+          @impl Component
+          def template do
+            ~HOLO"{%if ready?(:items)}ready{%else}not ready{/if}"
+          end
+        end
+
+      assert module.template().(%{items: []}) == [[text: "ready"]]
+    end
+
+    test "is false in a template for a field named as not ready in its vars" do
+      {:module, module, _binary, _result} =
+        defmodule NotReadyInTemplate do
+          use Hologram.Component
+
+          @impl Component
+          def template do
+            ~HOLO"{%if ready?(:items)}ready{%else}not ready{/if}"
+          end
+        end
+
+      vars = %{items: [], __hologram_unready__: %{items: true}}
+
+      assert module.template().(vars) == [[text: "not ready"]]
+    end
+
+    test "raises outside a template" do
+      expected_msg =
+        "nofile:5: ready?/1 reads the vars of a template, so it can only be called in a template - in an action, call ready?(component, :items)"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Component.ReadyOutsideTemplate do
+          use Hologram.Component
+
+          def action(:run, _params, component) do
+            if ready?(:items), do: component
+          end
+        end
+        """)
+      end
+    end
+  end
+
+  describe "ready?/2" do
+    test "is true when no field is named as not ready" do
+      assert ready?(%Component{}, :items)
+    end
+
+    test "is false for a field named as not ready" do
+      component = %Component{__meta__: %Metadata{unready: %{items: true}}}
+
+      refute ready?(component, :items)
+    end
+
+    test "is true for a field other than the ones named as not ready" do
+      component = %Component{__meta__: %Metadata{unready: %{items: true}}}
+
+      assert ready?(component, :label)
+    end
+
+    test "agrees with ready?/1 on the same names" do
+      {:module, module, _binary, _result} =
+        defmodule ReadyInBoth do
+          use Hologram.Component
+
+          @impl Component
+          def template do
+            ~HOLO"{ready?(:items)} {ready?(:label)}"
+          end
+        end
+
+      unready = %{items: true}
+      component = %Component{__meta__: %Metadata{unready: unready}}
+
+      assert module.template().(%{__hologram_unready__: unready}) == [
+               expression: {ready?(component, :items)},
+               text: " ",
+               expression: {ready?(component, :label)}
+             ]
+    end
+
+    test "raises for a map that isn't a component struct" do
+      assert_error FunctionClauseError, ~r/ready\?\/2/, fn ->
+        %{__hologram_unready__: %{items: true}}
+        |> wrap_term()
+        |> ready?(:items)
+      end
+    end
+
+    test "a struct with names that aren't ready inspects as a component struct" do
+      component = %Component{__meta__: %Metadata{unready: %{items: true}}}
+
+      assert component
+             |> inspect()
+             |> String.starts_with?("%Hologram.Component{")
     end
   end
 

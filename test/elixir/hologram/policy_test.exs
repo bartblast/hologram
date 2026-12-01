@@ -3597,6 +3597,22 @@ defmodule Hologram.PolicyTest do
       assert verdict_operations(Policy.Module39) == []
     end
 
+    defmodule LazyHopPost do
+      use Hologram.Entity
+
+      relationship :catalog, Hologram.Test.Fixtures.Entity.Module62, optional: true
+
+      allow :read
+      allow :update, when: catalog.name == "x"
+    end
+
+    # Every session reads every catalog, but a client holds only the catalogs its queries brought.
+    test "returns an operation reading a related row of a lazy type every session may read" do
+      assert verdict_operations(LazyHopPost) == [
+               {verdict_key(LazyHopPost, :update), :update}
+             ]
+    end
+
     # Control: a crate is read through its workshop, and a box by the workshop's members, whom the
     # workshop's read rule admits, so every reader holds the workshop. The crate's delete reads the
     # workshop's site too, which every session reads. The box's delete reads only the workshop's

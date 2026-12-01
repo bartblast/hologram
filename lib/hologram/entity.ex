@@ -113,7 +113,7 @@ defmodule Hologram.Entity do
       register_relationship_locations_accumulator(),
       register_roles_attribute(),
       register_uniques_accumulator()
-    ] ++ user_entity_marker(opts)
+    ] ++ lazy_entity_marker(opts) ++ user_entity_marker(opts)
   end
 
   defmacro __before_compile__(env) do
@@ -1419,6 +1419,27 @@ defmodule Hologram.Entity do
     asts
     |> Enum.reverse()
     |> Enum.reduce(fn ast, acc -> {:|, [], [ast, acc]} end)
+  end
+
+  defp lazy_entity_marker(opts) do
+    if Keyword.get(opts, :sync_mode) == :lazy do
+      [
+        quote do
+          @doc """
+          Returns true to indicate that the callee module is a lazy entity type module (has "use Hologram.Entity, sync_mode: :lazy" directive).
+
+          ## Examples
+
+              iex> __is_hologram_lazy_entity__()
+              true
+          """
+          @spec __is_hologram_lazy_entity__() :: boolean
+          def __is_hologram_lazy_entity__, do: true
+        end
+      ]
+    else
+      []
+    end
   end
 
   defp user_entity_marker(opts) do

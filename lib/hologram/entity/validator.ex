@@ -109,7 +109,7 @@ defmodule Hologram.Entity.Validator do
 
   @valid_role_opts [:extends, :granted_to]
 
-  @valid_use_opts [:user]
+  @valid_use_opts [:sync_mode, :user]
 
   @valid_use_role_opts [:extends]
 
@@ -811,7 +811,7 @@ defmodule Hologram.Entity.Validator do
   @doc """
   Validates the options given to the use Hologram.Entity directive at compile time.
 
-  Returns :ok, or raises Hologram.CompileError on the first violated rule (module name, options shape, option keys, user option).
+  Returns :ok, or raises Hologram.CompileError on the first violated rule (module name, options shape, option keys, sync mode option, user option).
   """
   @spec validate_use_opts!(module, T.opts()) :: :ok
   def validate_use_opts!(module, opts) do
@@ -824,6 +824,7 @@ defmodule Hologram.Entity.Validator do
     end
 
     validate_use_opt_keys!(module, opts)
+    validate_sync_mode_opt!(module, opts)
     validate_user_opt!(module, opts)
 
     :ok
@@ -2464,6 +2465,18 @@ defmodule Hologram.Entity.Validator do
             "unknown option #{inspect(key)} for use Hologram.Entity in #{inspect(module)} - valid options are: #{valid_opts}"
       end
     end)
+  end
+
+  defp validate_sync_mode_opt!(module, opts) do
+    case Keyword.fetch(opts, :sync_mode) do
+      {:ok, value} when value not in [:eager, :lazy] ->
+        raise Hologram.CompileError,
+          message:
+            "invalid sync_mode option #{inspect(value)} for use Hologram.Entity in #{inspect(module)} - the sync_mode option must be :eager or :lazy"
+
+      _fetch_result ->
+        :ok
+    end
   end
 
   defp validate_user_opt!(module, opts) do

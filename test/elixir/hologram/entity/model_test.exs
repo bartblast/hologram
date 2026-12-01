@@ -78,6 +78,27 @@ defmodule Hologram.Entity.ModelTest do
     %{empty() | entities: %{MyApp.Task => entry}, roles: %{}, user_entity: nil}
   end
 
+  # The model term of one entity type declared with the given use options, compiled under the same
+  # module name each time, so terms of two declarations differ only by what the options record.
+  defp sync_mode_model(use_opts) do
+    ignore_module_conflict? = Code.get_compiler_option(:ignore_module_conflict)
+    Code.put_compiler_option(:ignore_module_conflict, true)
+
+    try do
+      Code.compile_string("""
+      defmodule Hologram.Entity.ModelTest.InlineSyncModeFixture do
+        use Hologram.Entity#{use_opts}
+
+        attribute :name, :string
+      end
+      """)
+    after
+      Code.put_compiler_option(:ignore_module_conflict, ignore_module_conflict?)
+    end
+
+    from_modules([Hologram.Entity.ModelTest.InlineSyncModeFixture])
+  end
+
   describe "compiling/1" do
     setup do
       on_exit(&release/0)
@@ -2696,6 +2717,13 @@ defmodule Hologram.Entity.ModelTest do
     test "returns equal terms regardless of the given module order" do
       assert from_modules([Module13, Module2]) == from_modules([Module2, Module13])
     end
+
+    test "leaves the sync mode out" do
+      eager_model = sync_mode_model("")
+
+      assert sync_mode_model(", sync_mode: :lazy") == eager_model
+      assert sync_mode_model(", sync_mode: :eager") == eager_model
+    end
   end
 
   # The cache is process-global, so these leave it holding the project's real hash rather than
@@ -3035,6 +3063,12 @@ defmodule Hologram.Entity.ModelTest do
       with_key = task_model(%{attributes: attributes, uniques: [[:slug, :title]]})
 
       assert hash(without_key) != hash(with_key)
+    end
+
+    test "an entity type hashes the same whichever sync mode it declares" do
+      eager_hash = hash(sync_mode_model(", sync_mode: :eager"))
+
+      assert hash(sync_mode_model(", sync_mode: :lazy")) == eager_hash
     end
 
     test "terms describing the same model share a hash" do

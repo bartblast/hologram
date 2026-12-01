@@ -4440,11 +4440,47 @@ defmodule Hologram.Entity.ValidatorTest do
 
     test "rejects unknown option" do
       expected_msg =
-        "unknown option :usr for use Hologram.Entity in Hologram.Entity.ValidatorTest.InlineEntityFixture80 - valid options are: :user"
+        "unknown option :usr for use Hologram.Entity in Hologram.Entity.ValidatorTest.InlineEntityFixture80 - valid options are: :sync_mode, :user"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         defmodule InlineEntityFixture80 do
           use Hologram.Entity, usr: true
+        end
+      end
+    end
+
+    test "accepts the lazy sync mode" do
+      defmodule InlineEntityFixture204 do
+        use Hologram.Entity, sync_mode: :lazy
+      end
+
+      assert InlineEntityFixture204.__is_hologram_lazy_entity__()
+    end
+
+    test "accepts the eager sync mode" do
+      defmodule InlineEntityFixture205 do
+        use Hologram.Entity, sync_mode: :eager
+      end
+
+      refute function_exported?(InlineEntityFixture205, :__is_hologram_lazy_entity__, 0)
+    end
+
+    test "accepts a lazy user entity type" do
+      defmodule InlineEntityFixture206 do
+        use Hologram.Entity, sync_mode: :lazy, user: true
+      end
+
+      assert InlineEntityFixture206.__is_hologram_lazy_entity__()
+      assert InlineEntityFixture206.__is_hologram_user_entity__()
+    end
+
+    test "rejects sync mode other than :eager or :lazy" do
+      expected_msg =
+        "invalid sync_mode option :partial for use Hologram.Entity in Hologram.Entity.ValidatorTest.InlineEntityFixture207 - the sync_mode option must be :eager or :lazy"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        defmodule InlineEntityFixture207 do
+          use Hologram.Entity, sync_mode: :partial
         end
       end
     end

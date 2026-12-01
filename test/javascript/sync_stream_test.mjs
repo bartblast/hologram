@@ -8,9 +8,11 @@ import {
 } from "./support/helpers.mjs";
 
 import Batches from "../../assets/js/batches.mjs";
+import Client from "../../assets/js/client.mjs";
 import Deltas from "../../assets/js/deltas.mjs";
 import Durability from "../../assets/js/durability.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
+import LazyQueries from "../../assets/js/lazy_queries.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Model from "../../assets/js/model.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
@@ -90,6 +92,7 @@ describe("SyncStream", () => {
     SyncStream.rules = null;
     SyncStream.served = false;
     SyncStream.servedModelHash = null;
+    SyncStream.refusedReason = null;
     SyncStream.stopReason = null;
     SyncStream.syncCursor = null;
   });
@@ -448,6 +451,72 @@ describe("SyncStream", () => {
       );
     });
 
+    it("names the entity types the bundle syncs lazily", () => {
+      globalThis.Hologram.sync = {
+        lazyTypes: ["MyApp.Card"],
+        modelHash: "a3f9c2",
+        policyHash: "0123456789abcdef",
+        protocolVersion: 1,
+        syncedTypes: ["MyApp.Card", "MyApp.List"],
+      };
+
+      assert.equal(
+        SyncStream.buildGreeting(pageModule).lazy_types,
+        "MyApp.Card",
+      );
+    });
+
+    it("names an empty list for a bundle syncing no type lazily", () => {
+      globalThis.Hologram.sync = {
+        lazyTypes: [],
+        modelHash: "a3f9c2",
+        policyHash: "0123456789abcdef",
+        protocolVersion: 1,
+        syncedTypes: ["MyApp.Card"],
+      };
+
+      assert.equal(SyncStream.buildGreeting(pageModule).lazy_types, "");
+    });
+
+    it("names no lazy types for a bundle built before bundles named them", () => {
+      globalThis.Hologram.sync = {
+        modelHash: "a3f9c2",
+        policyHash: "0123456789abcdef",
+        protocolVersion: 1,
+        syncedTypes: ["MyApp.Card"],
+      };
+
+      assert.isFalse(
+        Object.hasOwn(SyncStream.buildGreeting(pageModule), "lazy_types"),
+      );
+    });
+
+    // Both lists ride the stream's URL, so they share the length a greeting carries, as encoded,
+    // where a comma takes three characters: the synced labels leave room for five, which two lazy
+    // labels of one letter fill.
+    it("names the lazy types only while both lists fit the length a greeting carries", () => {
+      const label = "MyApp.".padEnd(
+        SyncStream.MAX_SYNCED_TYPES_LENGTH - 9,
+        "x",
+      );
+
+      globalThis.Hologram.sync = {
+        lazyTypes: ["Y", "Z"],
+        modelHash: "a3f9c2",
+        policyHash: "0123456789abcdef",
+        protocolVersion: 1,
+        syncedTypes: [label, "X"],
+      };
+
+      assert.equal(SyncStream.buildGreeting(pageModule).lazy_types, "Y,Z");
+
+      globalThis.Hologram.sync.lazyTypes = ["Y", "ZZ"];
+
+      assert.isFalse(
+        Object.hasOwn(SyncStream.buildGreeting(pageModule), "lazy_types"),
+      );
+    });
+
     // One sync session per browser: the tab that leads is served sync and hands what it receives
     // to the rest, so a follower greets the way a bundle with no sync at all does.
     it("says nothing for a tab that does not lead its group", () => {
@@ -744,6 +813,23 @@ describe("SyncStream", () => {
       assert.isTrue(LocalDatabase.isAllSynced());
       assert.equal(SyncStream.syncCursor, "Nzc4LjA");
       assert.equal(animationFrames.length, 1);
+    });
+
+    it("has the lazy rows still carried presented once everything is marked", () => {
+      const presenting = sinon.stub(LazyQueries, "presentCarried");
+
+      SyncStream.receiveFrame("synced", {
+        applied_seq: null,
+        cursor: null,
+        scope: "types",
+        types: [],
+      });
+
+      sinon.assert.notCalled(presenting);
+
+      SyncStream.receiveFrame("synced", {cursor: "Nzc4LjA", scope: "all"});
+
+      sinon.assert.calledOnceWithExactly(presenting);
     });
 
     // Here rather than in the stream's listener, since a follower is handed the marker through
@@ -1462,6 +1548,588 @@ describe("SyncStream", () => {
     });
   });
 
+  describe("sync_session event", () => {
+    const session = () =>
+      eventSource.listeners.sync_session({
+        data: JSON.stringify({protocol_version: 3, token: "my_token"}),
+      });
+
+    it("starts asking the session", () => {
+      const starting = sinon.stub(LazyQueries, "started");
+
+      session();
+
+      sinon.assert.calledOnceWithExactly(starting, "my_token");
+    });
+
+    it("is dropped in a tab that doesn't lead its group", () => {
+      const starting = sinon.stub(LazyQueries, "started");
+      const originalLeader = Tabs.leader;
+      Tabs.leader = false;
+
+      try {
+        session();
+      } finally {
+        Tabs.leader = originalLeader;
+      }
+
+      sinon.assert.notCalled(starting);
+    });
+
+    it("is dropped while the tab waits to hear who its stream serves", () => {
+      const starting = sinon.stub(LazyQueries, "started");
+      SyncStream.awaitingIdentity = true;
+
+      session();
+
+      sinon.assert.notCalled(starting);
+    });
+  });
+
+  describe("sync_query event", () => {
+    const TASK = "MyApp.Task";
+
+    const query = (frame) =>
+      eventSource.listeners.sync_query({
+        data: JSON.stringify({protocol_version: 3, ...frame}),
+      });
+
+    beforeEach(() => {
+      LazyQueries.reset();
+      LazyQueries.show(
+        new Map([
+          [
+            "my_key",
+            {
+              args: [],
+              cids: new Set([null]),
+              field: "tasks",
+              module: "MyApp.Board",
+              term: {
+                cardinality: "set",
+                entity: TASK,
+                filter: [],
+                include: {},
+                skip: null,
+                sort: [],
+                take: null,
+              },
+            },
+          ],
+        ]),
+      );
+
+      sinon.stub(Client, "sendSyncOps").resolves(204);
+      LazyQueries.started("my_token");
+    });
+
+    afterEach(() => {
+      LazyQueries.reset();
+    });
+
+    it("takes a ready query's answer, and schedules a render", () => {
+      query({applied_seq: 4, ids: ["t2", "t1"], key: "my_key", scope: "ready"});
+
+      assert.equal(LocalDatabase.queryState("my_key"), "ready");
+      assert.deepStrictEqual(LocalDatabase.queryRootIds("my_key"), [
+        "t2",
+        "t1",
+      ]);
+      assert.equal(LocalDatabase.queryAppliedSeq("my_key"), 4);
+      assert.equal(animationFrames.length, 1);
+    });
+
+    it("takes a live count, and schedules a render", () => {
+      query({applied_seq: null, key: "my_key", n: 0, scope: "count"});
+
+      assert.equal(LocalDatabase.liveCount("my_key"), 0);
+      assert.equal(animationFrames.length, 1);
+    });
+
+    for (const reason of ["raised", "stale"]) {
+      it(`makes a refused query stale, and asks the person to reload (${reason})`, () => {
+        query({key: "my_key", reason, scope: "refused"});
+
+        assert.equal(LocalDatabase.queryState("my_key"), "stale");
+        assert.isTrue(SyncStream.isStopped());
+        assert.equal(animationFrames.length, 1);
+
+        // The other tabs of the group aren't stopped by it.
+        assert.isNull(SyncStream.stopReason);
+      });
+    }
+
+    it("makes a query over the limit stale, and goes on being served", () => {
+      const refusing = sinon.spy(LazyQueries, "refused");
+
+      query({key: "my_key", reason: "limit", scope: "refused"});
+
+      sinon.assert.calledOnceWithExactly(refusing, "my_key", "limit", [
+        LazyQueries.askedAs("my_key"),
+      ]);
+
+      assert.equal(LocalDatabase.queryState("my_key"), "stale");
+      assert.isFalse(SyncStream.isStopped());
+      assert.equal(animationFrames.length, 1);
+    });
+
+    it("closes a refused query this tab no longer shows, and asks no person to reload", () => {
+      LocalDatabase.readyQuery("my_key", [], null);
+      LazyQueries.show(new Map());
+
+      query({key: "my_key", reason: "stale", scope: "refused"});
+
+      assert.isFalse(LazyQueries.isOpen("my_key"));
+      assert.isNull(LocalDatabase.queryState("my_key"));
+      assert.isFalse(SyncStream.isStopped());
+    });
+
+    it("closes the queries no longer shown when one is over the limit, and tells every tab", () => {
+      const telling = sinon.stub(Tabs, "post");
+
+      LocalDatabase.readyQuery("my_key", [], null);
+      LazyQueries.show(new Map());
+
+      query({key: "other", reason: "limit", scope: "refused"});
+
+      assert.isFalse(LazyQueries.isOpen("my_key"));
+      sinon.assert.calledOnce(telling);
+      assert.equal(telling.firstCall.args[0].frame.reason, "limit");
+    });
+
+    it("lets go of an answer to a query that isn't open", () => {
+      query({applied_seq: null, ids: [], key: "other", scope: "ready"});
+      query({applied_seq: null, key: "other", n: 1, scope: "count"});
+      query({key: "other", reason: "stale", scope: "refused"});
+
+      assert.isNull(LocalDatabase.queryState("other"));
+      assert.isNull(LocalDatabase.liveCount("other"));
+      assert.isFalse(SyncStream.isStopped());
+      assert.equal(animationFrames.length, 0);
+    });
+
+    it("passes over a scope it does not know", () => {
+      query({key: "my_key", scope: "something_newer"});
+
+      assert.equal(animationFrames.length, 0);
+    });
+
+    it("is dropped in a tab that doesn't lead its group", () => {
+      const originalLeader = Tabs.leader;
+      Tabs.leader = false;
+
+      try {
+        query({applied_seq: null, ids: [], key: "my_key", scope: "ready"});
+      } finally {
+        Tabs.leader = originalLeader;
+      }
+
+      assert.isNull(LocalDatabase.queryState("my_key"));
+    });
+
+    it("isn't told to the group when no other tab shows the query", () => {
+      const telling = sinon.stub(Tabs, "post");
+
+      query({applied_seq: null, ids: [], key: "my_key", scope: "ready"});
+
+      sinon.assert.notCalled(telling);
+    });
+
+    describe("to a query another tab shows", () => {
+      const THEIRS = {
+        args: [1],
+        field: "tasks",
+        module: "MyApp.Board",
+        size: 0,
+      };
+
+      let telling;
+
+      beforeEach(() => {
+        LazyQueries.takeTab("tab_2", [["their_key", THEIRS]], []);
+
+        telling = sinon.stub(Tabs, "post");
+      });
+
+      it("is taken, and told to the group", () => {
+        const frame = {
+          applied_seq: 4,
+          ids: ["t1"],
+          key: "their_key",
+          protocol_version: 3,
+          scope: "ready",
+        };
+
+        query(frame);
+
+        assert.equal(LocalDatabase.queryState("their_key"), "ready");
+        sinon.assert.calledOnceWithExactly(telling, {frame, kind: "query"});
+      });
+
+      it("asks no person at this tab to reload when it is refused, and tells the group the ways", async () => {
+        // The POST the other tab's query waited for.
+        await Promise.resolve();
+        await Promise.resolve();
+
+        query({key: "their_key", reason: "stale", scope: "refused"});
+
+        assert.equal(LocalDatabase.queryState("their_key"), "stale");
+        assert.isFalse(SyncStream.isStopped());
+
+        assert.deepStrictEqual(telling.firstCall.args[0].frame.ways, [
+          '["MyApp.Board","tasks",[1]]',
+        ]);
+      });
+
+      it("isn't told as refused while another way of asking it is left", async () => {
+        LazyQueries.takeTab(
+          "tab_3",
+          [["their_key", {...THEIRS, module: "MyApp.New"}]],
+          [],
+        );
+
+        await Promise.resolve();
+        await Promise.resolve();
+
+        query({key: "their_key", reason: "stale", scope: "refused"});
+
+        assert.isNull(LocalDatabase.queryState("their_key"));
+        sinon.assert.notCalled(telling);
+      });
+    });
+
+    describe("of held rows", () => {
+      const PROJECT = "MyApp.Project";
+
+      let persisting;
+
+      beforeEach(() => {
+        globalThis.Hologram.sync = {
+          lazyTypes: [TASK],
+          model: {
+            [PROJECT]: {
+              attributes: {id: "id"},
+              relationships: {tasks: {toMany: true, type: TASK}},
+              serverOnly: [],
+            },
+            [TASK]: {
+              attributes: {id: "id"},
+              relationships: {},
+              serverOnly: [],
+            },
+          },
+        };
+
+        Model.reset();
+
+        persisting = sinon
+          .stub(Durability, "persistFrame")
+          .returns(Promise.resolve());
+
+        LocalDatabase.putRow(PROJECT, {id: "p1"});
+        LocalDatabase.putRow(TASK, {id: "t1"});
+        LocalDatabase.markCarried(TASK, "t1");
+        LocalDatabase.replaceFacts(PROJECT, "tasks", "p1", ["t1", "t2"]);
+      });
+
+      afterEach(() => {
+        delete globalThis.Hologram.sync;
+        Model.reset();
+      });
+
+      it("stores them as rows the stream vouched for", () => {
+        query({ids: {[TASK]: ["t1", "t3"]}, links: {}, scope: "held"});
+
+        assert.deepStrictEqual(LocalDatabase.carriedEntries(), []);
+
+        const [records, cursor] = persisting.firstCall.args;
+
+        assert.deepStrictEqual(
+          records.map(({id, row}) => [id, row]),
+          [["t1", {id: "t1"}]],
+        );
+
+        assert.isNull(cursor);
+      });
+
+      it("drops the pairs naming them, here and in the store", () => {
+        query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
+          new Set(["t2"]),
+        );
+
+        assert.deepStrictEqual(persisting.firstCall.args[2], [
+          {id: "p1", relationship: "tasks", targetIds: ["t1"], type: PROJECT},
+        ]);
+
+        assert.equal(animationFrames.length, 1);
+      });
+
+      it("keeps the pairs that stand, here and in the store, and adds the ones not here yet", () => {
+        LocalDatabase.replaceFacts(PROJECT, "tasks", "p1", ["t1", "t2", "t4"]);
+
+        query({
+          ids: {[TASK]: ["t1", "t3", "t4"]},
+          links: {[PROJECT]: {tasks: {p1: ["t1", "t3"]}}},
+          scope: "held",
+        });
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
+          new Set(["t1", "t2", "t3"]),
+        );
+
+        assert.deepStrictEqual(persisting.firstCall.args[2], [
+          {id: "p1", relationship: "tasks", targetIds: ["t4"], type: PROJECT},
+        ]);
+      });
+
+      it("stores the links filed under them", () => {
+        LocalDatabase.putRow(PROJECT, {id: "p2"});
+
+        query({
+          ids: {[PROJECT]: ["p2"], [TASK]: ["t1"]},
+          links: {[PROJECT]: {tasks: {p2: ["t1"]}}},
+          scope: "held",
+        });
+
+        const record = persisting.firstCall.args[0].find(({id}) => id === "p2");
+
+        assert.deepStrictEqual(record.facts, {tasks: ["t1"]});
+      });
+
+      it("keeps the pairs that stand both ways among rows of two types", () => {
+        globalThis.Hologram.sync.model[TASK].relationships = {
+          projects: {toMany: true, type: PROJECT},
+        };
+
+        Model.reset();
+
+        LocalDatabase.replaceFacts(TASK, "projects", "t1", ["p1", "p2"]);
+
+        query({
+          ids: {[PROJECT]: ["p1", "p2"], [TASK]: ["t1", "t2"]},
+          links: {
+            [PROJECT]: {tasks: {p1: ["t1"]}},
+            [TASK]: {projects: {t1: ["p1"]}},
+          },
+          scope: "held",
+        });
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
+          new Set(["t1"]),
+        );
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(TASK, "projects", "t1"),
+          new Set(["p1"]),
+        );
+
+        assert.sameDeepMembers(persisting.firstCall.args[2], [
+          {id: "p1", relationship: "tasks", targetIds: ["t2"], type: PROJECT},
+          {id: "t1", relationship: "projects", targetIds: ["p2"], type: TASK},
+        ]);
+      });
+
+      it("keeps a standing pair only the stored copy of a set names", () => {
+        // The store is no newer than the page, so the page's set stays.
+        LocalDatabase.noteCarriedPoint("10", "log_1");
+
+        LocalDatabase.restore(
+          [
+            {
+              facts: {tasks: ["t1", "t2", "t3", "t4"]},
+              id: "p1",
+              row: {id: "p1"},
+              type: PROJECT,
+              waiting: null,
+            },
+          ],
+          null,
+          "10.0",
+          true,
+          "log_1",
+        );
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
+          new Set(["t1", "t2"]),
+        );
+
+        query({
+          ids: {[TASK]: ["t3", "t4"]},
+          links: {[PROJECT]: {tasks: {p1: ["t3"]}}},
+          scope: "held",
+        });
+
+        assert.deepStrictEqual(persisting.firstCall.args[2], [
+          {id: "p1", relationship: "tasks", targetIds: ["t4"], type: PROJECT},
+        ]);
+      });
+
+      it("keeps and adds the links the group tells of", () => {
+        SyncStream.receiveGroupHeld(
+          {[TASK]: ["t1", "t2", "t3"]},
+          {[PROJECT]: {tasks: {p1: ["t1", "t3"]}}},
+          [],
+        );
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
+          new Set(["t1", "t3"]),
+        );
+      });
+
+      it("tells the group of them once they are written down, with the rows a page carried", () => {
+        const telling = sinon.stub(Tabs, "post");
+
+        LocalDatabase.putRow(TASK, {id: "t4"});
+
+        const ids = {[TASK]: ["t1", "t3", "t4"]};
+        const links = {[PROJECT]: {tasks: {p1: ["t1"]}}};
+        query({ids, links, scope: "held"});
+
+        sinon.assert.calledOnce(telling);
+
+        const [message, after] = telling.firstCall.args;
+
+        assert.equal(message.kind, "held");
+        assert.deepStrictEqual(message.ids, ids);
+        assert.deepStrictEqual(message.links, links);
+
+        assert.deepStrictEqual(
+          message.records.map(({id, row}) => [id, row]),
+          [["t1", {id: "t1"}]],
+        );
+
+        assert.strictEqual(after, persisting.firstCall.returnValue);
+      });
+
+      it("tells the group the write they went down with", () => {
+        const telling = sinon.stub(Tabs, "post");
+
+        persisting.callsFake(() => {
+          Durability.writeId = "write-2";
+
+          return Promise.resolve();
+        });
+
+        query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
+
+        assert.equal(telling.firstCall.args[0].writeId, "write-2");
+      });
+
+      it("tells the group of no write when nothing was written down", () => {
+        const telling = sinon.stub(Tabs, "post");
+
+        Durability.writeId = "write-1";
+
+        query({ids: {[TASK]: ["t5"]}, links: {}, scope: "held"});
+
+        assert.notProperty(telling.firstCall.args[0], "writeId");
+      });
+
+      it("tells the group of a row another tab holds as a page carried it", () => {
+        const telling = sinon.stub(Tabs, "post");
+
+        LazyQueries.disconnected();
+        LocalDatabase.putRow(TASK, {id: "t4", title: "stored"});
+
+        const record = {
+          facts: {},
+          id: "t4",
+          refilled: false,
+          row: {id: "t4", title: "theirs"},
+          type: TASK,
+          waiting: null,
+        };
+
+        // No session vouches for either of the two yet.
+        LazyQueries.takeTab("tab_2", [], [record]);
+        LazyQueries.started("token_2");
+
+        const held = () =>
+          telling.args
+            .map(([message]) => message)
+            .filter(({kind}) => kind === "held");
+
+        assert.deepStrictEqual(held(), []);
+
+        query({ids: {[TASK]: ["t1", "t4"]}, links: {}, scope: "held"});
+
+        assert.deepStrictEqual(
+          held().map(({records}) => records.map(({row}) => row)),
+          [[{id: "t1"}, {id: "t4", title: "stored"}]],
+        );
+      });
+
+      it("waits no more to tell of a row the stream then delivers", () => {
+        LazyQueries.disconnected();
+        LocalDatabase.putRow(TASK, {id: "t4"});
+
+        LazyQueries.takeTab(
+          "tab_2",
+          [],
+          [
+            {
+              facts: {},
+              id: "t4",
+              refilled: false,
+              row: {id: "t4"},
+              type: TASK,
+              waiting: null,
+            },
+          ],
+        );
+
+        assert.isTrue(LazyQueries.isOwed(TASK, "t4"));
+
+        SyncStream.receiveFrame("sync_deltas", {
+          cursor: null,
+          deltas: {put_entity: {[TASK]: [{id: "t4"}]}},
+        });
+
+        assert.isFalse(LazyQueries.isOwed(TASK, "t4"));
+      });
+
+      it("drops the pairs naming the ones the group tells of, and stores nothing", () => {
+        SyncStream.receiveGroupHeld({[TASK]: ["t1"]}, {}, []);
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
+          new Set(["t2"]),
+        );
+
+        assert.deepStrictEqual(LocalDatabase.takeStoredFactRemovals(), []);
+        assert.equal(animationFrames.length, 1);
+        sinon.assert.notCalled(persisting);
+      });
+
+      it("tells the next page of rows can go out", () => {
+        const answering = sinon.stub(LazyQueries, "held");
+
+        query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
+
+        sinon.assert.calledOnceWithExactly(answering, {[TASK]: ["t1"]});
+      });
+
+      it("stores and tells nothing when none is held, and still lets the next page go out", () => {
+        const answering = sinon.stub(LazyQueries, "held");
+        const telling = sinon.stub(Tabs, "post");
+
+        query({ids: {[TASK]: []}, links: {}, scope: "held"});
+
+        sinon.assert.notCalled(persisting);
+        sinon.assert.notCalled(telling);
+        sinon.assert.calledOnceWithExactly(answering, {[TASK]: []});
+        assert.equal(animationFrames.length, 0);
+      });
+    });
+  });
+
   describe("sync_reload event", () => {
     const envelope = (reason) =>
       JSON.stringify({protocol_version: 1, reason: reason});
@@ -2009,6 +2677,29 @@ describe("SyncStream", () => {
   });
 
   describe("sync_resync event", () => {
+    const resync = (reason) =>
+      eventSource.listeners.sync_resync({
+        data: JSON.stringify({protocol_version: 1, reason}),
+      });
+
+    it("presents the lazy rows again, whose numbers can be another log's now", () => {
+      const presenting = sinon.stub(LazyQueries, "presentAll");
+      const forgetting = sinon.spy(LocalDatabase, "forgetFinal");
+
+      resync("retention");
+
+      sinon.assert.calledOnce(presenting);
+      assert.isTrue(presenting.calledAfter(forgetting));
+    });
+
+    it("presents nothing once the rows are gone", () => {
+      const presenting = sinon.stub(LazyQueries, "presentAll");
+
+      resync("identity");
+
+      sinon.assert.notCalled(presenting);
+    });
+
     const TASK = "MyApp.Task";
 
     const envelope = (reason = "retention") =>
@@ -2944,7 +3635,11 @@ describe("SyncStream", () => {
     it("hands over a completeness marker, a resync, a stale-bundle notice and the rules too", () => {
       Durability.writeId = "write-1";
 
-      globalThis.Hologram.sync = {model: {}, policyHash: "0123456789abcdef"};
+      globalThis.Hologram.sync = {
+        lazyTypes: ["MyApp.Product"],
+        model: {},
+        policyHash: "0123456789abcdef",
+      };
 
       const posting = sinon.stub(Tabs, "post");
 
@@ -2982,6 +3677,12 @@ describe("SyncStream", () => {
       assert.deepStrictEqual(
         posting.args.map(([message]) => message.event),
         ["synced", "sync_resync", "sync_reload", "sync_rules"],
+      );
+
+      // The two that hold only for a tab declaring the same types lazy.
+      assert.deepStrictEqual(
+        posting.args.map(([message]) => message.lazyTypes),
+        [["MyApp.Product"], undefined, ["MyApp.Product"], undefined],
       );
 
       // A marker naming no place writes nothing, and nor does a notice or the rules - so none of

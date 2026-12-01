@@ -1577,12 +1577,14 @@ defmodule Mix.Tasks.Compile.Hologram do
       )
 
     # What the renderer and the sync layer read at boot: the derived fields' definitions, the entity
-    # types sync sends rows of, and whether a page checks permissions on the client - which makes
-    # the rows carry the server's verdicts and syncs the rows the rules read.
+    # types sync sends rows of and those of them it sends only the rows queries read, and whether a
+    # page checks permissions on the client - which makes the rows carry the server's verdicts and
+    # syncs the rows the rules read.
     {queries_plt, queries_plt_dump_path} =
       Compiler.build_queries_plt(
         %{
           derived: derived.definitions,
+          lazy_types: sync_constants.lazy_types,
           permission_checking?: Compiler.permission_checking?(reach_by_page),
           synced_types: sync_constants.synced_types
         },

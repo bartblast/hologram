@@ -1447,7 +1447,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       |> Map.keys()
       |> Enum.sort()
 
-    assert query_cache_keys == [:derived, :permission_checking?, :synced_types]
+    assert query_cache_keys == [:derived, :lazy_types, :permission_checking?, :synced_types]
 
     # Resolved by walking the query builder the derived field calls.
     assert queries.derived[{Entity36, :unread_count}] ==
@@ -1467,6 +1467,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert Entity2 in queries.synced_types
     assert RoleGrant in queries.synced_types
     refute Entity10 in queries.synced_types
+
+    # Lazy types are synced types declared lazy, and stay among the synced types.
+    assert Enum.sort(queries.lazy_types) ==
+             queries.synced_types
+             |> Enum.filter(&Reflection.lazy_entity?/1)
+             |> Enum.sort()
 
     # A session fills a page's types out of the synced ones, so the two dumps have to agree.
     page_types_items =
@@ -2495,6 +2501,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       %{data_layer: data_layer} = cache_state()
 
       chain = %{
+        bare?: false,
         final_sort?: false,
         line: 1,
         mfa: {PageModule18, :template, 0},
@@ -2635,6 +2642,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       {page_module, reach} = Enum.min(data_layer.pages)
 
       refused_chain = %{
+        bare?: false,
         final_sort?: false,
         line: 1,
         mfa: {page_module, :template, 0},

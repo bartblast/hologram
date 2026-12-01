@@ -1325,6 +1325,9 @@ export default class Hologram {
     );
 
     $.#ingestBootData();
+
+    // After the ingest, which lets go of the answers kept before it.
+    $.#restoreAnswers(pageSnapshot);
   }
 
   // Made public to make tests easier
@@ -1659,6 +1662,7 @@ export default class Hologram {
       subReceiptDrops: Deserializer.deserialize(bootData.subReceiptDrops),
       syncCountTypes: bootData.syncCountTypes,
       syncCounts: bootData.syncCounts,
+      syncLazyKeys: bootData.syncLazyKeys,
       syncLogId: bootData.syncLogId,
       syncPoint: bootData.syncPoint,
       syncRows: bootData.syncRows,
@@ -2409,12 +2413,13 @@ export default class Hologram {
 
       // A document that hasn't mounted yet learns who it is for from its boot data. The check above
       // means its first period still lasts: no snapshot passes it once that period has ended,
-      // before this document has saved one of its own. Before the counts, which the ingest would
-      // otherwise let go of.
+      // before this document has saved one of its own. Before the answers and the counts, which the
+      // ingest would otherwise let go of.
       if ($.#isFirstMountPending()) {
         $.#ingestBootData();
       }
 
+      $.#restoreAnswers(pageSnapshot);
       Hologram.dataLayer?.restoreCounts(pageSnapshot.carriedCounts);
 
       $.#mountWhenReady(isPageModuleRegistered);
@@ -2964,6 +2969,7 @@ export default class Hologram {
       identityPeriod: IdentityTracker.documentPeriod,
       syncCountTypes: $.#bootData.syncCountTypes,
       syncCounts: $.#bootData.syncCounts,
+      syncLazyKeys: $.#bootData.syncLazyKeys,
       syncLogId: $.#bootData.syncLogId,
       syncPoint: $.#bootData.syncPoint,
       syncRows: $.#bootData.syncRows,
@@ -2983,7 +2989,7 @@ export default class Hologram {
   }
 
   // A loaded document has no payload, so it carries the same values in its boot data block.
-  static #loadMountData() {
+  static #loadMountData(isPageModuleRegistered) {
     const mountData = $.#mountData ?? $.#bootMountData();
 
     $.#mountData = null;
@@ -2994,7 +3000,10 @@ export default class Hologram {
     $.pageIdentityPeriod = mountData.identityPeriod ?? null;
     $.#recordReceiptsPeriod($.pageIdentityPeriod);
 
-    LiveReload.recordPageBundle(mountData.pageModule, mountData.pageDigest);
+    // A page whose code the tab holds keeps it, whatever digest the server serves it under now.
+    if (!isPageModuleRegistered) {
+      LiveReload.recordPageBundle(mountData.pageModule, mountData.pageDigest);
+    }
 
     ComponentRegistry.populate(mountData.componentRegistry);
 
@@ -3030,9 +3039,12 @@ export default class Hologram {
     let mountData = null;
 
     if ($.#shouldLoadMountData) {
-      mountData = Hologram.#loadMountData();
+      mountData = Hologram.#loadMountData(isPageModuleRegistered);
     } else {
       $.#shouldLoadMountData = true;
+
+      // A restored page has no mount data to take in, which tells the data layer otherwise.
+      Hologram.dataLayer?.mountRestoredPage();
     }
 
     if (!isPageModuleRegistered) {
@@ -3476,6 +3488,7 @@ export default class Hologram {
       subReceiptDrops: Deserializer.deserialize(payload.subReceiptDrops),
       syncCountTypes: payload.syncCountTypes,
       syncCounts: payload.syncCounts,
+      syncLazyKeys: payload.syncLazyKeys,
       syncLogId: payload.syncLogId,
       syncPoint: payload.syncPoint,
       syncRows: payload.syncRows,
@@ -3818,6 +3831,21 @@ export default class Hologram {
     );
   }
 
+  // Hands the data layer the last answers the given snapshot saved (see DataLayer.restoreAnswers).
+  // Not into other code or another data model than they were taken with, which a deploy brings: a
+  // field can query something else by now, and an answer can name what the model no longer has. The
+  // digest of the restored page's bundle is recorded by now, whichever document it was fetched for.
+  static #restoreAnswers(pageSnapshot) {
+    const fits = LiveReload.snapshotMatches(
+      pageSnapshot,
+      LiveReload.heldPageDigest(pageSnapshot.pageModule),
+      $.#runtimeDigest(),
+      $.#dataModelDigest(),
+    );
+
+    Hologram.dataLayer?.restoreAnswers(fits ? pageSnapshot.lazyAnswers : []);
+  }
+
   // The identity period is the one the restored state answers for, which the page keeps.
   static #restorePageSnapshot(pageSnapshot, identityPeriod) {
     const {
@@ -4003,6 +4031,9 @@ export default class Hologram {
       identityPeriod: $.pageIdentityPeriod,
       identityTag: IdentityTracker.tagFor($.pageIdentityPeriod),
       instanceId: App.instanceId,
+      // What the fields reading lazy types last showed, for the page to show again when it is
+      // restored (see DataLayer.restoreAnswers).
+      lazyAnswers: Hologram.dataLayer?.pageAnswers() ?? [],
       pageDigest: LiveReload.heldPageDigest(pageModule),
       pageModule: pageModule,
       pageParams: Hologram.#pageParams,
