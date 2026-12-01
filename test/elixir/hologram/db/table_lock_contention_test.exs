@@ -55,17 +55,38 @@ defmodule Hologram.DB.TableLockContentionTest do
     end
   end
 
+  # Sessions started later get it from the database, the scratch one is given it here.
+  defp set_deadlock_timeout(scratch, timeout) do
+    %Postgrex.Result{rows: [[database]]} =
+      Postgrex.query!(scratch, "SELECT quote_ident(current_database())", [])
+
+    Postgrex.query!(scratch, "ALTER DATABASE #{database} SET deadlock_timeout = '#{timeout}'", [])
+    Postgrex.query!(scratch, "SET deadlock_timeout = '#{timeout}'", [])
+  end
+
+  # The SHARE locks on the tables, held or waited for.
+  defp share_locks(scratch) do
+    statement = """
+    SELECT "c"."relname", "l"."granted"
+    FROM pg_catalog.pg_locks "l"
+    JOIN pg_catalog.pg_class "c" ON "c"."oid" = "l"."relation"
+    JOIN pg_catalog.pg_database "d" ON "d"."oid" = "l"."database"
+    WHERE "d"."datname" = current_database()
+      AND "c"."relnamespace" = '"hologram_data"'::regnamespace
+      AND "l"."mode" = 'ShareLock'
+    ORDER BY 1
+    """
+
+    Postgrex.query!(scratch, statement, []).rows
+  end
+
   defp start_locker(scratch_opts, plan) do
     in_own_transaction(scratch_opts, fn -> lock!(plan) end)
   end
 
   setup %{scratch: scratch} do
-    # The waits below are timed against it. A session started later gets it from the database.
-    %Postgrex.Result{rows: [[database]]} =
-      Postgrex.query!(scratch, "SELECT quote_ident(current_database())", [])
-
-    Postgrex.query!(scratch, "ALTER DATABASE #{database} SET deadlock_timeout = '1s'", [])
-    Postgrex.query!(scratch, "SET deadlock_timeout = '1s'", [])
+    # The waits below are timed against it.
+    set_deadlock_timeout(scratch, "1s")
 
     Postgrex.query!(scratch, ~s(CREATE SCHEMA "hologram_data"), [])
 
@@ -174,6 +195,9 @@ defmodule Hologram.DB.TableLockContentionTest do
       scratch: scratch,
       scratch_opts: scratch_opts
     } do
+      # A two second wait, which leaves time to look at the locks on a slow machine.
+      set_deadlock_timeout(scratch, "4s")
+
       writer = hold_b(scratch_opts, self(), fn -> :ok end)
       assert_receive :holding, 2_000
 
@@ -181,16 +205,21 @@ defmodule Hologram.DB.TableLockContentionTest do
       Postgrex.query!(scratch, ~s[INSERT INTO "hologram_data"."c" VALUES (1)], [])
 
       locker = start_locker(scratch_opts, %{"a" => :share, "b" => :share, "c" => :share})
-      wait_for_blocked_sessions(scratch_opts, 1)
+      wait_until(fn -> share_locks(scratch) == [["a", true], ["b", false]] end)
 
-      # Most of the half second goes to b, so the rest of it is up long before c had one of its own.
-      refute Task.yield(locker, 300)
+      refute Task.yield(locker, 1_200)
+
+      # Still the first wait for b, not the one it starts again with.
+      assert share_locks(scratch) == [["a", true], ["b", false]]
+
+      released_at = System.monotonic_time(:millisecond)
       send(writer.pid, :go_on)
       assert Task.await(writer) == {:ok, :ok}
-      refute Task.yield(locker, 350)
 
-      Postgrex.query!(scratch, "SET LOCAL lock_timeout = '50ms'", [])
-      Postgrex.query!(scratch, ~s[INSERT INTO "hologram_data"."a" VALUES (1)], [])
+      # It starts again with c once the rest of the time is up, long before a wait of c's own is.
+      wait_until(fn -> share_locks(scratch) == [["c", false]] end)
+      assert System.monotonic_time(:millisecond) - released_at < 1_600
+
       Postgrex.query!(scratch, "COMMIT", [])
 
       assert Task.await(locker) == {:ok, :ok}
