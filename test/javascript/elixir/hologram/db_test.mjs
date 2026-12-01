@@ -36,6 +36,7 @@ describe("Elixir_Hologram_DB", () => {
   const NOTIFY = "MyApp.Jobs.Notify";
   const ROLE_GRANT = "Hologram.Auth.RoleGrant";
   const TASK = "MyApp.Task";
+  const USER = "MyApp.User";
   const VAULT = "MyApp.Vault";
 
   const task = Type.alias(TASK);
@@ -47,6 +48,7 @@ describe("Elixir_Hologram_DB", () => {
   const transaction = Elixir_Hologram_DB["transaction/2"];
   const createBang = Elixir_Hologram_DB["create!/1"];
   const deleteBang = Elixir_Hologram_DB["delete!/2"];
+  const deleteEntityBang = Elixir_Hologram_DB["delete!/1"];
   const updateBang = Elixir_Hologram_DB["update!/1"];
   const updateByIdBang = Elixir_Hologram_DB["update!/3"];
   const decrement = Elixir_Hologram_Query_Stage["decrement/3"];
@@ -203,6 +205,15 @@ describe("Elixir_Hologram_DB", () => {
           relationships: {
             tags: {optional: true, toMany: true, type: "MyApp.Tag"},
           },
+          serverOnly: [],
+        },
+        [USER]: {
+          attributes: {id: "id", name: "string"},
+          constraints: {},
+          defaults: {},
+          enumValues: {},
+          frameworkAttributes: [],
+          relationships: {},
           serverOnly: [],
         },
         // A counter the client is never shown, so a move naming it is refused by name the way a
@@ -2792,6 +2803,84 @@ describe("Elixir_Hologram_DB", () => {
         "Hologram.MisuseError",
         "delete was called outside an action - a client write happens inside an action, whose writes ship together when it returns",
       );
+    });
+  });
+
+  describe("a delete of a user", () => {
+    const REFUSAL =
+      "cannot delete MyApp.User - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign the user out with delete_user_id";
+
+    const user = Type.alias(USER);
+
+    beforeEach(() => {
+      globalThis.Hologram.sync.userEntity = USER;
+      Batches.open("todos");
+
+      LocalDatabase.putRow(USER, {
+        id: ID_1,
+        name: "Ann",
+        $revisions: {name: 10},
+      });
+    });
+
+    const held = () => Model.box(USER, LocalDatabase.getRow(USER, ID_1));
+
+    const assertRefused = (fun) => {
+      assertBoxedError(fun, "Hologram.MisuseError", REFUSAL);
+      assert.deepStrictEqual(Batches.current().writes, []);
+      assert.isNotNull(LocalDatabase.getRow(USER, ID_1));
+    };
+
+    it("is refused by delete/1", () => {
+      assertRefused(() => deleteEntity(held()));
+    });
+
+    it("is refused by delete/2", () => {
+      assertRefused(() => deleteById(user, Type.bitstring(ID_1)));
+    });
+
+    it("is refused by delete!/1", () => {
+      assertRefused(() => deleteEntityBang(held()));
+    });
+
+    it("is refused by delete!/2", () => {
+      assertRefused(() => deleteBang(user, Type.bitstring(ID_1)));
+    });
+
+    it("is refused the same way for a row this client does not hold", () => {
+      assertRefused(() => deleteById(user, Type.bitstring(ID_2)));
+    });
+
+    it("is refused the same way when no action is open", () => {
+      Batches.reset();
+
+      assertBoxedError(
+        () => deleteById(user, Type.bitstring(ID_1)),
+        "Hologram.MisuseError",
+        REFUSAL,
+      );
+    });
+
+    const assertDeleted = () => {
+      assert.deepStrictEqual(
+        deleteById(user, Type.bitstring(ID_1)),
+        Type.atom("ok"),
+      );
+
+      assert.strictEqual(Batches.current().writes[0].type, USER);
+      assert.isNull(LocalDatabase.getRow(USER, ID_1));
+    };
+
+    it("passes for a type that isn't the user entity type", () => {
+      globalThis.Hologram.sync.userEntity = NOTE;
+
+      assertDeleted();
+    });
+
+    it("passes when the client has no user entity type", () => {
+      globalThis.Hologram.sync.userEntity = null;
+
+      assertDeleted();
     });
   });
 
