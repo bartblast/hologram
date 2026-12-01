@@ -770,10 +770,15 @@ defmodule Hologram.Migration.Generator do
   end
 
   defp move_value({:create, pairs}) do
-    "create(" <> Enum.map_join(pairs, ", ", fn {name, field} -> "#{name}: #{field}" end) <> ")"
+    args =
+      Enum.map_join(pairs, ", ", fn {name, field} ->
+        "#{Macro.inspect_atom(:key, name)} #{field}"
+      end)
+
+    "create(#{args})"
   end
 
-  defp move_value({:path, names}), do: Enum.join(names, ".")
+  defp move_value({:path, [link, name]}), do: "#{link}.#{Macro.inspect_atom(:remote_call, name)}"
 
   # The backfills moving values into the member, each with its outcome.
   defp move_values(name, moves) do

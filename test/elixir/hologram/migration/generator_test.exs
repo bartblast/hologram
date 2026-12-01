@@ -2264,6 +2264,42 @@ defmodule Hologram.Migration.GeneratorTest do
                  "add_attribute of :place when that's another line\n"
     end
 
+    test "quotes the names in a suggested backfill that need it" do
+      move = fn name, value ->
+        %{
+          op: %{op: :add_relationship, name: name, type: MyApp.Address, opts: [optional: true]},
+          value: value,
+          target: MyApp.Address,
+          attributes: [:street],
+          later_ops: [],
+          notes: []
+        }
+      end
+
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :relationships,
+            entity: MyApp.Trip,
+            deleted: [:place],
+            added: [:home, :work],
+            hints: [],
+            moves: [
+              move.(:home, {:create, [street: :street, "trip-link": :id]}),
+              move.(:work, {:path, [:place, :"street-name"]})
+            ],
+            withheld_ops: []
+          }
+        ]
+      }
+
+      rendered = render(plan, @module)
+
+      assert rendered =~ ~s|backfill: create(street: street, "trip-link": id)  -|
+      assert rendered =~ ~s|backfill: place."street-name"  -|
+    end
+
     test "says what to move when two blocks need each other both ways" do
       question = fn entity_type, target ->
         op = %{
