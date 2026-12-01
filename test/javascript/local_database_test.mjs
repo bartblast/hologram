@@ -1133,6 +1133,22 @@ describe("LocalDatabase", () => {
       assert.isFalse(LocalDatabase.hasLazyTypes());
     });
 
+    it("lazyTypes() answers the types the bundle declares lazy", () => {
+      assert.deepStrictEqual(LocalDatabase.lazyTypes(), [PRODUCT]);
+
+      delete globalThis.Hologram.sync.lazyTypes;
+
+      assert.deepStrictEqual(LocalDatabase.lazyTypes(), []);
+    });
+
+    it("declaresLazyTypes() compares the given types in any order", () => {
+      globalThis.Hologram.sync.lazyTypes = [PRODUCT, NOTE];
+
+      assert.isTrue(LocalDatabase.declaresLazyTypes([NOTE, PRODUCT]));
+      assert.isFalse(LocalDatabase.declaresLazyTypes([PRODUCT]));
+      assert.isFalse(LocalDatabase.declaresLazyTypes([PRODUCT, "MyApp.Other"]));
+    });
+
     it("markAllSynced() keeps a carried lazy row and sweeps an eager one", () => {
       LocalDatabase.putRow(PRODUCT, {id: "p1"});
       LocalDatabase.putRow(NOTE, {id: "n1"});

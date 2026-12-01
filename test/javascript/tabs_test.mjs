@@ -1893,6 +1893,7 @@ describe("Tabs", () => {
         finalSeq: 12,
         kind: "state",
         lazy: {served: false, tab: null},
+        lazyTypes: [],
         logId: "log-1",
         replica: {id: "r-group", token: "statement-group"},
         rules: null,
@@ -3622,6 +3623,241 @@ describe("Tabs", () => {
         assert.isTrue(Tabs.leader);
         assert.isFalse(detaching.called);
         assert.isFalse(disowning.called);
+      });
+
+      describe("declaring lazy types", () => {
+        const PRODUCT = "MyApp.Product";
+
+        let originalSync;
+
+        beforeEach(() => {
+          originalSync = globalThis.Hologram.sync;
+          globalThis.Hologram.sync = {...originalSync, lazyTypes: [PRODUCT]};
+        });
+
+        afterEach(() => {
+          globalThis.Hologram.sync = originalSync;
+        });
+
+        // The server stopped the leader over its lazy types, and the types its group counts whole
+        // aren't the ones this tab does.
+        it("leaves the group, and takes no claim, when the leader declares others", async () => {
+          const detaching = sinon.stub(Durability, "detach");
+          const disowning = sinon.stub(Batches, "disown");
+
+          await follow();
+
+          Tabs.receive(
+            state("place-1", {lazyTypes: [], stopReason: "sync_mode"}),
+          );
+
+          await waitForEventLoop();
+
+          assert.isNull(Tabs.name);
+          sinon.assert.notCalled(SyncStream.receiveFrame);
+          assert.isNull(SyncStream.syncCursor);
+          assert.isTrue(detaching.calledOnce);
+          assert.isTrue(disowning.calledOnce);
+          sinon.assert.notCalled(LocalDatabase.markAllSynced);
+        });
+
+        it("leaves only once the writes it is still saving are told to the group", async () => {
+          let saved;
+
+          sinon.stub(Durability, "detach");
+          sinon.stub(Batches, "disown");
+
+          sinon
+            .stub(Batches, "recorded")
+            .returns(new Promise((resolve) => (saved = resolve)));
+
+          await follow();
+
+          Tabs.receive(state("place-1", {lazyTypes: []}));
+          await waitForEventLoop();
+
+          assert.isNotNull(Tabs.name);
+
+          saved();
+          await waitForEventLoop();
+
+          assert.isNull(Tabs.name);
+        });
+
+        it("leaves alone a tab that left while its writes were being saved", async () => {
+          let saved;
+
+          const detaching = sinon.stub(Durability, "detach");
+
+          sinon
+            .stub(Batches, "recorded")
+            .returns(new Promise((resolve) => (saved = resolve)));
+
+          await follow();
+
+          Tabs.receive(state("place-1", {lazyTypes: []}));
+
+          await Tabs.leave();
+
+          saved();
+          await waitForEventLoop();
+
+          assert.isFalse(detaching.called);
+        });
+
+        it("takes the identity and the model the state names, though nothing else", async () => {
+          sinon.stub(Durability, "detach");
+          sinon.stub(Batches, "disown");
+
+          const adopting = sinon.spy(Replica, "adopt");
+          const noting = sinon.spy(SyncStream, "noteServedModel");
+          const replica = {id: "r-group", token: "statement-group"};
+
+          await follow();
+
+          Tabs.receive(
+            state("place-1", {
+              lazyTypes: [],
+              replica,
+              servedModelHash: "b7e1d4",
+            }),
+          );
+
+          sinon.assert.calledOnceWithExactly(adopting, replica);
+          sinon.assert.calledOnceWithExactly(noting, "b7e1d4");
+        });
+
+        // A lead granted while the tab started has it replay the state as the tab that leads.
+        it("stays, and takes no claim, when it leads by now", async () => {
+          const group = nextGroup();
+          const release = await holdLeaderLock(group);
+
+          const led = sinon.spy();
+
+          await Tabs.join(group, {onLead: led});
+
+          const channel = new BroadcastChannel(group);
+
+          channel.postMessage(
+            state("place-1", {lazyTypes: [], stopReason: "sync_mode"}),
+          );
+
+          release();
+          await waitForEventLoop();
+
+          Tabs.ready();
+          channel.close();
+          await waitForEventLoop();
+
+          assert.isTrue(led.calledOnce);
+          assert.isNotNull(Tabs.name);
+          assert.isTrue(Tabs.leader);
+          sinon.assert.notCalled(SyncStream.receiveFrame);
+          assert.equal(SyncStream.syncCursor, "place-1");
+          sinon.assert.notCalled(LocalDatabase.markAllSynced);
+        });
+
+        it("leaves, and takes nothing said after, when it heard the state while starting", async () => {
+          sinon.stub(Durability, "detach");
+          sinon.stub(Batches, "disown");
+
+          const group = nextGroup();
+
+          await holdLeaderLock(group);
+          await Tabs.join(group, {onLead: () => {}});
+
+          const channel = new BroadcastChannel(group);
+
+          channel.postMessage(state("place-1", {lazyTypes: []}));
+          channel.postMessage({event: "deltas", frame: {}, kind: "frame"});
+
+          await waitForEventLoop();
+
+          Tabs.ready();
+          channel.close();
+          await waitForEventLoop();
+
+          assert.isNull(Tabs.name);
+          sinon.assert.notCalled(SyncStream.receiveFrame);
+        });
+
+        // Told before the state, which a tab that has just joined has yet to hear.
+        it("passes over a marker and a stop of a leader that declares others", async () => {
+          const receiving = SyncStream.receiveFrame;
+
+          await follow();
+
+          for (const event of ["sync_reload", "synced"]) {
+            Tabs.receive({event, frame: {}, kind: "frame", lazyTypes: []});
+          }
+
+          sinon.assert.notCalled(receiving);
+
+          Tabs.receive({
+            event: "sync_reload",
+            frame: {},
+            kind: "frame",
+            lazyTypes: [PRODUCT],
+          });
+
+          sinon.assert.calledOnce(receiving);
+        });
+
+        it("names the types it declares in its own state", () => {
+          const posting = sinon.stub(Tabs, "post");
+
+          Tabs.postState();
+
+          assert.deepStrictEqual(posting.firstCall.args[0].lazyTypes, [
+            PRODUCT,
+          ]);
+        });
+
+        // Leaving would let go of the lock, and nobody would send the queue.
+        it("starts over in place of leaving when handed the lead meanwhile", async () => {
+          let saved;
+
+          const detaching = sinon.stub(Durability, "detach");
+
+          sinon
+            .stub(Batches, "recorded")
+            .returns(new Promise((resolve) => (saved = resolve)));
+
+          const led = sinon.spy();
+          const {release} = await follow({onLead: led});
+
+          Tabs.receive(state("place-1", {lazyTypes: []}));
+
+          release();
+          await waitForEventLoop();
+
+          saved();
+          await waitForEventLoop();
+
+          assert.isNotNull(Tabs.name);
+          assert.isTrue(Tabs.leader);
+          assert.isTrue(led.calledOnce);
+          assert.isNull(SyncStream.syncCursor);
+          assert.isFalse(detaching.called);
+        });
+
+        it("takes the state of a leader that declares the same", async () => {
+          await follow();
+
+          Tabs.receive(state("place-1", {lazyTypes: [PRODUCT]}));
+
+          assert.isNotNull(Tabs.name);
+          sinon.assert.calledOnce(LocalDatabase.markAllSynced);
+        });
+
+        it("takes the state of an earlier build, which names none", async () => {
+          await follow();
+
+          Tabs.receive(state("place-1"));
+
+          assert.isNotNull(Tabs.name);
+          sinon.assert.calledOnce(LocalDatabase.markAllSynced);
+        });
       });
 
       // It holds the lock, so it keeps the queue; but its stream is a follower's, and the place it

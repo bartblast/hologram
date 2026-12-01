@@ -850,8 +850,15 @@ export default class SyncStream {
   //
   // A frame written down names its write (see Durability.writeId). It's this frame's, because the
   // frame is told in the turn it's written in.
+  //
+  // A completeness marker and a stop name the types this bundle declares lazy, since they hold only
+  // for a tab that declares the same (see Tabs.receive).
   static tell(event, frame, after = null) {
     const message = {event, frame, kind: "frame"};
+
+    if (event === "sync_reload" || event === "synced") {
+      message.lazyTypes = LocalDatabase.lazyTypes();
+    }
 
     if (after !== null) {
       message.writeId = Durability.writeId;

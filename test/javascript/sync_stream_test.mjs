@@ -3600,7 +3600,11 @@ describe("SyncStream", () => {
     it("hands over a completeness marker, a resync, a stale-bundle notice and the rules too", () => {
       Durability.writeId = "write-1";
 
-      globalThis.Hologram.sync = {model: {}, policyHash: "0123456789abcdef"};
+      globalThis.Hologram.sync = {
+        lazyTypes: ["MyApp.Product"],
+        model: {},
+        policyHash: "0123456789abcdef",
+      };
 
       const posting = sinon.stub(Tabs, "post");
 
@@ -3638,6 +3642,12 @@ describe("SyncStream", () => {
       assert.deepStrictEqual(
         posting.args.map(([message]) => message.event),
         ["synced", "sync_resync", "sync_reload", "sync_rules"],
+      );
+
+      // The two that hold only for a tab declaring the same types lazy.
+      assert.deepStrictEqual(
+        posting.args.map(([message]) => message.lazyTypes),
+        [["MyApp.Product"], undefined, ["MyApp.Product"], undefined],
       );
 
       // A marker naming no place writes nothing, and nor does a notice or the rules - so none of

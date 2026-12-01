@@ -242,7 +242,10 @@ export default class Durability {
   // The protocol is in the name for the group rather than for the store. The server stops serving
   // a tab speaking an older protocol, and a tab loaded after the upgrade would otherwise join that
   // tab's group and follow a leader that is never served. Two protocols are two groups, so a group
-  // is one model and one protocol, and whatever stops one of its tabs stops all of them.
+  // is one model and one protocol, and what stops one of its tabs over either stops all of them.
+  //
+  // The lazy types aren't in it, since a batch waiting in the store has to outlive a change of them.
+  // A tab declaring others than its leader leaves the group instead (see Tabs.#takeState).
   //
   // Public because the group of tabs sharing this database is named from it, and so is the lock
   // that elects their leader - one database, one queue, one leader.
@@ -1136,7 +1139,7 @@ export default class Durability {
 
             if (
               place === null ||
-              !Durability.#matchesLazyTypes(lazy.result ?? [])
+              !LocalDatabase.declaresLazyTypes(lazy.result ?? [])
             ) {
               startsOver = true;
 
@@ -1480,22 +1483,6 @@ export default class Durability {
     // This tab leaves its group, since it can't lead one or file into one with no store. If it led,
     // the other tabs are told, since the rows and the place have just gone from under them.
     Tabs.storeLost();
-  }
-
-  // The types the bundle declares lazy.
-  static #lazyTypes() {
-    return globalThis.Hologram.sync?.lazyTypes ?? [];
-  }
-
-  // Whether the given stored set is the bundle's.
-  static #matchesLazyTypes(storedLazyTypes) {
-    const stored = new Set(storedLazyTypes);
-    const declared = Durability.#lazyTypes();
-
-    return (
-      declared.length === stored.size &&
-      declared.every((type) => stored.has(type))
-    );
   }
 
   // Closes the store for the rest of this page. A tab that has taken up nothing from it, and now
@@ -1845,13 +1832,13 @@ export default class Durability {
       const storedLazyTypes = stored.result ?? [];
 
       // A write can be refused on a full disk, and would stop the storage.
-      if (Durability.#matchesLazyTypes(storedLazyTypes)) {
+      if (LocalDatabase.declaresLazyTypes(storedLazyTypes)) {
         return;
       }
 
       const turnedLazy = Durability.#turnedLazy(storedLazyTypes);
 
-      meta.put(Durability.#lazyTypes(), "lazyTypes");
+      meta.put(LocalDatabase.lazyTypes(), "lazyTypes");
 
       if (turnedLazy.size === 0) {
         return;
@@ -1880,7 +1867,9 @@ export default class Durability {
   static #turnedLazy(storedLazyTypes) {
     const stored = new Set(storedLazyTypes);
 
-    return new Set(Durability.#lazyTypes().filter((type) => !stored.has(type)));
+    return new Set(
+      LocalDatabase.lazyTypes().filter((type) => !stored.has(type)),
+    );
   }
 
   // A final point or a log id that isn't known - a server of a build from before it, or one

@@ -1016,6 +1016,11 @@ export default class LocalDatabase {
     return ids;
   }
 
+  // The types the bundle declares lazy.
+  static lazyTypes() {
+    return [...LocalDatabase.#lazyTypes()];
+  }
+
   // The id of the log the numbers held come from, or null while it isn't known.
   static logId() {
     return LocalDatabase.#logId;
@@ -1045,6 +1050,17 @@ export default class LocalDatabase {
     return (
       !LocalDatabase.isLazyType(type) &&
       (LocalDatabase.#everSyncedAll || LocalDatabase.#everSyncedTypes.has(type))
+    );
+  }
+
+  // Whether the given types are the ones the bundle declares lazy.
+  static declaresLazyTypes(types) {
+    const declared = LocalDatabase.#lazyTypes();
+    const given = new Set(types);
+
+    return (
+      given.size === declared.size &&
+      [...given].every((type) => declared.has(type))
     );
   }
 
