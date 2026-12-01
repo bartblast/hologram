@@ -804,7 +804,10 @@ export default class Durability {
     Durability.hadStore = true;
     Durability.mode = "indexeddb";
 
-    await Durability.#recordOpening();
+    // Not awaited: it waits behind whatever other tabs are writing, and the tab has to join its group
+    // without waiting for them (see DataLayer.boot). What this page asks of the store afterwards still
+    // comes after it, since the transaction is created here.
+    Durability.#recordOpening();
   }
 
   // One frame, one transaction: the rows it wrote, the place those rows are dated at, and where

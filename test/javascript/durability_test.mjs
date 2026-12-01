@@ -182,6 +182,13 @@ describe("Durability", () => {
     return settled;
   };
 
+  // Every store write started so far is complete.
+  const allStored = async () => {
+    while (Durability.inFlight > 0) {
+      await waitForEventLoop();
+    }
+  };
+
   const readMeta = async (key) => {
     const {db} = await rawOpen();
 
@@ -2338,7 +2345,47 @@ describe("Durability", () => {
 
       assert.equal(Durability.openedAt, 1_000);
       assert.equal(await readMeta("openedAt"), 1_000);
-      assert.equal(Durability.inFlight, 0);
+      await allStored();
+    });
+
+    it("isn't waited for while another tab holds the store", async () => {
+      await createSchema();
+
+      const other = await rawOpen();
+
+      const meta = other.db
+        .transaction(["meta"], "readwrite")
+        .objectStore("meta");
+
+      let held = true;
+
+      const hold = () => {
+        if (held) {
+          meta.get("cursor").onsuccess = hold;
+        }
+      };
+
+      hold();
+
+      sinon.stub(Date, "now").returns(1_000);
+
+      try {
+        const opened = await Promise.race([
+          Durability.open().then(() => true),
+          new Promise((resolve) => setTimeout(() => resolve(false), 500)),
+        ]);
+
+        assert.isTrue(opened);
+        assert.equal(Durability.mode, "indexeddb");
+        assert.equal(Durability.inFlight, 1);
+      } finally {
+        held = false;
+        other.db.close();
+      }
+
+      await allStored();
+
+      assert.equal(await readMeta("openedAt"), 1_000);
     });
 
     it("moves with each page load", async () => {
@@ -2388,6 +2435,7 @@ describe("Durability", () => {
         .throws(new DOMException("full", "QuotaExceededError"));
 
       await Durability.open();
+      await allStored();
 
       sinon.assert.calledOnce(put);
       put.restore();
