@@ -291,10 +291,25 @@ describe("OldDatabases", () => {
   };
 
   describe("beat()", () => {
-    let draining;
+    let draining, runs;
 
     beforeEach(() => {
-      draining = sinon.spy(OldDatabases, "drain");
+      const drain = OldDatabases.drain;
+
+      runs = [];
+
+      draining = sinon.stub(OldDatabases, "drain").callsFake(() => {
+        const run = drain();
+
+        runs.push(run);
+
+        return run;
+      });
+    });
+
+    // A beat doesn't wait for the run it starts, which would go on into the cleanup.
+    afterEach(async () => {
+      await Promise.all(runs);
     });
 
     const beat = (times) => {
