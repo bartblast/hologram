@@ -71,7 +71,15 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module51
   alias Hologram.Test.Fixtures.Controller.Module53
   alias Hologram.Test.Fixtures.Controller.Module54
+  alias Hologram.Test.Fixtures.Controller.Module55
+  alias Hologram.Test.Fixtures.Controller.Module56
+  alias Hologram.Test.Fixtures.Controller.Module57
+  alias Hologram.Test.Fixtures.Controller.Module58
+  alias Hologram.Test.Fixtures.Controller.Module59
   alias Hologram.Test.Fixtures.Controller.Module6
+  alias Hologram.Test.Fixtures.Controller.Module60
+  alias Hologram.Test.Fixtures.Controller.Module61
+  alias Hologram.Test.Fixtures.Controller.Module62
   alias Hologram.Test.Fixtures.Controller.Module8
   alias Hologram.Test.Fixtures.Controller.Module9
 
@@ -1820,6 +1828,24 @@ defmodule Hologram.ControllerTest do
       refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
     end
 
+    test "fires broadcasts queued by middleware that ends the request" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      conn =
+        execute_command_request(%{
+          instance_id: instance_id,
+          module: Module61,
+          name: :my_command,
+          params: %{},
+          target: "my_target_1"
+        })
+
+      assert conn.status == 403
+
+      assert_receive {:broadcast_action, {:instance, ^instance_id}, :my_broadcast_action,
+                      %{text: "hi"}, []}
+    end
+
     test "names the chunks the struct types in the next action need" do
       payload = %{
         module: Module6,
@@ -2243,7 +2269,7 @@ defmodule Hologram.ControllerTest do
 
     test "raises when the command set a content security policy without a status" do
       assert_error RuntimeError,
-                   "Response header content-security-policy was set to \"script-src 'self'\", but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware ends with put_status.",
+                   "Response header content-security-policy was set to \"script-src 'self'\", but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware or a page's init/3 ends with put_status.",
                    fn ->
                      execute_command_request(%{
                        module: Module6,
@@ -2305,7 +2331,7 @@ defmodule Hologram.ControllerTest do
 
     test "raises when the command set a content type without a status" do
       assert_error RuntimeError,
-                   "Response header content-type was set to \"text/plain\", but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware ends with put_status.",
+                   "Response header content-type was set to \"text/plain\", but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware or a page's init/3 ends with put_status.",
                    fn ->
                      execute_command_request(%{
                        module: Module6,
@@ -2314,6 +2340,63 @@ defmodule Hologram.ControllerTest do
                        target: "my_target_1"
                      })
                    end
+    end
+
+    test "raises when the command set a status" do
+      assert_error RuntimeError,
+                   "Hologram.Test.Fixtures.Controller.Module58 set the response status to 403 in command/3, but a command's reply is Hologram's own. Put an action that shows the denial or navigates, or set the status in middleware for a check that covers all of the module's commands.",
+                   fn ->
+                     execute_command_request(%{
+                       module: Module58,
+                       name: :my_command_with_status,
+                       params: %{},
+                       target: "my_target_1"
+                     })
+                   end
+    end
+
+    test "raises when the command set a redirect" do
+      assert_error RuntimeError,
+                   "Hologram.Test.Fixtures.Controller.Module58 set the response status to 302 in command/3, but a command's reply is Hologram's own. Put an action that shows the denial or navigates, or set the status in middleware for a check that covers all of the module's commands.",
+                   fn ->
+                     execute_command_request(%{
+                       module: Module58,
+                       name: :my_command_with_redirect,
+                       params: %{},
+                       target: "my_target_1"
+                     })
+                   end
+    end
+
+    test "raises about the status when the command set a content type with it" do
+      assert_error RuntimeError,
+                   "Hologram.Test.Fixtures.Controller.Module58 set the response status to 403 in command/3, but a command's reply is Hologram's own. Put an action that shows the denial or navigates, or set the status in middleware for a check that covers all of the module's commands.",
+                   fn ->
+                     execute_command_request(%{
+                       module: Module58,
+                       name: :my_command_with_content_type,
+                       params: %{},
+                       target: "my_target_1"
+                     })
+                   end
+    end
+
+    test "does not fire broadcasts when the command set a status" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      assert_error RuntimeError,
+                   "Hologram.Test.Fixtures.Controller.Module58 set the response status to 403 in command/3, but a command's reply is Hologram's own. Put an action that shows the denial or navigates, or set the status in middleware for a check that covers all of the module's commands.",
+                   fn ->
+                     execute_command_request(%{
+                       instance_id: instance_id,
+                       module: Module58,
+                       name: :my_command_with_broadcast,
+                       params: %{},
+                       target: "my_target_1"
+                     })
+                   end
+
+      refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
     end
   end
 
@@ -2685,7 +2768,7 @@ defmodule Hologram.ControllerTest do
       put_hologram_config(:content_security_policy, false)
 
       assert_error RuntimeError,
-                   "Response header content-security-policy was set to \"script-src 'self'\", but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware ends with put_status.",
+                   "Response header content-security-policy was set to \"script-src 'self'\", but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware or a page's init/3 ends with put_status.",
                    fn ->
                      :get
                      |> Plug.Test.conn("/hologram-test-fixtures-controller-module46")
@@ -2698,7 +2781,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module46, :dummy_module_46_digest)
 
       assert_error RuntimeError,
-                   "Response header content-security-policy was set to \"script-src 'self'\", but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware ends with put_status.",
+                   "Response header content-security-policy was set to \"script-src 'self'\", but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware or a page's init/3 ends with put_status.",
                    fn ->
                      :get
                      |> Plug.Test.conn("/hologram-test-fixtures-controller-module46")
@@ -3078,13 +3161,56 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module42, :dummy_module_42_digest)
 
       assert_error RuntimeError,
-                   "Response header content-type was set to \"text/csv\", but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware ends with put_status.",
+                   "Response header content-type was set to \"text/csv\", but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware or a page's init/3 ends with put_status.",
                    fn ->
                      :get
                      |> Plug.Test.conn("/hologram-test-fixtures-controller-module42")
                      |> Plug.Test.init_test_session(%{})
                      |> handle_initial_page_request(Module42)
                    end
+    end
+
+    test "sends the response of an init/3 that set a status as it stands" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module55, :dummy_module_55_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module55")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module55)
+
+      assert conn.status == 403
+      assert conn.resp_body == "denied,by,init"
+      assert Plug.Conn.get_resp_header(conn, "content-security-policy") == ["default-src 'none'"]
+      assert Plug.Conn.get_resp_header(conn, "content-type") == ["text/csv"]
+    end
+
+    test "sends the redirect of an init/3" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module56, :dummy_module_56_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module56")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module56)
+
+      assert conn.status == 302
+      assert Plug.Conn.get_resp_header(conn, "location") == [Module4.__route__()]
+    end
+
+    test "applies what an init/3 that set a status put on the server struct" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module56, :dummy_module_56_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module56")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module56)
+
+      assert conn.resp_cookies["my_cookie_name"].value == Cookie.encode(123)
+      assert Plug.Conn.get_resp_header(conn, "x-my-header") == ["my_value"]
+      assert Plug.Conn.get_session(conn, "my_session_key") == 456
+      assert Plug.Conn.get_session(conn, :hologram_user_id) == 7
     end
   end
 
@@ -3105,6 +3231,8 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module21, :dummy_module_21_digest)
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module22, :dummy_module_22_digest)
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module26, :dummy_module_26_digest)
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module55, :dummy_module_55_digest)
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module56, :dummy_module_56_digest)
 
       :ok
     end
@@ -3204,6 +3332,15 @@ defmodule Hologram.ControllerTest do
       assert Plug.Conn.get_resp_header(conn, "location") == [Module4.__route__()]
     end
 
+    test "sends the terminal response when init/3 sets a status" do
+      conn = render_page_with_instance(Module55, "test-instance-id")
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 403
+      assert conn.resp_body == "denied,by,init"
+    end
+
     test "runs middleware before the render and passes the enriched server" do
       conn = render_page_with_instance(Module26, "test-instance-id")
 
@@ -3230,6 +3367,15 @@ defmodule Hologram.ControllerTest do
       assert_raise RuntimeError, "boom", fn ->
         render_page_with_instance(Module15, "raising-instance-id")
       end
+
+      refute_receive {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
+    end
+
+    test "asks for no replacement when init/3 sets a status" do
+      topic = Realtime.instance_announce_topic("test-instance-id")
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      render_page_with_instance(Module55, "test-instance-id")
 
       refute_receive {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
     end
@@ -3400,6 +3546,46 @@ defmodule Hologram.ControllerTest do
       refute_receive {:identity_changed, _session_id, _user_id}
     end
 
+    test "broadcasts {:identity_changed, ...} on the pre session's announce topic when init/3 changes identity and sets a status" do
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      topic = Realtime.session_announce_topic(session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      :get
+      |> Plug.Test.conn("/")
+      |> Plug.Test.init_test_session(%{hologram_session_id: session_id})
+      |> Plug.Conn.fetch_cookies()
+      |> handle_page_request(Module56, %{}, [],
+        csp_nonce: @csp_nonce,
+        csp_nonced_elements: @csp_nonced_elements,
+        initial_page?: true,
+        instance_id: "test-instance-id",
+        csrf_token: @masked_csrf_token
+      )
+
+      assert_receive {:identity_changed, ^session_id, 7}
+    end
+
+    test "does not broadcast {:identity_changed, ...} when init/3 sets a status without changing identity" do
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      topic = Realtime.session_announce_topic(session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      :get
+      |> Plug.Test.conn("/")
+      |> Plug.Test.init_test_session(%{hologram_session_id: session_id})
+      |> Plug.Conn.fetch_cookies()
+      |> handle_page_request(Module55, %{}, [],
+        csp_nonce: @csp_nonce,
+        csp_nonced_elements: @csp_nonced_elements,
+        initial_page?: true,
+        instance_id: "test-instance-id",
+        csrf_token: @masked_csrf_token
+      )
+
+      refute_receive {:identity_changed, _session_id, _user_id}
+    end
+
     test "broadcasts {:identity_changed, ...} on the pre session's announce topic when page middleware changes identity and terminates" do
       session_id = "test-session-#{:erlang.unique_integer([:positive])}"
       topic = Realtime.session_announce_topic(session_id)
@@ -3438,6 +3624,49 @@ defmodule Hologram.ControllerTest do
       )
 
       refute_receive {:identity_changed, _session_id, _user_id}
+    end
+
+    test "fires broadcasts queued by init/3 that ends the request" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      conn = render_page_with_instance(Module59, instance_id)
+
+      assert conn.status == 403
+
+      assert_receive {:broadcast_action, {:instance, ^instance_id}, :my_broadcast_action,
+                      %{text: "hi"}, []}
+    end
+
+    test "fires broadcasts queued by page middleware that ends the request" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      conn = render_page_with_instance(Module60, instance_id)
+
+      assert conn.status == 403
+
+      assert_receive {:broadcast_action, {:instance, ^instance_id}, :terminal_action,
+                      %{text: "terminal"}, []}
+    end
+
+    test "fires broadcasts queued by earlier page middleware when a later one ends the request" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      conn = render_page_with_instance(Module60, instance_id)
+
+      assert conn.status == 403
+
+      assert_receive {:broadcast_action, {:instance, ^instance_id}, :earlier_action,
+                      %{text: "earlier"}, []}
+    end
+
+    test "does not fire broadcasts when init/3 raises" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      assert_error RuntimeError, "boom", fn ->
+        render_page_with_instance(Module62, instance_id)
+      end
+
+      refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
     end
 
     test "persists the changed user_id into the session when init/3 changes identity" do
@@ -3964,6 +4193,57 @@ defmodule Hologram.ControllerTest do
       assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == []
     end
 
+    test "describes the target of an init/3's redirect as data" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module56, :dummy_module_56_digest)
+
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module56"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module56)
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert conn.status == 200
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == ["true"]
+      assert Plug.Conn.get_resp_header(conn, "location") == []
+
+      assert response["type"] == "redirect"
+      assert response["to"] == Module4.__route__()
+
+      assert response["pageModule"] == [
+               4,
+               "aElixir.Hologram.Test.Fixtures.Controller.Module4"
+             ]
+    end
+
+    test "sends a denying init/3's response as it stands" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module55, :dummy_module_55_digest)
+
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module55"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module55)
+
+      assert conn.status == 403
+      assert conn.resp_body == "denied,by,init"
+      assert Plug.Conn.get_resp_header(conn, "content-security-policy") == ["default-src 'none'"]
+      assert Plug.Conn.get_resp_header(conn, "content-type") == ["text/csv"]
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == []
+    end
+
+    test "sends a terminal 200 from init/3 without marking it as page data" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module57, :dummy_module_57_digest)
+
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module57"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module57)
+
+      assert conn.status == 200
+      assert conn.resp_body == "answered by init/3"
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == []
+    end
+
     test "applies the cookie operations the run accumulated" do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module3, :dummy_module_3_digest)
 
@@ -4078,7 +4358,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module46, :dummy_module_46_digest)
 
       assert_error RuntimeError,
-                   "Response header content-security-policy was set to \"script-src 'self'\", but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware ends with put_status.",
+                   "Response header content-security-policy was set to \"script-src 'self'\", but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware or a page's init/3 ends with put_status.",
                    fn ->
                      "/hologram/page/Hologram.Test.Fixtures.Controller.Module46"
                      |> subsequent_page_request_conn()
@@ -4090,7 +4370,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module42, :dummy_module_42_digest)
 
       assert_error RuntimeError,
-                   "Response header content-type was set to \"text/csv\", but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware ends with put_status.",
+                   "Response header content-type was set to \"text/csv\", but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware or a page's init/3 ends with put_status.",
                    fn ->
                      "/hologram/page/Hologram.Test.Fixtures.Controller.Module42"
                      |> subsequent_page_request_conn()

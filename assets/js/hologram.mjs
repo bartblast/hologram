@@ -445,9 +445,9 @@ export default class Hologram {
 
   // Made public to make tests easier
   //
-  // What a prefetch found instead of a page: a denial, or a response the page's middleware wrote
-  // itself. The entry is kept rather than dropped, so that a click hands the target straight to
-  // the browser instead of fetching it again.
+  // What a prefetch found instead of a page: a denial, or a response the page's middleware or
+  // init/3 wrote itself. The entry is kept rather than dropped, so that a click hands the target
+  // straight to the browser instead of fetching it again.
   static handlePrefetchPageNotPage(mapKey) {
     const mapValue = Hologram.prefetchedPages.get(mapKey);
 
@@ -790,8 +790,8 @@ export default class Hologram {
   //
   // Hands the navigation to the browser instead of doing it in the app, which is how Hologram answers
   // anything it does not mount itself: a target outside the app, or a response a page's middleware
-  // wrote itself. The browser then gets the same answer a typed-in URL would have got, address bar
-  // and history included: the document is loaded afresh and a history entry is added.
+  // or init/3 wrote itself. The browser then gets the same answer a typed-in URL would have got,
+  // address bar and history included: the document is loaded afresh and a history entry is added.
   static navigateBrowserTo(url) {
     window.location.assign(url);
   }
@@ -2427,7 +2427,7 @@ export default class Hologram {
     return `${$.#PAGE_SNAPSHOT_KEY_PREFIX}${historyId}`;
   }
 
-  // Goes where a page's middleware said to go instead, by asking for the page it named.
+  // Goes where a page's middleware or init/3 said to go instead, by asking for the page it named.
   //
   // A target outside the app carries no page to ask for, so the browser takes it. The hop limit is
   // there because a redirect can point at a page that redirects again: a cycle would otherwise

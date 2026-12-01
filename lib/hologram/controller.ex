@@ -15,6 +15,7 @@ defmodule Hologram.Controller do
   alias Hologram.Realtime.SSE
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
+  alias Hologram.Reflection
   alias Hologram.Router.PageModuleResolver
   alias Hologram.Runtime.ContentSecurityPolicy
   alias Hologram.Runtime.Cookie
@@ -368,12 +369,15 @@ defmodule Hologram.Controller do
 
     if middleware_server_struct.status do
       # Middleware produced a terminal response - skip the command and send it,
-      # still applying the decorations accumulated by the steps that ran.
+      # still sending the broadcasts and applying the decorations accumulated by
+      # the steps that ran.
       Realtime.maybe_announce_identity_change(server_struct, middleware_server_struct)
 
+      flushed_server_struct = Realtime.flush_terminal_broadcasts(middleware_server_struct)
+
       conn
-      |> decorate_conn(server_struct, middleware_server_struct)
-      |> send_response(middleware_server_struct)
+      |> decorate_conn(server_struct, flushed_server_struct)
+      |> send_response(flushed_server_struct)
       |> Plug.Conn.halt()
     else
       command_result = module.command(name, params, middleware_server_struct)
@@ -381,6 +385,8 @@ defmodule Hologram.Controller do
       {processed_server_struct, next_action} =
         process_command_result(command_result, middleware_server_struct, target)
 
+      # Goes first, since the messages of the other checks are for a response without a status.
+      ensure_no_status!(processed_server_struct, module)
       ensure_no_content_security_policy!(processed_server_struct)
       ensure_no_content_type!(processed_server_struct)
 
@@ -744,29 +750,104 @@ defmodule Hologram.Controller do
     if "script" in nonced_elements, do: renderer_opts[:csp_nonce]
   end
 
+  # What follows a page's render: the header checks, the live reload note, the subscription
+  # transition, the identity announce and the broadcasts, with the decorations applied to the
+  # connection.
+  defp complete_page_lifecycle(
+         conn,
+         page_module,
+         server_struct,
+         %{
+           chunk_digests: state_chunk_digests,
+           component_registry: component_registry,
+           mount_data: mount_data,
+           server_struct: rendered_server_struct,
+           tree: rendered_tree
+         },
+         client_claimed_sub_keys,
+         renderer_opts
+       ) do
+    ensure_no_content_security_policy!(rendered_server_struct)
+    ensure_no_content_type!(rendered_server_struct)
+
+    maybe_note_page_rendered(
+      renderer_opts[:instance_id],
+      page_module,
+      renderer_opts[:initial_page?]
+    )
+
+    # Transition subscriptions before flushing broadcasts so a registry failure
+    # (GenServer.call timeout) leaves no half-done state. flush_broadcasts is
+    # effectively infallible, so once transition succeeds both side effects land.
+    {sub_receipt_adds, sub_receipt_drops} =
+      transition_subscriptions(rendered_server_struct, client_claimed_sub_keys)
+
+    Realtime.maybe_announce_identity_change(server_struct, rendered_server_struct)
+
+    # Snapshot self-echoes before flush_broadcasts/1 clears the queue. The renderer stays out of
+    # them on purpose, so this Realtime-domain computation lives in the controller, which is also
+    # why it is returned rather than written into the boot data here.
+    self_echoes =
+      Realtime.get_self_echoes(rendered_server_struct, rendered_server_struct.subscriptions)
+
+    flushed_server_struct = Realtime.flush_broadcasts(rendered_server_struct)
+
+    result = %{
+      chunk_digests: page_chunk_digests(page_module, state_chunk_digests, self_echoes),
+      component_registry: component_registry,
+      mount_data: mount_data,
+      self_echoes: self_echoes,
+      sub_receipt_adds: sub_receipt_adds,
+      sub_receipt_drops: sub_receipt_drops,
+      tree: rendered_tree
+    }
+
+    {:rendered, decorate_conn(conn, server_struct, flushed_server_struct), result}
+  end
+
+  # A page request answered by its middleware or by the page's init/3 before anything was rendered.
+  # The broadcasts queued up to then are still sent and the decorations accumulated up to then are
+  # still applied, while the subscriptions queued by then are dropped, since the page never mounts.
+  defp end_page_lifecycle(conn, server_struct, terminal_server_struct) do
+    Realtime.maybe_announce_identity_change(server_struct, terminal_server_struct)
+
+    flushed_server_struct = Realtime.flush_terminal_broadcasts(terminal_server_struct)
+
+    {:terminal, decorate_conn(conn, server_struct, flushed_server_struct), flushed_server_struct}
+  end
+
   # A page's policy belongs in the config. The policy Hologram sends names the page's nonce, which
   # only Hologram knows, and a policy one page set would hold only when that page is the one a visit
   # starts on, since the browser fixes it when the document loads and a navigation keeps the
   # document. On a command reply, which is JSON, a browser reads no policy at all, so setting one
-  # there does nothing, and raising says so. A terminal response middleware writes is free to carry
-  # one, since this runs only past middleware.
+  # there does nothing, and raising says so. A terminal response that middleware or a page's init/3
+  # writes is free to carry one, since this runs only when neither ended the request.
   defp ensure_no_content_security_policy!(%Server{
          response_headers: %{"content-security-policy" => value}
        }) do
-    raise "Response header content-security-policy was set to #{inspect(value)}, but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware ends with put_status."
+    raise "Response header content-security-policy was set to #{inspect(value)}, but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware or a page's init/3 ends with put_status."
   end
 
   defp ensure_no_content_security_policy!(_server), do: :ok
 
-  # A content type describes a body the run meant to send. When middleware did not end the
-  # request, Hologram writes the body, and the label can fit nothing it writes, since the same run
-  # serves a page as markup and as data. Raising is what tells the handler. Dropping the header
-  # would hide the mistake, and keeping it would mislabel the response.
+  # A content type describes a body the run meant to send. When neither middleware nor a page's
+  # init/3 ended the request, Hologram writes the body, and the label can fit nothing it writes,
+  # since the same run serves a page as markup and as data. Raising is what tells the handler.
+  # Dropping the header would hide the mistake, and keeping it would mislabel the response.
   defp ensure_no_content_type!(%Server{response_headers: %{"content-type" => value}}) do
-    raise "Response header content-type was set to #{inspect(value)}, but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware ends with put_status."
+    raise "Response header content-type was set to #{inspect(value)}, but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware or a page's init/3 ends with put_status."
   end
 
   defp ensure_no_content_type!(_server), do: :ok
+
+  # A status marks a response as terminal, and a command has none of its own: its reply is data the
+  # client reads. Raising is what tells the author, since ignoring the status would hide that the
+  # redirect or the denial never happened.
+  defp ensure_no_status!(%Server{status: nil}, _module), do: :ok
+
+  defp ensure_no_status!(%Server{status: status}, module) do
+    raise "#{Reflection.module_name(module)} set the response status to #{status} in command/3, but a command's reply is Hologram's own. Put an action that shows the denial or navigates, or set the status in middleware for a check that covers all of the module's commands."
+  end
 
   # Reads the Hologram-serialized JSON body produced by `Client.fetchPage` and
   # pulls out the two fields the page-render path needs from the client:
@@ -967,57 +1048,22 @@ defmodule Hologram.Controller do
       Middleware.run(server_struct, page_module.__middleware__())
 
     if middleware_server_struct.status do
-      # Middleware answered before anything was rendered - skip the render, still applying the
-      # decorations accumulated by the steps that ran.
-      Realtime.maybe_announce_identity_change(server_struct, middleware_server_struct)
-
-      {:terminal, decorate_conn(conn, server_struct, middleware_server_struct),
-       middleware_server_struct}
+      end_page_lifecycle(conn, server_struct, middleware_server_struct)
     else
-      %{
-        chunk_digests: state_chunk_digests,
-        component_registry: component_registry,
-        mount_data: mount_data,
-        server_struct: rendered_server_struct,
-        tree: rendered_tree
-      } = Renderer.render_page(page_module, params, middleware_server_struct, renderer_opts)
+      case Renderer.render_page(page_module, params, middleware_server_struct, renderer_opts) do
+        {:terminal, init_server_struct} ->
+          end_page_lifecycle(conn, server_struct, init_server_struct)
 
-      ensure_no_content_security_policy!(rendered_server_struct)
-      ensure_no_content_type!(rendered_server_struct)
-
-      maybe_note_page_rendered(
-        renderer_opts[:instance_id],
-        page_module,
-        renderer_opts[:initial_page?]
-      )
-
-      # Transition subscriptions before flushing broadcasts so a registry failure
-      # (GenServer.call timeout) leaves no half-done state. flush_broadcasts is
-      # effectively infallible, so once transition succeeds both side effects land.
-      {sub_receipt_adds, sub_receipt_drops} =
-        transition_subscriptions(rendered_server_struct, client_claimed_sub_keys)
-
-      Realtime.maybe_announce_identity_change(server_struct, rendered_server_struct)
-
-      # Snapshot self-echoes before flush_broadcasts/1 clears the queue. The renderer stays out of
-      # them on purpose, so this Realtime-domain computation lives in the controller, which is also
-      # why it is returned rather than written into the boot data here.
-      self_echoes =
-        Realtime.get_self_echoes(rendered_server_struct, rendered_server_struct.subscriptions)
-
-      flushed_server_struct = Realtime.flush_broadcasts(rendered_server_struct)
-
-      result = %{
-        chunk_digests: page_chunk_digests(page_module, state_chunk_digests, self_echoes),
-        component_registry: component_registry,
-        mount_data: mount_data,
-        self_echoes: self_echoes,
-        sub_receipt_adds: sub_receipt_adds,
-        sub_receipt_drops: sub_receipt_drops,
-        tree: rendered_tree
-      }
-
-      {:rendered, decorate_conn(conn, server_struct, flushed_server_struct), result}
+        rendered_page ->
+          complete_page_lifecycle(
+            conn,
+            page_module,
+            server_struct,
+            rendered_page,
+            client_claimed_sub_keys,
+            renderer_opts
+          )
+      end
     end
   end
 
@@ -1038,8 +1084,8 @@ defmodule Hologram.Controller do
   end
 
   # Marks a response as carrying page data, so the client can tell one from a response a page's
-  # middleware wrote itself. Status alone cannot: middleware is free to answer 200 with a body of
-  # its own, which is a page's answer rather than a page.
+  # middleware or init/3 wrote itself. Status alone cannot: either is free to answer 200 with a body
+  # of its own, which is a page's answer rather than a page.
   defp send_page_data(conn, payload) do
     conn
     |> Plug.Conn.put_resp_header("hologram-page-data", "true")
@@ -1056,7 +1102,7 @@ defmodule Hologram.Controller do
     |> Plug.Conn.send_resp(conn.status || 200, body)
   end
 
-  # What a page's middleware answered, in the form the client can act on.
+  # What a page's middleware or init/3 answered, in the form the client can act on.
   #
   # A redirect is data, because a redirect cannot survive the trip: the fetch this answers either
   # follows it out of sight or is refused its Location. Everything else is sent as it stands, status
@@ -1071,8 +1117,8 @@ defmodule Hologram.Controller do
 
       to ->
         # The headers travel even though the redirect itself does not: they were applied with the
-        # run's other decorations, and middleware that sets one alongside a redirect means it for
-        # the response. Location is left behind, since the payload carries the target and a
+        # run's other decorations, and whatever sets one alongside a redirect means it for the
+        # response. Location is left behind, since the payload carries the target and a
         # location on the 200 this sends would name somewhere the client is not going. The content
         # type is left behind with it, since it labeled a body that does not travel and this sends
         # JSON.

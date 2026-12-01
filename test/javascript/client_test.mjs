@@ -504,7 +504,8 @@ describe("Client", () => {
       assert.notEqual(payload.identityPeriod, periodBefore);
     });
 
-    // Middleware can log the user in or out and answer with something other than a page.
+    // A page's middleware or init/3 can log the user in or out and answer with something other than
+    // a page.
     it("takes in the identity tag of a response that is not a page", async () => {
       sinon.stub(globalThis, "fetch").resolves({
         headers: new Headers({"hologram-identity-tag": "tag-2"}),
@@ -518,8 +519,8 @@ describe("Client", () => {
       sinon.assert.calledOnce(onNotPageStub);
     });
 
-    // A page's middleware can answer with any status it likes, a plain 200 included, so the marker
-    // rather than the status is what says an answer describes a page.
+    // A page's middleware or init/3 can answer with any status it likes, a plain 200 included, so
+    // the marker rather than the status is what says an answer describes a page.
     it("treats an unmarked success as something other than a page", async () => {
       fetchStub = sinon.stub(globalThis, "fetch").resolves({
         headers: new Headers(),
