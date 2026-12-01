@@ -74,10 +74,15 @@ defmodule HologramFeatureTests.OldDatabaseTest do
   end
 
   defp database_listed?(session, name) do
-    async_script_result(
-      session,
-      "return (await indexedDB.databases()).some((database) => database.name === '#{name}');"
-    )
+    result =
+      async_script_result(
+        session,
+        "return (await indexedDB.databases()).some((database) => database.name === '#{name}');"
+      )
+
+    assert is_boolean(result), "Expected the databases to be listed, got: #{inspect(result)}"
+
+    result
   end
 
   defp await_no_database(session, name, attempts_left \\ 100) do
