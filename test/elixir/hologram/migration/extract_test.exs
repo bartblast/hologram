@@ -1130,7 +1130,8 @@ defmodule Hologram.Migration.ExtractTest do
         for {ref, column} <- [{"address_id", "address_id"}, {"billing_id", "billing_id"}] do
           {:ok, %{rows: made}} =
             Connection.query(
-              ~s|SELECT a."server_created_seq", a."id" FROM "hologram_data"."my_app_trip" t | <>
+              ~s|SELECT a."server_created_seq", t."id", a."id" | <>
+                ~s|FROM "hologram_data"."my_app_trip" t | <>
                 ~s|JOIN "hologram_data"."my_app_address" a ON a."id" = t."#{column}" | <>
                 ~s|ORDER BY t."id"|
             )
@@ -1138,11 +1139,13 @@ defmodule Hologram.Migration.ExtractTest do
           made_seqs = Enum.map(made, &hd/1)
           assert made_seqs == Enum.sort(made_seqs)
 
-          patched = for %{data: %{^ref => id}} <- entries("patch_entity", "MyApp.Trip"), do: id
+          patched =
+            for %{data: %{^ref => id}} = entry <- entries("patch_entity", "MyApp.Trip"),
+                do: {entry.entity_id, id}
 
           assert Enum.sort(patched) ==
                    made
-                   |> Enum.map(fn [_seq, id] -> id_text(id) end)
+                   |> Enum.map(fn [_seq, trip_id, id] -> {trip_id, id_text(id)} end)
                    |> Enum.sort()
         end
 
