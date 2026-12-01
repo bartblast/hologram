@@ -87,10 +87,13 @@ defmodule Hologram.Job do
   its own attribute or relationship under one of them.
 
   Deleting a job removes its row and doesn't stop a run in progress, though no retry follows. To
-  make a delete a cancel, allow it only while the job is queued, which refuses it once the job has
-  started:
+  make a delete a cancel, allow it only while the job is queued, which refuses it while the job runs
+  and once it has ended:
 
       allow :delete, when: status == :queued
+
+  A job waiting for a retry is queued too, so it can still be deleted, which stops the retry. To
+  allow deleting only jobs that never started, use `status == :queued and attempt == 0`.
 
   `actor_kind` says who the job runs as: `:user` for the user in `actor`, `:visitor` for a
   signed-out visitor, or `:server` for the server. There is no `actor` for the last two.
