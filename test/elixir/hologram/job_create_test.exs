@@ -2,6 +2,7 @@ defmodule Hologram.JobCreateTest do
   use Hologram.Test.DatabaseCase, async: true
 
   import Hologram.Job, only: [create: 1, create: 2, create: 3, create!: 1, create!: 2]
+  import Hologram.Query, only: [filter: 2]
   import Hologram.Test, only: [as_user: 2]
 
   alias Hologram.AccessDeniedError
@@ -16,6 +17,7 @@ defmodule Hologram.JobCreateTest do
   alias Hologram.Test.Fixtures.Job.Module1
   alias Hologram.Test.Fixtures.Job.Module2
   alias Hologram.Test.Fixtures.Job.Module3
+  alias Hologram.Test.Fixtures.Job.Module4
   alias Hologram.WriteError
 
   @placeholder %ServerOnly{__meta__: %{field: :token}}
@@ -33,6 +35,12 @@ defmodule Hologram.JobCreateTest do
     %{email: email}
     |> Module14.new()
     |> DB.create!()
+  end
+
+  defp job_ids(query) do
+    query
+    |> DB.read()
+    |> Enum.map(& &1.id)
   end
 
   defp oplog_authorities(entity_id) do
@@ -76,54 +84,86 @@ defmodule Hologram.JobCreateTest do
     test "marks a job created with no session to run as the server" do
       assert {:ok, job} = create(Module1)
 
-      assert job.run_as_server == true
-      assert DB.read(Module1, job.id).run_as_server == true
+      assert job.actor_kind == :server
+      assert DB.read(Module1, job.id).actor_kind == :server
     end
 
     test "marks a trust claim from a signed-out session to run as the server" do
       assert {:ok, job} = as_user(nil, fn -> create(Module1, %{}, trust: true) end)
 
       assert job.actor_id == nil
-      assert job.run_as_server == true
+      assert job.actor_kind == :server
     end
 
     test "marks a trust claim under a user id no user entity can have to run as the server" do
       assert {:ok, job} = as_user(7, fn -> create(Module1, %{}, trust: true) end)
 
       assert job.actor_id == nil
-      assert job.run_as_server == true
+      assert job.actor_kind == :server
     end
 
-    test "leaves a signed-out visitor's job unmarked, so it runs under the rules" do
+    test "marks a signed-out visitor's job to run as a visitor" do
       assert {:ok, job} = as_user(nil, fn -> create(Module1) end)
 
       assert job.actor_id == nil
-      assert job.run_as_server == false
-      assert DB.read(Module1, job.id).run_as_server == false
+      assert job.actor_kind == :visitor
+      assert DB.read(Module1, job.id).actor_kind == :visitor
     end
 
-    test "leaves a job under a user id no user entity can have unmarked" do
+    test "marks a job under a user id no user entity can have to run as a visitor" do
       assert {:ok, job} = as_user(7, fn -> create(Module1) end)
 
       assert job.actor_id == nil
-      assert job.run_as_server == false
+      assert job.actor_kind == :visitor
     end
 
-    test "leaves a signed-in user's job unmarked" do
-      user = create_user("unmarked@example.com")
+    test "marks a signed-in user's job to run as that user" do
+      user = create_user("marked@example.com")
 
       assert {:ok, job} = as_user(user, fn -> create(Module1) end)
 
-      assert job.run_as_server == false
+      assert job.actor_kind == :user
     end
 
-    test "leaves a signed-in user's trust claim unmarked, since it runs as that user" do
-      user = create_user("unmarked-trust@example.com")
+    test "marks a signed-in user's trust claim to run as that user" do
+      user = create_user("marked-trust@example.com")
 
       assert {:ok, job} = as_user(user, fn -> create(Module1, %{}, trust: true) end)
 
       assert job.actor_id == user.id
-      assert job.run_as_server == false
+      assert job.actor_kind == :user
+    end
+
+    test "answers a filter on who the job runs as" do
+      user = create_user("filtered@example.com")
+
+      {:ok, user_job} = as_user(user, fn -> create(Module1) end)
+      {:ok, visitor_job} = as_user(nil, fn -> create(Module1) end)
+      {:ok, server_job} = create(Module1)
+
+      assert job_ids(filter(Module1, actor_kind == :user)) == [user_job.id]
+      assert job_ids(filter(Module1, actor_kind == :visitor)) == [visitor_job.id]
+      assert job_ids(filter(Module1, actor_kind == :server)) == [server_job.id]
+    end
+
+    test "evaluates a rule on who the job runs as against the stamped value" do
+      user = create_user("ruled@example.com")
+
+      assert {:ok, %{actor_kind: :user}} = as_user(user, fn -> create(Module4) end)
+
+      assert_error AccessDeniedError, ~r/^not allowed to create/, fn ->
+        as_user(nil, fn -> create(Module4) end)
+      end
+    end
+
+    test "leaves the jobs a rule on who they run as refuses out of a read" do
+      user = create_user("rule-reader@example.com")
+
+      {:ok, job} = as_user(user, fn -> create(Module4) end)
+      {:ok, _server_job} = create(Module4)
+
+      assert [%{id: job_id}] = as_user(user, fn -> DB.read(Module4) end)
+      assert job_id == job.id
     end
 
     test "starts with no attempts" do

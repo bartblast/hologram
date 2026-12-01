@@ -441,7 +441,7 @@ defmodule Hologram.AuthTest do
                  Hologram.Job.create(Hologram.Test.Fixtures.Job.Module1, %{}, trust: true)
                end)
 
-      assert %{actor_id: nil, run_as_server: true} = job
+      assert %{actor_id: nil, actor_kind: :server} = job
     end
 
     test "keeps the server's authority in a process no session started" do

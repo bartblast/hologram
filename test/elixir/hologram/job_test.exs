@@ -19,9 +19,9 @@ defmodule Hologram.JobTest do
     test "declares the attributes the framework owns" do
       assert Module1.__attributes__() == [
                {:actor_id, :id, [optional: true]},
+               {:actor_kind, :enum, [values: [:user, :visitor, :server], default: :visitor]},
                {:attempt, :integer, [default: 0]},
                {:error, :string, [optional: true, server_only: true]},
-               {:run_as_server, :boolean, [default: false]},
                {:scheduled_at, :datetime, [optional: true]},
                {:status, :enum, [values: [:queued, :running, :done, :failed], default: :queued]}
              ]
@@ -34,6 +34,7 @@ defmodule Hologram.JobTest do
 
       assert job.status == :queued
       assert job.actor_id == nil
+      assert job.actor_kind == :visitor
       assert job.error == nil
     end
 
@@ -203,7 +204,7 @@ defmodule Hologram.JobTest do
   describe "framework_attribute_names/0" do
     test "names the attributes only the framework sets" do
       assert framework_attribute_names() ==
-               [:actor_id, :attempt, :error, :run_as_server, :scheduled_at, :status]
+               [:actor_id, :actor_kind, :attempt, :error, :scheduled_at, :status]
     end
   end
 end

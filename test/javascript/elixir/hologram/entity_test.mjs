@@ -172,19 +172,27 @@ describe("Elixir_Hologram_Entity", () => {
           attributes: {
             ...systemAttributes,
             actor_id: "id",
+            actor_kind: "enum",
             attempt: "integer",
             error: "string",
             scheduled_at: "datetime",
             status: "enum",
           },
           constraints: {},
-          defaults: {attempt: Type.integer(0), status: Type.atom("queued")},
-          enumValues: {status: ["queued", "running", "done", "failed"]},
+          defaults: {
+            actor_kind: Type.atom("visitor"),
+            attempt: Type.integer(0),
+            status: Type.atom("queued"),
+          },
+          enumValues: {
+            actor_kind: ["user", "visitor", "server"],
+            status: ["queued", "running", "done", "failed"],
+          },
           frameworkAttributes: [
             "actor_id",
+            "actor_kind",
             "attempt",
             "error",
-            "run_as_server",
             "scheduled_at",
             "status",
           ],
@@ -687,6 +695,7 @@ describe("Elixir_Hologram_Entity", () => {
 
       assert.deepEqual(field(job, "status"), Type.atom("queued"));
       assert.deepEqual(field(job, "actor_id"), Type.nil());
+      assert.deepEqual(field(job, "actor_kind"), Type.atom("visitor"));
       assert.deepEqual(field(job, "attempt"), Type.integer(0));
       assert.deepEqual(field(job, "error"), Model.serverOnly("error"));
       assert.deepEqual(field(job, "scheduled_at"), Type.nil());
@@ -791,6 +800,16 @@ describe("Elixir_Hologram_Entity", () => {
         () => newEntityWithValues(Type.alias(NOTIFY), values),
         "Hologram.MisuseError",
         `:actor_id of ${NOTIFY} is set by the framework - a job is enqueued as queued, and the worker records the rest`,
+      );
+    });
+
+    it("raises on an assigned job actor kind", () => {
+      const values = Type.map([[Type.atom("actor_kind"), Type.atom("server")]]);
+
+      assertBoxedError(
+        () => newEntityWithValues(Type.alias(NOTIFY), values),
+        "Hologram.MisuseError",
+        `:actor_kind of ${NOTIFY} is set by the framework - a job is enqueued as queued, and the worker records the rest`,
       );
     });
 

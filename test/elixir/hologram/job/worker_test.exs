@@ -8,6 +8,7 @@ defmodule Hologram.Job.WorkerTest do
   alias Hologram.Test.Fixtures.Job.Module1
   alias Hologram.Test.Fixtures.Job.Module2
   alias Hologram.Test.Fixtures.Job.Module3
+  alias Hologram.Test.Fixtures.Job.Module4
 
   @poll_interval_ms 20
 
@@ -206,7 +207,7 @@ defmodule Hologram.Job.WorkerTest do
     test "sweeps every job type as it starts" do
       start_worker!(sweep: sweep_stub(self()))
 
-      for job_type <- [Module1, Module2, Module3] do
+      for job_type <- [Module1, Module2, Module3, Module4] do
         assert_receive {:swept, [^job_type], skip_ids}, @timeout_ms
         assert skip_ids == MapSet.new()
       end
@@ -563,7 +564,7 @@ defmodule Hologram.Job.WorkerTest do
 
       worker = start_worker!(queued: queued)
 
-      for job_type <- [Module1, Module2, Module3] do
+      for job_type <- [Module1, Module2, Module3, Module4] do
         assert_receive {:asked, ^job_type}, @timeout_ms
       end
 
@@ -778,7 +779,7 @@ defmodule Hologram.Job.WorkerTest do
     test "sweeps nothing" do
       worker = start_worker!(sweep: sweep_stub(self()))
 
-      for job_type <- [Module1, Module2, Module3] do
+      for job_type <- [Module1, Module2, Module3, Module4] do
         assert_receive {:swept, [^job_type], _skip_ids}, @timeout_ms
       end
 
@@ -806,7 +807,7 @@ defmodule Hologram.Job.WorkerTest do
             sweep: sweep_stub(test_pid)
           )
 
-        for job_type <- [Module1, Module2, Module3] do
+        for job_type <- [Module1, Module2, Module3, Module4] do
           assert_receive {:swept, [^job_type], _skip_ids}, @timeout_ms
         end
 
@@ -903,7 +904,7 @@ defmodule Hologram.Job.WorkerTest do
 
       worker = start_worker_on!(queues, run: run, sweep: sweep_stub(test_pid))
 
-      for job_type <- [Module1, Module2, Module3] do
+      for job_type <- [Module1, Module2, Module3, Module4] do
         assert_receive {:swept, [^job_type], _skip_ids}, @timeout_ms
       end
 
@@ -1070,7 +1071,7 @@ defmodule Hologram.Job.WorkerTest do
 
       await_first_look()
 
-      for _type <- 1..3, do: assert_receive({:event, :swept}, @timeout_ms)
+      for _type <- 1..4, do: assert_receive({:event, :swept}, @timeout_ms)
 
       add_jobs(queues, Module1, ["a"])
       wake(worker)
@@ -1181,7 +1182,7 @@ defmodule Hologram.Job.WorkerTest do
       [ref] = Map.keys(:sys.get_state(worker).runs)
       monitor_ref = Process.monitor(run_pid)
 
-      for job_type <- [Module1, Module2, Module3] do
+      for job_type <- [Module1, Module2, Module3, Module4] do
         assert_receive {:swept, [^job_type], _skip_ids}, @timeout_ms
       end
 
@@ -1268,7 +1269,7 @@ defmodule Hologram.Job.WorkerTest do
 
       await_first_look()
 
-      for job_type <- [Module1, Module2, Module3] do
+      for job_type <- [Module1, Module2, Module3, Module4] do
         assert_receive {:swept, [^job_type], _skip_ids}, @timeout_ms
       end
 
@@ -1320,7 +1321,7 @@ defmodule Hologram.Job.WorkerTest do
     test "keeps sweeping every job type" do
       start_worker!(sweep: sweep_stub(self()), poll_interval_ms: @poll_interval_ms)
 
-      for _sweep <- 1..3, job_type <- [Module1, Module2, Module3] do
+      for _sweep <- 1..3, job_type <- [Module1, Module2, Module3, Module4] do
         assert_receive {:swept, [^job_type], _skip_ids}, @timeout_ms
       end
     end

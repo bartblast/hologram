@@ -53,35 +53,38 @@ describe("Elixir_Hologram_Job", () => {
         [NOTIFY]: {
           attributes: {
             actor_id: "id",
+            actor_kind: "enum",
             attempt: "integer",
             created_at: "datetime",
             error: "string",
             id: "id",
             reason: "string",
-            run_as_server: "boolean",
             scheduled_at: "datetime",
             status: "enum",
             updated_at: "datetime",
           },
           // The ones the framework fills, declared the way use Hologram.Job declares them: the
-          // actor, the failure record and the due time optional, the attempt count defaulted to 0
-          // the server mark to false, and the status to :queued.
+          // actor, the failure record and the due time optional, the actor's kind defaulted to
+          // :visitor, the attempt count to 0, and the status to :queued.
           constraints: {
             actor_id: {optional: true},
             error: {optional: true},
             scheduled_at: {optional: true},
           },
           defaults: {
+            actor_kind: Type.atom("visitor"),
             attempt: Type.integer(0),
-            run_as_server: Type.boolean(false),
             status: Type.atom("queued"),
           },
-          enumValues: {status: ["queued", "running", "done", "failed"]},
+          enumValues: {
+            actor_kind: ["user", "visitor", "server"],
+            status: ["queued", "running", "done", "failed"],
+          },
           frameworkAttributes: [
             "actor_id",
+            "actor_kind",
             "attempt",
             "error",
-            "run_as_server",
             "scheduled_at",
             "status",
           ],
@@ -142,9 +145,9 @@ describe("Elixir_Hologram_Job", () => {
       const [write] = Batches.current().writes;
 
       assert.notProperty(write.data, "actor_id");
+      assert.notProperty(write.data, "actor_kind");
       assert.notProperty(write.data, "attempt");
       assert.notProperty(write.data, "error");
-      assert.notProperty(write.data, "run_as_server");
       assert.notProperty(write.data, "scheduled_at");
       assert.notProperty(write.data, "status");
     });
@@ -293,9 +296,9 @@ describe("Elixir_Hologram_Job", () => {
         Elixir_Hologram_Job["framework_attribute_names/0"](),
         Type.list([
           Type.atom("actor_id"),
+          Type.atom("actor_kind"),
           Type.atom("attempt"),
           Type.atom("error"),
-          Type.atom("run_as_server"),
           Type.atom("scheduled_at"),
           Type.atom("status"),
         ]),

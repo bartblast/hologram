@@ -235,6 +235,11 @@ defmodule Hologram.DB.Writer do
     check_fields!(row, fields, change).unjudged
   end
 
+  # Who a job whose recorded user is the given id runs as.
+  defp actor_kind(job, nil), do: if(run_as_server?(job), do: :server, else: :visitor)
+
+  defp actor_kind(_job, _actor_id), do: :user
+
   defp apply_relationship_op(:add, entity_type, id, relationship_name, target_id) do
     EntityOperations.add_relationship(entity_type, id, relationship_name, target_id)
   end
@@ -535,8 +540,8 @@ defmodule Hologram.DB.Writer do
   end
 
   # Only code the server trusts runs a job as the server: code outside a session, or a trust claim
-  # with no user to record. A client's write never does, and a job with no mark runs as an anonymous
-  # session, so anything unforeseen fails closed.
+  # with no user to record. A client's write never does, and a job with no user that isn't the
+  # server's runs as an anonymous session, so anything unforeseen fails closed.
   defp run_as_server?(%{__meta__: %Metadata{claim: :client}}), do: false
 
   defp run_as_server?(%{__meta__: %Metadata{claim: :trust}}) do
@@ -547,19 +552,21 @@ defmodule Hologram.DB.Writer do
 
   # A job records who enqueued it, and that is a fact of the write rather than of the struct: the
   # ambient actor as a user entity's id at the moment it is written, nobody on the trusted tier or
-  # for an actor no user entity can be, and whether it runs as the server. Stamped before the claim
-  # is evaluated, so a policy naming the field judges the value the row will
-  # hold - and stamped over whatever the struct carries, the way the executor stamps the
+  # for an actor no user entity can be, and whether it runs as that user, a visitor or the server.
+  # Stamped before the claim is evaluated, so a policy naming either field judges the value the row
+  # will hold - and stamped over whatever the struct carries, the way the executor stamps the
   # timestamps.
   #
   # It is due from now, by this node's clock: a browser's own clock can be set as far back as it
   # likes, and the queue is ordered by this time, so a job it wrote must not be able to jump it.
   defp stamp_job(entity) do
     if Reflection.job?(entity.__struct__) do
+      actor_id = Context.actor_entity_id()
+
       %{
         entity
-        | actor_id: Context.actor_entity_id(),
-          run_as_server: run_as_server?(entity),
+        | actor_id: actor_id,
+          actor_kind: actor_kind(entity, actor_id),
           scheduled_at: DateTime.utc_now()
       }
     else

@@ -150,6 +150,7 @@ describe("Overlay", () => {
       globalThis.Hologram.sync.model[JOB] = {
         attributes: {
           actor_id: "id",
+          actor_kind: "enum",
           attempt: "integer",
           created_at: "datetime",
           error: "string",
@@ -159,13 +160,20 @@ describe("Overlay", () => {
           updated_at: "datetime",
         },
         constraints: {},
-        defaults: {attempt: Type.integer(0), status: Type.atom("queued")},
-        enumValues: {status: ["queued", "running", "done", "failed"]},
+        defaults: {
+          actor_kind: Type.atom("visitor"),
+          attempt: Type.integer(0),
+          status: Type.atom("queued"),
+        },
+        enumValues: {
+          actor_kind: ["user", "visitor", "server"],
+          status: ["queued", "running", "done", "failed"],
+        },
         frameworkAttributes: [
           "actor_id",
+          "actor_kind",
           "attempt",
           "error",
-          "run_as_server",
           "scheduled_at",
           "status",
         ],

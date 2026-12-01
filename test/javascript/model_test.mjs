@@ -141,6 +141,7 @@ describe("Model", () => {
         [NOTIFY]: {
           attributes: {
             actor_id: "id",
+            actor_kind: "enum",
             created_at: "datetime",
             error: "string",
             id: "id",
@@ -149,12 +150,16 @@ describe("Model", () => {
           },
           constraints: {},
           defaults: {},
-          enumValues: {reason: ["created"], status: ["queued", "running"]},
+          enumValues: {
+            actor_kind: ["user", "visitor", "server"],
+            reason: ["created"],
+            status: ["queued", "running"],
+          },
           frameworkAttributes: [
             "actor_id",
+            "actor_kind",
             "attempt",
             "error",
-            "run_as_server",
             "scheduled_at",
             "status",
           ],

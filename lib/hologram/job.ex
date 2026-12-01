@@ -82,9 +82,11 @@ defmodule Hologram.Job do
 
   Every job also carries what the framework records about it, readable like any attribute and the
   framework's alone to write: `status`, `attempt` (how many runs have started), `scheduled_at`
-  (when it is next due), `error` (server-only), `actor_id` and `run_as_server` (whether it runs
-  with the server's authority). The names are taken, so a job type can't declare its own attribute
-  under one of them.
+  (when it is next due), `error` (server-only), `actor_kind` and `actor_id`. The names are taken, so
+  a job type can't declare its own attribute under one of them.
+
+  `actor_kind` says who the job runs as: `:user` for the user in `actor_id`, `:visitor` for a
+  signed-out visitor, or `:server` for the server. `actor_id` is nil for the last two.
 
   Each node runs up to 10 jobs of a type at once. A job type that should run fewer at once, or
   more, says so in its use line, with the number written out:
@@ -125,9 +127,10 @@ defmodule Hologram.Job do
 
   Called by a worker with the job as it was read from its row, after the row committed, once per
   attempt, as whoever enqueued it - so reads are filtered and writes are evaluated as that user's
-  or, for a signed-out visitor's job, as an anonymous session's. A job marked run_as_server runs
-  with no session. Returns :ok when the work is done, or {:error, reason} when it failed. Raising fails the attempt with the exception. A failed attempt is tried again until the
-  job is out of attempts, so this has to be safe to run more than once.
+  or, for a signed-out visitor's job, as an anonymous session's. A job whose actor_kind is :server
+  runs with no session. Returns :ok when the work is done, or {:error, reason} when it failed.
+  Raising fails the attempt with the exception. A failed attempt is tried again until the job is out
+  of attempts, so this has to be safe to run more than once.
   """
   @callback run(job :: Entity.t()) :: :ok | {:error, any}
 
@@ -149,11 +152,11 @@ defmodule Hologram.Job do
       # attributes so that storage, the mapping, migrations, revisions, the wire and policies
       # treat them as they treat any attribute - and guarded from being set by anything else:
       # Entity.new/2 refuses them, the wire refuses them from a client, and the enqueue stamps
-      # the actor from the ambient context and the due time from the node's clock.
+      # who the job runs as from the ambient context and the due time from the node's clock.
       attribute :actor_id, :id, optional: true
+      attribute :actor_kind, :enum, values: [:user, :visitor, :server], default: :visitor
       attribute :attempt, :integer, default: 0
       attribute :error, :string, optional: true, server_only: true
-      attribute :run_as_server, :boolean, default: false
       attribute :scheduled_at, :datetime, optional: true
       attribute :status, :enum, values: [:queued, :running, :done, :failed], default: :queued
 
@@ -224,7 +227,7 @@ defmodule Hologram.Job do
   short is tried again, up to the job type's max_attempts/1. A transaction that rolls back leaves
   no job, so nothing runs.
 
-  The create settles who the job runs as:
+  The create settles who the job runs as, recorded in its actor_kind and actor_id:
 
     * a signed-in user's job runs as that user, with or without a trust claim
     * a signed-out visitor's job runs as an anonymous session, judged by the rules, and so does one
@@ -305,11 +308,11 @@ defmodule Hologram.Job do
   def timeout(job_type), do: job_type.__job_timeout__()
 
   @doc """
-  Returns the names of the attributes every job type carries and only the framework sets, sorted: the acting user at the enqueue, how many runs have started, the failure record, whether it runs as the server, when the job is next due, and the status.
+  Returns the names of the attributes every job type carries and only the framework sets, sorted: the acting user at the enqueue, who the job runs as, how many runs have started, the failure record, when the job is next due, and the status.
   """
   @spec framework_attribute_names() :: list(atom)
   def framework_attribute_names do
-    [:actor_id, :attempt, :error, :run_as_server, :scheduled_at, :status]
+    [:actor_id, :actor_kind, :attempt, :error, :scheduled_at, :status]
   end
 
   defp apply_claim(job, :none), do: job

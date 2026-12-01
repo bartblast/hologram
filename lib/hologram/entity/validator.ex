@@ -1331,7 +1331,7 @@ defmodule Hologram.Entity.Validator do
   defp unique_field_refusal(module, field, :unknown),
     do: "#{inspect(field)} is not an attribute or a to-one relationship of #{inspect(module)}"
 
-  # The system attributes, and a job's actor, attempt count, failure record, server mark, due time
+  # The system attributes, and a job's actor and its kind, attempt count, failure record, due time
   # and status - declared like any attribute, and set by the framework alone: construction refuses
   # them by name, so no write of the app's could ever choose the value a key over one would compare.
   defp unique_framework_field?(module, field) do

@@ -2588,6 +2588,7 @@ defmodule Hologram.MutationTest do
 
       assert job.status == :queued
       assert job.actor_id == user.id
+      assert job.actor_kind == :user
       assert job.attempt == 0
       assert job.error == nil
       assert DateTime.diff(DateTime.utc_now(), job.scheduled_at, :minute) == 0
@@ -3060,7 +3061,7 @@ defmodule Hologram.MutationTest do
       assert {:ok, %{"status" => "confirmed"}} =
                run(envelope([create_write(JobModule1, id, %{})]), server(7))
 
-      assert %{actor_id: nil, run_as_server: false} = EntityOperations.get(JobModule1, id)
+      assert %{actor_id: nil, actor_kind: :visitor} = EntityOperations.get(JobModule1, id)
     end
 
     test "records a signed-out visitor's job create to run under the rules" do
@@ -3069,7 +3070,7 @@ defmodule Hologram.MutationTest do
       assert {:ok, %{"status" => "confirmed"}} =
                run(envelope([create_write(JobModule1, id, %{})]), server())
 
-      assert %{actor_id: nil, run_as_server: false} = EntityOperations.get(JobModule1, id)
+      assert %{actor_id: nil, actor_kind: :visitor} = EntityOperations.get(JobModule1, id)
     end
 
     # A grant naming the session's own user id beside a create would pass as the creator's grant if

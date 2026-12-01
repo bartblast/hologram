@@ -106,6 +106,7 @@ defmodule Hologram.Auth.RoleGrantTest do
                     Job.Module1,
                     Job.Module2,
                     Job.Module3,
+                    Job.Module4,
                     CompileHologram.Module12,
                     Mutation.Module1,
                     Mutation.Module2,

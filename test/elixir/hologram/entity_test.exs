@@ -1113,6 +1113,15 @@ defmodule Hologram.EntityTest do
       end
     end
 
+    test "raises on an assigned job actor kind" do
+      expected_msg =
+        ":actor_kind of Hologram.Test.Fixtures.Job.Module1 is set by the framework - a job is enqueued as queued, and the worker records the rest"
+
+      assert_error MisuseError, expected_msg, fn ->
+        new(JobModule1, %{actor_kind: :server})
+      end
+    end
+
     test "raises on a derived field" do
       expected_msg =
         ":message_count is a derived field of Hologram.Test.Fixtures.Entity.Module32 - it's computed from its definition, so it's read-only"

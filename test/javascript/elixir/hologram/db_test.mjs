@@ -141,6 +141,7 @@ describe("Elixir_Hologram_DB", () => {
         [NOTIFY]: {
           attributes: {
             actor_id: "id",
+            actor_kind: "enum",
             error: "string",
             id: "id",
             reason: "string",
@@ -151,9 +152,9 @@ describe("Elixir_Hologram_DB", () => {
           enumValues: {},
           frameworkAttributes: [
             "actor_id",
+            "actor_kind",
             "attempt",
             "error",
-            "run_as_server",
             "scheduled_at",
             "status",
           ],

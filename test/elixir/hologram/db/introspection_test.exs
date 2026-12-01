@@ -105,6 +105,7 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_job_module1",
                "test_fixtures_job_module2",
                "test_fixtures_job_module3",
+               "test_fixtures_job_module4",
                "test_fixtures_mix_tasks_compile_hologram_module12",
                "test_fixtures_mutation_module1",
                "test_fixtures_mutation_module2",
@@ -691,6 +692,7 @@ defmodule Hologram.DB.IntrospectionTest do
                  "Hologram.Test.Fixtures.Job.Module1",
                  "Hologram.Test.Fixtures.Job.Module2",
                  "Hologram.Test.Fixtures.Job.Module3",
+                 "Hologram.Test.Fixtures.Job.Module4",
                  "Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module12",
                  "Hologram.Test.Fixtures.Mutation.Module1",
                  "Hologram.Test.Fixtures.Mutation.Module2",
@@ -816,12 +818,14 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_entity_module31_floor_$enum" => ["low", "medium", "high"],
                "test_fixtures_entity_module31_tier_$enum" => ["low", "high"],
                "test_fixtures_entity_module39_kind_$enum" => ["guest", "staff"],
+               "test_fixtures_job_module1_actor_kind_$enum" => ["user", "visitor", "server"],
                "test_fixtures_job_module1_status_$enum" => [
                  "queued",
                  "running",
                  "done",
                  "failed"
                ],
+               "test_fixtures_job_module2_actor_kind_$enum" => ["user", "visitor", "server"],
                "test_fixtures_job_module2_status_$enum" => [
                  "queued",
                  "running",
@@ -847,7 +851,15 @@ defmodule Hologram.DB.IntrospectionTest do
                  "swept",
                  "throw"
                ],
+               "test_fixtures_job_module3_actor_kind_$enum" => ["user", "visitor", "server"],
                "test_fixtures_job_module3_status_$enum" => [
+                 "queued",
+                 "running",
+                 "done",
+                 "failed"
+               ],
+               "test_fixtures_job_module4_actor_kind_$enum" => ["user", "visitor", "server"],
+               "test_fixtures_job_module4_status_$enum" => [
                  "queued",
                  "running",
                  "done",
