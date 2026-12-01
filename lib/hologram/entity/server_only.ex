@@ -17,7 +17,30 @@ defmodule Hologram.Entity.ServerOnly do
   Your server code works with the real value. An entity that `init/3`, a command or a job reads
   through `DB` holds it, and you don't need to remove it yourself before putting the entity in
   state or passing it as a prop. A prop holds `%ServerOnly{}` in a component's `init/3` too, so
-  when `init/3` needs the real value, read the entity through `DB`.
+  when `init/3` needs the real value, read the entity through `DB`. A prop's `default:` and the props
+  a page's `layout` line spells out hold `%ServerOnly{}` too.
+
+  While a template or a derived function runs, or the `to_string/1` of a value a template prints,
+  `DB` hides server-only values on the server too:
+
+    * `DB.read` returns `%ServerOnly{}` in their place, and raises `Hologram.MisuseError` for a query
+      that filters or sorts on a server-only attribute, even a trusted one
+    * `DB.create` and `Job.create` return `%ServerOnly{}` in their place
+    * `DB.sql` raises `Hologram.MisuseError`
+
+  That includes a process the template starts, and a function it wraps with
+  `Hologram.Auth.as_current_user/1`.
+
+  Hologram can't hide a value in these cases:
+
+    * a struct a template builds itself, like `%Account{}` or `Account.new()`, holds the declared
+      defaults on the server, and the HTML shows them when the template prints them
+    * a trusted read in a process that was already running, or in a `Task.Supervisor` task, unless
+      the template wraps the function with `Hologram.Auth.as_current_user/1`
+    * the result of a write made in a template, like an error saying that a value is taken or that
+      a number passes its bound
+    * `can?/3` on the server, which checks the stored values, and an `allow :read` rule that checks
+      a server-only attribute, since the rows a read returns show what the rule found
 
   Browser code can't write a server-only attribute. Set it in a command or a job.
 

@@ -3500,7 +3500,7 @@ describe("Elixir_Hologram_DB", () => {
         () =>
           read(filter(doc, predicates([["api_token", Type.bitstring("x")]]))),
         "Hologram.MisuseError",
-        `DB.read can't answer the query: it filters or sorts on server_only attributes (${DOC} :api_token) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows through the trusted backend API.`,
+        `DB.read can't answer the query: it filters or sorts on server_only attributes (${DOC} :api_token) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows in init/3 or a command, through the trusted backend API.`,
       );
     });
 

@@ -932,7 +932,7 @@ describe("Renderer derived fields", () => {
       assertBoxedError(
         () => render(componentNode("MyApp.ServerOnlyQuery")),
         "Hologram.MisuseError",
-        "derived field :ripe in MyApp.ServerOnlyQuery filters or sorts on server_only attributes (Hologram.Test.Fixtures.Entity.Module2 :a) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows through the trusted backend API.",
+        "derived field :ripe in MyApp.ServerOnlyQuery filters or sorts on server_only attributes (Hologram.Test.Fixtures.Entity.Module2 :a) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows in init/3 or a command, through the trusted backend API.",
       );
     });
 

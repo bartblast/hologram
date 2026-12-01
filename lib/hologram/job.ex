@@ -252,6 +252,7 @@ defmodule Hologram.Job do
     job_type
     |> build(values, opts)
     |> Writer.create()
+    |> DB.hide_in_render()
   end
 
   @doc """
@@ -264,17 +265,20 @@ defmodule Hologram.Job do
   def create!(job_type, values \\ %{}, opts \\ []) do
     job = build(job_type, values, opts)
 
-    case Writer.create(job) do
+    result =
+      job
+      |> Writer.create()
+      |> DB.hide_in_render()
+
+    case result do
       {:ok, written_job} ->
         written_job
 
       {:error, violations} ->
-        filled = Entity.fill_server_only(job)
-
         raise WriteError,
           message:
             "cannot create #{inspect(job_type)}:\n" <>
-              DB.refusal_lines(job_type, violations, Map.from_struct(filled)),
+              DB.refusal_lines(job_type, violations, DB.create_values(job)),
           reason: violations
     end
   end

@@ -16,7 +16,7 @@ describe("QueryCheck", () => {
   const SECRET = "MyApp.Secret";
 
   const SERVER_ONLY_TAIL =
-    " - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows through the trusted backend API.";
+    " - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows in init/3 or a command, through the trusted backend API.";
 
   const entry = (overrides) => ({
     attributes: {id: "id", label: "string", token: "string"},

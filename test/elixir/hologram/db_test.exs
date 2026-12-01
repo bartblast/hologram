@@ -8,6 +8,7 @@ defmodule Hologram.DBTest do
   import Hologram.Test, only: [as_user: 2]
 
   alias Hologram.AccessDeniedError
+  alias Hologram.Auth.Context
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
@@ -36,10 +37,13 @@ defmodule Hologram.DBTest do
   alias Hologram.Test.Fixtures.Entity.Module32
   alias Hologram.Test.Fixtures.Entity.Module53
   alias Hologram.Test.Fixtures.Entity.Module54
+  alias Hologram.Test.Fixtures.Entity.Module59
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
   alias Hologram.Test.TCPProxy
   alias Hologram.Test.TLSProxy
   alias Hologram.WriteError
+
+  @rendering_sql_msg "DB.sql can't run while a template or a derived function is being evaluated: its rows aren't entities, so nothing hides their server-only values. Run it in init/3 or a command and pass the template what it may show."
 
   @stale_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
 
@@ -712,6 +716,42 @@ defmodule Hologram.DBTest do
 
       assert_error MisuseError, expected_msg, fn -> create(JobModule1.new()) end
     end
+
+    test "returns the server-only default it wrote outside a render" do
+      entity =
+        %{label: "a"}
+        |> Module59.new()
+        |> Entity.strip_server_only()
+
+      assert {:ok, %{token: "token-default"}} = create(entity)
+    end
+
+    test "returns the placeholder for a server-only default it wrote in a render" do
+      entity =
+        %{label: "a"}
+        |> Module59.new()
+        |> Entity.strip_server_only()
+
+      {:ok, created_entity} = Context.in_render(fn -> create(entity) end)
+
+      assert Entity.server_only?(created_entity.token)
+      assert created_entity.created_at
+      assert read(Module59, entity.id).token == "token-default"
+    end
+
+    test "returns the violations in a render" do
+      %{label: "a"}
+      |> Module59.new()
+      |> create!()
+
+      entity =
+        %{label: "a"}
+        |> Module59.new()
+        |> Entity.strip_server_only()
+
+      assert Context.in_render(fn -> create(entity) end) ==
+               {:error, %{label: [unique: [:label, :token]], token: [unique: [:label, :token]]}}
+    end
   end
 
   describe "create!/1" do
@@ -870,6 +910,57 @@ defmodule Hologram.DBTest do
 
       assert_error Hologram.WriteError, expected_msg, fn ->
         create!(Module13.new(parent_id: gone_id, title: nil))
+      end
+    end
+
+    test "returns the placeholder for a server-only default it wrote in a render" do
+      entity =
+        %{label: "a"}
+        |> Module59.new()
+        |> Entity.strip_server_only()
+
+      created_entity = Context.in_render(fn -> create!(entity) end)
+
+      assert Entity.server_only?(created_entity.token)
+    end
+
+    test "raises a write error printing a server-only default outside a render" do
+      %{label: "a"}
+      |> Module59.new()
+      |> create!()
+
+      entity =
+        %{label: "a"}
+        |> Module59.new()
+        |> Entity.strip_server_only()
+
+      expected_msg =
+        normalize_newlines("""
+        cannot create Hologram.Test.Fixtures.Entity.Module59:
+          * key [:label, :token] is already taken (label "a", token "token-default")\
+        """)
+
+      assert_error WriteError, expected_msg, fn -> create!(entity) end
+    end
+
+    test "raises a write error printing the placeholder for a server-only default in a render" do
+      %{label: "a"}
+      |> Module59.new()
+      |> create!()
+
+      entity =
+        %{label: "a"}
+        |> Module59.new()
+        |> Entity.strip_server_only()
+
+      expected_msg =
+        normalize_newlines("""
+        cannot create Hologram.Test.Fixtures.Entity.Module59:
+          * key [:label, :token] is already taken (label "a", token %Hologram.Entity.ServerOnly{__meta__: %{field: :token}})\
+        """)
+
+      assert_error WriteError, expected_msg, fn ->
+        Context.in_render(fn -> create!(entity) end)
       end
     end
   end
@@ -1196,6 +1287,16 @@ defmodule Hologram.DBTest do
       assert {:error, %SQLError{code: :read_only_sql_transaction}} =
                sql(~s|DELETE FROM "hologram_data"."test_fixtures_entity_module1"|)
     end
+
+    test "raises while rendering" do
+      statement = ~s|SELECT 1 AS "one"|
+
+      assert_error MisuseError, @rendering_sql_msg, fn ->
+        Context.in_render(fn -> sql(statement) end)
+      end
+
+      assert sql(statement) == {:ok, %{columns: ["one"], rows: [[1]]}}
+    end
   end
 
   describe "sql!/3" do
@@ -1220,6 +1321,16 @@ defmodule Hologram.DBTest do
                    fn ->
                      sql!(~s|SELECT $1::uuid AS "id"|)
                    end
+    end
+
+    test "raises while rendering" do
+      statement = ~s|SELECT 1 AS "one"|
+
+      assert_error MisuseError, @rendering_sql_msg, fn ->
+        Context.in_render(fn -> sql!(statement) end)
+      end
+
+      assert sql!(statement) == %{columns: ["one"], rows: [[1]]}
     end
   end
 

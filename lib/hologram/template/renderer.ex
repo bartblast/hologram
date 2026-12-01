@@ -635,12 +635,18 @@ defmodule Hologram.Template.Renderer do
   def render_tree({:component, module, props_dom, children_dom}, env, server_struct) do
     expanded_children_dom = expand_slots(children_dom, env.slots, env.slots_parent_module)
 
-    props =
+    given_props =
       props_dom
       |> cast_props(module)
       |> inject_props_from_context(module, env.context)
+
+    # A default is checked as declared, and its server-only values are replaced by placeholders
+    # only then, since the :values it has to be one of are declared the same way.
+    props =
+      given_props
       |> inject_default_prop_values(module)
       |> validate_props(module, env.parent_module)
+      |> strip_default_prop_values(given_props)
 
     key_scope = component_key_scope(explicit_key(props_dom), props, env.key_scope)
 
@@ -819,7 +825,7 @@ defmodule Hologram.Template.Renderer do
   end
 
   def render_tree({:expression, {value}}, _env, server_struct) do
-    {{:text, to_string(value)}, %{}, server_struct}
+    {{:text, stringify(value)}, %{}, server_struct}
   end
 
   # A loop's iteration renders into the children list the loop sits in, so the nodes it places
@@ -907,7 +913,7 @@ defmodule Hologram.Template.Renderer do
   @spec stringify_for_script_interpolation(any) :: String.t()
   def stringify_for_script_interpolation(value) do
     value
-    |> to_string()
+    |> stringify()
     |> String.replace(@script_text_escapable_chars, &Map.fetch!(@script_text_escapes, &1))
   end
 
@@ -935,12 +941,15 @@ defmodule Hologram.Template.Renderer do
   @spec stringify_for_style_interpolation(any) :: String.t()
   def stringify_for_style_interpolation(value) do
     value
-    |> to_string()
+    |> stringify()
     |> String.replace(@style_text_escapable_chars, &Map.fetch!(@style_text_escapes, &1))
   end
 
+  # The props the layout declaration spells out hold placeholders for their server-only values, like
+  # the page values merged over them.
   defp build_layout_props_dom(page_module, page_values) do
     page_module.__layout_props__()
+    |> Entity.strip_server_only_deep()
     |> Enum.into(%{cid: "layout"})
     |> Map.merge(page_values)
     |> Enum.map(fn {name, value} -> {to_string(name), [expression: {value}]} end)
@@ -1019,7 +1028,7 @@ defmodule Hologram.Template.Renderer do
   defp compose_attribute_name(key, name_prefix) do
     segment =
       key
-      |> to_string()
+      |> stringify()
       |> validate_spread_key()
       |> String.replace("_", "-")
 
@@ -1054,7 +1063,7 @@ defmodule Hologram.Template.Renderer do
   # as placeholders, as the browser computes it, so nothing computed from a server-only value
   # reaches the HTML.
   defp compute_derived(entries, module, props, state, computed, opts) do
-    DB.with_server_only_stripped(fn ->
+    Context.in_render(fn ->
       ComponentDerived.compute(entries, module, props, state, computed, opts)
     end)
   end
@@ -1152,7 +1161,7 @@ defmodule Hologram.Template.Renderer do
         raise_phoenix_safe_tuple()
 
       {:expression, {value}} ->
-        to_string(value)
+        stringify(value)
     end)
   end
 
@@ -1198,7 +1207,7 @@ defmodule Hologram.Template.Renderer do
       |> Entity.strip_server_only_deep()
       |> Map.put(:__hologram_vars__, true)
 
-    DB.with_server_only_stripped(fn -> module.template().(marked_vars) end)
+    Context.in_render(fn -> module.template().(marked_vars) end)
   rescue
     error in KeyError ->
       case error do
@@ -1319,7 +1328,7 @@ defmodule Hologram.Template.Renderer do
     |> Enum.map(fn {key, entry_value} ->
       name =
         key
-        |> to_string()
+        |> stringify()
         |> validate_spread_key()
 
       {name, [expression: {entry_value}]}
@@ -2298,6 +2307,27 @@ defmodule Hologram.Template.Renderer do
         :error -> acc
       end
     end)
+  end
+
+  # The text of a value a template prints. Elixir implements String.Chars for binaries, numbers and
+  # atoms itself. The implementation for any other value can be app code the render runs, so what it
+  # reads holds its server-only values as placeholders, as in the template.
+  defp stringify(value) when is_binary(value) or is_number(value) or is_atom(value) do
+    to_string(value)
+  end
+
+  defp stringify(value) do
+    Context.in_render(fn -> to_string(value) end)
+  end
+
+  # A prop the component was not given holds its default. Its server-only values are replaced by
+  # placeholders, like those of a prop a template passes, so neither the template, the derived
+  # functions nor init/3 read them.
+  defp strip_default_prop_values(props, given_props) do
+    props
+    |> Map.drop(Map.keys(given_props))
+    |> Entity.strip_server_only_deep()
+    |> Map.merge(given_props)
   end
 
   defp struct_key_part(%{__struct__: module}) when is_atom(module) do
