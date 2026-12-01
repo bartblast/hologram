@@ -58,6 +58,7 @@ defmodule HologramFeatureTests.LazyTotalsTest do
       session
       |> visit_running_shoes(held_shoes)
       |> assert_text(css("#totals"), ~r/^3 of 5$/)
+      |> record_sent_rows()
 
     DB.transaction(fn ->
       create_shoe("hiking", "f")
@@ -73,6 +74,8 @@ defmodule HologramFeatureTests.LazyTotalsTest do
     |> assert_text(css("#shoes"), ~r/^a,b,c$/)
     |> await_stored_rows(Shoe, held_shoes)
     |> assert_same_page_load()
+
+    assert sent_row_ids(session, Shoe) == []
   end
 
   feature "follows rows the browser doesn't hold that stop matching or are deleted",
