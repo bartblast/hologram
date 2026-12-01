@@ -67,8 +67,12 @@ defmodule Hologram.DB.TableLockContentionTest do
     Postgrex.query!(scratch, "SET deadlock_timeout = '#{timeout}'", [])
   end
 
-  # The SHARE locks on the tables, held or waited for.
-  defp share_locks(scratch) do
+  defp start_locker(scratch_opts, plan) do
+    in_own_transaction(scratch_opts, fn -> lock!(plan) end)
+  end
+
+  # The locks of the given mode on the tables, held or waited for.
+  defp table_locks(scratch, mode) do
     statement = """
     SELECT "c"."relname", "l"."granted"
     FROM pg_catalog.pg_locks "l"
@@ -76,15 +80,11 @@ defmodule Hologram.DB.TableLockContentionTest do
     JOIN pg_catalog.pg_database "d" ON "d"."oid" = "l"."database"
     WHERE "d"."datname" = current_database()
       AND "c"."relnamespace" = '"hologram_data"'::regnamespace
-      AND "l"."mode" = 'ShareLock'
+      AND "l"."mode" = $1
     ORDER BY 1
     """
 
-    Postgrex.query!(scratch, statement, []).rows
-  end
-
-  defp start_locker(scratch_opts, plan) do
-    in_own_transaction(scratch_opts, fn -> lock!(plan) end)
+    Postgrex.query!(scratch, statement, [mode]).rows
   end
 
   setup %{scratch: scratch} do
@@ -168,6 +168,7 @@ defmodule Hologram.DB.TableLockContentionTest do
     end
 
     test "finishes beside a session taking the same tables in the other order", %{
+      scratch: scratch,
       scratch_opts: scratch_opts
     } do
       writer = hold_b_then_write_a(scratch_opts, self())
@@ -177,9 +178,8 @@ defmodule Hologram.DB.TableLockContentionTest do
         capture_info_log(fn ->
           locker = start_locker(scratch_opts, %{"a" => :exclusive, "b" => :exclusive})
 
-          # Past the half second the wait for b may take, when the locker has let a go and waits for
-          # b holding nothing.
-          refute Task.yield(locker, 900)
+          # Once the wait for b is up, the locker has let a go and waits for b holding nothing.
+          wait_until(fn -> table_locks(scratch, "ExclusiveLock") == [["b", false]] end)
 
           send(writer.pid, :go_on)
 
@@ -208,19 +208,19 @@ defmodule Hologram.DB.TableLockContentionTest do
       Postgrex.query!(scratch, ~s[INSERT INTO "hologram_data"."c" VALUES (1)], [])
 
       locker = start_locker(scratch_opts, %{"a" => :share, "b" => :share, "c" => :share})
-      wait_until(fn -> share_locks(scratch) == [["a", true], ["b", false]] end)
+      wait_until(fn -> table_locks(scratch, "ShareLock") == [["a", true], ["b", false]] end)
 
       refute Task.yield(locker, 1_200)
 
       # Still the first wait for b, not the one it starts again with.
-      assert share_locks(scratch) == [["a", true], ["b", false]]
+      assert table_locks(scratch, "ShareLock") == [["a", true], ["b", false]]
 
       released_at = System.monotonic_time(:millisecond)
       send(writer.pid, :go_on)
       assert Task.await(writer) == {:ok, :ok}
 
       # It starts again with c once the rest of the time is up, long before a wait of c's own is.
-      wait_until(fn -> share_locks(scratch) == [["c", false]] end)
+      wait_until(fn -> table_locks(scratch, "ShareLock") == [["c", false]] end)
       assert System.monotonic_time(:millisecond) - released_at < 1_600
 
       Postgrex.query!(scratch, "COMMIT", [])
@@ -238,16 +238,16 @@ defmodule Hologram.DB.TableLockContentionTest do
       log =
         capture_info_log(fn ->
           locker = start_locker(scratch_opts, %{"a" => :share, "b" => :share})
-          refute Task.yield(locker, 700)
+          wait_until(fn -> table_locks(scratch, "ShareLock") == [["b", false]] end)
 
-          # The locker waits for b by now, so a is free to write.
+          # The locker holds nothing, so a is free to write.
           Postgrex.query!(scratch, "BEGIN", [])
           Postgrex.query!(scratch, ~s[INSERT INTO "hologram_data"."a" VALUES (1)], [])
 
           # The writer lets b go, and the locker finds a busy.
           send(writer.pid, :go_on)
           assert Task.await(writer) == {:ok, :ok}
-          refute Task.yield(locker, 700)
+          wait_until(fn -> table_locks(scratch, "ShareLock") == [["a", false]] end)
 
           # It let b go again, or this would wait for it.
           Postgrex.query!(scratch, ~s[INSERT INTO "hologram_data"."b" VALUES (1)], [])
@@ -295,7 +295,7 @@ defmodule Hologram.DB.TableLockContentionTest do
       Postgrex.query!(scratch, ~s[INSERT INTO "hologram_data"."b" VALUES (1)], [])
 
       locker = start_locker(scratch_opts, %{"a" => :share, "b" => :share})
-      wait_until(fn -> share_locks(scratch) == [["b", false]] end)
+      wait_until(fn -> table_locks(scratch, "ShareLock") == [["b", false]] end)
 
       Postgrex.query!(scratch, "COMMIT", [])
 
