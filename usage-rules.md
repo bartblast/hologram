@@ -267,6 +267,17 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - Realtime does no authorization - check permissions yourself before any broadcast, subscribe, or unsubscribe.
 - Delivery is fire-and-forget and subscription-driven (at-most-once, no acks, replay, or ordering guarantees). Treat broadcasts as live nudges to update already-loaded state and keep authoritative data in your data layer.
 
+## Testing
+
+- Call `Hologram.Test.setup/0` in `test_helper.exs` after `ExUnit.start()`. The database user must be allowed to create databases. Rows can't be created in `test_helper.exs` after it.
+- Tests that use the data layer need `use Hologram.Test.DatabaseCase`, or `use Hologram.Test.E2ECase` when they drive the app from its UI. Both import `Hologram.Test`, start each test with an empty database and work with `async: true`. Data layer calls in any other test raise `Hologram.MisuseError`. In an app without entities both cases raise, so use the Ecto sandbox setup alone there.
+- `DatabaseCase` rolls the test back, so live sync isn't covered and no worker runs jobs. `run_jobs/0` runs the due ones and returns `{job_type, id, :done | :failed}` for each. It raises inside a transaction.
+- `E2ECase` commits, so live sync and the job worker work. Put `use Wallaby.Feature` **after** it. Hologram marks only the Chrome `args` of `chromeOptions` or `goog:chromeOptions`. With `mobileEmulation`, Firefox, Selenium, another tool or a session the test starts itself, set the user agent to `user_agent("<the browser's own user agent>")`.
+- Create rows in `setup`, never in `setup_all` or an async test's `on_exit`. Use `as_user/1` or `as_user/2` to act as a user, since test code otherwise goes past the access rules.
+- In async `DatabaseCase` tests generate unique values, like `"user-#{System.unique_integer([:positive])}@example.com"`. Tests that write the same ones wait for each other and can deadlock.
+- A process the test didn't start raises `Hologram.MisuseError` when it uses data in an async test, until `claim_process/1` claims it. With `async: false` it uses the test's database. Plugs before `Hologram.Router` and LiveView or Channel sockets belong to no test, so tests where a LiveView or Channel uses Hologram data need `async: false`.
+- Don't kill a process, or let it time out, in the middle of a query in a `DatabaseCase` test. The connection is lost and later data layer calls raise.
+
 ## JavaScript Interop
 
 - Add `use Hologram.JS` to any module that needs JS interop. **Not** Phoenix hooks or `phx-hook`.
