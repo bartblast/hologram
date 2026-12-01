@@ -297,12 +297,14 @@ defmodule Hologram.Component do
   @doc """
   Queues an action broadcast to subscribers of `channel`.
 
-  Sent after the handler returns successfully; if the handler raises, it is
-  discarded along with the rest of the changes. Delivered to every cid that
-  subscribed to the channel via `put_subscription` on each receiving connection.
+  Sent after the handler returns successfully, also when middleware or a page's
+  `init/3` ends the request with a status. If the handler raises, it is discarded
+  along with the rest of the changes. Delivered to every cid that subscribed to
+  the channel via `put_subscription` on each receiving connection.
   """
   # Appended to server.broadcasts; the framework flushes the queue after a
-  # successful handler return.
+  # successful handler return, or once middleware or a page's init/3 ended the
+  # request.
   @spec put_broadcast(Server.t(), atom | tuple, atom) :: Server.t()
   def put_broadcast(server, channel, action_name) when is_atom(action_name) do
     append_broadcast(server, channel, action_name, %{})
@@ -442,8 +444,10 @@ defmodule Hologram.Component do
   The subscription is scoped to the component whose handler is running - the
   page in a page handler, the layout in a layout handler, or the component in a
   component handler. Once subscribed, the component receives actions broadcast
-  on the channel. Takes effect after the handler returns successfully; if the
-  handler raises, it is discarded along with the rest of the changes.
+  on the channel. Takes effect after the handler returns successfully. If the
+  handler raises, it is discarded along with the rest of the changes. It is also
+  discarded when middleware or a page's `init/3` ends a page request with a
+  status, since the page never opens.
 
   Idempotent: subscribing to the same channel twice does not duplicate it.
   """

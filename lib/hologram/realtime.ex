@@ -100,15 +100,18 @@ defmodule Hologram.Realtime do
   # before reaching here.
   @doc false
   @spec flush_broadcasts(Server.t()) :: Server.t()
-  def flush_broadcasts(%Server{broadcasts: broadcasts, instance_id: instance_id} = server) do
-    broadcasts
-    |> Enum.reverse()
-    |> Enum.each(fn %Broadcast{} = entry ->
-      excluded = Enum.uniq([{:instance, instance_id} | entry.except])
-      broadcast_action_except(excluded, entry.channel, entry.action_name, entry.params)
-    end)
+  def flush_broadcasts(%Server{instance_id: instance_id} = server) do
+    publish_queued_broadcasts(server, [{:instance, instance_id}])
+  end
 
-    %{server | broadcasts: []}
+  # Invoked by the framework (controller) when middleware or a page's init/3 ended the
+  # request with a status. Like flush_broadcasts/1, but the originator's instance is not
+  # excluded: a terminal response carries no self_echoes, so the originator's copy comes
+  # over its live connection.
+  @doc false
+  @spec flush_terminal_broadcasts(Server.t()) :: Server.t()
+  def flush_terminal_broadcasts(%Server{} = server) do
+    publish_queued_broadcasts(server, [])
   end
 
   # Returns the list of `%Action{}`s the framework should self-echo to the
@@ -305,5 +308,16 @@ defmodule Hologram.Realtime do
     topic = channel_topic(channel)
     message = {:broadcast_action, channel, action_name, Map.new(params), excluded_identities}
     Phoenix.PubSub.broadcast(Hologram.PubSub, topic, message)
+  end
+
+  defp publish_queued_broadcasts(%Server{broadcasts: broadcasts} = server, excluded_identities) do
+    broadcasts
+    |> Enum.reverse()
+    |> Enum.each(fn %Broadcast{} = entry ->
+      excluded = Enum.uniq(excluded_identities ++ entry.except)
+      broadcast_action_except(excluded, entry.channel, entry.action_name, entry.params)
+    end)
+
+    %{server | broadcasts: []}
   end
 end

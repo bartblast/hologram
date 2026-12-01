@@ -369,12 +369,15 @@ defmodule Hologram.Controller do
 
     if middleware_server_struct.status do
       # Middleware produced a terminal response - skip the command and send it,
-      # still applying the decorations accumulated by the steps that ran.
+      # still sending the broadcasts and applying the decorations accumulated by
+      # the steps that ran.
       Realtime.maybe_announce_identity_change(server_struct, middleware_server_struct)
 
+      flushed_server_struct = Realtime.flush_terminal_broadcasts(middleware_server_struct)
+
       conn
-      |> decorate_conn(server_struct, middleware_server_struct)
-      |> send_response(middleware_server_struct)
+      |> decorate_conn(server_struct, flushed_server_struct)
+      |> send_response(flushed_server_struct)
       |> Plug.Conn.halt()
     else
       command_result = module.command(name, params, middleware_server_struct)
@@ -803,13 +806,14 @@ defmodule Hologram.Controller do
   end
 
   # A page request answered by its middleware or by the page's init/3 before anything was rendered.
-  # The decorations accumulated up to then are still applied, while the subscriptions queued by then
-  # are dropped, since the page never mounts.
+  # The broadcasts queued up to then are still sent and the decorations accumulated up to then are
+  # still applied, while the subscriptions queued by then are dropped, since the page never mounts.
   defp end_page_lifecycle(conn, server_struct, terminal_server_struct) do
     Realtime.maybe_announce_identity_change(server_struct, terminal_server_struct)
 
-    {:terminal, decorate_conn(conn, server_struct, terminal_server_struct),
-     terminal_server_struct}
+    flushed_server_struct = Realtime.flush_terminal_broadcasts(terminal_server_struct)
+
+    {:terminal, decorate_conn(conn, server_struct, flushed_server_struct), flushed_server_struct}
   end
 
   # A page's policy belongs in the config. The policy Hologram sends names the page's nonce, which

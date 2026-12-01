@@ -75,7 +75,11 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module56
   alias Hologram.Test.Fixtures.Controller.Module57
   alias Hologram.Test.Fixtures.Controller.Module58
+  alias Hologram.Test.Fixtures.Controller.Module59
   alias Hologram.Test.Fixtures.Controller.Module6
+  alias Hologram.Test.Fixtures.Controller.Module60
+  alias Hologram.Test.Fixtures.Controller.Module61
+  alias Hologram.Test.Fixtures.Controller.Module62
   alias Hologram.Test.Fixtures.Controller.Module8
   alias Hologram.Test.Fixtures.Controller.Module9
 
@@ -1822,6 +1826,24 @@ defmodule Hologram.ControllerTest do
       end
 
       refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
+    end
+
+    test "fires broadcasts queued by middleware that ends the request" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      conn =
+        execute_command_request(%{
+          instance_id: instance_id,
+          module: Module61,
+          name: :my_command,
+          params: %{},
+          target: "my_target_1"
+        })
+
+      assert conn.status == 403
+
+      assert_receive {:broadcast_action, {:instance, ^instance_id}, :my_broadcast_action,
+                      %{text: "hi"}, []}
     end
 
     test "names the chunks the struct types in the next action need" do
@@ -3602,6 +3624,49 @@ defmodule Hologram.ControllerTest do
       )
 
       refute_receive {:identity_changed, _session_id, _user_id}
+    end
+
+    test "fires broadcasts queued by init/3 that ends the request" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      conn = render_page_with_instance(Module59, instance_id)
+
+      assert conn.status == 403
+
+      assert_receive {:broadcast_action, {:instance, ^instance_id}, :my_broadcast_action,
+                      %{text: "hi"}, []}
+    end
+
+    test "fires broadcasts queued by page middleware that ends the request" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      conn = render_page_with_instance(Module60, instance_id)
+
+      assert conn.status == 403
+
+      assert_receive {:broadcast_action, {:instance, ^instance_id}, :terminal_action,
+                      %{text: "terminal"}, []}
+    end
+
+    test "fires broadcasts queued by earlier page middleware when a later one ends the request" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      conn = render_page_with_instance(Module60, instance_id)
+
+      assert conn.status == 403
+
+      assert_receive {:broadcast_action, {:instance, ^instance_id}, :earlier_action,
+                      %{text: "earlier"}, []}
+    end
+
+    test "does not fire broadcasts when init/3 raises" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      assert_error RuntimeError, "boom", fn ->
+        render_page_with_instance(Module62, instance_id)
+      end
+
+      refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
     end
 
     test "persists the changed user_id into the session when init/3 changes identity" do
