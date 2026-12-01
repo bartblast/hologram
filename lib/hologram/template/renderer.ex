@@ -508,6 +508,10 @@ defmodule Hologram.Template.Renderer do
   defp render_page_as_actor(page_module, params, server_struct, opts) do
     initial_page? = opts[:initial_page?] || false
 
+    # Read before any row, since a restart of the node's database part can raise it during the
+    # render, and a page naming the raised one would claim its rows were read after that rebuild.
+    rebuild_seq = Rebuild.seq()
+
     Carry.start()
 
     {page_component_struct, page_server_struct} =
@@ -572,8 +576,9 @@ defmodule Hologram.Template.Renderer do
     # them. It goes as a string, since a JavaScript number can't hold every bigint - the limit a
     # test sandbox reads (see FinalSeq.all_final/0) is 2^63 - 1. The log id names the log the point
     # was worked out in, the only one it says anything about, and is nil when the point comes from
-    # no log (see FinalSeq.log_id/0). The rebuild seq is the node's own, so the browser can tell a
-    # page rendered before the last rebuild it did (see Hologram.Sync.Rebuild).
+    # no log (see FinalSeq.log_id/0). The rebuild seq is the one the node had when the render
+    # started, so the browser can tell a page rendered before the last rebuild it did (see
+    # Hologram.Sync.Rebuild).
     mount_data = %{
       actor_user_id: final_server_struct.user_id,
       component_registry: component_registry_for_client,
@@ -584,7 +589,7 @@ defmodule Hologram.Template.Renderer do
       sync_lazy_keys: Carry.take_lazy_keys(),
       sync_log_id: FinalSeq.log_id(),
       sync_point: Integer.to_string(FinalSeq.current()),
-      sync_rebuild_seq: Rebuild.seq(),
+      sync_rebuild_seq: rebuild_seq,
       sync_rows: Carry.take(final_server_struct.user_id)
     }
 

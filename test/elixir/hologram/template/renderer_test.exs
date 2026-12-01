@@ -64,6 +64,7 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module2
   alias Hologram.Test.Fixtures.Template.Renderer.Module200
   alias Hologram.Test.Fixtures.Template.Renderer.Module201
+  alias Hologram.Test.Fixtures.Template.Renderer.Module204
   alias Hologram.Test.Fixtures.Template.Renderer.Module21
   alias Hologram.Test.Fixtures.Template.Renderer.Module24
   alias Hologram.Test.Fixtures.Template.Renderer.Module25
@@ -3369,6 +3370,25 @@ defmodule Hologram.Template.RendererTest do
 
       %{mount_data: mount_data} = render_page(Module48, @params, @server, @opts)
 
+      assert mount_data.sync_rebuild_seq == 3
+    end
+
+    test "carries the rebuild seq the node had when the render started" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module204,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      seq = Rebuild.seq()
+      on_exit(fn -> Rebuild.put_seq(seq) end)
+
+      Rebuild.put_seq(3)
+
+      # The page's init/3 raises the seq to 4.
+      %{mount_data: mount_data} = render_page(Module204, @params, @server, @opts)
+
+      assert Rebuild.seq() == 4
       assert mount_data.sync_rebuild_seq == 3
     end
   end
