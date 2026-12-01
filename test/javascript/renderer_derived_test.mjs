@@ -2175,6 +2175,8 @@ describe("Renderer derived fields", () => {
         ]);
 
         renderParent("MyApp.PropSwapParent");
+        assert.include(unreadyIn("MyApp.PropSwapChild"), "items");
+
         carryRipe(["r3", "r1"]);
         renderParent("MyApp.PropSwapParent");
 

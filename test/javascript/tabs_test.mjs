@@ -1861,6 +1861,7 @@ describe("Tabs", () => {
 
   describe("postState()", () => {
     afterEach(() => {
+      LazyQueries.reset();
       LocalDatabase.reset();
       Replica.reset();
 
@@ -1916,8 +1917,6 @@ describe("Tabs", () => {
 
       assert.isTrue(lazy.served);
       assert.isString(lazy.tab);
-
-      LazyQueries.reset();
     });
 
     // A first tab takes the store's identity over the one a held state names, so a state must
@@ -3760,7 +3759,7 @@ describe("Tabs", () => {
             onMessage: heard.onMessage,
           });
 
-          const channel = new BroadcastChannel(group);
+          const channel = sibling(group);
 
           channel.postMessage(
             state("place-1", {lazyTypes: [], stopReason: "sync_mode"}),
@@ -3776,7 +3775,6 @@ describe("Tabs", () => {
           assert.isFalse(led.called);
 
           Tabs.ready();
-          channel.close();
           await waitForEventLoop();
 
           assert.isTrue(led.calledOnce);
@@ -3802,7 +3800,7 @@ describe("Tabs", () => {
             onMessage: heard.onMessage,
           });
 
-          const channel = new BroadcastChannel(group);
+          const channel = sibling(group);
 
           channel.postMessage(state("place-1", {lazyTypes: []}));
           channel.postMessage({event: "deltas", frame: {}, kind: "frame"});
@@ -3811,7 +3809,6 @@ describe("Tabs", () => {
           await heard.hasHeard;
 
           Tabs.ready();
-          channel.close();
           await waitForEventLoop();
 
           assert.isNull(Tabs.name);
@@ -4968,22 +4965,47 @@ describe("Tabs", () => {
           kind: "query",
         });
 
+        assert.isTrue(LazyQueries.keepsCurrent("a"));
+
         // It takes the lead, and has no session yet.
         Tabs.leader = true;
 
         const heard = listen(channel, "query");
 
-        await say(channel, {
-          kind: "shown",
-          queries: [["a", SPEC]],
-          rows: [],
-          tab: "tab_2",
+        const ask = () =>
+          say(channel, {
+            anew: true,
+            kind: "shown",
+            queries: [["a", SPEC]],
+            rows: [],
+            tab: "tab_2",
+          });
+
+        await ask();
+
+        LazyQueries.started("token_2");
+        await ask();
+
+        const heardBefore = [...heard];
+
+        SyncStream.receiveQuery({
+          applied_seq: 9,
+          ids: [],
+          key: "a",
+          scope: "ready",
         });
+
+        await ask();
 
         // Leaving waits for the lock of a tab that leads, and this one holds none.
         Tabs.leader = false;
 
-        assert.deepStrictEqual(heard, []);
+        assert.deepStrictEqual(heardBefore, []);
+
+        assert.deepStrictEqual(
+          heard.map(({frame}) => frame.applied_seq),
+          [9],
+        );
       });
 
       it("answers no query the session hasn't", async () => {

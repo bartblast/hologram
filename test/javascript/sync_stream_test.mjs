@@ -491,25 +491,26 @@ describe("SyncStream", () => {
       );
     });
 
-    // Both lists ride the stream's URL, so they share the length a greeting carries: a synced
-    // label filling all but one character of it leaves room for a one-letter lazy label only.
+    // Both lists ride the stream's URL, so they share the length a greeting carries, as encoded,
+    // where a comma takes three characters: the synced labels leave room for five, which two lazy
+    // labels of one letter fill.
     it("names the lazy types only while both lists fit the length a greeting carries", () => {
       const label = "MyApp.".padEnd(
-        SyncStream.MAX_SYNCED_TYPES_LENGTH - 1,
+        SyncStream.MAX_SYNCED_TYPES_LENGTH - 9,
         "x",
       );
 
       globalThis.Hologram.sync = {
-        lazyTypes: ["Y"],
+        lazyTypes: ["Y", "Z"],
         modelHash: "a3f9c2",
         policyHash: "0123456789abcdef",
         protocolVersion: 1,
-        syncedTypes: [label],
+        syncedTypes: [label, "X"],
       };
 
-      assert.equal(SyncStream.buildGreeting(pageModule).lazy_types, "Y");
+      assert.equal(SyncStream.buildGreeting(pageModule).lazy_types, "Y,Z");
 
-      globalThis.Hologram.sync.lazyTypes = ["YZ"];
+      globalThis.Hologram.sync.lazyTypes = ["Y", "ZZ"];
 
       assert.isFalse(
         Object.hasOwn(SyncStream.buildGreeting(pageModule), "lazy_types"),

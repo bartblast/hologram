@@ -1291,12 +1291,36 @@ describe("DataLayer", () => {
             assert.equal(LocalDatabase.liveCount(KEY), 3);
           });
 
-          it("has its rows presented after its render", () => {
+          it("has its rows presented after its render", async () => {
             const carrying = sinon.spy(LazyQueries, "pageCarried");
+            const posting = sinon.stub(Client, "sendSyncOps").resolves(204);
 
-            mount();
+            // The rows the tab holds already are presented and answered first.
+            LazyQueries.started("my_token");
+            await new Promise((resolve) => setTimeout(resolve));
+            LazyQueries.held({});
+            posting.resetHistory();
+
+            DataLayer.ingestMountData({
+              actorUserId: LocalDatabase.actorUserId,
+              syncLazyKeys: {[KEY]: ["t_new"]},
+              syncRows: {
+                put_entity: {[TASK]: [{id: "t_new", server_created_seq: 7}]},
+              },
+            });
 
             sinon.assert.calledOnceWithExactly(carrying, [KEY]);
+
+            await new Promise((resolve) => setTimeout(resolve));
+            sinon.assert.notCalled(posting);
+
+            DataLayer.markRendered();
+            DataLayer.rendered();
+
+            assert.deepStrictEqual(
+              posting.args.map(([_token, _numbers, ops]) => ops),
+              [[["hold", {[TASK]: [["t_new", "7"]]}]]],
+            );
           });
         });
       });

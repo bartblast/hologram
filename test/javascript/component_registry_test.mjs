@@ -390,7 +390,13 @@ describe("ComponentRegistry", () => {
         Type.map([[Type.atom("double"), Type.boolean(true)]]),
       );
 
-      assert.deepStrictEqual(ComponentRegistry.getUnready(struct2), Type.map());
+      assert.deepStrictEqual(
+        ComponentRegistry.getUnready(
+          ComponentRegistry.getComponentStruct(cid4),
+        ),
+        Type.map(),
+      );
+
       assert.deepStrictEqual(meta, Type.componentMetadataStruct());
     });
 
