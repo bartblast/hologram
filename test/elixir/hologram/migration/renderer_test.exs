@@ -447,13 +447,13 @@ defmodule Hologram.Migration.RendererTest do
           extract(
             street: {:name, [:owner, :name]},
             city: {:name, [:owner, :name]},
-            level: {:count, {:referencing, MyApp.Stop, :trip}}
+            level: {:count, {:relationship, [:stops]}}
           )
         ])
 
       create_op = Enum.find(render(ops, pre_model).transactional, &(&1.op == :create_rows))
 
-      assert Enum.sort(create_op.reads) == ["my_app_stop", "my_app_user"]
+      assert Enum.sort(create_op.reads) == ["my_app_trip_stops_$join", "my_app_user"]
     end
 
     test "names no tables when the values are the row's own", %{pre_model: pre_model} do
