@@ -90,13 +90,13 @@ defmodule Hologram.Test.TCPProxy do
   end
 
   def handle_call(:close_all_at_next_statement, _from, state) do
-    Enum.each(state.carriers, &send(&1, :close_at_next_statement))
+    tell_carriers(state, :close_at_next_statement)
 
     {:reply, :ok, state}
   end
 
   def handle_call(:freeze, _from, state) do
-    Enum.each(state.carriers, &send(&1, :freeze))
+    tell_carriers(state, :freeze)
 
     {:reply, :ok, state}
   end
@@ -174,10 +174,12 @@ defmodule Hologram.Test.TCPProxy do
         if mode != :frozen, do: :gen_tcp.send(client, data)
         forward(client, upstream, mode)
 
-      :freeze ->
+      {:freeze, proxy, ref} ->
+        send(proxy, {:heard, ref})
         forward(client, upstream, :frozen)
 
-      :close_at_next_statement ->
+      {:close_at_next_statement, proxy, ref} ->
+        send(proxy, {:heard, ref})
         forward(client, upstream, :closing)
 
       :close ->
@@ -198,5 +200,19 @@ defmodule Hologram.Test.TCPProxy do
     end
 
     :gen_tcp.close(client)
+  end
+
+  # Returns once each carrier still there has heard it, so nothing its client sends later comes
+  # ahead of it.
+  defp tell_carriers(state, message) do
+    for carrier <- state.carriers do
+      ref = Process.monitor(carrier)
+      send(carrier, {message, self(), ref})
+
+      receive do
+        {:heard, ^ref} -> Process.demonitor(ref, [:flush])
+        {:DOWN, ^ref, :process, ^carrier, _reason} -> :ok
+      end
+    end
   end
 end
