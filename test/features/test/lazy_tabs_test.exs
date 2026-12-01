@@ -61,13 +61,13 @@ defmodule HologramFeatureTests.LazyTabsTest do
   feature "gives a tab the rows and the total of a query another tab shows",
           %{session: session} do
     running = create_shoes("running", ~w(a b c d))
-    hiking = create_shoes("hiking", ~w(f g h i))
+    hiking = create_shoes("hiking", ~w(f g h i j))
 
     {leading, first} = visit_leading_tab(session, Enum.take(running, 3))
 
     leading
     |> click(button("Show hiking"))
-    |> assert_text(css("#totals"), ~r/^3 of 4$/)
+    |> assert_text(css("#totals"), ~r/^3 of 5$/)
     |> assert_text(css("#shoes"), ~r/^f,g,h$/)
     |> await_stored_rows(Shoe, Enum.take(running, 3) ++ Enum.take(hiking, 3))
 
@@ -80,7 +80,7 @@ defmodule HologramFeatureTests.LazyTabsTest do
     |> hold_sync_requests()
     |> click(button("Show hiking"))
     |> assert_text(css("#shoes"), ~r/^f,g,h$/)
-    |> assert_text(css("#totals"), ~r/^3 of 4$/)
+    |> assert_text(css("#totals"), ~r/^3 of 5$/)
     |> refute_has(css("#counting"))
   end
 
