@@ -3085,6 +3085,9 @@ defmodule Hologram.Mutation.OldModelTest do
     assert {:ok, %{"status" => "rejected", "write" => 0}} =
              run(envelope([write]), server(heir.id))
 
+    assert EntityOperations.get(Room, room.id).owner_id == owner.id
+    assert linked_ids(Room, :tags, room.id) == [tag.id]
+
     assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server(owner.id))
 
     assert EntityOperations.get(Room, room.id).owner_id == heir.id
