@@ -804,6 +804,77 @@ defmodule Hologram.Migration.DiffTest do
       assert move.notes == [gives: [:zip, :city]]
     end
 
+    test "notes the required members of the target a suggested create gives a nil" do
+      notes = fn link_opts, source, target_opts ->
+        replayed = model(%{MyApp.Trip => %{attributes: source}})
+
+        current =
+          model(%{
+            MyApp.Address => %{
+              attributes: [{:city, :string, [optional: true]}, {:street, :string, target_opts}]
+            },
+            MyApp.Trip => %{relationships: [{:address, MyApp.Address, link_opts}]}
+          })
+
+        assert %{questions: [%{moves: [move]}]} = diff(replayed, current)
+
+        move.notes
+      end
+
+      nilable = {:street, :string, [optional: true]}
+      city = {:city, :string, [optional: true]}
+
+      assert notes.([], [nilable], []) == [nils_refused: [:street]]
+      assert notes.([], [city, nilable], []) == [nils_refused: [:street]]
+      assert notes.([], [nilable], default: "x") == [nils_refused: [:street]]
+      assert notes.([optional: true], [city, nilable], []) == [nils_refused: [:street]]
+
+      # The rows holding nil get no address.
+      assert notes.([optional: true], [nilable], []) == []
+
+      assert notes.([], [{:street, :string, []}], []) == []
+      assert notes.([], [nilable], optional: true) == []
+    end
+
+    test "notes a nil given by a create on a to-one turning required or on a temporary one" do
+      address = fn relationships ->
+        %{attributes: [{:street, :string, []}], relationships: relationships}
+      end
+
+      trip = fn attributes, relationships ->
+        %{attributes: attributes, relationships: relationships}
+      end
+
+      nilable = [{:street, :string, [optional: true]}]
+
+      tightened =
+        diff(
+          model(%{
+            MyApp.Address => address.([]),
+            MyApp.Trip => trip.(nilable, [{:address, MyApp.Address, [optional: true]}])
+          }),
+          model(%{
+            MyApp.Address => address.([]),
+            MyApp.Trip => trip.([], [{:address, MyApp.Address, []}])
+          })
+        )
+
+      assert %{questions: [%{kind: :fill, moves: [move]}]} = tightened
+      assert move.notes == [nils_refused: [:street]]
+
+      reversed =
+        diff(
+          model(%{MyApp.Trip => trip.(nilable, [])}),
+          model(%{
+            MyApp.Address => address.([{:trip, MyApp.Trip, [optional: true]}]),
+            MyApp.Trip => trip.([], [])
+          })
+        )
+
+      assert %{questions: [%{kind: :move, moves: [move]}]} = reversed
+      assert move.notes == [nils_refused: [:street]]
+    end
+
     test "notes the enums of the target gaining values the suggested create writes" do
       replayed =
         model(%{

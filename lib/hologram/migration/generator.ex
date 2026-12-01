@@ -761,6 +761,10 @@ defmodule Hologram.Migration.Generator do
         ", but a row it's nil in is refused, so give those a value, like " <>
           "coalesce(#{move_value(move.value)}, <value>)"
 
+      {:nils_refused, names} ->
+        ", but a row whose #{Enum.map_join(names, " or ", &inspect/1)} is nil is refused, so give " <>
+          "it a value, like #{hd(names)}: coalesce(#{hd(names)}, <value>)"
+
       {:name_taken, name} ->
         ", above the add_attribute of #{inspect(name)} when that's another line"
 

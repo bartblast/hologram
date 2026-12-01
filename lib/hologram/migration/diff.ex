@@ -20,10 +20,12 @@ defmodule Hologram.Migration.Diff do
   the :attributes it moves. The value is {:create, pairs}, the target's members with the field of
   the source row each takes, or {:path, names}, what a field reads through a to-one. Its :notes say
   what the op needs besides: {:gives, names}, target members the create has to give too,
-  {:values_first, names}, enums gaining values here that a create can't write yet, and
-  {:name_taken, name}, a to-one the path reads through whose name a new attribute takes. A :move
-  question, unlike the others, withholds nothing: its op is among the plan's ops, or, when the
-  link points from the target, it's a temporary one followed by its :later_ops.
+  {:values_first, names}, enums gaining values here that a create can't write yet,
+  {:nils_refused, names}, required target members a create gives a nil some rows hold, :nil_refused,
+  a required attribute a path gives a nil, and {:name_taken, name}, a to-one the path reads through
+  whose name a new attribute takes. A :move question, unlike the others, withholds nothing: its op
+  is among the plan's ops, or, when the link points from the target, it's a temporary one followed
+  by its :later_ops.
   """
   @spec diff(%{atom => any}, %{atom => any}) :: %{atom => any}
   def diff(replayed, current) do
@@ -234,6 +236,25 @@ defmodule Hologram.Migration.Diff do
     else
       {create_ops ++ delete_ops, []}
     end
+  end
+
+  # The required attributes of the target the source rows can hold nil for, which the create is
+  # refused over. The target's declared default doesn't step in for a nil given. A create on an
+  # optional to-one passes over a row whose every given value is nil, so a lone value is never refused.
+  defp create_nil_notes(op, pairs, source_members, target_members) do
+    passes_over_nil? = op.op == :add_relationship and op.opts[:optional] == true
+
+    names =
+      for {name, field} <- pairs,
+          field != :id,
+          {_name, _type, source_opts} = List.keyfind!(source_members, name, 0),
+          {_name, _type, target_opts} = List.keyfind!(target_members, name, 0),
+          source_opts[:optional] == true and target_opts[:optional] != true,
+          do: name
+
+    if names == [] or (passes_over_nil? and match?([_pair], pairs)),
+      do: [],
+      else: [nils_refused: names]
   end
 
   # What a create with the given pairs needs besides them. A create can't write an enum value that
@@ -561,6 +582,8 @@ defmodule Hologram.Migration.Diff do
       notes =
         create_notes(pairs, deleted_members, replayed.entities[target], current.entities[target])
 
+      nil_notes = create_nil_notes(op, pairs, deleted_members, target_members)
+
       [
         %{
           op: op,
@@ -568,7 +591,7 @@ defmodule Hologram.Migration.Diff do
           target: target,
           attributes: names,
           later_ops: [],
-          notes: notes
+          notes: notes ++ nil_notes
         }
       ]
     else

@@ -2244,7 +2244,11 @@ defmodule Hologram.Migration.GeneratorTest do
             added: [:home, :work],
             hints: [],
             moves: [
-              move.(:home, {:create, [street: :street]}, gives: [:zip], values_first: [:kind]),
+              move.(:home, {:create, [street: :street]},
+                gives: [:zip],
+                values_first: [:kind],
+                nils_refused: [:street, :city]
+              ),
               move.(:work, {:path, [:place, :street]}, [:nil_refused, name_taken: :place])
             ],
             withheld_ops: []
@@ -2256,7 +2260,9 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert rendered =~
                "with what it reads deleted below, giving :zip too, once an earlier file adds " <>
-                 "the new values of :kind on MyApp.Address, unless they're renamed here\n"
+                 "the new values of :kind on MyApp.Address, unless they're renamed here, but a " <>
+                 "row whose :street or :city is nil is refused, so give it a value, like " <>
+                 "street: coalesce(street, <value>)\n"
 
       assert rendered =~
                "read through :place, which is deleted below, but a row it's nil in is refused, so " <>
