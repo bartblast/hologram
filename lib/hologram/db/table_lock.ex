@@ -33,12 +33,12 @@ defmodule Hologram.DB.TableLock do
   query for an empty plan.
 
   The first table is waited for as long as the session's lock_timeout lets it. The others are
-  waited for, all together, for half of deadlock_timeout. When that runs out, every table is let go,
-  the busy one goes first, and it starts again, for as long as it takes. A wait that holds another
-  table thus ends before PostgreSQL looks for a deadlock in it, so a session taking the same tables
-  in another order never makes this transaction the one PostgreSQL stops. That holds only when the
-  transaction holds no other lock such a session waits for, since the savepoint rolled back here lets
-  go of the plan's tables alone.
+  waited for, all together, for half of deadlock_timeout. When one is still in use after that, every
+  table is let go, the busy one goes first, and it starts again, for as long as it takes. A wait that
+  holds another table thus ends before PostgreSQL looks for a deadlock in it, so a session taking the
+  same tables in another order never makes this transaction the one PostgreSQL stops. That holds only
+  when the transaction holds no other lock such a session waits for, since the savepoint rolled back
+  here lets go of the plan's tables alone.
   """
   @spec lock!(%{String.t() => mode}) :: :ok
   def lock!(plan) when plan == %{}, do: :ok
@@ -224,9 +224,11 @@ defmodule Hologram.DB.TableLock do
     end
   end
 
-  # One block, since a round trip for each table would count towards the time they may take. It names
-  # the table it found busy in its error. The lock_timeout it sets is back to what it was when the
-  # block ends, or when the savepoint is rolled back.
+  # One block, since a round trip for each table would count towards the time they may take. Once that
+  # is up, a table is still tried, without a wait: giving up on one that is free could go on forever,
+  # when the time is too short for them all. It names the table it found busy in its error. The
+  # lock_timeout it sets is back to what it was when the block ends, or when the savepoint is rolled
+  # back.
   defp further_statement(locks) do
     values =
       Enum.map_join(locks, ", ", fn {table, _mode} = lock ->
@@ -246,14 +248,14 @@ defmodule Hologram.DB.TableLock do
       "table" text;
     BEGIN
       FOR "table", "statement" IN VALUES #{values} LOOP
-        "left" := ceil(extract(epoch FROM "deadline" - clock_timestamp()) * 1000);
+        "left" := floor(extract(epoch FROM "deadline" - clock_timestamp()) * 1000);
 
         IF "left" < 1 THEN
-          RAISE lock_not_available;
+          EXECUTE "statement" || ' NOWAIT';
+        ELSE
+          PERFORM set_config('lock_timeout', "left" || 'ms', true);
+          EXECUTE "statement";
         END IF;
-
-        PERFORM set_config('lock_timeout', "left" || 'ms', true);
-        EXECUTE "statement";
       END LOOP;
 
       PERFORM set_config('lock_timeout', "lock_timeout", true);

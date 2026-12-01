@@ -260,6 +260,48 @@ defmodule Hologram.DB.TableLockContentionTest do
       assert log =~ ~s(table "b" is in use)
     end
 
+    test "locks free tables that take longer than the time they get", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      set_deadlock_timeout(scratch, "1ms")
+
+      plan = Map.new(1..500, fn number -> {"t#{number}", :share} end)
+
+      creates =
+        Enum.map_join(plan, ";", fn {table, _mode} ->
+          ~s[CREATE TABLE "hologram_data"."#{table}" ("id" int8)]
+        end)
+
+      Postgrex.query!(scratch, "DO $$ BEGIN #{creates}; END $$", [])
+
+      log =
+        capture_info_log(fn ->
+          locker = start_locker(scratch_opts, plan)
+
+          assert Task.await(locker, 30_000) == {:ok, :ok}
+        end)
+
+      refute log =~ "is in use"
+    end
+
+    test "starts again with a busy table when there is no time to wait for it", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      set_deadlock_timeout(scratch, "1ms")
+
+      Postgrex.query!(scratch, "BEGIN", [])
+      Postgrex.query!(scratch, ~s[INSERT INTO "hologram_data"."b" VALUES (1)], [])
+
+      locker = start_locker(scratch_opts, %{"a" => :share, "b" => :share})
+      wait_until(fn -> share_locks(scratch) == [["b", false]] end)
+
+      Postgrex.query!(scratch, "COMMIT", [])
+
+      assert Task.await(locker) == {:ok, :ok}
+    end
+
     test "leaves lock_timeout as it was", %{scratch: scratch, scratch_opts: scratch_opts} do
       plan = %{"a" => :share, "b" => :share, "c" => :share}
 
