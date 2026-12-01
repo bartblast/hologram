@@ -3676,12 +3676,18 @@ describe("Batches", () => {
 
           assert.isTrue(batch.isLanded(0));
 
-          let hasLandedWhileOut;
+          let hasLandedWhileOut, hasRenderedBeforeAnswer, titleWhileOut;
 
           sendStub.callsFake(async () => {
-            hasLandedWhileOut = batch.isLanded(0);
+            if (Replica.id === "r-page") {
+              return numberTaken();
+            }
 
-            return Replica.id === "r-page" ? numberTaken() : confirmed();
+            hasLandedWhileOut = batch.isLanded(0);
+            hasRenderedBeforeAnswer = renderStub.called;
+            titleWhileOut = LocalDatabase.getRow(TODO, "t1")?.title;
+
+            return confirmed();
           });
 
           renderStub.resetHistory();
@@ -3689,7 +3695,8 @@ describe("Batches", () => {
           await Batches.flush();
 
           assert.isFalse(hasLandedWhileOut);
-          sinon.assert.called(renderStub);
+          assert.isTrue(hasRenderedBeforeAnswer);
+          assert.equal(titleWhileOut, "first");
         });
 
         it("takes the marks off the batches behind it too", async () => {
