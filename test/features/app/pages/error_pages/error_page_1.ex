@@ -24,11 +24,14 @@ defmodule HologramFeatureTests.ErrorPages.ErrorPage1 do
     <p>
       <button $click="put_result">Run action</button>
       <button $click={command: :put_result}>Run command</button>
+      <button $click={command: :allow_page_7}>Allow page 7</button>
+      <button $click={command: :deny_page_7}>Deny page 7 with 401</button>
     </p>
 
     <p>
       <Link to={Page1}>Origin link</Link>
       <Link to={Page3}>Unauthorized link</Link>
+      <a href="/external">External link</a>
     </p>
 
     <p>
@@ -44,8 +47,24 @@ defmodule HologramFeatureTests.ErrorPages.ErrorPage1 do
     put_state(component, :result, "command ran on #{component.state.init_status}")
   end
 
+  def action(:put_denial_result, params, component) do
+    put_state(component, :result, params.result)
+  end
+
   def action(:put_result, _params, component) do
     put_state(component, :result, "action ran on #{component.state.init_status}")
+  end
+
+  def command(:allow_page_7, _params, server) do
+    server
+    |> delete_session(:error_pages_denial_status)
+    |> put_action(:put_denial_result, result: "page 7 allowed")
+  end
+
+  def command(:deny_page_7, _params, server) do
+    server
+    |> put_session(:error_pages_denial_status, :unauthorized)
+    |> put_action(:put_denial_result, result: "page 7 denied with 401")
   end
 
   def command(:put_result, _params, server) do
