@@ -814,6 +814,23 @@ describe("SyncStream", () => {
       assert.equal(animationFrames.length, 1);
     });
 
+    it("has the lazy rows still carried presented once everything is marked", () => {
+      const presenting = sinon.stub(LazyQueries, "presentCarried");
+
+      SyncStream.receiveFrame("synced", {
+        applied_seq: null,
+        cursor: null,
+        scope: "types",
+        types: [],
+      });
+
+      sinon.assert.notCalled(presenting);
+
+      SyncStream.receiveFrame("synced", {cursor: "Nzc4LjA", scope: "all"});
+
+      sinon.assert.calledOnceWithExactly(presenting);
+    });
+
     // Here rather than in the stream's listener, since a follower is handed the marker through
     // this and holds its own copy of the queue.
     it("rules out the creates a type's marker covers, after its sweep", () => {

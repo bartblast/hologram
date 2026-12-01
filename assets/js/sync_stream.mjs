@@ -647,6 +647,9 @@ export default class SyncStream {
           Batches.landUnsent(frame.types, frame.applied_seq);
         } else if (frame.scope === "all") {
           LocalDatabase.markAllSynced();
+
+          // A lazy row an answer filed during the fill is presented with the render below.
+          LazyQueries.presentCarried();
         }
 
         // What a query answers can change the moment a type is complete - a count that was

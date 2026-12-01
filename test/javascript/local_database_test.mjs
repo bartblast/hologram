@@ -1163,6 +1163,20 @@ describe("LocalDatabase", () => {
       assert.deepEqual(LocalDatabase.carriedEntries(), [[PRODUCT, "p1"]]);
     });
 
+    it("markAllSynced() keeps a lazy row an answer filed during the fill carried", () => {
+      LocalDatabase.putRow(PRODUCT, {id: "p1"});
+      LocalDatabase.putRow(NOTE, {id: "n1"});
+      LocalDatabase.markPromoted(PRODUCT, "p1", 3);
+      LocalDatabase.markPromoted(NOTE, "n1", 3);
+
+      LocalDatabase.markAllSynced();
+
+      assert.isNotNull(LocalDatabase.getRow(PRODUCT, "p1"));
+      assert.isNotNull(LocalDatabase.getRow(NOTE, "n1"));
+      assert.deepEqual(LocalDatabase.carriedLazyRows(), [[PRODUCT, "p1"]]);
+      assert.deepEqual(LocalDatabase.carriedEntries(), [[PRODUCT, "p1"]]);
+    });
+
     it("markTypesSynced() neither marks a lazy type nor sweeps its carried rows", () => {
       LocalDatabase.putRow(PRODUCT, {id: "p1"});
       LocalDatabase.markCarried(PRODUCT, "p1");

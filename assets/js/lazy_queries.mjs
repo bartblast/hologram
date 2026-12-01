@@ -356,6 +356,11 @@ export default class LazyQueries {
     $.#isPageLeft = true;
   }
 
+  // The rows of lazy types still carried are presented once the next render finishes.
+  static presentCarried() {
+    $.#carriedDue = true;
+  }
+
   // A page's render on the server answered the lazy queries with the given keys, and brought rows in.
   // Once the page's own render finishes, which is the next to (see SyncStream.scheduleRender), the
   // answers it doesn't show are as good as left, and the rows of lazy types are presented.

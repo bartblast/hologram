@@ -1185,9 +1185,12 @@ export default class LocalDatabase {
     LocalDatabase.#everSyncedAll = true;
 
     // A row still recorded is one its session will judge, or one of a type sync doesn't send. It
-    // stays as the answer filed it.
+    // stays as the answer filed it. A lazy one stays carried: its batch can be one the session
+    // started past, with no fill of the type to have read it, so it is presented to the session.
     for (const key of LocalDatabase.#promotedSeqs.keys()) {
-      LocalDatabase.#carried.delete(key);
+      if (!LocalDatabase.isLazyType(key.slice(0, key.indexOf(SEPARATOR)))) {
+        LocalDatabase.#carried.delete(key);
+      }
     }
 
     LocalDatabase.#promotedSeqs = new Map();

@@ -843,6 +843,25 @@ describe("LazyQueries", () => {
     });
   });
 
+  describe("presentCarried()", () => {
+    it("presents the carried rows with the next render", async () => {
+      LazyQueries.started("token_1");
+      await settle();
+
+      putTasks(2);
+      LocalDatabase.markCarried(TASK, "t1");
+      LazyQueries.presentCarried();
+      await settle();
+
+      sinon.assert.notCalled(posting);
+
+      LazyQueries.show(shown());
+      await settle();
+
+      assert.deepStrictEqual(posted(), [[["hold", {[TASK]: [["t1", "1"]]}]]]);
+    });
+  });
+
   describe("presentAll()", () => {
     it("presents the rows kept from before a refill with no number", async () => {
       putTasks(1);
