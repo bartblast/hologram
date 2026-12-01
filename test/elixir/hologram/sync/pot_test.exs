@@ -1082,10 +1082,19 @@ defmodule Hologram.Sync.PotTest do
     test "removes the pairs naming a held row to drop, and none naming one not held" do
       pairs = %{@markers => [{@id_1, @id_2}, {@id_1, @id_3}]}
       presented = %{Marker => %{@id_2 => 3, @id_3 => 3}}
+      test_pid = self()
 
-      {news, _links, told} =
-        verify_rows(pot(%{Marker => [@id_2], Note => [@id_1]}), [], presented, pairs)
+      read_pairs = fn ids ->
+        send(test_pid, {:read_pairs, ids})
+        pack_pairs(pairs)
+      end
 
+      pot = pot(%{Marker => [@id_2], Note => [@id_1]})
+
+      {news, _links, told} = verify(pot, [], presented, read_pairs, [Catalog, Marker, Note])
+
+      assert_received {:read_pairs, ids}
+      assert ids == %{Marker => [@id_2]}
       assert news.edges == [edge(:del_relationship, Note, @id_1, "markers", @id_2)]
       assert news.unsynced == [{@id_2, Marker}, {@id_3, Marker}]
       assert Held.ids(told.held, Marker) == []
