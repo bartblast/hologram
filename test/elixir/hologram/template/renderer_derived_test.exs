@@ -40,6 +40,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Entity.Module37
   alias Hologram.Test.Fixtures.Entity.Module38
   alias Hologram.Test.Fixtures.Entity.Module4
+  alias Hologram.Test.Fixtures.Entity.Module59, as: Entity59
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyEntity
   alias Hologram.Test.Fixtures.Policy.Module2, as: PolicyParent
   alias Hologram.Test.Fixtures.Policy.Module33, as: PolicyVault
@@ -1159,7 +1160,7 @@ defmodule Hologram.Template.RendererDerivedTest do
     end
 
     test "has every field ready in its template" do
-      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [Entity2])
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [Entity59])
       QueryCache.init(nil)
 
       {html, _component_registry, _server_struct} =

@@ -387,6 +387,16 @@ defmodule Hologram.Sync.SessionTest do
     end
   end
 
+  # The next ready frame, as {key, ids, deltas}, with the deltas a query's read sent before it.
+  defp await_ready(acc \\ []) do
+    receive do
+      {:sync_deltas, nil, deltas, nil, nil} -> await_ready(acc ++ deltas)
+      {:sync_query, {:ready, key, ids, nil}} -> {key, ids, acc}
+    after
+      1_000 -> flunk("the client was never told the query is ready")
+    end
+  end
+
   defp await_fill(acc \\ []) do
     receive do
       {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq} -> await_fill(acc ++ deltas)
@@ -3940,8 +3950,7 @@ defmodule Hologram.Sync.SessionTest do
 
       key = key(named("shoes"))
 
-      assert_receive {:sync_query, {:ready, ^key, _ids, nil}}
-      assert_received {:sync_deltas, nil, [%{id: id, op: :put_entity}], nil, nil}
+      assert {^key, _ids, [%{id: id, op: :put_entity}]} = await_ready()
       assert id == row.id
       assert Held.ids(:sys.get_state(session).pot.held, LazyModule) == [row.id]
     end
@@ -4918,6 +4927,7 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_query, second}, 1_000
       assert {:held, _ids, _links} = first
       assert {:ready, _key, [^id], nil} = second
+      assert_receive {:sync_requests_run, ^session, _size}, 1_000
       refute Enum.any?(flush_deltas(), &(&1.op == :put_entity))
     end
 
@@ -5016,19 +5026,23 @@ defmodule Hologram.Sync.SessionTest do
 
     test "answers a client served through a lens under the labels it spelled" do
       row = stored(catalog("shoes"))
-      {:ok, lens} = Lens.build(Model.empty(), [])
+      old_label = Codec.encode_enum_value(MyApp.OldLazy)
+
+      {:ok, lens} =
+        Lens.build(Model.empty(), [%{op: :rename_entity, from: MyApp.OldLazy, to: LazyModule}])
+
       resolved = %{Lens.resolve(lens, [LazyModule, Module2]) | model_hash: Model.hash()}
       session = start_lazy_session!(lens: resolved)
 
       {held, deltas} =
         present(session, %{
-          LazyModule => [{row.id, nil}],
+          old_label => [{row.id, nil}],
           Stock => [{row.id, nil}],
           String.duplicate("a", 300) => [{row.id, nil}]
         })
 
-      assert held == %{lazy_label() => [row.id]}
-      assert [%{op: :put_entity}] = deltas
+      assert held == %{old_label => [row.id]}
+      assert [%{op: :put_entity, type: ^old_label}] = deltas
     end
   end
 
@@ -5121,8 +5135,9 @@ defmodule Hologram.Sync.SessionTest do
         synced_types: [Module2]
       )
 
-      assert_receive {:read_ids, Module2}
-      refute_receive {:read_ids, _other_type}, 100
+      assert_receive {:sync_synced, :all, _cursor, _final_seq}, 1_000
+      assert_received {:read_ids, Module2}
+      refute_received {:read_ids, _other_type}
     end
 
     test "tells a returning client nothing of the gap's rows of a type it isn't given" do
@@ -5145,7 +5160,8 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq}
       assert [%{id: id, op: :put_entity}] = deltas
       assert id == task.id
-      refute_receive {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}, 100
+      assert_receive {:sync_synced, :all, _synced_cursor, _synced_final_seq}, 1_000
+      refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
     end
 
     # A grant change can move every row of a type for a user, which the session reads again whole -
@@ -5167,7 +5183,7 @@ defmodule Hologram.Sync.SessionTest do
       send(session, {:live, hand_built_part(whole_types: [PolicyModule1])})
       await_live(session)
 
-      refute_receive {:read_fill, _entity_type}, 100
+      refute_received {:read_fill, _entity_type}
     end
 
     # A part a returning client can't trust what it holds against tells the rows the batch may have
@@ -5790,7 +5806,7 @@ defmodule Hologram.Sync.SessionTest do
     test "sends nothing for a batch with nothing for the client when they are final no further" do
       page_types(%{})
 
-      start_session!([])
+      session = start_session!([])
       await_fill()
 
       hidden =
@@ -5805,7 +5821,8 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_deltas, _cursor, [], nil, ^seq}
 
       route([effect], seq)
-      refute_receive {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}, 100
+      await_live(session)
+      refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
     end
 
     test "tells how far they are when the limit moves with nothing to read" do
@@ -5827,8 +5844,9 @@ defmodule Hologram.Sync.SessionTest do
 
       send(session, {:final, 200})
       send(session, {:final, 150})
+      await_live(session)
 
-      refute_receive {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}, 100
+      refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
     end
 
     test "tells nothing once cut" do
@@ -6054,14 +6072,6 @@ defmodule Hologram.Sync.SessionTest do
     end
 
     # The deltas of every frame that arrives until none has for a while.
-    defp routed_deltas(acc \\ []) do
-      receive do
-        {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq} -> routed_deltas(acc ++ deltas)
-      after
-        200 -> acc
-      end
-    end
-
     defp names?(deltas, id), do: inspect(deltas, limit: :infinity) =~ id
 
     defp subject_patch(task, subject) do
@@ -6093,7 +6103,7 @@ defmodule Hologram.Sync.SessionTest do
       route([subject_patch(open, "closed")], 1)
       await_live(session)
 
-      refute names?(routed_deltas(), tag.id)
+      refute names?(flush_deltas(), tag.id)
     end
 
     test "drops by id a row read first that a set read after it names" do
@@ -6117,7 +6127,7 @@ defmodule Hologram.Sync.SessionTest do
       route([subject_patch(task, "closed")], 1)
       await_live(session)
 
-      refute names?(routed_deltas(), tag.id)
+      refute names?(flush_deltas(), tag.id)
     end
 
     test "hands over whole a dropped row the write between the reads made readable" do
@@ -6125,10 +6135,11 @@ defmodule Hologram.Sync.SessionTest do
       second = task("closed")
       tag = tag([first, second])
 
-      start_session!(
-        read_fill: read_fill_pausing_before(PolicyTask),
-        synced_types: [PolicyTag, PolicyTask]
-      )
+      session =
+        start_session!(
+          read_fill: read_fill_pausing_before(PolicyTask),
+          synced_types: [PolicyTag, PolicyTask]
+        )
 
       between_reads(fn -> DB.update!(PolicyTask, second.id, subject: "open") end)
 
@@ -6136,8 +6147,9 @@ defmodule Hologram.Sync.SessionTest do
                {:sync_deltas, nil, [Frame.unsync_entity(tag.id, PolicyTag)], nil, nil}
 
       route([subject_patch(second, "open")], 1)
+      await_live(session)
 
-      deltas = routed_deltas()
+      deltas = flush_deltas()
 
       assert [%{data: tag_data}] =
                Enum.filter(deltas, &(&1.op == :put_entity and &1.id == tag.id))
@@ -6162,11 +6174,12 @@ defmodule Hologram.Sync.SessionTest do
     test "hands over whole a row the client's own batch created between the reads" do
       task = task("open")
 
-      start_session!(
-        read_fill: read_fill_pausing_before(PolicyTask),
-        replica_id: @replica_id,
-        synced_types: [PolicyTag, PolicyTask]
-      )
+      session =
+        start_session!(
+          read_fill: read_fill_pausing_before(PolicyTask),
+          replica_id: @replica_id,
+          synced_types: [PolicyTag, PolicyTask]
+        )
 
       tag = between_reads(fn -> tag([task]) end)
 
@@ -6183,7 +6196,9 @@ defmodule Hologram.Sync.SessionTest do
         1
       )
 
-      deltas = routed_deltas()
+      await_live(session)
+
+      deltas = flush_deltas()
 
       assert [%{data: tag_data}] =
                Enum.filter(deltas, &(&1.op == :put_entity and &1.id == tag.id))
@@ -6483,8 +6498,9 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_deltas, _cursor, [_patch], _applied_seq, _final_seq}
 
       send(session, {:live, whole_type_part()})
+      await_live(session)
 
-      refute_receive {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}, 100
+      refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
     end
 
     test "tells the verdicts a whole type read again moved in frames of the frame size", %{
@@ -6525,8 +6541,9 @@ defmodule Hologram.Sync.SessionTest do
       assert last_cursor != nil
 
       send(session, {:live, whole_type_part()})
+      await_live(session)
 
-      refute_receive {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}, 100
+      refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
     end
 
     test "tells nothing of a held row's verdicts a whole type read again left as they were" do
@@ -6729,8 +6746,7 @@ defmodule Hologram.Sync.SessionTest do
       key = key(named("shoes"))
       id = row.id
 
-      assert_receive {:sync_query, {:ready, ^key, [^id], nil}}, 1_000
-      assert_received {:sync_deltas, nil, [%{id: ^id, op: :put_entity}], nil, nil}
+      assert {^key, [^id], [%{id: ^id, op: :put_entity}]} = await_ready()
       assert Held.ids(:sys.get_state(session).pot.held, LazyModule) == [id]
     end
 
@@ -6873,9 +6889,9 @@ defmodule Hologram.Sync.SessionTest do
       rename(first, "d")
 
       ids = [first.id, third.id]
-      assert_receive {:sync_query, {:ready, _key, ^ids, nil}}, 1_000
       first_id = first.id
-      assert_received {:sync_deltas, nil, [%{id: ^first_id, op: :put_entity}], nil, nil}
+
+      assert {_key, ^ids, [%{id: ^first_id, op: :put_entity}]} = await_ready()
     end
 
     test "says a query of one row is ready with the row that took its place" do
