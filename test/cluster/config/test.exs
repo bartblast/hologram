@@ -19,6 +19,10 @@ config :hologram, :database, pool_size: 2
 # more than one client at once on a node.
 config :hologram, :sync, pool_size: 1
 
+# These tests share the run's database: a process that belongs to no test uses it instead of
+# raising.
+config :hologram, :shared_test_database, true
+
 config :logger, level: :warning
 
 config :wallaby,
