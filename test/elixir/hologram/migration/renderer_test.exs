@@ -447,7 +447,13 @@ defmodule Hologram.Migration.RendererTest do
                    nulls_only: true,
                    required: true
                  },
-                 %{op: :alter_column, column: "owner_id", filled: true}
+                 %{
+                   op: :alter_column,
+                   column: "owner_id",
+                   before: %{null: true},
+                   after: %{null: false},
+                   filled: true
+                 }
                ]
              } = render([op], pre_model)
     end
