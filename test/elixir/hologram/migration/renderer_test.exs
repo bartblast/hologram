@@ -334,10 +334,11 @@ defmodule Hologram.Migration.RendererTest do
 
       assert add_position < position
 
-      assert Enum.find_index(
-               transactional,
-               &(&1.op == :alter_column and &1.column == "address_id")
-             ) > position
+      tighten_position =
+        Enum.find_index(transactional, &(&1.op == :alter_column and &1.column == "address_id"))
+
+      assert is_integer(tighten_position)
+      assert tighten_position > position
 
       assert Enum.find_index(
                transactional,
@@ -455,8 +456,10 @@ defmodule Hologram.Migration.RendererTest do
 
       %{tail: tail, transactional: transactional} = render(ops, pre_model)
 
-      assert unique_index_position(transactional) <
-               Enum.find_index(transactional, &(&1.op == :create_rows))
+      position = Enum.find_index(transactional, &(&1.op == :create_rows))
+
+      assert is_integer(position)
+      assert unique_index_position(transactional) < position
 
       assert unique_index_position(tail) == nil
     end
