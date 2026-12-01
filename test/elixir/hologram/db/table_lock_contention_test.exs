@@ -14,10 +14,10 @@ defmodule Hologram.DB.TableLockContentionTest do
   # The setup sets deadlock_timeout, which takes a superuser.
   @moduletag :requires_superuser
 
-  # Holds the write lock of b, and once told to go on runs the given function, then commits.
-  defp hold_b(scratch_opts, test_pid, fun) do
+  # Holds the write lock of the table, and once told to go on runs the given function, then commits.
+  defp hold(scratch_opts, test_pid, table, fun) do
     in_own_transaction(scratch_opts, fn ->
-      insert!("b")
+      insert!(table)
       send(test_pid, :holding)
 
       receive do
@@ -27,7 +27,7 @@ defmodule Hologram.DB.TableLockContentionTest do
   end
 
   defp hold_b_then_write_a(scratch_opts, test_pid) do
-    hold_b(scratch_opts, test_pid, fn -> insert!("a") end)
+    hold(scratch_opts, test_pid, "b", fn -> insert!("a") end)
   end
 
   # Runs the given function in a transaction of a session of its own.
@@ -85,6 +85,23 @@ defmodule Hologram.DB.TableLockContentionTest do
     """
 
     Postgrex.query!(scratch, statement, [mode]).rows
+  end
+
+  # When the wait for the table that is going on started, by the database's clock in milliseconds.
+  # PostgreSQL notes it a moment after the wait shows up.
+  defp wait_start(scratch, table) do
+    statement = """
+    SELECT (extract(epoch FROM "waitstart") * 1000)::float8
+    FROM pg_catalog.pg_locks
+    WHERE "relation" = $1::text::regclass
+      AND NOT "granted"
+      AND "waitstart" IS NOT NULL
+    """
+
+    case Postgrex.query!(scratch, statement, [~s("hologram_data"."#{table}")]).rows do
+      [[started_at]] -> started_at
+      [] -> nil
+    end
   end
 
   setup %{scratch: scratch} do
@@ -201,30 +218,37 @@ defmodule Hologram.DB.TableLockContentionTest do
       # A two second wait, which leaves time to look at the locks on a slow machine.
       set_deadlock_timeout(scratch, "4s")
 
-      writer = hold_b(scratch_opts, self(), fn -> :ok end)
+      writer = hold(scratch_opts, self(), "c", fn -> :ok end)
       assert_receive :holding, 2_000
 
       Postgrex.query!(scratch, "BEGIN", [])
-      Postgrex.query!(scratch, ~s[INSERT INTO "hologram_data"."c" VALUES (1)], [])
+      Postgrex.query!(scratch, ~s[INSERT INTO "hologram_data"."b" VALUES (1)], [])
 
       locker = start_locker(scratch_opts, %{"a" => :share, "b" => :share, "c" => :share})
       wait_until(fn -> table_locks(scratch, "ShareLock") == [["a", true], ["b", false]] end)
+      wait_until(fn -> wait_start(scratch, "b") end)
+      b_wait_start = wait_start(scratch, "b")
 
-      refute Task.yield(locker, 1_200)
+      refute Task.yield(locker, 1_000)
 
       # Still the first wait for b, not the one it starts again with.
-      assert table_locks(scratch, "ShareLock") == [["a", true], ["b", false]]
-
-      released_at = System.monotonic_time(:millisecond)
-      send(writer.pid, :go_on)
-      assert Task.await(writer) == {:ok, :ok}
-
-      # It starts again with c once the rest of the time is up, long before a wait of c's own is.
-      wait_until(fn -> table_locks(scratch, "ShareLock") == [["c", false]] end)
-      assert System.monotonic_time(:millisecond) - released_at < 1_600
+      assert wait_start(scratch, "b") == b_wait_start
 
       Postgrex.query!(scratch, "COMMIT", [])
 
+      wait_until(fn ->
+        table_locks(scratch, "ShareLock") == [["a", true], ["b", true], ["c", false]]
+      end)
+
+      # It starts again with c once the rest of the two seconds is up. A wait of c's own would make
+      # it three.
+      wait_until(fn -> table_locks(scratch, "ShareLock") == [["c", false]] end)
+      wait_until(fn -> wait_start(scratch, "c") end)
+      assert wait_start(scratch, "c") - b_wait_start < 2_900
+
+      send(writer.pid, :go_on)
+
+      assert Task.await(writer) == {:ok, :ok}
       assert Task.await(locker) == {:ok, :ok}
     end
 
