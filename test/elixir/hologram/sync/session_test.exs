@@ -3987,6 +3987,7 @@ defmodule Hologram.Sync.SessionTest do
 
       key = key(LazyModule)
       assert_receive {:sync_query, {:ready, ^key, _ids, nil}}
+      assert_receive {:sync_requests_run, ^session, _size}
       refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
     end
 
@@ -4053,6 +4054,7 @@ defmodule Hologram.Sync.SessionTest do
 
       key = key(Stage.count(LazyModule))
       assert_receive {:sync_query, {:count, ^key, 2, nil}}
+      assert_receive {:sync_requests_run, ^session, _size}
       refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
       assert %{^key => %{count: 2}} = :sys.get_state(session).queries
     end
