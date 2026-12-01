@@ -272,9 +272,10 @@ export default class Durability {
   }
 
   // The group of the given user's tabs over this database, so that two owners the store tells apart
-  // are two groups.
-  static groupName(owner) {
-    return `${Durability.databaseName()}.${Durability.#ownerKey(owner)}`;
+  // are two groups. Over another bundle's database, given its name, it's the group of that bundle's
+  // tabs.
+  static groupName(owner, databaseName = Durability.databaseName()) {
+    return `${databaseName}.${Durability.#ownerKey(owner)}`;
   }
 
   // Makes the store the given user's, with the given replica pair. The stored rows and place go

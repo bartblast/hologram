@@ -423,7 +423,7 @@ describe("Batches", () => {
         written();
         await flushing;
 
-        assert.isTrue(sendStub.calledOnceWithExactly(second));
+        assert.isTrue(sendStub.calledOnceWithExactly(second, undefined));
       });
 
       // A later batch may name a row this one created, and a frame naming the later number marks
@@ -4012,6 +4012,107 @@ describe("Batches", () => {
 
       assert.deepStrictEqual(Batches.pending, [first]);
       assert.equal(LocalDatabase.baseRow(TODO, "t2").title, "made elsewhere");
+    });
+  });
+
+  describe("answerFor()", () => {
+    const origin = {modelHash: "a1", replica: {id: "r1", token: "t1"}};
+
+    it("answers what the server answers, to a batch sent under the given origin", async () => {
+      const batch = new Batch();
+      const answer = {dropped: {}, kept: {}, status: "confirmed"};
+      const sendStub = sinon.stub(Mutations, "send").resolves(answer);
+
+      assert.equal(await Batches.answerFor(batch, origin), answer);
+      sinon.assert.calledOnceWithExactly(sendStub, batch, origin);
+    });
+
+    it("answers a failure with nobody's answer", async () => {
+      sinon.stub(Mutations, "send").rejects(new Error("offline"));
+
+      assert.deepStrictEqual(await Batches.answerFor(new Batch(), origin), {
+        httpStatus: "offline",
+        status: "failed",
+      });
+    });
+
+    it("raises over a malformed batch, and leaves it pending", async () => {
+      const batch = new Batch();
+      const error = new HologramRuntimeError("mutation failed: nope");
+
+      batch.mark("sending");
+      sinon.stub(Mutations, "send").rejects(error);
+
+      let raised = null;
+
+      try {
+        await Batches.answerFor(batch, origin);
+      } catch (caught) {
+        raised = caught;
+      }
+
+      assert.equal(raised, error);
+      assert.equal(batch.state, "pending");
+    });
+
+    it("doesn't count as sending this tab's own queue", async () => {
+      let sending = null;
+
+      sinon.stub(Mutations, "send").callsFake(async () => {
+        sending = Batches.isSending();
+
+        return {dropped: {}, kept: {}, status: "confirmed"};
+      });
+
+      await Batches.answerFor(new Batch(), origin);
+
+      assert.isFalse(sending);
+    });
+  });
+
+  describe("listRejected()", () => {
+    it("lists the batch with the reason and the write the answer gives", () => {
+      const batch = new Batch();
+      const reason = Type.atom("not_found");
+
+      Batches.listRejected(batch, {
+        reason: Serializer.serialize(reason),
+        status: "rejected",
+        write: 2,
+      });
+
+      assert.deepStrictEqual(Batches.rejected, [batch]);
+      assert.equal(batch.state, "rejected");
+      assert.deepStrictEqual(batch.reason, reason);
+      assert.equal(batch.write, 2);
+    });
+  });
+
+  describe("refusalAtom()", () => {
+    it("is the atom a batch is refused with", () => {
+      const answer = {
+        reason: Serializer.serialize(Type.atom("stale_build")),
+        status: "rejected",
+        write: 0,
+      };
+
+      assert.equal(Batches.refusalAtom(answer), "stale_build");
+    });
+
+    it("is null where the reason is another term", () => {
+      const answer = {
+        reason: Serializer.serialize(Type.bitstring("stale_build")),
+        status: "rejected",
+        write: 0,
+      };
+
+      assert.isNull(Batches.refusalAtom(answer));
+    });
+
+    it("is null where nothing is refused", () => {
+      assert.isNull(
+        Batches.refusalAtom({dropped: {}, kept: {}, status: "confirmed"}),
+      );
     });
   });
 

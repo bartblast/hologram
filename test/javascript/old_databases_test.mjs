@@ -1,0 +1,942 @@
+"use strict";
+
+// Imported by path and installed by hand, for the reasons durability_test.mjs gives.
+import fakeIndexedDB from "../../assets/node_modules/fake-indexeddb/build/esm/fakeIndexedDB.js";
+import FDBKeyRange from "../../assets/node_modules/fake-indexeddb/build/esm/FDBKeyRange.js";
+
+import {
+  assert,
+  defineRuntimeGlobals,
+  registerWebApis,
+  sinon,
+  waitForEventLoop,
+} from "./support/helpers.mjs";
+
+import Batches from "../../assets/js/batches.mjs";
+import Clock from "../../assets/js/clock.mjs";
+import Durability from "../../assets/js/durability.mjs";
+import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
+import LocalDatabase from "../../assets/js/local_database.mjs";
+import Mutations from "../../assets/js/mutations.mjs";
+import OldDatabases from "../../assets/js/old_databases.mjs";
+import Overlay from "../../assets/js/overlay.mjs";
+import Replica from "../../assets/js/replica.mjs";
+import Serializer from "../../assets/js/serializer.mjs";
+import SyncStream from "../../assets/js/sync_stream.mjs";
+import Tabs from "../../assets/js/tabs.mjs";
+import Type from "../../assets/js/type.mjs";
+
+defineRuntimeGlobals();
+registerWebApis();
+
+// Node's own BroadcastChannel delivers nothing under jsdom until it is warmed up like this, for the
+// reasons tabs_test.mjs gives.
+const nodeEvent = await new Promise((resolve) => {
+  const controller = new AbortController();
+
+  controller.signal.addEventListener("abort", (event) =>
+    resolve(event.constructor),
+  );
+  controller.abort();
+});
+
+const jsdomEvent = globalThis.Event;
+
+globalThis.Event = nodeEvent;
+
+await new Promise((resolve) => {
+  const speaking = new BroadcastChannel("hologram.warmup");
+  const listening = new BroadcastChannel("hologram.warmup");
+
+  listening.onmessage = () => {
+    speaking.close();
+    listening.close();
+
+    resolve();
+  };
+
+  speaking.postMessage(0);
+});
+
+globalThis.Event = jsdomEvent;
+
+describe("OldDatabases", () => {
+  const OLD_NAME = "hologram.1.7.a1";
+  const OLD_GROUP = `${OLD_NAME}.u1`;
+  const OLD_PAIR = {id: "r-old", token: "statement-old"};
+  const OTHER_NAME = "hologram.1.6.b2";
+  const OTHER_PAIR = {id: "r-other", token: "statement-other"};
+
+  let channels, originalIndexedDB, originalKeyRange, originalSync, releases;
+  let sendStub, sent, warnStub;
+
+  before(() => {
+    originalIndexedDB = globalThis.indexedDB;
+    originalKeyRange = globalThis.IDBKeyRange;
+
+    globalThis.indexedDB = fakeIndexedDB;
+    globalThis.IDBKeyRange = FDBKeyRange;
+  });
+
+  after(() => {
+    if (originalIndexedDB === undefined) {
+      delete globalThis.indexedDB;
+    } else {
+      globalThis.indexedDB = originalIndexedDB;
+    }
+
+    if (originalKeyRange === undefined) {
+      delete globalThis.IDBKeyRange;
+    } else {
+      globalThis.IDBKeyRange = originalKeyRange;
+    }
+  });
+
+  beforeEach(async () => {
+    channels = [];
+    releases = [];
+    sent = [];
+
+    originalSync = globalThis.Hologram.sync;
+    globalThis.Hologram.sync = {modelHash: "c3", protocolVersion: 7};
+
+    Batches.reset();
+    Clock.reset();
+    LocalDatabase.reset();
+    OldDatabases.reset();
+    Replica.reset();
+
+    LocalDatabase.actorUserId = "u1";
+
+    Replica.adopt({id: "r-new", token: "statement-new"});
+
+    warnStub = sinon.stub(console, "warn");
+
+    sendStub = sinon.stub(Mutations, "send").callsFake(async (batch) => {
+      sent.push(batch.id);
+
+      return confirmed();
+    });
+
+    await Durability.reset();
+    await Durability.open();
+
+    await Tabs.join(Durability.groupName("u1"), {
+      onLead: () => {},
+      onMessage: () => {},
+    });
+
+    Tabs.ready();
+  });
+
+  afterEach(async () => {
+    await Tabs.leave();
+
+    releases.forEach((release) => release());
+    channels.forEach((channel) => channel.close());
+
+    Batches.reset();
+    Clock.reset();
+    OldDatabases.reset();
+    Replica.reset();
+    sinon.restore();
+
+    SyncStream.stopReason = null;
+
+    await Durability.reset();
+
+    for (const {name} of await globalThis.indexedDB.databases()) {
+      await settled(globalThis.indexedDB.deleteDatabase(name));
+    }
+
+    LocalDatabase.reset();
+    LocalDatabase.actorUserId = null;
+    LocalDatabase.actorEntityId = null;
+
+    globalThis.Hologram.sync = originalSync;
+  });
+
+  const confirmed = () => ({dropped: {}, kept: {}, status: "confirmed"});
+
+  const refused = (reason) => ({
+    reason: Serializer.serialize(Type.atom(reason)),
+    status: "rejected",
+    write: 0,
+  });
+
+  const settled = (request) =>
+    new Promise((resolve, reject) => {
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => resolve(request.result);
+    });
+
+  // Read and written through a connection of the test's own, closed at once so that nothing holds
+  // up the cleanup's delete.
+  const inDatabase = async (name, fn) => {
+    const request = globalThis.indexedDB.open(name, 1);
+
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore("entities", {keyPath: ["type", "id"]});
+      request.result.createObjectStore("meta");
+      request.result.createObjectStore("queue", {keyPath: "seq"});
+    };
+
+    const db = await settled(request);
+
+    try {
+      const transaction = db.transaction(["meta", "queue"], "readwrite");
+
+      return await fn(
+        transaction.objectStore("meta"),
+        transaction.objectStore("queue"),
+      );
+    } finally {
+      db.close();
+    }
+  };
+
+  const record = (id, seq, {actorUserId = "u1", stamp = 5_000 + seq} = {}) => ({
+    actorUserId,
+    id,
+    landed: [],
+    seq,
+    writes: [{id: "t1", op: "delete", stamp, type: "MyApp.OldTask"}],
+  });
+
+  const seed = (name, records, meta = {"replica:u1": OLD_PAIR}) =>
+    inDatabase(name, async (metaStore, queue) => {
+      metaStore.put(1_000, "openedAt");
+
+      for (const [key, value] of Object.entries(meta)) {
+        metaStore.put(value, key);
+      }
+
+      await Promise.all(records.map((entry) => settled(queue.put(entry))));
+    });
+
+  const queuedIds = (name = OLD_NAME) =>
+    inDatabase(name, async (_meta, queue) =>
+      (await settled(queue.getAll())).map(({id}) => id),
+    );
+
+  // A database whose batch is made after those of the old one, so it's sent after them.
+  const seedOther = () =>
+    seed(OTHER_NAME, [record("b9", 1, {stamp: 9_000})], {
+      "replica:u1": OTHER_PAIR,
+    });
+
+  // Takes the lead of a group the way a tab of the old bundle would, waiting for it if it is held.
+  const lead = (group = OLD_GROUP) => {
+    const request = {granted: false};
+
+    request.grant = new Promise((resolve) => {
+      navigator.locks.request(`${group}.leader`, () => {
+        request.granted = true;
+
+        return new Promise((release) => {
+          releases.push(release);
+          resolve();
+        });
+      });
+    });
+
+    return request;
+  };
+
+  // What a tab of the old bundle hears on its group's channel.
+  const listen = (group = OLD_GROUP) => {
+    const channel = new BroadcastChannel(group);
+    const heard = [];
+
+    channel.onmessage = ({data}) => heard.push(data);
+    channels.push(channel);
+
+    return heard;
+  };
+
+  const deliveries = async () => {
+    await waitForEventLoop();
+    await waitForEventLoop();
+  };
+
+  describe("drain()", () => {
+    it("sends the batches in order, under the old model and pair", async () => {
+      await seed(OLD_NAME, [record("b2", 2), record("b1", 1)]);
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b1", "b2"]);
+
+      const [batch, origin] = sendStub.firstCall.args;
+
+      assert.equal(batch.actorUserId, "u1");
+      assert.equal(batch.seq, 1);
+      assert.deepStrictEqual(batch.writes, record("b1", 1).writes);
+      assert.deepStrictEqual(origin, {modelHash: "a1", replica: OLD_PAIR});
+    });
+
+    it("sends one batch at a time", async () => {
+      await seed(OLD_NAME, [record("b1", 1), record("b2", 2)]);
+
+      let out = 0;
+      let most = 0;
+
+      sendStub.callsFake(async () => {
+        most = Math.max(most, ++out);
+        await waitForEventLoop();
+        out--;
+
+        return confirmed();
+      });
+
+      await OldDatabases.drain();
+
+      sinon.assert.calledTwice(sendStub);
+      assert.equal(most, 1);
+    });
+
+    it("sends the databases in the order their batches were made", async () => {
+      await seed(OLD_NAME, [record("b1", 1, {stamp: 9_000})]);
+
+      await seed(OTHER_NAME, [record("b2", 1, {stamp: 7_000})], {
+        "replica:u1": OTHER_PAIR,
+      });
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b2", "b1"]);
+
+      assert.deepStrictEqual(sendStub.firstCall.args[1], {
+        modelHash: "b2",
+        replica: OTHER_PAIR,
+      });
+    });
+
+    it("sends a visitor's batches", async () => {
+      LocalDatabase.actorUserId = null;
+
+      await seed(OLD_NAME, [record("b1", 1, {actorUserId: null})], {
+        "replica:anonymous": OLD_PAIR,
+      });
+
+      const heard = listen(`${OLD_NAME}.anonymous`);
+
+      await OldDatabases.drain();
+      await deliveries();
+
+      assert.deepStrictEqual(sent, ["b1"]);
+      assert.equal(heard.length, 1);
+    });
+
+    it("keeps another user's batches", async () => {
+      await seed(OLD_NAME, [
+        record("b1", 1, {actorUserId: "u2"}),
+        record("b2", 2),
+      ]);
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b2"]);
+      assert.deepStrictEqual(await queuedIds(), ["b1"]);
+    });
+
+    it("moves the clock past the old database's", async () => {
+      const clock = Date.now() * 1_024;
+
+      await seed(OLD_NAME, [record("b1", 1)], {
+        clock,
+        "replica:u1": OLD_PAIR,
+      });
+
+      await OldDatabases.drain();
+
+      assert.isAtLeast(Clock.last(), clock);
+    });
+
+    it("leaves the clock where the old database's is too far ahead", async () => {
+      await seed(OLD_NAME, [record("b1", 1)], {
+        clock: (Date.now() + 3_600_000) * 1_024,
+        "replica:u1": OLD_PAIR,
+      });
+
+      await OldDatabases.drain();
+
+      assert.equal(Clock.last(), 0);
+      assert.deepStrictEqual(sent, ["b1"]);
+    });
+
+    it("folds nothing of a batch it sends", async () => {
+      await seed(OLD_NAME, [record("b1", 1)]);
+
+      const names = [];
+
+      sendStub.callsFake(async () => {
+        names.push(Overlay.names("MyApp.OldTask", "t1"));
+
+        return confirmed();
+      });
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(names, [false]);
+      assert.equal(Batches.pendingCount(), 0);
+    });
+
+    it("keeps a batch whose database holds no pair, and goes on to the next one", async () => {
+      await seed(OLD_NAME, [record("b1", 1)], {});
+
+      await seed(OTHER_NAME, [record("b2", 1, {stamp: 9_000})], {
+        "replica:u1": OTHER_PAIR,
+      });
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b2"]);
+      assert.deepStrictEqual(await queuedIds(), ["b1"]);
+    });
+  });
+
+  describe("drain(), which tab sends", () => {
+    const assertNothingSent = async () => {
+      await OldDatabases.drain();
+
+      sinon.assert.notCalled(sendStub);
+      assert.deepStrictEqual(await queuedIds(), ["b1"]);
+    };
+
+    beforeEach(() => seed(OLD_NAME, [record("b1", 1)]));
+
+    it("sends nothing while following", async () => {
+      Tabs.leader = false;
+
+      await assertNothingSent();
+
+      Tabs.leader = true;
+    });
+
+    it("sends nothing in a leader that isn't ready", async () => {
+      await Tabs.leave();
+
+      await Tabs.join(Durability.groupName("u1"), {
+        onLead: () => {},
+        onMessage: () => {},
+      });
+
+      assert.isTrue(Tabs.leader);
+      await assertNothingSent();
+    });
+
+    it("sends nothing outside a group", async () => {
+      await Tabs.leave();
+
+      await assertNothingSent();
+    });
+
+    it("sends nothing with no store", async () => {
+      Durability.detach();
+
+      await assertNothingSent();
+    });
+
+    it("sends nothing once the server stopped the tab", async () => {
+      SyncStream.stopReason = "protocol_version";
+
+      await assertNothingSent();
+    });
+
+    it("sends nothing while the tab holds its writes", async () => {
+      sinon.stub(SyncStream, "holdsWrites").returns(true);
+
+      await assertNothingSent();
+    });
+
+    it("stops before the next send once it no longer may", async () => {
+      await seed(OLD_NAME, [record("b2", 2)]);
+
+      sendStub.callsFake(async () => {
+        SyncStream.stopReason = "protocol_version";
+
+        return confirmed();
+      });
+
+      await OldDatabases.drain();
+
+      sinon.assert.calledOnce(sendStub);
+      assert.deepStrictEqual(await queuedIds(), ["b2"]);
+    });
+
+    it("sends nothing when it no longer may once the queue is read", async () => {
+      const read = Durability.oldBatch;
+
+      sinon.stub(Durability, "oldBatch").callsFake(async (...args) => {
+        const queued = await read(...args);
+
+        Tabs.leader = false;
+
+        return queued;
+      });
+
+      await assertNothingSent();
+
+      Tabs.leader = true;
+    });
+
+    it("stops when the user changes", async () => {
+      await seed(OLD_NAME, [
+        record("b2", 2),
+        record("b3", 3, {actorUserId: "u2"}),
+      ]);
+
+      sendStub.callsFake(async (batch) => {
+        sent.push(batch.id);
+        LocalDatabase.actorUserId = "u2";
+
+        return confirmed();
+      });
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b1"]);
+      assert.deepStrictEqual(await queuedIds(), ["b2", "b3"]);
+    });
+
+    it("runs again when woken while it runs", async () => {
+      await seed(
+        OLD_NAME,
+        [record("b2", 2), record("b3", 3, {actorUserId: "u2"})],
+        {"replica:u2": OTHER_PAIR},
+      );
+
+      sendStub.onFirstCall().callsFake(async (batch) => {
+        sent.push(batch.id);
+        LocalDatabase.actorUserId = "u2";
+        OldDatabases.drain();
+
+        return confirmed();
+      });
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b1", "b3"]);
+      assert.deepStrictEqual(await queuedIds(), ["b2"]);
+    });
+
+    it("can be run again after a run has ended", async () => {
+      await OldDatabases.drain();
+
+      await seed(OLD_NAME, [record("b2", 2)]);
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b1", "b2"]);
+    });
+
+    it("passes over a database whose group a tab leads", async () => {
+      await seedOther();
+      await lead().grant;
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b9"]);
+      assert.deepStrictEqual(await queuedIds(), ["b1"]);
+    });
+
+    it("holds the group's lead while it sends, and lets go of it after", async () => {
+      let granted, leading;
+
+      sendStub.callsFake(async () => {
+        leading = lead();
+        await waitForEventLoop();
+
+        granted = leading.granted;
+
+        return confirmed();
+      });
+
+      await OldDatabases.drain();
+      await leading.grant;
+
+      assert.isFalse(granted);
+    });
+
+    it("leaves the rest to a tab that takes the lead between two batches", async () => {
+      await seed(OLD_NAME, [record("b2", 2)]);
+
+      let leading;
+
+      sendStub.callsFake(async (batch) => {
+        sent.push(batch.id);
+        leading = lead();
+
+        return confirmed();
+      });
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b1"]);
+      assert.isTrue(leading.granted);
+      assert.deepStrictEqual(await queuedIds(), ["b2"]);
+    });
+
+    it("reads the queue afresh before each batch", async () => {
+      await seed(OLD_NAME, [record("b2", 2), record("b3", 3)]);
+
+      sendStub.onFirstCall().callsFake(async (batch) => {
+        sent.push(batch.id);
+
+        // Sent meanwhile by a tab of the old bundle.
+        await inDatabase(OLD_NAME, (_meta, queue) => settled(queue.delete(2)));
+
+        return confirmed();
+      });
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b1", "b3"]);
+    });
+
+    it("goes on to the next database when one can't be read", async () => {
+      await seedOther();
+
+      const read = Durability.oldBatch;
+
+      sinon
+        .stub(Durability, "oldBatch")
+        .callsFake((name, owner) =>
+          name === OLD_NAME ? Promise.resolve(null) : read(name, owner),
+        );
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b9"]);
+    });
+  });
+
+  describe("drain(), what an answer does", () => {
+    beforeEach(async () => {
+      await seed(OLD_NAME, [record("b1", 1)]);
+    });
+
+    it("deletes a confirmed batch and tells the old group", async () => {
+      const heard = listen();
+
+      await OldDatabases.drain();
+      await deliveries();
+
+      assert.deepStrictEqual(await queuedIds(), []);
+
+      assert.deepStrictEqual(heard, [
+        {answer: confirmed(), kind: "answered", seq: 1},
+      ]);
+
+      assert.deepStrictEqual(Batches.rejected, []);
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("tells the old group each batch's number", async () => {
+      await seed(OLD_NAME, [record("b4", 4)]);
+
+      const heard = listen();
+
+      await OldDatabases.drain();
+      await deliveries();
+
+      assert.deepStrictEqual(
+        heard.map(({seq}) => seq),
+        [1, 4],
+      );
+    });
+
+    it("deletes a confirmed batch with values left out", async () => {
+      sendStub.resolves({...confirmed(), left_out: {0: ["title"]}});
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(await queuedIds(), []);
+    });
+
+    it("tells the old group before it deletes", async () => {
+      const posting = sinon.spy(BroadcastChannel.prototype, "postMessage");
+      const forgetting = sinon.spy(Durability, "forgetOldBatch");
+
+      await OldDatabases.drain();
+
+      sinon.assert.callOrder(posting, forgetting);
+    });
+
+    it("deletes a refused batch, lists it and says so", async () => {
+      const heard = listen();
+      const answer = refused("not_found");
+
+      sendStub.resolves(answer);
+
+      await OldDatabases.drain();
+      await deliveries();
+
+      assert.deepStrictEqual(await queuedIds(), []);
+      assert.deepStrictEqual(heard, [{answer, kind: "answered", seq: 1}]);
+
+      assert.equal(Batches.rejected.length, 1);
+
+      const [batch] = Batches.rejected;
+
+      assert.equal(batch.id, "b1");
+      assert.equal(batch.modelHash, "a1");
+      assert.deepStrictEqual(batch.reason, Type.atom("not_found"));
+      assert.equal(batch.state, "rejected");
+      assert.equal(batch.write, 0);
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: a write queued before an update was refused",
+        ":not_found",
+      );
+    });
+
+    it("deletes a batch refused after its user left, and tells the old group alone", async () => {
+      const heard = listen();
+
+      sendStub.callsFake(async () => {
+        LocalDatabase.actorUserId = "u2";
+
+        return refused("not_found");
+      });
+
+      await OldDatabases.drain();
+      await deliveries();
+
+      assert.deepStrictEqual(await queuedIds(), []);
+      assert.equal(heard.length, 1);
+      assert.deepStrictEqual(Batches.rejected, []);
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("goes on after a refused batch", async () => {
+      await seed(OLD_NAME, [record("b2", 2)]);
+
+      sendStub.onFirstCall().resolves(refused("not_found"));
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b2"]);
+      assert.deepStrictEqual(await queuedIds(), []);
+    });
+
+    it("keeps a batch nobody answered and ends the run", async () => {
+      await seed(OLD_NAME, [record("b2", 2)]);
+      await seedOther();
+
+      const heard = listen();
+
+      sendStub.rejects(new Error("offline"));
+
+      await OldDatabases.drain();
+      await deliveries();
+
+      sinon.assert.calledOnce(sendStub);
+      assert.deepStrictEqual(await queuedIds(), ["b1", "b2"]);
+      assert.deepStrictEqual(await queuedIds(OTHER_NAME), ["b9"]);
+      assert.deepStrictEqual(heard, []);
+    });
+
+    it("keeps a batch answered without a verdict", async () => {
+      sendStub.resolves({httpStatus: 503, status: "failed"});
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(await queuedIds(), ["b1"]);
+    });
+
+    it("isn't run again by a wake during a send that failed", async () => {
+      sendStub.callsFake(async () => {
+        OldDatabases.drain();
+
+        return {httpStatus: 503, status: "failed"};
+      });
+
+      await OldDatabases.drain();
+
+      sinon.assert.calledOnce(sendStub);
+    });
+
+    it("is run again by a wake during a send that failed as the user changed", async () => {
+      await seed(OLD_NAME, [record("b2", 2, {actorUserId: "u2"})], {
+        "replica:u2": OTHER_PAIR,
+      });
+
+      sendStub.onFirstCall().callsFake(async () => {
+        LocalDatabase.actorUserId = "u2";
+        OldDatabases.drain();
+
+        return {httpStatus: 409, status: "failed"};
+      });
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b2"]);
+      assert.deepStrictEqual(await queuedIds(), ["b1"]);
+    });
+
+    it("isn't run again by a wake during a delete that failed", async () => {
+      const readSpy = sinon.spy(Durability, "oldBatch");
+
+      sinon
+        .stub(Durability, "forgetOldBatch")
+        .resolves(false)
+        .onFirstCall()
+        .callsFake(async () => {
+          OldDatabases.drain();
+
+          return false;
+        });
+
+      await OldDatabases.drain();
+
+      sinon.assert.calledOnce(readSpy);
+    });
+
+    it("is run again by a wake during a delete that failed as the user changed", async () => {
+      await seed(OLD_NAME, [record("b2", 2, {actorUserId: "u2"})], {
+        "replica:u2": OTHER_PAIR,
+      });
+
+      sinon
+        .stub(Durability, "forgetOldBatch")
+        .callThrough()
+        .onFirstCall()
+        .callsFake(async () => {
+          LocalDatabase.actorUserId = "u2";
+          OldDatabases.drain();
+
+          return false;
+        });
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b1", "b2"]);
+      assert.deepStrictEqual(await queuedIds(), ["b1"]);
+    });
+
+    it("moves the clock past that of a database it passes over for the page load", async () => {
+      sendStub.resolves(refused("stale_build"));
+
+      await OldDatabases.drain();
+
+      const clock = Date.now() * 1_024;
+
+      await seed(OLD_NAME, [], {clock});
+      await OldDatabases.drain();
+
+      sinon.assert.calledOnce(sendStub);
+      assert.isAtLeast(Clock.last(), clock);
+    });
+
+    it("ends the run when the delete fails", async () => {
+      await seedOther();
+
+      sinon.stub(Durability, "forgetOldBatch").resolves(false);
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b1"]);
+    });
+
+    it("deletes a batch it couldn't delete before without sending it again", async () => {
+      sinon
+        .stub(Durability, "forgetOldBatch")
+        .callThrough()
+        .onFirstCall()
+        .resolves(false);
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(await queuedIds(), ["b1"]);
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b1"]);
+      assert.deepStrictEqual(await queuedIds(), []);
+    });
+
+    it("keeps a batch whose model the server can't place, without stopping the tab", async () => {
+      await seedOther();
+
+      const heard = listen();
+
+      sendStub.onFirstCall().resolves(refused("stale_build"));
+
+      await OldDatabases.drain();
+      await deliveries();
+
+      assert.isNull(SyncStream.stopReason);
+      assert.deepStrictEqual(Batches.rejected, []);
+      assert.deepStrictEqual(heard, []);
+
+      assert.deepStrictEqual(sent, ["b9"]);
+      assert.deepStrictEqual(await queuedIds(), ["b1"]);
+
+      sinon.assert.calledOnce(warnStub);
+    });
+
+    it("asks about a model the server can't place once per page load", async () => {
+      sendStub.resolves(refused("stale_build"));
+
+      await OldDatabases.drain();
+      await OldDatabases.drain();
+
+      sinon.assert.calledOnce(sendStub);
+      sinon.assert.calledOnce(warnStub);
+    });
+
+    it("keeps a batch whose number is taken, and goes on to the next database", async () => {
+      await seedOther();
+
+      const heard = listen();
+
+      sendStub.onFirstCall().resolves(refused("number_taken"));
+
+      await OldDatabases.drain();
+      await deliveries();
+
+      assert.deepStrictEqual(sent, ["b9"]);
+      assert.deepStrictEqual(heard, []);
+      assert.deepStrictEqual(Batches.rejected, []);
+      assert.deepStrictEqual(await queuedIds(), ["b1"]);
+
+      // Not for the page load.
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sent, ["b9", "b1"]);
+    });
+
+    it("passes over a database with a malformed batch for the page load", async () => {
+      const errorStub = sinon.stub(console, "error");
+
+      await seedOther();
+
+      sendStub
+        .onFirstCall()
+        .rejects(new HologramRuntimeError("mutation failed: nope"));
+
+      await OldDatabases.drain();
+      await OldDatabases.drain();
+
+      sinon.assert.calledOnce(errorStub);
+      assert.deepStrictEqual(sent, ["b9"]);
+      assert.deepStrictEqual(await queuedIds(), ["b1"]);
+    });
+
+    it("doesn't count as sending this tab's own queue", async () => {
+      let sending = null;
+
+      sendStub.callsFake(async () => {
+        sending = Batches.isSending();
+
+        return confirmed();
+      });
+
+      await OldDatabases.drain();
+
+      assert.isFalse(sending);
+    });
+  });
+});

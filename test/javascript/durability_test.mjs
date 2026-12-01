@@ -2031,6 +2031,13 @@ describe("Durability", () => {
       assert.equal(Durability.groupName("i7"), `${DATABASE_NAME}.i7`);
     });
 
+    it("is the group over another database when given its name", () => {
+      assert.equal(
+        Durability.groupName(null, "hologram.1.7.a1"),
+        "hologram.1.7.a1.anonymous",
+      );
+    });
+
     it("keeps a user whose id is the word anonymous out of the visitors' group", () => {
       assert.notEqual(
         Durability.groupName("sanonymous"),

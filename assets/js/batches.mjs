@@ -102,7 +102,7 @@ export default class Batches {
   // while it runs, for a caller that has to know when it has finished.
   static #drain = null;
 
-  // Whether a request carrying a batch is out, unanswered (see isSending).
+  // Whether a request carrying a batch of this tab's queue is out, unanswered (see isSending).
   static #isRequestOut = false;
 
   // Batches let go of while their filing was still in flight (see disown).
@@ -179,6 +179,25 @@ export default class Batches {
     if (taken) {
       Batches.#sort();
       SyncStream.scheduleRender();
+    }
+  }
+
+  // A network failure and a status carrying no verdict are the same thing to a sender: nobody said
+  // anything about the writes. A malformed envelope is NOT - that is this client's own bug, and it
+  // is raised rather than retried forever.
+  //
+  // The origin is what a batch of an older bundle goes out under (see Mutations.send).
+  static async answerFor(batch, origin) {
+    try {
+      return await Mutations.send(batch, origin);
+    } catch (error) {
+      if (error instanceof HologramRuntimeError) {
+        batch.mark("pending");
+
+        throw error;
+      }
+
+      return {httpStatus: error.message, status: "failed"};
     }
   }
 
@@ -664,7 +683,7 @@ export default class Batches {
         batch.mark("sending");
 
         const sentUnder = Durability.sentUnder();
-        const answer = await Batches.#answerFor(batch);
+        const answer = await Batches.#answerForOwn(batch);
 
         // No verdict about the writes, so the batch stays exactly where it is and the queue stops
         // behind it - a later batch may name a row this one created.
@@ -783,9 +802,9 @@ export default class Batches {
         // as answered, and the drain stops, with no retry - a reload is what moves it on. The server
         // records nothing for such a refusal, so a later send of the same batch is judged afresh.
         //
-        // Kept while the tab lives, and no longer than that: after a reload the new bundle opens
-        // another model's store, and the batch stays in the old one.
-        if (Batches.#refusesBuild(answer)) {
+        // After a reload the new bundle opens another model's store, and sends what is left in this
+        // one from there (see OldDatabases).
+        if (Batches.refusalAtom(answer) === "stale_build") {
           batch.mark("pending");
 
           const frame = {reason: "model_hash"};
@@ -927,6 +946,19 @@ export default class Batches {
     }
   }
 
+  // A refused batch on the list of them, with the reason the answer gives.
+  static listRejected(batch, answer) {
+    batch.mark("rejected");
+
+    // Read HERE and nowhere earlier: the reason is a serialized term, and the answer carrying it
+    // stays a plain JSON value until it reaches the one reader that needs the term itself.
+    batch.reason = Deserializer.deserialize(answer.reason);
+
+    batch.write = answer.write;
+
+    Batches.rejected.push(batch);
+  }
+
   // The batch is in the overlay from the moment it opens, so a write is readable on the next line
   // of the action that made it.
   // How long the oldest unsent batch has been waiting, named by its sequence number - null when no
@@ -935,14 +967,26 @@ export default class Batches {
     return Batches.pending[0]?.seq ?? null;
   }
 
-  // Whether a batch is on its way to the server right now. Not between two tries of one, while the
-  // retry waits out its backoff.
+  // Whether a batch of this tab's queue is on its way to the server right now. Not between two
+  // tries of one, while the retry waits out its backoff.
   static isSending() {
     return Batches.#isRequestOut;
   }
 
   static pendingCount() {
     return Batches.pending.length;
+  }
+
+  // The atom an answer refuses a batch with, as a string, or null where it refuses nothing or the
+  // reason is another term. For the refusals that are no verdict about the writes.
+  static refusalAtom(answer) {
+    if (answer.status !== "rejected") {
+      return null;
+    }
+
+    const reason = Deserializer.deserialize(answer.reason);
+
+    return Type.isAtom(reason) ? reason.value : null;
   }
 
   // The refused batches as something a person can read: the reason INSPECTED rather than boxed,
@@ -1315,37 +1359,14 @@ export default class Batches {
     await Batches.#readQueue();
   }
 
-  // A network failure and a status carrying no verdict are the same thing to this loop: nobody
-  // said anything about the writes. A malformed envelope is NOT - that is this client's own bug,
-  // and it is raised rather than retried forever.
-  static async #answerFor(batch) {
+  static async #answerForOwn(batch) {
     Batches.#isRequestOut = true;
 
     try {
-      return await Mutations.send(batch);
-    } catch (error) {
-      if (error instanceof HologramRuntimeError) {
-        batch.mark("pending");
-
-        throw error;
-      }
-
-      return {httpStatus: error.message, status: "failed"};
+      return await Batches.answerFor(batch);
     } finally {
       Batches.#isRequestOut = false;
     }
-  }
-
-  // Whether the server refused a batch because its history can't place the model this bundle was
-  // built against.
-  static #refusesBuild(answer) {
-    if (answer.status !== "rejected") {
-      return false;
-    }
-
-    const reason = Deserializer.deserialize(answer.reason);
-
-    return Type.isAtom(reason) && reason.value === "stale_build";
   }
 
   static #clearRetry() {
@@ -1400,15 +1421,7 @@ export default class Batches {
   static #reject(batch, answer) {
     Overlay.remove(batch);
 
-    batch.mark("rejected");
-
-    // Read HERE and nowhere earlier: the reason is a serialized term, and the answer carrying it
-    // stays a plain JSON value until it reaches the one reader that needs the term itself.
-    batch.reason = Deserializer.deserialize(answer.reason);
-
-    batch.write = answer.write;
-
-    Batches.rejected.push(batch);
+    Batches.listRejected(batch, answer);
   }
 
   // The one wake-up that needs nothing to happen. The stream is up, so no reconnect is coming, and
