@@ -1023,6 +1023,8 @@ def init(_props, component, server) do
 end
 ```
 
+A component is rendered as part of a page, so its `init/3` can't end the request. A status set there with `put_status` or `put_redirect` raises `Hologram.MisuseError`. Set it in the page's `init/3` (see the Pages documentation) or in the page's middleware.
+
 ###### Client-side Initialization (init/2)
 
 Called when the component starts its lifecycle directly on the client. No access to cookies or session data since they are managed through the `Server` struct. It receives two parameters:
@@ -1221,6 +1223,34 @@ end
 
 The `init/3` function is optional. If you don't need to initialize state or perform any preparation, you can omit it entirely - Hologram provides a default implementation that simply returns the `Component` and `Server` structs unchanged.
 
+##### Ending the Request
+
+A page's `init/3` can answer the request instead of rendering the page. Set a status with `put_status` or `put_redirect`, the same way middleware does. The page's template and its layout then don't run. Cookies, session changes and response headers set by then still apply, and queued broadcasts are sent. Queued subscriptions are dropped, since the page never opens.
+
+Use it when the answer depends on data `init/3` loads:
+
+```elixir
+def init(%{slug: slug}, component, server) do
+  case Blog.fetch_post(slug) do
+    {:ok, post} ->
+      put_state(component, :post, post)
+
+    {:moved, new_slug} ->
+      put_redirect(server, MyApp.PostPage, slug: new_slug)
+
+    :error ->
+      server
+      |> put_response_header("content-type", "text/html; charset=utf-8")
+      |> put_response_body("<h1>Post not found</h1>")
+      |> put_status(:not_found)
+  end
+end
+```
+
+This also works when the visitor navigates to the page. A redirect to another page of the app opens that page without reloading the document. The browser handles any other answer, such as an error body or a redirect outside the app, by leaving the current page.
+
+A component's or layout's `init/3` can't end the request. A status set there raises.
+
 #### Routing and Parameters
 
 Pages must define their URL route using the `route/1` macro.
@@ -1326,6 +1356,8 @@ defmodule MyApp.MainLayout do
   end
 end
 ```
+
+Like any component, a layout can't end the request. A status set in its `init/3` raises `Hologram.MisuseError`. Set it in the page's `init/3` (see the Pages documentation) or in the page's middleware.
 
 #### Component ID
 
@@ -2165,6 +2197,8 @@ Commands receive three arguments:
 #### Command Results
 
 Commands must return a `%Server{}` struct. This struct not only manages server-side state (session and cookies) but also includes instructions for what happens next through functions that can be called on it. These functions are pure - they don't cause any side effects and simply return a new modified `%Server{}` struct. Since these functions return the modified `%Server{}` struct, they can be chained together using the pipe operator `|>`, allowing for a clean and composable way to combine multiple state changes and behaviors.
+
+A command's reply is Hologram's own, so a command can't set the response status. A status set there with `put_status` or `put_redirect` raises. To deny a command, set the status in middleware. To take the visitor to another page, put an action that navigates (see the Navigation documentation).
 
 Within a command, you can:
 
@@ -3143,6 +3177,8 @@ defmodule MyApp.Middleware.RequireAdmin do
 end
 ```
 
+A page's `init/3` can end the request the same way, as described in the Pages documentation. A component's or layout's `init/3` and a command can't. A status set there raises. Broadcasts queued before the response are sent. See the Realtime documentation.
+
 #### Proxy and Trust Model
 
 The request fields reflect what the client claimed or what an upstream proxy resolved - they are **not** authenticated.
@@ -3176,11 +3212,11 @@ These helpers are imported into pages, components, and `use Hologram.Middleware`
 - `append_response_header(server, name, value)` - appends a value to the response header `name`, keeping that header's existing value (comma-separated) instead of replacing it like `put_response_header`.
 - `delete_response_header(server, name)` - removes a response header.
 - `get_response_header(server, name)` - reads a header already set on the response.
-- `put_redirect(server, url_or_page)` - a 302 redirect to either a URL string or a page module.
+- `put_redirect(server, url_or_page)` - a 302 redirect to either a URL string or a page module. It sets a status, so it works in the same places as `put_status`.
 - `put_redirect(server, page, params)` - a 302 redirect to a page module with route params.
 - `put_response_body(server, body)` - sets the response body (iodata). Not terminal on its own - pair it with `put_status`.
-- `put_response_header(server, name, value)` - sets a response header (name lower-cased), replacing any existing value. Raises on `cookie` / `set-cookie` - use the cookie helpers for those. A `content-type` describes the body, and a page's `content-security-policy` belongs in config, as the Security documentation explains. So each is allowed only on a response that middleware ends with `put_status`. Anywhere else it raises.
-- `put_status(server, status)` - sets the response status and stops the chain. `status` is an integer like `403` or an atom alias like `:forbidden` or `:not_found`. An unknown alias or out-of-range integer raises. The full alias set is in Status Aliases below.
+- `put_response_header(server, name, value)` - sets a response header (name lower-cased), replacing any existing value. Raises on `cookie` / `set-cookie` - use the cookie helpers for those. A `content-type` describes the body, and a page's `content-security-policy` belongs in config, as the Security documentation explains. So each is allowed only on a response that middleware or a page's `init/3` ends with `put_status`. Anywhere else it raises.
+- `put_status(server, status)` - sets the response status and ends the request. Works in middleware and in a page's `init/3`. In a component's or layout's `init/3` and in a command, a status raises. `status` is an integer like `403` or an atom alias like `:forbidden` or `:not_found`. An unknown alias or out-of-range integer raises. The full alias set is in Status Aliases below.
 
 ##### Identity
 
@@ -3710,6 +3746,10 @@ The functions you call inside a server-side handler - `put_subscription`, `delet
 
 That's why a broadcast can't leak from a handler that fails partway through.
 
+Middleware can broadcast too. Inline middleware calls `put_broadcast` the way a handler does. A `use Hologram.Middleware` module doesn't import it, so call `Hologram.Component.put_broadcast` there.
+
+A response that middleware or a page's `init/3` ends with a status isn't a failure, so the broadcasts queued before it are sent. Subscriptions queued before a page request ends this way are dropped, since the page never opens.
+
 #### Realtime Functions
 
 Hologram provides the following functions for working with realtime inside a server-side handler:
@@ -3823,9 +3863,11 @@ put_broadcast_except(
 
 Yes. With `put_broadcast`, the instance that triggered the broadcast receives it too, on any of its components subscribed to the channel. In the chat example above, the sender sees their own message appear through the same `add_message` handler as everyone else. If you don't want that, exclude your own instance with `put_broadcast_except` and `{:instance, server.instance_id}`.
 
+When middleware or a page's `init/3` ends the request with a status, the instance gets its copy only if it's already connected and still subscribed to the channel. On a first load it isn't connected yet.
+
 ##### Inspecting Queued Broadcasts
 
-`server.broadcasts` is a public field you can read at any point as you thread the struct through a handler and the helpers it calls - for example, to avoid queuing a broadcast that's already there. It holds the broadcasts added with `put_broadcast` / `put_broadcast_except` so far, starting empty in each handler.
+`server.broadcasts` is a public field you can read at any point as you thread the struct through a handler and the helpers it calls - for example, to avoid queuing a broadcast that's already there. It holds the broadcasts added with `put_broadcast` / `put_broadcast_except` so far in the request, including ones that middleware or another `init/3` queued.
 
 ##### A Complete Example
 
@@ -4847,7 +4889,7 @@ Under enforcement the browser also refuses a few attributes your templates can w
 - On a page a visit starts on, Hologram sends exactly the policy the config describes. In embedded mode, it replaces any `content-security-policy` header a plug ahead of it set. Hologram leaves a `content-security-policy-report-only` header alone. One without the page's nonce reports every Hologram script.
 - Navigations, commands and the realtime stream carry no policy, since the browser keeps the one of the page the visit started on.
 - With `content_security_policy: false`, Hologram sends no policy. In embedded mode, it leaves alone any policy a plug ahead of it set. Such a policy carries no nonce, so it blocks Hologram's scripts unless it allows them another way.
-- `put_response_header(server, "content-security-policy", ...)` raises in a page, a layout, a component or a command. The policy belongs in config. The browser applies the policy of the page a visit starts on, and Hologram's navigation keeps it, so a policy one page set would hold only when that page came first. A response that middleware ends with `put_status` can carry one.
+- `put_response_header(server, "content-security-policy", ...)` raises in a page, a layout, a component or a command. The policy belongs in config. The browser applies the policy of the page a visit starts on, and Hologram's navigation keeps it, so a policy one page set would hold only when that page came first. A response that middleware or a page's `init/3` ends with `put_status` can carry one.
 
 #### What the Client Can Fake
 
