@@ -41,7 +41,8 @@ const WAITING = "$waiting";
 // The numbers that place a row in the server's order, which a row holds only once they are final.
 const SEQUENCE_FIELDS = ["server_created_seq", "server_updated_seq"];
 
-// What the point the carried rows were rendered at is once a page came without a readable one.
+// What the point the carried rows were rendered at is once no single one can be told, because a page
+// came without a readable one or without its log, or pages came from different logs.
 const UNKNOWN = Symbol("unknown");
 
 export default class LocalDatabase {
@@ -86,10 +87,15 @@ export default class LocalDatabase {
   // type -> relationship -> source id -> Set of target ids
   static #actorUserId = null;
 
+  // The id of the log the point below is in. It can be another than the log held (see #logId), which
+  // a page of another log doesn't move (see DataLayer.ingestMountData).
+  static #carriedLogId = null;
+
   // The lowest point the pages filed since the last restore or reset were rendered at, as a BigInt:
   // the final limit their renders read under (see Hologram.Template.Renderer). UNKNOWN once any of
-  // them came without a readable one, and null while none was noted. The lowest, since `restore`
-  // judges every held row by one comparison and the oldest render is the one that can be behind.
+  // them came without a readable one or named no log, or two of them named different logs, and null
+  // while none was noted. The lowest, since `restore` judges every held row by one comparison and
+  // the oldest render is the one that can be behind. Points of different logs have no order.
   static #carriedPoint = null;
 
   static #facts = {};
@@ -155,6 +161,11 @@ export default class LocalDatabase {
   // point every type's, and anything that resets or replaces the final point drops them (see
   // #dropTypeFinals).
   static #typeFinalSeqs = {};
+
+  // The id of the log the final points and the numbers the rows hold come from, or null while it
+  // isn't known. A number compares only with a point of its own log: each log numbers its saves
+  // from the start. Moved in one place (see enterLog).
+  static #logId = null;
 
   // type -> id -> {numbers: {field: number}, shown?: {field: number}, own: boolean} - each number
   // a row came with above the final point, or a page's render hid from a row it carried (see
@@ -401,7 +412,13 @@ export default class LocalDatabase {
   // A held row takes none of the page's numbers, shown or hidden: its values aren't the page's
   // version, a number of which filed under them would pass comparisons their own fails, and the
   // stream brings their own.
-  static carryNumbers(type, row) {
+  //
+  // The log id is the one the page named, or the message a user row came with (see
+  // DataLayer.followIdentity). The numbers of another log than the one held say nothing here, so
+  // the row keeps neither kind, and a row the stream sends comes with its own. Nor do the hidden
+  // numbers of a page naming no log, while one is held. Its shown ones stay, since a page naming no
+  // log shows numbers only in a test sandbox, where every number is final.
+  static carryNumbers(type, row, logId = null) {
     const filed = Object.assign({}, row);
 
     delete filed[OWN];
@@ -409,6 +426,10 @@ export default class LocalDatabase {
 
     if (LocalDatabase.baseRow(type, row.id) !== null) {
       return filed;
+    }
+
+    if (logId !== null && logId !== LocalDatabase.#logId) {
+      return LocalDatabase.#withoutNumbers(filed);
     }
 
     for (const field of SEQUENCE_FIELDS) {
@@ -424,10 +445,46 @@ export default class LocalDatabase {
       LocalDatabase.#show(type, row.id, field, row[field]);
     }
 
-    LocalDatabase.#holdHidden(type, row.id, row[WAITING] ?? {}, filed);
+    if (logId === LocalDatabase.#logId) {
+      LocalDatabase.#holdHidden(type, row.id, row[WAITING] ?? {}, filed);
+    }
+
     LocalDatabase.#settleEntry(type, row.id);
 
     return filed;
+  }
+
+  // Makes the given log the one the final points and the numbers the rows hold come from. What
+  // another log said is forgotten (see forgetFinal), and so is a point held from a log not known.
+  //
+  // With no log known and no point held, only the numbers waiting beside the rows go, and the own
+  // flags with them: they came from a log not known, so a point of this one can't say whether they
+  // are final. The numbers held as shown stay, whatever brought them. Keeping a page's is safe,
+  // since a page naming no log shows numbers only in a test sandbox, where every number is final.
+  // The same goes for a user row. A stored record's come once the log stored with them is entered
+  // (see restore and Tabs.#takeStore), and that doesn't vouch for the ones of a store naming no log.
+  //
+  // Null or undefined names no log, so it enters nothing.
+  static enterLog(logId) {
+    if (
+      logId === null ||
+      logId === undefined ||
+      logId === LocalDatabase.#logId
+    ) {
+      return;
+    }
+
+    if (
+      LocalDatabase.#logId === null &&
+      LocalDatabase.#finalSeq === null &&
+      Object.keys(LocalDatabase.#typeFinalSeqs).length === 0
+    ) {
+      LocalDatabase.#dropHidden();
+    } else {
+      LocalDatabase.forgetFinal();
+    }
+
+    LocalDatabase.#logId = logId;
   }
 
   // How far the numbers the client holds are final, or null when it was told nothing yet.
@@ -435,14 +492,15 @@ export default class LocalDatabase {
     return LocalDatabase.#finalSeq;
   }
 
-  // Forgets how far the numbers are final, the numbers waiting for it and the numbers the rows
-  // hold: the log they came from is gone, and a log claimed again numbers its saves from the start,
-  // so none of them says anything about the numbers that follow. A row kept its number in place of
-  // one that waits, and a stored waiting number is taken up only over an older one, so a number of
-  // the lost log left in a row would stay there past the refill. Each row goes on a copy, since
-  // readers hold the rows they were handed.
+  // Forgets which log the numbers come from, how far they are final, the numbers waiting for it and
+  // the numbers the rows hold: the log they came from is gone, and a log claimed again numbers its
+  // saves from the start, so none of them says anything about the numbers that follow. A row kept
+  // its number in place of one that waits, and a stored waiting number is taken up only over an
+  // older one, so a number of the lost log left in a row would stay there past the refill. Each row
+  // goes on a copy, since readers hold the rows they were handed.
   static forgetFinal() {
     LocalDatabase.#finalSeq = null;
+    LocalDatabase.#logId = null;
     LocalDatabase.#dropTypeFinals();
     LocalDatabase.#waiting = {};
 
@@ -482,6 +540,17 @@ export default class LocalDatabase {
         }
       }
     }
+  }
+
+  // The given row an answer to a batch carried as the base files it (see holdNumbers), with its
+  // numbers only where the answer named the log held here, `logId`, or neither is known. The numbers
+  // of another log say nothing here, and a reading of them as this log's could call one final. A row
+  // the stream sends comes with its own.
+  static holdAnsweredNumbers(type, row, logId) {
+    return LocalDatabase.holdNumbers(
+      type,
+      logId === LocalDatabase.#logId ? row : LocalDatabase.#withoutNumbers(row),
+    );
   }
 
   // The given row or patch as the base files it, a copy with every number above the final point
@@ -671,6 +740,11 @@ export default class LocalDatabase {
     }
 
     return ids;
+  }
+
+  // The id of the log the numbers held come from, or null while it isn't known.
+  static logId() {
+    return LocalDatabase.#logId;
   }
 
   static isAllSynced() {
@@ -898,31 +972,40 @@ export default class LocalDatabase {
   }
 
   // Notes the point a page's render read at, as the server sent it: a string of digits, which can
-  // be past what a JavaScript Number holds. Anything else, a page with no point included, leaves
-  // the point unknown until the next restore or reset.
-  static noteCarriedPoint(point) {
+  // be past what a JavaScript Number holds, and the id of the log it is in. Anything else, a page
+  // with no point or no log included, leaves the point unknown until the next restore or reset, and
+  // so does a page of another log than one noted before it.
+  static noteCarriedPoint(point, logId) {
     if (LocalDatabase.#carriedPoint === UNKNOWN) {
       return;
     }
 
-    if (typeof point !== "string" || !/^\d+$/.test(point)) {
+    const isFirst = LocalDatabase.#carriedPoint === null;
+
+    if (
+      typeof point !== "string" ||
+      !/^\d+$/.test(point) ||
+      typeof logId !== "string" ||
+      (!isFirst && logId !== LocalDatabase.#carriedLogId)
+    ) {
       LocalDatabase.#carriedPoint = UNKNOWN;
       return;
     }
 
     const noted = BigInt(point);
 
-    if (
-      LocalDatabase.#carriedPoint === null ||
-      noted < LocalDatabase.#carriedPoint
-    ) {
+    if (isFirst || noted < LocalDatabase.#carriedPoint) {
+      LocalDatabase.#carriedLogId = logId;
       LocalDatabase.#carriedPoint = noted;
     }
   }
 
   // Fills the database with what a previous page load left in durable storage, given with the final
-  // point and the place written down with it, and whether this tab leads from that place (see
-  // Tabs.leadsFromStore).
+  // point and the place written down with it, whether this tab leads from that place (see
+  // Tabs.leadsFromStore), and the log the stored numbers come from.
+  //
+  // That log is entered before any stored row or point is taken, so the stored numbers are read by
+  // their own log's point, and those of rows a page of another log brought go (see enterLog).
   //
   // A row only the store holds is filed as stored. A row held already is one a page carried, and
   // which of the two copies stays depends on what the tab is told after this. A copy is safe to
@@ -945,12 +1028,17 @@ export default class LocalDatabase {
   // So a tab that leads from the stored place takes the stored record of a held row whole - values,
   // numbers and every stored set - when the store is past the page: the place's seq, which leads
   // the cursor (see Hologram.Sync.Cursor), is above the lowest noted point, either side can't be
-  // read, or nothing was noted. Any other tab always does. A set the page stated and the store has
-  // none for stays. The user row a follow files is read outside any render, so the follow notes it
-  // as unknown (see DataLayer.followIdentity). Keeping the store is always safe, keeping the page
-  // isn't. The stored copy can be older than the page's when the render also saw saves the store
-  // doesn't hold yet, and the screen shows its values until the stream or the leader's frames bring
-  // them.
+  // read, nothing was noted, or the two aren't known to be of the same log. Any other tab always
+  // does. A set the page stated and the store has none for stays. The user row a follow files is
+  // read outside any render, so the follow notes it as unknown (see DataLayer.followIdentity).
+  // Keeping the store is always safe, keeping the page isn't. The stored copy can be older than the
+  // page's when the render also saw saves the store doesn't hold yet, and the screen shows its
+  // values until the stream or the leader's frames bring them.
+  //
+  // Seqs of different logs have no order, and nothing here says which of the two logs is newer. If
+  // it's the store's, the server takes the stored place and sends only what moved after it, so a
+  // page's copy would stay as it is. If it's the page's, the server refuses the place and the
+  // refill replaces the rows.
   //
   // Otherwise the page's row wins on its values, and a stored set fills only a relationship the
   // page filed none for: a page's row states the target sets of the relationships its query
@@ -974,10 +1062,13 @@ export default class LocalDatabase {
     finalSeq = null,
     cursor = null,
     leadsFromStore = false,
+    logId = null,
   ) {
-    const ahead = !leadsFromStore || LocalDatabase.#isStoreAhead(cursor);
+    const ahead = !leadsFromStore || LocalDatabase.#isStoreAhead(cursor, logId);
 
+    LocalDatabase.#carriedLogId = null;
     LocalDatabase.#carriedPoint = null;
+    LocalDatabase.enterLog(logId);
     LocalDatabase.raiseFinal(finalSeq);
 
     for (const record of records) {
@@ -1081,11 +1172,12 @@ export default class LocalDatabase {
   }
 
   // Takes up the final point the store holds, in place of the one held: the rows held from now on
-  // are the store's, and its point is the one written down with them. A row only a page carried
-  // stays, and a number of its filed under a higher point than the store's moves back beside it as
-  // shown, so a number in a row is still final here. It is one the row held itself, so it is no
-  // newer than the row's values, and it goes again when a stored row without it replaces the row
-  // (see putStored).
+  // are the store's, and its point is the one written down with them. Its log is entered before
+  // this, when the store names one (see Tabs.#takeStore). A row only a page carried stays, and a
+  // number of its filed under a higher point than the store's moves back beside it as shown, so a
+  // number in a row is still final by that point. It is one the row held itself, so it is no newer
+  // than the row's values, and it goes again when a stored row without it replaces the row (see
+  // putStored).
   static takeStoredFinal(finalSeq) {
     LocalDatabase.#finalSeq = finalSeq ?? null;
     LocalDatabase.#dropTypeFinals();
@@ -1131,9 +1223,11 @@ export default class LocalDatabase {
     LocalDatabase.#everSyncedAll = false;
     LocalDatabase.#everSyncedTypes = new Set();
     LocalDatabase.#carried = new Set();
+    LocalDatabase.#carriedLogId = null;
     LocalDatabase.#carriedPoint = null;
     LocalDatabase.#facts = {};
     LocalDatabase.#finalSeq = null;
+    LocalDatabase.#logId = null;
     LocalDatabase.#promotedSeqs = new Map();
     LocalDatabase.#storedFactRemovals = [];
     LocalDatabase.#storedOnlyFacts = {};
@@ -1144,13 +1238,18 @@ export default class LocalDatabase {
     LocalDatabase.#waiting = {};
   }
 
-  // Whether the given stored place can be past the point the held rows were rendered at, which it
-  // is unless both read and its seq is at or below the point. A seq that isn't all digits, an
-  // empty one included, reads as unknown rather than as a number.
-  static #isStoreAhead(cursor) {
+  // Whether the given stored place, in the log with the given id, can be past the point the held
+  // rows were rendered at, which it is unless both read, both are in one log and the place's seq is
+  // at or below the point. A seq that isn't all digits, an empty one included, reads as unknown
+  // rather than as a number, and a store naming no log matches none.
+  static #isStoreAhead(cursor, logId) {
     const point = LocalDatabase.#carriedPoint;
 
-    if (typeof point !== "bigint" || typeof cursor !== "string") {
+    if (
+      typeof point !== "bigint" ||
+      typeof cursor !== "string" ||
+      logId !== LocalDatabase.#carriedLogId
+    ) {
       return true;
     }
 
@@ -1174,6 +1273,17 @@ export default class LocalDatabase {
   // its own marker.
   static #dropTypeFinals() {
     LocalDatabase.#typeFinalSeqs = {};
+  }
+
+  // The numbers waiting beside the rows go, and the ones a page showed stay.
+  static #dropHidden() {
+    for (const [type, entries] of Object.entries(LocalDatabase.#waiting)) {
+      for (const [id, entry] of Object.entries(entries)) {
+        entry.numbers = {};
+
+        LocalDatabase.#settleEntry(type, id);
+      }
+    }
   }
 
   static #dropCountable() {
@@ -1655,5 +1765,18 @@ export default class LocalDatabase {
     }
 
     return targets;
+  }
+
+  // A copy of the given row with its numbers replaced by null.
+  static #withoutNumbers(row) {
+    const numberless = Object.assign({}, row);
+
+    for (const field of SEQUENCE_FIELDS) {
+      if (Object.hasOwn(row, field)) {
+        numberless[field] = null;
+      }
+    }
+
+    return numberless;
   }
 }

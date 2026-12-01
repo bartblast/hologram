@@ -13,6 +13,7 @@ defmodule Hologram.Controller do
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
   alias Hologram.Mutation
+  alias Hologram.Mutation.Body, as: MutationBody
   alias Hologram.Page
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
@@ -39,12 +40,6 @@ defmodule Hologram.Controller do
   The body_params should contain %{"_json" => [version, data]} directly.
   """
   @type command_conn :: %Plug.Conn{body_params: map}
-
-  @typedoc """
-  A connection with a parsed JSON body carrying a batch of client writes.
-  A JSON object's keys land in body_params directly, so unlike a command there is no "_json" here.
-  """
-  @type mutation_conn :: %Plug.Conn{body_params: map}
 
   @doc """
   Applies a map of cookie operations to the given Plug.Conn struct.
@@ -582,6 +577,10 @@ defmodule Hologram.Controller do
   @doc """
   Handles an HTTP POST carrying a batch of client writes.
 
+  Reads the body itself, since the client sends it with no content type and Plug.Parsers leaves it
+  unread. Answers 413 when it's over the limit, 408 when it stopped arriving (unless the web server
+  raises or closes the connection first), and 400 when it isn't a JSON object.
+
   Checks the CSRF token and the instance cross-check exactly as a command request does, checks that
   the batch was made for the session's user and that its replica id is one the session presenting
   it was given, applies the batch on behalf of the session, and answers with what became of it as
@@ -589,27 +588,40 @@ defmodule Hologram.Controller do
 
   ## Parameters
 
-    * `initial_conn` - The Plug.Conn struct representing the HTTP request with parsed JSON body_params
+    * `initial_conn` - The Plug.Conn struct representing the HTTP request, its body not read yet
 
   ## Returns
 
   The updated and halted Plug.Conn struct with the JSON response.
   """
-  @spec handle_mutation_request(mutation_conn()) :: Plug.Conn.t()
+  @spec handle_mutation_request(Plug.Conn.t()) :: Plug.Conn.t()
   def handle_mutation_request(initial_conn) do
+    # The body is read before anything is refused, since an answer to a half-sent upload can reach
+    # the browser as a reset connection, and before the session is fetched, since the upload can
+    # take minutes and a session kept on the server may change meanwhile. The wait for the data model
+    # goes between them, since a save can come during the upload, and the wait can be long too.
+    {outcome, value, conn_after_read} = MutationBody.read(initial_conn)
+
+    maybe_await_model()
+
     # Every reply names the identity, since a tab that only saves learns of a change here (a save
     # never changes it). Named after Session.init/1, which mints a session for a browser that lost
     # its own.
     conn =
-      initial_conn
+      conn_after_read
       |> PlugConnUtils.init_conn()
       |> Session.init()
       |> put_identity_tag_header()
 
-    if validate_csrf_token(conn) do
-      handle_validated_mutation_request(conn)
-    else
-      forbid(conn, "CSRF token validation failed")
+    cond do
+      not validate_csrf_token(conn) ->
+        forbid(conn, "CSRF token validation failed")
+
+      outcome == :ok ->
+        handle_validated_mutation_request(%{conn | body_params: value})
+
+      outcome == :error ->
+        send_mutation_body_error(conn, value)
     end
   end
 
@@ -862,8 +874,8 @@ defmodule Hologram.Controller do
   # A batch applies as the session's user, and a tab that hasn't heard of a login yet can still send
   # what the previous user wrote. A visitor's replica token keeps verifying after they sign in, so
   # the token can't catch this. This and a stream that hasn't recorded the login answer 409 rather
-  # than 403, since a 403 makes the client replace its pair, and a batch resent under a new pair
-  # has no record on the server to be answered from.
+  # than 403, since a 403 makes the client replace its replica id and token, and neither of these
+  # two is about them.
   defp batch_of_session_user?(conn) do
     session_owner =
       conn
@@ -1024,6 +1036,13 @@ defmodule Hologram.Controller do
     |> MapSet.to_list()
   end
 
+  # The wait the router makes for the other requests (see Hologram.Router.maybe_await_model/0).
+  defp maybe_await_model do
+    if Hologram.env() == :dev, do: LiveReload.await_model()
+
+    :ok
+  end
+
   # In dev a live reload may still be building the page's bundle: the render names the bundle, so
   # it waits for it, and asking for the page has it built next. This is what serves a page the
   # live reload could not tell was about to be visited, a path computed at runtime or a redirect,
@@ -1129,13 +1148,17 @@ defmodule Hologram.Controller do
       identityTag: identity_tag
     }
 
-    user_rows =
+    {user_rows, log_id} =
       Renderer.try_session_user_rows(user_id, fn ->
         client_identity.model_hash == Model.hash()
       end)
 
     identity_with_row =
-      if user_rows, do: Map.put(identity, :userRow, user_rows), else: identity
+      if user_rows do
+        Map.merge(identity, %{logId: log_id, userRow: user_rows})
+      else
+        identity
+      end
 
     Map.put(reply, :identity, identity_with_row)
   end
@@ -1185,8 +1208,9 @@ defmodule Hologram.Controller do
   end
 
   # The fields describing a page that the first page's boot data and a navigation's payload share.
-  # The acting user, the rows the render read and the point it read them at are plain JSON, which
-  # the data layer reads as it is, so they are nested as they are rather than serialized as terms.
+  # The acting user, the rows the render read, the point it read them at and the id of the log the
+  # point is from are plain JSON, which the data layer reads as it is, so they are nested as they
+  # are rather than serialized as terms.
   #
   # The acting user goes twice. As exact text (see Auth.owner_key/1), it names whose rows and queued
   # writes the browser holds, and two users of the same browser must stay apart there whatever their
@@ -1214,6 +1238,7 @@ defmodule Hologram.Controller do
       subReceiptDrops: serialize_to_fragment(sub_receipt_drops),
       syncCountTypes: mount_data.sync_count_types,
       syncCounts: mount_data.sync_counts,
+      syncLogId: mount_data.sync_log_id,
       syncPoint: mount_data.sync_point,
       syncRows: mount_data.sync_rows
     }
@@ -1349,6 +1374,20 @@ defmodule Hologram.Controller do
     nonced_elements = renderer_opts[:csp_nonced_elements] || []
 
     if "script" in nonced_elements, do: renderer_opts[:csp_nonce]
+  end
+
+  defp send_mutation_body_error(conn, reason) do
+    {status, message} =
+      case reason do
+        :too_large -> {413, "Content Too Large"}
+        :timeout -> {408, "Request Timeout"}
+        :invalid -> {400, "body must be a JSON object"}
+      end
+
+    conn
+    |> Plug.Conn.put_status(status)
+    |> Controller.text(message)
+    |> Plug.Conn.halt()
   end
 
   # Transport only: what a batch becomes is Hologram.Mutation's, the spelling of its answer

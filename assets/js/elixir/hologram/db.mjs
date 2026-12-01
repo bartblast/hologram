@@ -3,6 +3,7 @@
 import Batches from "../../batches.mjs";
 import Bitstring from "../../bitstring.mjs";
 import Clock from "../../clock.mjs";
+import Config from "../../config.mjs";
 import Elixir_Hologram_Entity, {typeValid} from "./entity.mjs";
 import Erlang from "../../erlang/erlang.mjs";
 import Elixir_Hologram_Query_Stage from "./query/stage.mjs";
@@ -88,6 +89,19 @@ function currentBatch(verb) {
   }
 
   return batch;
+}
+
+// Adds the writes of one call to the batch, or raises having added none of them when they would take
+// it over the size the server accepts. The action can rescue that and go on with a smaller write.
+function appendWrites(batch, oneOrMany) {
+  const refusedSize = batch.append(oneOrMany);
+
+  if (refusedSize !== null) {
+    Interpreter.raiseError(
+      "Hologram.BatchTooLargeError",
+      `this action's writes are too big to send: ${refusedSize} bytes, and the limit is ${Config.maxBatchSize} bytes - make them in smaller actions`,
+    );
+  }
 }
 
 // The entity type a verb was handed a struct of, in the server's words when it was handed
@@ -180,6 +194,25 @@ function refuseServerOnlyNames(entityType, names) {
     if (serverOnly.has(name)) {
       refuseServerOnly(entityType, name);
     }
+  }
+}
+
+// The sentinel in any other field is refused in both places, in the same words: nothing holds it
+// there by itself, and it's not a value to write.
+function refuseServerOnlySentinel(entityType, values) {
+  const {serverOnly} = Model.entry(entityType);
+
+  const name = settableFieldNames(entityType).find(
+    (field) =>
+      !serverOnly.has(field) &&
+      Object.hasOwn(values, field) &&
+      isServerOnlySentinel(values[field]),
+  );
+
+  if (name !== undefined) {
+    Interpreter.raiseMisuseError(
+      `:${name} of ${entityType} holds %Hologram.Entity.ServerOnly{}, not a value - the browser never gets a server-only value, so write a value or leave the field out`,
+    );
   }
 }
 
@@ -350,6 +383,7 @@ export function createEntity(entity, entityType) {
   }
 
   refuseServerOnlyValues(entity, entityType);
+  refuseServerOnlySentinel(entityType, structValues(entity));
 
   const batch = currentBatch("create");
   const validation = Elixir_Hologram_Entity["validate/1"](entity);
@@ -364,8 +398,7 @@ export function createEntity(entity, entityType) {
   const stamp = Clock.stamp();
   const entry = writeEntry(entity, entityType, stamp);
 
-  batch.append(entry);
-  appendCreatorGrants(batch, entityType, entry.id);
+  appendWrites(batch, [entry, ...creatorGrantEntries(entityType, entry.id)]);
 
   return Type.tuple([Type.atom("ok"), storedEntity(entity, entityType, stamp)]);
 }
@@ -382,25 +415,25 @@ export function createEntity(entity, entityType) {
 // neither does a user id no user entity can have: creator_grants/1's nil clause. A grant the client
 // already holds is not written twice, which is grant_role/3's idempotency read off the same derived
 // id.
-function appendCreatorGrants(batch, entityType, entityId) {
+function creatorGrantEntries(entityType, entityId) {
   const actorUserId = LocalDatabase.actorEntityId;
 
   if (actorUserId === null) {
-    return;
+    return [];
   }
 
   const roleNames =
     globalThis.Hologram.sync?.model?.[entityType]?.creatorRoles ?? [];
 
-  for (const roleName of roleNames) {
-    const id = grantId(actorUserId, entityType, entityId, roleName);
+  return roleNames
+    .filter((roleName) => {
+      const id = grantId(actorUserId, entityType, entityId, roleName);
 
-    if (LocalDatabase.getRow(ROLE_GRANT, id) === null) {
-      batch.append(
-        grantEntry(actorUserId, entityType, entityId, roleName, actorUserId),
-      );
-    }
-  }
+      return LocalDatabase.getRow(ROLE_GRANT, id) === null;
+    })
+    .map((roleName) =>
+      grantEntry(actorUserId, entityType, entityId, roleName, actorUserId),
+    );
 }
 
 // The lines a refused write is described by, shared with Job.create!.
@@ -409,6 +442,7 @@ export function writeRefusal(entityType, violations, values) {
 }
 
 export {
+  appendWrites,
   currentBatch,
   isServerOnlySentinel,
   raiseWriteError,
@@ -633,7 +667,7 @@ function deleteRow(entityType, id) {
   const held = heldRow(entityType, rowId, "delete");
   const batch = currentBatch("delete");
 
-  batch.append({
+  appendWrites(batch, {
     based_on: {...(held["$revisions"] ?? {})},
     id: rowId,
     op: "delete",
@@ -762,6 +796,8 @@ const Elixir_Hologram_DB = {
     // holds, so a filter or sort on it would answer as if every row held nil, and a type sync
     // never sends would answer from rows that never change. A query written in one piece in browser
     // code is checked at build time too, and any other, like one the server built, only here.
+    //
+    // WARNING: the message must match assert_no_server_only_references!/1 in Hologram.DB.
     const refusal =
       QueryCheck.refusal(term) ?? QueryCheck.unsyncedRefusal(term);
 
@@ -919,6 +955,8 @@ const Elixir_Hologram_DB = {
       ...Object.keys(deltas),
     ]);
 
+    refuseServerOnlySentinel(entityType, changes);
+
     const batch = currentBatch("update");
 
     // Before the values are judged, as on the server: a rule reads an invalid value as the stored
@@ -955,8 +993,11 @@ const Elixir_Hologram_DB = {
 
     // One call, several entries: the ones after the first say they came with it, so the server
     // judges them all against the row the call started from, as its own update/1 does.
-    entries.forEach((entry, index) =>
-      batch.append(index === 0 ? entry : {...entry, same_call: true}),
+    appendWrites(
+      batch,
+      entries.map((entry, index) =>
+        index === 0 ? entry : {...entry, same_call: true},
+      ),
     );
 
     return Type.atom("ok");

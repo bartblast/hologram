@@ -16,10 +16,13 @@ defmodule Hologram.ControllerCommandIdentityTest do
   alias Hologram.Realtime.Tombstone
   alias Hologram.Runtime.CSRFProtection
   alias Hologram.Runtime.Session
+  alias Hologram.Sync.FinalSeq
   alias Hologram.Test.Fixtures.Controller.Module59
   alias Hologram.Test.Fixtures.Entity.Module14
 
   use_module_stub :query_cache
+
+  @log_id "0123456789abcdef0123456789abcdef"
 
   @unmasked_csrf_token CSRFProtection.generate_unmasked_token()
   @masked_csrf_token CSRFProtection.get_masked_token(@unmasked_csrf_token)
@@ -168,6 +171,20 @@ defmodule Hologram.ControllerCommandIdentityTest do
     refute conn.resp_body =~ "command_identity_11@example.com"
   end
 
+  test "names the log the numbers of the user's row belong to" do
+    user = create_user("command_identity_13@example.com")
+
+    conn =
+      FinalSeq.with_pinned(4_216, @log_id, fn ->
+        execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
+          identity_tag: tag_of(@anonymous_session),
+          model_hash: Model.hash()
+        })
+      end)
+
+    assert %{"logId" => @log_id, "userRow" => _user_row} = reply(conn)["identity"]
+  end
+
   test "keeps the server-only fields out of the user's row" do
     user = create_user("command_identity_2@example.com")
 
@@ -259,6 +276,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     identity = reply(conn)["identity"]
 
     assert identity["actorEntityId"] == user.id
+    refute Map.has_key?(identity, "logId")
     refute Map.has_key?(identity, "userRow")
   end
 
@@ -273,6 +291,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     identity = reply(conn)["identity"]
 
     assert identity["actorEntityId"] == user.id
+    refute Map.has_key?(identity, "logId")
     refute Map.has_key?(identity, "userRow")
   end
 
@@ -343,6 +362,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     identity = reply(conn)["identity"]
 
     assert identity["actorEntityId"] == user.id
+    refute Map.has_key?(identity, "logId")
     refute Map.has_key?(identity, "userRow")
 
     assert log =~ "reading the session user's row failed"
@@ -372,6 +392,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
     identity = reply(conn)["identity"]
 
     assert identity["actorEntityId"] == user.id
+    refute Map.has_key?(identity, "logId")
     refute Map.has_key?(identity, "userRow")
 
     refute log =~ "reading the session user's row failed"

@@ -106,13 +106,32 @@ defmodule Hologram.UI.RuntimeTest do
 
                  globalThis.Hologram.dispatchAction = function(actionName, target, params) {
                    globalThis.Hologram._pendingJsInteropActions.push([actionName, target, params]);
-                 }
+                 };
 
-                 globalThis.Hologram._documentState = history.state;
+                 (function(state, url) {
+                   let key;
 
-                 globalThis.Hologram._popstateShim = (function(state, url) {
-                   return function(event) {
-                     globalThis.Hologram._missedPopstate = location.pathname + location.search !== url || (typeof event.state === "string" && event.state !== state);
+                   const isMissed = function(currentState) {
+                     const isOtherEntry = !key || navigation.currentEntry.key !== key;
+
+                     return isOtherEntry && (location.pathname + location.search !== url || (typeof currentState === "string" && currentState !== state));
+                   };
+
+                   try {
+                     const entry = navigation.activation.entry;
+
+                     if (navigation.currentEntry.key !== entry.key) {
+                       const loadedUrl = entry.url && new URL(entry.url);
+                       url = loadedUrl && loadedUrl.pathname + loadedUrl.search;
+                       state = null;
+                     }
+
+                     key = entry.key;
+                     globalThis.Hologram._entryMismatch = globalThis.Hologram._missedPopstate = isMissed(history.state);
+                   } catch {}
+
+                   globalThis.Hologram._popstateShim = function(event) {
+                     globalThis.Hologram._missedPopstate = isMissed(event.state);
                    };
                  })(history.state, location.pathname + location.search);
 
@@ -141,13 +160,32 @@ defmodule Hologram.UI.RuntimeTest do
 
                  globalThis.Hologram.dispatchAction = function(actionName, target, params) {
                    globalThis.Hologram._pendingJsInteropActions.push([actionName, target, params]);
-                 }
+                 };
 
-                 globalThis.Hologram._documentState = history.state;
+                 (function(state, url) {
+                   let key;
 
-                 globalThis.Hologram._popstateShim = (function(state, url) {
-                   return function(event) {
-                     globalThis.Hologram._missedPopstate = location.pathname + location.search !== url || (typeof event.state === "string" && event.state !== state);
+                   const isMissed = function(currentState) {
+                     const isOtherEntry = !key || navigation.currentEntry.key !== key;
+
+                     return isOtherEntry && (location.pathname + location.search !== url || (typeof currentState === "string" && currentState !== state));
+                   };
+
+                   try {
+                     const entry = navigation.activation.entry;
+
+                     if (navigation.currentEntry.key !== entry.key) {
+                       const loadedUrl = entry.url && new URL(entry.url);
+                       url = loadedUrl && loadedUrl.pathname + loadedUrl.search;
+                       state = null;
+                     }
+
+                     key = entry.key;
+                     globalThis.Hologram._entryMismatch = globalThis.Hologram._missedPopstate = isMissed(history.state);
+                   } catch {}
+
+                   globalThis.Hologram._popstateShim = function(event) {
+                     globalThis.Hologram._missedPopstate = isMissed(event.state);
                    };
                  })(history.state, location.pathname + location.search);
 

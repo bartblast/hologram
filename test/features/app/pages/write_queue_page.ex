@@ -2,6 +2,7 @@ defmodule HologramFeatureTests.WriteQueuePage do
   use Hologram.Page
   use Hologram.DB
 
+  alias Hologram.BatchTooLargeError
   alias HologramFeatureTests.Components.ActionWrites.Todos
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.Entities.User
@@ -31,9 +32,11 @@ defmodule HologramFeatureTests.WriteQueuePage do
       <button $click={action: :create_alpha}> Create alpha </button>
       <button $click={action: :create_duplicate_slug}> Create a duplicate slug </button>
       <button $click={action: :create_gamma}> Create gamma </button>
+      <button $click={action: :create_oversized}> Create oversized </button>
       <button $click={command: :log_in_as_alice}> Log in as Alice </button>
       <button $click={command: :log_in_as_bob}> Log in as Bob </button>
       <button $click={action: :rename_alpha}> Rename alpha </button>
+      <button $click={action: :vote}> Vote </button>
     </p>
     <Todos cid="todos" />
     <p>
@@ -74,6 +77,19 @@ defmodule HologramFeatureTests.WriteQueuePage do
     put_state(component, :result, "created_#{todo.title}")
   end
 
+  # One title alone is over the batch limit, so the write is refused in the browser.
+  def action(:create_oversized, _params, component) do
+    {:ok, _todo} =
+      %{title: String.duplicate("x", 8_000_000)}
+      |> Todo.new()
+      |> DB.create()
+
+    put_state(component, :result, "created_oversized")
+  rescue
+    error in BatchTooLargeError ->
+      put_state(component, :result, error.message)
+  end
+
   # Reads alpha from the client's own database - through the overlay, so a pending create of it
   # is enough - and writes a batch that names the row the earlier batch created.
   def action(:rename_alpha, _params, component) do
@@ -89,6 +105,18 @@ defmodule HologramFeatureTests.WriteQueuePage do
 
   def action(:show_result, params, component) do
     put_state(component, :result, params.result)
+  end
+
+  # A move rather than a put, so a batch applied twice can be told from one applied once.
+  def action(:vote, _params, component) do
+    Todo
+    |> filter(title: "alpha")
+    |> one()
+    |> DB.read()
+    |> increment(:votes, 1)
+    |> DB.update!()
+
+    put_state(component, :result, "voted")
   end
 
   def command(:log_in_as_alice, _params, server) do

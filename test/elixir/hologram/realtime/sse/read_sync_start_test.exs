@@ -10,6 +10,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.Oplog
+  alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Mutation.Record
   alias Hologram.Policy
@@ -55,8 +56,8 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
 
   defp seed do
     statement = """
-    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "model_hash")
-    VALUES ('del_entity', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2)
+    INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "model_hash", "authority")
+    VALUES ('del_entity', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'framework')
     RETURNING "seq", "tx", "inserted_at"
     """
 
@@ -385,7 +386,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   describe "start_applied_seq/2" do
     setup do
       Connection.transaction(fn ->
-        Record.claim!(@replica_id, 5, nil, "h")
+        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
         Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
       end)
 
@@ -419,7 +420,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
 
     test "answers how far the replica's batches are applied" do
       Connection.transaction(fn ->
-        Record.claim!(@replica_id, 5, nil, "h")
+        Record.claim!(@replica_id, 5, Entity.generate_id(), nil, "h")
         Record.complete!(@replica_id, 5, %{"dropped" => %{}, "status" => "confirmed"})
       end)
 

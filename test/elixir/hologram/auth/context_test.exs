@@ -3,6 +3,8 @@ defmodule Hologram.Auth.ContextTest do
 
   import Hologram.Auth.Context
 
+  alias Hologram.Auth.SpawnMark
+
   # Long enough for a loaded CI runner: a passing test never waits it out.
   @receive_timeout 5_000
 
@@ -188,6 +190,28 @@ defmodule Hologram.Auth.ContextTest do
 
       assert actor_user_id() == nil
       assert session?()
+    end
+  end
+
+  describe "in_session?/0" do
+    test "is false by default" do
+      refute in_session?()
+    end
+
+    test "is true for a user's session" do
+      assert with_actor("user_id_1", fn -> in_session?() end)
+    end
+
+    test "is true for a signed-out visitor's session" do
+      assert with_actor(nil, fn -> in_session?() end)
+    end
+
+    test "is false inside without_session/1 in a session" do
+      refute with_actor("user_id_1", fn -> without_session(&in_session?/0) end)
+    end
+
+    test "is false, without raising, in a process a session started" do
+      refute with_actor("user_id_1", fn -> in_spawned(&in_session?/0) end)
     end
   end
 
@@ -428,6 +452,63 @@ defmodule Hologram.Auth.ContextTest do
         assert fun.() == "user_id_49"
         assert actor_user_id() == "user_id_50"
       end)
+    end
+
+    test "runs the function as rendering in another process when captured in a render" do
+      fun = in_render(fn -> capture(&rendering?/0) end)
+
+      assert in_spawned(fun)
+    end
+
+    test "runs a one-argument function as rendering in another process when captured in a render" do
+      fun = in_render(fn -> capture(fn arg -> {arg, rendering?()} end) end)
+
+      assert in_spawned(fn -> fun.(:arg_3) end) == {:arg_3, true}
+    end
+
+    test "runs the function outside a render in another process when captured outside one" do
+      fun = capture(&rendering?/0)
+
+      refute in_spawned(fun)
+    end
+
+    test "keeps a function captured outside a render rendering when called in one" do
+      fun = capture(&rendering?/0)
+
+      assert in_render(fun)
+    end
+
+    test "keeps what a function captured outside a session and a render starts rendering when called in one" do
+      fun = capture(fn -> in_spawned(&rendering?/0) end)
+
+      assert with_actor(nil, fn -> in_render(fun) end)
+    end
+
+    test "keeps what a function captured outside a session in a render starts rendering in another process" do
+      fun = in_render(fn -> capture(fn -> in_spawned(&rendering?/0) end) end)
+
+      assert in_spawned(fun)
+    end
+
+    test "leaves what a function captured outside a session starts unmarked when called outside a render" do
+      fun = capture(fn -> in_spawned(fn -> {rendering?(), started_by_request?()} end) end)
+
+      assert with_actor(nil, fun) == {false, false}
+    end
+
+    test "puts back the running process' mark after a function captured outside a session in a render" do
+      fun = in_render(fn -> capture(fn -> :ok end) end)
+
+      refute in_spawned(fn ->
+               fun.()
+               in_spawned(&rendering?/0)
+             end)
+    end
+
+    test "leaves the running process not rendering after a function captured in a render" do
+      fun = in_render(fn -> capture(&rendering?/0) end)
+
+      assert in_spawned(fn -> {fun.(), rendering?()} end) == {true, false}
     end
 
     test "raises Hologram.MisuseError in a process a session started with no session to carry" do
@@ -1477,6 +1558,180 @@ defmodule Hologram.Auth.ContextTest do
       refute request_work?(task)
 
       send(task, :end)
+    end
+  end
+
+  describe "in_render/1" do
+    test "sets rendering for the duration of the function" do
+      assert in_render(&rendering?/0)
+    end
+
+    test "returns the function result" do
+      assert in_render(fn -> :result_4 end) == :result_4
+    end
+
+    test "leaves the process not rendering afterwards" do
+      in_render(fn -> :ok end)
+
+      refute rendering?()
+    end
+
+    test "keeps the outer render's state after a nested one" do
+      result =
+        in_render(fn ->
+          in_render(fn -> :ok end)
+
+          rendering?()
+        end)
+
+      assert result
+    end
+
+    test "leaves the process not rendering when the function raises" do
+      assert_raise RuntimeError, fn ->
+        in_render(fn -> raise "error_4" end)
+      end
+
+      refute rendering?()
+    end
+
+    test "keeps the outer render's state when a nested function raises" do
+      in_render(fn ->
+        assert_raise RuntimeError, fn ->
+          in_render(fn -> raise "error_5" end)
+        end
+
+        assert rendering?()
+      end)
+    end
+
+    test "leaves a process started afterwards not rendering" do
+      with_actor(nil, fn ->
+        in_render(fn -> :ok end)
+
+        refute in_spawned(&rendering?/0)
+      end)
+    end
+
+    test "leaves a process started afterwards not rendering when the function raises" do
+      with_actor(nil, fn ->
+        assert_raise RuntimeError, fn ->
+          in_render(fn -> raise "error_6" end)
+        end
+
+        refute in_spawned(&rendering?/0)
+      end)
+    end
+
+    test "keeps passing the outer render's state on after a nested one" do
+      with_actor(nil, fn ->
+        in_render(fn ->
+          in_render(fn -> :ok end)
+
+          assert in_spawned(&rendering?/0)
+        end)
+      end)
+    end
+
+    test "keeps the state a process started in a render inherited" do
+      with_actor(nil, fn ->
+        in_render(fn ->
+          assert in_spawned(fn ->
+                   in_render(fn -> :ok end)
+
+                   rendering?()
+                 end)
+        end)
+      end)
+    end
+
+    test "leaves the mark and the record of having served a session as they were" do
+      in_spawned(fn ->
+        with_actor(nil, fn ->
+          in_render(fn -> assert SpawnMark.marked?() end)
+
+          assert SpawnMark.marked?()
+        end)
+
+        in_render(fn -> refute SpawnMark.marked?() end)
+
+        refute SpawnMark.marked?()
+        assert SpawnMark.served_or_ended?(self())
+      end)
+    end
+  end
+
+  describe "rendering?/0" do
+    test "returns false outside a render" do
+      refute rendering?()
+    end
+
+    test "returns true in a process started in a render, also after the render" do
+      test_pid = self()
+      ref = make_ref()
+
+      pid =
+        with_actor(nil, fn ->
+          in_render(fn ->
+            spawn(fn ->
+              receive do
+                :go -> send(test_pid, {ref, rendering?()})
+              end
+            end)
+          end)
+        end)
+
+      refute rendering?()
+      send(pid, :go)
+
+      assert_receive {^ref, true}, @receive_timeout
+    end
+
+    test "returns true in a process started by a process started in a render" do
+      with_actor(nil, fn ->
+        in_render(fn ->
+          assert in_spawned(fn -> in_spawned(&rendering?/0) end)
+        end)
+      end)
+    end
+
+    test "returns false in a process started before the render" do
+      test_pid = self()
+      ref = make_ref()
+
+      with_actor(nil, fn ->
+        pid =
+          spawn(fn ->
+            receive do
+              :go -> send(test_pid, {ref, rendering?()})
+            end
+          end)
+
+        in_render(fn ->
+          send(pid, :go)
+
+          assert_receive {^ref, false}, @receive_timeout
+        end)
+      end)
+    end
+
+    test "returns true inside with_actor/2 in a render" do
+      assert in_render(fn -> with_actor("user_id_64", &rendering?/0) end)
+    end
+
+    test "returns true inside without_session/1 in a render" do
+      assert in_render(fn -> without_session(&rendering?/0) end)
+    end
+
+    test "returns true in a process started inside without_session/1 in a render" do
+      assert with_actor(nil, fn ->
+               in_render(fn -> without_session(fn -> in_spawned(&rendering?/0) end) end)
+             end)
+    end
+
+    test "returns false inside with_actor/2 and without_session/1 outside a render" do
+      refute with_actor("user_id_65", &rendering?/0)
+      refute without_session(&rendering?/0)
     end
   end
 

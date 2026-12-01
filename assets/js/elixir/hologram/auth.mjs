@@ -3,6 +3,7 @@
 import Bitstring from "../../bitstring.mjs";
 import Clock from "../../clock.mjs";
 import {
+  appendWrites,
   currentBatch,
   isServerOnlySentinel,
   validateChangeNames,
@@ -546,8 +547,9 @@ function boxedAs(entityType, row, change) {
 }
 
 // Whether the name is a field of the changed row this client can't tell the value of after the
-// change: a timestamp, which the write sets to a moment only it knows, or a reference to a row it
-// doesn't hold, which reads as stored on the server if no such row exists.
+// change: a timestamp, which the write sets to a moment only it knows, a reference to a row it
+// doesn't hold, which reads as stored on the server if no such row exists, or a given value it can't
+// judge as the server does, a server-only one included.
 function undecidedByChange(rowOrEntity, name) {
   const change = afterChanges.get(rowOrEntity);
 
@@ -1485,7 +1487,8 @@ function isFarDate(value, type) {
 // of the invalid ones, and the names this client can't be sure of. An invalid value reads as stored
 // on the server, and a reference to a row reads as stored when no such row exists, which this
 // client can't tell, so neither is stated. Nor is a value with a format, since the browser's regex
-// engine doesn't always answer as the server's does, or a date past what a JavaScript Date holds.
+// engine doesn't always answer as the server's does, a date past what a JavaScript Date holds, or a
+// server-only value, which this client doesn't validate.
 function statedValues(entityType, values) {
   const validation = Elixir_Hologram_Entity["validate/2"](
     Type.alias(entityType),
@@ -1498,12 +1501,13 @@ function statedValues(entityType, values) {
     ? []
     : Object.values(validation.data[1].data).map(([name]) => name.value);
 
-  const {attributes, constraints} = Model.entry(entityType);
+  const {attributes, constraints, serverOnly} = Model.entry(entityType);
   const stated = new Map();
   const unsure = [];
 
   for (const [name, value] of Object.entries(values)) {
     if (
+      serverOnly.has(name) ||
       Object.hasOwn(constraints?.[name] ?? {}, "format") ||
       isFarDate(value, attributes[name])
     ) {
@@ -1892,7 +1896,8 @@ function isUnjudgedValue(entityType, name, value) {
 }
 
 // The scope a rule reads the row after a change through: the entity with the given values on it,
-// bar one failing its declaration, which can't be on the row and so reads as stored.
+// bar one failing its declaration, which can't be on the row and so reads as stored. A server-only
+// value isn't validated here, so it may be on the row or not.
 function rowAfterChange(entityType, entity, changes) {
   const validation = Elixir_Hologram_Entity["validate/2"](
     Type.alias(entityType),
@@ -1923,7 +1928,7 @@ function rowAfterChange(entityType, entity, changes) {
   }
 
   const boxed = {...entity, data};
-  const {attributes} = Model.entry(entityType);
+  const {attributes, serverOnly} = Model.entry(entityType);
 
   const change = {
     builtRow: null,
@@ -1936,6 +1941,7 @@ function rowAfterChange(entityType, entity, changes) {
       ...[...changes]
         .filter(
           ([name, value]) =>
+            serverOnly.has(name) ||
             hasOtherCalendar(value, attributes[name]) ||
             hasInexactYear(value, attributes[name]) ||
             (!surelyInvalid.has(name) &&
@@ -2053,7 +2059,8 @@ const Elixir_Hologram_Auth = {
 
     const batch = currentBatch("grant_role");
 
-    batch.append(
+    appendWrites(
+      batch,
       grantEntry(userId, entityType, entityId, roleName, actorUserId),
     );
 
@@ -2173,7 +2180,7 @@ const Elixir_Hologram_Auth = {
 
     // The delete carries the grant it revokes: the server's gate is asked about the grant the
     // write states, so a row it no longer holds is refused or confirmed the same as one it does.
-    batch.append({
+    appendWrites(batch, {
       based_on: {...(held["$revisions"] ?? {})},
       data: {
         entity_id: entityId,

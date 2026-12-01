@@ -1,5 +1,8 @@
 "use strict";
 
+import Config from "./config.mjs";
+import Utils from "./utils.mjs";
+
 // One action's writes, from the moment the action opens it until the server answers.
 //
 // The batch is the unit everything downstream is counted in: one envelope, one server
@@ -27,6 +30,13 @@ export default class Batch {
   // is kept of a batch is filed by being kept.
   filed = null;
 
+  // Which batch this is, whatever identity sends it. The number only says so under one replica
+  // id, and a batch kept across a switch of identity goes out again under another one.
+  //
+  // Random and known to nobody but this browser and the server: for a visitor's batch it is the
+  // only proof that a resend is theirs.
+  id = Utils.randomId();
+
   // The writes the server has already settled, by their position in `writes`. A frame naming this
   // batch's number is what usually puts one here: the server applied it, resolved it against
   // whatever else had moved, and sent back the row it left - so folding the write on top again
@@ -40,8 +50,8 @@ export default class Batch {
   // pending, still the user's unanswered work, and only the fold passes over it.
   landed = new Set();
 
-  // What the server refused, as its answer spells it - a deserialized term. A batch that was
-  // never refused carries none. Nothing app-facing reads it yet: a rejection after the client has
+  // Why it was refused, as the answer spells it - a deserialized term. A batch that was never
+  // refused carries none. Nothing app-facing reads it yet: a rejection after the client has
   // navigated away arrives when the component's page bundle is not even loaded, so the channel
   // that can always reach app code is a handler in the runtime bundle, and that is step 10's to
   // build beside the durable queue that makes it meaningful.
@@ -49,8 +59,7 @@ export default class Batch {
 
   // The write that put this batch's number down, which the sender waits on before shipping it. A
   // number is spent only once it is STORED: handed out and not written, the next page load hands
-  // out the same one, and the server - which answers a number it has already seen from its record
-  // rather than applying it again - answers that batch with the verdict this one got.
+  // out the same one, and the server - which takes one batch per number - refuses that batch.
   //
   // Already settled where there is nowhere to store, so the wait costs a browser without durable
   // storage nothing at all.
@@ -75,17 +84,55 @@ export default class Batch {
   target = null;
 
   // Which write a refusal named, by its index in `writes` - null for a refusal of the whole
-  // batch, which is what a forged client gets.
+  // batch, which is what a forged client or a 413 gets.
   write = null;
 
   writes = [];
+
+  // The running size of the writes: the one at i is the bytes the JSON of writes 0 to i takes, with a
+  // comma after each. Only an open batch is appended to, so one read back from the store has none.
+  #totals = [];
 
   constructor(target) {
     this.target = target;
   }
 
-  append(write) {
-    this.writes.push(write);
+  // Adds the writes of one call, one write or an array of them, all of them or none. Answers null when
+  // they were added, and the size in bytes they would have made the batch's writes when that is over
+  // Config.maxBatchSize.
+  append(oneOrMany) {
+    // An array rather than rest arguments, since one call can write more entries than the engine can
+    // spread.
+    const writes = Array.isArray(oneOrMany) ? oneOrMany : [oneOrMany];
+
+    // A rollback takes writes off the end by cutting the array.
+    this.#totals.length = this.writes.length;
+
+    const encoder = new TextEncoder();
+    const totals = [];
+    let total = this.#totals.at(-1) ?? 0;
+
+    for (const write of writes) {
+      // Spelled the way the request spells it (see Mutations.encodePayload).
+      const json = Utils.stringifyWellFormed(write);
+
+      total += encoder.encode(json).byteLength + 1;
+      totals.push(total);
+    }
+
+    // The array's two brackets, less the comma the last write doesn't have.
+    const size = total + 1;
+
+    if (size > Config.maxBatchSize) {
+      return size;
+    }
+
+    writes.forEach((write, index) => {
+      this.writes.push(write);
+      this.#totals.push(totals[index]);
+    });
+
+    return null;
   }
 
   // A batch as it was sealed, out of what was kept of it. Pending by construction: a batch that
@@ -101,6 +148,7 @@ export default class Batch {
 
     batch.actorUserId = record.actorUserId;
     batch.filed = true;
+    batch.id = record.id;
     batch.landed = new Set(record.landed);
     batch.writes = record.writes;
 
@@ -142,16 +190,19 @@ export default class Batch {
   // THE SHAPE IS FROZEN. A bundle reads what an older bundle wrote - a deploy that changes the
   // model leaves the old model's database standing with its unsent batches in it, and draining
   // that is a later step's - so a field is added only with a reader that tolerates its absence,
-  // and none is ever renamed or given a second meaning.
+  // and none is ever renamed or given a second meaning. The rule starts with the first release:
+  // nothing was written by a bundle from before it.
   //
-  // Four things, each here because rebuilding without it would be wrong: the writes, which are
-  // what gets sent; the number, which identifies the batch and is the order it ships in; who made
-  // it, which decides who may send it; and which of its writes the server has settled, without
-  // which a moved counter is added a second time on the next load, and a row its user may not read
-  // is filed.
+  // Five things, each here because rebuilding without it would be wrong: the writes, which are
+  // what gets sent; the number, which identifies the batch under one replica id and is the order it
+  // ships in; the id, which is what the server knows the batch by when it is sent again under
+  // another one; who made it, which decides who may send it; and which of its writes the server has
+  // settled, without which a moved counter is added a second time on the next load, and a row its
+  // user may not read is filed.
   record() {
     return {
       actorUserId: this.actorUserId,
+      id: this.id,
       landed: Array.from(this.landed).sort((left, right) => left - right),
       seq: this.seq,
       writes: this.writes,

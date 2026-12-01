@@ -416,6 +416,10 @@ export default class Client {
     }
   }
 
+  static whenConnected(timeoutMs) {
+    return Connection.whenConnected(timeoutMs);
+  }
+
   static async #settle() {
     await $.#askForIdentity();
 

@@ -793,9 +793,9 @@ export default class Tabs {
 
   // What this tab knows that a tab joining cannot read out of the store: the identity in use, the
   // place the stream has reached, the last write of the stored rows this tab's rows take in (see
-  // Durability.writeId), what the server has declared complete, the rules the stream syncs under,
-  // for a tab whose bundle answers by others, and why the server stopped serving the group, if it
-  // did.
+  // Durability.writeId), how far the numbers are final and the log they come from, what the server
+  // has declared complete, the rules the stream syncs under, for a tab whose bundle answers by
+  // others, and why the server stopped serving the group, if it did.
   //
   // What is complete travels twice: as `completeness`, the types and the whole pot, and as
   // `synced`, the list of scopes a tab of an earlier build iterates. Builds of one model and one
@@ -824,6 +824,7 @@ export default class Tabs {
         cursor: SyncStream.syncCursor,
         finalSeq: LocalDatabase.finalSeq(),
         kind: "state",
+        logId: LocalDatabase.logId(),
         replica: Replica.current(),
         rules: SyncStream.rulesForGroup(),
         servedModelHash: SyncStream.servedModelHash,
@@ -915,8 +916,7 @@ export default class Tabs {
       // followed wrote none down, and one handed the lead while starting can have taken the group's
       // over the one its restore wrote (see ready()). AWAITED, as the 403 path in Batches.flush
       // awaits it: nothing is sent under an identity that is not recorded, or a reload after a lost
-      // answer would send the stored batch again under a new pair, and the server would apply it
-      // twice.
+      // answer would send the stored batch again under a new pair, which no frame names it under.
       //
       // Not for a visit that has ended: a tab that moved to another user's group since holds that
       // user's pair, or none, and the slot this would write is the group's.
@@ -1022,14 +1022,27 @@ export default class Tabs {
 
     // How far the numbers are final comes with the place, since it is a claim about the same rows -
     // taken by a tab at that place already too, as a marker naming no place can have moved the
-    // point there since this tab last heard one. Moving it files numbers into the rows the page
-    // shows, so the page renders.
+    // point there since this tab last heard one. The log it belongs to is entered first: a tab that
+    // held no place has just taken the state's, so the places match whatever log its numbers come
+    // from. Moving the point files numbers into the rows the page shows, and entering another log
+    // takes theirs away, so the page renders.
+    //
+    // A state naming no log enters none, so its point isn't known to be in the log held here. It's
+    // taken only where no log is held either.
     if (message.cursor !== null && message.cursor === SyncStream.syncCursor) {
       const finalSeq = LocalDatabase.finalSeq();
+      const logId = LocalDatabase.logId();
 
-      LocalDatabase.raiseFinal(message.finalSeq);
+      LocalDatabase.enterLog(message.logId);
 
-      if (LocalDatabase.finalSeq() !== finalSeq) {
+      if ((message.logId ?? null) === LocalDatabase.logId()) {
+        LocalDatabase.raiseFinal(message.finalSeq);
+      }
+
+      if (
+        LocalDatabase.finalSeq() !== finalSeq ||
+        LocalDatabase.logId() !== logId
+      ) {
         SyncStream.scheduleRender();
       }
     }
@@ -1178,6 +1191,10 @@ export default class Tabs {
         Tabs.#takeRules(message);
       } else {
         if (base.records !== null) {
+          // Ahead of anything else, since it forgets the numbers the page showed when they come
+          // from another log than the store's.
+          LocalDatabase.enterLog(base.logId);
+
           // The numbers the page showed outlive the rows they sit beside, which go now.
           const shown = LocalDatabase.shownNumbers();
 

@@ -13,8 +13,10 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   alias Hologram.DB.IndexPlan
   alias Hologram.DB.Introspection
   alias Hologram.DB.Mapper
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.Schema
   alias Hologram.DB.SortKey
+  alias Hologram.Entity.Model
   alias Hologram.Reflection
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module14
@@ -44,6 +46,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   }
 
   @module2_table ~s("hologram_data"."test_fixtures_entity_module2")
+
+  @module4_table ~s("hologram_data"."test_fixtures_entity_module4")
 
   @reset_hint " - or run mix holo.db.reset to start over, which deletes this database's " <>
                 "Hologram data"
@@ -208,11 +212,11 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       """)
   end
 
-  defp insert_module4_row(c_value) do
+  defp insert_module4_row(c_value, b_value \\ "2026-01-01 00:00:00+00") do
     insert_statement = """
     INSERT INTO "hologram_data"."test_fixtures_entity_module4"
       ("id", "a", "b", "c", "d", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
-    VALUES ('00000000-0000-0000-0000-000000000001', '2026-01-01', '2026-01-01 00:00:00+00',
+    VALUES ('00000000-0000-0000-0000-000000000001', '2026-01-01', '#{b_value}',
             '#{c_value}', 1.5, '2026-01-01 00:00:00+00', '2026-01-01 00:00:00+00', 0, '2026-01-01 00:00:00+00', 0, '2026-01-01 00:00:00+00', '{}')
     """
 
@@ -281,6 +285,13 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
   defp reconcile_context_with_grant_store(entity_types) do
     Map.put(@context, :mapping, Mapper.derive!(entity_types, Reflection.list_roles()))
+  end
+
+  defp recorded_model_count do
+    {:ok, %{rows: [[count]]}} =
+      Connection.query(~s|SELECT count(*) FROM "hologram_system"."model"|)
+
+    count
   end
 
   # Module2's mapping gaining a column "z" with the given default and nullability, and a key
@@ -493,7 +504,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   end
 
   describe "create_system_tables/0" do
-    test "creates the marker, registry, migration, and oplog tables" do
+    test "creates the marker, registry, migration, model, mutation, and oplog tables" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -515,6 +526,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert rows == [
                ["database"],
                ["migration"],
+               ["model"],
                ["mutation"],
                ["oplog"],
                ["schema_object"],
@@ -585,6 +597,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert rows == [
                ["actor_id", "uuid", false],
+               ["authority", "text", true],
                ["data", "jsonb", false],
                ["entity_id", "uuid", true],
                ["inserted_at", "timestamp with time zone", true],
@@ -596,6 +609,32 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                ["seq", "bigint", true],
                ["tx", "xid8", true],
                ["type", "text", true]
+             ]
+    end
+
+    test "gives the model table a row per hash, with its term and the version that shaped it" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, a.attnum = ANY(i.indkey)
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      JOIN pg_catalog.pg_index i ON i.indrelid = c.oid AND i.indisprimary
+      WHERE n.nspname = 'hologram_system' AND c.relname = 'model' AND a.attnum > 0
+      ORDER BY a.attname
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [
+               ["hash", "text", true, true],
+               ["hologram_version", "text", true, false],
+               ["recorded_at", "timestamp with time zone", true, false],
+               ["term", "jsonb", true, false]
              ]
     end
 
@@ -621,6 +660,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert rows == [
                ["actor_id", "uuid", false],
                ["answered_at", "timestamp with time zone", true],
+               ["batch_id", "uuid", true],
                ["envelope", "jsonb", false],
                ["model_hash", "text", true],
                ["replica_id", "text", true],
@@ -629,7 +669,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
              ]
     end
 
-    test "keys the mutation table by the replica and its sequence number" do
+    test "keys the mutation table by the replica and its sequence number, and by the batch id" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
 
@@ -647,9 +687,10 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       {:ok, %{rows: rows}} = Connection.query(statement)
 
-      # The key IS the dedup: the second arrival of a batch cannot insert its own row, so it
+      # The keys ARE the dedup: the second arrival of a batch cannot insert its own row, so it
       # blocks on the first and then answers from what the first recorded.
       assert rows == [
+               ["mutation_batch_id_key", "btree", "batch_id"],
                ["mutation_pkey", "btree", "replica_id"],
                ["mutation_pkey", "btree", "seq"]
              ]
@@ -665,9 +706,9 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert create_system_tables() == :ok
 
       insert = """
-      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "model_hash")
-      VALUES ('put_entity', 'MyApp.Task', '00000000-0000-4000-8000-000000000001', 'abc123'),
-             ('del_entity', 'MyApp.Task', '00000000-0000-4000-8000-000000000002', 'abc123')
+      INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "model_hash", "authority")
+      VALUES ('put_entity', 'MyApp.Task', '00000000-0000-4000-8000-000000000001', 'abc123', 'framework'),
+             ('del_entity', 'MyApp.Task', '00000000-0000-4000-8000-000000000002', 'abc123', 'framework')
       """
 
       {:ok, _result} = Connection.query(insert)
@@ -1072,6 +1113,71 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert result.ops == []
     end
 
+    test "records the model the context carries, with the context's Hologram version" do
+      model = Model.from_modules([Module1])
+      model_hash = Model.hash(model)
+
+      [Module1]
+      |> reconcile_context()
+      |> Map.put(:model, model)
+      |> reconcile()
+
+      assert ModelHistory.fetch_model(model_hash) ==
+               {:ok, %{hologram_version: "0.5.0", model: model}}
+
+      assert recorded_model_count() == 1
+    end
+
+    test "records the model on a run that changes no schema" do
+      context = reconcile_context([Module1])
+      reconcile(context)
+
+      model = Model.from_modules([Module1])
+      model_hash = Model.hash(model)
+
+      result =
+        context
+        |> Map.put(:model, model)
+        |> reconcile()
+
+      assert result.ops == []
+      assert {:ok, %{model: ^model}} = ModelHistory.fetch_model(model_hash)
+    end
+
+    test "records nothing more on a run with the model recorded already" do
+      context =
+        [Module1]
+        |> reconcile_context()
+        |> Map.put(:model, Model.from_modules([Module1]))
+
+      reconcile(context)
+      reconcile(context)
+
+      assert recorded_model_count() == 1
+    end
+
+    test "records no model for a context that carries none" do
+      reconcile(reconcile_context([Module1]))
+
+      assert recorded_model_count() == 0
+    end
+
+    test "keeps the run's schema when the model can't be recorded" do
+      context = reconcile_context([Module1])
+      reconcile(context)
+
+      # A pid in the term, which encoding it refuses.
+      unstorable_context =
+        [Module1, Module2]
+        |> reconcile_context()
+        |> Map.put(:model, %{Model.from_modules([Module1, Module2]) | user_entity: self()})
+
+      assert_raise ArgumentError, fn -> reconcile(unstorable_context) end
+
+      assert recorded_model_count() == 0
+      assert Introspection.schema() == expected_schema(unstorable_context)
+    end
+
     test "converges relationships, join tables, and indexes" do
       context = reconcile_context([Module1, Module2, Module3])
 
@@ -1353,6 +1459,44 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       reconcile(context)
 
       assert Introspection.schema() == expected_schema(context)
+    end
+
+    # A run sets UTC for the sandbox's whole transaction, so the zone is set again after the one
+    # that creates the table.
+    test "converts a date to UTC midnight in a session outside UTC" do
+      reconcile(reconcile_context([Module4]))
+      insert_module4_row("x")
+
+      context =
+        [Module4]
+        |> reconcile_context()
+        |> update_mapping_column(Module4, "a", &%{&1 | sql_type: "timestamptz"})
+
+      {:ok, _result} = Connection.query("SET LOCAL TimeZone TO 'America/New_York'")
+
+      reconcile(context)
+
+      {:ok, %{rows: rows}} = Connection.query(~s(SELECT "a" FROM #{@module4_table}))
+
+      assert rows == [[~U[2026-01-01 00:00:00.000000Z]]]
+    end
+
+    test "converts a UTC midnight to its date in a session outside UTC" do
+      reconcile(reconcile_context([Module4]))
+      insert_module4_row("x")
+
+      context =
+        [Module4]
+        |> reconcile_context()
+        |> update_mapping_column(Module4, "b", &%{&1 | sql_type: "date"})
+
+      {:ok, _result} = Connection.query("SET LOCAL TimeZone TO 'America/New_York'")
+
+      reconcile(context)
+
+      {:ok, %{rows: rows}} = Connection.query(~s(SELECT "b" FROM #{@module4_table}))
+
+      assert rows == [[~D[2026-01-01]]]
     end
 
     test "converges an enum value removal when no rows hold it" do
@@ -1725,6 +1869,29 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       expected_msg =
         ~s(1 row in "test_fixtures_entity_module2"."c" ) <>
           "cannot convert from text to int8 - " <>
+          "fix the data or remove the attribute and re-add it with the new type"
+
+      assert_error RuntimeError, expected_msg, fn ->
+        reconcile(context)
+      end
+    end
+
+    test "raises for a datetime off UTC midnight that a session outside UTC would convert to a date" do
+      reconcile(reconcile_context([Module4]))
+
+      # Midnight in New York.
+      insert_module4_row("x", "2026-01-01 05:00:00+00")
+
+      context =
+        [Module4]
+        |> reconcile_context()
+        |> update_mapping_column(Module4, "b", &%{&1 | sql_type: "date"})
+
+      {:ok, _result} = Connection.query("SET LOCAL TimeZone TO 'America/New_York'")
+
+      expected_msg =
+        ~s(1 row in "test_fixtures_entity_module4"."b" ) <>
+          "cannot convert from timestamptz to date - " <>
           "fix the data or remove the attribute and re-add it with the new type"
 
       assert_error RuntimeError, expected_msg, fn ->

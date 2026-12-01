@@ -2,6 +2,7 @@
 
 import {
   assert,
+  assertBatchLimit,
   assertBoxedError,
   defineRuntimeGlobals,
   sinon,
@@ -11,6 +12,7 @@ import Elixir_Hologram_Auth, {
   deriveGrantId,
   grantEntry,
   grantId,
+  refuseDeniedChange,
   signedInWriteMessage,
   trustedWriteMessage,
   unqualifiedRoleMessage,
@@ -4130,6 +4132,84 @@ describe("Elixir_Hologram_Auth", () => {
       });
     });
 
+    describe("a server-only value", () => {
+      const defineServerOnlyUpdate = (key, operator, value) => {
+        const updateRule = rule({
+          new: {predicates: [[{name: "title", outer: 1}, operator, value]]},
+        });
+
+        defineUpdate(key, updateRule);
+        globalThis.Hologram.sync.model[DOCUMENT].serverOnly = ["title"];
+        Model.reset();
+      };
+
+      it("leaves a rule reading it undecided, whatever it is", () => {
+        const given = [
+          Model.serverOnly("title"),
+          Type.bitstring("new"),
+          Type.integer(1),
+          Type.nil(),
+        ];
+
+        for (const [operator, value] of [
+          ["==", "new"],
+          ["!=", "new"],
+          ["==", "old"],
+          ["!=", "old"],
+          ["==", null],
+          ["!=", null],
+        ]) {
+          defineServerOnlyUpdate("update:title", operator, value);
+
+          for (const title of given) {
+            assert.deepStrictEqual(
+              asks(update, {title}, document({title: "old"})),
+              Type.boolean(false),
+            );
+          }
+        }
+      });
+
+      it("decides a rule not reading it", () => {
+        defineUpdate("update", approving);
+        globalThis.Hologram.sync.model[DOCUMENT].serverOnly = ["title"];
+        Model.reset();
+
+        assert.deepStrictEqual(
+          asks(update, {
+            status: enumValue("published"),
+            title: Type.integer(1),
+          }),
+          Type.boolean(true),
+        );
+      });
+
+      it("isn't grounds for refusing a write on a rule reading it", () => {
+        defineServerOnlyUpdate("update:title", "==", "new");
+
+        for (const title of [
+          Type.bitstring("other"),
+          Type.integer(1),
+          Type.nil(),
+        ]) {
+          refuseDeniedChange(DOCUMENT, DOC, {title}, {}, [], () => []);
+        }
+      });
+
+      it("isn't grounds for refusing a write that its validity is part of the refusal of", () => {
+        defineUpdate("update:title", approving);
+        globalThis.Hologram.sync.model[DOCUMENT].serverOnly = ["title"];
+        Model.reset();
+
+        const changes = {
+          status: enumValue("draft"),
+          title: Type.integer(1),
+        };
+
+        refuseDeniedChange(DOCUMENT, DOC, changes, {}, [], () => []);
+      });
+    });
+
     describe("rules that don't read the row after the change", () => {
       const KEY = "update:00112233aabbccdd";
 
@@ -7159,6 +7239,12 @@ describe("grant_role/3", () => {
       "grant_role was called after the signed-in user changed while this action was suspended - writes made for the new user belong in a new action",
     );
   });
+
+  it("raises when the write takes the batch over its size limit", () => {
+    assertBatchLimit(() =>
+      grant(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
+    );
+  });
 });
 
 describe("the trust claim on the grant verbs", () => {
@@ -7562,6 +7648,12 @@ describe("revoke_role/3", () => {
       () => revoke(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
       "Hologram.MisuseError",
       "revoke_role was called after the signed-in user changed while this action was suspended - writes made for the new user belong in a new action",
+    );
+  });
+
+  it("raises when the write takes the batch over its size limit", () => {
+    assertBatchLimit(() =>
+      revoke(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
     );
   });
 });

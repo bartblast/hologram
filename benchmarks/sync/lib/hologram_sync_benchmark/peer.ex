@@ -80,8 +80,14 @@ defmodule HologramSyncBenchmark.Peer do
       Postgrex.query!(conn, "SELECT 1 FROM pg_database WHERE datname = $1", [database])
 
     if rows == [] do
-      # CREATE DATABASE takes no parameters, so the name goes in as a quoted identifier.
-      Postgrex.query!(conn, "CREATE DATABASE #{Mapper.quote_identifier(database)}", [])
+      # CREATE DATABASE takes no parameters, so the name goes in as a quoted identifier. From
+      # template0, the only template that can be copied with another encoding than its own: the
+      # server's default may not be UTF8, and Hologram claims only a UTF8 database.
+      Postgrex.query!(
+        conn,
+        "CREATE DATABASE #{Mapper.quote_identifier(database)} TEMPLATE template0 ENCODING 'UTF8'",
+        []
+      )
     end
 
     GenServer.stop(conn)

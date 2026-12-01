@@ -70,6 +70,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Entities.Trip
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.Entities.Vault
+  alias HologramFeatureTests.Entities.Voucher
   alias HologramFeatureTests.Entities.Waybill
   alias HologramFeatureTests.Entities.Workshop
   alias HologramFeatureTests.Jobs.FlakyRun
@@ -83,6 +84,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTestsWeb.Plugs.SlowRuntime
   alias Wallaby.Browser
   alias Wallaby.Element
+  alias Wallaby.HTTPClient
   alias Wallaby.Query
   alias Wallaby.Query.ErrorMessage
   alias Wallaby.StaleReferenceError
@@ -882,6 +884,63 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Spoils the token of the replica identity this page presents, where the local store keeps it, and
+  returns the `session`.
+
+  What it buys a test: a stored identity the server no longer accepts for the next page load, the
+  way one is after the server's secret key changed.
+  """
+  @spec corrupt_stored_replica_token(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def corrupt_stored_replica_token(session) do
+    script = """
+    const replicaId = globalThis.Hologram.durability.replicaId();
+
+    return indexedDB.databases().then((databases) => new Promise((resolve, reject) => {
+      const name = databases
+        .map((database) => database.name)
+        .find((name) => name.startsWith("hologram."));
+
+      const opening = indexedDB.open(name);
+
+      opening.onerror = () => reject(opening.error);
+
+      opening.onsuccess = () => {
+        const db = opening.result;
+        const transaction = db.transaction("meta", "readwrite");
+
+        let corrupted = 0;
+
+        transaction.objectStore("meta").openCursor().onsuccess = (event) => {
+          const cursor = event.target.result;
+
+          if (cursor === null) {
+            return;
+          }
+
+          if (String(cursor.key).startsWith("replica:") && cursor.value.id === replicaId) {
+            cursor.update({...cursor.value, token: "x" + cursor.value.token});
+            corrupted++;
+          }
+
+          cursor.continue();
+        };
+
+        transaction.onabort = () => reject(transaction.error);
+
+        transaction.oncomplete = () => {
+          db.close();
+          resolve(corrupted);
+        };
+      };
+    }));
+    """
+
+    assert script_result(session, script) == 1, "the store doesn't keep this page's identity"
+
+    session
+  end
+
+  @doc """
   Returns the `instance_id` of the given `session`'s browser.
 
   Read from the browser's own JS context rather than from the registry, so it
@@ -943,6 +1002,20 @@ defmodule HologramFeatureTests.Helpers do
     boot_data_json
     |> Jason.decode!()
     |> Map.fetch!("chunks")
+  end
+
+  @doc """
+  Deletes this browser's session cookie, then returns the `session`.
+
+  What it buys a test: the next request starts a new session, the way one does after the old
+  session expired, while everything the browser stored for its pages stays.
+  """
+  @spec delete_session_cookie(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def delete_session_cookie(session) do
+    # Wallaby can't delete a cookie, and the cookie is HTTP only, so no script of the page can.
+    {:ok, _response} = HTTPClient.request(:delete, session.url <> "/cookie/phoenix_session")
+
+    session
   end
 
   @doc """
@@ -1081,6 +1154,70 @@ defmodule HologramFeatureTests.Helpers do
       {:error, false} ->
         false
     end
+  end
+
+  @doc """
+  Arms, for every document this tab loads from now on, a gate on the answers to its mutation
+  requests that skips refusals of the identity, and drops the sync frames of any stream opened for
+  the replica `replica_id`. Returns the `session`. `release_mutations/1` opens the gate.
+
+  What it buys a test: a page load that has its identity refused and resends its batch under a new
+  one, with the rows the new identity's stream brings applied before the batch's answer. A frame
+  of the old identity's stream would mark the batch as landed, and whether one gets through before
+  the refusal depends on timing.
+
+  Only a new document's own scripts run before what it loads, so this goes through the browser's
+  DevTools rather than the page.
+  """
+  @spec hold_resent_answers_on_load(Wallaby.Session.t(), String.t()) :: Wallaby.Session.t()
+  def hold_resent_answers_on_load(session, replica_id) do
+    script = """
+    (() => {
+      const realFetch = globalThis.fetch.bind(globalThis);
+      const gate = {};
+
+      gate.gate = new Promise((resolve) => {
+        gate.release = resolve;
+      });
+
+      globalThis.__hologramMutationGate = gate;
+
+      globalThis.fetch = async (url, opts = {}) => {
+        const response = await realFetch(url, opts);
+
+        if (
+          typeof url === "string" &&
+          url.endsWith("/hologram/mutation") &&
+          response.status !== 403
+        ) {
+          gate.holding = true;
+          await gate.gate;
+        }
+
+        return response;
+      };
+
+      globalThis.EventSource = class extends globalThis.EventSource {
+        addEventListener(type, listener, ...rest) {
+          const isSyncFrame = type === "sync_deltas" || type === "synced";
+
+          if (isSyncFrame && this.url.includes(#{Jason.encode!(replica_id)})) {
+            return;
+          }
+
+          return super.addEventListener(type, listener, ...rest);
+        }
+      };
+    })();
+    """
+
+    {:ok, _response} =
+      HTTPClient.request(:post, session.session_url <> "/goog/cdp/execute", %{
+        cmd: "Page.addScriptToEvaluateOnNewDocument",
+        params: %{source: script}
+      })
+
+    session
   end
 
   @doc """
@@ -1273,6 +1410,33 @@ defmodule HologramFeatureTests.Helpers do
       # The tab starts on about:blank, whose document is complete too.
       "return location.pathname === #{Jason.encode!(path)} && document.readyState === 'complete';"
     )
+  end
+
+  @doc """
+  Answers every send of the next write batch with a 413, as a proxy whose limit is lower than the
+  server's would, then returns the `session`. Batches made after it go to the server as before.
+  """
+  @spec refuse_next_batch_as_too_large(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def refuse_next_batch_as_too_large(session) do
+    script = """
+    const realFetch = globalThis.fetch.bind(globalThis);
+    let refusedBatchId = null;
+
+    globalThis.fetch = async (url, opts = {}) => {
+      if (typeof url !== "string" || !url.endsWith("/hologram/mutation")) {
+        return realFetch(url, opts);
+      }
+
+      const {batch_id: batchId} = await new Response(opts.body).json();
+      refusedBatchId ??= batchId;
+
+      return batchId === refusedBatchId
+        ? new Response("<html>413 Request Entity Too Large</html>", {status: 413})
+        : realFetch(url, opts);
+    };
+    """
+
+    Browser.execute_script(session, script)
   end
 
   def reload(session) do
@@ -1624,6 +1788,7 @@ defmodule HologramFeatureTests.Helpers do
         UpdateMemo,
         User,
         Vault,
+        Voucher,
         Waybill,
         Workshop
       ]

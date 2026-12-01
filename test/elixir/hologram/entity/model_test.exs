@@ -97,6 +97,46 @@ defmodule Hologram.Entity.ModelTest do
     end
   end
 
+  describe "current/0" do
+    setup do
+      on_exit(&reset_caches/0)
+
+      reset_caches()
+    end
+
+    test "returns the term of the project's compiled data model" do
+      expected = from_modules(Reflection.list_entities(), Reflection.list_roles())
+
+      assert current() == expected
+    end
+
+    test "answers from the cache once it has been derived" do
+      :persistent_term.put(@hash_key, {"cached", empty()})
+
+      assert current() == empty()
+    end
+
+    test "returns the term hash/0 is the hash of" do
+      assert hash(current()) == hash()
+    end
+
+    test "follows the stored entity types and roles" do
+      current()
+      put_facts([Module1], [RoleModule1], nil)
+
+      assert current() == from_modules([Module1], [RoleModule1])
+    end
+
+    test "raises when the model is under a hold, even when cached" do
+      on_exit(&release/0)
+
+      current()
+      hold()
+
+      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> current() end
+    end
+  end
+
   describe "current_hold/0" do
     setup do
       on_exit(&release/0)
@@ -2561,7 +2601,7 @@ defmodule Hologram.Entity.ModelTest do
     test "answers from the cache once it has been derived" do
       derived = hash()
 
-      :persistent_term.put(@hash_key, "cached")
+      :persistent_term.put(@hash_key, {"cached", empty()})
 
       assert hash() == "cached"
 
@@ -2575,7 +2615,7 @@ defmodule Hologram.Entity.ModelTest do
 
       derived = hash()
 
-      assert :persistent_term.get(@hash_key, nil) == derived
+      assert {^derived, _model} = :persistent_term.get(@hash_key, nil)
     end
 
     test "raises when the model is under a hold, even when cached" do
@@ -2622,6 +2662,62 @@ defmodule Hologram.Entity.ModelTest do
 
       assert hold() == :ok
       assert held?() == true
+    end
+  end
+
+  describe "identified/0" do
+    setup do
+      on_exit(&reset_caches/0)
+
+      reset_caches()
+    end
+
+    test "returns the hash of the project's compiled data model with its term" do
+      model = from_modules(Reflection.list_entities(), Reflection.list_roles())
+
+      assert identified() == {hash(model), model}
+    end
+
+    test "keeps the derived pair for the calls after it" do
+      assert :persistent_term.get(@hash_key, nil) == nil
+
+      derived = identified()
+
+      assert :persistent_term.get(@hash_key, nil) == derived
+    end
+
+    test "answers from the cache once it has been derived" do
+      :persistent_term.put(@hash_key, {"cached", empty()})
+
+      assert identified() == {"cached", empty()}
+    end
+
+    test "derives the pair again from the facts put since" do
+      identified()
+      put_facts([Module1], [RoleModule1], nil)
+
+      model = from_modules([Module1], [RoleModule1])
+
+      assert identified() == {hash(model), model}
+    end
+
+    test "derives the pair again once the caches are reset" do
+      put_facts([Module1], [RoleModule1], nil)
+      identified()
+      reset_caches()
+
+      model = from_modules(Reflection.list_entities(), Reflection.list_roles())
+
+      assert identified() == {hash(model), model}
+    end
+
+    test "raises when the model is under a hold, even when cached" do
+      on_exit(&release/0)
+
+      identified()
+      hold()
+
+      assert_error Hologram.StaleModelError, @stale_model_msg, fn -> identified() end
     end
   end
 
