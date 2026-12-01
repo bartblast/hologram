@@ -47,6 +47,9 @@ defmodule HologramClusterTests.HTTPClient do
   @doc """
   Sends a POST with the given value encoded as a JSON body and returns the response, as `get/2`
   does.
+
+  No content type is sent unless the given headers have one, the way the Hologram client sends a
+  batch of writes: the host's Plug.Parsers would read a JSON body before Hologram gets to it.
   """
   @spec post_json(String.t(), any, [{String.t(), String.t()}]) :: %{
           body: String.t(),
@@ -54,8 +57,7 @@ defmodule HologramClusterTests.HTTPClient do
           status: pos_integer
         }
   def post_json(url, value, request_headers \\ []) do
-    headers = [{"content-type", "application/json"} | request_headers]
-    {conn, request_ref} = send_request("POST", url, headers, Jason.encode!(value))
+    {conn, request_ref} = send_request("POST", url, request_headers, Jason.encode!(value))
 
     recv_response(conn, request_ref, %{body: [], headers: [], status: nil})
   end
