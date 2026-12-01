@@ -1469,8 +1469,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
     refute Entity10 in queries.synced_types
 
     # Lazy types are synced types declared lazy, and stay among the synced types.
-    assert queries.lazy_types -- queries.synced_types == []
-    assert Enum.all?(queries.lazy_types, &Reflection.lazy_entity?/1)
+    assert Enum.sort(queries.lazy_types) ==
+             queries.synced_types
+             |> Enum.filter(&Reflection.lazy_entity?/1)
+             |> Enum.sort()
 
     # A session fills a page's types out of the synced ones, so the two dumps have to agree.
     page_types_items =

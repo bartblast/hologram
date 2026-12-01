@@ -1119,17 +1119,16 @@ defmodule Hologram.Template.RendererDerivedTest do
       dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [Entity2])
       QueryCache.init(nil)
 
-      assert [key] =
-               Module167
-               |> render_page_html()
-               |> boot_data()
-               |> Map.fetch!("syncLazyKeys")
-               |> Map.keys()
+      include_key =
+        ~s|{"cardinality":"set","entity":"#{inspect(Entity2)}","filter":[],"include":{},"skip":null,"sort":[["id","asc"]],"take":null}|
 
-      assert String.starts_with?(
-               key,
-               ~s|{"cardinality":"set","entity":"#{inspect(Module3)}","filter":[],"include":{"a":{"cardinality":"set","entity":"#{inspect(Entity2)}"|
-             )
+      assert Module167
+             |> render_page_html()
+             |> boot_data()
+             |> Map.fetch!("syncLazyKeys")
+             |> Map.keys() == [
+               ~s|{"cardinality":"set","entity":"#{inspect(Module3)}","filter":[],"include":{"a":#{include_key}},"skip":null,"sort":[["id","asc"]],"take":null}|
+             ]
     end
 
     test "carries the ids of the rows a query was answered with" do

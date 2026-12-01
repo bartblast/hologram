@@ -309,20 +309,25 @@ defmodule Hologram.Sync.SessionTest do
   end
 
   # The client hears it holds everything before it hears of a query.
-  defp assert_ready_after_synced(synced? \\ false) do
-    assert_receive message
-                   when elem(message, 0) == :sync_query or
-                          (elem(message, 0) == :sync_synced and elem(message, 1) == :all)
+  defp assert_read_after_synced(session) do
+    assert_receive {:sync_requests_run, ^session, _size}, 1_000
 
-    case message do
-      {:sync_synced, :all, _cursor, _final_seq} ->
-        refute synced?
-        assert_ready_after_synced(true)
+    {:messages, messages} = Process.info(self(), :messages)
 
-      {:sync_query, scope} ->
-        assert {:ready, _key, _ids, nil} = scope
-        assert synced?
-    end
+    told =
+      Enum.filter(
+        messages,
+        &(match?({:sync_synced, :all, _cursor, _final_seq}, &1) or
+            match?({:read_query, _read_term}, &1) or match?({:sync_query, _scope}, &1))
+      )
+
+    assert [
+             {:sync_synced, :all, _cursor, _final_seq},
+             {:read_query, _read_term},
+             {:sync_query, {:ready, _key, ids, nil}}
+           ] = told
+
+    ids
   end
 
   # A round read from the edge, as the round whose list the session was in is, reaches the client
@@ -4272,7 +4277,7 @@ defmodule Hologram.Sync.SessionTest do
 
       send(session, :release_read)
 
-      assert_ready_after_synced()
+      assert_read_after_synced(session)
     end
 
     test "keeps what is asked before the dispatcher has an edge, and runs it in order after" do
@@ -4320,7 +4325,7 @@ defmodule Hologram.Sync.SessionTest do
 
       send(session, :release_read)
 
-      assert_ready_after_synced()
+      assert_read_after_synced(session)
     end
 
     test "tells the stream the size of the requests it ran" do
@@ -4589,12 +4594,14 @@ defmodule Hologram.Sync.SessionTest do
       start_supervised!(Pool.child_spec())
 
       stopped_term = read_term(LazyModule)
+      test_pid = self()
 
       read_query = fn read_term, _actor_user_id, _replica_id ->
+        {:ok, %Postgrex.Result{rows: [[1]]}} = Connection.query("SELECT 1")
+
         if read_term == stopped_term do
+          send(test_pid, :connected)
           Connection.query("SELECT pg_sleep(60)")
-        else
-          {:ok, %Postgrex.Result{rows: [[1]]}} = Connection.query("SELECT 1")
         end
 
         {:ok, [], nil}
@@ -4610,16 +4617,20 @@ defmodule Hologram.Sync.SessionTest do
 
       await_fill()
 
-      # The driver logs that it closes the connection.
-      capture_log(fn ->
-        ask(session, [subscribe(LazyModule, "all"), subscribe(named("a"), "named", ["a"])])
+      # The driver logs that it closes the connection too.
+      log =
+        capture_log(fn ->
+          ask(session, [subscribe(LazyModule, "all"), subscribe(named("a"), "named", ["a"])])
 
-        all_key = key(LazyModule)
-        named_key = key(named("a"))
+          all_key = key(LazyModule)
+          named_key = key(named("a"))
 
-        assert_receive {:sync_query, {:refused, ^all_key, :raised}}, 5_000
-        assert_receive {:sync_query, {:ready, ^named_key, [], nil}}, 5_000
-      end)
+          assert_receive {:sync_query, {:refused, ^all_key, :raised}}, 5_000
+          assert_received :connected
+          assert_receive {:sync_query, {:ready, ^named_key, [], nil}}, 5_000
+        end)
+
+      assert log =~ "reading it took too long"
     end
 
     test "closes an open query that is refused when asked again" do
@@ -7245,23 +7256,7 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive :reading_ids, 1_000
       send(session, :release_read)
 
-      id = row.id
-      assert_receive {:sync_requests_run, ^session, _size}, 1_000
-
-      {:messages, messages} = Process.info(self(), :messages)
-
-      told =
-        Enum.filter(
-          messages,
-          &(match?({:sync_synced, :all, _cursor, _final_seq}, &1) or
-              match?({:read_query, _read_term}, &1) or match?({:sync_query, _scope}, &1))
-        )
-
-      assert [
-               {:sync_synced, :all, _cursor, _final_seq},
-               {:read_query, _read_term},
-               {:sync_query, {:ready, _key, [^id], nil}}
-             ] = told
+      assert assert_read_after_synced(session) == [row.id]
     end
   end
 
