@@ -1,7 +1,8 @@
 defmodule Hologram.Migration.BackfillContentionTest do
   # A migration file running beside a session whose writes aren't committed yet: the file waits for
   # them before its first op, so what its ops check and read is what stands when it commits. And a
-  # session the file would deadlock with if it locked less than it does, or later.
+  # session the file, or the renames ahead of it, would deadlock with if it locked less than it does,
+  # or later.
   #
   # async: false - every module of the scratch tier opens raw sessions beside its scratch
   # connection.
@@ -631,6 +632,42 @@ defmodule Hologram.Migration.BackfillContentionTest do
       # Refused as it is with no migration running.
       assert {:error, %Postgrex.Error{postgres: %{code: :foreign_key_violation}}} =
                Task.await(delete, 30_000)
+    end
+  end
+
+  describe "run/3, renames beside a session taking locks of its own" do
+    defp primary_key(scratch, table) do
+      values(
+        scratch,
+        ~s|SELECT "conname" FROM pg_catalog.pg_constraint WHERE "contype" = 'p' | <>
+          ~s|AND "conrelid" = '"hologram_data"."#{table}"'::regclass|
+      )
+    end
+
+    # The session looks for no deadlock itself, so it's the boot that would find one.
+    test "finish when the session read one renamed table and then reads another",
+         %{scratch: scratch} = context do
+      for table <- ["my_app_account", "my_app_trip"] do
+        Postgrex.query!(
+          scratch,
+          ~s|ALTER TABLE "hologram_data"."#{table}" | <>
+            ~s|RENAME CONSTRAINT "#{table}_$pk" TO "#{table}_old_$pk"|,
+          []
+        )
+      end
+
+      assert run_beside(
+               context,
+               [],
+               [
+                 "SET deadlock_timeout = '1min'",
+                 ~s|SELECT "id" FROM "hologram_data"."my_app_trip"|
+               ],
+               [~s|SELECT "id" FROM "hologram_data"."my_app_account"|]
+             ) == :ok
+
+      assert primary_key(scratch, "my_app_account") == ["my_app_account_$pk"]
+      assert primary_key(scratch, "my_app_trip") == ["my_app_trip_$pk"]
     end
   end
 

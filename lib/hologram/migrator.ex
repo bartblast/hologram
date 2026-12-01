@@ -943,14 +943,22 @@ defmodule Hologram.Migrator do
       |> Mapper.derive_from_model!()
       |> Schema.from_mapping()
 
+    actual = Introspection.schema()
+
     renames =
-      Introspection.schema()
+      actual
       |> Schema.diff(expected)
       |> Enum.filter(&(&1.op in @rename_ops))
 
     if renames != [] do
       {:ok, _result} =
         Connection.transaction(fn ->
+          # Every table the renames change, before the first of them, whose own locks a further one
+          # would be waited for under.
+          renames
+          |> TableLock.plan(actual)
+          |> TableLock.lock!()
+
           Enum.each(renames, &execute_statements(DDL.statements(&1)))
         end)
 
@@ -1530,6 +1538,18 @@ defmodule Hologram.Migrator do
     Enum.all?(applied, &MapSet.member?(known_versions, &1))
   end
 
+  # Every table the file's transactional ops change or read, before the first of them: what one of
+  # them checks or reads then holds until the commit. The companions filled after the ops are an op
+  # of their own here.
+  defp lock_tables!(render, mapping) do
+    fill_op = %{op: :fill_companions, columns: render.added_columns, mapping: mapping}
+
+    render.transactional
+    |> Enum.concat([fill_op])
+    |> TableLock.plan(Introspection.schema(), invalid_indexes())
+    |> TableLock.lock!()
+  end
+
   defp log_changed_files(migrations, context) do
     recorded = ModelHistory.fetch_migrations()
     rows_by_version = Map.new(recorded, &{&1.version, &1})
@@ -1546,17 +1566,6 @@ defmodule Hologram.Migrator do
         "Hologram: could not check the applied migrations against their files: " <>
           Exception.message(error)
       )
-  end
-
-  # Every table the file's transactional ops change or read, before the first of them: what one of
-  # them checks or reads then holds until the commit. The companions filled after the ops are an op of their own here.
-  defp lock_tables!(render, mapping) do
-    fill_op = %{op: :fill_companions, columns: render.added_columns, mapping: mapping}
-
-    render.transactional
-    |> Enum.concat([fill_op])
-    |> TableLock.plan(Introspection.schema(), invalid_indexes())
-    |> TableLock.lock!()
   end
 
   defp log_rename(op) do

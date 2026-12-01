@@ -365,6 +365,22 @@ defmodule Hologram.DB.TableLockTest do
 
       assert plan(ops, @schema) == %{"card" => :access_exclusive}
     end
+
+    test "widen_to_many, to another target" do
+      ops = [
+        create_table_op("card_tags"),
+        add_foreign_key_op("card_tags", "source_id", "card"),
+        add_foreign_key_op("card_tags", "target_id", "tag"),
+        %{op: :widen_to_many, table: "card", join_table: "card_tags", column: "deck_id"},
+        %{op: :drop_column, table: "card", column: "deck_id", revisions: true}
+      ]
+
+      assert plan(ops, @schema) == %{
+               "card" => :access_exclusive,
+               "deck" => :access_exclusive,
+               "tag" => :exclusive
+             }
+    end
   end
 
   describe "plan/2, rows written twice" do

@@ -19,15 +19,8 @@ defmodule Hologram.DB.TableLock do
     access_exclusive: {4, "ACCESS EXCLUSIVE"}
   }
 
-  # The ops that ask for no lock beside their own table's. A :widen_to_many fills references to the
-  # table its column points at too, and the drop of that column, which follows, locks that one.
-  @table_change_ops [
-    :add_column,
-    :alter_column,
-    :rename_column,
-    :rename_constraint,
-    :widen_to_many
-  ]
+  # The ops that ask for no lock beside their own table's.
+  @table_change_ops [:add_column, :alter_column, :rename_column, :rename_constraint]
 
   @typedoc """
   How a table is locked, weakest first.
@@ -377,6 +370,19 @@ defmodule Hologram.DB.TableLock do
 
   defp lock_for(walked, %{op: :rename_table} = op) do
     put_lock(walked, op.from, :access_exclusive)
+  end
+
+  # The join table is the ops' own, and its references may point at another table than the widened
+  # column's, which the drop of that column doesn't lock.
+  defp lock_for(walked, %{op: :widen_to_many} = op) do
+    columns =
+      walked
+      |> foreign_keys(op.join_table)
+      |> Map.keys()
+
+    walked
+    |> put_lock(op.table, :access_exclusive)
+    |> lock_references(op.join_table, columns)
   end
 
   defp lock_for(walked, %{op: op, table: table}) when op in @table_change_ops do
