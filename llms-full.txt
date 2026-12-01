@@ -3018,7 +3018,7 @@ Component middleware lets a distributable component gate its own commands regard
 
 Middleware operates on a `Server` struct - the same struct `init/3` and `command/3` receive. It has three zones:
 
-- **Request** (read-only) - the incoming request, read as struct fields: `method`, `scheme`, `host`, `port`, `path`, `query`, `raw_query`, and `ip`.
+- **Request** (read-only) - the incoming request, read as struct fields: `method`, `scheme`, `host`, `port`, `path`, `query`, `raw_query`, `params`, and `ip`. `params` holds the params of the request being handled: the page's params, cast to the types the page declares, on a page load, and the command's params, as the client sent them, on a command.
 - **Response** - the response being built: its `status`, headers, and body. A header set here goes out with whatever response the request ends in - the rendered page, a navigation's page data, a command's reply, or a terminal response - the same way cookies and session changes do.
 - **Stash** - a request-scoped scratchpad for passing data to later middleware in the chain and on to `init/3` or `command/3`.
 
@@ -3036,6 +3036,88 @@ defmodule MyApp.Middleware.LoadCurrentUser do
   end
 end
 ```
+
+On a page load, `server.params` is the same map the page's `init/3` gets, so middleware can act on a route param. Here a page that has moved redirects to its new address:
+
+```elixir
+defmodule MyApp.OldProfilePage do
+  use Hologram.Page
+
+  route "/u/:name"
+
+  param :name, :string
+
+  middleware :redirect_to_profile
+
+  def redirect_to_profile(server, _opts) do
+    put_redirect(server, MyApp.ProfilePage, name: server.params.name)
+  end
+
+  # ...
+end
+```
+
+On a command, `server.params` is the same map `command/3` gets. It includes the `event` key when a DOM event triggered the command. A check on `server.params` can cover both a page load and the commands of pages and components:
+
+```elixir
+defmodule MyApp.Middleware.RequireProjectMember do
+  use Hologram.Middleware
+
+  @impl Hologram.Middleware
+  def call(server, _opts) do
+    check_member(server, Projects.member?(server.params.project_id, server.user_id))
+  end
+
+  defp check_member(server, true), do: server
+  defp check_member(server, false), do: put_status(server, :forbidden)
+end
+```
+
+```elixir
+defmodule MyApp.ProjectPage do
+  use Hologram.Page
+
+  route "/projects/:project_id"
+
+  param :project_id, :integer
+
+  middleware MyApp.Middleware.RequireProjectMember
+
+  # ...
+end
+```
+
+```elixir
+defmodule MyApp.DeleteTaskButton do
+  use Hologram.Component
+
+  prop :project_id, :integer
+  prop :task_id, :integer
+
+  middleware MyApp.Middleware.RequireProjectMember
+
+  def template do
+    ~HOLO"""
+    <button $click={command: :delete_task, params: %{project_id: @project_id, task_id: @task_id}}>Delete</button>
+    """
+  end
+
+  def command(:delete_task, params, server) do
+    params.project_id
+    |> Projects.get_task!(params.task_id)
+    |> Projects.delete_task()
+
+    server
+  end
+end
+```
+
+The commands have to fit such a check:
+
+- Send every param the check reads with every command it covers. The page's params don't come along on a command, not even on the page's own.
+- Read a param with `server.params.project_id`, which raises when the param is missing. `server.params[:project_id]` gives the check `nil`.
+- Give a param the same meaning everywhere. Name it `project_id` rather than `id`, because the check can't tell a project's `id` from a task's.
+- A passing check doesn't prove access to the command's own record. The user is a member of the project they sent, but the task they sent can belong to another one. Look the record up within what was checked, as `Projects.get_task!/2` does above.
 
 #### Terminal Responses
 
@@ -3066,6 +3148,7 @@ end
 The request fields reflect what the client claimed or what an upstream proxy resolved - they are **not** authenticated.
 
 - **`host` is client-supplied and spoofable**, even with no proxy in front. Validate it against an allowlist before using it for a security decision (for example, tenant routing). **Never** build security-sensitive absolute URLs - password-reset links, emails - from `host` or `request_url/1`. Use a configured canonical URL instead.
+- **`params` come from the client.** A user can send any value the page's param types accept, any params at all on a command, or leave a param out. Check that the user may access what the params name.
 - **`ip` / `scheme` resolution is an ingress concern:**
   - **Embedded mode** (Hologram inside your Phoenix endpoint) - add `RemoteIp` and/or `Plug.RewriteOn` to your endpoint to resolve the real client `ip` / `scheme` behind a proxy. Hologram reads the already-resolved conn and does no resolution of its own. If you do not configure these, `ip` is the proxy's address.
   - **Standalone mode** - Hologram resolves `ip` / `scheme` / `port` out of the box (trusted-proxy-gated when behind a proxy), while still requiring you to validate `host`.
