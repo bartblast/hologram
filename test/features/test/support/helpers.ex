@@ -96,10 +96,6 @@ defmodule HologramFeatureTests.Helpers do
 
   @place_script "return globalThis.Hologram.durability.cursor();"
 
-  # How long a reconnect is held from attaching, so that what a test does meanwhile certainly runs
-  # while the stream is down.
-  @reconnect_delay_ms 2_000
-
   # What a GenServer records about the function that started it, which is how a sync session is
   # told apart from every other process the node is running.
   @sync_session_initial_call {Session, :init, 1}
@@ -2211,24 +2207,26 @@ defmodule HologramFeatureTests.Helpers do
 
   @doc """
   Cuts the stream, runs the given function once the browser noticed, waits until the stream is back,
-  then returns the `session`. Raises if it came back before the function was done.
+  then returns the `session`. The handshakes this page sends are held until the function is done, so
+  the stream can't come back before.
   """
   @spec while_disconnected(Wallaby.Session.t(), (-> any)) :: Wallaby.Session.t()
   def while_disconnected(session, fun) do
-    connected_script = "return globalThis.Hologram?.['sseConnected?'];"
+    hold_handshakes(session)
 
-    session
-    |> Browser.set_cookie(SSE.attach_delay_cookie(), to_string(@reconnect_delay_ms))
-    |> current_instance_id()
-    |> simulate_sse_disconnect()
+    try do
+      session
+      |> current_instance_id()
+      |> simulate_sse_disconnect()
 
-    await_script(session, "return globalThis.Hologram?.['sseConnected?'] === false;")
+      await_script(session, "return globalThis.Hologram?.['sseConnected?'] === false;")
 
-    fun.()
+      fun.()
+    after
+      Browser.execute_script(session, "globalThis.__releaseHandshakes();")
+    end
 
-    session
-    |> assert_script_result(connected_script, false)
-    |> await_script(connected_script)
+    await_script(session, "return globalThis.Hologram?.['sseConnected?'];")
   end
 
   defp apply_at(query, elements) do
@@ -2363,6 +2361,26 @@ defmodule HologramFeatureTests.Helpers do
     SubscriptionRegistry.ets_table_name()
     |> :ets.tab2list()
     |> Enum.any?(fn {_instance_id, entry} -> bound?(entry, channel, cid) end)
+  end
+
+  defp hold_handshakes(session) do
+    script = """
+    const originalFetch = globalThis.fetch;
+
+    const released = new Promise((resolve) => {
+      globalThis.__releaseHandshakes = resolve;
+    });
+
+    globalThis.fetch = async (...args) => {
+      if (args[0] === "/hologram/sse/handshake") {
+        await released;
+      }
+
+      return originalFetch(...args);
+    };
+    """
+
+    Browser.execute_script(session, script)
   end
 
   # Whether the connection holds the binding and its SSE process has subscribed to
