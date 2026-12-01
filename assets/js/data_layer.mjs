@@ -1429,8 +1429,8 @@ export default class DataLayer {
   // already has, and it stops while offline, where there is nothing to send to anyway.
   //
   // Only with an empty queue, so a beat can never send a batch a second time. A queue holding one
-  // may be sending it, waiting out a retry's backoff, holding it (see
-  // SyncStream.holdsWrites), or stopped by a send that raised.
+  // may be sending it, waiting out a retry's backoff, holding it (see SyncStream.holdsWrites), or
+  // stopped by a send that raised.
   static streamBeat() {
     if (Batches.pendingCount() === 0) {
       Batches.flush();

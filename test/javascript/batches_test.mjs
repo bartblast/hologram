@@ -3700,6 +3700,33 @@ describe("Batches", () => {
           assert.equal(LocalDatabase.getRow(TODO, "t1").title, "first");
         });
 
+        // The batches in the queue by then are that user's, marked under another pair.
+        it("keeps the marks of a user the tab followed while the new pair was recorded", async () => {
+          LocalDatabase.actorUserId = "u1";
+
+          const returning = sealed(creating("t1", "first"));
+
+          Batches.land(1, new Set([`${TODO} t1`]));
+
+          LocalDatabase.actorUserId = "u2";
+          Batches.releaseForeign("u2");
+
+          Replica.keepFresh(NEXT);
+
+          const refused = sealed(creating("t2", "second"));
+
+          persisting.callsFake(async () => {
+            LocalDatabase.actorUserId = "u1";
+            Batches.releaseForeign("u1");
+          });
+
+          await Batches.flush();
+
+          assert.equal(sendStub.firstCall.args[0], refused);
+          assert.equal(sendStub.secondCall.args[0], returning);
+          assert.isTrue(returning.isLanded(0));
+        });
+
         // The refused pair's numbers are this tab's own there.
         it("keeps its marks through a 403", async () => {
           Replica.keepFresh(NEXT);

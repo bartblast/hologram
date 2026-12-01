@@ -759,8 +759,10 @@ export default class Batches {
 
             Sse.reconnect();
 
-            // After the old stream is closed, whose frames would put the marks back.
-            if (isNumberTaken) {
+            // After the old stream is closed, whose frames would put the marks back. Not once the
+            // batch has left the queue: the tab can have followed another user during the write, and
+            // the marks of that user's batches are from another pair.
+            if (isNumberTaken && Batches.pending.includes(batch)) {
               Batches.#clearLanded();
             }
 
