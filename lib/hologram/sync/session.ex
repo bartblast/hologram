@@ -181,7 +181,7 @@ defmodule Hologram.Sync.Session do
   def start_link(opts) do
     {server_opts, init_opts} = Keyword.split(opts, [:name])
 
-    GenServer.start_link(__MODULE__, {Instance.current(), init_opts}, server_opts)
+    GenServer.start_link(__MODULE__, {Instance.current!(), init_opts}, server_opts)
   end
 
   @impl GenServer
@@ -893,7 +893,7 @@ defmodule Hologram.Sync.Session do
 
   # One that is down runs a round as it starts, so there is nothing to wake.
   defp wake_node_dispatcher do
-    case GenServer.whereis(Instance.current().dispatcher) do
+    case GenServer.whereis(Instance.current!().dispatcher) do
       nil -> :ok
       pid -> Dispatcher.wake(pid)
     end
@@ -1150,7 +1150,7 @@ defmodule Hologram.Sync.Session do
 
   defp tell_part_unless_held(state, part), do: tell_part(state, part)
 
-  defp read_node_edge, do: ReadEdge.get(Instance.current().read_edge)
+  defp read_node_edge, do: ReadEdge.get(Instance.current!().read_edge)
 
   # The entity types the page's own code reads, which the fill sends first (see
   # `Hologram.Sync.PageTypes`).

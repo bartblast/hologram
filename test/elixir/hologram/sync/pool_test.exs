@@ -6,6 +6,7 @@ defmodule Hologram.Sync.PoolTest do
   alias Hologram.DB.Instance
   alias Hologram.DB.Instance.Store
   alias Hologram.DB.Protocol
+  alias Hologram.MisuseError
   alias Hologram.Sync.Gate
   alias Hologram.Sync.Pool
 
@@ -71,6 +72,13 @@ defmodule Hologram.Sync.PoolTest do
       Instance.put_current(instance)
 
       assert Pool.run(&application_name/0) == "my_instance"
+    end
+
+    test "raises in a process of no test while such processes are refused" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      assert_raise MisuseError, ~r/belongs to no test/, fn -> Pool.name() end
     end
   end
 

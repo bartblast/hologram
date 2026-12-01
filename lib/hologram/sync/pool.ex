@@ -69,7 +69,7 @@ defmodule Hologram.Sync.Pool do
   Returns the name the pool of the calling process's instance is started under.
   """
   @spec name() :: Instance.name()
-  def name, do: Instance.current().sync_pool
+  def name, do: Instance.current!().sync_pool
 
   @doc """
   Runs the given function with the calling process's queries routed to the pool when it is

@@ -18,6 +18,7 @@ defmodule Hologram.DB.Instance.Supervisor do
   alias Hologram.DB
   alias Hologram.DB.Config
   alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
   alias Hologram.DB.Protocol
   alias Hologram.Job
   alias Hologram.Sync
@@ -36,6 +37,8 @@ defmodule Hologram.DB.Instance.Supervisor do
 
   @impl Supervisor
   def init(instance) do
+    put_relay(instance)
+
     children = [
       pool_child(instance),
       {Sync.Supervisor, instance: instance},
@@ -55,5 +58,14 @@ defmodule Hologram.DB.Instance.Supervisor do
     )
     |> Config.connection_opts()
     |> Protocol.child_spec()
+  end
+
+  # As this process's group leader, which the processes of its sync and its jobs take from it, the
+  # runs and what those spawn included. With none started, what a run spawns is known only while the
+  # run goes on.
+  defp put_relay(instance) do
+    relay = if Store.running?(), do: Store.relay(instance.id)
+
+    if relay, do: Process.group_leader(self(), relay)
   end
 end

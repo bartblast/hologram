@@ -3,6 +3,7 @@ defmodule Hologram.Sync.GateTest do
 
   alias Hologram.DB.Instance
   alias Hologram.DB.Instance.Store
+  alias Hologram.MisuseError
   alias Hologram.Sync.Gate
 
   setup do
@@ -159,6 +160,13 @@ defmodule Hologram.Sync.GateTest do
 
       assert_receive {:DOWN, ^ref, :process, _gate, :noproc}
     end
+
+    test "raises in a process of no test while such processes are refused" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      assert_raise MisuseError, ~r/belongs to no test/, fn -> Gate.ask() end
+    end
   end
 
   describe "catchups_at_once/0" do
@@ -193,6 +201,13 @@ defmodule Hologram.Sync.GateTest do
       Instance.put_current(instance)
 
       assert Gate.leave() == :ok
+    end
+
+    test "raises in a process of no test while such processes are refused" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      assert_raise MisuseError, ~r/belongs to no test/, fn -> Gate.leave() end
     end
   end
 end

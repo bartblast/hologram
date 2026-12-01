@@ -284,7 +284,7 @@ defmodule Hologram.DB.Connection do
   # its instance's pool.
   defp pool_level_connection do
     case Process.get(@connection_key, :none) do
-      :none -> Instance.current().pool
+      :none -> Instance.current!().pool
       connection -> connection
     end
   end

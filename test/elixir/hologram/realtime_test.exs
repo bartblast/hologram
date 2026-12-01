@@ -4,6 +4,7 @@ defmodule Hologram.RealtimeTest do
   import Hologram.Realtime
 
   alias Hologram.Component.Action
+  alias Hologram.DB.Instance.Store
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
   alias Hologram.Server
@@ -42,6 +43,18 @@ defmodule Hologram.RealtimeTest do
     end
 
     test "broadcasts to the session channel topic" do
+      session_id = subscribe_to_identity_channel(:session)
+      channel = {:session, session_id}
+
+      broadcast_action(channel, :append_message, text: "hi")
+
+      assert_receive {:broadcast_action, ^channel, :append_message, %{text: "hi"}, []}
+    end
+
+    # The test process has no instance.
+    test "broadcasts in a process that is refused the data layer" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
       session_id = subscribe_to_identity_channel(:session)
       channel = {:session, session_id}
 

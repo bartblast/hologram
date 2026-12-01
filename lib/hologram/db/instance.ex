@@ -8,11 +8,30 @@ defmodule Hologram.DB.Instance do
   # What the code reads and writes goes through the calling process's current instance. Anywhere
   # but in a test run that has started Hologram.DB.Instance.Store, that's the default one.
   #
+  # There a process's instance is the first of these it has:
+  #
+  # 1. the one put in it
+  # 2. the one it was let use, then the one leased to it
+  # 3. the one that the first process it was started for or by has by 1 or 2. The processes are the
+  #    pids in $callers, then the parent, then the pids in $ancestors, and each one's own before the
+  #    next one
+  # 4. the one whose relay is its group leader (see Hologram.DB.Instance.Relay)
+  #
+  # A process with none of them belongs to no test. It uses the instance shared by a running test
+  # that isn't async, else the default one, unless current!/0 refuses it that. Those of the default
+  # unit's processes that read data have the default one put in them, so they are never refused.
+  #
+  # An instance leased to the process, or to a test and found by 3 or 4, is put in the process, as how
+  # it was started can't change. One it was let use, itself or through its starter, is looked up each
+  # time, since that ends with the test, and so is one whose lease has ended. A sync session keeps the
+  # one of the process that started it, whichever way that one had it.
+  #
   # An instance made by new/1 names its processes by an id never used again, so a process left from
   # an earlier test finds nobody rather than a later test's unit. The id is in its session registry's
   # name too, which has to be an atom.
 
   alias Hologram.DB.Instance.Store
+  alias Hologram.MisuseError
   alias Hologram.Sync
 
   @current_key {__MODULE__, :current}
@@ -58,14 +77,30 @@ defmodule Hologram.DB.Instance do
         }
 
   @doc """
-  Returns the instance the calling process reads and writes through: the one put by
-  `put_current/1`, else the default one. It's always the default one while no
+  Returns the calling process's instance. For a process that belongs to no test that's the instance
+  shared by a running test that isn't async, or the default one. It's always the default one while no
   `Hologram.DB.Instance.Store` runs.
+
+  For work that uses no data. Raises Hologram.MisuseError when the process's test has ended.
   """
   @spec current() :: t
   def current do
     if Store.running?() do
-      Process.get(@current_key) || default()
+      find() || Store.shared() || default()
+    else
+      default()
+    end
+  end
+
+  @doc """
+  Like `current/0`, for work that reads or writes data: it also raises Hologram.MisuseError for a
+  process that belongs to no test while such processes are refused (see
+  `Hologram.DB.Instance.Store.refuse_unowned/0`) and no test shares its instance.
+  """
+  @spec current!() :: t
+  def current! do
+    if Store.running?() do
+      find() || Store.shared() || unowned!()
     else
       default()
     end
@@ -143,6 +178,125 @@ defmodule Hologram.DB.Instance do
     Process.put(@current_key, instance)
 
     :ok
+  end
+
+  # Returns the process's instance, or nil when it belongs to no test.
+  defp find do
+    case Process.get(@current_key) || search() do
+      nil ->
+        nil
+
+      instance ->
+        refuse_ended!(instance)
+
+        instance
+    end
+  end
+
+  # One whose lease has ended isn't put in the process, so that a later test can still let the process
+  # use its own.
+  defp keep(instance) do
+    if not Store.ended?(instance.id), do: put_current(instance)
+
+    instance
+  end
+
+  # An app can set these to anything, so what isn't a process here is left out. So is a name, which
+  # proc_lib records a registered starter by: a later test's process may go by it by now. The direct
+  # starter is the process's parent as well, so only one further up, past a starter that has ended, is
+  # lost.
+  defp local_pids([pid | entries]) when is_pid(pid) and node(pid) == node() do
+    [pid | local_pids(entries)]
+  end
+
+  defp local_pids([_other | entries]), do: local_pids(entries)
+
+  defp local_pids(_no_entries), do: []
+
+  defp refuse_ended!(%__MODULE__{id: nil}), do: :ok
+
+  defp refuse_ended!(%__MODULE__{id: id}) do
+    if Store.ended?(id) do
+      raise MisuseError,
+        message:
+          "the test this process was started for or worked for has ended, and its database with it. Wait for the process in the test, or start it with start_supervised!/1, so that it ends with the test."
+    end
+
+    :ok
+  end
+
+  defp search do
+    case walk([self()], []) do
+      {:lease, instance} ->
+        keep(instance)
+
+      {:passing, instance} ->
+        instance
+
+      nil ->
+        relayed = Store.relayed(Process.group_leader())
+
+        if relayed, do: keep(relayed)
+    end
+  end
+
+  defp unowned! do
+    if Store.refusing?() do
+      raise MisuseError,
+        message:
+          "this process belongs to no test, so it has no database to use. A test that uses the data layer needs Hologram.Test.DatabaseCase, or Hologram.Test.E2ECase when it drives the app from its UI, and a setup_all or on_exit block has no database in either. A process that was running before the test, like one the app started, can use the test's database after Hologram.Test.allow/1, and in a test with async: false it uses it without that."
+    end
+
+    default()
+  end
+
+  # Goes through the given processes and those they were started for or by, each one's own before the
+  # next one, each one visited once. One that has ended is judged by what the table says of it.
+  defp walk([], _seen), do: nil
+
+  defp walk([pid | pids], seen) do
+    if pid in seen do
+      walk(pids, seen)
+    else
+      info =
+        Process.info(pid, [
+          :parent,
+          {:dictionary, @current_key},
+          {:dictionary, :"$ancestors"},
+          {:dictionary, :"$callers"}
+        ])
+
+      case walked(pid, info) do
+        {:starters, starters} -> walk(starters ++ pids, [pid | seen])
+        found -> found
+      end
+    end
+  end
+
+  # The default instance put in a process isn't a lease, so it isn't kept in the one that found it.
+  defp walked(_pid, [_parent, {_current, %__MODULE__{id: nil} = instance} | _items]) do
+    {:passing, instance}
+  end
+
+  defp walked(_pid, [_parent, {_current, %__MODULE__{} = instance} | _items]) do
+    {:lease, instance}
+  end
+
+  defp walked(pid, info) do
+    allowed = Store.allowed(pid)
+    owned = Store.owned(pid)
+
+    cond do
+      allowed -> {:passing, allowed}
+      owned -> {:lease, owned}
+      true -> {:starters, starters(info)}
+    end
+  end
+
+  defp starters(nil), do: []
+
+  defp starters([{:parent, parent}, _current, {_ancestors, ancestors}, {_callers, callers}]) do
+    local_pids(callers) ++ local_pids([parent]) ++ local_pids(ancestors)
   end
 
   defp via(id, role), do: {:via, Registry, {Store.registry(), {id, role}}}

@@ -20,6 +20,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.DB.QueryCache
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.MisuseError
   alias Hologram.Mutation.Record
   alias Hologram.Policy
   alias Hologram.Policy.Edges
@@ -3294,6 +3295,20 @@ defmodule Hologram.Sync.SessionTest do
       assert MapSet.size(:sys.get_state(Gate).waiting) == 0
 
       GenServer.stop(session)
+    end
+
+    test "raises in a process of no test while such processes are refused" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      assert_raise MisuseError, ~r/belongs to no test/, fn ->
+        Session.start_link(
+          client: self(),
+          page: @page,
+          policy_hash: @policy_hash,
+          types_hash: @types_hash
+        )
+      end
     end
 
     test "stops when its client ends" do

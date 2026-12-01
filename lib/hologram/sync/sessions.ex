@@ -65,5 +65,5 @@ defmodule Hologram.Sync.Sessions do
   Returns the name of the registry the sessions of the calling process's instance are kept in.
   """
   @spec registry() :: atom
-  def registry, do: Instance.current().sessions
+  def registry, do: Instance.current!().sessions
 end

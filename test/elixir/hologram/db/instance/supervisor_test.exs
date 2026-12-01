@@ -17,7 +17,9 @@ defmodule Hologram.DB.Instance.SupervisorTest do
   alias Hologram.DB.Protocol
   alias Hologram.DB.SchemaReconciler
   alias Hologram.Job
+  alias Hologram.MisuseError
   alias Hologram.Sync
+  alias Hologram.Sync.FinalSeq
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Job.Module1
   alias Hologram.Test.Fixtures.Job.Module3
@@ -57,6 +59,91 @@ defmodule Hologram.DB.Instance.SupervisorTest do
     end
   end
 
+  describe "a unit of an instance with a relay" do
+    test "has the processes of its sync and its jobs print through it", %{
+      scratch: scratch,
+      scratch_opts: scratch_opts
+    } do
+      start_supervised!(Store)
+      instance = Instance.new(scratch_opts[:database])
+      relay = Store.start_relay(instance)
+
+      start_unit!(scratch, instance)
+
+      for role <- [:dispatcher, :sync_notifications, :worker, :job_notifications, :runs] do
+        pid =
+          instance
+          |> Map.fetch!(role)
+          |> GenServer.whereis()
+
+        assert Process.info(pid, :group_leader) == {:group_leader, relay}
+      end
+    end
+  end
+
+  # A unit of an instance with no id, which is what makes one the default, on a database of the test's
+  # own.
+  describe "a default unit, while processes of no test are refused" do
+    setup %{scratch: scratch, scratch_opts: scratch_opts} do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      sync = Application.fetch_env!(:hologram, :sync)
+      Application.put_env(:hologram, :sync, Keyword.put(sync, :pool_size, 0))
+
+      on_exit(fn ->
+        Application.put_env(:hologram, :sync, sync)
+        :persistent_term.erase({FinalSeq, :published})
+      end)
+
+      instance = %{Instance.new(scratch_opts[:database]) | id: nil}
+
+      [unit: start_unit!(scratch, instance)]
+    end
+
+    test "reads the log, and publishes its place", %{unit: unit} do
+      await_listening(unit)
+      write(unit, "x")
+
+      wait_until(fn -> within(unit, &FinalSeq.published/0) > 0 end)
+    end
+
+    test "runs jobs", %{unit: unit} do
+      job = within(unit, fn -> Job.create!(Module3, [outcome: :create_row], trust: true) end)
+
+      wait_until(fn ->
+        within(unit, fn -> EntityOperations.get(Module3, job.id).status end) == :done
+      end)
+
+      assert within(unit, &created_by_job/0) == 1
+    end
+
+    test "refuses a process that belongs to no test" do
+      assert_raise MisuseError, ~r/belongs to no test/, fn -> Connection.query("SELECT 1", []) end
+    end
+  end
+
+  describe "init/1, while the store runs" do
+    test "has the process print through the instance's relay" do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+      relay = Store.start_relay(instance)
+
+      init(instance)
+
+      assert Process.group_leader() == relay
+    end
+
+    test "leaves the process's group leader when the instance has no relay" do
+      start_supervised!(Store)
+      group_leader = Process.group_leader()
+
+      init(Instance.new("my_db"))
+
+      assert Process.group_leader() == group_leader
+    end
+  end
+
   describe "start_link/1" do
     setup %{scratch: scratch, scratch_opts: scratch_opts} do
       start_supervised!(Store)
@@ -64,8 +151,8 @@ defmodule Hologram.DB.Instance.SupervisorTest do
       other = start_scratch_database!()
 
       [
-        first: start_unit!(scratch, scratch_opts),
-        second: start_unit!(other.scratch, other.scratch_opts)
+        first: start_unit!(scratch, Instance.new(scratch_opts[:database])),
+        second: start_unit!(other.scratch, Instance.new(other.scratch_opts[:database]))
       ]
     end
 
@@ -204,10 +291,8 @@ defmodule Hologram.DB.Instance.SupervisorTest do
     count
   end
 
-  defp start_unit!(scratch, scratch_opts) do
+  defp start_unit!(scratch, instance) do
     route(scratch, fn -> SchemaReconciler.reconcile(DB.reconciliation_context()) end)
-
-    instance = Instance.new(scratch_opts[:database])
 
     start_supervised!(
       Supervisor.child_spec({Instance.Supervisor, instance: instance}, id: instance.id)

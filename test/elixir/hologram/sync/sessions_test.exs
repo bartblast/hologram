@@ -7,6 +7,7 @@ defmodule Hologram.Sync.SessionsTest do
 
   alias Hologram.DB.Instance
   alias Hologram.DB.Instance.Store
+  alias Hologram.MisuseError
 
   @user_id "02y1zRviSAYGVwSyzxs4q7"
 
@@ -131,6 +132,12 @@ defmodule Hologram.Sync.SessionsTest do
 
       assert {:messages, [{:cut, :why}]} = Process.info(of_instance, :messages)
       assert {:messages, []} = Process.info(of_default, :messages)
+    end
+
+    test "raises in a process of no test while such processes are refused" do
+      Store.refuse_unowned()
+
+      assert_raise MisuseError, ~r/belongs to no test/, fn -> list() end
     end
   end
 

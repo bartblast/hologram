@@ -38,7 +38,7 @@ defmodule Hologram.Sync.Gate do
   process's instance. A process asks once, and leaves with `leave/1`.
   """
   @spec ask(GenServer.server()) :: reference
-  def ask(gate \\ Instance.current().gate) do
+  def ask(gate \\ Instance.current!().gate) do
     ref = watch(gate)
 
     GenServer.cast(gate, {:ask, self()})
@@ -60,7 +60,7 @@ defmodule Hologram.Sync.Gate do
   the one of the calling process's instance.
   """
   @spec leave(GenServer.server()) :: :ok
-  def leave(gate \\ Instance.current().gate) do
+  def leave(gate \\ Instance.current!().gate) do
     GenServer.cast(gate, {:leave, self()})
   end
 

@@ -5,14 +5,79 @@ defmodule Hologram.DB.Instance.Store do
   # named in, and a table of what is known of each one. While it runs, a flag kept as a persistent
   # term has every process look for an instance of its own. Nothing else starts it, so anywhere but
   # in a test run the look costs one read of a term that isn't there.
+  #
+  # An instance is leased to one test. Once the lease has ended, the table still says which processes
+  # were the test's, so one left running is told its test has ended. What other processes were given
+  # of the instance, by sharing it or letting them use it, ends with the lease.
 
   use GenServer
+
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Relay
+
+  @refusing_key {__MODULE__, :refusing?}
 
   @registry Hologram.DB.InstanceRegistry
 
   @running_key {__MODULE__, :running?}
 
   @table __MODULE__
+
+  @doc """
+  Lets the given process use the given instance until its lease ends. Returns :ok, also when it was
+  let use it already, `{:error, :taken}` when another instance whose lease hasn't ended has the
+  process, or `{:error, :ended}` when the given instance's lease has ended.
+
+  An instance put in the process goes before it (see `Hologram.DB.Instance`).
+  """
+  @spec allow(pid, Instance.t()) :: :ok | {:error, :ended | :taken}
+  def allow(pid, %Instance{id: id} = instance) do
+    entry = {{:allowed, pid}, id, instance}
+
+    if :ets.insert_new(@table, entry) do
+      # Looked at after the insert: a lease ending meanwhile either removes the entry or shows here.
+      if ended?(id) do
+        :ets.delete_object(@table, entry)
+
+        {:error, :ended}
+      else
+        :ok
+      end
+    else
+      allow_taken(pid, instance)
+    end
+  end
+
+  @doc """
+  Returns the instance `allow/2` let the given process use, or nil when none did or `end_lease/1` has
+  freed it.
+  """
+  @spec allowed(pid) :: Instance.t() | nil
+  def allowed(pid) do
+    case :ets.lookup(@table, {:allowed, pid}) do
+      [{_key, _id, instance}] -> instance
+      [] -> nil
+    end
+  end
+
+  @doc """
+  Ends the lease of the given instance: it's shared with no process and no process is let use it any
+  more, and every process of its test is told the test has ended.
+  """
+  @spec end_lease(Instance.t()) :: :ok
+  def end_lease(%Instance{id: id}) do
+    :ets.match_delete(@table, {:shared, id, :_})
+    :ets.insert(@table, {{:ended, id}})
+    :ets.match_delete(@table, {{:allowed, :_}, id, :_})
+
+    :ok
+  end
+
+  @doc """
+  Returns whether the lease of the instance with the given id has ended.
+  """
+  @spec ended?(String.t()) :: boolean
+  def ended?(instance_id), do: :ets.member(@table, {:ended, instance_id})
 
   @doc """
   Returns what `put_final_seq/2` put last for the instance with the given id, or nil when it put
@@ -22,6 +87,18 @@ defmodule Hologram.DB.Instance.Store do
   def final_seq(instance_id) do
     case :ets.lookup(@table, {:final_seq, instance_id}) do
       [{_key, published}] -> published
+      [] -> nil
+    end
+  end
+
+  @doc """
+  Returns the instance leased to the given process, also once its lease or the process has ended, or
+  nil when none was.
+  """
+  @spec owned(pid) :: Instance.t() | nil
+  def owned(pid) do
+    case :ets.lookup(@table, {:owner, pid}) do
+      [{_key, instance}] -> instance
       [] -> nil
     end
   end
@@ -38,6 +115,39 @@ defmodule Hologram.DB.Instance.Store do
   end
 
   @doc """
+  Records that the given instance is leased to the given process.
+  """
+  @spec put_owner(pid, Instance.t()) :: :ok
+  def put_owner(pid, %Instance{} = instance) do
+    :ets.insert(@table, {{:owner, pid}, instance})
+
+    :ok
+  end
+
+  @doc """
+  Shares the given instance, until its lease ends, with every process that has none.
+  """
+  @spec put_shared(Instance.t()) :: :ok
+  def put_shared(%Instance{id: id} = instance) do
+    :ets.insert(@table, {:shared, id, instance})
+
+    :ok
+  end
+
+  @doc """
+  Has a process that has no instance refused the data layer (see `Hologram.DB.Instance.current!/0`)
+  until the store stops.
+  """
+  @spec refuse_unowned() :: :ok
+  def refuse_unowned, do: :persistent_term.put(@refusing_key, true)
+
+  @doc """
+  Returns whether a process that has no instance is refused the data layer.
+  """
+  @spec refusing?() :: boolean
+  def refusing?, do: :persistent_term.get(@refusing_key, false)
+
+  @doc """
   Returns the name of the registry the processes of instances are named in (see
   `Hologram.DB.Instance.new/1`).
   """
@@ -45,10 +155,45 @@ defmodule Hologram.DB.Instance.Store do
   def registry, do: @registry
 
   @doc """
+  Returns the relay of the instance with the given id (see `Hologram.DB.Instance.Relay`), or nil when
+  none was started.
+  """
+  @spec relay(String.t()) :: pid | nil
+  def relay(instance_id) do
+    case :ets.lookup(@table, {:relay, instance_id}) do
+      [{_key, relay}] -> relay
+      [] -> nil
+    end
+  end
+
+  @doc """
+  Returns the instance whose relay the given process is, also once its lease has ended, or nil when
+  it's none's.
+  """
+  @spec relayed(pid) :: Instance.t() | nil
+  def relayed(pid) do
+    case :ets.lookup(@table, {:relayed, pid}) do
+      [{_key, instance}] -> instance
+      [] -> nil
+    end
+  end
+
+  @doc """
   Returns whether the store runs, which is what has a process look for an instance of its own.
   """
   @spec running?() :: boolean
   def running?, do: :persistent_term.get(@running_key, false)
+
+  @doc """
+  Returns the instance shared with every process that has none, or nil when none is.
+  """
+  @spec shared() :: Instance.t() | nil
+  def shared do
+    case :ets.lookup(@table, :shared) do
+      [{_key, _id, instance}] -> instance
+      [] -> nil
+    end
+  end
 
   @doc """
   Starts the store.
@@ -58,6 +203,16 @@ defmodule Hologram.DB.Instance.Store do
     GenServer.start_link(__MODULE__, nil, name: __MODULE__)
   end
 
+  @doc """
+  Starts the relay of the given instance (see `Hologram.DB.Instance.Relay`) and returns it. It passes
+  on to the calling process's group leader, and runs until the store ends, so that what a process
+  left from the test prints still comes out. An instance has one.
+  """
+  @spec start_relay(Instance.t()) :: pid
+  def start_relay(%Instance{} = instance) do
+    GenServer.call(__MODULE__, {:start_relay, instance, Process.group_leader()})
+  end
+
   # Trapping exits is what has terminate/2 run when the store is stopped by its supervisor.
   @impl GenServer
   def init(nil) do
@@ -65,10 +220,22 @@ defmodule Hologram.DB.Instance.Store do
 
     registry = start_registry()
 
+    # A store that was killed erased nothing.
+    :persistent_term.erase(@refusing_key)
+
     :ets.new(@table, [:named_table, :public, read_concurrency: true])
     :persistent_term.put(@running_key, true)
 
     {:ok, registry}
+  end
+
+  @impl GenServer
+  def handle_call({:start_relay, instance, group_leader}, _from, registry) do
+    relay = Relay.start(group_leader, self())
+
+    :ets.insert(@table, [{{:relay, instance.id}, relay}, {{:relayed, relay}, instance}])
+
+    {:reply, relay, registry}
   end
 
   @impl GenServer
@@ -85,6 +252,27 @@ defmodule Hologram.DB.Instance.Store do
     if Process.alive?(registry), do: Supervisor.stop(registry)
   after
     :persistent_term.erase(@running_key)
+    :persistent_term.erase(@refusing_key)
+  end
+
+  # The entry there may be gone by now, or be one a lease that has just ended is about to remove.
+  defp allow_taken(pid, %Instance{id: id} = instance) do
+    case :ets.lookup(@table, {:allowed, pid}) do
+      [{_key, ^id, _instance}] ->
+        :ok
+
+      [{_key, other_id, _other} = entry] ->
+        if ended?(other_id) do
+          :ets.delete_object(@table, entry)
+
+          allow(pid, instance)
+        else
+          {:error, :taken}
+        end
+
+      [] ->
+        allow(pid, instance)
+    end
   end
 
   # A store that was killed ran no terminate/2, so its registry may still be going down.

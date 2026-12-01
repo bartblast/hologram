@@ -1,5 +1,7 @@
 defmodule Hologram.DB.ConnectionTest do
-  use Hologram.Test.BasicCase, async: true
+  # async: false - the store is one for the whole VM, and a process of another test using the data
+  # layer just as it stops would find its table gone.
+  use Hologram.Test.BasicCase, async: false
 
   import Hologram.DB.Connection
 
@@ -227,7 +229,6 @@ defmodule Hologram.DB.ConnectionTest do
       name
     end
 
-    # The store is one for the whole VM, and the only other modules starting it aren't async.
     setup do
       start_supervised!(Store)
       instance = Instance.new("my_db")
@@ -289,12 +290,36 @@ defmodule Hologram.DB.ConnectionTest do
       assert result == :exited
     end
 
-    test "leaves a process with no instance put on the default pool" do
+    test "runs a statement of a process it starts on its pool" do
       name =
         fn -> application_name() end
         |> Task.async()
         |> Task.await()
 
+      assert name == "my_instance"
+    end
+
+    # What started it has ended, so nothing leads from it to the test.
+    test "leaves a process that has no instance on the default pool" do
+      test_pid = self()
+
+      {starter, ref} =
+        spawn_monitor(fn ->
+          orphan =
+            spawn(fn ->
+              receive do
+                :go -> send(test_pid, {:name, application_name()})
+              end
+            end)
+
+          send(test_pid, {:orphan, orphan})
+        end)
+
+      assert_receive {:DOWN, ^ref, :process, ^starter, :normal}
+      assert_receive {:orphan, orphan}
+      send(orphan, :go)
+
+      assert_receive {:name, name}, 5_000
       refute name == "my_instance"
     end
   end
