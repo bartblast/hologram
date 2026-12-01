@@ -2,6 +2,10 @@ defmodule HologramFeatureTests.MiddlewareTest do
   use HologramFeatureTests.TestCase, async: true
 
   alias HologramFeatureTests.Middleware.Page1
+  alias HologramFeatureTests.Middleware.Page13
+  alias HologramFeatureTests.Middleware.Page14
+  alias HologramFeatureTests.Middleware.Page15
+  alias HologramFeatureTests.Middleware.Page16
   alias HologramFeatureTests.Middleware.Page3
   alias HologramFeatureTests.Middleware.Page5
   alias HologramFeatureTests.Middleware.Page6
@@ -111,6 +115,57 @@ defmodule HologramFeatureTests.MiddlewareTest do
       |> visit(Page6)
       |> click(css("button[id='run_command']"))
       |> assert_text(css("#result"), "shared middleware ran / inline middleware")
+    end
+  end
+
+  describe "params in page middleware" do
+    # Visit by explicit path: a redirect mounts a different page, so the page-module
+    # form of visit would wait for this page to mount (it never does) until it times out.
+    feature "redirects by route params on a full page load", %{session: session} do
+      session
+      |> visit("/middleware/12/1/load_redirect")
+      |> assert_page(Page13, a: 1, b: "load_redirect")
+      |> assert_text(css("#result"), inspect(%{a: 1, b: "load_redirect"}))
+    end
+
+    feature "redirects by route params on navigation", %{session: session} do
+      session
+      |> visit(Page14)
+      |> assert_text(css("#result"), "navigation origin")
+      |> click(link("Redirecting link"))
+      |> assert_page(Page13, a: 2, b: "link_redirect")
+      |> assert_text(css("#result"), inspect(%{a: 2, b: "link_redirect"}))
+    end
+
+    feature "passes cast route params to the page on a full page load", %{session: session} do
+      session
+      |> visit(Page15, a: 3, b: "load_stash")
+      |> assert_text(css("#result"), inspect(%{a: 3, b: "load_stash"}))
+    end
+
+    feature "passes cast route params to the page on navigation", %{session: session} do
+      session
+      |> visit(Page14)
+      |> assert_text(css("#result"), "navigation origin")
+      |> click(link("Rendered link"))
+      |> assert_page(Page15, a: 4, b: "link_stash")
+      |> assert_text(css("#result"), inspect(%{a: 4, b: "link_stash"}))
+    end
+  end
+
+  describe "params in command middleware" do
+    feature "reads the params of a page command", %{session: session} do
+      session
+      |> visit(Page16)
+      |> click(css("#run_page_command"))
+      |> assert_text(css("#page_result"), inspect("page_command"))
+    end
+
+    feature "reads the params of a component command", %{session: session} do
+      session
+      |> visit(Page16)
+      |> click(css("#run_component_command"))
+      |> assert_text(css("#component_result"), inspect("component_command"))
     end
   end
 

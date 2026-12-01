@@ -360,6 +360,7 @@ defmodule Hologram.Controller do
       Server.from(conn)
       | cid: target,
         instance_id: instance_id,
+        params: params,
         subscriptions: target_subscriptions
     }
 
@@ -958,7 +959,8 @@ defmodule Hologram.Controller do
     server_struct = %{
       Server.from(conn)
       | cid: "page",
-        instance_id: renderer_opts[:instance_id]
+        instance_id: renderer_opts[:instance_id],
+        params: params
     }
 
     middleware_server_struct =
