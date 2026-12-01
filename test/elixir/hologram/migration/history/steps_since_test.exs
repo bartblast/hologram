@@ -34,9 +34,9 @@ defmodule Hologram.Migration.History.StepsSinceTest do
 
     at_point = Model.fold(Model.empty(), @create)
 
-    assert {:ok, [{@rename, ^at_point, _renamed}]} = History.steps_since("h1")
+    assert {:ok, [{@rename, ^at_point, _renamed, _chunk_model}]} = History.steps_since("h1")
 
-    assert {:ok, ^at_point, [@rename]} =
+    assert {:ok, ^at_point, [[@rename]]} =
              :persistent_term.get({History, :point, Model.hash(), ["20260101000000"]})
   end
 
