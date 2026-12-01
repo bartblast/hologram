@@ -1609,11 +1609,12 @@ describe("Durability", () => {
           .stub(globalThis.indexedDB, "databases")
           .value(undefined);
 
-        const first = await listedNames();
-        const second = await listedNames();
-        listing.restore();
-
-        assert.deepStrictEqual([first, second], [[], []]);
+        try {
+          assert.deepStrictEqual(await listedNames(), []);
+          assert.deepStrictEqual(await listedNames(), []);
+        } finally {
+          listing.restore();
+        }
 
         const lines = Logger.getLogs()
           .split("\n")
@@ -1630,10 +1631,11 @@ describe("Durability", () => {
           .stub(globalThis.indexedDB, "databases")
           .rejects(new DOMException("denied", "SecurityError"));
 
-        const listed = await listedNames();
-        listing.restore();
-
-        assert.deepStrictEqual(listed, []);
+        try {
+          assert.deepStrictEqual(await listedNames(), []);
+        } finally {
+          listing.restore();
+        }
       });
 
       it("closes the connections it opened", async () => {
