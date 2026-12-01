@@ -6,15 +6,28 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
   import ExUnit.CaptureLog
   import Hologram.Test.DatabaseBootstrap
 
+  alias Hologram.Auth
+  alias Hologram.Auth.RoleGrant
   alias Hologram.DB
   alias Hologram.DB.Config
+  alias Hologram.DB.Connection, as: Gateway
+  alias Hologram.DB.EntityOperations
   alias Hologram.DB.Listener
   alias Hologram.DB.Mapper
   alias Hologram.DB.Oplog
   alias Hologram.DB.SchemaReconciler
+  alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Job
+  alias Hologram.Mutation.Record
   alias Hologram.Test.DatabaseBootstrap
   alias Hologram.Test.DatabaseBootstrap.Connection
+  alias Hologram.Test.Fixtures.Entity.Module14
+  alias Hologram.Test.Fixtures.Entity.Module2
+  alias Hologram.Test.Fixtures.Entity.Module37
+  alias Hologram.Test.Fixtures.Entity.Module38
+  alias Hologram.Test.Fixtures.Job.Module1
+  alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.TLSProxy
 
   @claim %{
@@ -206,6 +219,37 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
     end
   end
 
+  # The suite's helper ran the bootstrap, so the record of it is put back for the tests after.
+  defp restore_ran(_context) do
+    ran_key = {DatabaseBootstrap, :ran}
+    original_ran = :persistent_term.get(ran_key, nil)
+
+    on_exit(fn ->
+      if original_ran do
+        :persistent_term.put(ran_key, original_ran)
+      else
+        :persistent_term.erase(ran_key)
+      end
+    end)
+
+    %{ran_key: ran_key}
+  end
+
+  # How many rows each table of the routed database has, by the table's name with its schema.
+  defp row_counts do
+    statement = """
+    SELECT "schemaname", "tablename" FROM pg_catalog.pg_tables
+    WHERE "schemaname" IN ('hologram_data', 'hologram_system')
+    """
+
+    Map.new(Gateway.query!(statement).rows, fn [schema, table] ->
+      count_statement = ~s|SELECT count(*) FROM "#{schema}"."#{table}"|
+      [[count]] = Gateway.query!(count_statement).rows
+
+      {"#{schema}.#{table}", count}
+    end)
+  end
+
   # Runs the bootstrap and drops the databases it created when the test exits.
   defp run_and_drop!(scratch_opts, extra_databases \\ []) do
     run_databases = run!(extra_databases)
@@ -304,6 +348,18 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
     spawn_link(fn -> accept_connections(listen_socket, upstream_opts, delay_ms, test_pid) end)
 
     port
+  end
+
+  describe "connection_opts/2" do
+    test "names the database, and waits for a slow server" do
+      database_opts = Config.resolve!([database: "my_db", port: 6543], :test)
+      opts = connection_opts(database_opts, "other_db")
+
+      assert opts[:database] == "other_db"
+      assert opts[:port] == database_opts[:port]
+      assert opts[:handshake_timeout] == :infinity
+      assert opts[:ping_timeout] == :infinity
+    end
   end
 
   describe "create_slot!/4" do
@@ -418,6 +474,176 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
       end)
 
       refute database_exists?(scratch, template)
+    end
+  end
+
+  describe "empty_slot!/1" do
+    setup %{scratch_opts: scratch_opts} do
+      base = scratch_opts[:database]
+      template = template_database_name(base, "0123abcd")
+      slot = slot_database_name(base, "0123abcd", 1)
+      {maintenance_pid, database_opts} = start_maintenance()
+
+      drop_database_on_exit(scratch_opts, template)
+      drop_database_on_exit(scratch_opts, slot)
+
+      create_template!(maintenance_pid, database_opts, template, base)
+
+      %{
+        hold_pid: create_slot!(maintenance_pid, database_opts, slot, template),
+        slot: slot
+      }
+    end
+
+    test "deletes every row, whatever keys restrict it, and the log", %{
+      hold_pid: hold_pid,
+      scratch_opts: scratch_opts,
+      slot: slot
+    } do
+      initial_counts = in_database(scratch_opts, slot, &row_counts/0)
+
+      in_database(scratch_opts, slot, fn ->
+        user =
+          %{email: "user@example.com"}
+          |> Module14.new()
+          |> DB.create!()
+
+        channel =
+          %{name: "general"}
+          |> Module37.new()
+          |> DB.create!()
+
+        # A to-one key, and the two keys of a join table.
+        %{channel_id: channel.id, pinned: false}
+        |> Module38.new()
+        |> DB.create!()
+
+        member =
+          %{c: "x"}
+          |> Module2.new()
+          |> DB.create!()
+
+        :ok = EntityOperations.add_relationship(Module37, channel.id, :members, member.id)
+
+        project = DB.create!(PolicyModule1.new())
+        Auth.grant_role(user, :viewer, project, trust: true)
+
+        Job.create!(Module1, [], trust: true)
+
+        Gateway.transaction(fn ->
+          Record.claim!("replica_1", 1, Entity.generate_id(), nil, "model_1")
+        end)
+      end)
+
+      filled = in_database(scratch_opts, slot, &row_counts/0)
+
+      filled_tables =
+        for {table, count} <- filled, count > Map.fetch!(initial_counts, table), do: table
+
+      data_tables = [
+        "hologram_data.#{Mapper.table_name(RoleGrant)}",
+        "hologram_data.#{Mapper.table_name(Module1)}",
+        "hologram_data.#{Mapper.table_name(Module14)}",
+        "hologram_data.#{Mapper.table_name(Module2)}",
+        "hologram_data.#{Mapper.table_name(Module37)}",
+        "hologram_data.#{hd(Mapper.join_tables(Module37)).name}",
+        "hologram_data.#{Mapper.table_name(Module38)}",
+        "hologram_data.#{Mapper.table_name(PolicyModule1)}"
+      ]
+
+      assert Enum.sort(filled_tables) ==
+               Enum.sort(["hologram_system.mutation", "hologram_system.oplog" | data_tables])
+
+      assert empty_slot!(hold_pid) == :ok
+
+      assert in_database(scratch_opts, slot, &row_counts/0) == initial_counts
+    end
+
+    test "gives the database a log of its own again", %{
+      hold_pid: hold_pid,
+      scratch_opts: scratch_opts,
+      slot: slot
+    } do
+      log_id = in_database(scratch_opts, slot, &Oplog.log_id/0)
+
+      empty_slot!(hold_pid)
+
+      new_log_id = in_database(scratch_opts, slot, &Oplog.log_id/0)
+
+      assert new_log_id
+      assert new_log_id != log_id
+    end
+
+    test "leaves the schema and its record alone", %{
+      hold_pid: hold_pid,
+      scratch_opts: scratch_opts,
+      slot: slot
+    } do
+      empty_slot!(hold_pid)
+
+      in_database(scratch_opts, slot, fn ->
+        context = DB.reconciliation_context()
+
+        assert %{ops: [], status: :managed} = SchemaReconciler.reconcile(context)
+      end)
+    end
+
+    test "ends the other sessions, an open transaction with them", %{
+      hold_pid: hold_pid,
+      scratch: scratch,
+      scratch_opts: scratch_opts,
+      slot: slot
+    } do
+      test_pid = self()
+
+      capture_log(fn ->
+        leftover =
+          spawn(fn ->
+            {:ok, connection} =
+              scratch_opts
+              |> Keyword.put(:database, slot)
+              |> Postgrex.start_link()
+
+            Postgrex.transaction(connection, fn conn ->
+              Postgrex.query!(conn, ~s(LOCK TABLE "hologram_system"."oplog"), [])
+              send(test_pid, :locked)
+              Process.sleep(:infinity)
+            end)
+          end)
+
+        assert_receive :locked, 5_000
+
+        empty_slot!(hold_pid)
+
+        Process.exit(leftover, :shutdown)
+      end)
+
+      wait_until(fn -> session_count(scratch, slot) == 1 end)
+    end
+
+    test "empties a database that has no rows", %{hold_pid: hold_pid} do
+      assert empty_slot!(hold_pid) == :ok
+      assert empty_slot!(hold_pid) == :ok
+    end
+  end
+
+  describe "run/0" do
+    setup :restore_ran
+
+    test "returns nil when the bootstrap hasn't run", %{ran_key: ran_key} do
+      :persistent_term.erase(ran_key)
+
+      assert run() == nil
+    end
+
+    test "returns the configured database, the run's one and the run's id", %{
+      scratch_opts: scratch_opts
+    } do
+      database = scratch_opts[:database]
+      %{^database => run_database} = run_and_drop!(scratch_opts)
+
+      assert %{database: ^database, run_database: ^run_database, run_id: run_id} = run()
+      assert run_database == run_database_name(database, run_id)
     end
   end
 
@@ -872,21 +1098,7 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
   end
 
   describe "run_once!/0" do
-    # The suite's helper ran the bootstrap, so the record of it is put back for the tests after.
-    setup do
-      ran_key = {DatabaseBootstrap, :ran}
-      original_ran = :persistent_term.get(ran_key, nil)
-
-      on_exit(fn ->
-        if original_ran do
-          :persistent_term.put(ran_key, original_ran)
-        else
-          :persistent_term.erase(ran_key)
-        end
-      end)
-
-      %{ran_key: ran_key}
-    end
+    setup :restore_ran
 
     test "creates the run's database when the app declares entities and this VM has none yet",
          %{ran_key: ran_key, scratch: scratch, scratch_opts: scratch_opts} do

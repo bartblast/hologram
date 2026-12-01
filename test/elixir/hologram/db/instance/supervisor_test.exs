@@ -59,6 +59,12 @@ defmodule Hologram.DB.Instance.SupervisorTest do
     end
   end
 
+  describe "pool_size/0" do
+    test "returns the size of a unit's pool" do
+      assert pool_size() == 4
+    end
+  end
+
   describe "a unit of an instance with a relay" do
     test "has the processes of its sync and its jobs print through it", %{
       scratch: scratch,

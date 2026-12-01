@@ -118,6 +118,7 @@ defmodule Hologram.DB.Instance.StoreTest do
       end_lease(instance)
 
       assert owned(self()) == instance
+      assert leased(instance.id) == instance
       assert relayed(relay) == instance
       assert Process.alive?(relay)
     end
@@ -143,6 +144,16 @@ defmodule Hologram.DB.Instance.StoreTest do
       put_final_seq("a", {:atomics.new(1, signed: true), "log"})
 
       assert final_seq("b") == nil
+    end
+  end
+
+  describe "leased/1" do
+    test "returns nil for an instance that wasn't leased" do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+      put_shared(instance)
+
+      assert leased(instance.id) == nil
     end
   end
 
@@ -185,6 +196,7 @@ defmodule Hologram.DB.Instance.StoreTest do
 
       assert put_owner(self(), instance) == :ok
       assert owned(self()) == instance
+      assert leased(instance.id) == instance
     end
   end
 
@@ -319,6 +331,18 @@ defmodule Hologram.DB.Instance.StoreTest do
       assert StringIO.flush(group_leader) == "written"
     end
 
+    test "has the relay pass on to the given group leader" do
+      start_supervised!(Store)
+      {:ok, group_leader} = StringIO.open("")
+
+      "my_db"
+      |> Instance.new()
+      |> start_relay(group_leader)
+      |> IO.write("written")
+
+      assert StringIO.flush(group_leader) == "written"
+    end
+
     test "has the relay run until the store stops" do
       start_supervised!(Store)
       relay = start_relay(Instance.new("my_db"))
@@ -327,6 +351,22 @@ defmodule Hologram.DB.Instance.StoreTest do
       stop_supervised!(Store)
 
       assert_receive {:DOWN, ^ref, :process, ^relay, :normal}
+    end
+  end
+
+  describe "unshare/1" do
+    test "ends the sharing of the instance only, and leaves its lease" do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+      put_shared(instance)
+
+      unshare(Instance.new("my_db"))
+
+      assert shared() == instance
+
+      assert unshare(instance) == :ok
+      assert shared() == nil
+      refute ended?(instance.id)
     end
   end
 end

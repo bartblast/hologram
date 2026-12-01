@@ -28,6 +28,12 @@ defmodule Hologram.DB.Instance.Supervisor do
   @pool_size 4
 
   @doc """
+  Returns how many connections the pool of a unit has.
+  """
+  @spec pool_size() :: pos_integer
+  def pool_size, do: @pool_size
+
+  @doc """
   Starts the unit of the instance given as `:instance`, which is required.
   """
   @spec start_link(keyword) :: Supervisor.on_start()

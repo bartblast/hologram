@@ -582,6 +582,15 @@ defmodule Hologram.RealtimeTest do
     assert session_announce_topic(42) == "hologram:announce:session:42"
   end
 
+  describe "streams_topic/1" do
+    test "has the instance's id" do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+
+      assert streams_topic(instance) == "hologram:streams:#{instance.id}"
+    end
+  end
+
   describe "subscribe/3" do
     test "publishes the grant on the instance announce topic" do
       topic = instance_announce_topic("instance-1")

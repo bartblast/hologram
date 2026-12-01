@@ -65,8 +65,8 @@ defmodule Hologram.DB.Instance.Store do
   more, and every process of its test is told the test has ended.
   """
   @spec end_lease(Instance.t()) :: :ok
-  def end_lease(%Instance{id: id}) do
-    :ets.match_delete(@table, {:shared, id, :_})
+  def end_lease(%Instance{id: id} = instance) do
+    unshare(instance)
     :ets.insert(@table, {{:ended, id}})
     :ets.match_delete(@table, {{:allowed, :_}, id, :_})
 
@@ -87,6 +87,18 @@ defmodule Hologram.DB.Instance.Store do
   def final_seq(instance_id) do
     case :ets.lookup(@table, {:final_seq, instance_id}) do
       [{_key, published}] -> published
+      [] -> nil
+    end
+  end
+
+  @doc """
+  Returns the instance with the given id when it was leased to a process, also once its lease has
+  ended, or nil when none was.
+  """
+  @spec leased(String.t()) :: Instance.t() | nil
+  def leased(instance_id) do
+    case :ets.lookup(@table, {:leased, instance_id}) do
+      [{_key, instance}] -> instance
       [] -> nil
     end
   end
@@ -119,13 +131,14 @@ defmodule Hologram.DB.Instance.Store do
   """
   @spec put_owner(pid, Instance.t()) :: :ok
   def put_owner(pid, %Instance{} = instance) do
-    :ets.insert(@table, {{:owner, pid}, instance})
+    :ets.insert(@table, [{{:leased, instance.id}, instance}, {{:owner, pid}, instance}])
 
     :ok
   end
 
   @doc """
-  Shares the given instance, until its lease ends, with every process that has none.
+  Shares the given instance with every process that has none, until `unshare/1` or the end of its
+  lease.
   """
   @spec put_shared(Instance.t()) :: :ok
   def put_shared(%Instance{id: id} = instance) do
@@ -205,12 +218,22 @@ defmodule Hologram.DB.Instance.Store do
 
   @doc """
   Starts the relay of the given instance (see `Hologram.DB.Instance.Relay`) and returns it. It passes
-  on to the calling process's group leader, and runs until the store ends, so that what a process
-  left from the test prints still comes out. An instance has one.
+  on to the given group leader, by default the calling process's, and runs until the store ends, so
+  that what a process left from the test prints still comes out. An instance has one.
   """
-  @spec start_relay(Instance.t()) :: pid
-  def start_relay(%Instance{} = instance) do
-    GenServer.call(__MODULE__, {:start_relay, instance, Process.group_leader()})
+  @spec start_relay(Instance.t(), pid) :: pid
+  def start_relay(%Instance{} = instance, group_leader \\ Process.group_leader()) do
+    GenServer.call(__MODULE__, {:start_relay, instance, group_leader})
+  end
+
+  @doc """
+  Ends the sharing of the given instance. A shared instance other than it stays shared.
+  """
+  @spec unshare(Instance.t()) :: :ok
+  def unshare(%Instance{id: id}) do
+    :ets.match_delete(@table, {:shared, id, :_})
+
+    :ok
   end
 
   # Trapping exits is what has terminate/2 run when the store is stopped by its supervisor.

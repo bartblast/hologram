@@ -2737,5 +2737,22 @@ defmodule Hologram.Realtime.SSETest do
       refute_receive :hi_session
       refute_receive :hi_user
     end
+
+    test "has the connection told when the lease of its database ends" do
+      start_supervised!(Store)
+      own = Instance.new("my_db_1")
+      other = Instance.new("my_db_2")
+      Instance.put_current(own)
+
+      %{hologram_session_id: "test-session-#{:erlang.unique_integer([:positive])}"}
+      |> conn_with_instance_id()
+      |> subscribe_to_announce_topics()
+
+      Phoenix.PubSub.broadcast(Hologram.PubSub, Realtime.streams_topic(own), :hi_own)
+      Phoenix.PubSub.broadcast(Hologram.PubSub, Realtime.streams_topic(other), :hi_other)
+
+      assert_receive :hi_own
+      refute_receive :hi_other
+    end
   end
 end

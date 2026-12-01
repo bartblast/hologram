@@ -19,6 +19,13 @@ defmodule Hologram.Test.DatabaseBootstrap do
 
   @ran_key {__MODULE__, :ran}
 
+  # How long the sessions of a database being emptied may take to end once told to. A session ends
+  # well within it unless the server is stuck.
+  @sessions_end_ms 10_000
+
+  # How long to wait before asking again whether the sessions have ended.
+  @sessions_end_poll_ms 5
+
   # What a template's schema build sets its pool's queue by, which then waits about 3 minutes for the
   # pool to connect. With the default it's about 6 s, which a connect on a busy machine can take.
   @schema_queue_ms :timer.minutes(1)
@@ -27,6 +34,24 @@ defmodule Hologram.Test.DatabaseBootstrap do
   # connection stays open to a template, since one with a session can't be copied, so it's judged by
   # whether its run's database is still there.
   @template_mark_prefix "Hologram test template, dropped by a later test run once its run's database is gone: "
+
+  @doc """
+  Returns the connection options of a connection to the given database that waits for a slow server.
+  The caller passes the resolved database options.
+  """
+  @spec connection_opts(keyword, String.t()) :: keyword
+  # No handshake timeout: the handshake starts once the server accepted the TCP connection,
+  # and a server that is up either finishes it, however long its cold start takes, or closes
+  # the socket. The TCP connect itself keeps the driver's timeout. No ping timeout either, for the
+  # same reason: a ping left unanswered for the driver's 15 s would stop the connection, and
+  # through the link the whole run - the held connections live as long as it does, and the
+  # maintenance one sits idle while they connect. The pings themselves stay, since they keep the
+  # session from idling out on a server that sets idle_session_timeout.
+  def connection_opts(database_opts, database) do
+    database_opts
+    |> Config.postgrex_opts()
+    |> Keyword.merge(database: database, handshake_timeout: :infinity, ping_timeout: :infinity)
+  end
 
   @doc """
   Creates the given database through the given connection, empty and UTF8-encoded.
@@ -63,14 +88,7 @@ defmodule Hologram.Test.DatabaseBootstrap do
         "TEMPLATE #{Mapper.quote_identifier(template)}"
     )
 
-    hold_database!(maintenance_pid, database_opts, slot, fn connection_pid ->
-      quoted_schema = Mapper.quote_identifier(Mapper.system_schema())
-
-      Connection.query!(
-        connection_pid,
-        ~s(REFRESH MATERIALIZED VIEW #{quoted_schema}."database_copy")
-      )
-    end)
+    hold_database!(maintenance_pid, database_opts, slot, &refresh_copy!/1)
   end
 
   @doc """
@@ -103,6 +121,25 @@ defmodule Hologram.Test.DatabaseBootstrap do
   end
 
   @doc """
+  Empties the database the given connection reaches, made by create_slot!/4, and gives it a log of its
+  own again. Every other client's session of the database is ended first. The sequences go on counting.
+  """
+  @spec empty_slot!(pid) :: :ok
+  # One statement deletes the rows of every table, so a key that restricts deletes finds no row left
+  # that refers to a deleted one, and no privilege over the keys is needed. Deleted rather than
+  # truncated, since a table's file is then kept, and a test leaves few rows.
+  def empty_slot!(connection_pid) do
+    deadline = System.monotonic_time(:millisecond) + @sessions_end_ms
+    end_other_sessions!(connection_pid, deadline)
+
+    Connection.query!(connection_pid, empty_statement())
+
+    refresh_copy!(connection_pid)
+
+    :ok
+  end
+
+  @doc """
   Returns the comment a test database carries for a later run to drop it once nothing is
   connected to it.
 
@@ -112,6 +149,13 @@ defmodule Hologram.Test.DatabaseBootstrap do
   """
   @spec mark() :: String.t()
   def mark, do: @mark
+
+  @doc """
+  Returns the configured test database's name, the one of the run's database for it and the id of the
+  run, as run!/1 made them last in this VM, or nil when it hasn't run.
+  """
+  @spec run() :: %{database: String.t(), run_database: String.t(), run_id: String.t()} | nil
+  def run, do: :persistent_term.get(@ran_key, nil)
 
   @doc """
   Creates the databases of this test run, points the app at them and returns a map from each
@@ -195,13 +239,20 @@ defmodule Hologram.Test.DatabaseBootstrap do
     # The resolved discrete keys, without :url - a configured url would win over the run's
     # database name. :ssl among them, normalized, so every connection opened afterwards
     # reaches the server the way the bootstrap's did.
+    database = database_opts[:database]
+    run_database = run_databases[database]
+
     Application.put_env(
       :hologram,
       :database,
-      Keyword.put(database_opts, :database, run_databases[database_opts[:database]])
+      Keyword.put(database_opts, :database, run_database)
     )
 
-    :persistent_term.put(@ran_key, true)
+    :persistent_term.put(@ran_key, %{
+      database: database,
+      run_database: run_database,
+      run_id: run_id
+    })
 
     run_databases
   end
@@ -230,7 +281,7 @@ defmodule Hologram.Test.DatabaseBootstrap do
   """
   @spec run_once!() :: :ok
   def run_once! do
-    if Model.exists?() and not :persistent_term.get(@ran_key, false) do
+    if Model.exists?() and is_nil(run()) do
       refuse_outside_test!(
         "Hologram.Test.setup/0 gives an app with entities a database of its own for the test " <>
           "run, which it creates and points the database config at",
@@ -293,19 +344,6 @@ defmodule Hologram.Test.DatabaseBootstrap do
     end
   end
 
-  # No handshake timeout: the handshake starts once the server accepted the TCP connection,
-  # and a server that is up either finishes it, however long its cold start takes, or closes
-  # the socket. The TCP connect itself keeps the driver's timeout. No ping timeout either, for the
-  # same reason: a ping left unanswered for the driver's 15 s would stop the connection, and
-  # through the link the whole run - the held connections live as long as it does, and the
-  # maintenance one sits idle while they connect. The pings themselves stay, since they keep the
-  # session from idling out on a server that sets idle_session_timeout.
-  defp connection_opts(database_opts, database) do
-    database_opts
-    |> Config.postgrex_opts()
-    |> Keyword.merge(database: database, handshake_timeout: :infinity, ping_timeout: :infinity)
-  end
-
   # Raised in after, so what went wrong first is what the caller sees even when the drop fails.
   @spec drop_and_reraise!(pid, String.t(), :error | :exit | :throw, any, Exception.stacktrace()) ::
           no_return
@@ -343,6 +381,67 @@ defmodule Hologram.Test.DatabaseBootstrap do
         %Postgrex.Error{postgres: %{code: :object_in_use}} -> :ok
         _other -> reraise error, __STACKTRACE__
       end
+  end
+
+  # A data-modifying CTE per table that has rows, so the statement stays short whatever the model has.
+  # ONLY, because a table's children are tables of their own here. The system tables other than the
+  # log and the mutations describe the schema.
+  defp empty_statement do
+    system_schema = literal(Mapper.system_schema())
+
+    """
+    DO $hologram$
+    DECLARE
+      "deletes" text;
+      "filled" boolean;
+      "found_table" record;
+    BEGIN
+      FOR "found_table" IN
+        SELECT format('ONLY %I.%I', "n"."nspname", "c"."relname") AS "target", "c"."oid"
+        FROM pg_catalog.pg_class AS "c"
+        JOIN pg_catalog.pg_namespace AS "n" ON "n"."oid" = "c"."relnamespace"
+        WHERE "c"."relkind" = 'r' AND "c"."relpersistence" <> 't'
+          AND "n"."nspname" NOT IN ('pg_catalog', 'information_schema')
+          AND ("n"."nspname" <> #{system_schema} OR "c"."relname" IN ('oplog', 'mutation'))
+      LOOP
+        EXECUTE format('SELECT EXISTS (SELECT FROM %s)', "found_table"."target") INTO "filled";
+
+        IF "filled" THEN
+          "deletes" := concat_ws(', ', "deletes",
+            format('"t%s" AS (DELETE FROM %s)', "found_table"."oid", "found_table"."target"));
+        END IF;
+      END LOOP;
+
+      IF "deletes" IS NOT NULL THEN
+        EXECUTE 'WITH ' || "deletes" || ' SELECT 1';
+      END IF;
+    END
+    $hologram$
+    """
+  end
+
+  # Asked again until none is left, since a session told to end is gone only a moment later. A session
+  # of another role that this one may not end raises.
+  defp end_other_sessions!(connection_pid, deadline) do
+    statement = """
+    SELECT pg_catalog.pg_terminate_backend("pid")
+    FROM pg_catalog.pg_stat_activity
+    WHERE "datname" = current_database() AND "pid" <> pg_catalog.pg_backend_pid()
+      AND ("backend_type" = 'client backend'
+        OR ("backend_type" IS NULL AND "usesysid" IS NOT NULL))
+    """
+
+    cond do
+      Connection.query!(connection_pid, statement).rows == [] ->
+        :ok
+
+      System.monotonic_time(:millisecond) > deadline ->
+        raise "the other sessions of a test database didn't end"
+
+      true ->
+        Process.sleep(@sessions_end_poll_ms)
+        end_other_sessions!(connection_pid, deadline)
+    end
   end
 
   # Opens the connection that holds the database, runs the given function with it and marks the
@@ -461,6 +560,16 @@ defmodule Hologram.Test.DatabaseBootstrap do
 
     Override the connection settings with config :hologram, :database in config/test.exs.
     """)
+  end
+
+  # Gives the database a log of its own (see Hologram.DB.Oplog.log_id/0).
+  defp refresh_copy!(connection_pid) do
+    quoted_schema = Mapper.quote_identifier(Mapper.system_schema())
+
+    Connection.query!(
+      connection_pid,
+      ~s(REFRESH MATERIALIZED VIEW #{quoted_schema}."database_copy")
+    )
   end
 
   # The prod path this closes is one line in a release console: the :test atom passed to

@@ -181,6 +181,15 @@ defmodule Hologram.Realtime do
     "hologram:announce:session:#{session_id}"
   end
 
+  # Returns the framework-private PubSub topic of the streams of the given database
+  # instance, which its lease ending closes (see `Hologram.Test.Databases.Lease`).
+  # The default instance's streams have none, as it isn't leased.
+  @doc false
+  @spec streams_topic(Instance.t()) :: String.t()
+  def streams_topic(%Instance{id: id}) when is_binary(id) do
+    "hologram:streams:#{id}"
+  end
+
   @doc """
   Subscribes the connections identified by `identity` to a `{channel, cid}`
   binding.

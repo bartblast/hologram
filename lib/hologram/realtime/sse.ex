@@ -6,6 +6,8 @@ defmodule Hologram.Realtime.SSE do
   alias Hologram.Assets.ChunkRegistry
   alias Hologram.Assets.PathRegistry, as: AssetPathRegistry
   alias Hologram.Component.Action
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
   alias Hologram.DB.QueryCache
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
@@ -1013,6 +1015,8 @@ defmodule Hologram.Realtime.SSE do
       Phoenix.PubSub.subscribe(Hologram.PubSub, user_topic)
     end
 
+    subscribe_to_lease_end(Instance.current())
+
     conn
   end
 
@@ -1438,6 +1442,17 @@ defmodule Hologram.Realtime.SSE do
     send(session, :sync_stop)
 
     :ok
+  end
+
+  # A stream of a database leased to a test ends with the lease, whether or not it syncs. Nothing is
+  # subscribed to anywhere but in a test run.
+  defp subscribe_to_lease_end(%Instance{id: nil}), do: :ok
+
+  # Looked at after the subscribing, as the lease may have ended before it.
+  defp subscribe_to_lease_end(instance) do
+    Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.streams_topic(instance))
+
+    if Store.ended?(instance.id), do: send(self(), {:close, :lease_ended})
   end
 
   # The client drops its rows at once only for `:identity`, since those were somebody else's. A new
