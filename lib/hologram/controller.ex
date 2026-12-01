@@ -32,6 +32,7 @@ defmodule Hologram.Controller do
   alias Hologram.Runtime.Session
   alias Hologram.Server
   alias Hologram.Server.Middleware
+  alias Hologram.Sync.Request, as: SyncRequest
   alias Hologram.Template.Renderer
   alias Phoenix.Controller
 
@@ -40,6 +41,11 @@ defmodule Hologram.Controller do
   The body_params should contain %{"_json" => [version, data]} directly.
   """
   @type command_conn :: %Plug.Conn{body_params: map}
+
+  @typedoc """
+  A connection with a parsed JSON body carrying what a client asks of its sync session.
+  """
+  @type sync_conn :: %Plug.Conn{body_params: map}
 
   @doc """
   Applies a map of cookie operations to the given Plug.Conn struct.
@@ -841,6 +847,39 @@ defmodule Hologram.Controller do
   end
 
   @doc """
+  Handles an HTTP POST carrying what a client asks of its sync session (see
+  `Hologram.Sync.Request`).
+
+  Checks the CSRF token and the instance cross-check exactly as a command request does, and passes
+  the ops on to the stream of the client's instance, whichever node holds it, which hands them to
+  its session. The token names the session they are for, as the client heard it. Answers with no
+  body: what comes of the ops travels on the stream, in order with the changes it carries.
+  """
+  @spec handle_sync_request(sync_conn()) :: Plug.Conn.t()
+  def handle_sync_request(initial_conn) do
+    # Every reply names the identity, as a mutation's does.
+    conn =
+      initial_conn
+      |> PlugConnUtils.init_conn()
+      |> Session.init()
+      |> put_identity_tag_header()
+
+    cond do
+      not validate_csrf_token(conn) ->
+        forbid(conn, "CSRF token validation failed")
+
+      SyncRequest.too_big?(conn.body_params) ->
+        send_text(conn, 413, "Content Too Large")
+
+      not caller_owns_instance_id?(conn, conn.body_params["instance_id"]) ->
+        forbid(conn, "instance_id cross-check failed")
+
+      true ->
+        route_sync_request(conn)
+    end
+  end
+
+  @doc """
   Sends the terminal response built from the server struct's `status` and `response_body` (an
   empty body when `response_body` is `nil`).
 
@@ -1238,6 +1277,7 @@ defmodule Hologram.Controller do
       subReceiptDrops: serialize_to_fragment(sub_receipt_drops),
       syncCountTypes: mount_data.sync_count_types,
       syncCounts: mount_data.sync_counts,
+      syncLazyKeys: mount_data.sync_lazy_keys,
       syncLogId: mount_data.sync_log_id,
       syncPoint: mount_data.sync_point,
       syncRows: mount_data.sync_rows
@@ -1263,6 +1303,29 @@ defmodule Hologram.Controller do
   # holds once it has the response.
   defp put_identity_tag_header(conn) do
     Plug.Conn.put_resp_header(conn, "hologram-identity-tag", Session.identity_tag(conn))
+  end
+
+  defp route_sync_request(conn) do
+    with %{
+           "instance_id" => instance_id,
+           "number" => number,
+           "ops" => spellings,
+           "replaces" => replaced,
+           "token" => spelled_token
+         }
+         when is_binary(instance_id) <- conn.body_params,
+         {:ok, token} <- SyncRequest.parse_token(spelled_token),
+         {:ok, request} <- SyncRequest.encode(number, replaced, spellings) do
+      topic = Realtime.instance_announce_topic(instance_id)
+
+      Phoenix.PubSub.broadcast(Hologram.PubSub, topic, {:sync_request, token, request})
+
+      conn
+      |> Plug.Conn.send_resp(204, "")
+      |> Plug.Conn.halt()
+    else
+      _malformed -> send_text(conn, 400, "Bad Request")
+    end
   end
 
   # Everything a page response does before it is a response: session, middleware, render,
@@ -1456,6 +1519,13 @@ defmodule Hologram.Controller do
 
   defp send_terminal_page_data(conn, %Server{} = server) do
     send_response(conn, server)
+  end
+
+  defp send_text(conn, status, text) do
+    conn
+    |> Plug.Conn.put_status(status)
+    |> Controller.text(text)
+    |> Plug.Conn.halt()
   end
 
   # A term travels as a nested JSON value rather than as a JSON string holding one: the client then

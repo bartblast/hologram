@@ -100,6 +100,130 @@ describe("Overlay", () => {
     return batch;
   };
 
+  describe("batchesOf()", () => {
+    it("answers the batches writing any of the types, in the order they were made", () => {
+      const first = pushed(createWrite());
+      pushed({...createWrite(), type: "MyApp.Note"});
+      const third = pushed({...createWrite({id: "p1"}), type: "MyApp.Project"});
+
+      const batches = Overlay.batchesOf([TODO, "MyApp.Project"]);
+
+      assert.lengthOf(batches, 2);
+      assert.strictEqual(batches[0], first);
+      assert.strictEqual(batches[1], third);
+    });
+
+    it("answers a batch whose write's frame has come back", () => {
+      const batch = pushed(createWrite());
+      batch.landed.add(0);
+
+      const batches = Overlay.batchesOf([TODO]);
+
+      assert.lengthOf(batches, 1);
+      assert.strictEqual(batches[0], batch);
+    });
+  });
+
+  describe("foldedOf()", () => {
+    // As DataLayer compares what it noted.
+    const isSame = (after, before) =>
+      after.length === before.length &&
+      after.every((value, index) => value === before[index]);
+
+    it("stays equal while the same writes fold, whatever other types' batches do", () => {
+      pushed(createWrite());
+      const before = Overlay.foldedOf([TODO]);
+
+      pushed({...createWrite(), type: "MyApp.Note"});
+
+      const after = Overlay.foldedOf([TODO]);
+
+      assert.isTrue(isSame(after, before));
+    });
+
+    for (const [what, change] of [
+      ["a batch is pushed", () => pushed(createWrite({id: "t3"}))],
+      ["a batch is removed", (batch) => Overlay.remove(batch)],
+      ["a batch is numbered", (batch) => batch.seal(4)],
+      ["a write is added", (batch) => batch.append(updateWrite({data: {}}))],
+      [
+        "a write takes the place of another",
+        (batch) => {
+          batch.writes.pop();
+          batch.append(createWrite({id: "t3"}));
+        },
+      ],
+      ["a write lands", (batch) => batch.landed.add(0)],
+    ]) {
+      it(`differs once ${what}`, () => {
+        const batch = pushed(createWrite());
+        const before = Overlay.foldedOf([TODO]);
+
+        change(batch);
+
+        const after = Overlay.foldedOf([TODO]);
+
+        assert.isFalse(isSame(after, before));
+      });
+    }
+  });
+
+  describe("holds()", () => {
+    it("holds a pushed batch until it is removed", () => {
+      const batch = pushed(createWrite());
+      assert.isTrue(Overlay.holds(batch));
+
+      Overlay.remove(batch);
+      assert.isFalse(Overlay.holds(batch));
+    });
+  });
+
+  describe("without()", () => {
+    it("runs the function over the rows as they stand without the given batches", () => {
+      const left = pushed(updateWrite({data: {title: "Left"}}));
+      const votes = pushed(updateWrite({data: {votes: 9}}));
+
+      const row = Overlay.without([left], () =>
+        Overlay.foldRow(TODO, "t1", base()),
+      );
+
+      assert.equal(row.title, "Draft copy");
+      assert.equal(row.votes, 9);
+
+      const after = Overlay.foldRow(TODO, "t1", base());
+
+      assert.equal(after.title, "Left");
+      assert.equal(after.votes, 9);
+
+      const batches = Overlay.batchesOf([TODO]);
+
+      assert.equal(batches.length, 2);
+      assert.strictEqual(batches[0], left);
+      assert.strictEqual(batches[1], votes);
+    });
+
+    it("puts the batches back once the function raises", () => {
+      const batch = pushed(createWrite());
+      const other = pushed(createWrite());
+
+      assert.throws(
+        () =>
+          Overlay.without([batch], () => {
+            assert.isFalse(Overlay.holds(batch));
+
+            throw new Error("my_error");
+          }),
+        "my_error",
+      );
+
+      const batches = Overlay.batchesOf([TODO]);
+
+      assert.equal(batches.length, 2);
+      assert.strictEqual(batches[0], batch);
+      assert.strictEqual(batches[1], other);
+    });
+  });
+
   describe("durability()", () => {
     it("reads a row no pending write names as confirmed", () => {
       assert.equal(Overlay.durability(TODO, "t1"), "confirmed");

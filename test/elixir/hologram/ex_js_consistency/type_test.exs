@@ -9,6 +9,7 @@ defmodule Hologram.ExJsConsistency.TypeTest do
   alias Hologram.Component
   alias Hologram.Component.Action
   alias Hologram.Component.Command
+  alias Hologram.Component.Metadata
 
   @moduletag :consistency
 
@@ -20,6 +21,10 @@ defmodule Hologram.ExJsConsistency.TypeTest do
     assert %Command{} == %{__struct__: Command, name: nil, params: %{}, target: nil}
   end
 
+  test "component metadata struct" do
+    assert %Metadata{} == %{__struct__: Metadata, unready: %{}}
+  end
+
   test "component struct" do
     assert %Component{} == %{
              __struct__: Component,
@@ -29,7 +34,8 @@ defmodule Hologram.ExJsConsistency.TypeTest do
              next_command: nil,
              next_page: nil,
              props: %{},
-             state: %{}
+             state: %{},
+             __meta__: %Metadata{unready: %{}}
            }
   end
 end

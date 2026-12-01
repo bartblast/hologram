@@ -13,9 +13,21 @@ defmodule Hologram.Migration.Diff do
 
   A question carries the detected facts (:kind plus the deleted/created member lists),
   :hints (resolutions that look likely, never auto-selected), and :withheld_ops (the
-  no-intent interpretation, emitted only if the human confirms it). A :fill question also
-  carries :freeing_ops, the ops taking away a member whose column a fill of the same entity
+  no-intent interpretation, emitted only if the human confirms it). A :fill or :move question
+  also carries :freeing_ops, the ops taking away a member whose column a fill of the same entity
   type takes. Ops carry no lines - the generator assigns them at render.
+
+  A question carries :moves when attributes of one entity type look moved to another, or back:
+  each names the :op a backfill of the given :value goes on, the :target type at the other end and
+  the :attributes it moves. The value is {:create, pairs}, the target's members with the field of
+  the source row each takes, or {:path, names}, what a field reads through a to-one. Its :notes say
+  what the op needs besides: {:gives, names}, target members the create has to give too,
+  {:values_first, names}, enums gaining values here that a create can't write yet,
+  {:nils_refused, names}, required target members a create gives a nil some rows hold, :nil_refused,
+  a required attribute a path gives a nil, and {:name_taken, name}, a to-one the path reads through
+  whose name a new attribute takes. A :move question, unlike the others, withholds nothing: its op
+  is among the plan's ops, or, when the link points from the target, it's a temporary one followed
+  by its :later_ops.
   """
   @spec diff(%{atom => any}, %{atom => any}) :: %{atom => any}
   def diff(replayed, current) do
@@ -53,7 +65,30 @@ defmodule Hologram.Migration.Diff do
     Enum.sort(type_changes ++ opts_delta(old_opts, new_opts, excluded_keys))
   end
 
+  # The to-ones the target gains to the given type, with those it had to another type.
+  defp arriving_links(entity_type, target, replayed, current) do
+    old_links =
+      case replayed.entities[target] do
+        nil -> []
+        old_entry -> Enum.map(old_entry.relationships, &{elem(&1, 0), elem(&1, 1)})
+      end
+
+    for {name, ^entity_type, _opts} <- current.entities[target].relationships,
+        {name, entity_type} not in old_links,
+        do: name
+  end
+
   defp attribute_names(entry), do: Enum.map(entry.attributes, &elem(&1, 0))
+
+  # The to-ones a row created from a row of the given type points back at it with: those the target
+  # gains, and the required ones it had, which the create can't leave out.
+  defp back_links(entity_type, target, replayed, current) do
+    arriving = arriving_links(entity_type, target, replayed, current)
+
+    for {name, ^entity_type, opts} <- current.entities[target].relationships,
+        name in arriving or opts[:optional] != true,
+        do: name
+  end
 
   defp class_plan(add_ops, change_ops, delete_ops, deleted, added, question_fun) do
     if deleted != [] and added != [] do
@@ -205,7 +240,68 @@ defmodule Hologram.Migration.Diff do
     end
   end
 
-  defp diff_entity_members(entity_type, old_entry, new_entry) do
+  # The required attributes of the target the source rows can hold nil for, which the create is
+  # refused over. The target's declared default doesn't step in for a nil given. A create on an
+  # optional to-one passes over a row whose every given value is nil, so a value is never refused when
+  # it's the only one, with none to be added by hand.
+  defp create_nil_notes(op, pairs, notes, source_members, target_members) do
+    passes_over_nil? = op.op == :add_relationship and op.opts[:optional] == true
+
+    names =
+      for {name, field} <- pairs,
+          field != :id,
+          {_name, _type, source_opts} = List.keyfind!(source_members, name, 0),
+          {_name, _type, target_opts} = List.keyfind!(target_members, name, 0),
+          source_opts[:optional] == true and target_opts[:optional] != true,
+          do: name
+
+    lone? = match?([_pair], pairs) and not Keyword.has_key?(notes, :gives)
+
+    if names == [] or (passes_over_nil? and lone?),
+      do: [],
+      else: [nils_refused: names]
+  end
+
+  # What a create with the given pairs needs besides them. A create can't write an enum value that
+  # the file adds, as a value it gives or as the default of an attribute it leaves out, so the values
+  # have to be in the history first.
+  defp create_notes(pairs, source_members, old_target, new_target) do
+    required =
+      for {name, _type, opts} <- new_target.attributes,
+          opts[:optional] != true and not Keyword.has_key?(opts, :default),
+          do: name
+
+    required_links =
+      for {name, type, opts} <- new_target.relationships,
+          not is_list(type) and opts[:optional] != true,
+          do: name
+
+    given = Keyword.keys(pairs)
+
+    gives = Enum.reject(required ++ required_links, &(&1 in given))
+
+    given_enums =
+      for {name, :enum, opts} <- source_members, name in given, do: {name, opts[:values]}
+
+    default_enums =
+      for {name, :enum, opts} <- new_target.attributes,
+          name not in given and opts[:default] != nil,
+          do: {name, [opts[:default]]}
+
+    values_first =
+      for {name, written} <- given_enums ++ default_enums,
+          old_target != nil,
+          {_name, :enum, old_opts} <- [List.keyfind(old_target.attributes, name, 0)],
+          written -- Keyword.fetch!(old_opts, :values) != [],
+          do: name
+
+    Enum.reject([gives: gives, values_first: values_first], &match?({_note, []}, &1))
+  end
+
+  defp diff_entity_members(entity_type, replayed, current) do
+    old_entry = replayed.entities[entity_type]
+    new_entry = current.entities[entity_type]
+
     plans = [
       diff_attributes(entity_type, old_entry.attributes, new_entry.attributes),
       diff_relationships(entity_type, old_entry.relationships, new_entry.relationships),
@@ -215,6 +311,8 @@ defmodule Hologram.Migration.Diff do
     plans
     |> merge_plans()
     |> put_key_ops(entity_type, old_entry, new_entry)
+    |> put_extracts(entity_type, replayed, current)
+    |> put_merges(entity_type, replayed, current)
     |> put_freeing_ops(old_entry)
   end
 
@@ -293,12 +391,7 @@ defmodule Hologram.Migration.Diff do
       |> Enum.sort()
 
     Enum.reduce(surviving, {[], []}, fn entity_type, {acc_ops, acc_questions} ->
-      {ops, questions} =
-        diff_entity_members(
-          entity_type,
-          replayed.entities[entity_type],
-          current.entities[entity_type]
-        )
+      {ops, questions} = diff_entity_members(entity_type, replayed, current)
 
       {acc_ops ++ ops, acc_questions ++ questions}
     end)
@@ -480,9 +573,65 @@ defmodule Hologram.Migration.Diff do
 
   defp extends_delta(%{extends: extends}), do: extends
 
+  # The created rows hold what the source rows hold in the attributes both types declare, and
+  # point back at them through the to-ones the target gains.
+  defp extract_moves(op, entity_type, target, deleted_members, replayed, current) do
+    with %{attributes: target_members} <- current.entities[target],
+         [_name | _names] = names <-
+           deleted_members
+           |> shared_names(target_members)
+           |> Enum.filter(&readable?/1) do
+      links = back_links(entity_type, target, replayed, current)
+      pairs = Enum.map(names, &{&1, &1}) ++ Enum.map(links, &{&1, :id})
+
+      notes =
+        create_notes(pairs, deleted_members, replayed.entities[target], current.entities[target])
+
+      nil_notes = create_nil_notes(op, pairs, notes, deleted_members, target_members)
+
+      [
+        %{
+          op: op,
+          value: {:create, pairs},
+          target: target,
+          attributes: names,
+          later_ops: [],
+          notes: notes ++ nil_notes
+        }
+      ]
+    else
+      _no_match -> []
+    end
+  end
+
+  # The type a create backfill on the op would make rows of. A to-one turning required takes one
+  # for its rows holding nil, and is withheld whenever it can.
+  defp extract_target(%{op: :add_relationship, type: type}, _new_entry, _withheld?)
+       when not is_list(type),
+       do: type
+
+  defp extract_target(%{op: :change_relationship, name: name}, new_entry, true) do
+    {_name, type, _opts} = List.keyfind!(new_entry.relationships, name, 0)
+
+    type
+  end
+
+  defp extract_target(_op, _new_entry, _withheld?), do: nil
+
   defp fill_member(%{changes: changes} = op), do: {op.op, op.name, changes}
 
   defp fill_member(op), do: {op.op, op.name, op.type, op.opts}
+
+  defp fill_question(entity_type, ops) do
+    %{
+      kind: :fill,
+      entity: entity_type,
+      attributes: Enum.map(ops, & &1.name),
+      members: Enum.map(ops, &fill_member/1),
+      withheld_ops: ops,
+      freeing_ops: []
+    }
+  end
 
   defp framework_names(entity_type) do
     if Reflection.job?(entity_type), do: Job.framework_field_names(), else: []
@@ -544,6 +693,46 @@ defmodule Hologram.Migration.Diff do
     end)
   end
 
+  defp merge_moves(%{op: :add_attribute, name: name} = op, links, new_names, replayed) do
+    for {link, target, link_opts} <- links,
+        %{attributes: target_members} <- [replayed.entities[target]],
+        shared_names(target_members, [{name, op.type, op.opts}]) != [] do
+      {_name, _type, target_opts} = List.keyfind!(target_members, name, 0)
+
+      # The declared default of the attribute doesn't step in for a nil the path gives.
+      nil_refused? =
+        op.opts[:optional] != true and
+          (link_opts[:optional] == true or target_opts[:optional] == true)
+
+      notes =
+        if(nil_refused?, do: [:nil_refused], else: []) ++
+          if(link in new_names, do: [name_taken: link], else: [])
+
+      %{
+        op: op,
+        value: {:path, [link, name]},
+        target: target,
+        attributes: [name],
+        later_ops: [],
+        notes: notes
+      }
+    end
+  end
+
+  defp merge_moves(_op, _links, _new_names, _replayed), do: []
+
+  defp move_question(entity_type, target, moves) do
+    %{
+      kind: :move,
+      entity: entity_type,
+      target: target,
+      attributes: hd(moves).attributes,
+      moves: moves,
+      withheld_ops: [],
+      freeing_ops: []
+    }
+  end
+
   defp names_any?(fields, names), do: Enum.any?(fields, &(&1 in names))
 
   defp pair_hint([old], [new]), do: [{:rename, old, new}]
@@ -563,6 +752,105 @@ defmodule Hologram.Migration.Diff do
     end
   end
 
+  # Attributes that disappear from a type gaining a to-one, whose target declares the same ones,
+  # look extracted into the target. The values go with the attributes unless a create backfill
+  # moves them, so the question is asked of an optional to-one too. The target gaining a to-one to
+  # the type is the same move with the link the other way around, and its rows are made through a
+  # to-one that lives for the file alone.
+  defp put_extracts({ops, questions}, entity_type, replayed, current) do
+    old_entry = replayed.entities[entity_type]
+    new_entry = current.entities[entity_type]
+    new_names = attribute_names(new_entry)
+    deleted_members = Enum.reject(old_entry.attributes, &(elem(&1, 0) in new_names))
+
+    moves_fun = fn op, withheld? ->
+      target = extract_target(op, new_entry, withheld?)
+
+      extract_moves(op, entity_type, target, deleted_members, replayed, current)
+    end
+
+    asked = put_question_moves(questions, [:fill, :relationships], &moves_fun.(&1, true))
+    asked_moves = Enum.flat_map(asked, &Map.get(&1, :moves, []))
+
+    # A new required to-one makes a row of its target for every row, so another link to that target
+    # asks nothing. One turning required fills only the rows holding nil.
+    filled_targets =
+      for %{op: %{op: :add_relationship} = op, target: target} <- asked_moves,
+          op.opts[:optional] != true,
+          do: target
+
+    emitted =
+      ops
+      |> Enum.flat_map(&moves_fun.(&1, false))
+      |> Enum.reject(&(&1.target in filled_targets))
+
+    linked = Enum.map(asked_moves ++ emitted, & &1.target)
+
+    emitted_questions =
+      emitted
+      |> Enum.group_by(& &1.target)
+      |> Enum.sort()
+      |> Enum.map(fn {target, moves} -> move_question(entity_type, target, moves) end)
+
+    # With nothing deleted there's nothing to move, whatever the targets gain.
+    entries = if deleted_members == [], do: [], else: Enum.sort(current.entities)
+
+    reverse_questions =
+      for {target, _entry} <- entries,
+          target != entity_type and target not in linked,
+          arriving_links(entity_type, target, replayed, current) != [],
+          op = temporary_link(entity_type, target, old_entry, new_entry),
+          [move] <- [
+            extract_moves(op, entity_type, target, deleted_members, replayed, current)
+          ] do
+        delete_op = %{op: :delete_relationship, entity: entity_type, name: op.name}
+
+        move_question(entity_type, target, [%{move | later_ops: [delete_op]}])
+      end
+
+    {ops, asked ++ emitted_questions ++ reverse_questions}
+  end
+
+  # An attribute that appears on a type as a to-one whose target declares the same one disappears
+  # looks merged back from the target. It's asked about as a fill even when it needs no value, since
+  # the values go with the to-one unless a backfill reads them through it.
+  defp put_merges({ops, questions}, entity_type, replayed, current) do
+    new_entry = current.entities[entity_type]
+    kept_names = member_names(new_entry.relationships)
+
+    links =
+      for {name, type, _opts} = link <- replayed.entities[entity_type].relationships,
+          not is_list(type) and name not in kept_names and readable?(name),
+          do: link
+
+    moves_fun = &merge_moves(&1, links, attribute_names(new_entry), replayed)
+    asked = put_question_moves(questions, [:attributes, :fill], moves_fun)
+
+    case Enum.split_with(ops, &(moves_fun.(&1) != [])) do
+      {[], ops} ->
+        {ops, asked}
+
+      {merged, ops} ->
+        question =
+          entity_type
+          |> fill_question(merged)
+          |> Map.put(:moves, Enum.flat_map(merged, moves_fun))
+
+        {ops, Enum.concat(asked, [question])}
+    end
+  end
+
+  defp put_question_moves(questions, kinds, moves_fun) do
+    Enum.map(questions, fn question ->
+      moves =
+        if question.kind in kinds,
+          do: Enum.flat_map(question.withheld_ops, moves_fun),
+          else: []
+
+      if moves == [], do: question, else: Map.update(question, :moves, moves, &(&1 ++ moves))
+    end)
+  end
+
   # A backfill answering a fill applies apart from the ops around it, so a member a fill adds
   # can't take the column of one the ops below it take away. Every fill question of the entity
   # type names the ops freeing such a column, since moving them above the fills changes what each
@@ -580,8 +868,11 @@ defmodule Hologram.Migration.Diff do
 
     taken =
       questions
-      |> Enum.filter(&(&1.kind == :fill))
-      |> Enum.flat_map(& &1.withheld_ops)
+      |> Enum.flat_map(fn
+        %{kind: :fill} = question -> question.withheld_ops
+        %{kind: :move} = question -> Enum.map(question.moves, & &1.op)
+        _question -> []
+      end)
       |> Enum.map(&added_column/1)
       |> Enum.reject(&is_nil/1)
 
@@ -590,8 +881,11 @@ defmodule Hologram.Migration.Diff do
 
     questions =
       Enum.map(questions, fn
-        %{kind: :fill} = question -> %{question | freeing_ops: freeing_ops}
-        question -> question
+        %{kind: kind} = question when kind in [:fill, :move] ->
+          %{question | freeing_ops: freeing_ops}
+
+        question ->
+          question
       end)
 
     {ops, questions}
@@ -651,12 +945,74 @@ defmodule Hologram.Migration.Diff do
     end
   end
 
+  # A field a backfill can name bare, which a word of the language, like end, can't be.
+  defp readable?(name) do
+    name
+    |> Atom.to_string()
+    |> Code.string_to_quoted()
+    |> then(&match?({:ok, {^name, _meta, nil}}, &1))
+  end
+
   # The given members by type, with the named ones left out.
   defp rename_candidates(members, left_out_names) do
     members
     |> Enum.reject(&(elem(&1, 0) in left_out_names))
     |> Enum.group_by(&elem(&1, 1))
   end
+
+  # A backfill is typed strictly, and an enum's values only go into one holding them all.
+  defp same_type?({_name, :enum, opts}, {_target_name, :enum, target_opts}) do
+    Keyword.fetch!(opts, :values) -- Keyword.fetch!(target_opts, :values) == []
+  end
+
+  defp same_type?({_name, type, _opts}, {_target_name, target_type, _target_opts}),
+    do: type == target_type
+
+  # The names of the attributes whose values fit the attribute of that name among the others.
+  defp shared_names(members, target_members) do
+    for {name, _type, _opts} = member <- members,
+        target_member = List.keyfind(target_members, name, 0),
+        same_type?(member, target_member),
+        do: name
+  end
+
+  # The to-one a file adds and deletes again, under a name the type holds on neither side.
+  defp temporary_link(entity_type, target, old_entry, new_entry) do
+    base =
+      target
+      |> Module.split()
+      |> List.last()
+      |> Macro.underscore()
+
+    taken =
+      for entry <- [old_entry, new_entry],
+          members <- [entry.attributes, entry.relationships],
+          {name, _type, _opts} <- members,
+          do: Atom.to_string(name)
+
+    name =
+      1
+      |> Stream.iterate(&(&1 + 1))
+      |> Stream.map(fn
+        1 -> "tmp_#{base}"
+        number -> "tmp_#{base}_#{number}"
+      end)
+      |> Enum.find(&(&1 not in taken and Mapper.fit_identifier([], [&1], "id") not in taken))
+      |> temporary_name()
+
+    %{
+      op: :add_relationship,
+      entity: entity_type,
+      name: name,
+      type: target,
+      opts: [optional: true]
+    }
+  end
+
+  # Made by a developer's task run, one per type pair, never from a request.
+  # sobelow_skip ["DOS.StringToAtom"]
+  # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+  defp temporary_name(name), do: String.to_atom(name)
 
   defp unfilled_add?(%{op: :add_attribute} = op) do
     op.opts[:optional] != true and not Keyword.has_key?(op.opts, :default)
@@ -716,16 +1072,7 @@ defmodule Hologram.Migration.Diff do
     if unfilled == [] do
       {ops, questions}
     else
-      question = %{
-        kind: :fill,
-        entity: entity_type,
-        attributes: Enum.map(unfilled, & &1.name),
-        members: Enum.map(unfilled, &fill_member/1),
-        withheld_ops: unfilled,
-        freeing_ops: []
-      }
-
-      {filled, Enum.concat(questions, [question])}
+      {filled, Enum.concat(questions, [fill_question(entity_type, unfilled)])}
     end
   end
 end

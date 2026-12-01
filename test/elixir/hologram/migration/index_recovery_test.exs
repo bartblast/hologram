@@ -87,6 +87,29 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     ])
   end
 
+  # A row of a new type for each task, holding its slug.
+  defp copy_of_tasks_ops do
+    [
+      %{op: :create_entity, entity: MyApp.Label, line: 3},
+      %{
+        op: :add_attribute,
+        entity: MyApp.Label,
+        name: :name,
+        type: :string,
+        opts: [optional: true],
+        line: 4
+      },
+      extract(MyApp.Task, :label, MyApp.Label, name: {:name, [:slug]})
+    ]
+  end
+
+  defp count_rows(from_where) do
+    {:ok, %{rows: [[count]]}} =
+      Connection.query(~s|SELECT COUNT(*) FROM "hologram_data".#{from_where}|)
+
+    count
+  end
+
   defp delete_all_rows_but_one(table) do
     statement = """
     DELETE FROM "hologram_data"."#{table}"
@@ -98,6 +121,18 @@ defmodule Hologram.Migration.IndexRecoveryTest do
 
   defp drop_index(index \\ @index) do
     {:ok, _result} = Connection.query(~s{DROP INDEX "hologram_data"."#{index}"})
+  end
+
+  # An optional to-one with a row of the target made for each source row.
+  defp extract(source, name, target, pairs) do
+    %{
+      op: :add_relationship,
+      entity: source,
+      name: name,
+      type: target,
+      opts: [optional: true, backfill: %Value{term: {:create, pairs}}],
+      line: 5
+    }
   end
 
   defp grant_count do
@@ -167,6 +202,17 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     insert_global_grant(user_id)
   end
 
+  defp insert_nick(nick) do
+    user_id = Ecto.UUID.generate()
+    insert_user(user_id)
+
+    {:ok, _result} =
+      Connection.query(
+        ~s{UPDATE "hologram_data"."my_app_user" SET "nick" = $1 WHERE "id" = $2},
+        [nick, Ecto.UUID.dump!(user_id)]
+      )
+  end
+
   defp insert_user(user_id) do
     statement = """
     INSERT INTO "hologram_data"."my_app_user" ("id", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
@@ -180,8 +226,31 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     {:ok, _result} = Connection.query(@task_statement, [slug])
   end
 
+  defp labels_of_amounts(version) do
+    migration(version, [
+      %{op: :create_entity, entity: MyApp.Label, line: 3},
+      %{
+        op: :add_attribute,
+        entity: MyApp.Label,
+        name: :name,
+        type: :string,
+        opts: [optional: true],
+        line: 4
+      },
+      extract(MyApp.Task, :label, MyApp.Label, name: {:name, [:amount]})
+    ])
+  end
+
   defp migration(version, ops) do
     %{version: version, path: "app/migrations/#{version}.ex", ops: ops}
+  end
+
+  defp set_amount(slug) do
+    {:ok, _result} =
+      Connection.query(
+        ~s{UPDATE "hologram_data"."my_app_task" SET "amount" = 'held' WHERE "slug" = $1},
+        [slug]
+      )
   end
 
   # Marks the index invalid and stops or restarts writes going through it - a superuser's
@@ -205,6 +274,11 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       UPDATE pg_catalog.pg_index SET "indisvalid" = false, "indisready" = false, "indislive" = false
       WHERE "indexrelid" = '"hologram_data"."#{index}"'::regclass
       """)
+  end
+
+  # A task for each user, holding its nick.
+  defp tasks_of_users(version) do
+    migration(version, [extract(MyApp.User, :task, MyApp.Task, slug: {:name, [:nick]})])
   end
 
   setup %{scratch: scratch} do
@@ -621,6 +695,29 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     }
 
     @checking_slug_msg ~s{found 1 duplicate key in "my_app_task" over ("slug") - the unique index over it is not built yet, but it already checks the rows this file writes - update the rows}
+
+    @created_slug_msg ~s{the backfill of column "task_id" on table "my_app_user" creates rows in "my_app_task" that would make 1 key repeat over ("slug") - fix the data or the backfill, or drop the unique declaration before the op}
+
+    @swap_unique %{
+      version: "20260813091527",
+      path: "app/migrations/20260813091527.ex",
+      ops: [
+        %{
+          op: :change_attribute,
+          entity: MyApp.Task,
+          name: :slug,
+          changes: [unique: false],
+          line: 3
+        },
+        %{
+          op: :change_attribute,
+          entity: MyApp.Task,
+          name: :amount,
+          changes: [unique: true],
+          line: 4
+        }
+      ]
+    }
 
     setup %{chain: chain, model: model, scratch: scratch} do
       # A unique column added to a table that predates the file, so its index builds
@@ -1456,6 +1553,299 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       end)
     end
 
+    # A create backfill writes the target's rows and the source rows pointing at them.
+    test "refuses a pending type change on the table of a missing index whose key repeats " <>
+           "when a later create backfill makes rows in the table and a unique index comes back",
+         %{chain: chain, model: model, scratch: scratch} do
+      {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
+
+      assert_refused_before_swap(
+        scratch,
+        extra_chain,
+        extra_model,
+        migration("20260813091526", [
+          extract(MyApp.User, :task, MyApp.Task, slug: {:value, "made"})
+        ])
+      )
+    end
+
+    test "refuses a pending type change on the table of a missing index whose key repeats " <>
+           "when a later create backfill reads the table and a unique index comes back",
+         %{chain: chain, model: model, scratch: scratch} do
+      {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
+
+      assert_refused_before_swap(
+        scratch,
+        extra_chain,
+        extra_model,
+        migration("20260813091526", copy_of_tasks_ops())
+      )
+    end
+
+    test "refuses a pending create backfill reading the table of an invalid index still " <>
+           "checking writes",
+         %{chain: chain, model: model, scratch: scratch} do
+      pending = migration("20260813091524", copy_of_tasks_ops())
+
+      assert_refused_with_checking_index(scratch, chain, model, pending)
+    end
+
+    test "boots on the first try when a later pending file drops an invalid index still " <>
+           "checking writes, past a create backfill reading its table",
+         %{chain: chain, model: model, scratch: scratch} do
+      pending = [migration("20260813091524", copy_of_tasks_ops()), @drop_unique_slug]
+
+      assert_boots_past_checking_index(scratch, chain, model, pending)
+
+      route(scratch, fn ->
+        assert count_rows(~s|"my_app_label" WHERE "name" = 'taken'|) == 2
+        assert count_rows(~s|"my_app_task" WHERE "label_id" IS NULL|) == 0
+      end)
+    end
+
+    test "refuses a pending create backfill making rows that repeat the key of an invalid " <>
+           "index still checking writes",
+         %{chain: chain, model: model, scratch: scratch} do
+      {nick_chain, nick_model} = apply_nick(chain, model, scratch)
+
+      pending = [tasks_of_users("20260813091526")]
+      post_model = Enum.reduce(pending, nick_model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        insert_nick("taken")
+        insert_task("taken")
+        set_index_ready(@slug_index, true)
+
+        assert_error RuntimeError, @created_slug_msg, fn ->
+          run(Enum.concat(nick_chain, pending), post_model, @context)
+        end
+
+        refute "20260813091526" in applied_versions()
+        assert index_validity(@slug_index) == false
+        assert count_rows(~s|"my_app_task"|) == 1
+
+        {:ok, _result} = Connection.query(~s{DELETE FROM "hologram_data"."my_app_task"})
+
+        assert run(Enum.concat(nick_chain, pending), post_model, @context) == :ok
+        assert index_validity(@slug_index) == true
+      end)
+    end
+
+    test "boots on the first try when a later pending file drops an invalid index still " <>
+           "checking writes, past a create backfill making rows that repeat its key",
+         %{chain: chain, model: model, scratch: scratch} do
+      {nick_chain, nick_model} = apply_nick(chain, model, scratch)
+
+      drop_unique = migration("20260813091527", @drop_unique_slug.ops)
+      pending = [tasks_of_users("20260813091526"), drop_unique]
+      post_model = Enum.reduce(pending, nick_model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        # One repeats a row there, the others one another.
+        Enum.each(["new", "new", "taken"], &insert_nick/1)
+        insert_task("taken")
+        set_index_ready(@slug_index, true)
+
+        assert run(Enum.concat(nick_chain, pending), post_model, @context) == :ok
+
+        assert index_validity(@slug_index) == :absent
+        assert count_rows(~s|"my_app_task" WHERE "slug" = 'taken'|) == 2
+        assert count_rows(~s|"my_app_task" WHERE "slug" = 'new'|) == 2
+        assert count_rows(~s|"my_app_user" WHERE "task_id" IS NULL|) == 0
+      end)
+    end
+
+    # The rows made could break the unique index that comes back.
+    test "refuses a pending create backfill making rows that repeat the key of an invalid " <>
+           "index still checking writes when a later file swaps it for another",
+         %{chain: chain, model: model, scratch: scratch} do
+      {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
+      {nick_chain, nick_model} = apply_nick(extra_chain, extra_model, scratch)
+
+      pending = [tasks_of_users("20260813091526"), @swap_unique]
+      post_model = Enum.reduce(pending, nick_model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        insert_nick("taken")
+        insert_task("taken")
+        set_index_ready(@slug_index, true)
+
+        assert_error RuntimeError, @created_slug_msg, fn ->
+          run(Enum.concat(nick_chain, pending), post_model, @context)
+        end
+
+        refute "20260813091526" in applied_versions()
+        assert index_validity(@slug_index) == false
+      end)
+    end
+
+    # No row made goes through a repeat, so the repeats stay the repair's to refuse.
+    test "applies a pending create backfill making rows that repeat no key of an invalid index " <>
+           "still checking writes, over rows there that do",
+         %{chain: chain, model: model, scratch: scratch} do
+      {nick_chain, nick_model} = apply_nick(chain, model, scratch)
+
+      pending = [tasks_of_users("20260813091526")]
+      post_model = Enum.reduce(pending, nick_model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        Enum.each(["new", nil], &insert_nick/1)
+        insert_task("taken")
+        set_index_ready(@slug_index, false)
+        insert_task("taken")
+        set_index_ready(@slug_index, true)
+
+        assert_error RuntimeError, @duplicate_slug_msg, fn ->
+          run(Enum.concat(nick_chain, pending), post_model, @context)
+        end
+
+        assert "20260813091526" in applied_versions()
+        assert index_validity(@slug_index) == false
+        assert count_rows(~s|"my_app_task" WHERE "slug" = 'new'|) == 1
+      end)
+    end
+
+    # The index stands over no column the rows made are given, so they hold no key in it.
+    test "applies a pending create backfill leaving the column of an invalid index still " <>
+           "checking writes out",
+         %{chain: chain, model: model, scratch: scratch} do
+      {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
+
+      pending = [
+        migration("20260813091525", [
+          extract(MyApp.User, :task, MyApp.Task, amount: {:value, "made"})
+        ])
+      ]
+
+      post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        Enum.each(1..2, fn _n -> insert_user(Ecto.UUID.generate()) end)
+        insert_task("taken")
+        set_index_ready(@slug_index, false)
+        insert_task("taken")
+        set_index_ready(@slug_index, true)
+
+        assert_error RuntimeError, @duplicate_slug_msg, fn ->
+          run(Enum.concat(extra_chain, pending), post_model, @context)
+        end
+
+        assert "20260813091525" in applied_versions()
+        assert index_validity(@slug_index) == false
+        assert count_rows(~s|"my_app_task" WHERE "amount" = 'made'|) == 2
+      end)
+    end
+
+    # The repeated rows point at a label already, so the backfill writes neither.
+    test "applies a pending create backfill writing none of the repeated rows of an invalid " <>
+           "index still checking writes",
+         %{chain: chain, model: model, scratch: scratch} do
+      labels =
+        migration("20260813091524", [
+          %{op: :create_entity, entity: MyApp.Label, line: 3},
+          %{
+            op: :add_attribute,
+            entity: MyApp.Label,
+            name: :name,
+            type: :string,
+            opts: [optional: true],
+            line: 4
+          },
+          extract(MyApp.Task, :label, MyApp.Label, name: {:name, [:slug]})
+        ])
+
+      tighten =
+        migration("20260813091525", [
+          %{
+            op: :change_relationship,
+            entity: MyApp.Task,
+            name: :label,
+            changes: [
+              optional: false,
+              backfill: %Value{term: {:create, [name: {:name, [:slug]}]}}
+            ],
+            line: 3
+          }
+        ])
+
+      label_chain = Enum.concat(chain, [labels])
+      label_model = Model.fold(model, labels.ops)
+      tighten_chain = Enum.concat(label_chain, [tighten])
+      tighten_model = Model.fold(label_model, tighten.ops)
+
+      route(scratch, fn ->
+        insert_task("taken")
+        set_index_ready(@slug_index, false)
+        insert_task("taken")
+
+        # Takes no writes yet, so the extract passes it and the repair refuses it.
+        assert_error RuntimeError, @duplicate_slug_msg, fn ->
+          run(label_chain, label_model, @context)
+        end
+
+        set_index_ready(@slug_index, true)
+        insert_task("other")
+
+        assert_error RuntimeError, @duplicate_slug_msg, fn ->
+          run(tighten_chain, tighten_model, @context)
+        end
+
+        assert "20260813091525" in applied_versions()
+        assert count_rows(~s|"my_app_label"|) == 3
+      end)
+    end
+
+    # The repeated rows hold no amount, so the optional backfill leaves both without a label.
+    test "applies a pending create backfill skipping the repeated rows of an invalid index " <>
+           "still checking writes",
+         %{chain: chain, model: model, scratch: scratch} do
+      {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
+
+      pending = [labels_of_amounts("20260813091525")]
+      post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        insert_task("taken")
+        set_index_ready(@slug_index, false)
+        insert_task("taken")
+        insert_task("other")
+        set_amount("other")
+        set_index_ready(@slug_index, true)
+
+        assert_error RuntimeError, @duplicate_slug_msg, fn ->
+          run(Enum.concat(extra_chain, pending), post_model, @context)
+        end
+
+        assert "20260813091525" in applied_versions()
+        assert count_rows(~s|"my_app_label"|) == 1
+        assert count_rows(~s|"my_app_task" WHERE "label_id" IS NULL|) == 2
+      end)
+    end
+
+    # One of the rows repeating the key takes a label, the other one doesn't.
+    test "refuses a pending create backfill writing one of the repeated rows of an invalid index " <>
+           "still checking writes",
+         %{chain: chain, model: model, scratch: scratch} do
+      {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
+
+      pending = [labels_of_amounts("20260813091525")]
+      post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        insert_task("taken")
+        set_amount("taken")
+        set_index_ready(@slug_index, false)
+        insert_task("taken")
+        set_index_ready(@slug_index, true)
+
+        assert_error RuntimeError, @checking_slug_msg, fn ->
+          run(Enum.concat(extra_chain, pending), post_model, @context)
+        end
+
+        refute "20260813091525" in applied_versions()
+      end)
+    end
+
     # The later file only renames the index, so it survives the pending files.
     test "refuses a pending type change on the table of a missing index whose key repeats " <>
            "when a later pending file renames the index",
@@ -1744,6 +2134,48 @@ defmodule Hologram.Migration.IndexRecoveryTest do
     end)
 
     {extra_chain, extra_model}
+  end
+
+  defp apply_nick(chain, model, scratch) do
+    nick =
+      migration("20260813091525", [
+        %{
+          op: :add_attribute,
+          entity: MyApp.User,
+          name: :nick,
+          type: :string,
+          opts: [optional: true],
+          line: 3
+        }
+      ])
+
+    nick_chain = Enum.concat(chain, [nick])
+    nick_model = Model.fold(model, nick.ops)
+
+    route(scratch, fn ->
+      :ok = run(nick_chain, nick_model, @context)
+    end)
+
+    {nick_chain, nick_model}
+  end
+
+  # A type change, the given file, then a swap of the index for a unique one on another column.
+  defp assert_refused_before_swap(scratch, chain, model, file) do
+    pending = [@change_amount_type, file, @swap_unique]
+    post_model = Enum.reduce(pending, model, &Model.fold(&2, &1.ops))
+
+    route(scratch, fn ->
+      drop_index(@slug_index)
+      insert_task("taken")
+      insert_task("taken")
+
+      assert_error RuntimeError, @invalid_slug_msg, fn ->
+        run(Enum.concat(chain, pending), post_model, @context)
+      end
+
+      refute "20260813091525" in applied_versions()
+      assert index_validity(@slug_index) == false
+    end)
   end
 
   # The same index as in assert_refused_with_checking_index/4, which the last pending file

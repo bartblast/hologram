@@ -15,7 +15,9 @@ defmodule Hologram.Sync.Search do
   # every link a chain is followed through is named by an edge - so its own search covers it.
   #
   # Each step back is one query on an indexed column, for all the ids that reached it at once, so
-  # the cost follows the rows a change reaches rather than the size of the tables.
+  # the cost follows the rows a change reaches rather than the size of the tables. For a lazy type
+  # (`sync_mode: :lazy`) it is bounded too: there can be millions of its rows, and a session holds
+  # few of them. A walk that reaches too many lists none, and the type is named whole.
 
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB
@@ -24,6 +26,11 @@ defmodule Hologram.Sync.Search do
   alias Hologram.DB.Mapper
   alias Hologram.Entity
   alias Hologram.Policy.Edges
+  alias Hologram.Reflection
+
+  # The most ids a step of a walk for a lazy type reads: as many rows as one statement of the recheck
+  # asks about (see `Hologram.Sync.Live`).
+  @max_lazy_step_ids 5_000
 
   @whole_row_ops [:del_entity, :put_entity]
 
@@ -35,7 +42,8 @@ defmodule Hologram.Sync.Search do
 
   @doc """
   Returns the rows whose read access or verdicts the given effects may have moved, per entity type,
-  and the users for whom every row of a type may have.
+  and the users for whom every row of a type may have: `:all` for every user, the anonymous one
+  included, which a lazy type has when the rows listed would be too many.
 
   Effects come as `Hologram.DB.Oplog.read_unsent/2` reads them: data and old references keyed by
   strings, as stored. A put, a patch, a delete or a pair without its data - the shape
@@ -58,7 +66,7 @@ defmodule Hologram.Sync.Search do
   """
   @spec candidates(list(map), Edges.t()) :: %{
           rows: %{module => MapSet.t(String.t())},
-          whole_types: %{module => MapSet.t(String.t())}
+          whole_types: %{module => MapSet.t(String.t()) | :all}
         }
   def candidates(effects, edges) do
     triggers = triggers(edges)
@@ -72,7 +80,7 @@ defmodule Hologram.Sync.Search do
         |> Enum.flat_map(&entries(effect, &1))
       end)
 
-    walked_rows =
+    {walked_rows, unwalked_types} =
       entries
       |> Enum.filter(&(elem(&1, 0) == :walk))
       |> walk_entries(mapping)
@@ -83,7 +91,7 @@ defmodule Hologram.Sync.Search do
       |> named_rows(mapping)
       |> Map.merge(walked_rows, fn _entity_type, named, walked -> MapSet.union(named, walked) end)
 
-    %{rows: rows, whole_types: whole_types(entries)}
+    %{rows: rows, whole_types: whole_types(entries, unwalked_types)}
   end
 
   # An id the log holds in a payload is stored as the write was given it, so it is put into the form
@@ -347,6 +355,12 @@ defmodule Hologram.Sync.Search do
     end
   end
 
+  defp put_reached(rows, entity_type, reached) do
+    if MapSet.size(reached) == 0,
+      do: rows,
+      else: Map.update(rows, entity_type, reached, &MapSet.union(&1, reached))
+  end
+
   @doc false
   # The given table of the data schema, quoted the way every statement spells it.
   @spec qualified_table(String.t()) :: String.t()
@@ -384,21 +398,30 @@ defmodule Hologram.Sync.Search do
     |> Map.fetch!(:name)
   end
 
-  defp select_ids(statement, ids) do
+  # Given a limit, one row past it is asked for, which tells that there are more than it.
+  # sobelow_skip ["SQL.Query"]
+  defp select_ids(statement, ids, max_ids) do
     params = [Enum.map(ids, &Codec.encode(&1, :id))]
+    limit = if max_ids, do: " LIMIT #{max_ids + 1}", else: ""
 
-    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, params)
+    {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement <> limit, params)
 
-    for [id] <- rows, id != nil, into: MapSet.new(), do: Codec.decode(id, :id)
+    if max_ids && length(rows) > max_ids do
+      :too_many
+    else
+      {:ok, for([id] <- rows, id != nil, into: MapSet.new(), do: Codec.decode(id, :id))}
+    end
   end
 
   # One step back along a chain: from the rows a link leads to, to the rows it is followed from.
   # A step reached by no ids asks nothing.
-  defp step(mapping, owner_type, link, ids) do
+  defp step(mapping, owner_type, link, ids, max_ids) do
     if MapSet.size(ids) == 0 do
-      ids
+      {:ok, ids}
     else
-      select_ids(step_statement(mapping, owner_type, link), MapSet.to_list(ids))
+      mapping
+      |> step_statement(owner_type, link)
+      |> select_ids(MapSet.to_list(ids), max_ids)
     end
   end
 
@@ -499,43 +522,53 @@ defmodule Hologram.Sync.Search do
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
   end
 
+  # The rows the given ids are followed back to, or `:too_many` when the type is lazy and a step
+  # reads more ids than one may.
   defp walk(mapping, entity_type, chain, ids) do
+    max_ids = if Reflection.lazy_entity?(entity_type), do: @max_lazy_step_ids
+
     entity_type
     |> link_owners(chain)
     |> Enum.reverse()
-    |> Enum.reduce(ids, fn {owner_type, link}, step_ids ->
-      step(mapping, owner_type, link, step_ids)
+    |> Enum.reduce_while({:ok, ids}, fn {owner_type, link}, {:ok, step_ids} ->
+      case step(mapping, owner_type, link, step_ids, max_ids) do
+        {:ok, reached} -> {:cont, {:ok, reached}}
+        :too_many -> {:halt, :too_many}
+      end
     end)
   end
 
-  # Entries sharing a type and a chain walk once, for all their ids together.
+  # Entries sharing a type and a chain walk once, for all their ids together. Returns the rows
+  # reached, per entity type, and the types a walk reached too many of. Those list no rows: naming the
+  # type covers every row of it.
   defp walk_entries(entries, mapping) do
     entries
     |> Enum.group_by(
       fn {:walk, entity_type, chain, _ids} -> {entity_type, chain} end,
       &elem(&1, 3)
     )
-    |> Enum.reduce(%{}, fn {{entity_type, chain}, id_lists}, rows ->
+    |> Enum.reduce({%{}, MapSet.new()}, fn {{entity_type, chain}, id_lists}, {rows, unwalked} ->
       ids =
         id_lists
         |> List.flatten()
         |> Enum.reject(&is_nil/1)
         |> MapSet.new()
 
-      reached = walk(mapping, entity_type, chain, ids)
-
-      if MapSet.size(reached) == 0 do
-        rows
-      else
-        Map.update(rows, entity_type, reached, &MapSet.union(&1, reached))
+      case walk(mapping, entity_type, chain, ids) do
+        {:ok, reached} -> {put_reached(rows, entity_type, reached), unwalked}
+        :too_many -> {rows, MapSet.put(unwalked, entity_type)}
       end
     end)
+    |> then(fn {rows, unwalked} -> {Map.drop(rows, MapSet.to_list(unwalked)), unwalked} end)
   end
 
-  defp whole_types(entries) do
-    entries
-    |> Enum.filter(&(elem(&1, 0) == :whole_type))
-    |> Enum.group_by(&elem(&1, 1), &elem(&1, 2))
-    |> Map.new(fn {entity_type, user_ids} -> {entity_type, MapSet.new(user_ids)} end)
+  defp whole_types(entries, unwalked_types) do
+    granted =
+      entries
+      |> Enum.filter(&(elem(&1, 0) == :whole_type))
+      |> Enum.group_by(&elem(&1, 1), &elem(&1, 2))
+      |> Map.new(fn {entity_type, user_ids} -> {entity_type, MapSet.new(user_ids)} end)
+
+    Map.merge(granted, Map.new(unwalked_types, &{&1, :all}))
   end
 end

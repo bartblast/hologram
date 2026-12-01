@@ -213,11 +213,19 @@ export default class Durability {
   // dated at goes with them, and the identity, the counter and the clock stay. Called when a
   // resync replaces the whole pot, and when what is stored cannot be read by this page. Never over
   // another user's rows.
+  //
+  // The emptied store says the bundle's lazy types, like one a restore settled (see
+  // #settleLazyTypes).
   static clear() {
     return Durability.#write([ENTITIES, META], (transaction) =>
-      Durability.#whileOwned(transaction, () => Durability.#wipe(transaction), {
-        settlesStore: true,
-      }),
+      Durability.#whileOwned(
+        transaction,
+        () => {
+          Durability.#settleLazyTypes(transaction);
+          Durability.#wipe(transaction);
+        },
+        {settlesStore: true},
+      ),
     );
   }
 
@@ -234,7 +242,10 @@ export default class Durability {
   // The protocol is in the name for the group rather than for the store. The server stops serving
   // a tab speaking an older protocol, and a tab loaded after the upgrade would otherwise join that
   // tab's group and follow a leader that is never served. Two protocols are two groups, so a group
-  // is one model and one protocol, and whatever stops one of its tabs stops all of them.
+  // is one model and one protocol, and what stops one of its tabs over either stops all of them.
+  //
+  // The lazy types aren't in it, since a batch waiting in the store has to outlive a change of them.
+  // A tab declaring others than its leader leaves the group instead (see Tabs.#takeState).
   //
   // Public because the group of tabs sharing this database is named from it, and so is the lock
   // that elects their leader - one database, one queue, one leader.
@@ -991,12 +1002,14 @@ export default class Durability {
         // time the place's callback runs.
         const owned = meta.get("actorUserId");
         const final = meta.get("finalSeq");
+        const lazy = meta.get("lazyTypes");
         const log = meta.get("logId");
         const written = meta.get("write");
         const stored = meta.get("cursor");
 
         owned.onerror = () => reject(owned.error);
         final.onerror = () => reject(final.error);
+        lazy.onerror = () => reject(lazy.error);
         log.onerror = () => reject(log.error);
         written.onerror = () => reject(written.error);
         stored.onerror = () => reject(stored.error);
@@ -1016,8 +1029,10 @@ export default class Durability {
             Promise.all([
               Durability.#request(transaction.objectStore(ENTITIES).getAll()),
               Durability.#request(transaction.objectStore(QUEUE).getAll()),
-            ]).then(
-              ([records, queued]) =>
+            ]).then(([records, queued]) => {
+              // A throw here would reject only the promise .then answers, which nothing waits on,
+              // and this read would never answer.
+              try {
                 resolve({
                   cursor: place,
                   finalSeq: final.result ?? null,
@@ -1028,11 +1043,19 @@ export default class Durability {
                   })),
                   logId: log.result ?? null,
                   owner,
-                  records: records ?? [],
+                  // A store this bundle's leader hasn't written its set into yet, like one a
+                  // leader of an earlier build kept, can hold rows of a type stored before it
+                  // turned lazy, which go as they do on a page load (see restore).
+                  records: LocalDatabase.withoutStoredTypes(
+                    records ?? [],
+                    Durability.#turnedLazy(lazy.result ?? []),
+                  ).kept,
                   writeId: write,
-                }),
-              reject,
-            );
+                });
+              } catch (error) {
+                reject(error);
+              }
+            }, reject);
           } catch (error) {
             reject(error);
           }
@@ -1073,6 +1096,11 @@ export default class Durability {
   // completeness over none. So nothing is written, and this answers true: the tab taking the lead
   // starts over, the way the start-over would have told it to.
   //
+  // And never over a store that says other lazy types than the bundle's, which a tab of another
+  // bundle led: the two hold different rows at one place. Rewritten at that place, it would hand
+  // this bundle's rows to the tabs of the other, and the server doesn't send again what is missing
+  // at a place. So this answers true as well.
+  //
   // The read and the write are ONE read-write transaction, created before this returns, and the
   // write is chained onto the read's own callback the way fileBatch chains its counter: read in a
   // transaction of its own, a write after it could land on top of something stored in between and
@@ -1092,7 +1120,7 @@ export default class Durability {
     const logId = LocalDatabase.logId();
     const writeId = Utils.uuidv7();
 
-    let placeless = false;
+    let startsOver = false;
 
     await Durability.#write([ENTITIES, META], (transaction) => {
       const entities = transaction.objectStore(ENTITIES);
@@ -1103,13 +1131,17 @@ export default class Durability {
         () => {
           // Asked for first, so it is in by the time the place's callback runs.
           const written = meta.get("write");
+          const lazy = meta.get("lazyTypes");
           const stored = meta.get("cursor");
 
           stored.onsuccess = () => {
             const place = stored.result ?? null;
 
-            if (place === null) {
-              placeless = true;
+            if (
+              place === null ||
+              !LocalDatabase.declaresLazyTypes(lazy.result ?? [])
+            ) {
+              startsOver = true;
 
               return;
             }
@@ -1139,7 +1171,7 @@ export default class Durability {
       );
     });
 
-    return placeless;
+    return startsOver;
   }
 
   // Settles once every identity write started so far has - what a send waits on, so nothing goes
@@ -1237,11 +1269,20 @@ export default class Durability {
     const owner = LocalDatabase.actorUserId ?? null;
     const storedPair = loaded.replicas[Durability.#ownerKey(owner)] ?? null;
 
+    // The rows of a type declared lazy since they were stored go, with the pairs naming them: the
+    // fill no longer sends the type, so nothing would sweep a row deleted or revoked meanwhile,
+    // and the page loads the rows its queries need. A type declared eager since keeps its rows,
+    // which the fill sweeps as usual.
+    const {kept} = LocalDatabase.withoutStoredTypes(
+      loaded.records,
+      Durability.#turnedLazy(loaded.lazyTypes),
+    );
+
     Durability.writeId = takesRows ? loaded.writeId : null;
 
     if (takesRows) {
       LocalDatabase.restore(
-        loaded.records,
+        kept,
         loaded.finalSeq,
         loaded.cursor,
         leadsFromStore,
@@ -1283,6 +1324,18 @@ export default class Durability {
         frame: {reason: refusal},
         kind: "frame",
       });
+    }
+
+    // Written down by the leader, once for the group, before any frame is stored under the new
+    // set: a store holding rows of a lazy type has to say it held them as lazy. Whatever the load
+    // read, since another tab can have written another set since. After the claim, so that a store
+    // another user owned says it only once its rows are gone.
+    if (leader) {
+      Durability.#write([ENTITIES, META], (transaction) =>
+        Durability.#whileOwned(transaction, () =>
+          Durability.#settleLazyTypes(transaction),
+        ),
+      );
     }
 
     // With none stored for this user, the leader writes the page's, once for the group, which its
@@ -1526,6 +1579,7 @@ export default class Durability {
       clock,
       cursor,
       finalSeq,
+      lazyTypes,
       logId,
       queued,
       records,
@@ -1539,6 +1593,7 @@ export default class Durability {
       Durability.#request(meta.get("clock")),
       Durability.#request(meta.get("cursor")),
       Durability.#request(meta.get("finalSeq")),
+      Durability.#request(meta.get("lazyTypes")),
       Durability.#request(meta.get("logId")),
       Durability.#request(queue.getAll()),
       Durability.#request(entities.getAll()),
@@ -1554,6 +1609,8 @@ export default class Durability {
       clock: clock ?? 0,
       cursor: cursor ?? null,
       finalSeq: finalSeq ?? null,
+      // A store from before lazy types held every type as eager.
+      lazyTypes: lazyTypes ?? [],
       logId: logId ?? null,
       queue: queued ?? [],
       records: records ?? [],
@@ -1760,6 +1817,59 @@ export default class Durability {
     transaction.objectStore(META).delete("finalSeq");
     transaction.objectStore(META).delete("logId");
     transaction.objectStore(META).delete("write");
+  }
+
+  // The bundle's lazy types written down, with the stored rows of the types that turned lazy taken
+  // away, and the pairs naming them. Only into a store this tab's user owns: the set stored without
+  // the rows taken away would say they were stored as lazy. The rows are read again, as another tab
+  // can have stored some since the load.
+  static #settleLazyTypes(transaction) {
+    const entities = transaction.objectStore(ENTITIES);
+    const meta = transaction.objectStore(META);
+    const stored = meta.get("lazyTypes");
+
+    stored.onsuccess = () => {
+      const storedLazyTypes = stored.result ?? [];
+
+      // A write can be refused on a full disk, and would stop the storage.
+      if (LocalDatabase.declaresLazyTypes(storedLazyTypes)) {
+        return;
+      }
+
+      const turnedLazy = Durability.#turnedLazy(storedLazyTypes);
+
+      meta.put(LocalDatabase.lazyTypes(), "lazyTypes");
+
+      if (turnedLazy.size === 0) {
+        return;
+      }
+
+      const records = entities.getAll();
+
+      records.onsuccess = () => {
+        const {removed, rewritten} = LocalDatabase.withoutStoredTypes(
+          records.result,
+          turnedLazy,
+        );
+
+        for (const key of removed) {
+          entities.delete(key);
+        }
+
+        for (const record of rewritten) {
+          entities.put(record);
+        }
+      };
+    };
+  }
+
+  // The types the bundle declares lazy that the given stored set doesn't.
+  static #turnedLazy(storedLazyTypes) {
+    const stored = new Set(storedLazyTypes);
+
+    return new Set(
+      LocalDatabase.lazyTypes().filter((type) => !stored.has(type)),
+    );
   }
 
   // A final point or a log id that isn't known - a server of a build from before it, or one

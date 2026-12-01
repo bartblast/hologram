@@ -9,8 +9,9 @@ defmodule Hologram.Sync.Lens do
   #
   # Only additions, renames and changes that leave a row's shape as it was can be served: an old
   # tab is then sent the current rows under its own names, with what is new left out. Anything a
-  # tab's code could miss - a delete, a type change, an attribute turned server-only or optional -
-  # makes the chain unservable, and the tab is told to reload as before.
+  # tab's code could miss - a delete, a type change, an attribute turned server-only or optional,
+  # values moved to another entity type by a create backfill - makes the chain unservable, and the
+  # tab is told to reload as before.
   #
   # The state is keyed by the names the model has at each step of the walk, and maps each to its
   # name at the tab's point, or a marker saying it is new since (see `new_since/0`). A name the
@@ -24,6 +25,7 @@ defmodule Hologram.Sync.Lens do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Migration.History
+  alias Hologram.Migration.Value
 
   # `model_hash` is the hash of the running model the lens translates from, set by `for_hash/1`
   # for the stream starting a session with it, and the session before everything it sends, to check
@@ -223,8 +225,9 @@ defmodule Hologram.Sync.Lens do
   end
 
   @doc """
-  Returns the given message of a sync session to its client - deltas or a completeness marker -
-  translated into the tab's names, and any other message as it is (see `resolve/2`).
+  Returns the given message of a sync session to its client - deltas, the links at held rows or a
+  completeness marker - translated into the tab's names, and any other message as it is (see
+  `resolve/2`).
 
   Every delta's type takes its old label, and a delta of a type new since is dropped. A row's data
   and revisions take the old keys, without the keys of what is new since, and its enum values
@@ -252,6 +255,10 @@ defmodule Hologram.Sync.Lens do
       |> Enum.reject(&(&1 == @new))
 
     {:sync_synced, {:types, old_types, applied_seq}, cursor, final_seq}
+  end
+
+  def message(lens, {:sync_query, {:held, ids_by_label, links}}) do
+    {:sync_query, {:held, ids_by_label, Enum.flat_map(links, &delta(lens, &1))}}
   end
 
   def message(_lens, message), do: message
@@ -467,7 +474,8 @@ defmodule Hologram.Sync.Lens do
   defp existing_module(label) do
     String.to_existing_atom("Elixir." <> label)
   rescue
-    ArgumentError -> nil
+    # No atom spells the label, or it is longer than any atom.
+    _error in [ArgumentError, SystemLimitError] -> nil
   end
 
   defp grant_role(resolved, nil, role), do: Map.get(resolved.grant_global_roles, role, role)
@@ -758,8 +766,13 @@ defmodule Hologram.Sync.Lens do
     end)
   end
 
-  defp apply_op(%{op: :add_relationship, entity: entity_type, name: name}, lens, _old_model) do
-    put_member(lens, entity_type, :relationships, name, @new)
+  # A create backfill moves values to rows the tab's code can't read, whether or not the file then
+  # deletes the attributes they came from.
+  defp apply_op(%{op: :add_relationship, entity: entity_type, name: name} = op, lens, _old_model) do
+    case Value.fetch_backfill(op) do
+      {:ok, %Value{term: {:create, _pairs}}} -> :unservable
+      _other -> put_member(lens, entity_type, :relationships, name, @new)
+    end
   end
 
   defp apply_op(
@@ -905,6 +918,7 @@ defmodule Hologram.Sync.Lens do
 
   defp relationship_change({:optional, flag}) when flag in [false, nil], do: :kept
 
+  # A backfill among them, so a create backfill tightening a to-one too.
   defp relationship_change(_change), do: :unservable
 
   defp rename_in(entry, kind, from, to) do

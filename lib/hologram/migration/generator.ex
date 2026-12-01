@@ -1,6 +1,7 @@
 defmodule Hologram.Migration.Generator do
   @moduledoc false
 
+  alias Hologram.DB.Mapper
   alias Hologram.Entity.Model
   alias Hologram.Migration
   alias Hologram.Migration.Diff
@@ -64,7 +65,9 @@ defmodule Hologram.Migration.Generator do
 
   Entity renames come first, so every later line names the entity as the current model
   does - then the blocks creating entity types, so a relationship never sits above the type it
-  targets, then the other entity blocks, each group in alphabetical order, then the flat ops. The default
+  targets, then the other entity blocks, each group in alphabetical order, then the flat ops. The blocks
+  asking for a fill come last, each below the types its suggested backfills create rows of and
+  above the ones they read. The default
   formatting writes the vocabulary parens-free, as a project importing Hologram's formatter
   config formats it; the generate task formats with the project's own config, so a fresh
   file is what the project's mix format would write.
@@ -176,14 +179,20 @@ defmodule Hologram.Migration.Generator do
     Map.has_key?(op, :entity) and op.op not in @flat_entity_ops
   end
 
-  defp asks_fill?(questions), do: Enum.any?(questions, &(&1.kind == :fill))
+  # A suggestion to move values, in any question, can be answered with a backfill too.
+  defp asks_fill?(questions) do
+    Enum.any?(questions, &(&1.kind in [:fill, :move] or Map.has_key?(&1, :moves)))
+  end
 
   defp created?(ops), do: Enum.any?(ops, &(&1.op == :create_entity))
 
   defp entity_of(op), do: Map.get(op, :entity)
 
   defp freeing_ops(questions) do
-    for %{kind: :fill} = question <- questions, op <- question.freeing_ops, uniq: true, do: op
+    for %{kind: kind} = question when kind in [:fill, :move] <- questions,
+        op <- question.freeing_ops,
+        uniq: true,
+        do: op
   end
 
   # A change making a to-one optional, whatever else it changes but its type. It only ever takes a
@@ -202,17 +211,45 @@ defmodule Hologram.Migration.Generator do
   # time someone runs mix format, so a fresh file is never a pending diff.
   # Written out per attribute with its own name and type, so the answer is an edit of a
   # line rather than a recall of the option's spelling.
-  defp fill_entries(members) do
+  defp fill_entries(members, moves) do
     Enum.flat_map(members, fn
       {kind, name, changes} ->
-        tightening_lines(kind, name, changes)
+        name
+        |> move_values(moves)
+        |> then(&tightening_lines(kind, name, changes, &1))
 
-      {kind, name, type, opts} ->
-        declared_opts = render_opts(opts)
-        suffix = if declared_opts == "", do: "", else: ", " <> declared_opts
+      {kind, name, type, opts} = member ->
+        call = render_call(Atom.to_string(kind), [name, type], opts)
 
-        fill_lines(kind, "#{kind} #{inspect(name)}, #{inspect(type)}#{suffix}", opts)
+        lines =
+          if filled?(member),
+            do: ["#{call}  - #{unmoved_outcome(opts)}"],
+            else: fill_lines(kind, call, opts)
+
+        name
+        |> move_values(moves)
+        |> Enum.map(&"#{call}, #{&1}")
+        |> Enum.concat(lines)
     end)
+  end
+
+  # A member that needs no value is asked about only for the values it could be filled with.
+  defp filled?({:add_attribute, _name, _type, opts}) do
+    opts[:optional] == true or Keyword.has_key?(opts, :default)
+  end
+
+  defp filled?(_member), do: false
+
+  defp fill_fact(question) do
+    if Enum.all?(question.members, &filled?/1) do
+      links = for move <- question.moves, uniq: true, do: move_link(move)
+
+      "RESOLVE: #{name_list(question.attributes)} appeared on #{inspect(question.entity)} as " <>
+        "#{name_list(links)} disappeared."
+    else
+      "RESOLVE: #{name_list(question.attributes)} #{plural_verb(question.attributes)} required, " <>
+        "and #{inspect(question.entity)} already holds rows - they need a value."
+    end
   end
 
   # A to-one takes no default, since a default id would point every new row at one target.
@@ -288,16 +325,23 @@ defmodule Hologram.Migration.Generator do
   # below: the blocks asking for a fill come after the others, and the changes that can end a
   # cycle of required to-ones go to blocks of their own above all of them, since another block's
   # fill can need one. The lines that can end one but have to stay, and the rename answers, get
-  # a note in the fill questions of the blocks below another block's fill.
+  # a note in the fill questions of the blocks below another block's fill. A block a suggested
+  # backfill reads an attribute of comes below the one asking, with the fill blocks. When it asks
+  # no fill of its own, what can end a cycle and can't close one goes above them, as nothing in it is
+  # read: a path goes through the asking type's own to-ones. Its deletes go with the relaxations, and
+  # its to-ones turning into to-manies below the creations, since one can target a created type.
   defp group_sections(plan) do
     {entity_ops, flat_ops} = Enum.split_with(plan.ops, &block_op?/1)
     {renames, other_flat_ops} = Enum.split_with(flat_ops, &(&1.op == :rename_entity))
     {block_questions, flat_questions} = Enum.split_with(plan.questions, &(entity_of(&1) != nil))
 
+    read_types =
+      for question <- plan.questions, {:path, target} <- move_ends(question), do: target
+
     ops_by_entity = Enum.group_by(entity_ops, &entity_of/1)
     questions_by_entity = Enum.group_by(block_questions, &entity_of/1)
 
-    {fill_blocks, other_blocks} =
+    {late_blocks, plain_blocks} =
       ops_by_entity
       |> Map.keys()
       |> Enum.concat(Map.keys(questions_by_entity))
@@ -307,44 +351,174 @@ defmodule Hologram.Migration.Generator do
         {:block, entity_type, Map.get(ops_by_entity, entity_type, []),
          Map.get(questions_by_entity, entity_type, [])}
       end)
-      |> Enum.split_with(fn {:block, _entity_type, _ops, questions} -> asks_fill?(questions) end)
+      |> Enum.split_with(fn {:block, entity_type, _ops, questions} ->
+        asks_fill?(questions) or entity_type in read_types
+      end)
+
+    splits = Enum.map(late_blocks, &split_early/1)
+    edge_blocks = for {block, _widening, _late} <- splits, not empty_block?(block), do: block
+    widening_blocks = for {_edge, block, _late} <- splits, not empty_block?(block), do: block
+    fill_blocks = for {_edge, _widening, block} <- splits, not empty_block?(block), do: block
+
+    {created_blocks, changed_blocks} =
+      Enum.split_with(plain_blocks, fn {:block, _entity_type, ops, _questions} ->
+        created?(ops)
+      end)
 
     # A created entity type's own to-ones can't close a cycle: the edge into it would have to be a
     # retarget, or another created type's, which the current model would hold too.
     edge_added_above? =
-      Enum.any?(other_blocks, fn {:block, _entity_type, ops, questions} ->
-        not created?(ops) and
-          Enum.any?(ops ++ Enum.flat_map(questions, & &1.withheld_ops), &may_add_required_edge?/1)
+      Enum.any?(changed_blocks, fn {:block, _entity_type, ops, questions} ->
+        Enum.any?(ops ++ Enum.flat_map(questions, & &1.withheld_ops), &may_add_required_edge?/1)
       end)
 
-    {edge_blocks, answered_blocks} =
+    # Each block above a fill block's own can close a cycle: an earlier fill block with its
+    # backfill, another one with a required to-one it adds.
+    answered_blocks =
       fill_blocks
+      |> order_blocks()
+      |> note_order()
+      |> note_retargets()
       |> Enum.with_index()
-      |> Enum.map(fn {{:block, entity_type, ops, questions}, index} ->
-        {edge_changes, later_ops} = Enum.split_with(ops, &ends_required_edge?/1)
-        answered_block = {:block, entity_type, later_ops, questions}
-
-        # Each block above a fill block's own can close a cycle: an earlier fill block with its
-        # backfill, another one with a required to-one it adds.
-        noted_block =
-          if index > 0 or edge_added_above?,
-            do: note_cycle_lines(answered_block),
-            else: answered_block
-
-        {{:block, entity_type, edge_changes, []}, noted_block}
+      |> Enum.map(fn {block, index} ->
+        if index > 0 or edge_added_above?, do: note_cycle_lines(block), else: block
       end)
-      |> Enum.unzip()
 
-    # The relaxations go above the other blocks too, where a retarget can close a cycle one ends.
-    # They change members of types that exist, so they need nothing those blocks write.
-    Enum.map(flat_questions, &{:question, &1}) ++
+    # The relaxations and deletes go above the other blocks too, where a retarget can close a cycle
+    # one ends. They take away from types that exist, so they need nothing those blocks write.
+    Enum.map(flat_questions, &{:question, note_reads(&1, read_types)}) ++
       Enum.map(renames, &{:flat, &1}) ++
-      Enum.reject(edge_blocks, &match?({:block, _entity_type, [], _questions}, &1)) ++
-      other_blocks ++ answered_blocks ++ Enum.map(other_flat_ops, &{:flat, &1})
+      edge_blocks ++
+      created_blocks ++
+      widening_blocks ++
+      changed_blocks ++ answered_blocks ++ Enum.map(other_flat_ops, &{:flat, &1})
+  end
+
+  # A create backfill gives its target's members, so the target's block comes above. One reading
+  # through a to-one needs its target as it was, so the target's block comes below.
+  defp order_blocks([]), do: []
+
+  # With every block left needing another, the next one is in a cycle that needs none outside it, so
+  # only blocks that need each other both ways are out of place.
+  defp order_blocks(blocks) do
+    needs = Map.new(blocks, &{elem(&1, 1), needed_types(&1, blocks)})
+
+    next =
+      Enum.find(blocks, &(needs[elem(&1, 1)] == [])) ||
+        Enum.find(blocks, fn {:block, entity_type, _ops, _questions} ->
+          needs
+          |> reachable_types(entity_type)
+          |> Enum.all?(&(entity_type in reachable_types(needs, &1)))
+        end)
+
+    [next | order_blocks(List.delete(blocks, next))]
+  end
+
+  # The types whose blocks, among the given ones, the block comes below.
+  defp needed_types({:block, entity_type, _ops, questions}, blocks) do
+    for {:block, other_type, _other_ops, other_questions} <- blocks,
+        other_type != entity_type,
+        {:create, other_type} in all_move_ends(questions) or
+          {:path, entity_type} in all_move_ends(other_questions),
+        do: other_type
+  end
+
+  defp reachable_types(needs, entity_type), do: reach_types(needs, needs[entity_type], [])
+
+  defp reach_types(_needs, [], reached), do: reached
+
+  defp reach_types(needs, [entity_type | entity_types], reached) do
+    if entity_type in reached,
+      do: reach_types(needs, entity_types, reached),
+      else: reach_types(needs, needs[entity_type] ++ entity_types, [entity_type | reached])
+  end
+
+  defp all_move_ends(questions), do: Enum.flat_map(questions, &move_ends/1)
+
+  # The ways a question's suggested backfills reach other types.
+  defp move_ends(question) do
+    for %{value: value, target: target} <- Map.get(question, :moves, []), uniq: true do
+      {elem(value, 0), target}
+    end
+  end
+
+  defp empty_block?({:block, _entity_type, ops, questions}), do: ops == [] and questions == []
+
+  # The relaxations of a block, with what else of a type that's only read goes above the fills and
+  # can't close a cycle: its deletes, and apart from those its to-ones turning into to-manies, each
+  # with the key deletes it needs. What a withheld key names waits for the answer deleting the key.
+  defp split_early({:block, entity_type, ops, questions}) do
+    {relaxations, kept_ops} = Enum.split_with(ops, &ends_required_edge?/1)
+
+    movable_ops = if asks_fill?(questions), do: [], else: movable_ops(kept_ops, questions)
+
+    {deletes, rest} =
+      split_with_keys(kept_ops, Enum.filter(movable_ops, &(&1.op == :delete_relationship)))
+
+    {widenings, late_ops} = split_with_keys(rest, Enum.filter(movable_ops, &widens?/1))
+
+    {
+      {:block, entity_type, relaxations ++ deletes, []},
+      {:block, entity_type, widenings, []},
+      {:block, entity_type, late_ops, questions}
+    }
+  end
+
+  defp movable_ops(ops, questions) do
+    withheld_fields =
+      for question <- questions,
+          %{op: :delete_unique, fields: fields} <- question.withheld_ops,
+          field <- fields,
+          do: field
+
+    Enum.filter(ops, fn op ->
+      (op.op == :delete_relationship or widens?(op)) and op.name not in withheld_fields
+    end)
+  end
+
+  defp split_with_keys(ops, moved_ops) do
+    names = Enum.map(moved_ops, & &1.name)
+
+    Enum.split_with(ops, fn op ->
+      op in moved_ops or (op.op == :delete_unique and Enum.any?(op.fields, &(&1 in names)))
+    end)
+  end
+
+  defp retargets?(%{op: :change_relationship, changes: changes}) do
+    Keyword.has_key?(changes, :type) and not is_list(changes[:type])
+  end
+
+  defp retargets?(_op), do: false
+
+  defp widens?(%{op: :change_relationship, changes: changes}), do: is_list(changes[:type])
+
+  defp widens?(_op), do: false
+
+  # A to-one of a type that's only read pointed at another target stays in its block, since it can
+  # close a cycle as well as end one. The questions above say to move it up in the second case.
+  defp note_retargets([]), do: []
+
+  defp note_retargets([{:block, entity_type, ops, questions} | later_blocks]) do
+    lines =
+      for {:block, later_type, later_ops, later_questions} <- later_blocks,
+          not asks_fill?(later_questions),
+          op <- later_ops,
+          retargets?(op),
+          do: "#{render_op(op)}  - on #{inspect(later_type)}"
+
+    questions =
+      Enum.map(questions, fn question ->
+        if lines != [] and asks_fill?([question]),
+          do: Map.put(question, :retarget_lines, lines),
+          else: question
+      end)
+
+    [{:block, entity_type, ops, questions} | note_retargets(later_blocks)]
   end
 
   # The block's lines that can still end a required to-one, written in the fill question as a note
-  # to move one above the line closing a cycle with it.
+  # to move one above the line closing a cycle with it. In the block of a type that's only read, the
+  # rename questions hold the note.
   defp note_cycle_lines({:block, entity_type, ops, questions}) do
     cycle_lines =
       ops
@@ -356,14 +530,89 @@ defmodule Hologram.Migration.Generator do
         do: ["your answer to the relationships question"],
         else: []
 
+    only_read? = not asks_fill?(questions)
+
     questions =
       Enum.map(questions, fn
-        %{kind: :fill} = question -> Map.put(question, :cycle_lines, cycle_lines ++ rename_lines)
-        question -> question
+        %{kind: kind} = question when kind in [:fill, :move] ->
+          Map.put(question, :cycle_lines, cycle_lines ++ rename_lines)
+
+        %{kind: kind} = question when kind in [:attributes, :relationships] ->
+          lines = cycle_lines ++ rename_cycle_lines(question, rename_lines)
+
+          if only_read? or Map.has_key?(question, :moves),
+            do: Map.put(question, :cycle_lines, lines),
+            else: question
+
+        question ->
+          question
       end)
 
     {:block, entity_type, ops, questions}
   end
+
+  defp rename_cycle_lines(%{kind: :relationships} = question, _rename_lines) do
+    if Enum.any?(question.withheld_ops, &may_end_required_edge?/1),
+      do: ["your answer to this question"],
+      else: []
+  end
+
+  # The relationships question of a block that's only read holds the note itself.
+  defp rename_cycle_lines(%{moves: _moves}, rename_lines), do: rename_lines
+
+  defp rename_cycle_lines(_question, _rename_lines), do: []
+
+  # Blocks that need each other both ways can't all stand in place, so the questions say what to
+  # move.
+  defp note_order(blocks) do
+    entity_types = Enum.map(blocks, &elem(&1, 1))
+
+    blocks
+    |> Enum.with_index()
+    |> Enum.map(fn {{:block, entity_type, ops, questions}, index} ->
+      {above, [_own | below]} = Enum.split(entity_types, index)
+
+      {:block, entity_type, ops, Enum.map(questions, &put_order_lines(&1, above, below))}
+    end)
+  end
+
+  defp put_order_lines(question, above, below) do
+    lines =
+      question
+      |> move_ends()
+      |> Enum.flat_map(&order_lines(&1, above, below))
+
+    if lines == [], do: question, else: Map.put(question, :order_lines, lines)
+  end
+
+  defp order_lines({:create, target}, _above, below) do
+    if target in below,
+      do: ["Write what the create needs of #{inspect(target)} above it."],
+      else: []
+  end
+
+  defp order_lines({:path, target}, above, _below) do
+    if target in above,
+      do: ["Write what takes away what it reads of #{inspect(target)} below it."],
+      else: []
+  end
+
+  # An answer deleting an entity type a suggested backfill reads can't stand where it's asked.
+  defp note_reads(%{kind: :entities, deleted: deleted} = question, read_types) do
+    case Enum.filter(deleted, &(&1 in read_types)) do
+      [] ->
+        question
+
+      types ->
+        line =
+          "A backfill suggested below reads #{name_list(types)} - write a delete_entity of it " <>
+            "below that backfill."
+
+        Map.put(question, :order_lines, [line])
+    end
+  end
+
+  defp note_reads(question, _read_types), do: question
 
   defp may_end_required_edge?(%{op: :delete_relationship}), do: true
 
@@ -419,6 +668,142 @@ defmodule Hologram.Migration.Generator do
       end
 
     delete_lines ++ add_lines
+  end
+
+  # What a fill question's suggested backfills move, and what its other answers do with it.
+  defp move_notes(question) do
+    question
+    |> Map.get(:moves, [])
+    |> Enum.group_by(&{elem(&1.value, 0), move_link(&1), &1.target})
+    |> Enum.sort()
+    |> Enum.map(fn
+      {{:create, link, target}, [move | _moves]} ->
+        rows =
+          if move.op.op == :change_relationship,
+            do: " of the rows holding no #{inspect(link)}",
+            else: ""
+
+        "#{inspect(target)}, which #{inspect(link)} points at, declares the " <>
+          "#{name_list(move.attributes)} disappearing here - the create line moves their " <>
+          "values#{rows}, any other leaves them, and a deleted attribute takes its values with it."
+
+      {{:path, link, target}, moves} ->
+        names = Enum.flat_map(moves, & &1.attributes)
+
+        "#{inspect(target)}, which the disappearing #{inspect(link)} points at, declares " <>
+          "#{name_list(names)} too - a line reading through #{inspect(link)} moves the values, " <>
+          "any other leaves them out."
+    end)
+  end
+
+  # A move question's link is optional, so it needs no value, and deleting the line is an answer.
+  defp move_facts(%{moves: [%{later_ops: []} | _moves] = moves} = question) do
+    links = Enum.map(moves, &move_link/1)
+
+    place =
+      case links do
+        [link] -> "this in place of the #{inspect(link)} line"
+        _links -> "one of these in place of its line"
+      end
+
+    [
+      "RESOLVE: #{name_list(question.attributes)} disappeared from #{inspect(question.entity)} " <>
+        "as #{name_list(links)} to #{inspect(question.target)} appeared, which declares the same.",
+      "To move their values, write #{place} below, then delete the resolve! line. To drop " <>
+        "them, delete the resolve! line alone. API:"
+    ]
+  end
+
+  defp move_facts(%{moves: [%{value: {:create, pairs}}]} = question) do
+    links = for {name, :id} <- pairs, do: name
+
+    [
+      "RESOLVE: #{name_list(question.attributes)} disappeared from #{inspect(question.entity)} " <>
+        "as #{name_list(links)} to it appeared on #{inspect(question.target)}, which declares " <>
+        "the same.",
+      "To move their values, write both ops here, then delete the resolve! line. To drop " <>
+        "them, delete the resolve! line alone. API:"
+    ]
+  end
+
+  defp move_link(%{value: {:create, _pairs}, op: op}), do: op.name
+
+  defp move_link(%{value: {:path, [link, _name]}}), do: link
+
+  defp move_outcome(%{value: {:create, pairs}, op: op} = move) do
+    rows =
+      cond do
+        op.op == :change_relationship ->
+          "each row holding nil"
+
+        op.opts[:optional] == true and not List.keymember?(pairs, :id, 1) ->
+          "each row holding a value"
+
+        true ->
+          "each row"
+      end
+
+    "#{rows} gets a #{inspect(move.target)} of its own, with what it reads deleted below" <>
+      move_needs(move)
+  end
+
+  defp move_outcome(%{value: {:path, [link, _name]}} = move) do
+    "existing rows receive it, once, read through #{inspect(link)}, which is deleted below" <>
+      move_needs(move)
+  end
+
+  defp move_needs(move) do
+    Enum.map_join(move.notes, fn
+      {:gives, names} ->
+        ", giving #{name_list(names)} too"
+
+      :nil_refused ->
+        ", but a row it's nil in is refused, so give those a value, like " <>
+          "coalesce(#{move_value(move.value)}, <value>)"
+
+      {:nils_refused, names} ->
+        ", but a row whose #{Enum.map_join(names, " or ", &inspect/1)} is nil is refused, so give " <>
+          "it a value, like #{hd(names)}: coalesce(#{hd(names)}, <value>)"
+
+      {:name_taken, name} ->
+        ", above the add_attribute of #{inspect(name)} when that's another line"
+
+      {:values_first, names} ->
+        ", once an earlier file adds the new values of #{name_list(names)} on " <>
+          "#{inspect(move.target)}, unless they're renamed here"
+    end)
+  end
+
+  defp move_value({:create, pairs}) do
+    args =
+      Enum.map_join(pairs, ", ", fn {name, field} ->
+        "#{Macro.inspect_atom(:key, name)} #{field}"
+      end)
+
+    "create(#{args})"
+  end
+
+  defp move_value({:path, [link, name]}), do: "#{link}.#{Macro.inspect_atom(:remote_call, name)}"
+
+  # The backfills moving values into the member, each with its outcome.
+  defp move_values(name, moves) do
+    for %{op: %{name: ^name}} = move <- moves do
+      "backfill: #{move_value(move.value)}  - #{move_outcome(move)}"
+    end
+  end
+
+  defp move_entries(%{moves: moves}) do
+    Enum.flat_map(moves, fn move ->
+      [
+        "#{render_op(move.op)}, backfill: #{move_value(move.value)}  - #{move_outcome(move)}"
+        | Enum.map(move.later_ops, &render_op/1)
+      ]
+    end)
+  end
+
+  # The emitted ops a move question's answers replace, which stand below it.
+  defp moved_ops(questions) do
+    for %{kind: :move, moves: moves} <- questions, %{op: op, later_ops: []} <- moves, do: op
   end
 
   defp name_list(names) do
@@ -671,15 +1056,21 @@ defmodule Hologram.Migration.Generator do
   # likely - and the resolve! line the human deletes once the ops are written. No
   # resolution is ever emitted as code: the lazy path must not be the destructive one.
   defp render_question(%{kind: :fill} = question, _ops) do
-    fact_lines = [
-      "RESOLVE: #{name_list(question.attributes)} #{plural_verb(question.attributes)} required, " <>
-        "and #{inspect(question.entity)} already holds rows - they need a value.",
-      "Write the op with one of these, then delete the resolve! line. API:"
-    ]
+    write_line =
+      case question.members do
+        [_member] ->
+          "Write the op with one of these, then delete the resolve! line. API:"
+
+        _members ->
+          "Write one op for each member, with one of its lines here, then delete the resolve! " <>
+            "line. API:"
+      end
+
+    fact_lines = [fill_fact(question) | move_notes(question)] ++ [write_line]
 
     api_lines =
       question.members
-      |> fill_entries()
+      |> fill_entries(Map.get(question, :moves, []))
       |> Enum.map(&"  #{&1}")
 
     render_comment_block(
@@ -687,7 +1078,27 @@ defmodule Hologram.Migration.Generator do
         api_lines ++
         freeing_note(question) ++
         answers_note(question) ++
-        cycle_note(question),
+        cycle_note(question) ++
+        retarget_note(question) ++
+        order_note(question),
+      question
+    )
+  end
+
+  defp render_question(%{kind: :move} = question, _ops) do
+    api_lines =
+      question
+      |> move_entries()
+      |> Enum.map(&"  #{&1}")
+
+    render_comment_block(
+      move_facts(question) ++
+        api_lines ++
+        freeing_note(question) ++
+        answers_note(question) ++
+        cycle_note(question) ++
+        retarget_note(question) ++
+        order_note(question),
       question
     )
   end
@@ -721,8 +1132,22 @@ defmodule Hologram.Migration.Generator do
 
     hint_lines = Enum.map(question.hints, &"Looks likely: #{render_hint(&1, question)}")
 
+    move_lines =
+      question
+      |> Map.put_new(:moves, [])
+      |> move_entries()
+      |> Enum.map(&"Moving the values: #{&1}")
+
     render_comment_block(
-      fact_lines ++ api_lines ++ hint_lines ++ key_lines(question, ops),
+      fact_lines ++
+        api_lines ++
+        hint_lines ++
+        move_lines ++
+        place_note(question) ++
+        key_lines(question, ops) ++
+        cycle_note(question) ++
+        retarget_note(question) ++
+        order_note(question),
       question
     )
   end
@@ -738,6 +1163,18 @@ defmodule Hologram.Migration.Generator do
 
   defp cycle_note(_question), do: []
 
+  defp retarget_note(%{retarget_lines: lines}) do
+    [
+      "If one of these, in a block below, ends a cycle of required to-ones that this block's " <>
+        "backfill or a line above closes, write it in a change_entity block of its own above " <>
+        "that line, with the delete_unique lines naming it - unless a backfill reads what it " <>
+        "takes away:"
+      | Enum.map(lines, &"  #{&1}")
+    ]
+  end
+
+  defp retarget_note(_question), do: []
+
   defp freeing_note(%{freeing_ops: []}), do: []
 
   defp freeing_note(%{freeing_ops: ops}) do
@@ -749,15 +1186,63 @@ defmodule Hologram.Migration.Generator do
     ]
   end
 
-  defp answers_note(%{answers_above: true}) do
+  defp answers_note(%{answers_above: true} = question) do
+    reads_path? =
+      question
+      |> move_ends()
+      |> Enum.any?(&match?({:path, _target}, &1))
+
+    rename_lines =
+      if reads_path?,
+        do: ["A backfill reading through a to-one an answer above renames takes its new name."],
+        else: []
+
     [
       "The answers above come first, since one can free a column a fill takes - one taking " <>
         "away what a backfill reads renames the member there and takes it away below, or goes " <>
         "below the fills when it frees no column a fill takes."
+      | rename_lines
     ]
   end
 
   defp answers_note(_question), do: []
+
+  defp order_note(question), do: Map.get(question, :order_lines, [])
+
+  # The question's other ops can take away what the backfill reads, or free what its op takes. One
+  # can do both, when what the backfill reads has the column its op takes.
+  defp place_note(%{moves: moves}) do
+    rename_lines =
+      if Enum.any?(moves, &takes_read_column?/1),
+        do: [
+          "To read what has the column the line takes, rename that member above it, read it by " <>
+            "the new name and delete it below."
+        ],
+        else: []
+
+    [
+      "A line moving values goes above the ones taking away what it reads, which it calls by " <>
+        "the name it has there, and below the ones freeing the name or column it takes."
+      | rename_lines
+    ]
+  end
+
+  defp place_note(_question), do: []
+
+  defp takes_read_column?(%{op: %{op: :add_relationship, name: name}, value: {:create, pairs}}) do
+    column = Mapper.reference_column_name(name)
+
+    Enum.any?(pairs, fn {_target_name, field} -> Atom.to_string(field) == column end)
+  end
+
+  defp takes_read_column?(%{
+         op: %{op: :add_attribute, name: name},
+         value: {:path, [link, _field]}
+       }) do
+    Atom.to_string(name) == Mapper.reference_column_name(link)
+  end
+
+  defp takes_read_column?(_move), do: false
 
   defp render_comment_block(lines, question) do
     lines
@@ -768,6 +1253,13 @@ defmodule Hologram.Migration.Generator do
 
   defp render_resolve_op(%{kind: :fill} = question) do
     render_call("resolve!", [question.kind], attributes: question.attributes)
+  end
+
+  defp render_resolve_op(%{kind: :move} = question) do
+    render_call("resolve!", [question.kind],
+      attributes: question.attributes,
+      to: question.target
+    )
   end
 
   defp render_resolve_op(%{kind: :user_entity} = question) do
@@ -795,13 +1287,17 @@ defmodule Hologram.Migration.Generator do
   # a leaving key still holds would be refused with the key's delete two lines below it. A
   # backfill applies apart from the ops below it, so the fills come last among the questions,
   # below the answers that can take away a member whose column one takes, with the ops freeing
-  # such a column right above them.
+  # such a column right above them. An op a move question's answer replaces comes right below the
+  # fills, above the deletes of what the answer reads.
   defp render_section({:block, entity_type, ops, questions}) do
     {creations, member_ops} = Enum.split_with(ops, &(&1.op == :create_entity))
     {key_deletes, other_ops} = Enum.split_with(member_ops, &(&1.op == :delete_unique))
     freed = freeing_ops(questions)
-    {freeing_ops, later_ops} = Enum.split_with(other_ops, &(&1 in freed))
-    {fills, other_questions} = Enum.split_with(questions, &(&1.kind == :fill))
+    {freeing_ops, kept_ops} = Enum.split_with(other_ops, &(&1 in freed))
+    moved = moved_ops(questions)
+    {moved_ops, rest} = Enum.split_with(kept_ops, &(&1 in moved))
+    later_ops = moved_ops ++ rest
+    {fills, other_questions} = Enum.split_with(questions, &(&1.kind in [:fill, :move]))
     answers_above? = Enum.any?(other_questions, &(&1.kind in [:attributes, :relationships]))
     verb = if creations == [], do: "change_entity", else: "create_entity"
 
@@ -885,7 +1381,7 @@ defmodule Hologram.Migration.Generator do
 
   # A backfill can't sit beside a type change, since it would hold values of the new type while
   # the column has the old one, so that answer is two ops.
-  defp tightening_lines(kind, name, changes) do
+  defp tightening_lines(kind, name, changes, move_values) do
     value =
       if kind == :change_relationship, do: "<id or expression>", else: "<value or expression>"
 
@@ -902,11 +1398,18 @@ defmodule Hologram.Migration.Generator do
       end
 
     type_lines ++
+      Enum.map(move_values, &"#{tightening}, #{&1}") ++
       backfill_lines(tightening, value, "the rows holding nil") ++
       [
         "#{plain}  - every row already holds a value - the apply refuses otherwise",
         keep_optional_line(kind, name, Keyword.delete(changes, :optional))
       ]
+  end
+
+  defp unmoved_outcome(opts) do
+    if opts[:optional] == true,
+      do: "existing rows stay empty",
+      else: "existing rows receive the default"
   end
 
   defp verify_finalized(:nothing_to_do, migrations, current_model) do

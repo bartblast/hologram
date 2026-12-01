@@ -9,6 +9,7 @@ defmodule Hologram.Migration.GeneratorTest do
   import Hologram.Migration.Generator
 
   alias Hologram.Entity.Model
+  alias Hologram.Migration.Diff
   alias Hologram.Migration.Loader
   alias Hologram.Reflection
 
@@ -725,6 +726,488 @@ defmodule Hologram.Migration.GeneratorTest do
       history = Enum.concat(migrations, [migration])
 
       assert generate(history, current, @timestamp, opts) == :nothing_to_do
+    end
+
+    # Each case gives the history and model entries, lines the draft holds, and the edits answering
+    # it. The first one starts from an extract, whose values deleting the resolve! line drops.
+    trip_fields = [{:city, :string, [optional: true]}, {:street, :string, []}]
+    link = {:address, MyApp.Address, [optional: true]}
+    move = "resolve! :move, attributes: [:city, :street], to: MyApp.Address\n"
+    line = "add_relationship :address, MyApp.Address, optional: true"
+
+    create_trip = """
+    create_entity MyApp.Trip do
+      add_attribute :city, :string, optional: true
+      add_attribute :street, :string
+    end
+    """
+
+    create_address = """
+    create_entity MyApp.Address do
+      add_attribute :city, :string, optional: true
+      add_attribute :street, :string
+    end
+    """
+
+    link_trip = """
+    create_entity MyApp.Trip do
+      add_relationship :address, MyApp.Address, optional: true
+    end
+    """
+
+    merged_street =
+      {"resolve! :fill, attributes: [:street]",
+       "add_attribute :street, :string, optional: true, backfill: address.street"}
+
+    extracted = %{
+      MyApp.Address => %{attributes: trip_fields},
+      MyApp.Trip => %{relationships: [link]}
+    }
+
+    for {label, dir, bodies, current, draft_lines, edits} <- [
+          {"dropped values of an extract", "extract_dropped", [create_trip], extracted,
+           ["#   #{line}, backfill: create(city: city, street: street)  - "], [{move, ""}]},
+          {"an extract", "extract_moved", [create_trip], extracted, [],
+           [
+             {move, ""},
+             {"    #{line}\n", "    #{line}, backfill: create(city: city, street: street)\n"}
+           ]},
+          {"an extract into a required to-one", "extract_required", [create_trip],
+           %{extracted | MyApp.Trip => %{relationships: [{:address, MyApp.Address, []}]}},
+           ["#   add_relationship :address, MyApp.Address, backfill: create(city: city, "],
+           [
+             {"resolve! :fill, attributes: [:address]",
+              "add_relationship :address, MyApp.Address, " <>
+                "backfill: create(city: city, street: street)"}
+           ]},
+          {"an extract whose target, written below by name, gains what it takes",
+           "extract_existing", ["create_entity MyApp.Zone\n", create_trip],
+           %{
+             MyApp.Zone => %{
+               attributes: [{:city, :string, [optional: true]}, {:street, :string, []}]
+             },
+             MyApp.Trip => %{relationships: [{:zone, MyApp.Zone, [optional: true]}]}
+           }, [],
+           [
+             {"resolve! :fill, attributes: [:street]",
+              "add_attribute :street, :string, backfill: \"none\""},
+             {"resolve! :move, attributes: [:city, :street], to: MyApp.Zone\n", ""},
+             {"    add_relationship :zone, MyApp.Zone, optional: true\n",
+              "    add_relationship :zone, MyApp.Zone, optional: true, " <>
+                "backfill: create(city: city, street: street)\n"}
+           ]},
+          {"an extract whose to-one takes a deleted attribute's column", "extract_freed",
+           [
+             String.replace(
+               create_trip,
+               "create_entity MyApp.Trip do",
+               "create_entity MyApp.Trip do\n  add_attribute :address_id, :string"
+             )
+           ], extracted, ["    delete_attribute :address_id\n\n    # RESOLVE: "],
+           [
+             {move, ""},
+             {"    #{line}\n", "    #{line}, backfill: create(city: city, street: street)\n"}
+           ]},
+          {"an extract with the link the other way", "extract_reverse", [create_trip],
+           %{
+             MyApp.Address => %{
+               attributes: trip_fields,
+               relationships: [{:trip, MyApp.Trip, []}]
+             },
+             MyApp.Trip => %{}
+           }, ["#   delete_relationship :tmp_address\n"],
+           [
+             {move,
+              "add_relationship :tmp_address, MyApp.Address, optional: true, " <>
+                "backfill: create(city: city, street: street, trip: id)\n" <>
+                "    delete_relationship :tmp_address\n"}
+           ]},
+          {"a merge", "merge", [create_address, link_trip],
+           %{MyApp.Trip => %{attributes: trip_fields}},
+           ["#   add_attribute :city, :string, optional: true, backfill: address.city  - "],
+           [
+             {"resolve! :fill, attributes: [:city]",
+              "add_attribute :city, :string, optional: true, backfill: address.city"},
+             {"resolve! :fill, attributes: [:street]",
+              "add_attribute :street, :string, backfill: address.street"}
+           ]},
+          {"an extract into a target whose required back link stands", "extract_back_link",
+           [
+             create_trip,
+             """
+             create_entity MyApp.Address do
+               add_attribute :city, :string, optional: true
+               add_attribute :street, :string
+               add_relationship :trip, MyApp.Trip
+             end
+             """
+           ],
+           %{
+             MyApp.Address => %{
+               attributes: trip_fields,
+               relationships: [{:trip, MyApp.Trip, []}]
+             },
+             MyApp.Trip => %{relationships: [link]}
+           }, [],
+           [
+             {move, ""},
+             {"    #{line}\n",
+              "    #{line}, backfill: create(city: city, street: street, trip: id)\n"}
+           ]},
+          {"a merge from a target whose attributes change type and gain values", "merge_changed",
+           [
+             """
+             create_entity MyApp.Address do
+               add_attribute :kind, :enum, values: [:home]
+               add_attribute :rank, :integer
+             end
+             """,
+             link_trip
+           ],
+           %{
+             MyApp.Address => %{
+               attributes: [{:kind, :enum, [values: [:home, :work]]}, {:rank, :string, []}]
+             },
+             MyApp.Trip => %{
+               attributes: [
+                 {:kind, :enum, [optional: true, values: [:home]]},
+                 {:rank, :integer, [optional: true]}
+               ]
+             }
+           }, [],
+           [
+             {"resolve! :fill, attributes: [:kind, :rank]",
+              "add_attribute :kind, :enum, optional: true, values: [:home], " <>
+                "backfill: address.kind\n" <>
+                "    add_attribute :rank, :integer, optional: true, backfill: address.rank"}
+           ]},
+          {"a merge from a target gaining a to-one in the attribute's place", "merge_replaced",
+           [
+             """
+             create_entity MyApp.Address do
+               add_attribute :street, :string
+             end
+             """,
+             "create_entity MyApp.Street\n",
+             link_trip
+           ],
+           %{
+             MyApp.Address => %{
+               relationships: [{:street, MyApp.Street, [optional: true]}]
+             },
+             MyApp.Street => %{},
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
+           }, [],
+           [
+             {"resolve! :fill, attributes: [:street]",
+              "add_attribute :street, :string, optional: true, backfill: address.street"}
+           ]},
+          {"a merge from a target whose attribute could be renamed", "merge_renamed",
+           [
+             """
+             create_entity MyApp.Address do
+               add_attribute :street, :string
+             end
+             """,
+             link_trip
+           ],
+           %{
+             MyApp.Address => %{attributes: [{:line, :string, []}]},
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
+           }, [],
+           [
+             {"resolve! :fill, attributes: [:street]",
+              "add_attribute :street, :string, optional: true, backfill: address.street"},
+             {"resolve! :attributes, deleted: [:street], added: [:line]",
+              "rename_attribute :street, :line"}
+           ]},
+          {"a merge and an extract of one target", "merge_extract",
+           [
+             """
+             create_entity MyApp.Address do
+               add_attribute :street, :string
+               add_attribute :zip, :string
+             end
+
+             create_entity MyApp.Order do
+               add_relationship :address, MyApp.Address, optional: true
+             end
+
+             create_entity MyApp.Trip do
+               add_attribute :street, :string
+             end
+             """
+           ],
+           %{
+             MyApp.Address => %{attributes: [{:street, :string, []}]},
+             MyApp.Order => %{attributes: [{:zip, :string, [optional: true]}]},
+             MyApp.Trip => %{relationships: [link]}
+           }, [],
+           [
+             {"resolve! :fill, attributes: [:zip]",
+              "add_attribute :zip, :string, optional: true, backfill: address.zip"},
+             {"resolve! :move, attributes: [:street], to: MyApp.Address\n", ""},
+             {"    #{line}\n", "    #{line}, backfill: create(street: street)\n"}
+           ]},
+          {"a merge from a target whose delete ends a cycle another fill closes", "merge_cycle",
+           [
+             """
+             create_entity MyApp.Order do
+             end
+
+             create_entity MyApp.Address do
+               add_attribute :code, :string
+               add_attribute :street, :string
+               add_relationship :order, MyApp.Order
+               add_unique [:code, :order]
+             end
+
+             change_entity MyApp.Order do
+               add_relationship :place, MyApp.Address, optional: true
+             end
+             """,
+             link_trip
+           ],
+           %{
+             MyApp.Address => %{attributes: [{:code, :string, []}]},
+             MyApp.Order => %{
+               relationships: [
+                 {:address, MyApp.Address, []},
+                 {:place, MyApp.Address, [optional: true]}
+               ]
+             },
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
+           },
+           [
+             "  change_entity MyApp.Address do\n    delete_unique [:code, :order]\n" <>
+               "    delete_relationship :order\n  end\n\n  change_entity MyApp.Order do\n"
+           ],
+           [
+             {"resolve! :fill, attributes: [:address]",
+              "add_relationship :address, MyApp.Address, backfill: place.id"},
+             {"resolve! :fill, attributes: [:street]",
+              "add_attribute :street, :string, optional: true, backfill: address.street"}
+           ]},
+          {"a merge from a target whose delete ends a cycle a change of target closes",
+           "merge_retarget_delete",
+           [
+             """
+             create_entity MyApp.Depot
+
+             create_entity MyApp.Aaa do
+               add_relationship :place, MyApp.Depot
+             end
+
+             create_entity MyApp.Address do
+               add_attribute :street, :string
+               add_relationship :order, MyApp.Aaa
+             end
+             """,
+             link_trip
+           ],
+           %{
+             MyApp.Aaa => %{relationships: [{:place, MyApp.Address, []}]},
+             MyApp.Address => %{attributes: [{:street, :string, []}]},
+             MyApp.Depot => %{},
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
+           }, [], [merged_street]},
+          {"a merge from a target whose to-many ends a cycle a change of target closes",
+           "merge_retarget_widen",
+           [
+             """
+             create_entity MyApp.Depot
+
+             create_entity MyApp.Aaa do
+               add_relationship :place, MyApp.Depot
+             end
+
+             create_entity MyApp.Address do
+               add_attribute :street, :string
+               add_relationship :order, MyApp.Aaa
+             end
+             """,
+             link_trip
+           ],
+           %{
+             MyApp.Aaa => %{relationships: [{:place, MyApp.Address, []}]},
+             MyApp.Address => %{
+               attributes: [{:street, :string, []}],
+               relationships: [{:order, [MyApp.Aaa], []}]
+             },
+             MyApp.Depot => %{},
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
+           }, [], [merged_street]},
+          {"a merge from a target whose to-one turns into a to-many of a created type",
+           "merge_widen_created",
+           [
+             """
+             create_entity MyApp.Depot
+
+             create_entity MyApp.Aaa do
+               add_relationship :place, MyApp.Depot
+             end
+
+             create_entity MyApp.Address do
+               add_attribute :street, :string
+               add_relationship :order, MyApp.Aaa
+             end
+             """,
+             link_trip
+           ],
+           %{
+             MyApp.Aaa => %{relationships: [{:place, MyApp.Depot, []}]},
+             MyApp.Address => %{
+               attributes: [{:street, :string, []}],
+               relationships: [{:order, [MyApp.Zone], []}]
+             },
+             MyApp.Depot => %{},
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]},
+             MyApp.Zone => %{}
+           },
+           [
+             "create_entity MyApp.Zone do\n  end\n\n  change_entity MyApp.Address do\n    change_relationship"
+           ], [merged_street]},
+          {"a merge from a target whose change of target would close a cycle above",
+           "merge_retarget_late",
+           [
+             """
+             create_entity MyApp.Order
+
+             create_entity MyApp.Address do
+               add_attribute :street, :string
+               add_relationship :order, MyApp.Order
+             end
+
+             create_entity MyApp.Trip do
+               add_relationship :address, MyApp.Address
+             end
+             """
+           ],
+           %{
+             MyApp.Address => %{
+               attributes: [{:street, :string, []}],
+               relationships: [{:order, MyApp.Trip, []}]
+             },
+             MyApp.Order => %{},
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
+           },
+           [
+             "# If one of these, in a block below, ends a cycle of required to-ones that this " <>
+               "block's backfill or a line above closes, write it in a change_entity block of " <>
+               "its own above that line, with the delete_unique lines naming it - unless a " <>
+               "backfill reads what it takes away:\n" <>
+               "    #   change_relationship :order, type: MyApp.Trip  - on MyApp.Address\n"
+           ], [merged_street]},
+          {"a merge from a target whose change of target, moved up, ends a cycle",
+           "merge_retarget_moved",
+           [
+             """
+             create_entity MyApp.Depot
+
+             create_entity MyApp.Order
+
+             create_entity MyApp.Address do
+               add_attribute :street, :string
+               add_relationship :order, MyApp.Order
+             end
+
+             change_entity MyApp.Order do
+               add_relationship :place, MyApp.Address, optional: true
+             end
+             """,
+             link_trip
+           ],
+           %{
+             MyApp.Address => %{
+               attributes: [{:street, :string, []}],
+               relationships: [{:order, MyApp.Depot, []}]
+             },
+             MyApp.Depot => %{},
+             MyApp.Order => %{
+               relationships: [
+                 {:address, MyApp.Address, []},
+                 {:place, MyApp.Address, [optional: true]}
+               ]
+             },
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
+           }, ["#   change_relationship :order, type: MyApp.Depot  - on MyApp.Address\n"],
+           [
+             {"\n\n  change_entity MyApp.Address do\n" <>
+                "    change_relationship :order, type: MyApp.Depot\n  end", ""},
+             {"  change_entity MyApp.Order do\n",
+              "  change_entity MyApp.Address do\n" <>
+                "    change_relationship :order, type: MyApp.Depot\n  end\n\n" <>
+                "  change_entity MyApp.Order do\n"},
+             {"resolve! :fill, attributes: [:address]",
+              "add_relationship :address, MyApp.Address, backfill: place.id"},
+             merged_street
+           ]},
+          {"a merge from a target only loosening a to-one", "merge_loosened",
+           [
+             """
+             create_entity MyApp.Order
+
+             create_entity MyApp.Address do
+               add_attribute :street, :string
+               add_relationship :order, MyApp.Order
+             end
+             """,
+             link_trip
+           ],
+           %{
+             MyApp.Address => %{
+               attributes: [{:street, :string, []}],
+               relationships: [{:order, MyApp.Order, [optional: true]}]
+             },
+             MyApp.Order => %{},
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
+           }, [],
+           [
+             {"resolve! :fill, attributes: [:street]",
+              "add_attribute :street, :string, optional: true, backfill: address.street"}
+           ]},
+          {"a merge from a target losing the attributes, written above by name", "merge_late",
+           [create_address, link_trip],
+           %{MyApp.Address => %{}, MyApp.Trip => %{attributes: trip_fields}},
+           [
+             "\n\n  change_entity MyApp.Address do\n    delete_attribute :city\n" <>
+               "    delete_attribute :street\n  end\nend\n"
+           ],
+           [
+             {"resolve! :fill, attributes: [:city]",
+              "add_attribute :city, :string, optional: true, backfill: address.city"},
+             {"resolve! :fill, attributes: [:street]",
+              "add_attribute :street, :string, backfill: address.street"}
+           ]}
+        ] do
+      @tag :database
+      test "writes a draft whose answer stands: #{label}" do
+        opts = opts!("moves_#{unquote(dir)}")
+        migrations = history([{"20260813091521", Enum.join(unquote(bodies), "\n")}])
+        current = model(unquote(Macro.escape(current)))
+
+        assert {:ok, path, _question_count} = generate(migrations, current, @timestamp, opts)
+
+        draft = File.read!(path)
+
+        for line <- unquote(draft_lines), do: assert(draft =~ line)
+
+        answered =
+          Enum.reduce(unquote(edits), draft, fn {from, to}, text ->
+            assert [_before, _after] = String.split(text, from)
+            String.replace(text, from, to)
+          end)
+
+        refute answered =~ ~r/^ *resolve!/m
+
+        File.write!(path, answered)
+        Code.compile_file(path)
+
+        [migration] = Loader.from_modules!([written_module(opts[:namespace])])
+
+        assert generate(Enum.concat(migrations, [migration]), current, @timestamp, opts) ==
+                 :nothing_to_do
+      end
     end
 
     @tag :database
@@ -1600,6 +2083,685 @@ defmodule Hologram.Migration.GeneratorTest do
       """
 
       assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders a move question above the op and the deletes its answers leave" do
+      link = %{
+        op: :add_relationship,
+        entity: MyApp.Trip,
+        name: :address,
+        type: MyApp.Address,
+        opts: [optional: true]
+      }
+
+      plan = %{
+        ops: [%{op: :delete_attribute, entity: MyApp.Trip, name: :street}, link],
+        questions: [
+          %{
+            kind: :move,
+            entity: MyApp.Trip,
+            target: MyApp.Address,
+            attributes: [:street],
+            moves: [
+              %{
+                op: link,
+                value: {:create, [street: :street]},
+                target: MyApp.Address,
+                attributes: [:street],
+                later_ops: [],
+                notes: []
+              }
+            ],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      change_entity MyApp.Trip do
+        # RESOLVE: :street disappeared from MyApp.Trip as :address to MyApp.Address appeared, which declares the same.
+        # To move their values, write this in place of the :address line below, then delete the resolve! line. To drop them, delete the resolve! line alone. API:
+        #   add_relationship :address, MyApp.Address, optional: true, backfill: create(street: street)  - each row holding a value gets a MyApp.Address of its own, with what it reads deleted below
+        resolve! :move, attributes: [:street], to: MyApp.Address
+        add_relationship :address, MyApp.Address, optional: true
+        delete_attribute :street
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders a move question offering several to-ones" do
+      moves =
+        for name <- [:home, :work] do
+          %{
+            op: %{
+              op: :add_relationship,
+              entity: MyApp.Trip,
+              name: name,
+              type: MyApp.Address,
+              opts: [optional: true]
+            },
+            value: {:create, [street: :street, trip: :id]},
+            target: MyApp.Address,
+            attributes: [:street],
+            later_ops: [],
+            notes: []
+          }
+        end
+
+      plan = %{
+        ops: Enum.map(moves, & &1.op),
+        questions: [
+          %{
+            kind: :move,
+            entity: MyApp.Trip,
+            target: MyApp.Address,
+            attributes: [:street],
+            moves: moves,
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      rendered = render(plan, @module)
+
+      assert rendered =~ "as :home, :work to MyApp.Address appeared, which declares the same.\n"
+      assert rendered =~ "To move their values, write one of these in place of its line below, "
+
+      assert rendered =~
+               "#   add_relationship :work, MyApp.Address, optional: true, " <>
+                 "backfill: create(street: street, trip: id)  - each row gets a MyApp.Address"
+    end
+
+    test "renders a move question whose link points from the target" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :move,
+            entity: MyApp.Trip,
+            target: MyApp.Address,
+            attributes: [:street],
+            moves: [
+              %{
+                op: %{
+                  op: :add_relationship,
+                  entity: MyApp.Trip,
+                  name: :tmp_address,
+                  type: MyApp.Address,
+                  opts: [optional: true]
+                },
+                value: {:create, [street: :street, trip: :id]},
+                target: MyApp.Address,
+                attributes: [:street],
+                later_ops: [
+                  %{op: :delete_relationship, entity: MyApp.Trip, name: :tmp_address}
+                ],
+                notes: []
+              }
+            ],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      change_entity MyApp.Trip do
+        # RESOLVE: :street disappeared from MyApp.Trip as :trip to it appeared on MyApp.Address, which declares the same.
+        # To move their values, write both ops here, then delete the resolve! line. To drop them, delete the resolve! line alone. API:
+        #   add_relationship :tmp_address, MyApp.Address, optional: true, backfill: create(street: street, trip: id)  - each row gets a MyApp.Address of its own, with what it reads deleted below
+        #   delete_relationship :tmp_address
+        resolve! :move, attributes: [:street], to: MyApp.Address
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "says what a suggested backfill needs besides" do
+      move = fn name, value, notes ->
+        %{
+          op: %{op: :add_relationship, name: name, type: MyApp.Address, opts: [optional: true]},
+          value: value,
+          target: MyApp.Address,
+          attributes: [:street],
+          later_ops: [],
+          notes: notes
+        }
+      end
+
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :relationships,
+            entity: MyApp.Trip,
+            deleted: [:place],
+            added: [:home, :work],
+            hints: [],
+            moves: [
+              move.(:home, {:create, [street: :street]},
+                gives: [:zip],
+                values_first: [:kind],
+                nils_refused: [:street, :city]
+              ),
+              move.(:work, {:path, [:place, :street]}, [:nil_refused, name_taken: :place])
+            ],
+            withheld_ops: []
+          }
+        ]
+      }
+
+      rendered = render(plan, @module)
+
+      assert rendered =~
+               "with what it reads deleted below, giving :zip too, once an earlier file adds " <>
+                 "the new values of :kind on MyApp.Address, unless they're renamed here, but a " <>
+                 "row whose :street or :city is nil is refused, so give it a value, like " <>
+                 "street: coalesce(street, <value>)\n"
+
+      assert rendered =~
+               "read through :place, which is deleted below, but a row it's nil in is refused, so " <>
+                 "give those a value, like coalesce(place.street, <value>), above the " <>
+                 "add_attribute of :place when that's another line\n"
+    end
+
+    test "quotes the names in a suggested backfill that need it" do
+      move = fn name, value ->
+        %{
+          op: %{op: :add_relationship, name: name, type: MyApp.Address, opts: [optional: true]},
+          value: value,
+          target: MyApp.Address,
+          attributes: [:street],
+          later_ops: [],
+          notes: []
+        }
+      end
+
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :relationships,
+            entity: MyApp.Trip,
+            deleted: [:place],
+            added: [:home, :work],
+            hints: [],
+            moves: [
+              move.(:home, {:create, [street: :street, "trip-link": :id]}),
+              move.(:work, {:path, [:place, :"street-name"]})
+            ],
+            withheld_ops: []
+          }
+        ]
+      }
+
+      rendered = render(plan, @module)
+
+      assert rendered =~ ~s|backfill: create(street: street, "trip-link": id)  -|
+      assert rendered =~ ~s|backfill: place."street-name"  -|
+    end
+
+    test "says what to move when two blocks need each other both ways" do
+      question = fn entity_type, target ->
+        op = %{
+          op: :add_relationship,
+          entity: entity_type,
+          name: :link,
+          type: target,
+          opts: [optional: true]
+        }
+
+        %{
+          kind: :move,
+          entity: entity_type,
+          target: target,
+          attributes: [:code],
+          moves: [
+            %{
+              op: op,
+              value: {:create, [code: :code]},
+              target: target,
+              attributes: [:code],
+              later_ops: [],
+              notes: []
+            }
+          ],
+          withheld_ops: [],
+          freeing_ops: []
+        }
+      end
+
+      plan = %{
+        ops: [],
+        questions: [
+          question.(MyApp.Address, MyApp.Trip),
+          question.(MyApp.Trip, MyApp.Address)
+        ]
+      }
+
+      rendered = render(plan, @module)
+
+      assert rendered =~ "# Write what the create needs of MyApp.Trip above it.\n"
+      refute rendered =~ "# Write what the create needs of MyApp.Address above it."
+    end
+
+    test "puts blocks that need each other above another one reads" do
+      replayed =
+        model(%{
+          MyApp.Address => %{attributes: [{:street, :string, []}]},
+          MyApp.Trip => %{
+            attributes: [{:m, :string, []}],
+            relationships: [{:address, MyApp.Address, [optional: true]}]
+          },
+          MyApp.Zone => %{attributes: [{:n, :string, []}]}
+        })
+
+      current =
+        model(%{
+          MyApp.Address => %{attributes: [{:street, :integer, []}]},
+          MyApp.Trip => %{
+            attributes: [{:n, :string, [optional: true]}, {:street, :string, [optional: true]}],
+            relationships: [{:zone, MyApp.Zone, [optional: true]}]
+          },
+          MyApp.Zone => %{
+            attributes: [{:m, :string, [optional: true]}],
+            relationships: [{:trip, MyApp.Trip, [optional: true]}]
+          }
+        })
+
+      rendered =
+        replayed
+        |> Diff.diff(current)
+        |> render(@module)
+
+      assert [_before, trip, address, zone] = String.split(rendered, ~r/(?=change_entity )/)
+      assert trip =~ "change_entity MyApp.Trip do"
+      assert address =~ "change_entity MyApp.Address do"
+      assert zone =~ "change_entity MyApp.Zone do"
+
+      assert trip =~ "# Write what the create needs of MyApp.Zone above it.\n"
+      refute rendered =~ "Write what takes away what it reads"
+      refute zone =~ "Write what the create needs"
+    end
+
+    test "puts blocks that need each other below another such pair one needs" do
+      question = fn entity_type, target ->
+        %{
+          kind: :move,
+          entity: entity_type,
+          target: target,
+          attributes: [:code],
+          moves: [
+            %{
+              op: %{
+                op: :add_relationship,
+                entity: entity_type,
+                name: :link,
+                type: target,
+                opts: [optional: true]
+              },
+              value: {:create, [code: :code]},
+              target: target,
+              attributes: [:code],
+              later_ops: [],
+              notes: []
+            }
+          ],
+          withheld_ops: [],
+          freeing_ops: []
+        }
+      end
+
+      plan = %{
+        ops: [],
+        questions: [
+          question.(MyApp.A, MyApp.B),
+          question.(MyApp.B, MyApp.A),
+          question.(MyApp.B, MyApp.C),
+          question.(MyApp.C, MyApp.D),
+          question.(MyApp.D, MyApp.C)
+        ]
+      }
+
+      blocks = Regex.scan(~r/change_entity (\S+) do/, render(plan, @module))
+
+      assert Enum.map(blocks, &List.last/1) == ["MyApp.C", "MyApp.D", "MyApp.A", "MyApp.B"]
+    end
+
+    test "says in a rename question that its answer can end a cycle a line above closes" do
+      path = %{
+        op: %{op: :add_attribute, entity: MyApp.Trip, name: :street, type: :string, opts: []},
+        value: {:path, [:address, :street]},
+        target: MyApp.Address,
+        attributes: [:street],
+        later_ops: [],
+        notes: []
+      }
+
+      relationships = fn entity_type ->
+        %{
+          kind: :relationships,
+          entity: entity_type,
+          deleted: [:order],
+          added: [:depot],
+          hints: [],
+          withheld_ops: [
+            %{op: :delete_unique, entity: entity_type, fields: [:boss, :order]},
+            %{op: :delete_relationship, entity: entity_type, name: :order}
+          ]
+        }
+      end
+
+      plan = %{
+        ops: [%{op: :delete_relationship, entity: MyApp.Address, name: :boss}],
+        questions: [
+          relationships.(MyApp.Address),
+          %{
+            kind: :fill,
+            entity: MyApp.Order,
+            attributes: [:code],
+            members: [{:add_attribute, :code, :string, []}],
+            withheld_ops: [],
+            freeing_ops: []
+          },
+          %{
+            kind: :attributes,
+            entity: MyApp.Trip,
+            deleted: [:code],
+            added: [:street],
+            hints: [],
+            moves: [path],
+            withheld_ops: []
+          },
+          relationships.(MyApp.Trip)
+        ]
+      }
+
+      rendered = render(plan, @module)
+
+      assert [_before, _order, trip, address] =
+               String.split(rendered, ~r/(?=change_entity MyApp)/)
+
+      # The key waits for the answer, so the delete of what it names does too.
+      assert address =~ "#   delete_relationship :boss\n    #   your answer to this question\n"
+      assert address =~ "\n    delete_relationship :boss\n"
+
+      assert trip =~ "#   your answer to the relationships question\n    resolve! :attributes"
+      assert [_one, _two] = String.split(trip, "your answer to")
+    end
+
+    test "says where a delete of an entity type a suggested backfill reads goes" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :entities,
+            deleted: [MyApp.Address],
+            added: [MyApp.Invoice],
+            hints: [],
+            withheld_ops: []
+          },
+          %{
+            kind: :fill,
+            entity: MyApp.Trip,
+            attributes: [:street],
+            members: [{:add_attribute, :street, :string, []}],
+            moves: [
+              %{
+                op: %{op: :add_attribute, name: :street},
+                value: {:path, [:address, :street]},
+                target: MyApp.Address,
+                attributes: [:street],
+                later_ops: [],
+                notes: []
+              }
+            ],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      assert render(plan, @module) =~
+               "# A backfill suggested below reads MyApp.Address - write a delete_entity of it " <>
+                 "below that backfill.\n  resolve! :entities"
+    end
+
+    test "says how a backfill reads through a to-one an answer above can rename" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :relationships,
+            entity: MyApp.Trip,
+            deleted: [:address],
+            added: [:place],
+            hints: [],
+            withheld_ops: []
+          },
+          %{
+            kind: :fill,
+            entity: MyApp.Trip,
+            attributes: [:street],
+            members: [{:add_attribute, :street, :string, []}],
+            moves: [
+              %{
+                op: %{op: :add_attribute, name: :street},
+                value: {:path, [:address, :street]},
+                target: MyApp.Address,
+                attributes: [:street],
+                later_ops: [],
+                notes: []
+              }
+            ],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      assert render(plan, @module) =~
+               "# A backfill reading through a to-one an answer above renames takes its new name."
+    end
+
+    test "opens a fill question with the create moving values into a required to-one" do
+      op = %{op: :add_relationship, name: :address, type: MyApp.Address, opts: []}
+
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :fill,
+            entity: MyApp.Trip,
+            attributes: [:address],
+            members: [{:add_relationship, :address, MyApp.Address, []}],
+            moves: [
+              %{
+                op: op,
+                value: {:create, [street: :street]},
+                target: MyApp.Address,
+                attributes: [:street],
+                later_ops: [],
+                notes: []
+              }
+            ],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      change_entity MyApp.Trip do
+        # RESOLVE: :address is required, and MyApp.Trip already holds rows - they need a value.
+        # MyApp.Address, which :address points at, declares the :street disappearing here - the create line moves their values, any other leaves them, and a deleted attribute takes its values with it.
+        # Write the op with one of these, then delete the resolve! line. API:
+        #   add_relationship :address, MyApp.Address, backfill: create(street: street)  - each row gets a MyApp.Address of its own, with what it reads deleted below
+        #   add_relationship :address, MyApp.Address, backfill: <id or expression>  - existing rows receive it, once, computed from each row when it names the row's fields
+        #   add_relationship :address, MyApp.Address, backfill: fn field -> <query words> end  - the same, in one update
+        #   add_relationship :address, MyApp.Address, backfill: fn field -> <Elixir> end  - the same, run row by row
+        #   add_relationship :address, MyApp.Address, optional: true  - existing rows stay empty
+        resolve! :fill, attributes: [:address]
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "opens a tightening question with the create moving values into the rows holding nil" do
+      op = %{op: :change_relationship, name: :address, changes: [optional: false]}
+
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :fill,
+            entity: MyApp.Trip,
+            attributes: [:address],
+            members: [{:change_relationship, :address, [optional: false]}],
+            moves: [
+              %{
+                op: op,
+                value: {:create, [street: :street]},
+                target: MyApp.Address,
+                attributes: [:street],
+                later_ops: [],
+                notes: []
+              }
+            ],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      assert render(plan, @module) =~
+               "API:\n    #   change_relationship :address, optional: false, backfill: " <>
+                 "create(street: street)  - each row holding nil gets a MyApp.Address of its own"
+    end
+
+    test "renders a fill question for merged attributes that need no value" do
+      move = fn name ->
+        %{
+          op: %{op: :add_attribute, name: name},
+          value: {:path, [:address, name]},
+          target: MyApp.Address,
+          attributes: [name],
+          later_ops: [],
+          notes: []
+        }
+      end
+
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :fill,
+            entity: MyApp.Trip,
+            attributes: [:city, :zip],
+            members: [
+              {:add_attribute, :city, :string, [optional: true]},
+              {:add_attribute, :zip, :string, [default: ""]}
+            ],
+            moves: [move.(:city), move.(:zip)],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      expected = """
+      change_entity MyApp.Trip do
+        # RESOLVE: :city, :zip appeared on MyApp.Trip as :address disappeared.
+        # MyApp.Address, which the disappearing :address points at, declares :city, :zip too - a line reading through :address moves the values, any other leaves them out.
+        # Write one op for each member, with one of its lines here, then delete the resolve! line. API:
+        #   add_attribute :city, :string, optional: true, backfill: address.city  - existing rows receive it, once, read through :address, which is deleted below
+        #   add_attribute :city, :string, optional: true  - existing rows stay empty
+        #   add_attribute :zip, :string, default: "", backfill: address.zip  - existing rows receive it, once, read through :address, which is deleted below
+        #   add_attribute :zip, :string, default: ""  - existing rows receive the default
+        resolve! :fill, attributes: [:city, :zip]
+      end
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders a move in a question about what could be a rename" do
+      plan = %{
+        ops: [],
+        questions: [
+          %{
+            kind: :attributes,
+            entity: MyApp.Trip,
+            deleted: [:code],
+            added: [:street],
+            hints: [],
+            moves: [
+              %{
+                op: %{op: :add_attribute, name: :street, type: :string, opts: []},
+                value: {:path, [:address, :street]},
+                target: MyApp.Address,
+                attributes: [:street],
+                later_ops: [],
+                notes: []
+              }
+            ],
+            withheld_ops: []
+          }
+        ]
+      }
+
+      assert render(plan, @module) =~
+               "# Moving the values: add_attribute :street, :string, backfill: address.street  " <>
+                 "- existing rows receive it, once, read through :address, which is deleted " <>
+                 "below\n    # A line moving values goes above the ones taking away what " <>
+                 "it reads, which it calls by the name it has there, and below the ones freeing the name " <>
+                 "or column it takes.\n    resolve! :attributes"
+    end
+
+    test "says how to move a value whose column the line takes" do
+      rendered_fun = fn op, value ->
+        move = %{
+          op: Map.put(op, :opts, optional: true),
+          value: value,
+          target: MyApp.Address,
+          attributes: [:street],
+          later_ops: [],
+          notes: []
+        }
+
+        question = %{
+          kind: :attributes,
+          entity: MyApp.Trip,
+          deleted: [:code],
+          added: [:street],
+          hints: [],
+          moves: [move],
+          withheld_ops: []
+        }
+
+        render(%{ops: [], questions: [question]}, @module)
+      end
+
+      to_one = %{op: :add_relationship, name: :address, type: MyApp.Address}
+      attribute = %{op: :add_attribute, name: :address_id, type: :string}
+
+      note =
+        "or column it takes.\n    # To read what has the column the line takes, rename that member " <>
+          "above it, read it by the new name and delete it below.\n    resolve! :attributes"
+
+      assert rendered_fun.(to_one, {:create, [address_id: :address_id]}) =~ note
+      assert rendered_fun.(attribute, {:path, [:address, :address_id]}) =~ note
+
+      refute rendered_fun.(to_one, {:create, [street: :street]}) =~ "rename that member above it"
+
+      refute rendered_fun.(attribute, {:path, [:place, :address_id]}) =~
+               "rename that member above it"
     end
 
     test "renders every entity-scoped op kind" do

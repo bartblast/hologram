@@ -3803,6 +3803,8 @@ describe("Elixir_Hologram_DB", () => {
     });
   });
 
+  const lazyMsg = `DB.read can't answer the query: it reads ${TASK} (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command.`;
+
   describe("read/1", () => {
     it("answers every row of a type as a list of structs", () => {
       LocalDatabase.putRow(TASK, row(ID_1));
@@ -3842,6 +3844,31 @@ describe("Elixir_Hologram_DB", () => {
         "Hologram.MisuseError",
         `DB.read can't answer the query: it filters or sorts on server_only attributes (${DOC} :api_token) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows in init/3 or a command, through the trusted backend API.`,
       );
+    });
+
+    // The browser holds only the rows of a lazy type its derived fields loaded.
+    it("refuses a query reading a lazy type", () => {
+      globalThis.Hologram.sync.lazyTypes = [TASK];
+
+      for (const query of [task, one(task), count(task)]) {
+        assertBoxedError(() => read(query), "Hologram.MisuseError", lazyMsg);
+      }
+    });
+
+    // Naming a lazy type in browser code wouldn't let it be read here either.
+    it("tells a lazy type before a type sync doesn't send", () => {
+      globalThis.Hologram.sync.lazyTypes = [TASK];
+      globalThis.Hologram.sync.syncedTypes = [];
+
+      assertBoxedError(() => read(task), "Hologram.MisuseError", lazyMsg);
+    });
+
+    it("answers a query of another type than the lazy ones", () => {
+      globalThis.Hologram.sync.lazyTypes = [NOTE];
+
+      LocalDatabase.putRow(TASK, row(ID_1));
+
+      assert.equal(read(task).data.length, 1);
     });
 
     it("answers the rows a filter admits", () => {
@@ -3920,6 +3947,16 @@ describe("Elixir_Hologram_DB", () => {
         () => readById(task, Type.bitstring(ID_1)),
         "Hologram.MisuseError",
         `DB.read can't answer the query: it reads ${TASK}, which browser code never names, so sync never sends its rows - name the entity type, or the relationship or derived field leading to it, as written in browser code, like include(project) or %Project{}`,
+      );
+    });
+
+    it("refuses a lazy type, as read/1 does", () => {
+      globalThis.Hologram.sync.lazyTypes = [TASK];
+
+      assertBoxedError(
+        () => readById(task, Type.bitstring(ID_1)),
+        "Hologram.MisuseError",
+        lazyMsg,
       );
     });
 

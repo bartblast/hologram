@@ -46,6 +46,8 @@ defmodule Hologram.Sync.Outbox do
   @type message ::
           {:sync_deltas, String.t() | nil, list(map), non_neg_integer | nil,
            non_neg_integer | nil}
+          | {:sync_query, Frame.query_scope()}
+          | {:sync_session, String.t()}
           | {:sync_synced, :all | {:types, list(module), non_neg_integer | nil}, String.t() | nil,
              non_neg_integer | nil}
 
@@ -131,6 +133,14 @@ defmodule Hologram.Sync.Outbox do
   # them: no client asks for an event's id or hands one back.
   defp encode({:sync_deltas, cursor, deltas, applied_seq, final_seq}, log_id) do
     Frame.encode_deltas_envelope(event_id(), cursor, deltas, applied_seq, final_seq, log_id)
+  end
+
+  defp encode({:sync_query, scope}, _log_id) do
+    Frame.encode_query_envelope(event_id(), scope)
+  end
+
+  defp encode({:sync_session, token}, _log_id) do
+    Frame.encode_session_envelope(event_id(), token)
   end
 
   defp encode({:sync_synced, scope, cursor, final_seq}, log_id) do

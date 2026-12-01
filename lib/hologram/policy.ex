@@ -1085,12 +1085,15 @@ defmodule Hologram.Policy do
   A related row counts as held when every session may read every row of its type - a read rule
   with no condition, role reference or delegation - or when every read rule of the row before it
   admits only readers of it - delegating the read to it, or naming only roles held on it that a
-  read rule of its type with no condition or delegation admits - hop by hop along the chain.
+  read rule of its type with no condition or delegation admits - hop by hop along the chain. A row
+  of a lazy type (`sync_mode: :lazy`) never counts as held, whoever may read it: a client holds only
+  the ones its queries brought.
 
   A create check asks about a struct no row stores yet, which no verdict answers, so `:create`
   counts by its deciding items alone. A named create line counts under its name like any other
   key. So a rule delegating `:create` to a row the client holds, whose create rules read a row
-  the client doesn't, answers no on the client while the server may answer yes.
+  the client doesn't, answers no on the client while the server may answer yes, and so does one
+  reading a row of a lazy type none of the client's queries brought.
 
   A field of an update counts by the items of the limited lines covering it, deciding ones and ones
   reading a related row a reader may not hold, though its verdict answers those lines and the ones
@@ -1933,8 +1936,8 @@ defmodule Hologram.Policy do
 
   # Whether every reader of a row of the given type holds every row along the given chain from it,
   # hop by hop: whoever reads the row reads the row a held hop leads to, so the next hop is asked
-  # from there. A client is sent every row of a synced type its user may read, and the types any
-  # rule reads are synced.
+  # from there. A client is sent every row of a synced type its user may read, bar a lazy one's,
+  # and the types any rule reads are synced.
   defp held_chain?(entity_type, chain) do
     result =
       Enum.reduce_while(chain, entity_type, fn name, type ->
@@ -1951,8 +1954,14 @@ defmodule Hologram.Policy do
   # A hop is held when every session may read every row it can lead to, or when each read rule of
   # the row it starts from admits only readers of the row it leads to - a rule holds only when its
   # delegation and one of its role references do. A type with no read rules passes: no client is
-  # sent its rows, so none carries a verdict.
+  # sent its rows, so none carries a verdict. A hop to a lazy type (`sync_mode: :lazy`) never does:
+  # a client holds only the rows of it its queries brought, whoever may read the rest.
   defp held_hop?(entity_type, relationship_name, related_type) do
+    not Reflection.lazy_entity?(related_type) and
+      readers_hold_hop?(entity_type, relationship_name, related_type)
+  end
+
+  defp readers_hold_hop?(entity_type, relationship_name, related_type) do
     related_read_rules =
       related_type
       |> build()

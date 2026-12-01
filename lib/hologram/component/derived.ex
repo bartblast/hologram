@@ -14,6 +14,7 @@ defmodule Hologram.Component.Derived do
   alias Hologram.Component.NotComputed
   alias Hologram.Query
   alias Hologram.Query.Stage
+  alias Hologram.Query.Window
   alias Hologram.Reflection
 
   # The query macros whose arguments after the source are query vocabulary, where a bare name is the
@@ -35,8 +36,9 @@ defmodule Hologram.Component.Derived do
 
   Raises Hologram.MisuseError when an argument has no value, when a result doesn't match the field's
   type, when a field's query reads a type with no allow lines, filters or sorts on a server-only
-  attribute or claims trust (see `Hologram.Component.Derived.QueryCheck`), and Hologram.StateError
-  when a stateless component's field reads state.
+  attribute or claims trust (see `Hologram.Component.Derived.QueryCheck`), when a field's query reads
+  a lazy entity type and an argument holds a query, and Hologram.StateError when a stateless
+  component's field reads state.
 
   WARNING: must match the client renderer's #computeDerived (renderer.mjs), messages included - but
   for a value each tier spells with its own inspect, which spell structs and the key order of maps
@@ -105,6 +107,23 @@ defmodule Hologram.Component.Derived do
   @spec not_computed([map]) :: %{atom => NotComputed.t()}
   def not_computed(entries) do
     Map.new(entries, &{&1.name, %NotComputed{field: &1.name}})
+  end
+
+  @doc """
+  Returns the normalized query term the given derived field entry of the given component or page
+  module is defined by, given the values of its function's arguments, checked as `compute/6` checks
+  it, or nil when the function's result isn't a query.
+
+  Raises what `compute/6` raises for a query, and Hologram.MisuseError when an argument holds a query,
+  before the function runs: the values come from a client, and a query among them could ask anything.
+  """
+  @spec query_term!(map, module, [any]) :: Query.t() | nil
+  def query_term!(entry, module, args) do
+    validate_query_args!(entry, module, args)
+
+    value = apply(entry.function, args)
+
+    if query?(value, entry.type), do: checked_term!(value, entry, module)
   end
 
   @doc """
@@ -269,16 +288,23 @@ defmodule Hologram.Component.Derived do
     end
   end
 
+  defp checked_term!(value, entry, module) do
+    term = Stage.normalize(value)
+
+    validate_query_type!(term, entry, module)
+    validate_query!(term, entry, module)
+
+    term
+  end
+
   defp compile_error!(message, env, line) do
     raise Hologram.CompileError, message: message, file: env.file, line: line
   end
 
   defp computed_value!(value, entry, module, args, opts) do
     if query?(value, entry.type) do
-      term = Stage.normalize(value)
-
-      validate_query_type!(term, entry, module)
-      validate_query!(term, entry, module)
+      term = checked_term!(value, entry, module)
+      validate_lazy_args!(term, entry, module, args)
 
       opts
       |> Keyword.fetch!(:run_query)
@@ -319,6 +345,25 @@ defmodule Hologram.Component.Derived do
     end)
   end
 
+  # Whether the value holds a query term, anywhere inside it.
+  defp holds_query?(%Query{}), do: true
+
+  defp holds_query?([head | tail]), do: holds_query?(head) or holds_query?(tail)
+
+  defp holds_query?(value) when is_map(value) do
+    value
+    |> Map.to_list()
+    |> holds_query?()
+  end
+
+  defp holds_query?(value) when is_tuple(value) do
+    value
+    |> Tuple.to_list()
+    |> holds_query?()
+  end
+
+  defp holds_query?(_value), do: false
+
   # The names a derived field's function can read besides other derived fields, each with how the
   # messages describe what holds it. A page's params stand where a component's props do.
   defp inputs(module) do
@@ -343,6 +388,12 @@ defmodule Hologram.Component.Derived do
     do: Enum.flat_map(targets, &last_segments/1)
 
   defp last_segments(_target), do: []
+
+  defp lazy?(term) do
+    term
+    |> Window.entity_types()
+    |> Enum.any?(&Reflection.lazy_entity?/1)
+  end
 
   defp module_label(env), do: inspect(env.module)
 
@@ -687,6 +738,16 @@ defmodule Hologram.Component.Derived do
     )
   end
 
+  # The server builds a lazy query again from the values of the field's arguments, which the browser
+  # sends it.
+  defp validate_lazy_args!(term, entry, module, args) do
+    if Enum.any?(args, &holds_query?/1) and lazy?(term) do
+      validate_query_args!(entry, module, args)
+    end
+
+    :ok
+  end
+
   defp validate_names!(declarations, inputs, env) do
     cid_holder =
       if Module.defines?(env.module, {:__is_hologram_page__, 0}),
@@ -712,6 +773,19 @@ defmodule Hologram.Component.Derived do
       end
 
       MapSet.put(declared, name)
+    end)
+  end
+
+  # WARNING: must match #validateDerivedArgs in renderer.mjs, message included.
+  defp validate_query_args!(entry, module, args) do
+    entry.args
+    |> Enum.zip(args)
+    |> Enum.each(fn {name, value} ->
+      if holds_query?(value) do
+        raise Hologram.MisuseError,
+          message:
+            "derived field #{inspect(entry.name)} in #{Reflection.module_name(module)} reads a lazy entity type (sync_mode: :lazy), but its argument #{inspect(name)} holds a query, and the server can build a lazy query again only from plain values - build it in the child's field from plain values"
+      end
     end)
   end
 
