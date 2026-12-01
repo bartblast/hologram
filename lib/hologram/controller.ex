@@ -813,22 +813,22 @@ defmodule Hologram.Controller do
   # only Hologram knows, and a policy one page set would hold only when that page is the one a visit
   # starts on, since the browser fixes it when the document loads and a navigation keeps the
   # document. On a command reply, which is JSON, a browser reads no policy at all, so setting one
-  # there does nothing, and raising says so. A terminal response middleware writes is free to carry
-  # one, since this runs only past middleware.
+  # there does nothing, and raising says so. A terminal response that middleware or a page's init/3
+  # writes is free to carry one, since this runs only when neither ended the request.
   defp ensure_no_content_security_policy!(%Server{
          response_headers: %{"content-security-policy" => value}
        }) do
-    raise "Response header content-security-policy was set to #{inspect(value)}, but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware ends with put_status."
+    raise "Response header content-security-policy was set to #{inspect(value)}, but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware or a page's init/3 ends with put_status."
   end
 
   defp ensure_no_content_security_policy!(_server), do: :ok
 
-  # A content type describes a body the run meant to send. When middleware did not end the
-  # request, Hologram writes the body, and the label can fit nothing it writes, since the same run
-  # serves a page as markup and as data. Raising is what tells the handler. Dropping the header
-  # would hide the mistake, and keeping it would mislabel the response.
+  # A content type describes a body the run meant to send. When neither middleware nor a page's
+  # init/3 ended the request, Hologram writes the body, and the label can fit nothing it writes,
+  # since the same run serves a page as markup and as data. Raising is what tells the handler.
+  # Dropping the header would hide the mistake, and keeping it would mislabel the response.
   defp ensure_no_content_type!(%Server{response_headers: %{"content-type" => value}}) do
-    raise "Response header content-type was set to #{inspect(value)}, but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware ends with put_status."
+    raise "Response header content-type was set to #{inspect(value)}, but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware or a page's init/3 ends with put_status."
   end
 
   defp ensure_no_content_type!(_server), do: :ok
@@ -1068,8 +1068,8 @@ defmodule Hologram.Controller do
   end
 
   # Marks a response as carrying page data, so the client can tell one from a response a page's
-  # middleware wrote itself. Status alone cannot: middleware is free to answer 200 with a body of
-  # its own, which is a page's answer rather than a page.
+  # middleware or init/3 wrote itself. Status alone cannot: either is free to answer 200 with a body
+  # of its own, which is a page's answer rather than a page.
   defp send_page_data(conn, payload) do
     conn
     |> Plug.Conn.put_resp_header("hologram-page-data", "true")
@@ -1086,7 +1086,7 @@ defmodule Hologram.Controller do
     |> Plug.Conn.send_resp(conn.status || 200, body)
   end
 
-  # What a page's middleware answered, in the form the client can act on.
+  # What a page's middleware or init/3 answered, in the form the client can act on.
   #
   # A redirect is data, because a redirect cannot survive the trip: the fetch this answers either
   # follows it out of sight or is refused its Location. Everything else is sent as it stands, status
@@ -1101,8 +1101,8 @@ defmodule Hologram.Controller do
 
       to ->
         # The headers travel even though the redirect itself does not: they were applied with the
-        # run's other decorations, and middleware that sets one alongside a redirect means it for
-        # the response. Location is left behind, since the payload carries the target and a
+        # run's other decorations, and whatever sets one alongside a redirect means it for the
+        # response. Location is left behind, since the payload carries the target and a
         # location on the 200 this sends would name somewhere the client is not going. The content
         # type is left behind with it, since it labeled a body that does not travel and this sends
         # JSON.
