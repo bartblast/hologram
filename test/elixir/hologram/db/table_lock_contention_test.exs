@@ -332,23 +332,21 @@ defmodule Hologram.DB.TableLockContentionTest do
       writer = hold_b_then_write_a(scratch_opts, self())
       assert_receive :holding, 2_000
 
-      spawn_link(fn ->
-        Process.sleep(700)
-        send(writer.pid, :go_on)
-      end)
+      locker =
+        in_own_transaction(scratch_opts, fn ->
+          {:ok, _result} = Connection.query("SET lock_timeout = '7s'")
+          lock!(plan)
 
-      route(scratch, fn ->
-        {:ok, _result} = Connection.query("SET lock_timeout = '7s'")
+          lock_timeout()
+        end)
 
-        assert {:ok, "7s"} =
-                 Connection.transaction(fn ->
-                   lock!(plan)
+      # It starts again with b.
+      wait_until(fn -> table_locks(scratch, "ShareLock") == [["b", false]] end)
 
-                   lock_timeout()
-                 end)
-      end)
+      send(writer.pid, :go_on)
 
       assert Task.await(writer) == {:ok, :ok}
+      assert Task.await(locker) == {:ok, "7s"}
     end
 
     test "raises the timeout of the first table", %{
