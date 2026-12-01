@@ -4,6 +4,17 @@ defmodule Hologram.DB.Connection do
   # The connection substrate of the database gateway: statement execution, nested
   # transactions as savepoints, and the test sandbox mode. The public surface lives on
   # Hologram.DB - these functions back its delegates, which also carry the docs.
+  #
+  # A process is sandboxed when it marked itself so with enter_sandbox/0 (Hologram's own database
+  # tests), or when its instance is a sandbox (see Hologram.DB.Instance), unless with_connection/2
+  # routed it to a connection. Both are read in one place, mode/0, as an instance's sandbox leaves
+  # nothing in the process before its first transaction.
+  #
+  # The sandbox's connection is one its owner checked out of an ownership pool, and it's shared by
+  # every process of the test: each call to the pool names the owner as its caller. A statement
+  # outside any transaction runs in a savepoint of the driver's own, so that one that fails doesn't
+  # abort the sandbox's transaction. An outermost transaction holds the connection until it ends, so
+  # the savepoints of two processes never interleave. The other processes wait meanwhile.
 
   alias Hologram.DB
   alias Hologram.DB.EctoGuard
@@ -26,21 +37,19 @@ defmodule Hologram.DB.Connection do
 
   @doc """
   Marks the calling process as running inside an externally managed transaction (the test
-  sandbox): queries route to the pool as usual, transaction/2 emulates the outermost
-  transaction with a savepoint instead of issuing BEGIN/COMMIT, and rollback/1 rolls back
-  to that savepoint - so the externally managed transaction itself is never committed or
-  aborted. Queries carry no driver timeout in this mode - the test framework's per-test
-  timeout is the time bound.
+  sandbox), on the connection it owns or is allowed on: queries route to the pool as usual,
+  transaction/2 emulates the outermost transaction with a savepoint instead of issuing
+  BEGIN/COMMIT, and rollback/1 rolls back to that savepoint - so the externally managed
+  transaction itself is never committed or aborted. Queries carry no driver timeout in this
+  mode, unless one outside a transaction names one or with_timeout/2 does - the test framework's
+  per-test timeout is the time bound.
   """
   @spec enter_sandbox() :: :ok
   def enter_sandbox do
-    Process.put(@transaction_key, {:sandbox, DB.pool_name()})
+    Process.put(@transaction_key, {:sandbox, DB.pool_name(), self()})
 
-    # The driver's fifteen second default is a second, lower bound under the per-test one,
-    # and the worse of the two: it fires by killing the connection, which takes the
-    # sandbox transaction and every row the test wrote with it, so the test fails later on
-    # data that silently vanished. With no driver bound a stalled query gets its full
-    # per-test window, and a genuine hang is ended by the test framework naming the test.
+    # The sandbox's own calls carry no timeout as it is (see sandbox_opts/2). This has the calls the
+    # process makes on a connection it's routed to carry none either.
     Process.put(@timeout_key, :infinity)
 
     :ok
@@ -52,7 +61,9 @@ defmodule Hologram.DB.Connection do
   def execute(query, params, opts \\ []) do
     refuse_nesting!()
 
-    Postgrex.execute(current_connection(), query, params, with_timeout_opt(opts))
+    {connection, statement_opts} = statement_target(opts)
+
+    Postgrex.execute(connection, query, params, statement_opts)
   end
 
   @doc """
@@ -62,20 +73,23 @@ defmodule Hologram.DB.Connection do
   """
   @spec in_transaction?() :: boolean
   def in_transaction? do
+    # Not mode/0, which can raise: an instance's sandbox is no transaction of the process's own
+    # either, and record_ecto_call/2 never raises.
     case Process.get(@transaction_key) do
       {:transaction, _connection, _depth} -> true
-      {:sandbox_transaction, _pool_name, _depth} -> true
+      {:sandbox_transaction, _connection, _depth} -> true
       _other -> false
     end
   end
 
   @doc false
-  # Whether the calling process runs in a test's sandbox, whose transaction never commits.
+  # Whether the calling process runs in a test's sandbox, whose transaction never commits. Asked by
+  # pages that use no data too, so a process that belongs to no test gets an answer.
   @spec sandboxed?() :: boolean
   def sandboxed? do
-    case Process.get(@transaction_key) do
-      {:sandbox, _pool_name} -> true
-      {:sandbox_transaction, _pool_name, _depth} -> true
+    case mode(&Instance.current/0) do
+      {:sandbox, _pool, _owner} -> true
+      {:sandbox_transaction, _connection, _depth} -> true
       _other -> false
     end
   end
@@ -86,7 +100,9 @@ defmodule Hologram.DB.Connection do
   def prepare(statement, opts \\ []) do
     refuse_nesting!()
 
-    Postgrex.prepare(current_connection(), "", statement, with_timeout_opt(opts))
+    {connection, statement_opts} = statement_target(opts)
+
+    Postgrex.prepare(connection, "", statement, statement_opts)
   end
 
   @doc false
@@ -94,7 +110,9 @@ defmodule Hologram.DB.Connection do
   def query(statement, params \\ [], opts \\ []) do
     refuse_nesting!()
 
-    Postgrex.query(current_connection(), statement, params, with_timeout_opt(opts))
+    {connection, statement_opts} = statement_target(opts)
+
+    Postgrex.query(connection, statement, params, statement_opts)
   end
 
   # A connection error answers the statement too, the pool turning its checkout away included, so
@@ -138,8 +156,10 @@ defmodule Hologram.DB.Connection do
   @doc false
   @spec retry_on_deadlock((-> any)) :: {:ok, any} | {:error, any}
   def retry_on_deadlock(fun) do
-    case Process.get(@transaction_key) do
-      nil -> rerun_own_transaction(fun)
+    refuse_nesting!()
+
+    case mode() do
+      {:pool, _connection} -> rerun_own_transaction(fun)
       _enclosing -> transaction(fun)
     end
   end
@@ -159,7 +179,7 @@ defmodule Hologram.DB.Connection do
       {:transaction, _connection, depth} ->
         throw({@rollback_throw, depth, reason})
 
-      {:sandbox_transaction, _pool_name, depth} ->
+      {:sandbox_transaction, _connection, depth} ->
         throw({@rollback_throw, depth, reason})
 
       _other ->
@@ -179,12 +199,13 @@ defmodule Hologram.DB.Connection do
   def snapshot(fun) do
     refuse_nesting!()
 
-    case Process.get(@transaction_key) do
-      nil ->
+    case mode() do
+      {:pool, connection} ->
         run_transaction(
-          fn ->
+          connection,
+          fn transaction_connection ->
             Postgrex.query!(
-              current_connection(),
+              transaction_connection,
               "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
               []
             )
@@ -204,20 +225,18 @@ defmodule Hologram.DB.Connection do
   def transaction(fun, opts \\ []) do
     refuse_nesting!()
 
-    opts = with_timeout_opt(opts)
+    case mode() do
+      {:pool, connection} ->
+        run_transaction(connection, fn _connection -> fun.() end, with_timeout_opt(opts))
 
-    case Process.get(@transaction_key) do
-      nil ->
-        run_transaction(fun, opts)
-
-      {:sandbox, pool_name} ->
-        run_savepoint(fun, 1, {:sandbox_transaction, pool_name, 1})
+      {:sandbox, pool, owner} ->
+        run_sandbox_transaction(fun, pool, owner)
 
       {:transaction, connection, depth} ->
-        run_savepoint(fun, depth + 1, {:transaction, connection, depth + 1})
+        run_savepoint(fun, {:transaction, connection, depth + 1})
 
-      {:sandbox_transaction, pool_name, depth} ->
-        run_savepoint(fun, depth + 1, {:sandbox_transaction, pool_name, depth + 1})
+      {:sandbox_transaction, connection, depth} ->
+        run_savepoint(fun, {:sandbox_transaction, connection, depth + 1})
     end
   end
 
@@ -271,21 +290,27 @@ defmodule Hologram.DB.Connection do
     end
   end
 
-  defp current_connection do
-    case Process.get(@transaction_key) do
-      nil -> pool_level_connection()
-      {:sandbox, pool_name} -> pool_name
-      {:sandbox_transaction, pool_name, _depth} -> pool_name
-      {:transaction, connection, _depth} -> connection
-    end
+  # Where the calling process's next statement runs, and in what:
+  #
+  # - {:pool, connection} - outside any transaction, on the connection the process is routed to, else
+  #   on its instance's pool
+  # - {:sandbox, pool, owner} - outside any transaction of its own, in a test's sandbox
+  # - {:sandbox_transaction, connection, depth} - in a transaction a savepoint stands for
+  # - {:transaction, connection, depth} - in a transaction
+  defp mode(current_instance \\ &Instance.current!/0) do
+    Process.get(@transaction_key) || pool_level_mode(current_instance)
   end
 
-  # What a statement outside any transaction runs on: the connection the process is routed to, else
-  # its instance's pool.
-  defp pool_level_connection do
+  defp pool_level_mode(current_instance) do
     case Process.get(@connection_key, :none) do
-      :none -> Instance.current!().pool
-      connection -> connection
+      :none ->
+        case current_instance.() do
+          %Instance{mode: :sandbox, owner: owner, pool: pool} -> {:sandbox, pool, owner}
+          %Instance{pool: pool} -> {:pool, pool}
+        end
+
+      connection ->
+        {:pool, connection}
     end
   end
 
@@ -358,6 +383,16 @@ defmodule Hologram.DB.Connection do
     Postgrex.query!(connection, "RELEASE SAVEPOINT #{savepoint}", [])
   end
 
+  # The connection is the process's until the outermost block ends, so that no other process of the
+  # test runs a statement between its savepoint and the end of it.
+  defp run_sandbox_transaction(fun, pool, owner) do
+    DBConnection.run(
+      pool,
+      fn connection -> run_savepoint(fun, {:sandbox_transaction, connection, 1}) end,
+      sandbox_opts([], owner)
+    )
+  end
+
   # A nested transaction is a savepoint named by its depth, the externally managed sandbox
   # transaction being depth 0. Each level rolls back its own savepoint and no other, which
   # is what lets a write verb's refusal return from the verb instead of unwinding the
@@ -368,8 +403,7 @@ defmodule Hologram.DB.Connection do
   # loop of refused writes inside one transaction would pile up a subtransaction per
   # refusal, against the 64 PostgreSQL caches per session, for as long as the transaction
   # ran.
-  defp run_savepoint(fun, depth, mode) do
-    connection = current_connection()
+  defp run_savepoint(fun, {_kind, connection, depth} = mode) do
     outer_mode = Process.get(@transaction_key)
     savepoint = "hologram_#{depth}"
 
@@ -393,43 +427,76 @@ defmodule Hologram.DB.Connection do
         refuse_ecto_call!()
 
         {:error, reason}
+
+      # A real transaction rolls back on an exit and on any other throw too. A nested one isn't undone
+      # on its own then, in the sandbox or out of it.
+      kind, reason when depth == 1 ->
+        rollback_savepoint(connection, savepoint)
+        :erlang.raise(kind, reason, __STACKTRACE__)
     after
-      Process.put(@transaction_key, outer_mode)
+      restore_key(@transaction_key, outer_mode)
 
       # Depth 1 is the sandbox's stand-in for an outermost transaction. A real transaction's
-      # savepoints start at depth 2, and its record goes when run_transaction/2 ends.
+      # savepoints start at depth 2, and its record goes when run_transaction/3 ends.
       if depth == 1, do: Process.delete(@ecto_call_key)
     end
   end
 
-  defp run_transaction(fun, opts) do
-    connection = pool_level_connection()
+  defp run_transaction(connection, fun, opts) do
+    result =
+      Postgrex.transaction(
+        connection,
+        fn connection ->
+          Process.put(@transaction_key, {:transaction, connection, 1})
 
-    try do
-      result =
-        Postgrex.transaction(
-          connection,
-          fn connection ->
-            Process.put(@transaction_key, {:transaction, connection, 1})
+          try do
+            result = fun.(connection)
+            refuse_ecto_call!()
+            result
+          after
+            Process.delete(@transaction_key)
+          end
+        end,
+        opts
+      )
 
-            try do
-              result = fun.()
-              refuse_ecto_call!()
-              result
-            after
-              Process.delete(@transaction_key)
-            end
-          end,
+    # An `after` in the block can make an Ecto call while a rollback unwinds it. The check at
+    # the end of the block never runs then, and the transaction has already rolled back.
+    refuse_ecto_call!()
+
+    result
+  after
+    Process.delete(@ecto_call_key)
+  end
+
+  # The driver's fifteen second default is a second, lower bound under the per-test one, and the
+  # worse of the two: it fires by killing the connection, which takes the sandbox transaction and
+  # every row the test wrote with it, so the test fails later on data that silently vanished. With
+  # no driver bound a stalled query gets its full per-test window, and a genuine hang is ended by
+  # the test framework naming the test.
+  defp sandbox_opts(opts, owner) do
+    opts
+    |> Keyword.put(:caller, owner)
+    |> Keyword.put_new(:timeout, :infinity)
+  end
+
+  defp statement_target(opts) do
+    opts = with_timeout_opt(opts)
+
+    case mode() do
+      {:sandbox, pool, owner} ->
+        statement_opts =
           opts
-        )
+          |> sandbox_opts(owner)
+          |> Keyword.put(:mode, :savepoint)
 
-      # An `after` in the block can make an Ecto call while a rollback unwinds it. The check at
-      # the end of the block never runs then, and the transaction has already rolled back.
-      refuse_ecto_call!()
+        {pool, statement_opts}
 
-      result
-    after
-      Process.delete(@ecto_call_key)
+      {:pool, connection} ->
+        {connection, opts}
+
+      {_transaction_kind, connection, _depth} ->
+        {connection, opts}
     end
   end
 

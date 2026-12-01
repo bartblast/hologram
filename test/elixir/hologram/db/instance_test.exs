@@ -538,6 +538,8 @@ defmodule Hologram.DB.InstanceTest do
                id: nil,
                job_notifications: Hologram.Job.Notifications,
                job_supervisor: Hologram.Job.Supervisor,
+               mode: :default,
+               owner: nil,
                pool: Hologram.DB.Pool,
                read_edge: Hologram.Sync.ReadEdge,
                run_lock: Hologram.Job.RunLock,
@@ -559,6 +561,10 @@ defmodule Hologram.DB.InstanceTest do
       assert first.database == "my_db"
       assert first.id =~ ~r/\A[0-9a-f]{32}\z/
       assert first.id != second.id
+    end
+
+    test "has its own database and no owner" do
+      assert %Instance{mode: :own, owner: nil} = new("my_db")
     end
 
     test "names its processes in the store's registry, by its id and their role" do
@@ -599,6 +605,26 @@ defmodule Hologram.DB.InstanceTest do
 
       assert GenServer.whereis(first.gate) == self()
       assert GenServer.whereis(second.gate) == nil
+    end
+  end
+
+  describe "new_sandbox/3" do
+    test "carries the database, the pool, the owner and an id of its own" do
+      first = new_sandbox("my_db", :my_pool, self())
+      second = new_sandbox("my_db", :my_pool, self())
+
+      assert %Instance{database: "my_db", mode: :sandbox, pool: :my_pool} = first
+      assert first.owner == self()
+      assert first.id =~ ~r/\A[0-9a-f]{32}\z/
+      assert first.id != second.id
+    end
+
+    test "has nobody under its other names" do
+      start_supervised!(Store)
+      instance = new_sandbox("my_db", :my_pool, self())
+
+      assert GenServer.whereis(instance.dispatcher) == nil
+      assert GenServer.whereis(instance.worker) == nil
     end
   end
 

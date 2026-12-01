@@ -23,8 +23,10 @@ defmodule Hologram.Sync.FinalSeq do
   # browser works out from the rows the page carries. The pin is the process's own: a process the
   # render starts reads the published pair, which may have moved on from the pinned one.
   #
-  # The sandbox mark is the process's own too, so a process a test starts reads the published
-  # limit, 0 unless a dispatcher has run, and every number it reads is nil.
+  # Only processes in a test's sandbox read every number as final (see `current/0`). A sandbox
+  # instance is that of every process of its test, but the mark Hologram's own database tests make
+  # is the process's own, so a process one of those starts reads the published limit, 0 unless a
+  # dispatcher has run, and every number it reads is nil.
 
   alias Hologram.DB.Connection
   alias Hologram.DB.Instance

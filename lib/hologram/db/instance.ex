@@ -5,6 +5,10 @@ defmodule Hologram.DB.Instance do
   # node runs one unit, the default one, under fixed names. A test run can start more of them, each
   # on a database of its own, so that tests using different databases run at the same time.
   #
+  # A test run can also start an instance that is a sandbox: no unit, only a connection its owner
+  # process checked out of a pool, in a transaction that never commits. Its pool is that pool, and
+  # its other names resolve to nobody.
+  #
   # What the code reads and writes goes through the calling process's current instance. Anywhere
   # but in a test run that has started Hologram.DB.Instance.Store, that's the default one.
   #
@@ -43,6 +47,7 @@ defmodule Hologram.DB.Instance do
     :gate,
     :job_notifications,
     :job_supervisor,
+    :mode,
     :pool,
     :read_edge,
     :run_lock,
@@ -54,7 +59,7 @@ defmodule Hologram.DB.Instance do
     :worker
   ]
 
-  defstruct [:database, :id | @enforce_keys]
+  defstruct [:database, :id, :owner | @enforce_keys]
 
   @type name :: atom | {:via, module, term}
 
@@ -65,6 +70,8 @@ defmodule Hologram.DB.Instance do
           id: String.t() | nil,
           job_notifications: name,
           job_supervisor: name,
+          mode: :default | :own | :sandbox,
+          owner: pid | nil,
           pool: name,
           read_edge: name,
           run_lock: name,
@@ -127,6 +134,7 @@ defmodule Hologram.DB.Instance do
       gate: Sync.Gate,
       job_notifications: Hologram.Job.Notifications,
       job_supervisor: Hologram.Job.Supervisor,
+      mode: :default,
       pool: Hologram.DB.Pool,
       read_edge: Sync.ReadEdge,
       run_lock: Hologram.Job.RunLock,
@@ -157,6 +165,7 @@ defmodule Hologram.DB.Instance do
       id: id,
       job_notifications: via(id, :job_notifications),
       job_supervisor: via(id, :job_supervisor),
+      mode: :own,
       pool: via(id, :pool),
       read_edge: via(id, :read_edge),
       run_lock: via(id, :run_lock),
@@ -168,6 +177,17 @@ defmodule Hologram.DB.Instance do
       sync_supervisor: via(id, :sync_supervisor),
       worker: via(id, :worker)
     }
+  end
+
+  @doc """
+  Returns a new sandbox instance on the given database: its pool is the given ownership pool, and its
+  processes share the connection the given owner checked out of it, in a transaction it opened.
+
+  The other names are as in `new/1`, with nobody under them.
+  """
+  @spec new_sandbox(String.t(), name, pid) :: t
+  def new_sandbox(database, pool, owner) do
+    %{new(database) | mode: :sandbox, owner: owner, pool: pool}
   end
 
   @doc """
