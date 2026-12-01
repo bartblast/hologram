@@ -887,19 +887,27 @@ export default class LazyQueries {
       return null;
     }
 
-    if ($.#pages.length === 0 && ($.#carriedDue || asksMore)) {
+    let page = $.#takeQueuedPage();
+
+    if (page === null && ($.#carriedDue || asksMore)) {
       $.#carriedDue = false;
       $.#pages = $.#paged(LocalDatabase.carriedLazyRows());
+      page = $.#takeQueuedPage();
     }
 
+    $.#awaited = page;
+
+    return page;
+  }
+
+  // The next page in the queue with rows this tab still holds, or null when there is none.
+  static #takeQueuedPage() {
     while ($.#pages.length > 0) {
       const page = $.#pages
         .shift()
         .filter(([type, id]) => LocalDatabase.baseRow(type, id) !== null);
 
       if (page.length > 0) {
-        $.#awaited = page;
-
         return page;
       }
     }

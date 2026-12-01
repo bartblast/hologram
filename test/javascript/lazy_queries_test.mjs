@@ -817,6 +817,28 @@ describe("LazyQueries", () => {
 
       assert.equal(posting.callCount, 1);
     });
+
+    it("presents the rows a page carried when the rows queued before them are gone", async () => {
+      const last = `t${LazyQueries.PAGE_SIZE}`;
+
+      putTasks(LazyQueries.PAGE_SIZE + 1);
+
+      LazyQueries.started("token_1");
+      await settle();
+
+      LocalDatabase.putRow(TASK, {id: "t_new", server_created_seq: 7});
+      LocalDatabase.markCarried(TASK, "t_new");
+      LazyQueries.pageCarried([]);
+      LazyQueries.show(shown());
+
+      LocalDatabase.deleteRow(TASK, last);
+      LazyQueries.held({});
+      await settle();
+
+      assert.deepStrictEqual(posted()[1], [
+        ["hold", {[TASK]: [["t_new", "7"]]}],
+      ]);
+    });
   });
 
   describe("groupSession()", () => {
