@@ -1375,6 +1375,16 @@ describe("OldDatabases", () => {
         await deletesDone(OTHER_NAME);
         deleting.restore();
 
+        sinon.assert.calledWithExactly(deleting, OLD_NAME);
+
+        // Held by the blocked delete.
+        const isLockFree = await navigator.locks.request(
+          `${OLD_NAME}.open`,
+          {ifAvailable: true},
+          (lock) => lock !== null,
+        );
+
+        assert.isFalse(isLockFree);
         assert.deepStrictEqual(sent, ["b9"]);
         assert.notInclude(await databaseNames(), OTHER_NAME);
       } finally {
