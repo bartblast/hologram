@@ -815,6 +815,7 @@ describe("OldDatabases", () => {
       await holdOpen();
 
       const heard = listen();
+      const posting = sinon.spy(BroadcastChannel.prototype, "postMessage");
 
       sendStub.callsFake(async () => {
         LocalDatabase.actorUserId = "u2";
@@ -827,6 +828,13 @@ describe("OldDatabases", () => {
 
       assert.deepStrictEqual(await queuedIds(), []);
       assert.equal(heard.length, 1);
+
+      const told = posting
+        .getCalls()
+        .filter(({args}) => args[0].kind === "answered")
+        .map(({thisValue}) => thisValue.name);
+
+      assert.deepStrictEqual(told, [OLD_GROUP]);
       assert.deepStrictEqual(Batches.rejected, []);
       sinon.assert.notCalled(warnStub);
     });
