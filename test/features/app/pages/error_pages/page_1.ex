@@ -3,10 +3,13 @@ defmodule HologramFeatureTests.ErrorPages.Page1 do
 
   alias Hologram.UI.Link
   alias HologramFeatureTests.ErrorPages.ErrorPage1
+  alias HologramFeatureTests.ErrorPages.Page10
   alias HologramFeatureTests.ErrorPages.Page2
   alias HologramFeatureTests.ErrorPages.Page4
   alias HologramFeatureTests.ErrorPages.Page5
   alias HologramFeatureTests.ErrorPages.Page6
+  alias HologramFeatureTests.ErrorPages.Page8
+  alias HologramFeatureTests.ErrorPages.Page9
 
   route "/error-pages/1"
 
@@ -27,6 +30,9 @@ defmodule HologramFeatureTests.ErrorPages.Page1 do
       <Link to={Page4, id: 2}>Not found link</Link>
       <Link to={Page5}>Redirecting link</Link>
       <Link to={Page6}>Login required link</Link>
+      <Link to={Page9}>Raising in init link</Link>
+      <Link to={Page8}>Raising in middleware link</Link>
+      <Link to={Page10}>Raising in template link</Link>
     </p>
 
     <p>

@@ -28,9 +28,9 @@ const STYLE_ELEMENT_ID = "hologram-error-overlay-style";
 //
 // IMPORTANT!
 // The tones are named by whoever classifies a report - by the server in
-// Hologram.LiveReload.Diagnostic for a compiler diagnostic, and by
-// uncaught_error_overlay.mjs for an uncaught error. A tone named there with no
-// rule here renders unstyled. Always update them together.
+// Hologram.LiveReload.Diagnostic for a compiler diagnostic and a server
+// exception, and by uncaught_error_overlay.mjs for an uncaught error. A tone
+// named there with no rule here renders unstyled. Always update them together.
 //
 // What was raised reads as plain white text. Where it came from reads in HOLO's
 // lavender-gray below it, and within that, what was running in each frame is

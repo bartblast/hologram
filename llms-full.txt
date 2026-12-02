@@ -1295,7 +1295,7 @@ The tradeoff is that you can't have two ambiguous parameterized routes at the sa
 
 #### Error Pages
 
-Hologram shows an error page when middleware or a page's `init/3` ends a page request with an error status and no body. See the Error Pages documentation for how to define one.
+Hologram shows an error page when middleware or a page's `init/3` ends a page request with an error status and no body, or when the request raises an exception. See the Error Pages documentation for how to define one.
 
 #### Component ID
 
@@ -3317,7 +3317,7 @@ Each status code and the atom alias `put_status` accepts for it. An unknown alia
 
 ### Error Pages
 
-Hologram shows an error page when middleware or a page's `init/3` ends a page request with an error status and no body. Define one with `use Hologram.ErrorPage` and name its status with the `status/1` macro:
+Hologram shows an error page when middleware or a page's `init/3` ends a page request with an error status and no body, or when the request raises an exception. Define one with `use Hologram.ErrorPage` and name its status with the `status/1` macro:
 
 ```elixir
 defmodule MyApp.NotFoundPage do
@@ -3359,7 +3359,7 @@ An error page has a layout, state, `init/3`, middleware, actions and commands, l
 
 #### What Carries Over from the Requested Page
 
-The error page's middleware and `init/3` continue with the server struct the requested page left. The stash, session, cookies, user ID and response headers are all there, so middleware can stash the reason for a denial and the error page can read it. The requested page's middleware doesn't run again.
+When middleware or a page's `init/3` set the status, the error page's middleware and `init/3` continue with the server struct the requested page left. The stash, session, cookies, user ID and response headers are all there, so middleware can stash the reason for a denial and the error page can read it. The requested page's middleware doesn't run again.
 
 Some of it is left out:
 
@@ -3369,9 +3369,30 @@ Some of it is left out:
 
 Hologram sends the broadcasts the requested page queued once the error page has rendered, and drops them if the error page raises.
 
+#### Exceptions
+
+An exception in a page request shows the error page that covers the status 500, either by naming it or with `status :any`. Hologram catches exceptions in middleware, in every `init/3` and template on the page, and while it builds the response, for example when the state holds a value it can't send to the browser. Throws and exits count too.
+
+The status is always 500, even when the exception declares another one. `Repo.get!` raises `Ecto.NoResultsError`, which declares 404, but the visitor gets the 500 error page. To show the 404 one, use `Repo.get` and call `put_status(server, :not_found)` when it returns `nil`.
+
+The error page starts from the server struct the request started with. Hologram drops the stash, session changes, cookies, user ID, response headers, broadcasts and subscriptions of the failed request. A visitor who was logged in before the request still is. The error page gets the status and nothing about the exception.
+
+After sending the error page, Hologram raises the exception again. It ends up in your server log, and error trackers that wrap the endpoint get it. But the response is already out by then, so `handle_errors/2` of a `Plug.ErrorHandler` around Hologram doesn't run, and Phoenix doesn't emit its `[:phoenix, :error_rendered]` telemetry event.
+
+If that error page raises too, Hologram logs its exception and raises the original one without sending anything. The visitor then gets what they'd get in an app with no error page for 500, such as Phoenix's own error response. An exception in an error page shown for a status from `put_status` doesn't show another error page either.
+
+In `dev` and `test`, an overlay on top of the error page shows the exception's message and stacktrace. Close it to see the error page. The `client_error_overlay` setting turns it off (see Configuration). No other environment sends the exception to the browser.
+
 #### When No Error Page Is Shown
 
-Hologram sends the response as it is when it has a body (an empty string counts as one), when no error page covers its status, and when a command's middleware set the status. Error pages aren't shown for exceptions or for URLs that no route matches.
+Hologram sends the response as it is when it has a body (an empty string counts as one), when no error page covers its status, and when a command's middleware set the status.
+
+URLs that no route matches don't show an error page, and neither do these exceptions:
+
+- A URL param that can't be cast to its type, like `/posts/abc` when the param is an integer.
+- An exception in a plug that runs before Hologram.
+- An exception in a command or its middleware.
+- An exception while Hologram sends the response, like one in a `before_send` callback.
 
 #### Back and Forward
 
@@ -3818,7 +3839,7 @@ Broadcasts never name a component. The publisher names only the channel, and Hol
 
 The functions you call inside a server-side handler - `put_subscription`, `delete_subscription`, `put_broadcast`, and `put_broadcast_except` - are deferred and transactional. Nothing happens the moment you call them. Hologram records your intent and applies it only after the handler returns successfully. If the handler raises, every queued subscription change and broadcast is discarded along with the rest of the server state, exactly like Hologram's other server-side operations (`put_session`, `put_cookie`, and so on).
 
-That's why a broadcast can't leak from a handler that fails partway through.
+That's why a broadcast can't leak from a handler that fails partway through. On a page request, broadcasts wait until the whole response is built, so an exception in a template or in another component's `init/3` drops them too.
 
 Middleware can broadcast too. Inline middleware calls `put_broadcast` the way a handler does. A `use Hologram.Middleware` module doesn't import it, so call `Hologram.Component.put_broadcast` there.
 
@@ -4789,6 +4810,8 @@ config :hologram,
 When enabled, an uncaught client error is rendered in the page, on top of the app, as well as printed to the browser console. The overlay can be dismissed with the Escape key or its close button.
 
 Uncaught errors reach the console in every environment - this setting only decides whether they are also shown in the page. The two reach different people: console output is read by whoever opens the devtools, whereas the overlay is shown to everyone who hits the error. Setting it to `false` alongside enabled stacktraces keeps the server-shaped report in the console, without putting an error screen in front of the app's users.
+
+In `dev` and `test`, this setting also decides whether an exception raised on the server shows on top of the error page for the status 500, with its message and stacktrace (see Error Pages). No other environment shows server exceptions, whatever `client_error_overlay` and `client_stacktraces` are set to.
 
 #### Compilation
 

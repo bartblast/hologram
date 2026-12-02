@@ -14,6 +14,13 @@ defmodule HologramFeatureTests.ErrorPages.HistoryTest do
   # Null in a document a full page load has put in place of the marked one.
   @marked_document_script "return globalThis.__hologramMarkedDocument ?? null;"
 
+  # Live reload counts as on in the test env, and where it's on, Back and Forward ask for the page an
+  # error page stands in for again. Turned off in the document, so that they restore the error page as
+  # in production. Lasts until the next full page load.
+  defp disable_live_reload(session) do
+    execute_script(session, "globalThis.Hologram.config.liveReload = false;")
+  end
+
   defp log_in(session) do
     session
     |> click(button("Log in"))
@@ -55,6 +62,7 @@ defmodule HologramFeatureTests.ErrorPages.HistoryTest do
       session
       |> visit(Page1)
       |> mark_document()
+      |> disable_live_reload()
       |> click(link("Forbidden link"))
       |> assert_error_page(ErrorPage1, Page2)
       |> click(button("Run action"))
@@ -75,6 +83,7 @@ defmodule HologramFeatureTests.ErrorPages.HistoryTest do
       |> visit("/error-pages/2")
       |> assert_error_page(ErrorPage1, Page2)
       |> mark_document()
+      |> disable_live_reload()
       |> click(button("Run action"))
       |> assert_text(css("#result"), "action ran on 403")
       |> click(link("Origin link"))
@@ -92,6 +101,7 @@ defmodule HologramFeatureTests.ErrorPages.HistoryTest do
       session
       |> visit(Page1)
       |> mark_document()
+      |> disable_live_reload()
       |> click(button("Run action"))
       |> assert_text(css("#result"), "action ran on page 1")
       |> click(link("Forbidden link"))
@@ -153,6 +163,7 @@ defmodule HologramFeatureTests.ErrorPages.HistoryTest do
       session
       |> visit(Page1)
       |> mark_document()
+      |> disable_live_reload()
       |> click(link("Login required link"))
       |> assert_error_page(ErrorPage1, Page6)
       |> click(link("Origin link"))
