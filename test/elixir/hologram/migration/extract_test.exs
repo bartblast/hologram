@@ -84,10 +84,6 @@ defmodule Hologram.Migration.ExtractTest do
     %{op: :add_attribute, entity: entity, name: name, type: type, opts: opts, line: 4}
   end
 
-  defp modify_attribute(entity, name, changes) do
-    %{op: :modify_attribute, entity: entity, name: name, changes: changes, line: 9}
-  end
-
   defp create(pairs), do: %Value{term: {:create, pairs}}
 
   defp create_address(attributes, later_ops) do
@@ -200,6 +196,10 @@ defmodule Hologram.Migration.ExtractTest do
   end
 
   # Each trip's code with the given columns of the row it points at, nil for one pointing at none.
+  defp modify_attribute(entity, name, changes) do
+    %{op: :modify_attribute, entity: entity, name: name, changes: changes, line: 9}
+  end
+
   defp pointed(columns, table \\ "my_app_address", ref \\ "address_id") do
     select_list = Enum.map_join(columns, ", ", &~s(a."#{&1}"))
 

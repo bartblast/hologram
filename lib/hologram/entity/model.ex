@@ -451,49 +451,6 @@ defmodule Hologram.Entity.Model do
     put_in(model, [:entities, op.entity, :uniques], Enum.sort([op.fields | entry.uniques]))
   end
 
-  defp apply_op(%{op: :modify_attribute} = op, model) do
-    update_member(
-      model,
-      op.entity,
-      :attributes,
-      "attribute",
-      op.name,
-      &modify_attribute_member(&1, op)
-    )
-  end
-
-  defp apply_op(%{op: :modify_relationship} = op, model) do
-    update_member(model, op.entity, :relationships, "relationship", op.name, fn
-      {name, type, opts} ->
-        new_type = Keyword.get(op.changes, :type, type)
-        new_opts = Keyword.merge(opts, Keyword.delete(op.changes, :type))
-        member = {name, new_type, normalize_opts(new_opts)}
-
-        validate_unique_relationship!(member, op.entity)
-        validate_key_relationship!(model, op.entity, member)
-
-        member
-    end)
-  end
-
-  defp apply_op(%{op: :modify_role, entity: _entity} = op, model) do
-    update_member(model, op.entity, :roles, "role", op.name, fn {name, opts} ->
-      {name, normalize_opts(Keyword.merge(opts, op.changes))}
-    end)
-  end
-
-  defp apply_op(%{op: :modify_role, role: _role} = op, model) do
-    entry = fetch_role!(model, op.role)
-
-    extends =
-      op.changes
-      |> Keyword.get(:extends, entry.extends)
-      |> List.wrap()
-      |> Enum.sort()
-
-    put_in(model, [:roles, op.role], %{entry | extends: extends})
-  end
-
   defp apply_op(%{op: :create_entity} = op, model) do
     validate_absent!(model, op.entity)
 
@@ -607,6 +564,49 @@ defmodule Hologram.Entity.Model do
     %{model | user_entity: op.entity}
   end
 
+  defp apply_op(%{op: :modify_attribute} = op, model) do
+    update_member(
+      model,
+      op.entity,
+      :attributes,
+      "attribute",
+      op.name,
+      &modify_attribute_member(&1, op)
+    )
+  end
+
+  defp apply_op(%{op: :modify_relationship} = op, model) do
+    update_member(model, op.entity, :relationships, "relationship", op.name, fn
+      {name, type, opts} ->
+        new_type = Keyword.get(op.changes, :type, type)
+        new_opts = Keyword.merge(opts, Keyword.delete(op.changes, :type))
+        member = {name, new_type, normalize_opts(new_opts)}
+
+        validate_unique_relationship!(member, op.entity)
+        validate_key_relationship!(model, op.entity, member)
+
+        member
+    end)
+  end
+
+  defp apply_op(%{op: :modify_role, entity: _entity} = op, model) do
+    update_member(model, op.entity, :roles, "role", op.name, fn {name, opts} ->
+      {name, normalize_opts(Keyword.merge(opts, op.changes))}
+    end)
+  end
+
+  defp apply_op(%{op: :modify_role, role: _role} = op, model) do
+    entry = fetch_role!(model, op.role)
+
+    extends =
+      op.changes
+      |> Keyword.get(:extends, entry.extends)
+      |> List.wrap()
+      |> Enum.sort()
+
+    put_in(model, [:roles, op.role], %{entry | extends: extends})
+  end
+
   defp apply_op(%{op: :rename_attribute} = op, model) do
     renamed = rename_member(model, op.entity, :attributes, "attribute", op.from, op.to)
 
@@ -700,21 +700,6 @@ defmodule Hologram.Entity.Model do
     end
 
     put_members(model, entity_type, list_key, [normalize_member(member) | members])
-  end
-
-  defp modify_attribute_member({name, type, opts}, op) do
-    new_type = Keyword.get(op.changes, :type, type)
-
-    validate_values_change!(op, type, new_type)
-
-    new_opts =
-      opts
-      |> Keyword.merge(Keyword.delete(op.changes, :type))
-      |> prune_values(new_type)
-
-    validate_enum_values!(op, new_type, new_opts)
-
-    {name, new_type, normalize_opts(new_opts)}
   end
 
   # The compile, or a task it started: a task's callers name the process that started it, and the
@@ -851,6 +836,21 @@ defmodule Hologram.Entity.Model do
     model
     |> fetch_entity!(entity_type)
     |> Map.fetch!(list_key)
+  end
+
+  defp modify_attribute_member({name, type, opts}, op) do
+    new_type = Keyword.get(op.changes, :type, type)
+
+    validate_values_change!(op, type, new_type)
+
+    new_opts =
+      opts
+      |> Keyword.merge(Keyword.delete(op.changes, :type))
+      |> prune_values(new_type)
+
+    validate_enum_values!(op, new_type, new_opts)
+
+    {name, new_type, normalize_opts(new_opts)}
   end
 
   defp naming_key(model, entity_type, name) do

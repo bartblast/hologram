@@ -1076,14 +1076,14 @@ defmodule Hologram.MigrationTest do
 
     for call <- [
           "add_role(MyApp.Roles.Admin)",
-          "modify_entity(MyApp.Task, do: add_attribute(:title, :string))",
-          "modify_role(MyApp.Roles.Admin, extends: MyApp.Roles.Member)",
           "create_entity(MyApp.Task)",
           "create_entity(MyApp.Task, do: add_attribute(:title, :string))",
           "delete_entity(MyApp.Task)",
           "delete_role(MyApp.Roles.Admin)",
           "delete_role_grants()",
           "designate_user_entity(MyApp.User)",
+          "modify_entity(MyApp.Task, do: add_attribute(:title, :string))",
+          "modify_role(MyApp.Roles.Admin, extends: MyApp.Roles.Member)",
           "rename_entity(MyApp.Old, MyApp.New)",
           "rename_role(MyApp.Roles.Admin, MyApp.Roles.Owner)",
           "resolve!(:attributes)"
@@ -1230,6 +1230,102 @@ defmodule Hologram.MigrationTest do
 
       expected_msg =
         "add_role :moderator is an entity-role op - " <>
+          "it lives inside a modify_entity or create_entity block (line 4)"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522", body)
+      end
+    end
+  end
+
+  describe "locals_without_parens/0" do
+    test "is exported by the framework formatter config" do
+      {config, _binding} = Code.eval_file(".formatter.exs")
+      exported = get_in(config, [:export, :locals_without_parens])
+
+      assert locals_without_parens() -- exported == []
+    end
+  end
+
+  describe "create_entity/1" do
+    test "records the op with the entity type and the call line" do
+      [result] = ops("create_entity MyApp.Task")
+
+      assert result == %{op: :create_entity, entity: MyApp.Task, line: 4}
+    end
+  end
+
+  describe "create_entity/2" do
+    test "records the creation op followed by the member ops" do
+      result =
+        ops("""
+        create_entity MyApp.Comment do
+          add_attribute(:body, :string)
+        end
+        """)
+
+      assert [create_op, add_op] = result
+      assert create_op == %{op: :create_entity, entity: MyApp.Comment, line: 4}
+
+      assert add_op == %{
+               op: :add_attribute,
+               entity: MyApp.Comment,
+               name: :body,
+               type: :string,
+               opts: [],
+               line: 5
+             }
+    end
+
+    test "records only the creation op for an empty block" do
+      result =
+        ops("""
+        create_entity MyApp.Marker do
+        end
+        """)
+
+      assert [create_op] = result
+      assert create_op == %{op: :create_entity, entity: MyApp.Marker, line: 4}
+    end
+
+    test "rejects a bare name where a member op takes a field name" do
+      body = """
+      create_entity MyApp.Task do
+        add_attribute title, :string
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522.ex:5: add_attribute names a field with an atom, got: title - write :title"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522", body)
+      end
+    end
+  end
+
+  describe "delete_entity/1" do
+    test "records the op with the entity type and the call line" do
+      [result] = ops("delete_entity MyApp.Task")
+
+      assert result == %{op: :delete_entity, entity: MyApp.Task, line: 4}
+    end
+  end
+
+  describe "delete_role/1" do
+    test "records the op with the role module and the call line" do
+      [result] = ops("delete_role MyApp.Roles.Admin")
+
+      assert result == %{op: :delete_role, role: MyApp.Roles.Admin, line: 4}
+    end
+
+    test "rejects an atom arg naming an entity role" do
+      body = """
+      delete_role :moderator
+      """
+
+      expected_msg =
+        "delete_role :moderator is an entity-role op - " <>
           "it lives inside a modify_entity or create_entity block (line 4)"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
@@ -1764,102 +1860,6 @@ defmodule Hologram.MigrationTest do
 
       expected_msg =
         "modify_role :owner is an entity-role op - " <>
-          "it lives inside a modify_entity or create_entity block (line 4)"
-
-      assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
-      end
-    end
-  end
-
-  describe "locals_without_parens/0" do
-    test "is exported by the framework formatter config" do
-      {config, _binding} = Code.eval_file(".formatter.exs")
-      exported = get_in(config, [:export, :locals_without_parens])
-
-      assert locals_without_parens() -- exported == []
-    end
-  end
-
-  describe "create_entity/1" do
-    test "records the op with the entity type and the call line" do
-      [result] = ops("create_entity MyApp.Task")
-
-      assert result == %{op: :create_entity, entity: MyApp.Task, line: 4}
-    end
-  end
-
-  describe "create_entity/2" do
-    test "records the creation op followed by the member ops" do
-      result =
-        ops("""
-        create_entity MyApp.Comment do
-          add_attribute(:body, :string)
-        end
-        """)
-
-      assert [create_op, add_op] = result
-      assert create_op == %{op: :create_entity, entity: MyApp.Comment, line: 4}
-
-      assert add_op == %{
-               op: :add_attribute,
-               entity: MyApp.Comment,
-               name: :body,
-               type: :string,
-               opts: [],
-               line: 5
-             }
-    end
-
-    test "records only the creation op for an empty block" do
-      result =
-        ops("""
-        create_entity MyApp.Marker do
-        end
-        """)
-
-      assert [create_op] = result
-      assert create_op == %{op: :create_entity, entity: MyApp.Marker, line: 4}
-    end
-
-    test "rejects a bare name where a member op takes a field name" do
-      body = """
-      create_entity MyApp.Task do
-        add_attribute title, :string
-      end
-      """
-
-      expected_msg =
-        "app/migrations/20260813091522.ex:5: add_attribute names a field with an atom, got: title - write :title"
-
-      assert_error Hologram.CompileError, expected_msg, fn ->
-        compile_migration("20260813091522", body)
-      end
-    end
-  end
-
-  describe "delete_entity/1" do
-    test "records the op with the entity type and the call line" do
-      [result] = ops("delete_entity MyApp.Task")
-
-      assert result == %{op: :delete_entity, entity: MyApp.Task, line: 4}
-    end
-  end
-
-  describe "delete_role/1" do
-    test "records the op with the role module and the call line" do
-      [result] = ops("delete_role MyApp.Roles.Admin")
-
-      assert result == %{op: :delete_role, role: MyApp.Roles.Admin, line: 4}
-    end
-
-    test "rejects an atom arg naming an entity role" do
-      body = """
-      delete_role :moderator
-      """
-
-      expected_msg =
-        "delete_role :moderator is an entity-role op - " <>
           "it lives inside a modify_entity or create_entity block (line 4)"
 
       assert_error Hologram.CompileError, expected_msg, fn ->

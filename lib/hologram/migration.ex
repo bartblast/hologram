@@ -297,11 +297,11 @@ defmodule Hologram.Migration do
     add_attribute: [0],
     add_enum_value: [0],
     add_relationship: [0],
-    modify_attribute: [0],
-    modify_relationship: [0],
     delete_attribute: [0],
     delete_enum_value: [0],
     delete_relationship: [0],
+    modify_attribute: [0],
+    modify_relationship: [0],
     rename_attribute: [0, 1],
     rename_enum_value: [0],
     rename_relationship: [0, 1],
@@ -335,9 +335,6 @@ defmodule Hologram.Migration do
     add_role: 1,
     add_role: 2,
     add_unique: 1,
-    modify_attribute: 2,
-    modify_relationship: 2,
-    modify_role: 2,
     create_entity: 1,
     delete_attribute: 1,
     delete_entity: 1,
@@ -346,6 +343,9 @@ defmodule Hologram.Migration do
     delete_role: 1,
     delete_unique: 1,
     designate_user_entity: 1,
+    modify_attribute: 2,
+    modify_relationship: 2,
+    modify_role: 2,
     rename_attribute: 2,
     rename_entity: 2,
     rename_enum_value: 3,
@@ -390,14 +390,14 @@ defmodule Hologram.Migration do
         only: [
           add_role: 1,
           add_role: 2,
-          modify_entity: 2,
-          modify_role: 2,
           create_entity: 1,
           create_entity: 2,
           delete_entity: 1,
           delete_role: 1,
           delete_role_grants: 0,
           designate_user_entity: 1,
+          modify_entity: 2,
+          modify_role: 2,
           rename_entity: 2,
           rename_role: 2,
           resolve!: 1,
@@ -521,44 +521,6 @@ defmodule Hologram.Migration do
   end
 
   @doc """
-  Records the member ops of the given do-block, each op recording a change scoped to
-  the given existing entity type.
-
-  Member ops are legal only inside entity blocks - the block injects its entity type
-  into each of them.
-  """
-  defmacro modify_entity(entity_type, do: block) do
-    validate_placement!(__CALLER__)
-
-    block
-    |> block_statements()
-    |> Enum.map(
-      &(&1
-        |> refuse_bare_field_names!(__CALLER__)
-        |> member_op(entity_type, __CALLER__))
-    )
-    |> register(__CALLER__)
-  end
-
-  @doc """
-  Records that the given global role module's options changed, the changes as deltas.
-
-  Entity roles change inside entity blocks - this flat form takes a role module.
-  """
-  defmacro modify_role(role, changes) do
-    validate_placement!(__CALLER__)
-    validate_global_role_args!([role], :modify_role, __CALLER__)
-    line = __CALLER__.line
-
-    op =
-      quote do
-        %{op: :modify_role, role: unquote(role), changes: unquote(changes), line: unquote(line)}
-      end
-
-    register(op, __CALLER__)
-  end
-
-  @doc """
   Records that the given entity type came into existence.
   """
   defmacro create_entity(entity_type) do
@@ -665,6 +627,44 @@ defmodule Hologram.Migration do
     op =
       quote do
         %{op: :designate_user_entity, entity: unquote(entity_type), line: unquote(line)}
+      end
+
+    register(op, __CALLER__)
+  end
+
+  @doc """
+  Records the member ops of the given do-block, each op recording a change scoped to
+  the given existing entity type.
+
+  Member ops are legal only inside entity blocks - the block injects its entity type
+  into each of them.
+  """
+  defmacro modify_entity(entity_type, do: block) do
+    validate_placement!(__CALLER__)
+
+    block
+    |> block_statements()
+    |> Enum.map(
+      &(&1
+        |> refuse_bare_field_names!(__CALLER__)
+        |> member_op(entity_type, __CALLER__))
+    )
+    |> register(__CALLER__)
+  end
+
+  @doc """
+  Records that the given global role module's options changed, the changes as deltas.
+
+  Entity roles change inside entity blocks - this flat form takes a role module.
+  """
+  defmacro modify_role(role, changes) do
+    validate_placement!(__CALLER__)
+    validate_global_role_args!([role], :modify_role, __CALLER__)
+    line = __CALLER__.line
+
+    op =
+      quote do
+        %{op: :modify_role, role: unquote(role), changes: unquote(changes), line: unquote(line)}
       end
 
     register(op, __CALLER__)
@@ -938,7 +938,7 @@ defmodule Hologram.Migration do
          _entity_type,
          caller
        )
-       when name in [:add_role, :modify_role, :delete_role, :rename_role] do
+       when name in [:add_role, :delete_role, :modify_role, :rename_role] do
     raise Hologram.CompileError,
       message:
         "#{name} with a role module is a flat top-level statement - " <>
@@ -1033,48 +1033,6 @@ defmodule Hologram.Migration do
     end
   end
 
-  defp member_op({:modify_attribute, meta, [name, changes]}, entity_type, caller) do
-    line = statement_line(meta, caller)
-
-    quote do
-      %{
-        op: :modify_attribute,
-        entity: unquote(entity_type),
-        name: unquote(name),
-        changes: unquote(lower_backfill(changes, %{caller | line: line})),
-        line: unquote(line)
-      }
-    end
-  end
-
-  defp member_op({:modify_relationship, meta, [name, changes]}, entity_type, caller) do
-    line = statement_line(meta, caller)
-
-    quote do
-      %{
-        op: :modify_relationship,
-        entity: unquote(entity_type),
-        name: unquote(name),
-        changes: unquote(lower_backfill(changes, %{caller | line: line})),
-        line: unquote(line)
-      }
-    end
-  end
-
-  defp member_op({:modify_role, meta, [name, changes]}, entity_type, caller) do
-    line = statement_line(meta, caller)
-
-    quote do
-      %{
-        op: :modify_role,
-        entity: unquote(entity_type),
-        name: unquote(name),
-        changes: unquote(changes),
-        line: unquote(line)
-      }
-    end
-  end
-
   defp member_op({:delete_attribute, meta, [name]}, entity_type, caller) do
     line = statement_line(meta, caller)
 
@@ -1136,6 +1094,48 @@ defmodule Hologram.Migration do
         op: :delete_unique,
         entity: unquote(entity_type),
         fields: unquote(fields),
+        line: unquote(line)
+      }
+    end
+  end
+
+  defp member_op({:modify_attribute, meta, [name, changes]}, entity_type, caller) do
+    line = statement_line(meta, caller)
+
+    quote do
+      %{
+        op: :modify_attribute,
+        entity: unquote(entity_type),
+        name: unquote(name),
+        changes: unquote(lower_backfill(changes, %{caller | line: line})),
+        line: unquote(line)
+      }
+    end
+  end
+
+  defp member_op({:modify_relationship, meta, [name, changes]}, entity_type, caller) do
+    line = statement_line(meta, caller)
+
+    quote do
+      %{
+        op: :modify_relationship,
+        entity: unquote(entity_type),
+        name: unquote(name),
+        changes: unquote(lower_backfill(changes, %{caller | line: line})),
+        line: unquote(line)
+      }
+    end
+  end
+
+  defp member_op({:modify_role, meta, [name, changes]}, entity_type, caller) do
+    line = statement_line(meta, caller)
+
+    quote do
+      %{
+        op: :modify_role,
+        entity: unquote(entity_type),
+        name: unquote(name),
+        changes: unquote(changes),
         line: unquote(line)
       }
     end

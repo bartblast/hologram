@@ -938,22 +938,6 @@ defmodule Hologram.Migration.Generator do
     render_call("add_unique", [op.fields], [])
   end
 
-  defp render_op(%{op: :modify_attribute} = op) do
-    render_call("modify_attribute", [op.name], op.changes)
-  end
-
-  defp render_op(%{op: :modify_relationship} = op) do
-    render_call("modify_relationship", [op.name], op.changes)
-  end
-
-  defp render_op(%{op: :modify_role, entity: _entity} = op) do
-    render_call("modify_role", [op.name], op.changes)
-  end
-
-  defp render_op(%{op: :modify_role, role: role} = op) do
-    render_call("modify_role", [role], op.changes)
-  end
-
   defp render_op(%{op: :create_entity} = op) do
     render_call("create_entity", [op.entity], [])
   end
@@ -992,6 +976,22 @@ defmodule Hologram.Migration.Generator do
 
   defp render_op(%{op: :designate_user_entity} = op) do
     render_call("designate_user_entity", [op.entity], [])
+  end
+
+  defp render_op(%{op: :modify_attribute} = op) do
+    render_call("modify_attribute", [op.name], op.changes)
+  end
+
+  defp render_op(%{op: :modify_relationship} = op) do
+    render_call("modify_relationship", [op.name], op.changes)
+  end
+
+  defp render_op(%{op: :modify_role, entity: _entity} = op) do
+    render_call("modify_role", [op.name], op.changes)
+  end
+
+  defp render_op(%{op: :modify_role, role: role} = op) do
+    render_call("modify_role", [role], op.changes)
   end
 
   defp render_op(%{op: :rename_attribute} = op) do
