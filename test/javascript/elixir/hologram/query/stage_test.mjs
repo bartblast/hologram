@@ -10,6 +10,7 @@ import {
 
 import Bitstring from "../../../../../assets/js/bitstring.mjs";
 import Elixir_Hologram_Query_Stage from "../../../../../assets/js/elixir/hologram/query/stage.mjs";
+import Interpreter from "../../../../../assets/js/interpreter.mjs";
 import Model from "../../../../../assets/js/model.mjs";
 import Type from "../../../../../assets/js/type.mjs";
 
@@ -550,6 +551,26 @@ describe("Elixir_Hologram_Query_Stage", () => {
       );
     });
 
+    it("records the id of an entity", () => {
+      const result = addRelationship(
+        entity(PROJECT),
+        Type.atom("tasks"),
+        entity(TASK),
+      );
+
+      assert.deepStrictEqual(edgeOps(result), edge("tasks", "t1", "add"));
+    });
+
+    it("records one operation for an entity and its id", () => {
+      const result = addRelationship(
+        deleteRelationship(entity(PROJECT), Type.atom("tasks"), entity(TASK)),
+        Type.atom("tasks"),
+        Type.bitstring("t1"),
+      );
+
+      assert.deepStrictEqual(edgeOps(result), edge("tasks", "t1", "add"));
+    });
+
     it("replaces a delete operation recorded for the same edge", () => {
       const result = addRelationship(
         deleteRelationship(
@@ -677,7 +698,54 @@ describe("Elixir_Hologram_Query_Stage", () => {
       );
     });
 
-    it("raises when the target id is not a string", () => {
+    it("raises on an entity of another type", () => {
+      assertBoxedError(
+        () =>
+          addRelationship(entity(PROJECT), Type.atom("tasks"), entity(USER)),
+        "Hologram.MisuseError",
+        "add_relationship takes a MyApp.Task for :tasks of MyApp.Project, got a MyApp.User",
+      );
+    });
+
+    it("raises on an entity without an id", () => {
+      assertBoxedError(
+        () =>
+          addRelationship(
+            entity(PROJECT),
+            Type.atom("tasks"),
+            entity(TASK, {id: null}),
+          ),
+        "Hologram.MisuseError",
+        "add_relationship takes an entity with an id, got a MyApp.Task without one",
+      );
+    });
+
+    it("raises on an entity whose id is not a string", () => {
+      const target = Type.struct(TASK, [[Type.atom("id"), Type.integer(123)]]);
+
+      assertBoxedError(
+        () => addRelationship(entity(PROJECT), Type.atom("tasks"), target),
+        "Hologram.MisuseError",
+        `add_relationship takes an entity or an id, got: ${Interpreter.inspect(target)}`,
+      );
+    });
+
+    it("raises on a struct that is not an entity", () => {
+      const target = Type.struct("Date", [
+        [Type.atom("calendar"), Type.alias("Calendar.ISO")],
+        [Type.atom("day"), Type.integer(2)],
+        [Type.atom("month"), Type.integer(1)],
+        [Type.atom("year"), Type.integer(2026)],
+      ]);
+
+      assertBoxedError(
+        () => addRelationship(entity(PROJECT), Type.atom("tasks"), target),
+        "Hologram.MisuseError",
+        `add_relationship takes an entity or an id, got: ${Interpreter.inspect(target)}`,
+      );
+    });
+
+    it("raises when the target is neither an entity nor an id", () => {
       assertBoxedError(
         () =>
           addRelationship(
@@ -686,7 +754,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
             Type.integer(123),
           ),
         "Hologram.MisuseError",
-        "add_relationship takes a target id string, got: 123",
+        "add_relationship takes an entity or an id, got: 123",
       );
     });
 
@@ -716,6 +784,26 @@ describe("Elixir_Hologram_Query_Stage", () => {
     it("records a delete operation for the edge", () => {
       const result = deleteRelationship(
         entity(PROJECT),
+        Type.atom("tasks"),
+        Type.bitstring("t1"),
+      );
+
+      assert.deepStrictEqual(edgeOps(result), edge("tasks", "t1", "delete"));
+    });
+
+    it("records the id of an entity", () => {
+      const result = deleteRelationship(
+        entity(PROJECT),
+        Type.atom("tasks"),
+        entity(TASK),
+      );
+
+      assert.deepStrictEqual(edgeOps(result), edge("tasks", "t1", "delete"));
+    });
+
+    it("records one operation for an entity and its id", () => {
+      const result = deleteRelationship(
+        addRelationship(entity(PROJECT), Type.atom("tasks"), entity(TASK)),
         Type.atom("tasks"),
         Type.bitstring("t1"),
       );
@@ -798,7 +886,54 @@ describe("Elixir_Hologram_Query_Stage", () => {
       );
     });
 
-    it("raises when the target id is not a string", () => {
+    it("raises on an entity of another type", () => {
+      assertBoxedError(
+        () =>
+          deleteRelationship(entity(PROJECT), Type.atom("tasks"), entity(USER)),
+        "Hologram.MisuseError",
+        "delete_relationship takes a MyApp.Task for :tasks of MyApp.Project, got a MyApp.User",
+      );
+    });
+
+    it("raises on an entity without an id", () => {
+      assertBoxedError(
+        () =>
+          deleteRelationship(
+            entity(PROJECT),
+            Type.atom("tasks"),
+            entity(TASK, {id: null}),
+          ),
+        "Hologram.MisuseError",
+        "delete_relationship takes an entity with an id, got a MyApp.Task without one",
+      );
+    });
+
+    it("raises on an entity whose id is not a string", () => {
+      const target = Type.struct(TASK, [[Type.atom("id"), Type.integer(123)]]);
+
+      assertBoxedError(
+        () => deleteRelationship(entity(PROJECT), Type.atom("tasks"), target),
+        "Hologram.MisuseError",
+        `delete_relationship takes an entity or an id, got: ${Interpreter.inspect(target)}`,
+      );
+    });
+
+    it("raises on a struct that is not an entity", () => {
+      const target = Type.struct("Date", [
+        [Type.atom("calendar"), Type.alias("Calendar.ISO")],
+        [Type.atom("day"), Type.integer(2)],
+        [Type.atom("month"), Type.integer(1)],
+        [Type.atom("year"), Type.integer(2026)],
+      ]);
+
+      assertBoxedError(
+        () => deleteRelationship(entity(PROJECT), Type.atom("tasks"), target),
+        "Hologram.MisuseError",
+        `delete_relationship takes an entity or an id, got: ${Interpreter.inspect(target)}`,
+      );
+    });
+
+    it("raises when the target is neither an entity nor an id", () => {
       assertBoxedError(
         () =>
           deleteRelationship(
@@ -807,7 +942,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
             Type.integer(123),
           ),
         "Hologram.MisuseError",
-        "delete_relationship takes a target id string, got: 123",
+        "delete_relationship takes an entity or an id, got: 123",
       );
     });
 
