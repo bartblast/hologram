@@ -4257,6 +4257,112 @@ describe("Hologram", () => {
       });
     });
 
+    describe("the page an error page is shown in place of", () => {
+      // A module of its own: the mount registers it, and the neighbouring tests rely on theirs not
+      // being registered.
+      const errorPageModule = Type.atom(
+        "Elixir.Hologram.Test.Fixtures.NavigatedErrorPage",
+      );
+
+      const requestedPage = {
+        pageModule: Type.atom("Elixir.Hologram.Test.Fixtures.DeniedPage"),
+        pageParams: Type.map([[Type.atom("id"), Type.integer(7)]]),
+      };
+
+      const errorPagePayload = (fields = {}) => ({
+        ...payloadFor("error-page"),
+        pageModule: serialized(errorPageModule),
+        ...fields,
+      });
+
+      const requestedPageFields = {
+        pageModule: serialized(requestedPage.pageModule),
+        pageParams: serialized(requestedPage.pageParams),
+      };
+
+      // Loads the page and has its bundle announce itself, so that the mount runs, up to its frame.
+      // Only the frame that shows the page runs.
+      const mountPage = async (payload) => {
+        window.requestAnimationFrame = (callback) => {
+          window.requestAnimationFrame = () => {};
+          callback();
+        };
+
+        await Hologram.loadNewPage("/target", payload);
+
+        globalThis.Hologram.pendingScripts = [
+          {define: () => null, digest: payload.pageDigest},
+        ];
+
+        ScriptRegistry.defineLoaded({});
+        MountGate.settle();
+      };
+
+      let assetPathEntries, originalHistoryId, originalPagePath;
+
+      beforeEach(() => {
+        assetPathEntries = AssetPathRegistry.entries;
+        originalHistoryId = Hologram.historyId;
+        originalPagePath = Hologram.pagePath;
+        globalThis.Hologram.assetManifest = {};
+        sinon.stub(window, "scrollTo");
+        sinon.stub(Sse, "start");
+        seedCurrentPage();
+      });
+
+      afterEach(async () => {
+        // The tab shows a page that is not an error page again.
+        await mountPage(errorPagePayload());
+
+        window.scrollTo.restore();
+        Sse.start.restore();
+        delete window.requestAnimationFrame;
+        delete globalThis.Hologram.assetManifest;
+        AssetPathRegistry.entries = assetPathEntries;
+        Hologram.historyId = originalHistoryId;
+        Hologram.pagePath = originalPagePath;
+        Hologram.virtualDocument = null;
+        LiveReload.pageBundleDigests.delete(errorPageModule.value);
+        removeBundleScripts();
+        sessionStorage.clear();
+        ComponentRegistry.clear();
+      });
+
+      it("is known once the error page mounts", async () => {
+        await mountPage(errorPagePayload({requestedPage: requestedPageFields}));
+
+        assert.deepStrictEqual(
+          Hologram.requestedPageModule(),
+          requestedPage.pageModule,
+        );
+      });
+
+      it("is none once another page mounts after the error page", async () => {
+        await mountPage(errorPagePayload({requestedPage: requestedPageFields}));
+        await mountPage(errorPagePayload());
+
+        assert.isNull(Hologram.requestedPageModule());
+      });
+
+      it("is in the snapshot of the error page when it is left", async () => {
+        await mountPage(errorPagePayload({requestedPage: requestedPageFields}));
+
+        const nextPayload = errorPagePayload();
+        const serializeSpy = sinon.spy(Serializer, "serialize");
+
+        try {
+          await mountPage(nextPayload);
+
+          const snapshot = serializeSpy.firstCall.args[0];
+
+          assert.deepStrictEqual(snapshot.pageModule, errorPageModule);
+          assert.deepStrictEqual(snapshot.requestedPage, requestedPage);
+        } finally {
+          serializeSpy.restore();
+        }
+      });
+    });
+
     // A bundle that never loads would otherwise end the navigation in silence: it never announces
     // itself, so the mount never runs and the page on screen stays put.
     describe("page bundle that fails to load", () => {
@@ -5626,6 +5732,244 @@ describe("Hologram", () => {
       });
     });
 
+    describe("snapshot of an error page", () => {
+      const errorPageModule = Type.atom(
+        "Elixir.Hologram.Test.Fixtures.RestoredErrorPage",
+      );
+
+      const requestedPageModule = Type.atom(
+        "Elixir.Hologram.Test.Fixtures.RequestedPage",
+      );
+
+      const errorPageParams = Type.map([
+        [Type.atom("status"), Type.integer(403)],
+      ]);
+
+      const requestedPageParams = Type.map([
+        [Type.atom("id"), Type.integer(7)],
+      ]);
+
+      const requestedPage = {
+        pageModule: requestedPageModule,
+        pageParams: requestedPageParams,
+      };
+
+      // Filed under a history id of its own each time, since the handler keeps what it reads.
+      const seedSnapshot = (historyId, fields) => {
+        const pageSnapshot = {
+          chunkDigests: [],
+          componentRegistryEntries: Type.map(),
+          instanceId: "restored-instance",
+          pageModule: errorPageModule,
+          pageParams: errorPageParams,
+          scrollPosition: [0, 0],
+          subscriptionReceipts: [],
+          ...fields,
+        };
+
+        sessionStorage.setItem(
+          `hologram_page_snapshot_${historyId}`,
+          Serializer.serialize(pageSnapshot, "client"),
+        );
+      };
+
+      const goTo = async (historyId) => {
+        await Hologram.handlePopstateEvent({state: historyId});
+        await waitForEventLoop();
+      };
+
+      let consoleErrorStub,
+        fetchPageDigestStub,
+        fetchPageStub,
+        instanceId,
+        originalHistoryId;
+
+      let resetCount = 0;
+
+      beforeEach(() => {
+        IdentityTracker.init("tag-1");
+
+        instanceId = App.instanceId;
+        originalHistoryId = Hologram.historyId;
+        consoleErrorStub = sinon.stub(console, "error");
+        fetchPageStub = sinon.stub(Client, "fetchPage");
+
+        fetchPageDigestStub = sinon
+          .stub(Client, "fetchPageDigest")
+          .callsFake((_pageModule, onSuccess) => {
+            if (onSuccess) {
+              onSuccess("restored-error-page-1");
+            }
+
+            return Promise.resolve("restored-error-page-1");
+          });
+      });
+
+      afterEach(async () => {
+        // The tab shows a page that is not an error page again. Each time under another history
+        // id, since a snapshot read once stays in memory, with the identity period it was read with.
+        const resetHistoryId = `history-error-page-reset-${++resetCount}`;
+
+        seedSnapshot(resetHistoryId, {
+          identityPeriod: IdentityTracker.period,
+          requestedPage: null,
+        });
+
+        await goTo(resetHistoryId);
+
+        const requestedPageAfterReset = Hologram.requestedPageModule();
+
+        fetchPageDigestStub.restore();
+        fetchPageStub.restore();
+        consoleErrorStub.restore();
+        clearIdentityTracker();
+
+        document.head
+          .querySelectorAll("script[src^='/hologram/']")
+          .forEach((script) => script.remove());
+
+        ScriptRegistry.statuses.clear();
+        MountGate.require([]);
+        MountGate.cancel();
+        LiveReload.pageBundleDigests.delete(errorPageModule.value);
+
+        sessionStorage.clear();
+        ComponentRegistry.clear();
+        App.instanceId = instanceId;
+        Hologram.historyId = originalHistoryId;
+        Hologram.pageIdentityPeriod = null;
+        Hologram.domEpoch = 0;
+        Hologram.registryEpoch = 0;
+
+        assert.isNull(requestedPageAfterReset);
+      });
+
+      // The requested page's middleware runs again, so a visitor who logged in since gets the page.
+      it("is passed over, and the requested page asked for, when the identity changed since it was taken", async () => {
+        const endedPeriod = IdentityTracker.period;
+        IdentityTracker.observe("tag-2");
+
+        seedSnapshot("history-error-page-1", {
+          identityPeriod: endedPeriod,
+          requestedPage: requestedPage,
+        });
+
+        await goTo("history-error-page-1");
+
+        sinon.assert.calledOnce(fetchPageStub);
+
+        assert.deepStrictEqual(
+          fetchPageStub.firstCall.args[0],
+          Type.tuple([requestedPageModule, requestedPageParams]),
+        );
+      });
+
+      // The snapshot doesn't hold which code of the requested page denied the request, which may
+      // have changed since.
+      it("is passed over, and the requested page asked for, where live reload runs", async () => {
+        globalThis.Hologram.config.liveReload = true;
+
+        seedSnapshot("history-error-page-9", {
+          identityPeriod: IdentityTracker.period,
+          requestedPage: requestedPage,
+        });
+
+        try {
+          await goTo("history-error-page-9");
+        } finally {
+          globalThis.Hologram.config.liveReload = false;
+        }
+
+        assert.strictEqual(App.instanceId, instanceId);
+        sinon.assert.notCalled(fetchPageDigestStub);
+        sinon.assert.calledOnce(fetchPageStub);
+
+        assert.deepStrictEqual(
+          fetchPageStub.firstCall.args[0],
+          Type.tuple([requestedPageModule, requestedPageParams]),
+        );
+      });
+
+      it("is restored with no request for a page when it can be used", async () => {
+        seedSnapshot("history-error-page-2", {
+          identityPeriod: IdentityTracker.period,
+          requestedPage: requestedPage,
+        });
+
+        await goTo("history-error-page-2");
+
+        assert.strictEqual(App.instanceId, "restored-instance");
+        assert.deepStrictEqual(Hologram.pageModule(), errorPageModule);
+
+        assert.deepStrictEqual(
+          Hologram.requestedPageModule(),
+          requestedPageModule,
+        );
+
+        sinon.assert.notCalled(fetchPageStub);
+      });
+
+      it("names the requested page again when the restored error page is left", async () => {
+        seedSnapshot("history-error-page-3", {
+          identityPeriod: IdentityTracker.period,
+          requestedPage: requestedPage,
+        });
+
+        seedSnapshot("history-error-page-4", {
+          identityPeriod: IdentityTracker.period,
+          requestedPage: null,
+        });
+
+        await goTo("history-error-page-3");
+
+        // What is read below is what leaving the page saved.
+        sessionStorage.removeItem(
+          "hologram_page_snapshot_history-error-page-3",
+        );
+
+        await goTo("history-error-page-4");
+
+        const savedSnapshot = Deserializer.deserialize(
+          sessionStorage.getItem("hologram_page_snapshot_history-error-page-3"),
+        );
+
+        assert.deepStrictEqual(savedSnapshot.requestedPage, requestedPage);
+      });
+
+      it("leaves no requested page behind when a page that is not an error page is restored after it", async () => {
+        seedSnapshot("history-error-page-5", {
+          identityPeriod: IdentityTracker.period,
+          requestedPage: requestedPage,
+        });
+
+        seedSnapshot("history-error-page-6", {
+          identityPeriod: IdentityTracker.period,
+          requestedPage: null,
+        });
+
+        await goTo("history-error-page-5");
+        await goTo("history-error-page-6");
+
+        assert.isNull(Hologram.requestedPageModule());
+      });
+
+      it("leaves no requested page behind when a snapshot taken before snapshots saved it is restored after it", async () => {
+        seedSnapshot("history-error-page-7", {
+          identityPeriod: IdentityTracker.period,
+          requestedPage: requestedPage,
+        });
+
+        seedSnapshot("history-error-page-8", {
+          identityPeriod: IdentityTracker.period,
+        });
+
+        await goTo("history-error-page-7");
+        await goTo("history-error-page-8");
+
+        assert.isNull(Hologram.requestedPageModule());
+      });
+    });
+
     // A snapshot taken for another identity can hold another user's state.
     describe("snapshot taken for another identity", () => {
       const pageModule = Type.atom(
@@ -5984,24 +6328,97 @@ describe("Hologram", () => {
   });
 
   describe("isDocumentSnapshotRestorable()", () => {
+    const errorPageModule = Type.atom("Elixir.MyApp.ErrorPage1");
+    const pageModule = Type.atom("Elixir.MyApp.Page1");
+
+    const errorPageParams = (status) =>
+      Type.map([[Type.atom("status"), Type.integer(status)]]);
+
+    const requestedPage = {pageModule: pageModule, pageParams: Type.map()};
+
     const snapshot = (fields = {}) => ({
       identityTag: "tag-1",
       pageDigest: "page-1",
+      pageModule: pageModule,
+      pageParams: Type.map(),
+      requestedPage: null,
       runtimeDigest: null,
       ...fields,
     });
 
-    let originalInitialPageDigest;
+    const errorPageSnapshot = (status) =>
+      snapshot({
+        pageModule: errorPageModule,
+        pageParams: errorPageParams(status),
+        requestedPage: requestedPage,
+      });
+
+    // A boot data field holds a term the way the server sends it: serialized, and already parsed
+    // along with the rest of the block.
+    const serialized = (term) =>
+      JSON.parse(Serializer.serialize(term, "server"));
+
+    const serializedPage = (module, params) => ({
+      pageModule: serialized(module),
+      pageParams: serialized(params),
+    });
+
+    const fieldNames = [
+      "assetManifest",
+      "csrfToken",
+      "identityTag",
+      "initialChunkDigests",
+      "initialPageDigest",
+      "instanceId",
+    ];
+
+    let originalFields;
+
+    const removeBlock = () =>
+      document
+        .querySelectorAll("#hologram-boot-data")
+        .forEach((block) => block.remove());
+
+    // Makes the document one the server answered with the given page.
+    const loadDocument = (pageFields) => {
+      removeBlock();
+
+      const block = document.createElement("script");
+      block.type = "application/json";
+      block.id = "hologram-boot-data";
+      block.textContent = JSON.stringify({pageDigest: "page-1", ...pageFields});
+      document.body.appendChild(block);
+
+      Hologram.readBootData();
+    };
+
+    const loadErrorPageDocument = (status, requestedPageModule = pageModule) =>
+      loadDocument({
+        ...serializedPage(errorPageModule, errorPageParams(status)),
+        requestedPage: serializedPage(requestedPageModule, Type.map()),
+      });
 
     beforeEach(() => {
       IdentityTracker.init("tag-1");
-      originalInitialPageDigest = globalThis.Hologram.initialPageDigest;
+
+      originalFields = Object.fromEntries(
+        fieldNames.map((name) => [name, globalThis.Hologram[name]]),
+      );
+
+      loadDocument(serializedPage(pageModule, Type.map()));
     });
 
     afterEach(() => {
       clearIdentityTracker();
       globalThis.Hologram.config.liveReload = false;
-      globalThis.Hologram.initialPageDigest = originalInitialPageDigest;
+
+      // With no block left, a read holds no boot data, so none leaks into a later test.
+      removeBlock();
+      Hologram.readBootData();
+
+      for (const name of fieldNames) {
+        globalThis.Hologram[name] = originalFields[name];
+      }
     });
 
     it("restores a snapshot taken for the identity the document was rendered for", () => {
@@ -6019,7 +6436,8 @@ describe("Hologram", () => {
 
     // Taken before snapshots were tagged, or after the identity changed under its page.
     it("passes over a snapshot with no identity tag", () => {
-      const untagged = {pageDigest: "page-1", runtimeDigest: null};
+      const untagged = snapshot();
+      delete untagged.identityTag;
 
       assert.isFalse(
         Hologram.isDocumentSnapshotRestorable(
@@ -6043,6 +6461,77 @@ describe("Hologram", () => {
     it("passes over a snapshot that does not fit the code", () => {
       globalThis.Hologram.config.liveReload = true;
       globalThis.Hologram.initialPageDigest = "page-2";
+
+      assert.isFalse(Hologram.isDocumentSnapshotRestorable(snapshot(), true));
+    });
+
+    it("restores a snapshot taken before snapshots saved the requested page", () => {
+      const oldSnapshot = snapshot();
+      delete oldSnapshot.requestedPage;
+
+      assert.isTrue(Hologram.isDocumentSnapshotRestorable(oldSnapshot, true));
+    });
+
+    it("restores an error page's snapshot into a document with that error page", () => {
+      loadErrorPageDocument(404);
+
+      assert.isTrue(
+        Hologram.isDocumentSnapshotRestorable(errorPageSnapshot(404), true),
+      );
+    });
+
+    it("passes over a page's snapshot when the document holds an error page in its place", () => {
+      loadErrorPageDocument(404);
+
+      assert.isFalse(Hologram.isDocumentSnapshotRestorable(snapshot(), true));
+    });
+
+    it("passes over an error page's snapshot when the document holds the requested page", () => {
+      assert.isFalse(
+        Hologram.isDocumentSnapshotRestorable(errorPageSnapshot(404), true),
+      );
+    });
+
+    // An error page for several statuses can show something else for each.
+    it("passes over an error page's snapshot when the document has that error page under another status", () => {
+      loadErrorPageDocument(403);
+
+      assert.isFalse(
+        Hologram.isDocumentSnapshotRestorable(errorPageSnapshot(404), true),
+      );
+    });
+
+    it("passes over an error page's snapshot when the document has that error page in place of another page", () => {
+      loadErrorPageDocument(404, Type.atom("Elixir.MyApp.Page2"));
+
+      assert.isFalse(
+        Hologram.isDocumentSnapshotRestorable(errorPageSnapshot(404), true),
+      );
+    });
+
+    // A page with a route that has become an error page since, or the other way around.
+    it("passes over a snapshot of the document's page when only one of the two is of an error page", () => {
+      const routedPageSnapshot = snapshot({
+        pageModule: errorPageModule,
+        pageParams: errorPageParams(404),
+      });
+
+      loadErrorPageDocument(404);
+
+      assert.isFalse(
+        Hologram.isDocumentSnapshotRestorable(routedPageSnapshot, true),
+      );
+
+      loadDocument(serializedPage(errorPageModule, errorPageParams(404)));
+
+      assert.isFalse(
+        Hologram.isDocumentSnapshotRestorable(errorPageSnapshot(404), true),
+      );
+    });
+
+    it("passes over a snapshot in a document with no boot data", () => {
+      removeBlock();
+      Hologram.readBootData();
 
       assert.isFalse(Hologram.isDocumentSnapshotRestorable(snapshot(), true));
     });

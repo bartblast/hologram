@@ -1,3 +1,4 @@
+# credo:disable-for-this-file Credo.Check.Readability.Specs
 defmodule Hologram.ControllerTest do
   use Hologram.Test.BasicCase, async: false
 
@@ -80,6 +81,13 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module60
   alias Hologram.Test.Fixtures.Controller.Module61
   alias Hologram.Test.Fixtures.Controller.Module62
+  alias Hologram.Test.Fixtures.Controller.Module63
+  alias Hologram.Test.Fixtures.Controller.Module64
+  alias Hologram.Test.Fixtures.Controller.Module65
+  alias Hologram.Test.Fixtures.Controller.Module66
+  alias Hologram.Test.Fixtures.Controller.Module67
+  alias Hologram.Test.Fixtures.Controller.Module68
+  alias Hologram.Test.Fixtures.Controller.Module69
   alias Hologram.Test.Fixtures.Controller.Module8
   alias Hologram.Test.Fixtures.Controller.Module9
 
@@ -103,6 +111,161 @@ defmodule Hologram.ControllerTest do
   use_module_stub :chunk_registry
   use_module_stub :page_digest_registry
   use_module_stub :page_module_resolver
+
+  # Error pages are defined inline rather than in file fixtures, because file fixtures would be error
+  # pages of the app the compile.hologram Mix task tests compile.
+  defmodule ErrorPage1 do
+    use Hologram.ErrorPage
+
+    status [403, 404]
+
+    layout Hologram.Test.Fixtures.LayoutWithRuntime
+
+    state :init_status, :integer
+    state :middleware_status, :integer
+    state :path, :string
+    state :server_status, :any
+
+    middleware :put_middleware_stash
+
+    def put_middleware_stash(server, _opts) do
+      server
+      |> put_stash(:middleware_status, server.params.status)
+      |> put_stash(:server_status, server.status)
+    end
+
+    @impl Page
+    def init(params, component, server) do
+      put_state(component,
+        init_status: params.status,
+        middleware_status: server.stash.middleware_status,
+        path: server.path,
+        server_status: {server.stash.server_status, server.status}
+      )
+    end
+
+    @impl Page
+    def template do
+      ~HOLO"""
+      ErrorPage1
+      status = {@status}
+      init_status = {@init_status}
+      middleware_status = {@middleware_status}
+      path = {@path}
+      server_status = {inspect(@server_status)}
+      """
+    end
+  end
+
+  defmodule ErrorPage2 do
+    use Hologram.ErrorPage
+
+    status :any
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def template do
+      ~HOLO"ErrorPage2, status = {@status}"
+    end
+  end
+
+  # Sets a status in middleware.
+  defmodule ErrorPage3 do
+    use Hologram.ErrorPage
+
+    status 403
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    middleware :deny
+
+    def deny(server, _opts) do
+      put_status(server, :unauthorized)
+    end
+
+    @impl Page
+    def template do
+      ~HOLO"ErrorPage3"
+    end
+  end
+
+  # Redirects in init/3.
+  defmodule ErrorPage4 do
+    use Hologram.ErrorPage
+
+    status 403
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def init(_params, _component, server) do
+      put_redirect(server, "/my-path")
+    end
+
+    @impl Page
+    def template do
+      ~HOLO"ErrorPage4"
+    end
+  end
+
+  # Reports the server structs its run gets.
+  defmodule ErrorPage5 do
+    use Hologram.ErrorPage
+
+    status 403
+
+    layout Hologram.Test.Fixtures.LayoutWithRuntime
+
+    middleware :report
+
+    def report(server, _opts) do
+      send(self(), {:error_page_5_middleware_run, server})
+
+      server
+    end
+
+    @impl Page
+    def init(_params, component, server) do
+      send(self(), {:error_page_5_init_run, server})
+
+      new_server =
+        server
+        |> put_broadcast({:instance, server.instance_id}, :error_page_action, text: "error page")
+        |> put_subscription(:room_error_page)
+
+      {component, new_server}
+    end
+
+    @impl Page
+    def template do
+      ~HOLO"ErrorPage5"
+    end
+  end
+
+  # Changes what the requested page's run put on the server struct.
+  defmodule ErrorPage6 do
+    use Hologram.ErrorPage
+
+    status 403
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def init(_params, _component, server) do
+      server
+      |> put_cookie("my_cookie_name", 124)
+      |> put_response_header("content-disposition", "inline")
+      |> put_response_header("x-my-header", "my_error_page_value")
+      |> put_session("my_session_key", 457)
+      |> put_user_id(8)
+    end
+
+    @impl Page
+    def template do
+      ~HOLO"ErrorPage6"
+    end
+  end
 
   setup :set_mox_global
 
@@ -259,6 +422,18 @@ defmodule Hologram.ControllerTest do
     end)
   end
 
+  # Answers the requests waiting for the given page's bundle, as a pass that built it does.
+  defp release_waiters(pid, page_module) do
+    state = :sys.get_state(pid)
+    {froms, waiters} = Map.pop!(state.waiters, page_module)
+
+    :sys.replace_state(pid, fn state ->
+      %{state | pending: MapSet.delete(state.pending, page_module), waiters: waiters}
+    end)
+
+    Enum.each(froms, &GenServer.reply(&1, :ok))
+  end
+
   defp render_page_with_instance(page_module, instance_id, client_claimed_sub_keys \\ []) do
     :get
     |> Plug.Test.conn("/")
@@ -273,9 +448,33 @@ defmodule Hologram.ControllerTest do
     )
   end
 
+  defp request_page(page_module, path, session \\ %{}) do
+    :get
+    |> Plug.Test.conn(path)
+    |> Plug.Test.init_test_session(session)
+    |> handle_initial_page_request(page_module)
+  end
+
   defp start_live_reload do
     wait_for_process_cleanup(LiveReload)
     start_supervised!({LiveReload, watch?: false})
+  end
+
+  # Has live reload run a pass that builds the given pages: pending, with a pass running, so a request
+  # for one waits rather than starting a pass. Sending {ref, :ok} to live reload, with the ref
+  # returned, ends the pass, which answers the requests still waiting.
+  defp start_pass(pid, page_modules) do
+    pass_ref = make_ref()
+
+    :sys.replace_state(pid, fn state ->
+      %{
+        state
+        | pass: %{ref: pass_ref, registries_reloaded?: true},
+          pending: MapSet.new(page_modules)
+      }
+    end)
+
+    pass_ref
   end
 
   defp serialize_params(params) when params == %{} do
@@ -326,9 +525,10 @@ defmodule Hologram.ControllerTest do
     |> Map.put(:body_params, %{"_json" => page_request_body()})
   end
 
-  # Gives the resolver a search tree holding just the given pages, rather than standing up the
-  # registry process over whatever pages happen to be compiled.
-  defp stub_page_module_resolver(page_modules) do
+  # Gives the resolver a search tree holding just the given pages, and the given error pages by the
+  # status they are shown for, rather than standing up the registry process over whatever pages happen
+  # to be compiled.
+  defp stub_page_module_resolver(page_modules, error_pages \\ %{}) do
     persistent_term_key = :controller_test_search_tree
 
     stub(PageModuleResolverMock, :persistent_term_key, fn -> persistent_term_key end)
@@ -338,7 +538,7 @@ defmodule Hologram.ControllerTest do
         SearchTree.add_route(acc, page_module.__route__(), page_module)
       end)
 
-    :persistent_term.put(persistent_term_key, search_tree)
+    :persistent_term.put(persistent_term_key, {search_tree, error_pages})
 
     on_exit(fn -> :persistent_term.erase(persistent_term_key) end)
 
@@ -357,6 +557,9 @@ defmodule Hologram.ControllerTest do
     Enum.each(@page_modules, &ETS.put(ChunkRegistryStub.ets_table_name(), {:page, &1}, []))
 
     setup_page_digest_registry(PageDigestRegistryStub)
+
+    # The app has no error pages, unless a test gives it some.
+    stub_page_module_resolver([])
   end
 
   describe "extract_params/2" do
@@ -568,6 +771,7 @@ defmodule Hologram.ControllerTest do
           page_params: %{key: "value"}
         },
         page_digest: "abcdef1234567890",
+        requested_page: nil,
         self_echoes: [%Component.Action{name: :refresh, params: %{}, target: "page"}],
         sub_receipt_adds: [{:room, "page", "token"}],
         sub_receipt_drops: [{:lobby, "page"}]
@@ -599,6 +803,19 @@ defmodule Hologram.ControllerTest do
                :subReceiptAdds,
                :subReceiptDrops
              ]
+    end
+
+    test "carries the requested page of an error page as a navigation's payload does", %{
+      fields: fields
+    } do
+      requested_page = %{module: Module2, params: %{my_key: "my_value"}}
+      error_page_fields = %{fields | requested_page: requested_page}
+
+      boot_data = build_boot_data(error_page_fields)
+      payload = build_page_data_payload(Map.put(error_page_fields, :tree, []))
+
+      assert fragment_json(boot_data.requestedPage.pageModule) == Serializer.serialize!(Module2)
+      assert Jason.encode!(boot_data.requestedPage) == Jason.encode!(payload.requestedPage)
     end
 
     test "builds the page fields as a navigation's payload does", %{fields: fields} do
@@ -639,6 +856,7 @@ defmodule Hologram.ControllerTest do
           page_params: %{}
         },
         page_digest: "abcdef1234567890",
+        requested_page: nil,
         self_echoes: [%Component.Action{name: :refresh, params: %{}, target: "page"}],
         sub_receipt_adds: [{:room, "page", "token"}],
         sub_receipt_drops: [{:lobby, "page"}],
@@ -699,6 +917,20 @@ defmodule Hologram.ControllerTest do
                :tree,
                :type
              ]
+    end
+
+    test "carries the requested page of an error page", %{fields: fields} do
+      requested_page = %{module: Module2, params: %{my_key: "my_value"}}
+      payload = build_page_data_payload(%{fields | requested_page: requested_page})
+
+      assert %{pageModule: page_module, pageParams: page_params} = payload.requestedPage
+
+      assert fragment_json(page_module) == Serializer.serialize!(Module2)
+      assert fragment_json(page_params) == Serializer.serialize!(%{my_key: "my_value"})
+
+      # The error page itself is still described by the fields of its own.
+      assert fragment_json(payload.pageModule) == Serializer.serialize!(Module1)
+      assert fragment_json(payload.pageParams) == Serializer.serialize!(%{})
     end
 
     # A serialized term is nested in the response as a value, not as a string holding one, so the
@@ -2269,7 +2501,7 @@ defmodule Hologram.ControllerTest do
 
     test "raises when the command set a content security policy without a status" do
       assert_error RuntimeError,
-                   "Response header content-security-policy was set to \"script-src 'self'\", but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware or a page's init/3 ends with put_status.",
+                   "Response header content-security-policy was set to \"script-src 'self'\", but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware or a page's init/3 ends with put_status, which an error page's can't.",
                    fn ->
                      execute_command_request(%{
                        module: Module6,
@@ -2331,7 +2563,7 @@ defmodule Hologram.ControllerTest do
 
     test "raises when the command set a content type without a status" do
       assert_error RuntimeError,
-                   "Response header content-type was set to \"text/plain\", but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware or a page's init/3 ends with put_status.",
+                   "Response header content-type was set to \"text/plain\", but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware or a page's init/3 ends with put_status, which an error page's can't.",
                    fn ->
                      execute_command_request(%{
                        module: Module6,
@@ -2768,7 +3000,7 @@ defmodule Hologram.ControllerTest do
       put_hologram_config(:content_security_policy, false)
 
       assert_error RuntimeError,
-                   "Response header content-security-policy was set to \"script-src 'self'\", but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware or a page's init/3 ends with put_status.",
+                   "Response header content-security-policy was set to \"script-src 'self'\", but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware or a page's init/3 ends with put_status, which an error page's can't.",
                    fn ->
                      :get
                      |> Plug.Test.conn("/hologram-test-fixtures-controller-module46")
@@ -2781,7 +3013,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module46, :dummy_module_46_digest)
 
       assert_error RuntimeError,
-                   "Response header content-security-policy was set to \"script-src 'self'\", but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware or a page's init/3 ends with put_status.",
+                   "Response header content-security-policy was set to \"script-src 'self'\", but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware or a page's init/3 ends with put_status, which an error page's can't.",
                    fn ->
                      :get
                      |> Plug.Test.conn("/hologram-test-fixtures-controller-module46")
@@ -3161,7 +3393,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module42, :dummy_module_42_digest)
 
       assert_error RuntimeError,
-                   "Response header content-type was set to \"text/csv\", but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware or a page's init/3 ends with put_status.",
+                   "Response header content-type was set to \"text/csv\", but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware or a page's init/3 ends with put_status, which an error page's can't.",
                    fn ->
                      :get
                      |> Plug.Test.conn("/hologram-test-fixtures-controller-module42")
@@ -3211,6 +3443,292 @@ defmodule Hologram.ControllerTest do
       assert Plug.Conn.get_resp_header(conn, "x-my-header") == ["my_value"]
       assert Plug.Conn.get_session(conn, "my_session_key") == 456
       assert Plug.Conn.get_session(conn, :hologram_user_id) == 7
+    end
+  end
+
+  describe "handle_initial_page_request/2 error pages" do
+    setup do
+      Enum.each([ErrorPage1, ErrorPage2, ErrorPage3, ErrorPage4], fn error_page ->
+        ETS.put(ChunkRegistryStub.ets_table_name(), {:page, error_page}, [])
+        ETS.put(PageDigestRegistryStub.ets_table_name(), error_page, "digest-#{error_page}")
+      end)
+
+      stub_page_module_resolver([], %{
+        403 => ErrorPage1,
+        404 => ErrorPage1,
+        :any => ErrorPage2
+      })
+    end
+
+    test "renders the error page for the status the page's middleware set" do
+      conn = request_page(Module63, "/hologram-test-fixtures-controller-module63/403")
+
+      assert conn.halted
+      assert conn.state == :sent
+      assert conn.status == 403
+      assert normalize_newlines(conn.resp_body) =~ "ErrorPage1\nstatus = 403"
+
+      # The boot data names the requested page, so only the rendered body is checked.
+      [_head, body] = String.split(conn.resp_body, "<body>")
+      refute body =~ "Module63"
+
+      assert Plug.Conn.get_resp_header(conn, "content-type") == ["text/html; charset=utf-8"]
+    end
+
+    test "renders the error page for the status the page's init/3 set" do
+      conn = request_page(Module64, "/hologram-test-fixtures-controller-module64/404")
+
+      assert conn.halted
+      assert conn.state == :sent
+      assert conn.status == 404
+      assert normalize_newlines(conn.resp_body) =~ "ErrorPage1\nstatus = 404"
+
+      # The boot data names the requested page, so only the rendered body is checked.
+      [_head, body] = String.split(conn.resp_body, "<body>")
+      refute body =~ "Module64"
+    end
+
+    test "renders the error page for any status when no other one names the status" do
+      conn = request_page(Module63, "/hologram-test-fixtures-controller-module63/500")
+
+      assert conn.status == 500
+      assert conn.resp_body == "ErrorPage2, status = 500"
+    end
+
+    test "renders the error page for the first and the last error status" do
+      conn_1 = request_page(Module63, "/hologram-test-fixtures-controller-module63/400")
+
+      assert conn_1.status == 400
+      assert conn_1.resp_body == "ErrorPage2, status = 400"
+
+      conn_2 = request_page(Module63, "/hologram-test-fixtures-controller-module63/599")
+
+      assert conn_2.status == 599
+      assert conn_2.resp_body == "ErrorPage2, status = 599"
+    end
+
+    test "renders the error page for an error status set along with a redirect's location" do
+      conn = request_page(Module66, "/hologram-test-fixtures-controller-module66")
+
+      assert conn.status == 403
+      assert normalize_newlines(conn.resp_body) =~ "ErrorPage1\nstatus = 403"
+      assert Plug.Conn.get_resp_header(conn, "location") == [Module4.__route__()]
+    end
+
+    test "passes the status to the error page's template, init/3 and middleware" do
+      conn = request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
+
+      assert normalize_newlines(conn.resp_body) =~ "\nstatus = 404\n"
+      assert normalize_newlines(conn.resp_body) =~ "\ninit_status = 404\n"
+      assert normalize_newlines(conn.resp_body) =~ "\nmiddleware_status = 404\n"
+    end
+
+    test "gives the error page's run a server struct with no status" do
+      conn = request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
+
+      assert conn.resp_body =~ "server_status = {nil, nil}"
+    end
+
+    test "gives the error page's run the requested path" do
+      conn = request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
+
+      assert conn.resp_body =~ "path = /hologram-test-fixtures-controller-module63/404"
+    end
+
+    test "runs the requested page's middleware once" do
+      request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
+
+      assert_received :module_63_middleware_run
+      refute_received :module_63_middleware_run
+    end
+
+    test "carries the error page in the boot data" do
+      ETS.put(ChunkRegistryStub.ets_table_name(), {:page, ErrorPage1}, ["DDDDDDDD"])
+
+      conn = request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
+
+      assert boot_data_term(conn.resp_body, "pageModule") == ErrorPage1
+      assert boot_data_term(conn.resp_body, "pageParams") == %{status: 404}
+
+      assert %{"chunks" => ["DDDDDDDD"], "pageDigest" => page_digest} =
+               boot_data(conn.resp_body)
+
+      assert page_digest == "digest-#{ErrorPage1}"
+    end
+
+    test "carries the requested page in the boot data, apart from the error page" do
+      conn = request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      assert boot_data_term(conn.resp_body, "pageParams") == %{status: 403}
+
+      assert boot_data(conn.resp_body)["requestedPage"] == %{
+               "pageModule" => serialized_term(Module67),
+               "pageParams" => serialized_term(%{my_param: "abc"})
+             }
+    end
+
+    test "carries no requested page in the boot data of a page that is not an error page" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module5, :dummy_module_5_digest)
+
+      conn = request_page(Module5, "/hologram-test-fixtures-controller-module5")
+
+      assert %{"pageModule" => _page_module} = boot_data = boot_data(conn.resp_body)
+      refute Map.has_key?(boot_data, "requestedPage")
+    end
+
+    test "in dev, tells live reload the tab rendered the error page" do
+      put_hologram_env("dev")
+      start_live_reload()
+
+      conn = request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
+
+      instance_id = extract_instance_id(conn.resp_body)
+      :ok = SubscriptionRegistry.register_connection(instance_id, self())
+
+      assert LiveReload.open_pages() == %{instance_id => ErrorPage1}
+    end
+
+    test "in dev, renders an error page whose bundle a live reload is building once it is built" do
+      put_hologram_env("dev")
+      pid = start_live_reload()
+
+      pass_ref = start_pass(pid, [ErrorPage1])
+
+      request =
+        Task.async(fn ->
+          request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
+        end)
+
+      wait_until(fn -> Map.has_key?(:sys.get_state(pid).waiters, ErrorPage1) end)
+      assert Task.yield(request, 50) == nil
+
+      # The pass ends, which answers the requests still waiting.
+      send(pid, {pass_ref, :ok})
+
+      conn = Task.await(request)
+
+      assert conn.status == 404
+      assert conn.resp_body =~ "ErrorPage1"
+    end
+
+    test "in dev, renders the error page a live reload moved the status to while it built the one before" do
+      put_hologram_env("dev")
+      pid = start_live_reload()
+      pass_ref = start_pass(pid, [ErrorPage1])
+
+      request =
+        Task.async(fn ->
+          request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
+        end)
+
+      wait_until(fn -> Map.has_key?(:sys.get_state(pid).waiters, ErrorPage1) end)
+
+      stub_page_module_resolver([], %{404 => ErrorPage2})
+      send(pid, {pass_ref, :ok})
+
+      assert %Plug.Conn{resp_body: "ErrorPage2, status = 404", status: 404} = Task.await(request)
+    end
+
+    test "in dev, waits for the bundle of the error page a live reload moved the status to" do
+      put_hologram_env("dev")
+      pid = start_live_reload()
+      pass_ref = start_pass(pid, [ErrorPage1, ErrorPage2])
+
+      request =
+        Task.async(fn ->
+          request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
+        end)
+
+      wait_until(fn -> Map.has_key?(:sys.get_state(pid).waiters, ErrorPage1) end)
+
+      # The pass builds the first error page, which answers the request.
+      stub_page_module_resolver([], %{404 => ErrorPage2})
+      release_waiters(pid, ErrorPage1)
+
+      wait_until(fn -> Map.has_key?(:sys.get_state(pid).waiters, ErrorPage2) end)
+      assert Task.yield(request, 50) == nil
+
+      send(pid, {pass_ref, :ok})
+
+      assert %Plug.Conn{resp_body: "ErrorPage2, status = 404", status: 404} = Task.await(request)
+    end
+
+    test "in dev, sends the response as it stands when a live reload left no error page for its status" do
+      put_hologram_env("dev")
+      pid = start_live_reload()
+      pass_ref = start_pass(pid, [ErrorPage1])
+
+      request =
+        Task.async(fn ->
+          request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
+        end)
+
+      wait_until(fn -> Map.has_key?(:sys.get_state(pid).waiters, ErrorPage1) end)
+
+      stub_page_module_resolver([])
+      send(pid, {pass_ref, :ok})
+
+      assert %Plug.Conn{resp_body: "", status: 404} = Task.await(request)
+    end
+
+    test "sends the response as it stands when it has a body" do
+      conn = request_page(Module55, "/hologram-test-fixtures-controller-module55")
+
+      assert conn.status == 403
+      assert conn.resp_body == "denied,by,init"
+    end
+
+    test "sends the response as it stands when its body is empty" do
+      conn = request_page(Module65, "/hologram-test-fixtures-controller-module65")
+
+      assert conn.status == 403
+      assert conn.resp_body == ""
+    end
+
+    test "sends the response as it stands when there is no error page for its status" do
+      stub_page_module_resolver([], %{404 => ErrorPage1})
+
+      conn = request_page(Module63, "/hologram-test-fixtures-controller-module63/403")
+
+      assert conn.status == 403
+      assert conn.resp_body == ""
+    end
+
+    test "sends the response as it stands when its status is a success" do
+      conn = request_page(Module63, "/hologram-test-fixtures-controller-module63/204")
+
+      assert conn.status == 204
+      assert conn.resp_body == ""
+    end
+
+    test "sends the response as it stands when its status is a redirect" do
+      conn = request_page(Module31, "/hologram-test-fixtures-controller-module31")
+
+      assert conn.status == 302
+      assert conn.resp_body == ""
+      assert Plug.Conn.get_resp_header(conn, "location") == [Module4.__route__()]
+    end
+
+    test "raises when the error page's middleware sets a status" do
+      stub_page_module_resolver([], %{403 => ErrorPage3})
+
+      expected_msg =
+        "error page Hologram.ControllerTest.ErrorPage3 set the response status to 401, but it's shown for a response that already has the status 403. Render what the error page should show, or have the requested page's middleware or init/3 end the request with put_redirect or with a body (put_response_body), which is sent without an error page."
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        request_page(Module63, "/hologram-test-fixtures-controller-module63/403")
+      end
+    end
+
+    test "raises when the error page's init/3 redirects" do
+      stub_page_module_resolver([], %{403 => ErrorPage4})
+
+      expected_msg =
+        "error page Hologram.ControllerTest.ErrorPage4 set the response status to 302, but it's shown for a response that already has the status 403. Render what the error page should show, or have the requested page's middleware or init/3 end the request with put_redirect or with a body (put_response_body), which is sent without an error page."
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        request_page(Module63, "/hologram-test-fixtures-controller-module63/403")
+      end
     end
   end
 
@@ -3708,6 +4226,278 @@ defmodule Hologram.ControllerTest do
         )
 
       assert Plug.Conn.get_session(conn, :hologram_user_id) == 7
+    end
+  end
+
+  describe "handle_page_request/5 error pages" do
+    setup do
+      Enum.each([ErrorPage3, ErrorPage5, ErrorPage6], fn error_page ->
+        ETS.put(ChunkRegistryStub.ets_table_name(), {:page, error_page}, [])
+        ETS.put(PageDigestRegistryStub.ets_table_name(), error_page, "digest-#{error_page}")
+      end)
+
+      stub_page_module_resolver([], %{403 => ErrorPage5})
+    end
+
+    test "gives the error page's run what the requested page's run left on the server struct" do
+      request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      assert_received {:error_page_5_middleware_run, server}
+
+      assert server.cookies == %{"my_cookie_name" => 123}
+      assert server.response_headers == %{"x-my-header" => "my_value"}
+      assert server.session["my_session_key"] == 456
+      assert server.stash == %{my_stash_key: "my_stash_value"}
+      assert server.user_id == 7
+    end
+
+    test "gives the error page's run the request and the instance of the requested page" do
+      request_page(Module67, "/hologram-test-fixtures-controller-module67/abc?my_key=my_value")
+
+      assert_received {:error_page_5_middleware_run, server}
+
+      assert server.host == "www.example.com"
+      assert server.method == :get
+      assert server.path == "/hologram-test-fixtures-controller-module67/abc"
+      assert server.query == %{"my_key" => "my_value"}
+
+      render_page_with_instance(Module67, "test-instance-id")
+
+      assert_received {:error_page_5_middleware_run, %Server{instance_id: "test-instance-id"}}
+    end
+
+    test "gives the error page's run nothing of what belonged to the requested page" do
+      request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      assert_received {:error_page_5_middleware_run, server}
+
+      assert server.next_action == nil
+      assert server.params == %{status: 403}
+      assert server.subscriptions == []
+      assert server.__meta__.subscription_ops == %{}
+    end
+
+    test "sets server.cid to \"page\" in the error page's middleware and init/3" do
+      request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      assert_received {:error_page_5_middleware_run, %Server{cid: "page"}}
+      assert_received {:error_page_5_init_run, %Server{cid: "page"}}
+    end
+
+    test "applies what the requested page's run put on the server struct" do
+      conn = request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      assert conn.status == 403
+      assert conn.resp_cookies["my_cookie_name"].value == Cookie.encode(123)
+      assert Plug.Conn.get_resp_header(conn, "x-my-header") == ["my_value"]
+      assert Plug.Conn.get_session(conn, "my_session_key") == 456
+      assert Plug.Conn.get_session(conn, :hologram_user_id) == 7
+      assert Plug.Conn.get_resp_header(conn, "cache-control") == ["no-store"]
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [
+               Session.identity_tag(conn)
+             ]
+    end
+
+    test "drops the headers that describe the body the requested page meant to send" do
+      conn = request_page(Module68, "/hologram-test-fixtures-controller-module68")
+
+      assert_received {:error_page_5_middleware_run, server}
+
+      assert server.response_headers == %{
+               "cache-control" => "max-age=60",
+               "content-language" => "pl",
+               "content-security-policy-report-only" => "default-src 'self'",
+               "location" => "/my-path",
+               "x-my-header" => "my_value"
+             }
+
+      assert Plug.Conn.get_resp_header(conn, "content-disposition") == []
+      assert Plug.Conn.get_resp_header(conn, "content-encoding") == []
+      assert Plug.Conn.get_resp_header(conn, "content-language") == ["pl"]
+      assert Plug.Conn.get_resp_header(conn, "location") == ["/my-path"]
+    end
+
+    test "keeps the content-range header of a 416, which names the size of the requested resource" do
+      stub_page_module_resolver([], %{416 => ErrorPage5})
+
+      conn = request_page(Module69, "/hologram-test-fixtures-controller-module69")
+
+      assert_received {:error_page_5_middleware_run, server}
+
+      assert server.response_headers == %{"content-range" => "bytes */123"}
+
+      assert conn.status == 416
+      assert Plug.Conn.get_resp_header(conn, "content-range") == ["bytes */123"]
+    end
+
+    test "keeps a header the error page's run sets that is dropped from the requested page's run" do
+      stub_page_module_resolver([], %{403 => ErrorPage6})
+
+      conn = request_page(Module68, "/hologram-test-fixtures-controller-module68")
+
+      assert Plug.Conn.get_resp_header(conn, "content-disposition") == ["inline"]
+    end
+
+    test "applies what the error page's run put over it" do
+      stub_page_module_resolver([], %{403 => ErrorPage6})
+
+      conn = request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      assert conn.status == 403
+      assert conn.resp_cookies["my_cookie_name"].value == Cookie.encode(124)
+      assert Plug.Conn.get_resp_header(conn, "x-my-header") == ["my_error_page_value"]
+      assert Plug.Conn.get_session(conn, "my_session_key") == 457
+      assert Plug.Conn.get_session(conn, :hologram_user_id) == 8
+    end
+
+    test "sends the error page with its own content type" do
+      conn = request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      assert Plug.Conn.get_resp_header(conn, "content-type") == ["text/html; charset=utf-8"]
+    end
+
+    test "sends the error page with the configured content security policy and its nonce" do
+      conn = request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      [_full_match, csp_nonce] =
+        Regex.run(~r'globalThis\.Hologram\.cspNonce = "([^"]+)";', conn.resp_body)
+
+      assert Plug.Conn.get_resp_header(conn, "content-security-policy") == [
+               "base-uri 'none'; form-action 'self'; frame-ancestors 'self'; object-src 'none'; " <>
+                 "script-src 'nonce-#{csp_nonce}' 'strict-dynamic' 'unsafe-inline' https:"
+             ]
+    end
+
+    test "sends the error page with no content security policy when the policy is off" do
+      put_hologram_config(:content_security_policy, false)
+
+      conn = request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      assert Plug.Conn.get_resp_header(conn, "content-security-policy") == []
+    end
+
+    test "asks the connection to replace its bindings with the error page's subscriptions only" do
+      topic = Realtime.instance_announce_topic("test-instance-id")
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      render_page_with_instance(Module67, "test-instance-id")
+
+      assert_receive {:replace_subscriptions, [{:room_error_page, "page"}], 7}
+      refute_receive {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
+    end
+
+    test "carries receipt changes of the error page's subscriptions only in the boot data" do
+      conn =
+        render_page_with_instance(Module67, "test-instance-id", [
+          {:room_middleware, "page"},
+          {:room_page, "page"}
+        ])
+
+      assert [{:room_error_page, "page", _receipt_token}] =
+               boot_data_term(conn.resp_body, "subReceiptAdds")
+
+      sub_receipt_drops = boot_data_term(conn.resp_body, "subReceiptDrops")
+
+      assert Enum.sort(sub_receipt_drops) == [
+               {:room_middleware, "page"},
+               {:room_page, "page"}
+             ]
+    end
+
+    test "fires the broadcasts of both runs once, in the order they were queued" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      render_page_with_instance(Module67, instance_id)
+
+      assert {:messages, messages} = Process.info(self(), :messages)
+
+      broadcasts =
+        for {:broadcast_action, _channel, _action_name, _params, _excluded_identities} = message <-
+              messages,
+            do: message
+
+      channel = {:instance, instance_id}
+
+      assert broadcasts == [
+               {:broadcast_action, channel, :middleware_action, %{text: "middleware"}, [channel]},
+               {:broadcast_action, channel, :init_action, %{text: "init"}, [channel]},
+               {:broadcast_action, channel, :error_page_action, %{text: "error page"}, [channel]}
+             ]
+    end
+
+    test "carries self-echoes of the requested page's broadcasts for the error page's subscriptions" do
+      conn = render_page_with_instance(Module67, "test-instance-id")
+
+      assert boot_data_term(conn.resp_body, "selfEchoes") == [
+               %Component.Action{
+                 name: :echoed_action,
+                 params: %{text: "echoed"},
+                 target: "page"
+               }
+             ]
+    end
+
+    test "does not fire broadcasts when the error page's run raises" do
+      stub_page_module_resolver([], %{403 => ErrorPage3})
+
+      expected_msg =
+        "error page Hologram.ControllerTest.ErrorPage3 set the response status to 401, but it's shown for a response that already has the status 403. Render what the error page should show, or have the requested page's middleware or init/3 end the request with put_redirect or with a body (put_response_body), which is sent without an error page."
+
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        render_page_with_instance(Module67, instance_id)
+      end
+
+      refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
+    end
+
+    test "broadcasts {:identity_changed, ...} once when the requested page's run changes identity" do
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      topic = Realtime.session_announce_topic(session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      request_page(Module67, "/hologram-test-fixtures-controller-module67/abc", %{
+        hologram_session_id: session_id
+      })
+
+      assert_receive {:identity_changed, ^session_id, 7}
+      refute_receive {:identity_changed, _session_id, _user_id}
+    end
+
+    test "broadcasts {:identity_changed, ...} once, with the final identity, when both runs change it" do
+      stub_page_module_resolver([], %{403 => ErrorPage6})
+
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      topic = Realtime.session_announce_topic(session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      request_page(Module67, "/hologram-test-fixtures-controller-module67/abc", %{
+        hologram_session_id: session_id
+      })
+
+      assert_receive {:identity_changed, ^session_id, 8}
+      refute_receive {:identity_changed, _session_id, _user_id}
+    end
+
+    test "does not broadcast {:identity_changed, ...} when the error page's run raises" do
+      stub_page_module_resolver([], %{403 => ErrorPage3})
+
+      expected_msg =
+        "error page Hologram.ControllerTest.ErrorPage3 set the response status to 401, but it's shown for a response that already has the status 403. Render what the error page should show, or have the requested page's middleware or init/3 end the request with put_redirect or with a body (put_response_body), which is sent without an error page."
+
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      topic = Realtime.session_announce_topic(session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      assert_error Hologram.MisuseError, expected_msg, fn ->
+        request_page(Module67, "/hologram-test-fixtures-controller-module67/abc", %{
+          hologram_session_id: session_id
+        })
+      end
+
+      refute_receive {:identity_changed, _session_id, _user_id}
     end
   end
 
@@ -4358,7 +5148,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module46, :dummy_module_46_digest)
 
       assert_error RuntimeError,
-                   "Response header content-security-policy was set to \"script-src 'self'\", but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware or a page's init/3 ends with put_status.",
+                   "Response header content-security-policy was set to \"script-src 'self'\", but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware or a page's init/3 ends with put_status, which an error page's can't.",
                    fn ->
                      "/hologram/page/Hologram.Test.Fixtures.Controller.Module46"
                      |> subsequent_page_request_conn()
@@ -4370,12 +5160,130 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module42, :dummy_module_42_digest)
 
       assert_error RuntimeError,
-                   "Response header content-type was set to \"text/csv\", but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware or a page's init/3 ends with put_status.",
+                   "Response header content-type was set to \"text/csv\", but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware or a page's init/3 ends with put_status, which an error page's can't.",
                    fn ->
                      "/hologram/page/Hologram.Test.Fixtures.Controller.Module42"
                      |> subsequent_page_request_conn()
                      |> handle_subsequent_page_request(Module42)
                    end
+    end
+  end
+
+  describe "handle_subsequent_page_request/2 error pages" do
+    setup do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), ErrorPage1, "digest-#{ErrorPage1}")
+      ETS.put(ChunkRegistryStub.ets_table_name(), {:page, ErrorPage1}, ["DDDDDDDD"])
+
+      stub_page_module_resolver([], %{403 => ErrorPage1, 404 => ErrorPage1})
+    end
+
+    test "describes the error page as data, with the status the page's middleware set" do
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module63?status=403"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module63)
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert conn.halted
+      assert conn.state == :sent
+      assert conn.status == 403
+
+      assert Plug.Conn.get_resp_header(conn, "content-type") == [
+               "application/json; charset=utf-8"
+             ]
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == ["true"]
+
+      assert response["type"] == "page"
+      assert response["pageModule"] == serialized_term(ErrorPage1)
+      assert response["pageParams"] == serialized_term(%{status: 403})
+
+      assert Jason.encode!(response["tree"]) =~ "\\nstatus = 403"
+    end
+
+    test "describes the error page as data, with the status the page's init/3 set" do
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module64?status=404"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module64)
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert conn.status == 404
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == ["true"]
+
+      assert response["type"] == "page"
+      assert response["pageModule"] == serialized_term(ErrorPage1)
+      assert response["pageParams"] == serialized_term(%{status: 404})
+
+      assert Jason.encode!(response["tree"]) =~ "\\nstatus = 404"
+    end
+
+    test "carries the digest and the chunks of the error page" do
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module63?status=404"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module63)
+
+      assert %{"chunks" => ["DDDDDDDD"], "pageDigest" => page_digest} =
+               Jason.decode!(conn.resp_body)
+
+      assert page_digest == "digest-#{ErrorPage1}"
+    end
+
+    test "carries the requested page, apart from the error page" do
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module67?my_param=abc"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module67)
+
+      payload = Jason.decode!(conn.resp_body)
+
+      assert payload["pageParams"] == serialized_term(%{status: 403})
+
+      assert payload["requestedPage"] == %{
+               "pageModule" => serialized_term(Module67),
+               "pageParams" => serialized_term(%{my_param: "abc"})
+             }
+    end
+
+    test "carries no requested page for a page that is not an error page" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module4"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module4)
+
+      assert %{"type" => "page"} = response = Jason.decode!(conn.resp_body)
+      refute Map.has_key?(response, "requestedPage")
+    end
+
+    test "describes the error page for an error status set along with a redirect's location" do
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module66"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module66)
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert conn.status == 403
+      assert response["type"] == "page"
+      assert response["pageModule"] == serialized_term(ErrorPage1)
+    end
+
+    test "sends the response as it stands when there is no error page for its status" do
+      stub_page_module_resolver([])
+
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module63?status=404"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module63)
+
+      assert conn.status == 404
+      assert conn.resp_body == ""
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == []
     end
   end
 

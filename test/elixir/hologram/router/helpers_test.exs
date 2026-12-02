@@ -8,8 +8,22 @@ defmodule Hologram.Router.HelpersTest do
   alias Hologram.Test.Fixtures.Router.Helpers.Module1
   alias Hologram.Test.Fixtures.Router.Helpers.Module2
   alias Hologram.Test.Fixtures.Router.Helpers.Module3
+  alias Hologram.Test.Fixtures.Router.Helpers.Module4
 
   use_module_stub :asset_path_registry
+
+  # An error page is defined inline rather than in a file fixture, because a file fixture would be an
+  # error page of the app the compile.hologram Mix task tests compile.
+  defmodule ErrorPage1 do
+    use Hologram.ErrorPage
+
+    status 404
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def template, do: ~HOLO""
+  end
 
   setup :set_mox_global
 
@@ -45,6 +59,14 @@ defmodule Hologram.Router.HelpersTest do
       assert page_path(Module1) == "/hologram-test-fixtures-router-helpers-module1"
     end
 
+    test "error page" do
+      assert_error ArgumentError,
+                   ~s/error page "Hologram.Router.HelpersTest.ErrorPage1" has no route/,
+                   fn ->
+                     page_path(ErrorPage1)
+                   end
+    end
+
     test "tuple arg" do
       assert page_path({Module2, param_1: :abc, param_2: 123}) ==
                "/hologram-test-fixtures-router-helpers-module2/abc/123"
@@ -52,6 +74,79 @@ defmodule Hologram.Router.HelpersTest do
   end
 
   describe "page_path/2" do
+    test "page with a route that calls an undefined function of the page" do
+      # A page whose route is built at runtime.
+      defmodule InlinePageFixture1 do
+        @spec __params__() :: list
+        def __params__, do: []
+
+        @spec __route__() :: String.t()
+        def __route__, do: Module.safe_concat([__MODULE__]).my_fun()
+      end
+
+      assert_error UndefinedFunctionError,
+                   "function Hologram.Router.HelpersTest.InlinePageFixture1.my_fun/0 is undefined or private",
+                   fn ->
+                     page_path(InlinePageFixture1, [])
+                   end
+    end
+
+    test "page with a route that calls an undefined __route__/0 of another module" do
+      # A page whose route is built at runtime.
+      defmodule InlinePageFixture2 do
+        @spec __params__() :: list
+        def __params__, do: []
+
+        @spec __route__() :: String.t()
+        def __route__, do: Module.safe_concat(Aaa, Bbb).__route__()
+      end
+
+      assert_error UndefinedFunctionError,
+                   "function Aaa.Bbb.__route__/0 is undefined (module Aaa.Bbb is not available)",
+                   fn ->
+                     page_path(InlinePageFixture2, [])
+                   end
+    end
+
+    test "page that is not loaded" do
+      :code.purge(Module1)
+      :code.delete(Module1)
+      refute :code.is_loaded(Module1)
+
+      assert page_path(Module1, []) == "/hologram-test-fixtures-router-helpers-module1"
+    end
+
+    test "page removed after its params are read" do
+      # An inline module has no beam, so it can't be loaded again.
+      defmodule InlinePageFixture3 do
+        @spec __params__() :: list
+        def __params__ do
+          :code.purge(__MODULE__)
+          :code.delete(__MODULE__)
+
+          []
+        end
+      end
+
+      assert_error UndefinedFunctionError,
+                   "function Hologram.Router.HelpersTest.InlinePageFixture3.__route__/0 is undefined (module Hologram.Router.HelpersTest.InlinePageFixture3 is not available)",
+                   fn ->
+                     page_path(InlinePageFixture3, [])
+                   end
+    end
+
+    test "page unloaded after its params are read" do
+      assert page_path(Module4, []) == "/hologram-test-fixtures-router-helpers-module4"
+    end
+
+    test "error page" do
+      assert_error ArgumentError,
+                   ~s/error page "Hologram.Router.HelpersTest.ErrorPage1" has no route/,
+                   fn ->
+                     page_path(ErrorPage1, status: 404)
+                   end
+    end
+
     test "valid keyword params" do
       assert page_path(Module2, param_1: :abc, param_2: 123) ==
                "/hologram-test-fixtures-router-helpers-module2/abc/123"

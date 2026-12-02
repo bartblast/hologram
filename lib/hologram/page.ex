@@ -33,7 +33,33 @@ defmodule Hologram.Page do
   @invalid_type_reason ", because it's of invalid type"
 
   defmacro __using__(_opts) do
-    template_path = Component.colocated_template_path(__CALLER__.file)
+    build_using(__CALLER__.file, layout: 1, layout: 2, param: 2, param: 3, route: 1)
+  end
+
+  defmacro __before_compile__(env) do
+    template_clause = Component.maybe_build_colocated_template_clause(env, Page)
+
+    params_clause =
+      quote do
+        @doc """
+        Returns the list of param definitions for the compiled page.
+        """
+        @spec __params__() :: list({atom, atom, keyword})
+        def __params__, do: Enum.reverse(@__params__)
+      end
+
+    state_clause = Component.build_state_clause()
+
+    [template_clause, params_clause, state_clause]
+  end
+
+  @doc """
+  Returns the AST of code that makes the module defined in the given file a page, with the given page
+  macros imported.
+  """
+  @spec build_using(String.t(), keyword(arity)) :: list(AST.t() | nil)
+  def build_using(file, macros) do
+    template_path = Component.colocated_template_path(file)
 
     [
       quote do
@@ -44,7 +70,7 @@ defmodule Hologram.Page do
         import Hologram.Component,
           only: unquote([state: 2, state: 3] ++ Hologram.Component.__helper_imports__())
 
-        import Hologram.Page, only: [layout: 1, layout: 2, param: 2, param: 3, route: 1]
+        import Hologram.Page, only: unquote(macros)
         import Hologram.Router.Helpers, only: [asset_path: 1, page_path: 1, page_path: 2]
         import Hologram.Server, only: unquote(Hologram.Server.__helper_imports__())
         import Hologram.Template, only: [sigil_HOLO: 2, trust_html: 1]
@@ -59,7 +85,7 @@ defmodule Hologram.Page do
         @external_resource unquote(template_path)
 
         @doc """
-        Returns true to indicate that the callee module is a page module (has "use Hologram.Page" directive).
+        Returns true to indicate that the callee module is a page module (has "use Hologram.Page" or "use Hologram.ErrorPage" directive).
 
         ## Examples
 
@@ -78,23 +104,6 @@ defmodule Hologram.Page do
       Page.register_params_accumulator(),
       Component.register_state_accumulator()
     ]
-  end
-
-  defmacro __before_compile__(env) do
-    template_clause = Component.maybe_build_colocated_template_clause(env, Page)
-
-    params_clause =
-      quote do
-        @doc """
-        Returns the list of param definitions for the compiled page.
-        """
-        @spec __params__() :: list({atom, atom, keyword})
-        def __params__, do: Enum.reverse(@__params__)
-      end
-
-    state_clause = Component.build_state_clause()
-
-    [template_clause, params_clause, state_clause]
   end
 
   @doc """

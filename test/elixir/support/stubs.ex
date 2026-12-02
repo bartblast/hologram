@@ -372,7 +372,7 @@ defmodule Hologram.Test.Stubs do
 
     items =
       Enum.map(@page_module_resolver_pages, fn page_module ->
-        {page_module, %{page?: true, route: page_module.__route__()}}
+        {page_module, %{error_statuses: nil, page?: true, route: page_module.__route__()}}
       end)
 
     plt = PLT.start(items: items)

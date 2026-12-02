@@ -190,7 +190,8 @@ defmodule Hologram.Component do
   component handler. Takes effect after the handler returns successfully. If the
   handler raises, it is discarded along with the rest of the changes. It is also
   discarded when middleware or a page's `init/3` ends a page request with a
-  status, since the page never opens.
+  status, since the requested page never opens, also when an error page is shown
+  in its place.
 
   Idempotent: removing a channel that is not subscribed is a no-op.
   """
@@ -301,12 +302,14 @@ defmodule Hologram.Component do
 
   Sent after the handler returns successfully, also when middleware or a page's
   `init/3` ends the request with a status. If the handler raises, it is discarded
-  along with the rest of the changes. Delivered to every cid that subscribed to
-  the channel via `put_subscription` on each receiving connection.
+  along with the rest of the changes. When an error page is shown for that status,
+  it is sent once the error page has rendered, and discarded if the error page
+  raises. Delivered to every cid that subscribed to the channel via
+  `put_subscription` on each receiving connection.
   """
   # Appended to server.broadcasts; the framework flushes the queue after a
   # successful handler return, or once middleware or a page's init/3 ended the
-  # request.
+  # request (with an error page shown for it, once that page has rendered).
   @spec put_broadcast(Server.t(), atom | tuple, atom) :: Server.t()
   def put_broadcast(server, channel, action_name) when is_atom(action_name) do
     append_broadcast(server, channel, action_name, %{})
@@ -449,7 +452,8 @@ defmodule Hologram.Component do
   on the channel. Takes effect after the handler returns successfully. If the
   handler raises, it is discarded along with the rest of the changes. It is also
   discarded when middleware or a page's `init/3` ends a page request with a
-  status, since the page never opens.
+  status, since the requested page never opens, also when an error page is shown
+  in its place.
 
   Idempotent: subscribing to the same channel twice does not duplicate it.
   """

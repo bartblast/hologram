@@ -10,6 +10,19 @@ defmodule Hologram.ServerTest do
   alias Hologram.Test.Fixtures.Router.Helpers.Module1
   alias Hologram.Test.Fixtures.Router.Helpers.Module2
 
+  # An error page is defined inline rather than in a file fixture, because a file fixture would be an
+  # error page of the app the compile.hologram Mix task tests compile.
+  defmodule ErrorPage1 do
+    use Hologram.ErrorPage
+
+    status 404
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def template, do: ~HOLO""
+  end
+
   describe "append_response_header/3" do
     test "appends a value to an existing response header" do
       server = %Server{response_headers: %{"vary" => "Accept"}}
@@ -951,6 +964,18 @@ defmodule Hologram.ServerTest do
                    fn ->
                      put_redirect(%Server{}, 123)
                    end
+    end
+
+    test "raises ArgumentError when the target is an error page" do
+      expected_msg = ~s/error page "Hologram.ServerTest.ErrorPage1" has no route/
+
+      assert_error ArgumentError, expected_msg, fn ->
+        put_redirect(%Server{}, ErrorPage1)
+      end
+
+      assert_error ArgumentError, expected_msg, fn ->
+        put_redirect(%Server{}, ErrorPage1, status: 404)
+      end
     end
 
     test "raises ArgumentError when params are given with a URL string" do
