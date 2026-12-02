@@ -647,23 +647,31 @@ defmodule Hologram.Sync.LensTest do
     test "tells the old names of what was renamed, a to-one's reference field included" do
       lens =
         lens!([
-          %{op: :rename_attribute, entity: @trip, from: :destination, to: :place},
-          %{op: :rename_relationship, entity: @trip, from: :owner, to: :organizer}
+          %{op: :rename_attribute, entity: Module39, from: :points, to: :score},
+          %{op: :rename_relationship, entity: Module39, from: :player, to: :member}
         ])
 
-      assert old_name?(lens, @trip, :destination)
-      assert old_name?(lens, @trip, :owner)
-      assert old_name?(lens, @trip, :owner_id)
-      refute old_name?(lens, @trip, :place)
-      refute old_name?(lens, @trip, :organizer_id)
-      refute old_name?(lens, @stop, :destination)
+      assert old_name?(lens, Module39, :points)
+      assert old_name?(lens, Module39, :player)
+      assert old_name?(lens, Module39, :player_id)
+      refute old_name?(lens, Module39, :score)
+      refute old_name?(lens, Module39, :member_id)
+      refute old_name?(lens, Module40, :points)
+    end
+
+    test "tells no reference field of a renamed to-many" do
+      lens =
+        lens!([%{op: :rename_relationship, entity: Module39, from: :coaches, to: :mentors}])
+
+      assert old_name?(lens, Module39, :coaches)
+      refute old_name?(lens, Module39, :coaches_id)
     end
 
     test "tells no name of what is new" do
       lens =
-        lens!([%{op: :add_attribute, entity: @trip, name: :notes, type: :string, opts: []}])
+        lens!([%{op: :add_attribute, entity: Module39, name: :kind, type: :string, opts: []}])
 
-      refute old_name?(lens, @trip, :notes)
+      refute old_name?(lens, Module39, :kind)
     end
   end
 

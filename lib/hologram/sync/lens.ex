@@ -550,10 +550,15 @@ defmodule Hologram.Sync.Lens do
   @spec old_name?(t, module, atom) :: boolean
   def old_name?(lens, entity_type, name) do
     entry = type_entry(lens, entity_type)
-    old_relationships = Map.values(entry.relationships)
 
-    name in Map.values(entry.attributes) or name in old_relationships or
-      Enum.any?(old_relationships, &("#{&1}_id" == Atom.to_string(name)))
+    old_references =
+      for {relationship_name, type, _opts} <- entity_type.__relationships__(),
+          not is_list(type),
+          old = entry.relationships[relationship_name],
+          do: "#{old}_id"
+
+    name in Map.values(entry.attributes) or name in Map.values(entry.relationships) or
+      Atom.to_string(name) in old_references
   end
 
   @doc """
