@@ -12741,6 +12741,106 @@ describe("Renderer", () => {
       );
     });
 
+    describe("expression in a component inside raw text elements", () => {
+      // An element of the given tag name, made by a dynamic tag, holding the given component.
+      const renderInDynamicTag = (
+        tagName,
+        moduleName,
+        propsDom,
+        childrenDom = [],
+      ) => {
+        const componentNode = Type.tuple([
+          Type.atom("component"),
+          Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${moduleName}`),
+          Type.list(propsDom),
+          Type.list(childrenDom),
+        ]);
+
+        const node = Type.tuple([
+          Type.atom("dynamic_tag"),
+          Type.tuple([Type.bitstring(tagName)]),
+          Type.list(),
+          Type.list([componentNode]),
+        ]);
+
+        return Renderer.renderDom(
+          node,
+          context,
+          slots,
+          defaultTarget,
+          parentTagName,
+        );
+      };
+
+      const expressionNode = (text) =>
+        Type.tuple([
+          Type.atom("expression"),
+          Type.tuple([Type.bitstring(text)]),
+        ]);
+
+      // a={%{b: text}}
+      const propA = (text) =>
+        Type.tuple([
+          Type.bitstring("a"),
+          Type.keywordList([
+            [
+              Type.atom("expression"),
+              Type.tuple([Type.map([[Type.atom("b"), Type.bitstring(text)]])]),
+            ],
+          ]),
+        ]);
+
+      it("template of a stateless component inside script elements", () => {
+        // <{"script"}><Module123 a={%{b: "</script>"}} /></{"script"}>
+        const result = renderInDynamicTag("script", "Module123", [
+          propA("</script>"),
+        ]);
+
+        assert.equal(result.data.hologramScript.code, "a_b = \\u{3C}/script>");
+      });
+
+      it("template of a stateful component inside script elements", () => {
+        // <{"script"}><Module123 cid="my_component" a={%{b: "</script>"}} /></{"script"}>
+        const cidProp = Type.tuple([
+          Type.bitstring("cid"),
+          Type.keywordList([[Type.atom("text"), cid]]),
+        ]);
+
+        initComponentRegistryEntry(
+          cid,
+          Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module123"),
+        );
+
+        const result = renderInDynamicTag("script", "Module123", [
+          cidProp,
+          propA("</script>"),
+        ]);
+
+        assert.equal(result.data.hologramScript.code, "a_b = \\u{3C}/script>");
+      });
+
+      it("slot content of a component inside script elements", () => {
+        // <{"script"}><Module8>{"</script>"}</Module8></{"script"}>
+        const result = renderInDynamicTag(
+          "script",
+          "Module8",
+          [],
+          [expressionNode("</script>")],
+        );
+
+        assert.equal(result.data.hologramScript.code, "abc\\u{3C}/script>xyz");
+      });
+
+      it("template of a component inside style elements", () => {
+        // <{"style"}><Module123 a={%{b: "</style>"}} /></{"style"}>
+        const result = renderInDynamicTag("style", "Module123", [
+          propA("</style>"),
+        ]);
+
+        assert.equal(result.children[0].text, "a_b = \\00003C /style>");
+      });
+    });
+
     // Note: server-side version escapes
     it("expression inside public comments", () => {
       // <!-- {"abc < xyz"} -->

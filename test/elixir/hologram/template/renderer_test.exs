@@ -3315,6 +3315,54 @@ defmodule Hologram.Template.RendererTest do
                {"<style>abc \\00003C  xyz</style>", %{}, @server}
     end
 
+    test "expression in the template of a stateless component inside script elements" do
+      # <{"script"}><Module123 a={%{b: "</script>"}} /></{"script"}>
+      component_node = {:component, Module123, [{"a", [expression: {%{b: "</script>"}}]}], []}
+      node = {:dynamic_tag, {"script"}, [], [component_node]}
+
+      assert render_dom(node, @env, @server) ==
+               {"<script>a_b = \\u{3C}/script></script>", %{}, @server}
+    end
+
+    test "expression in the template of a stateful component inside script elements" do
+      # <{"script"}><Module123 cid="my_component" a={%{b: "</script>"}} /></{"script"}>
+      component_node =
+        {:component, Module123,
+         [{"cid", [text: "my_component"]}, {"a", [expression: {%{b: "</script>"}}]}], []}
+
+      node = {:dynamic_tag, {"script"}, [], [component_node]}
+
+      assert render_dom(node, @env, @server) ==
+               {"<script>a_b = \\u{3C}/script></script>",
+                %{
+                  "my_component" => %{
+                    module: Module123,
+                    struct: %Component{
+                      props: %{a: %{b: "</script>"}, cid: "my_component"},
+                      state: %{}
+                    }
+                  }
+                }, @server}
+    end
+
+    test "expression in the slot content of a component inside script elements" do
+      # <{"script"}><Module8>{"</script>"}</Module8></{"script"}>
+      component_node = {:component, Module8, [], [expression: {"</script>"}]}
+      node = {:dynamic_tag, {"script"}, [], [component_node]}
+
+      assert render_dom(node, @env, @server) ==
+               {"<script>abc\\u{3C}/script>xyz</script>", %{}, @server}
+    end
+
+    test "expression in the template of a component inside style elements" do
+      # <{"style"}><Module123 a={%{b: "</style>"}} /></{"style"}>
+      component_node = {:component, Module123, [{"a", [expression: {%{b: "</style>"}}]}], []}
+      node = {:dynamic_tag, {"style"}, [], [component_node]}
+
+      assert render_dom(node, @env, @server) ==
+               {"<style>a_b = \\00003C /style></style>", %{}, @server}
+    end
+
     test "expression inside public comments" do
       # <!-- {"abc < xyz"} -->
       node = {:public_comment, [text: " ", expression: {"abc < xyz"}, text: " "]}

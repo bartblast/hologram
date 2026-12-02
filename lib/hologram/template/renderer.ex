@@ -464,6 +464,7 @@ defmodule Hologram.Template.Renderer do
         expanded_children_dom,
         env.context,
         server_struct,
+        env.tag_name,
         env.parent_module,
         key_scope
       )
@@ -474,6 +475,7 @@ defmodule Hologram.Template.Renderer do
         expanded_children_dom,
         env.context,
         server_struct,
+        env.tag_name,
         env.parent_module,
         key_scope
       )
@@ -569,8 +571,8 @@ defmodule Hologram.Template.Renderer do
       render_tree(children_dom, children_env, server_struct)
 
     # Checked on the rendered children rather than where the value is interpolated, since the value
-    # can get here through a component, a slot or a nested element, none of which carry this tag
-    # name, and the browser reads all of it as text all the same.
+    # can get here through a nested element, which doesn't carry this tag name, and the browser
+    # reads all of it as text all the same.
     if tag_name in @trusted_html_refused_parents and contains_trusted_html?(children) do
       raise ArgumentError,
         message:
@@ -1624,6 +1626,7 @@ defmodule Hologram.Template.Renderer do
          children_dom,
          context,
          server_struct,
+         tag_name,
          parent_module,
          key_scope
        ) do
@@ -1642,6 +1645,7 @@ defmodule Hologram.Template.Renderer do
         children_dom,
         merged_context,
         mutated_server_struct,
+        tag_name,
         parent_module,
         key_scope
       )
@@ -1658,14 +1662,17 @@ defmodule Hologram.Template.Renderer do
   #
   # A component has no node of its own: the nodes its template renders are what sits in the
   # children list the component is placed in, so they take the key scope the component was given.
+  # They also sit in the element the component is placed in, so they take its tag name, which
+  # decides how an expression among them is escaped.
   #
-  # WARNING: must match the client renderer's #renderTemplate, which passes the key scope on too.
+  # WARNING: must match the client renderer's #renderTemplate, which passes both on too.
   defp render_template(
          module,
          vars,
          children_dom,
          context,
          server_struct,
+         tag_name,
          parent_module,
          key_scope
        ) do
@@ -1674,7 +1681,8 @@ defmodule Hologram.Template.Renderer do
       key_scope: key_scope,
       parent_module: module,
       slots: [default: children_dom],
-      slots_parent_module: parent_module
+      slots_parent_module: parent_module,
+      tag_name: tag_name
     }
 
     module

@@ -3246,8 +3246,8 @@ export default class Renderer {
     );
 
     // Checked on the rendered children rather than where the value is interpolated, since the value
-    // can get here through a component, a slot or a nested element, none of which carry this tag
-    // name, and the browser reads all of it as text all the same.
+    // can get here through a nested element, which doesn't carry this tag name, and the browser
+    // reads all of it as text all the same.
     //
     // WARNING: must match render_tree/3's element clause on the server.
     if (
@@ -3761,7 +3761,7 @@ export default class Renderer {
     );
   }
 
-  // Based on render_stateful_component/7
+  // Based on render_stateful_component/8
   // Deps: [:maps.get/2, :maps.merge/2]
   static #renderStatefulComponent(
     moduleProxy,
@@ -3800,10 +3800,14 @@ export default class Renderer {
     );
   }
 
-  // Based on render_template/7
+  // Based on render_template/8
   //
   // A component has no node of its own: the nodes its template renders sit in the children list
-  // the component is placed in, so they take the key scope the component was given.
+  // the component is placed in, so they take the key scope the component was given. They also sit in
+  // the element the component is placed in, so they take its tag name, which decides how an
+  // expression among them is escaped.
+  //
+  // WARNING: must match render_template/8 on the server, which passes both on too.
   static #renderTemplate(
     moduleProxy,
     vars,
