@@ -2222,8 +2222,9 @@ const Elixir_Hologram_Auth = {
     // The build also ships an entry for every type declaring a role, so a type with no entry
     // carries no allow line name and no role either. The server's refusals of an unknown name,
     // role or tuple, or of an update list naming no field, are made here without the entry. A
-    // field is the one thing the entry is needed to tell apart from a typo, so an update naming
-    // one answers no.
+    // field is one thing the entry is needed to tell apart from a typo, so an update naming one
+    // answers no. An operation of job types alone is the other, since a job type declaring no rule
+    // may have no entry, so asking one answers no too.
     if (!entry) {
       if (fields === null || fields.length === 0) {
         Model.validateOperation(entityType, operation);

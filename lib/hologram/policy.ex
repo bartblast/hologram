@@ -95,6 +95,8 @@ defmodule Hologram.Policy do
 
   # The operations the framework asks about on job types alone. Any other entity type may use such a
   # word as a name of its own (allow :update, as: :cancel).
+  # IMPORTANT: Model.jobOperations in assets/js/model.mjs is the hand-ported twin, pinned on both
+  # tiers - always update both together.
   @job_operations [:cancel]
 
   # The three operations gating the grant lifecycle

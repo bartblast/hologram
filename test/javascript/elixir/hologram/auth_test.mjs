@@ -5774,6 +5774,14 @@ describe("Elixir_Hologram_Auth", () => {
       );
     });
 
+    // Such a type may be a job type, which the server denies, and telling one takes the entry.
+    it("denies an operation of job types alone", () => {
+      assert.deepStrictEqual(
+        can(Type.nil(), Type.atom("cancel"), unmodelled),
+        Type.boolean(false),
+      );
+    });
+
     it("denies an update ask naming a field", () => {
       assert.deepStrictEqual(
         can(Type.nil(), updateOf(Type.atom("title")), unmodelled),
@@ -6126,6 +6134,86 @@ describe("Elixir_Hologram_Auth", () => {
         "Hologram.MisuseError",
         SHAPE_MESSAGE,
       );
+    });
+
+    describe("cancelling a job", () => {
+      const JOB = "MyApp.Jobs.Export";
+
+      const defineJob = (policy) => {
+        globalThis.Hologram.sync.model[JOB] = {
+          attributes: {actor_kind: "enum", id: "id", status: "enum"},
+          enumValues: {
+            actor_kind: ["user", "visitor", "server"],
+            status: ["queued", "running", "done", "failed"],
+          },
+          expandedRoles: {},
+          frameworkFields: ["actor", "actor_id", "actor_kind", "status"],
+          operations: [
+            "cancel",
+            "create",
+            "delete",
+            "grant_role",
+            "read",
+            "read_roles",
+            "revoke_role",
+            "update",
+          ],
+          policy,
+          relationships: {actor: {optional: true, toMany: false, type: USER}},
+          roles: [],
+          serverOnly: [],
+        };
+
+        Model.reset();
+      };
+
+      const job = () =>
+        Model.box(JOB, {
+          actor_id: ALICE,
+          actor_kind: "user",
+          id: DOC,
+          status: "queued",
+        });
+
+      it("answers by the job type's cancel lines", () => {
+        defineJob({
+          cancel: [rule({predicates: [["actor_id", "==", {actor: true}]]})],
+        });
+
+        const cancel = Type.atom("cancel");
+
+        assert.deepStrictEqual(
+          can(Type.bitstring(ALICE), cancel, job()),
+          Type.boolean(true),
+        );
+
+        assert.deepStrictEqual(
+          can(Type.bitstring(BOB), cancel, job()),
+          Type.boolean(false),
+        );
+
+        assert.deepStrictEqual(
+          can(Type.nil(), cancel, job()),
+          Type.boolean(false),
+        );
+      });
+
+      it("answers no for a job type declaring no cancel line", () => {
+        defineJob({read: [rule()]});
+
+        assert.deepStrictEqual(
+          can(Type.bitstring(ALICE), Type.atom("cancel"), job()),
+          Type.boolean(false),
+        );
+      });
+
+      it("raises for an entity that is not a job", () => {
+        assertBoxedError(
+          () => can(Type.bitstring(ALICE), Type.atom("cancel"), document()),
+          "Hologram.MisuseError",
+          "unknown operation :cancel for MyApp.Document - the framework's operations are :create, :delete, :grant_role, :read, :read_roles, :revoke_role and :update, and its allow lines carry the name :archive",
+        );
+      });
     });
 
     it("denies a framework operation the type declares no rule for", () => {
