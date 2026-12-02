@@ -35,6 +35,11 @@ defmodule Hologram.Sync.Lens.Term do
   the tab's name of each value, or when one of them is derived and some enum has had a value of theirs
   renamed or added.
 
+  An enum attribute is ordered by its declared values, so a query sorted by one, or comparing one with
+  `<`, `<=`, `>` or `>=`, is refused once its values have been reordered: a page would be cut in
+  another order than the tab's. A value added among them moves none the tab has, so it's no reason to
+  refuse.
+
   A role grant's entity type and role are values the model supplies. A role takes its old name only
   when every entity type and global role declaring it has it under that name for the tab, and nothing
   else the tab calls by it has another name now. So a role renamed on one entity type alone is refused
@@ -47,7 +52,9 @@ defmodule Hologram.Sync.Lens.Term do
     * An inverse declared with another `inverse:` since is read over the relationship it reverses now.
       The migration history records no inverses, so nothing tells the two apart.
     * A derived field is read by its current definition wherever the query names it, also when the
-      definition has changed since, or a name it reads has been given to something else.
+      definition has changed since, or a name it reads has been given to something else. That goes
+      for the order of a derived enum field's values too: code declares it, so the migration history
+      doesn't say that it was another.
 
   The clauses, the alternatives and the includes keep their order, which may not be the canonical one
   under the old names. A key doesn't depend on it.
@@ -65,7 +72,8 @@ defmodule Hologram.Sync.Lens.Term do
   end
 
   # The values of a role grant's enums are in the order of their labels, so a rename can move one,
-  # and the tab then means another order. Any other enum is in the order it's declared in.
+  # and the tab then means another order. Any other enum is in the order it's declared in, which only
+  # a reorder changes among the values the tab has.
   defp ensure_same_order(lens, {RoleGrant, name} = field) when name in [:entity_type, :role] do
     old_labels =
       for value <- enum_values(field),
@@ -76,7 +84,9 @@ defmodule Hologram.Sync.Lens.Term do
     if old_labels != Enum.sort(old_labels), do: throw(:new_since)
   end
 
-  defp ensure_same_order(_lens, _field), do: :ok
+  defp ensure_same_order(lens, {entity_type, name}) do
+    if Lens.reordered?(lens, entity_type, name), do: throw(:new_since)
+  end
 
   # Two enum fields compare by the names of their values, so the tab means the same comparison only
   # when each value has one old name on both sides. What a derived field passes on can come from any

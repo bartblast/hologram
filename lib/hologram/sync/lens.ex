@@ -30,13 +30,19 @@ defmodule Hologram.Sync.Lens do
   # `model_hash` is the hash of the running model the lens translates from, set by `for_hash/1`
   # for the stream starting a session with it, and the session before everything it sends, to check
   # that model still runs.
-  defstruct global_roles: %{}, model_hash: nil, resolved: nil, types: %{}
+  #
+  # `reordered` names the enum attributes whose values a file has put in another order since, under
+  # the names the model has at each step of the walk. It stands apart from `types`, since an order
+  # translates no name: points sharing a hash share the order too, so it has no say in whether they
+  # agree (see `for_hash/3`).
+  defstruct global_roles: %{}, model_hash: nil, reordered: %{}, resolved: nil, types: %{}
 
   @type old(name) :: name | :"$new"
 
   @type t :: %__MODULE__{
           global_roles: %{module => old(module)},
           model_hash: String.t() | nil,
+          reordered: %{module => MapSet.t(atom)},
           resolved: resolved | nil,
           types: %{module => type_entry}
         }
@@ -496,6 +502,16 @@ defmodule Hologram.Sync.Lens do
   @spec old_type(t, module) :: old(module)
   def old_type(lens, entity_type), do: type_entry(lens, entity_type).old
 
+  @doc """
+  Returns whether the values of the given enum attribute of the given entity type have been put in
+  another order since, so the tab orders rows by it otherwise. A value added among the others moves
+  none of those the tab has, so it doesn't count. An order a later file takes back does.
+  """
+  @spec reordered?(t, module, atom) :: boolean
+  def reordered?(lens, entity_type, attribute) do
+    attribute in Map.get(lens.reordered, entity_type, [])
+  end
+
   defp delta(lens, %{type: label} = delta) do
     wire = wire_for(lens, label)
 
@@ -789,7 +805,9 @@ defmodule Hologram.Sync.Lens do
     entry = type_entry(lens, from)
     types = Map.delete(lens.types, from)
 
-    %{lens | types: Map.put(types, to, entry)}
+    reordered = Map.new(lens.reordered, &rename_reordered_type(&1, from, to))
+
+    %{lens | reordered: reordered, types: Map.put(types, to, entry)}
   end
 
   defp apply_op(%{op: :add_attribute, entity: entity_type, name: name}, lens, _old_model) do
@@ -801,7 +819,9 @@ defmodule Hologram.Sync.Lens do
          lens,
          _old_model
        ) do
-    update_type(lens, entity_type, fn entry ->
+    lens
+    |> rename_reordered(entity_type, from, to)
+    |> update_type(entity_type, fn entry ->
       {enum, enums} = Map.pop(entry.enums, from)
       enums = if enum, do: Map.put(enums, to, enum), else: enums
 
@@ -856,10 +876,19 @@ defmodule Hologram.Sync.Lens do
     %{lens | global_roles: Map.put(global_roles, to, old)}
   end
 
-  defp apply_op(%{op: op}, lens, _old_model)
-       when op in [:add_unique, :delete_unique, :reorder_enum_values] do
-    lens
+  defp apply_op(%{op: :reorder_enum_values} = op, lens, _old_model) do
+    reordered =
+      Map.update(
+        lens.reordered,
+        op.entity,
+        MapSet.new([op.attribute]),
+        &MapSet.put(&1, op.attribute)
+      )
+
+    %{lens | reordered: reordered}
   end
+
+  defp apply_op(%{op: op}, lens, _old_model) when op in [:add_unique, :delete_unique], do: lens
 
   defp apply_op(
          %{op: :modify_attribute, entity: entity_type, name: name, changes: changes},
@@ -972,6 +1001,24 @@ defmodule Hologram.Sync.Lens do
 
     Map.put(entry, kind, Map.put(members, to, old))
   end
+
+  defp rename_reordered(lens, entity_type, from, to) do
+    if reordered?(lens, entity_type, from) do
+      renamed =
+        lens.reordered
+        |> Map.fetch!(entity_type)
+        |> MapSet.delete(from)
+        |> MapSet.put(to)
+
+      %{lens | reordered: Map.put(lens.reordered, entity_type, renamed)}
+    else
+      lens
+    end
+  end
+
+  defp rename_reordered_type({from, attributes}, from, to), do: {to, attributes}
+
+  defp rename_reordered_type(entry, _from, _to), do: entry
 
   defp type_entry(lens, entity_type) do
     Map.get(lens.types, entity_type, new_entry(entity_type))

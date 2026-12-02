@@ -101,6 +101,13 @@ defmodule Hologram.Sync.Lens.TermTest do
     to: :done
   }
 
+  @reorder_status %{
+    op: :reorder_enum_values,
+    entity: Task,
+    attribute: :status,
+    values: [:done, :open]
+  }
+
   defp lens!(ops) do
     {:ok, lens} = Lens.build(Model.empty(), ops)
 
@@ -474,6 +481,85 @@ defmodule Hologram.Sync.Lens.TermTest do
       assert refused?(include(Label, tasks), [
                %{op: :rename_relationship, entity: Label, from: :tasks, to: :entries}
              ])
+    end
+  end
+
+  describe "to_old/2 - reordered enums" do
+    test "refuses a query sorted by a reordered enum" do
+      assert refused?(sort(Task, status), [@reorder_status])
+      assert refused?(sort(Task, position: :asc, status: :desc), [@reorder_status])
+      refute refused?(sort(Task, previous_status), [@reorder_status])
+      refute refused?(sort(Task, position), [@reorder_status])
+    end
+
+    test "refuses a range comparison of a reordered enum" do
+      for query <- [
+            filter(Task, status < :open),
+            filter(Task, status <= :open),
+            filter(Task, status > :done),
+            filter(Task, status >= :done),
+            filter(Task, title == "a" or status > :done)
+          ] do
+        assert refused?(query, [@reorder_status])
+        refute refused?(query, [])
+      end
+    end
+
+    test "refuses a range comparison with a reordered enum on either side" do
+      query = filter(Task, previous_status < status)
+
+      assert refused?(query, [@reorder_status])
+      assert refused?(query, [%{@reorder_status | attribute: :previous_status}])
+      refute refused?(query, [%{@reorder_status | entity: Project}])
+    end
+
+    test "refuses one inside an include, a quantifier and a path" do
+      terms = [
+        %Query{
+          entity: Project,
+          include: %{tasks: %Query{entity: Task, sort: [status: :asc, id: :asc]}}
+        },
+        %Query{entity: Project, filter: [{:any, {[:tasks], [{:status, :>, :done}]}}]},
+        %Query{entity: Subtask, filter: [{[:task, :status], :>, :done}]}
+      ]
+
+      for term <- terms do
+        assert to_old(lens!([@reorder_status]), term) == :error
+        assert to_old(lens!([]), term) == {:ok, term}
+      end
+    end
+
+    test "refuses one renamed since the reorder" do
+      ops = [%{@reorder_status | attribute: :state}, @rename_status]
+
+      assert refused?(sort(Task, status), ops)
+    end
+
+    test "names a reordered enum a query only tests for equality" do
+      for query <- [
+            filter(Task, status == :done),
+            filter(Task, status != :done),
+            filter(Task, status in [:done, nil]),
+            filter(Task, status == previous_status)
+          ] do
+        assert old!(query, [@reorder_status]) == Stage.normalize(query)
+      end
+    end
+
+    test "names an enum with a value added among the others" do
+      ops = [
+        %{
+          op: :add_enum_value,
+          entity: Task,
+          attribute: :status,
+          value: :paused,
+          opts: [after: :done]
+        }
+      ]
+
+      for query <- [sort(Task, status), filter(Task, status > :done)] do
+        assert old!(query, ops) == Stage.normalize(query)
+      end
     end
   end
 

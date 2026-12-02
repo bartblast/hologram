@@ -264,7 +264,6 @@ defmodule Hologram.Sync.LensTest do
       ops = [
         %{op: :add_unique, entity: @trip, fields: [:slug]},
         %{op: :delete_unique, entity: @trip, fields: [:code]},
-        %{op: :reorder_enum_values, entity: @trip, attribute: :status, values: [:done, :draft]},
         %{op: :modify_role, entity: @trip, name: :editor, changes: [extends: [:viewer]]},
         %{op: :modify_role, entity: @trip, name: :owner, changes: [granted_to: :creator]},
         %{op: :modify_role, role: @admin, changes: [extends: [@staff]]},
@@ -593,6 +592,91 @@ defmodule Hologram.Sync.LensTest do
       assert old_reference(lens, @trip, :organizer) == :owner_id
       assert old_reference(lens, @trip, :guide) == new_since()
       assert old_reference(lens, @trip, :start) == :start_id
+    end
+  end
+
+  describe "reordered?/3" do
+    @reorder_status %{
+      op: :reorder_enum_values,
+      entity: @trip,
+      attribute: :status,
+      values: [:done, :draft]
+    }
+
+    test "tells an enum attribute whose values were reordered, and changes no name" do
+      lens = lens!([@reorder_status])
+
+      assert reordered?(lens, @trip, :status)
+      refute reordered?(lens, @trip, :kind)
+      refute reordered?(lens, @stop, :status)
+      assert %{lens | reordered: %{}} == %Lens{}
+    end
+
+    test "tells every attribute reordered on one entity type" do
+      lens = lens!([@reorder_status, %{@reorder_status | attribute: :kind}])
+
+      assert reordered?(lens, @trip, :kind)
+      assert reordered?(lens, @trip, :status)
+    end
+
+    test "tells no attribute a value was added to or renamed on" do
+      lens =
+        lens!([
+          %{
+            op: :add_enum_value,
+            entity: @trip,
+            attribute: :status,
+            value: :booked,
+            opts: [after: :draft]
+          },
+          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :draft, to: :planned}
+        ])
+
+      refute reordered?(lens, @trip, :status)
+    end
+
+    test "follows the attribute and its entity type through renames" do
+      lens =
+        lens!([
+          @reorder_status,
+          %{op: :rename_attribute, entity: @trip, from: :status, to: :state},
+          %{op: :rename_entity, from: @trip, to: @journey},
+          %{op: :rename_attribute, entity: @journey, from: :state, to: :phase}
+        ])
+
+      assert reordered?(lens, @journey, :phase)
+      refute reordered?(lens, @journey, :state)
+      refute reordered?(lens, @trip, :status)
+    end
+
+    test "tells no attribute given a name a rename took away" do
+      lens =
+        lens!([
+          @reorder_status,
+          %{op: :rename_attribute, entity: @trip, from: :status, to: :state},
+          %{op: :rename_attribute, entity: @trip, from: :kind, to: :status}
+        ])
+
+      assert reordered?(lens, @trip, :state)
+      refute reordered?(lens, @trip, :status)
+    end
+
+    test "tells no attribute of an entity type given a name a rename took away" do
+      lens =
+        lens!([
+          @reorder_status,
+          %{op: :rename_entity, from: @trip, to: @journey},
+          %{op: :rename_entity, from: @stop, to: @trip}
+        ])
+
+      assert reordered?(lens, @journey, :status)
+      refute reordered?(lens, @trip, :status)
+    end
+
+    test "tells an attribute whose order a later file took back" do
+      lens = lens!([@reorder_status, %{@reorder_status | values: [:draft, :done]}])
+
+      assert reordered?(lens, @trip, :status)
     end
   end
 
@@ -1251,6 +1335,47 @@ defmodule Hologram.Sync.LensTest do
 
     # The attribute the second file deletes, the third adds again: the first and the third record
     # one hash, but only the third is servable.
+    # The second file reorders the values and the third puts them back, so the first and the third
+    # record one hash, and only the first has reorders after it.
+    test "serves a hash whose points differ only in the reorders after them" do
+      reorder = %{
+        op: :reorder_enum_values,
+        entity: Module39,
+        attribute: :status,
+        values: [:done, :draft]
+      }
+
+      migrations = [
+        %{
+          ops: [
+            %{op: :create_entity, entity: Module39},
+            %{
+              op: :add_attribute,
+              entity: Module39,
+              name: :status,
+              type: :enum,
+              opts: [values: [:draft, :done]]
+            }
+          ],
+          version: "20260101000000"
+        },
+        %{ops: [reorder], version: "20260102000000"},
+        %{ops: [%{reorder | values: [:draft, :done]}], version: "20260103000000"}
+      ]
+
+      recorded = %{
+        "20260101000000" => "h1",
+        "20260102000000" => "h2",
+        "20260103000000" => "h1"
+      }
+
+      assert {:ok, lens} = for_hash("h1", history(recorded, migrations), @entity_types)
+      refute reordered?(lens, Module39, :status)
+
+      assert {:ok, reordered_lens} = for_hash("h2", history(recorded, migrations), @entity_types)
+      assert reordered?(reordered_lens, Module39, :status)
+    end
+
     test "serves nothing for a hash one of whose points is unservable" do
       readding = [
         %{
