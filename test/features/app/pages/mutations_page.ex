@@ -4,6 +4,7 @@ defmodule HologramFeatureTests.MutationsPage do
 
   import Hologram.Commons.TestUtils, only: [wrap_term: 1]
 
+  alias Hologram.AccessDeniedError
   alias Hologram.MisuseError
   alias HologramFeatureTests.Components.Mutations.Items
   alias HologramFeatureTests.Components.Mutations.Jobs
@@ -12,6 +13,8 @@ defmodule HologramFeatureTests.MutationsPage do
   alias HologramFeatureTests.Entities.Item
   alias HologramFeatureTests.Entities.Note
   alias HologramFeatureTests.Entities.User
+  alias HologramFeatureTests.Jobs.FlakyRun
+  alias HologramFeatureTests.Jobs.HoldRun
   alias HologramFeatureTests.Jobs.RestockItem
 
   route "/mutations"
@@ -47,6 +50,14 @@ defmodule HologramFeatureTests.MutationsPage do
       Result: <strong id="result"><code>{@result}</code></strong>
     </p>
     """
+  end
+
+  def action(:cancel_job, params, component) do
+    params.kind
+    |> job_type()
+    |> Job.cancel(params.id)
+
+    put_state(component, :result, "cancelled_in_action")
   end
 
   # The refusal comes before the row lookup, so the id needs no row.
@@ -116,8 +127,29 @@ defmodule HologramFeatureTests.MutationsPage do
     component
   end
 
+  # Sends the cancel command for a job the page shows no button for, which a test dispatches from a
+  # script.
+  def action(:send_cancel_command, params, component) do
+    put_command(component, :cancel_job, id: params.id, kind: params.kind)
+  end
+
   def action(:show_result, params, component) do
     put_state(component, :result, params.result)
+  end
+
+  def command(:cancel_job, params, server) do
+    result =
+      try do
+        params.kind
+        |> job_type()
+        |> Job.cancel(params.id)
+
+        "cancelled_in_command"
+      rescue
+        error in AccessDeniedError -> error.message
+      end
+
+    put_action(server, :show_result, result: result)
   end
 
   def command(:create_restock_job, _params, server) do
@@ -181,4 +213,9 @@ defmodule HologramFeatureTests.MutationsPage do
 
     put_action(server, :show_result, result: "restocked_item")
   end
+
+  # A fixed list, so the params never name a module.
+  defp job_type("flaky"), do: FlakyRun
+
+  defp job_type("held"), do: HoldRun
 end

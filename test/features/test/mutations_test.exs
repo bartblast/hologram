@@ -2,6 +2,8 @@ defmodule HologramFeatureTests.MutationsTest do
   # async: false - each test truncates the shared tables.
   use HologramFeatureTests.TestCase, async: false
 
+  import Hologram.Test, only: [as_user: 2]
+
   alias Hologram.Auth
   alias Hologram.DB
   alias Hologram.DB.Codec
@@ -11,6 +13,7 @@ defmodule HologramFeatureTests.MutationsTest do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Entity.Validator
+  alias Hologram.Job
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Runtime.ReplicaIdentity
   alias Hologram.Runtime.Serializer
@@ -215,6 +218,12 @@ defmodule HologramFeatureTests.MutationsTest do
       "based_on" => %{},
       "stamp" => System.os_time(:millisecond) * 1024
     }
+  end
+
+  # Creates the job on the server as the session's user. A batch posted by hand would take a number
+  # the page's own queue is about to use, and these tests send writes through that queue.
+  defp create_own_job(job_type, values) do
+    as_user(session_user(), fn -> Job.create!(job_type, values) end)
   end
 
   # The batch is built and sent IN THE BROWSER, from the identity and the model hash the runtime
@@ -700,6 +709,155 @@ defmodule HologramFeatureTests.MutationsTest do
     send(await_hold_run("b"), :go)
 
     assert_text(session, css("#held_jobs"), "a:done,b:done")
+  end
+
+  feature "cancels a running job in a command and stops its run", %{session: session} do
+    session = log_in(session)
+
+    mark_this_page_load(session)
+
+    job = create_own_job(HoldRun, label: "by_command")
+
+    assert_text(session, css("#held_jobs"), "by_command:running")
+
+    run_ref =
+      "by_command"
+      |> await_hold_run()
+      |> Process.monitor()
+
+    session
+    |> click(button("Cancel held by_command in command"))
+    |> assert_text(css("#result"), "cancelled_in_command")
+    |> assert_text(css("#held_jobs"), "by_command:cancelled")
+    |> assert_same_page_load()
+
+    # A run that was let end by itself would end normally.
+    assert_receive {:DOWN, ^run_ref, :process, _run, :killed}, 10_000
+
+    assert %HoldRun{attempt: 1, ended_at: %DateTime{}, error: nil, status: :cancelled} =
+             DB.read(HoldRun, job.id)
+  end
+
+  # The second job is created once the first one's wait is over, so when it's done the worker has
+  # looked at the jobs of this type again and left the cancelled one alone.
+  feature "cancels a job waiting for its retry, which never runs again", %{session: session} do
+    session = log_in(session)
+
+    job = create_own_job(FlakyRun, label: "x", succeeds_on: 2)
+
+    session
+    |> assert_text(css("#flaky_jobs"), "x:queued:1")
+    |> click(button("Cancel flaky x in command"))
+    |> assert_text(css("#result"), "cancelled_in_command")
+    |> assert_text(css("#flaky_jobs"), "x:cancelled:1")
+
+    end_retry_wait(FlakyRun)
+
+    create_own_job(FlakyRun, label: "y", succeeds_on: 1)
+
+    assert_text(session, css("#flaky_jobs"), "x:cancelled:1,y:done:1")
+
+    assert %FlakyRun{attempt: 1, error: error, status: :cancelled} = DB.read(FlakyRun, job.id)
+    assert error =~ "target_down"
+  end
+
+  feature "refuses cancelling a job the rules don't let the user cancel", %{session: session} do
+    session = log_in(session)
+
+    locked_job = create_own_job(HoldRun, label: "locked")
+    create_own_job(HoldRun, label: "open")
+
+    session
+    |> assert_text(css("#held_jobs"), "locked:running,open:running")
+    |> assert_has(button("Cancel held open in command"))
+    |> assert_has(button("Cancel held open in action"))
+    |> refute_has(button("Cancel held locked in command"))
+    |> refute_has(button("Cancel held locked in action"))
+
+    locked_run = await_hold_run("locked")
+
+    session
+    |> execute_script(
+      "Hologram.dispatchAction('send_cancel_command', 'page', {id: arguments[0], kind: 'held'});",
+      [locked_job.id]
+    )
+    |> assert_text(css("#result"), "not allowed to cancel #{inspect(HoldRun)}")
+
+    assert %HoldRun{status: :running} = DB.read(HoldRun, locked_job.id)
+
+    # Only a run that is still going can be let go of and end as done.
+    send(locked_run, :go)
+    send(await_hold_run("open"), :go)
+
+    assert_text(session, css("#held_jobs"), "locked:done,open:done")
+  end
+
+  # The request is held, so what the page shows first is its own pending cancel.
+  feature "cancels a running job in an action, shown before the server has it", %{
+    session: session
+  } do
+    session = log_in(session)
+
+    mark_this_page_load(session)
+
+    job = create_own_job(HoldRun, label: "by_action")
+
+    assert_text(session, css("#held_jobs"), "by_action:running")
+
+    run = await_hold_run("by_action")
+    run_ref = Process.monitor(run)
+
+    session
+    |> hold_mutation_requests()
+    |> click(button("Cancel held by_action in action"))
+    |> assert_text(css("#result"), "cancelled_in_action")
+    |> assert_text(css("#held_jobs"), "by_action:cancelled")
+    |> await_pending_writes(1)
+
+    assert %HoldRun{status: :running} = DB.read(HoldRun, job.id)
+    assert Process.alive?(run)
+
+    session
+    |> release_mutations()
+    |> await_pending_writes(0)
+    |> assert_text(css("#held_jobs"), "by_action:cancelled")
+    |> assert_same_page_load()
+
+    assert_receive {:DOWN, ^run_ref, :process, _run, :killed}, 10_000
+
+    assert %HoldRun{attempt: 1, ended_at: %DateTime{}, error: nil, status: :cancelled} =
+             DB.read(HoldRun, job.id)
+  end
+
+  feature "shows a job as done when it ended before its pending cancel arrived", %{
+    session: session
+  } do
+    session = log_in(session)
+
+    job = create_own_job(HoldRun, label: "ended_first")
+
+    assert_text(session, css("#held_jobs"), "ended_first:running")
+
+    run = await_hold_run("ended_first")
+
+    session
+    |> hold_mutation_requests()
+    |> click(button("Cancel held ended_first in action"))
+    |> assert_text(css("#held_jobs"), "ended_first:cancelled")
+    |> await_pending_writes(1)
+
+    send(run, :go)
+
+    session
+    |> assert_text(css("#held_jobs"), "ended_first:done")
+    |> await_pending_writes(1)
+    |> release_mutations()
+    |> await_pending_writes(0)
+    |> assert_text(css("#held_jobs"), "ended_first:done")
+
+    assert script_result(session, "return globalThis.Hologram.writes.rejected();") == []
+
+    assert %HoldRun{status: :done} = DB.read(HoldRun, job.id)
   end
 
   feature "runs a job created by a command, as the session's user", %{session: session} do
