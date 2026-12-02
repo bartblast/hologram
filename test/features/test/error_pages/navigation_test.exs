@@ -3,13 +3,23 @@ defmodule HologramFeatureTests.ErrorPages.NavigationTest do
 
   alias HologramFeatureTests.ErrorPages.ErrorPage1
   alias HologramFeatureTests.ErrorPages.ErrorPage2
+  alias HologramFeatureTests.ErrorPages.ErrorPage3
   alias HologramFeatureTests.ErrorPages.Page1
+  alias HologramFeatureTests.ErrorPages.Page10
   alias HologramFeatureTests.ErrorPages.Page2
   alias HologramFeatureTests.ErrorPages.Page3
   alias HologramFeatureTests.ErrorPages.Page4
+  alias HologramFeatureTests.ErrorPages.Page8
+  alias HologramFeatureTests.ErrorPages.Page9
 
   # The origin's inline script counts its own runs, and a document load would reset the count.
   @document_loads_script "return window.__documentLoads;"
+
+  # Null in a document a full page load has put in place of the marked one.
+  @marked_document_script "return globalThis.__hologramMarkedDocument ?? null;"
+
+  @overlay css("#hologram-server-error-overlay")
+  @overlay_dismiss_button css("#hologram-server-error-overlay button[aria-label='Dismiss']")
 
   @page_fetches_script """
   return performance
@@ -144,6 +154,94 @@ defmodule HologramFeatureTests.ErrorPages.NavigationTest do
       |> click(button("Run action"))
       |> assert_text(css("#result"), "action ran on 401")
       |> assert_script_result(@document_loads_script, 1)
+    end
+  end
+
+  describe "exception" do
+    # The server logs the exception that is raised again once the error page is sent.
+    @describetag :capture_log
+
+    feature "shows the error page and the overlay for one raised in middleware", %{
+      session: session
+    } do
+      session
+      |> visit(Page1)
+      |> click(link("Raising in middleware link"))
+      |> assert_error_page(ErrorPage3, Page8)
+      |> assert_text("Error Pages / Error Page 3")
+      |> assert_text(css("#status"), "500")
+      |> assert_text(@overlay, "Server Error")
+      |> assert_text(@overlay, "** (RuntimeError) raised in middleware")
+      |> assert_script_result(@page_fetches_script, 1)
+      |> assert_script_result(@document_loads_script, 1)
+    end
+
+    feature "shows the error page and the overlay for one raised in init/3", %{session: session} do
+      session
+      |> visit(Page1)
+      |> click(link("Raising in init link"))
+      |> assert_error_page(ErrorPage3, Page9)
+      |> assert_text("Error Pages / Error Page 3")
+      |> assert_text(css("#status"), "500")
+      |> assert_text(@overlay, "Server Error")
+      |> assert_text(@overlay, "** (RuntimeError) raised in init/3")
+      |> assert_script_result(@page_fetches_script, 1)
+      |> assert_script_result(@document_loads_script, 1)
+    end
+
+    feature "shows the error page and the overlay for one raised in template", %{session: session} do
+      session
+      |> visit(Page1)
+      |> click(link("Raising in template link"))
+      |> assert_error_page(ErrorPage3, Page10)
+      |> assert_text("Error Pages / Error Page 3")
+      |> assert_text(css("#status"), "500")
+      |> assert_text(@overlay, "Server Error")
+      |> assert_text(@overlay, "** (RuntimeError) raised in template")
+      |> assert_script_result(@page_fetches_script, 1)
+      |> assert_script_result(@document_loads_script, 1)
+    end
+
+    feature "leaves the error page usable once the overlay is dismissed", %{session: session} do
+      session
+      |> visit(Page1)
+      |> click(link("Raising in middleware link"))
+      |> assert_error_page(ErrorPage3, Page8)
+      |> click(@overlay_dismiss_button)
+      |> refute_has(@overlay)
+      |> click(button("Run action"))
+      |> assert_text(css("#result"), "action ran on error page 3")
+    end
+
+    # The overlay covers the link, so the click is made by a script.
+    feature "hides the overlay on navigation to another page", %{session: session} do
+      session
+      |> visit(Page1)
+      |> mark_document()
+      |> click(link("Raising in middleware link"))
+      |> assert_error_page(ErrorPage3, Page8)
+      |> assert_has(@overlay)
+      |> execute_script("""
+      Array.from(document.querySelectorAll("a"))
+        .find((link) => link.textContent === "Origin link")
+        .click();
+      """)
+      |> assert_page(Page1)
+      |> refute_has(@overlay)
+      |> assert_script_result(@marked_document_script, true)
+    end
+
+    feature "hides the overlay on Back", %{session: session} do
+      session
+      |> visit(Page1)
+      |> mark_document()
+      |> click(link("Raising in middleware link"))
+      |> assert_error_page(ErrorPage3, Page8)
+      |> assert_has(@overlay)
+      |> go_back()
+      |> assert_page(Page1)
+      |> refute_has(@overlay)
+      |> assert_script_result(@marked_document_script, true)
     end
   end
 
