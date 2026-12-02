@@ -184,6 +184,32 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Waits until the given script returns the expected result, and raises when it still returns
+  another one once Wallaby's retry time runs out.
+  """
+  def await_script_result(session, script, expected_result) do
+    result =
+      Browser.retry(fn ->
+        actual_result = script_result(session, script)
+
+        if actual_result == expected_result do
+          {:ok, actual_result}
+        else
+          {:error, actual_result}
+        end
+      end)
+
+    case result do
+      {:ok, _actual_result} ->
+        session
+
+      {:error, actual_result} ->
+        raise Wallaby.ExpectationNotMetError,
+              "Expected script result to be #{inspect(expected_result)}, but got #{inspect(actual_result)}"
+    end
+  end
+
+  @doc """
   Returns whether the given JavaScript bundle defines the given function.
 
   A bundle can name a module without holding its code (a protocol's dispatcher

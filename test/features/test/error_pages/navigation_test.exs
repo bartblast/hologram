@@ -39,14 +39,13 @@ defmodule HologramFeatureTests.ErrorPages.NavigationTest do
       |> assert_script_result(@document_loads_script, 1)
     end
 
-    # The press prefetches the page, and the pause lets the prefetch finish before the click.
+    # The press prefetches the page, and the click waits until the prefetch has finished.
     feature "shows the error page that was prefetched", %{session: session} do
       session
       |> visit(Page1)
       |> hover(link("Forbidden link"))
       |> button_down(:left)
-      |> sleep(1_000)
-      |> assert_script_result(@page_fetches_script, 1)
+      |> await_script_result(@page_fetches_script, 1)
       |> assert_text("Error Pages / Page 1")
       |> button_up(:left)
       |> assert_error_page(ErrorPage1, Page2)
