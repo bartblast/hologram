@@ -1396,6 +1396,33 @@ describe("Vdom", () => {
       assert.equal(style.namespaceURI, "http://www.w3.org/1999/xhtml");
     });
 
+    it("finds the encoding of an annotation-xml parent without regard to the case of its name", () => {
+      const parent = document.createElementNS(
+        "http://www.w3.org/1998/Math/MathML",
+        "annotation-xml",
+      );
+
+      parent.setAttribute("ENCODING", "text/html");
+
+      const [link] = parse("<a>b</a>", parent);
+
+      assert.equal(link.namespaceURI, "http://www.w3.org/1999/xhtml");
+    });
+
+    it("takes the first of two encodings of an annotation-xml parent", () => {
+      const parent = document.createElementNS(
+        "http://www.w3.org/1998/Math/MathML",
+        "annotation-xml",
+      );
+
+      parent.setAttribute("Encoding", "text/plain");
+      parent.setAttribute("encoding", "text/html");
+
+      const [link] = parse("<a>b</a>", parent);
+
+      assert.equal(link.namespaceURI, "http://www.w3.org/1998/Math/MathML");
+    });
+
     it("parses in MathML context under an annotation-xml parent without an HTML encoding", () => {
       const parent = document.createElementNS(
         "http://www.w3.org/1998/Math/MathML",

@@ -43,6 +43,440 @@ defmodule Hologram.Template.DOMTest do
 
       assert result == [{:text, ~s'aaa "bbb" ccc'}]
     end
+
+    test "with backslashes" do
+      text = ~S(a\nb \d \\ \u{41} c)
+
+      assert build_ast([{:text, text}]) == [{:text, text}]
+    end
+
+    test "ending with a backslash" do
+      assert build_ast([{:text, "C:\\"}]) == [{:text, "C:\\"}]
+    end
+
+    test "with a backslash before a double quote" do
+      text = ~S(a\"b "C:\\")
+
+      assert build_ast([{:text, text}]) == [{:text, text}]
+    end
+
+    test "with a backslash coming from an HTML entity" do
+      assert build_ast([{:text, "a&#92;nb"}]) == [{:text, ~S(a\nb)}]
+    end
+
+    test "with Elixir interpolation syntax" do
+      text = ~S(a #{1 + 1} \#{b})
+
+      assert build_ast([{:text, text}]) == [{:text, text}]
+    end
+
+    test "with Elixir interpolation syntax coming from an HTML entity" do
+      assert build_ast([{:text, "a &#35;{1 + 1}"}]) == [{:text, ~S(a #{1 + 1})}]
+    end
+
+    test "with line breaks" do
+      text = "a\nb\r\nc\rd"
+
+      assert build_ast([{:text, text}]) == [{:text, text}]
+    end
+
+    test "with line break characters other than a newline" do
+      text = "a\u000Bb\u000Cc\u0085d\u2028e\u2029f"
+
+      assert build_ast([{:text, text}]) == [{:text, text}]
+    end
+
+    test "with bidirectional formatting characters" do
+      text =
+        "\u202A \u202B \u202C \u202D \u202E \u2066 \u2067 \u2068 \u2069"
+
+      assert build_ast([{:text, text}]) == [{:text, text}]
+    end
+
+    test "line breaks move the line of the code that follows" do
+      assert [{:text, "a\n\nb"}, {:expression, {:{}, [line: 3], [{:c, [line: 3], nil}]}}] =
+               build_ast([{:text, "a\n\nb"}, {:expression, "{c}"}])
+    end
+  end
+
+  describe "build_ast/1, text in script and style elements" do
+    for tag_name <- ["script", "style"] do
+      test "#{tag_name}, with backslashes and double quotes" do
+        text = ~S(a = "b\nc \"d\" \d C:\\")
+
+        tags = [
+          {:start_tag, {unquote(tag_name), []}},
+          {:text, text},
+          {:end_tag, unquote(tag_name)}
+        ]
+
+        assert build_ast(tags) == [
+                 {:{}, [line: 1], [:element, unquote(tag_name), [key(tags, 0)], [text: text]]}
+               ]
+      end
+
+      test "#{tag_name}, with Elixir interpolation syntax" do
+        text = ~S(a #{1 + 1})
+
+        tags = [
+          {:start_tag, {unquote(tag_name), []}},
+          {:text, text},
+          {:end_tag, unquote(tag_name)}
+        ]
+
+        assert build_ast(tags) == [
+                 {:{}, [line: 1], [:element, unquote(tag_name), [key(tags, 0)], [text: text]]}
+               ]
+      end
+
+      test "#{tag_name}, doesn't decode HTML entities" do
+        text = "a &amp; &quot;b&quot; &#92;"
+
+        tags = [
+          {:start_tag, {unquote(tag_name), []}},
+          {:text, text},
+          {:end_tag, unquote(tag_name)}
+        ]
+
+        assert build_ast(tags) == [
+                 {:{}, [line: 1], [:element, unquote(tag_name), [key(tags, 0)], [text: text]]}
+               ]
+      end
+
+      test "#{tag_name}, doesn't decode HTML entities inside a block" do
+        tags = [
+          {:start_tag, {unquote(tag_name), []}},
+          {:block_start, {"if", "{ true}"}},
+          {:text, "&lt;"},
+          {:block_start, "else"},
+          {:text, "&gt;"},
+          {:block_end, "if"},
+          {:text, "&amp;"},
+          {:end_tag, unquote(tag_name)}
+        ]
+
+        assert build_ast(tags) == [
+                 {:{}, [line: 1],
+                  [
+                    :element,
+                    unquote(tag_name),
+                    [key(tags, 0)],
+                    [
+                      {:if, [line: 1], [true, [do: [text: "&lt;"], else: [text: "&gt;"]]]},
+                      {:text, "&amp;"}
+                    ]
+                  ]}
+               ]
+      end
+
+      test "#{tag_name}, decodes HTML entities in an attribute" do
+        tags = [
+          {:start_tag, {unquote(tag_name), [{"title", [text: "a &amp; b"]}]}},
+          {:end_tag, unquote(tag_name)}
+        ]
+
+        assert build_ast(tags) == [
+                 {:{}, [line: 1],
+                  [:element, unquote(tag_name), [{"title", [text: "a & b"]}, key(tags, 0)], []]}
+               ]
+      end
+
+      test "#{tag_name}, decodes HTML entities in the text after it" do
+        tags = [
+          {:start_tag, {unquote(tag_name), []}},
+          {:end_tag, unquote(tag_name)},
+          {:text, "a &amp; b"}
+        ]
+
+        assert build_ast(tags) == [
+                 {:{}, [line: 1], [:element, unquote(tag_name), [key(tags, 0)], []]},
+                 {:text, "a & b"}
+               ]
+      end
+    end
+
+    test "doesn't decode HTML entities when the tag name has uppercase letters" do
+      tags = [{:start_tag, {"sCRIPT", []}}, {:text, "a &amp; b"}, {:end_tag, "sCRIPT"}]
+
+      assert build_ast(tags) == [
+               {:{}, [line: 1], [:element, "script", [key(tags, 0)], [text: "a &amp; b"]]}
+             ]
+    end
+
+    test "decodes HTML entities in a component whose name spells script" do
+      tags = [{:start_tag, {"Script", []}}, {:text, "a &amp; b"}, {:end_tag, "Script"}]
+
+      assert build_ast(tags) == [
+               {:{}, [line: 1],
+                [
+                  :component,
+                  {:alias!, [line: 1], [{:__aliases__, [line: 1], [:Script]}]},
+                  [],
+                  [text: "a & b"]
+                ]}
+             ]
+    end
+
+    test "decodes HTML entities in a dynamic tag" do
+      tags = [
+        {:start_tag, {{:expression, ~s({"script"})}, []}},
+        {:text, "a &amp; b"},
+        {:end_tag, {:expression, ~s({"script"})}}
+      ]
+
+      assert build_ast(tags) == [
+               {:{}, [line: 1],
+                [
+                  :dynamic_tag,
+                  {:{}, [line: 1], ["script"]},
+                  [key(tags, 0)],
+                  [text: "a & b"]
+                ]}
+             ]
+    end
+  end
+
+  describe "build_ast/1, text in script and style elements inside SVG and MathML" do
+    for tag_name <- ["script", "style"], root_tag_name <- ["math", "svg"] do
+      test "#{tag_name} in #{root_tag_name}, decodes HTML entities" do
+        # <svg><style>g &gt; path</style></svg>
+        assert text_in([unquote(root_tag_name), unquote(tag_name)], "g &gt; path") == "g > path"
+      end
+
+      test "#{tag_name} in an element in #{root_tag_name}, decodes HTML entities" do
+        # <svg><g><style>g &gt; path</style></g></svg>
+        assert text_in([unquote(root_tag_name), "g", unquote(tag_name)], "g &gt; path") ==
+                 "g > path"
+      end
+    end
+
+    for tag_name <- ["script", "style"] do
+      test "#{tag_name} in foreignObject, doesn't decode HTML entities" do
+        # <svg><foreignObject><style>g &gt; path</style></foreignObject></svg>
+        assert text_in(["svg", "foreignObject", unquote(tag_name)], "g &gt; path") ==
+                 "g &gt; path"
+      end
+
+      test "#{tag_name} in a MathML text integration point, doesn't decode HTML entities" do
+        # <math><mi><style>g &gt; path</style></mi></math>
+        assert text_in(["math", "mi", unquote(tag_name)], "g &gt; path") == "g &gt; path"
+      end
+
+      test "#{tag_name} after svg, doesn't decode HTML entities" do
+        # <svg></svg><style>g &gt; path</style>
+        tags = [
+          {:start_tag, {"svg", []}},
+          {:end_tag, "svg"},
+          {:start_tag, {unquote(tag_name), []}},
+          {:text, "g &gt; path"},
+          {:end_tag, unquote(tag_name)}
+        ]
+
+        assert [_svg, {:{}, _meta, [:element, _tag_name, _attributes, [text: "g &gt; path"]]}] =
+                 build_ast(tags)
+      end
+    end
+
+    test "tag names with uppercase letters" do
+      assert text_in(["sVG", "sTYLE"], "g &gt; path") == "g > path"
+      assert text_in(["svg", "foreignobject", "style"], "g &gt; path") == "g &gt; path"
+    end
+
+    test "in a component in svg, decodes HTML entities" do
+      assert text_in(["svg", "MyComponent", "style"], "g &gt; path") == "g > path"
+    end
+
+    test "in a dynamic tag in svg, decodes HTML entities" do
+      assert text_in(["svg", {:expression, "{@tag}"}, "style"], "g &gt; path") == "g > path"
+    end
+
+    test "in annotation-xml, goes by its encoding" do
+      html_tag = {"annotation-xml", [{"encoding", [text: "text/html"]}]}
+      mathml_tag = {"annotation-xml", [{"encoding", [text: "MathML-Content"]}]}
+      valueless_tag = {"annotation-xml", [{"encoding", []}]}
+      expression_tag = {"annotation-xml", [{"encoding", [expression: "{@encoding}"]}]}
+      spread_tag = {"annotation-xml", [{:spread, "{@attrs}"}]}
+
+      assert text_in(["math", html_tag, "style"], "g &gt; path") == "g &gt; path"
+      assert text_in(["math", mathml_tag, "style"], "g &gt; path") == "g > path"
+      assert text_in(["math", valueless_tag, "style"], "g &gt; path") == "g > path"
+      assert text_in(["math", expression_tag, "style"], "g &gt; path") == "g > path"
+      assert text_in(["math", spread_tag, "style"], "g &gt; path") == "g > path"
+    end
+
+    for tag_name <- ["script", "style"] do
+      test "#{tag_name} in svg, CDATA section" do
+        # <svg><style><![CDATA[a > b &gt; c]]></style></svg>
+        assert text_in(["svg", unquote(tag_name)], "<![CDATA[a > b &gt; c]]>") == "a > b &gt; c"
+      end
+
+      test "#{tag_name} in math, CDATA section" do
+        # <math><style><![CDATA[a > b &gt; c]]></style></math>
+        assert text_in(["math", unquote(tag_name)], "<![CDATA[a > b &gt; c]]>") == "a > b &gt; c"
+      end
+
+      test "#{tag_name} in svg, text around CDATA sections" do
+        text = "1 &gt; 2<![CDATA[3 &gt; 4]]>5 &gt; 6<![CDATA[7 <![CDATA[ 8]]>9 ]]> 10"
+
+        assert text_in(["svg", unquote(tag_name)], text) ==
+                 "1 > 23 &gt; 45 > 67 <![CDATA[ 89 ]]> 10"
+      end
+
+      test "#{tag_name} in svg, CDATA section with an expression and a block inside" do
+        # <svg><style><![CDATA[a &gt; {@x}{%if @y}b &gt; c{/if}]]>d &gt; e</style></svg>
+        tags = [
+          {:start_tag, {"svg", []}},
+          {:start_tag, {unquote(tag_name), []}},
+          {:text, "<![CDATA[a &gt; "},
+          {:expression, "{@x}"},
+          {:block_start, {"if", "{ @y}"}},
+          {:text, "b &gt; c"},
+          {:block_end, "if"},
+          {:text, "]]>d &gt; e"},
+          {:end_tag, unquote(tag_name)},
+          {:end_tag, "svg"}
+        ]
+
+        assert built_texts(tags) == ["a &gt; ", "b &gt; c", "d > e"]
+      end
+
+      test "#{tag_name} in svg, CDATA markers alone leave no text" do
+        # <svg><style><![CDATA[{@x}]]></style></svg>
+        tags = [
+          {:start_tag, {"svg", []}},
+          {:start_tag, {unquote(tag_name), []}},
+          {:text, "<![CDATA["},
+          {:expression, "{@x}"},
+          {:text, "]]>"},
+          {:end_tag, unquote(tag_name)},
+          {:end_tag, "svg"}
+        ]
+
+        assert built_texts(tags) == []
+      end
+
+      test "#{tag_name} in HTML, keeps CDATA markers" do
+        # <style><![CDATA[a &gt; b]]></style>
+        assert text_in([unquote(tag_name)], "<![CDATA[a &gt; b]]>") == "<![CDATA[a &gt; b]]>"
+
+        assert text_in(["svg", "foreignObject", unquote(tag_name)], "<![CDATA[a &gt; b]]>") ==
+                 "<![CDATA[a &gt; b]]>"
+      end
+    end
+
+    test "a CDATA section closed in each branch of an if block" do
+      # <svg><style><![CDATA[{%if @x}a &gt; b]]>{%else}c &gt; d]]>{/if}e &gt; f</style></svg>
+      tags = [
+        {:start_tag, {"svg", []}},
+        {:start_tag, {"style", []}},
+        {:text, "<![CDATA["},
+        {:block_start, {"if", "{ @x}"}},
+        {:text, "a &gt; b]]>"},
+        {:block_start, "else"},
+        {:text, "c &gt; d]]>"},
+        {:block_end, "if"},
+        {:text, "e &gt; f"},
+        {:end_tag, "style"},
+        {:end_tag, "svg"}
+      ]
+
+      assert built_texts(tags) == ["a &gt; b", "c &gt; d", "e > f"]
+    end
+
+    test "a CDATA section closed in each branch of nested if blocks" do
+      # <svg><style>
+      #   <![CDATA[{%if @x}{%if @y}a &gt; b]]>{%else}c &gt; d]]>{/if}{%else}e &gt; f]]>{/if}g &gt; h
+      # </style></svg>
+      tags = [
+        {:start_tag, {"svg", []}},
+        {:start_tag, {"style", []}},
+        {:text, "<![CDATA["},
+        {:block_start, {"if", "{ @x}"}},
+        {:block_start, {"if", "{ @y}"}},
+        {:text, "a &gt; b]]>"},
+        {:block_start, "else"},
+        {:text, "c &gt; d]]>"},
+        {:block_end, "if"},
+        {:block_start, "else"},
+        {:text, "e &gt; f]]>"},
+        {:block_end, "if"},
+        {:text, "g &gt; h"},
+        {:end_tag, "style"},
+        {:end_tag, "svg"}
+      ]
+
+      assert built_texts(tags) == ["a &gt; b", "c &gt; d", "e &gt; f", "g > h"]
+    end
+
+    test "a CDATA section opened in the first branch of an if block" do
+      # <svg><style>{%if @x}<![CDATA[a &gt; b{%else}c &gt; d{/if}</style></svg>
+      tags = [
+        {:start_tag, {"svg", []}},
+        {:start_tag, {"style", []}},
+        {:block_start, {"if", "{ @x}"}},
+        {:text, "<![CDATA[a &gt; b"},
+        {:block_start, "else"},
+        {:text, "c &gt; d"},
+        {:block_end, "if"},
+        {:end_tag, "style"},
+        {:end_tag, "svg"}
+      ]
+
+      assert built_texts(tags) == ["a &gt; b", "c > d"]
+    end
+
+    test "an escaped CDATA marker is text" do
+      assert text_in(["svg", "style"], "&lt;![CDATA[a &gt; b]]>") == "<![CDATA[a > b]]>"
+    end
+
+    test "a CDATA section left open ends with its element" do
+      # <svg><style><![CDATA[a</style><style>b &gt; c</style></svg>
+      tags = [
+        {:start_tag, {"svg", []}},
+        {:start_tag, {"style", []}},
+        {:text, "<![CDATA[a"},
+        {:end_tag, "style"},
+        {:start_tag, {"style", []}},
+        {:text, "b &gt; c"},
+        {:end_tag, "style"},
+        {:end_tag, "svg"}
+      ]
+
+      assert built_texts(tags) == ["a", "b > c"]
+    end
+
+    # Builds the given tags and returns the texts the AST has outside attributes, in source order.
+    defp built_texts(tags) do
+      {_ast, texts} =
+        tags
+        |> build_ast()
+        |> Macro.prewalk([], fn
+          {:text, text} = node, acc when is_binary(text) -> {node, [text | acc]}
+          {"$key", _value}, acc -> {nil, acc}
+          {"encoding", _value}, acc -> {nil, acc}
+          node, acc -> {node, acc}
+        end)
+
+      Enum.reverse(texts)
+    end
+
+    # Builds the given text inside the given tags, outermost first, and returns it as the AST has it.
+    defp text_in(open_tags, text) do
+      start_tags =
+        Enum.map(open_tags, fn
+          {tag_name, attributes} when is_list(attributes) -> {:start_tag, {tag_name, attributes}}
+          tag_name -> {:start_tag, {tag_name, []}}
+        end)
+
+      end_tags =
+        start_tags
+        |> Enum.reverse()
+        |> Enum.map(fn {:start_tag, {tag_name, _attributes}} -> {:end_tag, tag_name} end)
+
+      [built_text] = built_texts(start_tags ++ [{:text, text}] ++ end_tags)
+
+      built_text
+    end
   end
 
   describe "build_ast/1, public comment node" do
@@ -263,6 +697,19 @@ defmodule Hologram.Template.DOMTest do
       assert build_ast(tags) == [doctype: "html"]
     end
 
+    test "with double quotes" do
+      # <!DOCTYPE html SYSTEM "about:legacy-compat">
+      tags = [doctype: ~s(html SYSTEM "about:legacy-compat")]
+
+      assert build_ast(tags) == [doctype: ~s(html SYSTEM "about:legacy-compat")]
+    end
+
+    test "with backslashes and Elixir interpolation syntax" do
+      content = ~S(html SYSTEM "a\nb #{1 + 1}")
+
+      assert build_ast(doctype: content) == [doctype: content]
+    end
+
     test "inside component node" do
       # <MyComponent><!DOCTYPE html></MyComponent>
       tags = [
@@ -397,6 +844,42 @@ defmodule Hologram.Template.DOMTest do
                     unquote(expected_tag_name_ast),
                     [{"my_key_1", [text: "my_value_1"]}, {"my_key_2", [text: "my_value_2"]}] ++
                       key_attrs(unquote(tag_type), tags, 0),
+                    []
+                  ]}
+               ]
+      end
+
+      test "#{tag_type} node #{attr_or_prop} with backslashes, double quotes and Elixir interpolation syntax" do
+        text = ~S(a\nb \d \"c\" #{1 + 1} "C:\\")
+
+        tags = [
+          {:start_tag, {unquote(tag_name), [{"my_key", [text: text]}]}},
+          {:end_tag, unquote(tag_name)}
+        ]
+
+        assert build_ast(tags) == [
+                 {:{}, [line: 1],
+                  [
+                    unquote(tag_type),
+                    unquote(expected_tag_name_ast),
+                    [{"my_key", [text: text]}] ++ key_attrs(unquote(tag_type), tags, 0),
+                    []
+                  ]}
+               ]
+      end
+
+      test "#{tag_type} node #{attr_or_prop} with HTML entities" do
+        tags = [
+          {:start_tag, {unquote(tag_name), [{"my_key", [text: "a &amp; &quot;b&quot; &#92;n"]}]}},
+          {:end_tag, unquote(tag_name)}
+        ]
+
+        assert build_ast(tags) == [
+                 {:{}, [line: 1],
+                  [
+                    unquote(tag_type),
+                    unquote(expected_tag_name_ast),
+                    [{"my_key", [text: ~S(a & "b" \n)]}] ++ key_attrs(unquote(tag_type), tags, 0),
                     []
                   ]}
                ]
@@ -4236,6 +4719,12 @@ defmodule Hologram.Template.DOMTest do
       ]
 
       assert build_ast(parse) == [{:text, "raw"}, {:text, "raw"}, {:text, "raw"}]
+    end
+
+    test "keeps Elixir interpolation syntax inside raw block" do
+      parse = [{:block_start, "raw"}, {:text, ~S(#{1 + 1})}, {:block_end, "raw"}]
+
+      assert build_ast(parse) == [{:text, ~S(#{1 + 1})}]
     end
   end
 

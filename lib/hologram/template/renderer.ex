@@ -21,7 +21,8 @@ defmodule Hologram.Template.Renderer do
 
   # The elements the HTML parser reads as raw text: their content reaches the language they hold -
   # JavaScript, CSS - without entity decoding, so entity-encoding it on the way out would put a
-  # different program in the document than the tree holds. See print_node/3.
+  # different program in the document than the tree holds. That goes for the HTML elements only: inside
+  # <svg> and <math> the parser reads the content of both as markup. See print_node/3.
   #
   # https://html.spec.whatwg.org/multipage/syntax.html#raw-text-elements
   @raw_text_elems ~w(script style)
@@ -64,7 +65,9 @@ defmodule Hologram.Template.Renderer do
   #   $    would open an expression inside a template literal
   #   \n   and \r are not allowed inside a literal at all
   #   NUL  is rewritten to U+FFFD by the HTML parser inside script data
-  #   <    so that "</script" can never form in a page's inline script
+  #   <    so that no value can hold "</script", "<script" or "<!--"
+  #
+  # A value can also go on with a "<" of the template's own text - see write_code_children/2.
   #
   # Hologram.Compiler.Encoder escapes a shorter set for the same reason: it writes the quotes
   # around its literal itself, so only one kind of quote can close it and "$" opens nothing. Here
@@ -87,6 +90,46 @@ defmodule Hologram.Template.Renderer do
 
   @script_text_escapable_chars Map.keys(@script_text_escapes)
 
+  # The types of the script elements that hold JSON, next to every type ending with "+json". Other
+  # types the browser doesn't run are left out on purpose: what they hold can be code another
+  # program runs, such as text/babel.
+  #
+  # WARNING: must match JSON_SCRIPT_TYPES in the client renderer (renderer.mjs).
+  @json_script_types ~w(application/json importmap speculationrules text/json)
+
+  # The characters a value cannot carry into a JSON script element as the text of a JSON string, each
+  # with the escape sequence it is written as instead. Every sequence is valid JSON and reads back
+  # as the character it stands for.
+  #
+  #   \\   would eat the character after it
+  #   "    would close the string
+  #   <    so that neither "</script" nor "<!--" can form in the element
+  #
+  # The rest are the control characters, none of which JSON allows inside a string.
+  #
+  # WARNING: must match JSON_STRING_TEXT_ESCAPES in the client renderer (renderer.mjs). The text the
+  # two sides put inside a script element has to be identical, or the boot patch rebuilds the
+  # element instead of adopting it.
+  @json_string_text_escapes 0x00..0x1F
+                            |> Map.new(fn code ->
+                              hex =
+                                code
+                                |> Integer.to_string(16)
+                                |> String.pad_leading(4, "0")
+
+                              {<<code>>, "\\u" <> hex}
+                            end)
+                            |> Map.merge(%{
+                              "\\" => "\\\\",
+                              "\"" => "\\\"",
+                              "\n" => "\\n",
+                              "\r" => "\\r",
+                              "\t" => "\\t",
+                              "<" => "\\u003C"
+                            })
+
+  @json_string_text_escapable_chars Map.keys(@json_string_text_escapes)
+
   # The characters a value cannot carry into a style element as the text of a CSS string literal,
   # each with the escape sequence it is written as instead. Every sequence is valid inside both
   # kinds of literal - double-quoted and single-quoted - and reads back as the character it stands
@@ -97,7 +140,9 @@ defmodule Hologram.Template.Renderer do
   #   \n   \r and \f are not allowed inside a literal at all - CSS preprocessing folds CR
   #        and FF into LF before tokenizing, so a form feed breaks a string as a newline does
   #   NUL  is rewritten to U+FFFD by the CSS tokenizer, so it cannot travel as itself
-  #   <    so that "</style" can never form in a page's inline stylesheet
+  #   <    so that no value can hold "</style"
+  #
+  # A value can also go on with a "<" of the template's own text - see write_code_children/2.
   #
   # ">" and "&" are absent on purpose: neither can end a raw text element, and writing ">" as an
   # escape would break a child combinator in an interpolated selector.
@@ -121,6 +166,24 @@ defmodule Hologram.Template.Renderer do
   }
 
   @style_text_escapable_chars Map.keys(@style_text_escapes)
+
+  # The characters that end a tag's name in the HTML parser.
+  #
+  # WARNING: must match TAG_NAME_TERMINATORS in the client renderer (renderer.mjs).
+  @tag_name_terminators ["\t", "\n", "\f", "\r", " ", "/", ">"]
+
+  # What no value may complete inside a script or a style element, in lowercase: what ends the
+  # element and, in a script, what makes the HTML parser take the script's end tag for a part of its
+  # text. A tag's name is whole only once one of @tag_name_terminators follows it, so "</script" alone
+  # ends nothing yet, and a value can go on with it.
+  #
+  # WARNING: must match GUARDED_SEQUENCES in the client renderer (renderer.mjs).
+  @guarded_sequences %{
+    "script" => [
+      "<!--" | for(tag <- ["</script", "<script"], char <- @tag_name_terminators, do: tag <> char)
+    ],
+    "style" => for(char <- @tag_name_terminators, do: "</style" <> char)
+  }
 
   @typedoc """
   A node of an evaluated tree: only what a document can hold - elements, text, comments, and the
@@ -162,7 +225,10 @@ defmodule Hologram.Template.Renderer do
     # or a comment inside one. Where one does, level is the item's own key part (nil when the item
     # has no key) and outer holds the parts of the enclosing loop items whose iteration this node
     # also belongs to the top level of.
+    #
+    # json_script? tells whether the nodes are the content of a script element holding JSON.
     defstruct context: %{},
+              json_script?: false,
               key_scope: nil,
               parent_module: nil,
               slots: [],
@@ -171,6 +237,7 @@ defmodule Hologram.Template.Renderer do
 
     @type t :: %__MODULE__{
             context: %{(atom | {any, atom}) => any},
+            json_script?: boolean,
             key_scope: %{level: String.t() | nil, outer: String.t()} | nil,
             parent_module: module | nil,
             slots: keyword(Hologram.Template.Renderer.expanded_dom()),
@@ -283,10 +350,11 @@ defmodule Hologram.Template.Renderer do
   Prints an evaluated DOM as HTML.
 
   An evaluated DOM holds text verbatim and each attribute value as a single string, both
-  unescaped, so escaping belongs here: text is entity-encoded everywhere except inside a script
-  element, whose body is code rather than markup. Trusted HTML is printed the way the browser's
-  parser reads it where it sits (see `Hologram.Template.HTMLNormalizer.normalize/3`), between the
-  comments the client finds it by.
+  unescaped, so escaping belongs here: text is entity-encoded everywhere except inside a script or a
+  style element, whose body is code rather than markup. Inside `<svg>` and `<math>` the browser's
+  parser reads that body as markup too, so there it is encoded as well. Trusted HTML is printed the
+  way the browser's parser reads it where it sits (see
+  `Hologram.Template.HTMLNormalizer.normalize/3`), between the comments the client finds it by.
 
   The `$`-prefixed attributes name what the framework reads rather than what the markup carries -
   event bindings and element keys among them - so they are left out. An attribute with an empty
@@ -462,9 +530,8 @@ defmodule Hologram.Template.Renderer do
         module,
         props,
         expanded_children_dom,
-        env.context,
+        env,
         server_struct,
-        env.parent_module,
         key_scope
       )
     else
@@ -472,9 +539,8 @@ defmodule Hologram.Template.Renderer do
         module,
         props,
         expanded_children_dom,
-        env.context,
+        env,
         server_struct,
-        env.parent_module,
         key_scope
       )
     end
@@ -519,7 +585,8 @@ defmodule Hologram.Template.Renderer do
   end
 
   # Kept in the tree for the HTML projection. The client renderer renders a doctype to nothing,
-  # since the document it patches already has one.
+  # since the document it patches already has one, except in a script or a style element, where both
+  # renderers refuse it.
   def render_tree({:doctype, content}, _env, server_struct) do
     {{:doctype, content}, %{}, server_struct}
   end
@@ -563,28 +630,51 @@ defmodule Hologram.Template.Renderer do
 
     validate_data_transfer(attrs_dom, nil)
 
-    children_env = %Env{env | key_scope: nil, tag_name: tag_name}
+    json_script? = json_script?(tag_name, attributes)
+
+    children_env = %Env{
+      env
+      | json_script?: json_script?,
+        key_scope: nil,
+        tag_name: tag_name
+    }
 
     {children, component_registry, mutated_server_struct} =
       render_tree(children_dom, children_env, server_struct)
 
     # Checked on the rendered children rather than where the value is interpolated, since the value
-    # can get here through a component, a slot or a nested element, none of which carry this tag
-    # name, and the browser reads all of it as text all the same.
+    # can get here through a nested element, which doesn't carry this tag name, and the browser
+    # reads all of it as text all the same.
     if tag_name in @trusted_html_refused_parents and contains_trusted_html?(children) do
       raise ArgumentError,
         message:
           "trusted HTML can't be interpolated inside a <#{tag_name}> element, whose content the browser reads as text"
     end
 
-    {{:element, tag_name, attributes, children}, component_registry, mutated_server_struct}
+    if tag_name in @raw_text_elems do
+      validate_text_only(children, tag_name)
+    end
+
+    final_children =
+      cond do
+        json_script? ->
+          write_json_script_children(children)
+
+        tag_name in @raw_text_elems ->
+          write_code_children(children, tag_name)
+
+        true ->
+          children
+      end
+
+    {{:element, tag_name, attributes, final_children}, component_registry, mutated_server_struct}
   end
 
   # Trusted HTML stays a node of its own in the tree, holding the string it was given: normalizing
   # it is a print concern, like escaping, and the client builds from the same string.
   #
   # WARNING: must match the client renderer's expression case (renderer.mjs). These clauses come
-  # before the script and style ones, which stringify the value first. Trusted HTML inside an
+  # before the script and style one, which stringifies the value first. Trusted HTML inside an
   # element whose content is text is refused by the element clause.
   def render_tree({:expression, {%TrustedHTML{html: html}}}, _env, server_struct) do
     {{:trusted_html, html}, %{}, server_struct}
@@ -594,27 +684,20 @@ defmodule Hologram.Template.Renderer do
     raise_phoenix_safe_tuple()
   end
 
-  # An expression evaluated inside a script element is escaped at evaluation, unlike every other
-  # text in the tree, which is held unescaped and escaped by whatever prints it. This is
-  # deliberate: in the tree the value merges with the script's literal code, which is the last
-  # moment the two are distinguishable, so the escaping that keeps a value from ending the script
-  # element, and from ending the string literal the template wrote it into, has to happen here.
+  # An expression evaluated inside a script or a style element is escaped in the tree, unlike every
+  # other text there, which is held unescaped and escaped by whatever prints it. This is deliberate:
+  # in the tree the value merges with the element's literal code, which is the last moment the two
+  # are distinguishable, so the escaping that keeps a value from ending the element, and from ending
+  # the string literal the template wrote it into, has to happen before they merge.
   #
-  # WARNING: must match the client renderer's expression case (renderer.mjs), which escapes the
-  # same characters the same way - see @script_text_escapes.
-  def render_tree({:expression, {value}}, %Env{tag_name: "script"}, server_struct) do
-    {{:text, stringify_for_script_interpolation(value)}, %{}, server_struct}
-  end
-
-  # The same reasoning as the script clause above, for the language a style element holds. A CSS
-  # parser does not decode entities either, so nothing downstream can make the value safe: it is
-  # escaped as the text of a CSS string literal here, where it is still distinguishable from the
-  # stylesheet it is about to merge with.
+  # How a value is written depends on the text before it too. So it renders to a marker holding the
+  # value's unescaped text, which the element clause replaces once all the children are
+  # rendered - see write_code_children/2 and write_json_script_children/1.
   #
-  # WARNING: must match the client renderer's expression case (renderer.mjs), which escapes the
-  # same characters the same way - see @style_text_escapes.
-  def render_tree({:expression, {value}}, %Env{tag_name: "style"}, server_struct) do
-    {{:text, stringify_for_style_interpolation(value)}, %{}, server_struct}
+  # WARNING: must match the client renderer's expression case (renderer.mjs).
+  def render_tree({:expression, {value}}, %Env{tag_name: tag_name}, server_struct)
+      when tag_name in @raw_text_elems do
+    {{:interpolated_value, to_string(value)}, %{}, server_struct}
   end
 
   def render_tree({:expression, {value}}, _env, server_struct) do
@@ -633,13 +716,16 @@ defmodule Hologram.Template.Renderer do
   end
 
   def render_tree({:public_comment, children_dom}, %Env{} = env, server_struct) do
-    {children, component_registry, mutated_server_struct} =
-      render_tree(children_dom, %Env{env | key_scope: nil}, server_struct)
-
-    # WARNING: the key scope is cleared as the client renderer's #renderPublicComment clears it.
+    # A comment's children are not the content of the element it sits in. Inside a script or a style
+    # element the element clause refuses the comment.
     #
-    # A comment keeps the tag name of the element it sits in, so the env can't tell trusted HTML
-    # inside one apart from trusted HTML next to it - the rendered children can.
+    # WARNING: must match the client renderer's #renderPublicComment, which clears the same.
+    children_env = %Env{env | json_script?: false, key_scope: nil, tag_name: nil}
+
+    {children, component_registry, mutated_server_struct} =
+      render_tree(children_dom, children_env, server_struct)
+
+    # Checked on the rendered children, since the value can get here through a nested element.
     if contains_trusted_html?(children) do
       raise ArgumentError,
         message:
@@ -666,20 +752,26 @@ defmodule Hologram.Template.Renderer do
   # which the client's merge step does.
   def render_tree(nodes, env, server_struct) when is_list(nodes) do
     # There may be nil DOM nodes resulting from "if" blocks, e.g. {%if false}abc{/if}
-    {rendered_nodes, component_registry, mutated_server_struct} =
+    {reversed_node_lists, component_registry, mutated_server_struct} =
       nodes
       |> Enum.filter(& &1)
       |> Enum.reduce({[], %{}, server_struct}, fn node,
-                                                  {acc_nodes, acc_component_registry,
+                                                  {acc_node_lists, acc_component_registry,
                                                    acc_server_struct} ->
         {tree, component_registry, mutated_server_struct} =
           render_tree(node, env, acc_server_struct)
 
-        {acc_nodes ++ List.wrap(tree), Map.merge(acc_component_registry, component_registry),
-         mutated_server_struct}
+        {[List.wrap(tree) | acc_node_lists],
+         Map.merge(acc_component_registry, component_registry), mutated_server_struct}
       end)
 
-    {merge_neighbouring_text_nodes(rendered_nodes), component_registry, mutated_server_struct}
+    merged_nodes =
+      reversed_node_lists
+      |> Enum.reverse()
+      |> Enum.concat()
+      |> merge_neighbouring_text_nodes()
+
+    {merged_nodes, component_registry, mutated_server_struct}
   end
 
   @doc """
@@ -689,8 +781,8 @@ defmodule Hologram.Template.Renderer do
   Every character that could end the literal, end the script element or be altered by the HTML
   parser on the way in is written as an escape sequence that reads back as that character, and
   every other character travels as itself. The value therefore reaches the script unchanged when
-  the template writes it between quotes of any kind, and it can never end the script it is part
-  of.
+  the template writes it between quotes of any kind, and it holds nothing that ends the script it
+  is part of. What it could form with the text before it is up to the caller.
 
   ## Examples
 
@@ -718,7 +810,8 @@ defmodule Hologram.Template.Renderer do
   tokenizer on the way in is written as an escape sequence that reads back as that character, and
   every other character travels as itself - ">" and "&" included, so a child combinator survives.
   The value therefore reaches the stylesheet unchanged when the template writes it between quotes
-  of either kind, and it can never end the style element it is part of.
+  of either kind, and it holds nothing that ends the style element it is part of. What it could form
+  with the text before it is up to the caller.
 
   ## Examples
 
@@ -814,6 +907,26 @@ defmodule Hologram.Template.Renderer do
   defp encode_node({:text, text}), do: text
 
   defp encode_node({:trusted_html, html}), do: ["h", html]
+
+  # Whether the last "<!--" of a script's literal text is still open at its end. The two dashes of a "<!--"
+  # can be those of the "-->" too, as in "<!-->".
+  #
+  # WARNING: must match the client renderer's #endsInComment (renderer.mjs).
+  defp ends_in_comment?(text) do
+    case String.split(text, "<!--") do
+      [_text] -> false
+      parts -> not String.contains?("--" <> List.last(parts), "-->")
+    end
+  end
+
+  # Whether the given text starts with a whole guarded sequence of the given element.
+  #
+  # WARNING: must match the client renderer's #completesSequence (renderer.mjs).
+  defp completes_sequence?(text, tag_name) do
+    text
+    |> String.downcase(:ascii)
+    |> String.starts_with?(@guarded_sequences[tag_name])
+  end
 
   defp compose_attribute_name(key, name_prefix) do
     segment =
@@ -915,6 +1028,21 @@ defmodule Hologram.Template.Renderer do
     end)
   end
 
+  # Writes the first character, which has to be an ASCII one, as an escape. Both escapes read back as the
+  # character inside a string literal, and a letter's does in an identifier too. The script one has four
+  # digits, since a regular expression without the u flag doesn't read the form in braces. The space the
+  # CSS one ends with is a part of it - see @style_text_escapes.
+  #
+  # WARNING: must match the client renderer's #escapeFirstChar (renderer.mjs).
+  defp escape_first_char(<<char, rest::binary>>, tag_name) do
+    hex = Integer.to_string(char, 16)
+
+    case tag_name do
+      "script" -> "\\u" <> String.pad_leading(hex, 4, "0") <> rest
+      "style" -> "\\" <> String.pad_leading(hex, 6, "0") <> " " <> rest
+    end
+  end
+
   # Backslash-escapes the characters key parts are delimited by. The slot key holds no "#", its hash
   # being base 36, so with values escaped every unescaped "#" after it starts a part, every
   # unescaped ":" is a suffix Vdom.dedupeKeys adds on the client, and every unescaped "," inside a
@@ -924,6 +1052,93 @@ defmodule Hologram.Template.Renderer do
   # WARNING: must match the client renderer's #escapeKeyText (renderer.mjs).
   defp escape_key_text(text) do
     String.replace(text, ["\\", "#", ":", ","], &("\\" <> &1))
+  end
+
+  # Writes every "<" as an escape. An unpaired backslash before one gets a second backslash, since it would
+  # otherwise pair with the escape's own.
+  #
+  # WARNING: must match the client renderer's #escapeJsonScriptLiteralText (renderer.mjs).
+  defp escape_json_script_literal_text(text) do
+    Regex.replace(~r/\\.|</s, text, fn
+      "<" -> "\\u003C"
+      "\\<" -> "\\\\\\u003C"
+      escape -> escape
+    end)
+  end
+
+  # WARNING: must match the client renderer's #escapeJsonStringText (renderer.mjs).
+  defp escape_json_string_text(text) do
+    String.replace(
+      text,
+      @json_string_text_escapable_chars,
+      &Map.fetch!(@json_string_text_escapes, &1)
+    )
+  end
+
+  # Writes a value that is JSON itself, such as a whole document or a number. It isn't checked to be
+  # valid.
+  #
+  # Valid JSON has a "<" only inside a string, where the escape reads back as it, and a raw carriage
+  # return only as whitespace. The HTML parser turns "\r\n" and "\r" into "\n", so they are written
+  # that way, or the text the client renders would differ from the one in the page.
+  #
+  # WARNING: must match the client renderer's #escapeJsonText (renderer.mjs).
+  defp escape_json_text(text) do
+    text
+    |> String.replace(["\r\n", "\r"], "\n")
+    |> String.replace("<", "\\u003C")
+  end
+
+  # Writes the first character of a literal text as an escape when the text completes a guarded
+  # sequence the text before it starts. Neighbouring literal texts are merged and a value that goes on
+  # with such a start has its first character escaped, so only an empty value can stand between the two.
+  #
+  # WARNING: must match the client renderer's #escapeLiteralContinuation (renderer.mjs).
+  defp escape_literal_continuation(text, "", _tag_name), do: text
+
+  defp escape_literal_continuation(text, sequence_start, tag_name) do
+    if completes_sequence?(sequence_start <> text, tag_name) do
+      escape_first_char(text, tag_name)
+    else
+      text
+    end
+  end
+
+  # Writes the first character after the "<" of every script tag in a script's literal text as an escape.
+  #
+  # WARNING: must match the client renderer's #escapeLiteralScriptTags (renderer.mjs).
+  defp escape_literal_script_tags(nodes) do
+    Enum.map(nodes, fn
+      {:text, text} ->
+        escaped_text =
+          Regex.replace(~r"<(/?script[\t\n\f\r />])"i, text, fn _match, tag ->
+            "<" <> escape_first_char(tag, "script")
+          end)
+
+        {:text, escaped_text}
+
+      node ->
+        node
+    end)
+  end
+
+  # Writes the first character of an escaped value as an escape when the value completes a guarded
+  # sequence the text before it starts, or goes on with it to its end, so that what follows could
+  # complete it.
+  #
+  # WARNING: must match the client renderer's #escapeValueContinuation (renderer.mjs).
+  defp escape_value_continuation("", _sequence_start, _tag_name), do: ""
+
+  defp escape_value_continuation(text, "", _tag_name), do: text
+
+  defp escape_value_continuation(text, sequence_start, tag_name) do
+    candidate = sequence_start <> text
+
+    if completes_sequence?(candidate, tag_name) or sequence_start?(candidate, tag_name) do
+      escape_first_char(text, tag_name)
+    else
+      text
+    end
   end
 
   defp evaluate_prop_value({name, [expression: expression]}) do
@@ -1150,6 +1365,20 @@ defmodule Hologram.Template.Renderer do
     Enum.any?(props, fn {name, _value} -> name == :cid end)
   end
 
+  # Whether a value not written yet stands after a "<!--" of the literal text that no "-->" closes before
+  # it. Neighbouring literal texts are merged and the first such value settles it, so only the text right
+  # before a value has to be checked.
+  #
+  # WARNING: must match the client renderer's #holdsValueInComment (renderer.mjs).
+  defp holds_value_in_comment?(nodes) do
+    nodes
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.any?(fn
+      [{:text, text}, {:interpolated_value, _value}] -> ends_in_comment?(text)
+      _nodes -> false
+    end)
+  end
+
   # The client works every struct's props out again during its first render, so sending them would
   # put each prop value in the payload a second time - once inside the parent's state, once as the
   # child's props - for the client to immediately overwrite. The key stays and holds an empty map:
@@ -1238,6 +1467,61 @@ defmodule Hologram.Template.Renderer do
   end
 
   defp item_key_part(_source), do: nil
+
+  # Where the given literal text leaves a JSON script, going by where the text before it left it: outside
+  # a string, inside one, or inside one right after a backslash that escapes whatever comes next. A
+  # byte at a time is enough: no byte of a multi-byte character equals a quote or a backslash.
+  #
+  # WARNING: must match the client renderer's #jsonPositionAfter (renderer.mjs).
+  defp json_position_after("", position), do: position
+
+  defp json_position_after(<<_escaped, rest::binary>>, :string_escape) do
+    json_position_after(rest, :string)
+  end
+
+  defp json_position_after(<<"\\", rest::binary>>, :string) do
+    json_position_after(rest, :string_escape)
+  end
+
+  defp json_position_after(<<"\"", rest::binary>>, :string) do
+    json_position_after(rest, :outside)
+  end
+
+  defp json_position_after(<<"\"", rest::binary>>, :outside) do
+    json_position_after(rest, :string)
+  end
+
+  defp json_position_after(<<_byte, rest::binary>>, position) do
+    json_position_after(rest, position)
+  end
+
+  # Whether a script element holds JSON rather than code: it has a type, and every type on it is a JSON
+  # one. Every type, since an element can carry two, of which the browser takes the first. The
+  # rendered attributes are what is checked, so it doesn't matter how the template wrote the type.
+  #
+  # WARNING: must match the client renderer's #isJsonScript (renderer.mjs).
+  defp json_script?("script", attributes) do
+    types = for {name, value} <- attributes, String.downcase(name, :ascii) == "type", do: value
+
+    types != [] and Enum.all?(types, &json_script_type?/1)
+  end
+
+  defp json_script?(_tag_name, _attributes), do: false
+
+  defp json_script_type?([]), do: false
+
+  # What follows the first ";" is the type's parameters. Only ASCII whitespace around the type is
+  # dropped, as the browser drops it.
+  defp json_script_type?(text: value) do
+    essence =
+      value
+      |> String.split(";", parts: 2)
+      |> hd()
+      |> String.replace(~r/\A[\t\n\f\r ]+|[\t\n\f\r ]+\z/, "")
+      |> String.downcase(:ascii)
+
+    essence in @json_script_types or String.ends_with?(essence, "+json")
+  end
 
   # A key value as text, tagged by its type so that 1, "1" and :"1" stay apart, or nil for a value
   # that can't be a key. Only an integer, a valid UTF-8 string or an identifier can be one, so nil,
@@ -1359,9 +1643,7 @@ defmodule Hologram.Template.Renderer do
   end
 
   # The tag the printed node sits in travels down, since it decides whether text is markup or the
-  # code of a raw text element. A comment passes it along rather than clearing it: "<!--" inside a
-  # script or a style opens no comment, so escaping the text it wraps would corrupt the code it
-  # belongs to.
+  # code of a raw text element.
   defp print_node(nodes, parent_tag_name, print_opts) when is_list(nodes) do
     Enum.map_join(nodes, &print_node(&1, parent_tag_name, print_opts))
   end
@@ -1400,13 +1682,26 @@ defmodule Hologram.Template.Renderer do
     end
   end
 
-  defp print_node({:public_comment, children}, parent_tag_name, print_opts) do
-    "<!--#{print_node(children, parent_tag_name, print_opts)}-->"
+  defp print_node({:public_comment, children}, _parent_tag_name, print_opts) do
+    "<!--#{print_node(children, nil, print_opts)}-->"
   end
 
+  defp print_node({:text, text}, parent_tag_name, %{context: :html})
+       when parent_tag_name in @raw_text_elems do
+    text
+  end
+
+  # A script or a style in SVG or MathML, where the parser decodes entities and reads tags. A carriage
+  # return is encoded too, since the parser turns a raw one into a line feed. Quotes mean
+  # nothing to it in text, so they stay. That keeps a value inside its string literal also when the
+  # parser reads the element as an HTML one after all, as it does when an HTML tag like <div> before it
+  # ends the <svg>.
   defp print_node({:text, text}, parent_tag_name, _print_opts)
        when parent_tag_name in @raw_text_elems do
     text
+    |> String.replace("&", "&amp;")
+    |> String.replace("<", "&lt;")
+    |> String.replace("\r", "&#13;")
   end
 
   defp print_node({:text, text}, _parent_tag_name, _print_opts), do: HtmlEntities.encode(text)
@@ -1423,7 +1718,7 @@ defmodule Hologram.Template.Renderer do
   # What print_node/3 carries down the tree: the nonce stamp and the values markers are filled with.
   # The context is where the children of the element being printed sit as the HTML parser sees it
   # (see Hologram.Template.HTMLNormalizer.t:context/0), which trusted HTML among them is
-  # normalized for.
+  # normalized for, and which decides whether the text of a script or a style is raw.
   defp print_opts(opts) do
     %{context: :html, csp_stamp: csp_stamp(opts), fills: opts[:fills] || %{}}
   end
@@ -1622,9 +1917,8 @@ defmodule Hologram.Template.Renderer do
          module,
          props,
          children_dom,
-         context,
+         %Env{} = env,
          server_struct,
-         parent_module,
          key_scope
        ) do
     server_struct = %{server_struct | cid: props.cid}
@@ -1633,16 +1927,15 @@ defmodule Hologram.Template.Renderer do
     validate_no_status(mutated_server_struct.status, module)
 
     vars = Map.merge(props, component_struct.state)
-    merged_context = Map.merge(context, component_struct.emitted_context)
+    merged_context = Map.merge(env.context, component_struct.emitted_context)
 
     {tree, children_component_registry, final_server_struct} =
       render_template(
         module,
         vars,
         children_dom,
-        merged_context,
+        %Env{env | context: merged_context},
         mutated_server_struct,
-        parent_module,
         key_scope
       )
 
@@ -1652,34 +1945,36 @@ defmodule Hologram.Template.Renderer do
     {tree, component_registry, final_server_struct}
   end
 
-  # parent_module is the module whose template holds this usage - it owns the slot content passed in,
-  # except the parts it passed on from its own slot, which keep their writer (see expand_slots/3),
-  # while the template about to be rendered owns everything written inside it.
+  # The env is the one this usage sits in. Its parent module is the module whose template holds the
+  # usage - it owns the slot content passed in, except the parts it passed on from its own slot, which
+  # keep their writer (see expand_slots/3), while the template about to be rendered owns everything
+  # written inside it.
   #
   # A component has no node of its own: the nodes its template renders are what sits in the
   # children list the component is placed in, so they take the key scope the component was given.
+  # They also sit in the element the component is placed in, so they keep the tag name and the JSON
+  # script flag of the env, which decide how an expression among them is escaped.
   #
-  # WARNING: must match the client renderer's #renderTemplate, which passes the key scope on too.
+  # WARNING: must match the client renderer's #renderTemplate, which passes them on too.
   defp render_template(
          module,
          vars,
          children_dom,
-         context,
+         %Env{} = env,
          server_struct,
-         parent_module,
          key_scope
        ) do
-    env = %Env{
-      context: context,
-      key_scope: key_scope,
-      parent_module: module,
-      slots: [default: children_dom],
-      slots_parent_module: parent_module
+    template_env = %Env{
+      env
+      | key_scope: key_scope,
+        parent_module: module,
+        slots: [default: children_dom],
+        slots_parent_module: env.parent_module
     }
 
     module
     |> evaluate_template(vars)
-    |> render_tree(env, server_struct)
+    |> render_tree(template_env, server_struct)
   end
 
   # `$focused` is what the client reads, and `autofocus` is its markup counterpart: the browser
@@ -1776,6 +2071,35 @@ defmodule Hologram.Template.Renderer do
     |> Enum.reject(&is_nil/1)
   end
 
+  # Whether the given text is the start of a guarded sequence of the given element, but not the whole of
+  # it. The HTML parser matches them without regard to ASCII case.
+  #
+  # WARNING: must match the client renderer's #isSequenceStart (renderer.mjs).
+  defp sequence_start?(text, tag_name) do
+    lowercase_text = String.downcase(text, :ascii)
+
+    Enum.any?(
+      @guarded_sequences[tag_name],
+      &(&1 != lowercase_text and String.starts_with?(&1, lowercase_text))
+    )
+  end
+
+  # The start of a guarded sequence a script or a style ends in after the given text, or "" when it
+  # ends in none, going by the one it ended in before. Every sequence has its only "<" at the start,
+  # so it can only start at the last one.
+  #
+  # WARNING: must match the client renderer's #sequenceStartAfter (renderer.mjs).
+  defp sequence_start_after(text, sequence_start_before, tag_name) do
+    candidate =
+      case String.split(text, "<") do
+        [^text] when sequence_start_before == "" -> ""
+        [^text] -> sequence_start_before <> text
+        parts -> "<" <> List.last(parts)
+      end
+
+    if sequence_start?(candidate, tag_name), do: candidate, else: ""
+  end
+
   defp spread_entries(value)
 
   # Structs are maps, but their __struct__ key is not a name.
@@ -1797,6 +2121,10 @@ defmodule Hologram.Template.Renderer do
       end
     end)
   end
+
+  defp stringify_for_interpolation(value, "script"), do: stringify_for_script_interpolation(value)
+
+  defp stringify_for_interpolation(value, "style"), do: stringify_for_style_interpolation(value)
 
   defp struct_key_part(%{__struct__: module}) when is_atom(module) do
     "#m" <> escape_key_text(Atom.to_string(module))
@@ -2000,6 +2328,27 @@ defmodule Hologram.Template.Renderer do
 
   defp validate_spread_key(key), do: key
 
+  # The browser reads all that a script or a style element holds as text, so any other node in it would
+  # reach the page as code. Only a tag the parser doesn't know for a script or a style can hold one, such
+  # as a dynamic tag. The rendered children are what is checked, so a component that renders only text is
+  # fine.
+  #
+  # WARNING: must match the client renderer's #validateTextOnly (renderer.mjs).
+  defp validate_text_only(nodes, tag_name) do
+    found =
+      Enum.find_value(nodes, fn
+        {:doctype, _content} -> "a doctype"
+        {:element, child_tag_name, _attributes, _children} -> "a <#{child_tag_name}> element"
+        {:public_comment, _children} -> "an HTML comment"
+        _text_or_value -> nil
+      end)
+
+    if found do
+      raise Hologram.MisuseError,
+        message: "a <#{tag_name}> element can only hold text, but it has #{found} inside"
+    end
+  end
+
   # Each render claims its refs afresh, and a render started inside another leaves the outer one's
   # refs as they were.
   defp with_rendered_refs(fun) do
@@ -2014,5 +2363,77 @@ defmodule Hologram.Template.Renderer do
         Process.delete(@rendered_refs_key)
       end
     end
+  end
+
+  # Turns the children of a script or a style element into their final text. A marker becomes the text
+  # of a string literal of the language the element holds.
+  #
+  # An escaped value holds no "<", but it can go on with one of the literal text, as "/script>" does in
+  # "<{@value}", and end the element. So the walk keeps the start of a guarded sequence the text so far
+  # ends in, and a value that completes it, or that could be completed by what follows, has its first
+  # character escaped. An empty value leaves the start for what comes next, so literal text that completes
+  # it there, as "script>" does in "</{@value}script>", has its first character escaped too.
+  #
+  # Between a "<!--" and a "-->" the HTML parser pairs the script tags in a script's text, so whether the
+  # literal text's own "</script>" ends the element would depend on a value there, as in
+  # "<!--<script{@value}></script>-->". So in a script that holds such a value, the tags of the literal
+  # text are escaped as well.
+  #
+  # WARNING: must match the client renderer's #writeCodeChildren (renderer.mjs).
+  defp write_code_children(nodes, tag_name) do
+    guarded_nodes =
+      if tag_name == "script" and holds_value_in_comment?(nodes) do
+        escape_literal_script_tags(nodes)
+      else
+        nodes
+      end
+
+    {written_nodes, _sequence_start} =
+      Enum.map_reduce(guarded_nodes, "", fn
+        {:interpolated_value, value}, sequence_start ->
+          text =
+            value
+            |> stringify_for_interpolation(tag_name)
+            |> escape_value_continuation(sequence_start, tag_name)
+
+          {{:text, text}, sequence_start_after(text, sequence_start, tag_name)}
+
+        {:text, literal_text}, sequence_start ->
+          text = escape_literal_continuation(literal_text, sequence_start, tag_name)
+
+          {{:text, text}, sequence_start_after(text, sequence_start, tag_name)}
+      end)
+
+    merge_neighbouring_text_nodes(written_nodes)
+  end
+
+  # Turns a JSON script's children into its final text. A marker becomes the text of a JSON string inside
+  # one, and JSON text anywhere else. Only literal text opens or closes a string, so no value changes how
+  # the next one is written.
+  #
+  # A "<" in the literal text is written as an escape, since a value could otherwise go on with it and
+  # form "</script". Valid JSON has one only inside a string, where the escape reads back as it.
+  #
+  # A backslash the literal text leaves unpaired before a value would pair with the value's first
+  # escape, and the value could end the string. A second backslash makes it a literal one.
+  #
+  # WARNING: must match the client renderer's #writeJsonScriptChildren (renderer.mjs).
+  defp write_json_script_children(nodes) do
+    {written_nodes, _position} =
+      Enum.map_reduce(nodes, :outside, fn
+        {:interpolated_value, text}, :outside ->
+          {{:text, escape_json_text(text)}, :outside}
+
+        {:interpolated_value, text}, :string ->
+          {{:text, escape_json_string_text(text)}, :string}
+
+        {:interpolated_value, text}, :string_escape ->
+          {{:text, "\\" <> escape_json_string_text(text)}, :string}
+
+        {:text, text}, position ->
+          {{:text, escape_json_script_literal_text(text)}, json_position_after(text, position)}
+      end)
+
+    merge_neighbouring_text_nodes(written_nodes)
   end
 end
