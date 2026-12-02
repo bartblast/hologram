@@ -3556,12 +3556,14 @@ defmodule Hologram.ControllerTest do
       assert page_digest == "digest-#{ErrorPage1}"
     end
 
-    test "carries the requested page in the boot data" do
-      conn = request_page(Module64, "/hologram-test-fixtures-controller-module64/404")
+    test "carries the requested page in the boot data, apart from the error page" do
+      conn = request_page(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      assert boot_data_term(conn.resp_body, "pageParams") == %{status: 403}
 
       assert boot_data(conn.resp_body)["requestedPage"] == %{
-               "pageModule" => serialized_term(Module64),
-               "pageParams" => serialized_term(%{status: 404})
+               "pageModule" => serialized_term(Module67),
+               "pageParams" => serialized_term(%{my_param: "abc"})
              }
     end
 
@@ -5230,15 +5232,19 @@ defmodule Hologram.ControllerTest do
       assert page_digest == "digest-#{ErrorPage1}"
     end
 
-    test "carries the requested page" do
+    test "carries the requested page, apart from the error page" do
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module63?status=404"
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module67?my_param=abc"
         |> subsequent_page_request_conn()
-        |> handle_subsequent_page_request(Module63)
+        |> handle_subsequent_page_request(Module67)
 
-      assert Jason.decode!(conn.resp_body)["requestedPage"] == %{
-               "pageModule" => serialized_term(Module63),
-               "pageParams" => serialized_term(%{status: 404})
+      payload = Jason.decode!(conn.resp_body)
+
+      assert payload["pageParams"] == serialized_term(%{status: 403})
+
+      assert payload["requestedPage"] == %{
+               "pageModule" => serialized_term(Module67),
+               "pageParams" => serialized_term(%{my_param: "abc"})
              }
     end
 
