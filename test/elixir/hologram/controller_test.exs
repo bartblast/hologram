@@ -3603,7 +3603,10 @@ defmodule Hologram.ControllerTest do
       # The pass ends, which answers the requests still waiting.
       send(pid, {pass_ref, :ok})
 
-      assert %Plug.Conn{status: 404} = Task.await(request)
+      conn = Task.await(request)
+
+      assert conn.status == 404
+      assert conn.resp_body =~ "ErrorPage1"
     end
 
     test "in dev, renders the error page a live reload moved the status to while it built the one before" do
