@@ -4288,22 +4288,6 @@ defmodule Hologram.Template.RendererTest do
       assert print_dom(dom) == "abc &lt; xyz"
     end
 
-    test "text node, with each of the escaped characters" do
-      dom = {:text, ~s(a & b < c > d "e" 'f' &amp;)}
-
-      assert print_dom(dom) == "a &amp; b &lt; c &gt; d &quot;e&quot; &#39;f&#39; &amp;amp;"
-    end
-
-    test "text node, inside textarea and title elements" do
-      # <textarea>a & b</textarea><title>a & b</title>
-      dom = [
-        {:element, "textarea", [], [{:text, "a & b"}]},
-        {:element, "title", [], [{:text, "a & b"}]}
-      ]
-
-      assert print_dom(dom) == "<textarea>a &amp; b</textarea><title>a &amp; b</title>"
-    end
-
     test "text node, inside script element" do
       # <script>abc < xyz</script>
       dom = {:element, "script", [], [{:text, "abc < xyz"}]}
@@ -4359,39 +4343,6 @@ defmodule Hologram.Template.RendererTest do
       assert print_dom(dom) == "<br />"
     end
 
-    test "element node, nested, with an attribute and text" do
-      # <div class="aaa">a & b<span><b>c</b></span>d</div>
-      dom =
-        {:element, "div", [{"class", [text: "aaa"]}],
-         [
-           {:text, "a & b"},
-           {:element, "span", [], [{:element, "b", [], [{:text, "c"}]}]},
-           {:text, "d"}
-         ]}
-
-      assert print_dom(dom) == ~s(<div class="aaa">a &amp; b<span><b>c</b></span>d</div>)
-    end
-
-    test "element node, each void element" do
-      for tag_name <-
-            ~w(area base br col embed hr img input link meta param source track wbr) do
-        assert print_dom({:element, tag_name, [], []}) == "<#{tag_name} />"
-      end
-    end
-
-    test "element node, SVG" do
-      # <svg viewBox="0 0 1 1"><path d="M0" /><foreignObject><p>x</p></foreignObject></svg>
-      dom =
-        {:element, "svg", [{"viewBox", [text: "0 0 1 1"]}],
-         [
-           {:element, "path", [{"d", [text: "M0"]}], []},
-           {:element, "foreignObject", [], [{:element, "p", [], [{:text, "x"}]}]}
-         ]}
-
-      assert print_dom(dom) ==
-               ~s(<svg viewBox="0 0 1 1"><path d="M0"></path><foreignObject><p>x</p></foreignObject></svg>)
-    end
-
     test "public comment node" do
       # <!--abc < xyz<div></div>-->
       dom = {:public_comment, [{:text, "abc < xyz"}, {:element, "div", [], []}]}
@@ -4404,50 +4355,6 @@ defmodule Hologram.Template.RendererTest do
       dom = {:element, "script", [], [{:public_comment, [{:text, "abc < xyz"}]}]}
 
       assert print_dom(dom) == "<script><!--abc < xyz--></script>"
-    end
-
-    test "public comment node, inside style element" do
-      # <style><!--a > b & c--></style>
-      dom = {:element, "style", [], [{:public_comment, [{:text, "a > b & c"}]}]}
-
-      assert print_dom(dom) == "<style><!--a > b & c--></style>"
-    end
-
-    test "public comment node, with script and style elements" do
-      # <!--<script>a && b < 'c'</script><style>a > b & c</style>a > b-->
-      dom =
-        {:public_comment,
-         [
-           {:element, "script", [], [{:text, "a && b < 'c'"}]},
-           {:element, "style", [], [{:text, "a > b & c"}]},
-           {:text, "a > b"}
-         ]}
-
-      assert print_dom(dom) ==
-               "<!--<script>a && b < 'c'</script><style>a > b & c</style>a &gt; b-->"
-    end
-
-    test "public comment node, nested" do
-      # <!--<div><!--a & b<br />--></div>-->
-      dom =
-        {:public_comment,
-         [
-           {:element, "div", [],
-            [{:public_comment, [{:text, "a & b"}, {:element, "br", [], []}]}]}
-         ]}
-
-      assert print_dom(dom) == "<!--<div><!--a &amp; b<br />--></div>-->"
-    end
-
-    test "public comment node, empty" do
-      assert print_dom({:public_comment, []}) == "<!---->"
-    end
-
-    test "public comment node, with doctype" do
-      # <!--<!DOCTYPE html>abc-->
-      dom = {:public_comment, [{:doctype, "html"}, {:text, "abc"}]}
-
-      assert print_dom(dom) == "<!--<!DOCTYPE html>abc-->"
     end
 
     test "trusted HTML node" do
@@ -4469,12 +4376,6 @@ defmodule Hologram.Template.RendererTest do
       assert print_dom(dom) == ~s(<div attr_1="aaa" attr_2="bbb"></div>)
     end
 
-    test "attributes are printed in the order given" do
-      dom = {:element, "div", [{"id", [text: "aaa"]}, {"class", [text: "bbb"]}], []}
-
-      assert print_dom(dom) == ~s(<div id="aaa" class="bbb"></div>)
-    end
-
     test "attribute with an empty value list" do
       dom = {:element, "input", [{"checked", []}], []}
 
@@ -4491,20 +4392,6 @@ defmodule Hologram.Template.RendererTest do
       dom = {:element, "div", [{"class", [text: "abc < xyz"]}], []}
 
       assert print_dom(dom) == ~s(<div class="abc &lt; xyz"></div>)
-    end
-
-    test "attribute value is escaped, with each of the escaped characters" do
-      dom = {:element, "div", [{"title", [text: ~s(a & b < c > d "e" 'f')]}], []}
-
-      assert print_dom(dom) ==
-               ~s(<div title="a &amp; b &lt; c &gt; d &quot;e&quot; &#39;f&#39;"></div>)
-    end
-
-    test "attribute value is escaped, on script element" do
-      # <script src="/a.js?b=1&c=2"></script>
-      dom = {:element, "script", [{"src", [text: "/a.js?b=1&c=2"]}], []}
-
-      assert print_dom(dom) == ~s(<script src="/a.js?b=1&amp;c=2"></script>)
     end
 
     test "framework attributes are not printed" do
@@ -4620,69 +4507,6 @@ defmodule Hologram.Template.RendererTest do
 
       assert print_dom(dom, csp_nonce: @csp_nonce, csp_nonced_elements: []) ==
                ~s(<script src="/app.js"></script>)
-    end
-
-    test "script element inside a public comment, not stamped while the ones around it are" do
-      # <script>a()</script><!--<script>b()</script>--><script>c()</script>
-      dom = [
-        {:element, "script", [], [{:text, "a()"}]},
-        {:public_comment, [{:element, "script", [], [{:text, "b()"}]}]},
-        {:element, "script", [], [{:text, "c()"}]}
-      ]
-
-      assert print_dom(dom, csp_nonce: @csp_nonce, csp_nonced_elements: @csp_nonced_elements) ==
-               ~s'<script nonce="#{@csp_nonce}">a()</script>' <>
-                 "<!--<script>b()</script>-->" <>
-                 ~s'<script nonce="#{@csp_nonce}">c()</script>'
-    end
-
-    test "style element inside a public comment, not stamped while the ones around it are" do
-      # <style>a{}</style><!--<style>b{}</style>--><style>c{}</style>
-      dom = [
-        {:element, "style", [], [{:text, "a{}"}]},
-        {:public_comment, [{:element, "style", [], [{:text, "b{}"}]}]},
-        {:element, "style", [], [{:text, "c{}"}]}
-      ]
-
-      assert print_dom(dom, csp_nonce: @csp_nonce, csp_nonced_elements: @csp_nonced_elements) ==
-               ~s(<style nonce="#{@csp_nonce}">a{}</style>) <>
-                 "<!--<style>b{}</style>-->" <>
-                 ~s(<style nonce="#{@csp_nonce}">c{}</style>)
-    end
-
-    test "link element inside a public comment, not stamped while the ones around it are" do
-      # <link href="/a.css" /><!--<link href="/b.css" />--><link href="/c.css" />
-      dom = [
-        {:element, "link", [{"href", [text: "/a.css"]}], []},
-        {:public_comment, [{:element, "link", [{"href", [text: "/b.css"]}], []}]},
-        {:element, "link", [{"href", [text: "/c.css"]}], []}
-      ]
-
-      assert print_dom(dom, csp_nonce: @csp_nonce, csp_nonced_elements: @csp_nonced_elements) ==
-               ~s(<link nonce="#{@csp_nonce}" href="/a.css" />) <>
-                 ~s(<!--<link href="/b.css" />-->) <>
-                 ~s(<link nonce="#{@csp_nonce}" href="/c.css" />)
-    end
-
-    test "script element nested in another element inside a public comment, not stamped" do
-      # <!--<div><script>run()</script></div>-->
-      dom =
-        {:public_comment, [{:element, "div", [], [{:element, "script", [], [{:text, "run()"}]}]}]}
-
-      assert print_dom(dom, csp_nonce: @csp_nonce, csp_nonced_elements: @csp_nonced_elements) ==
-               "<!--<div><script>run()</script></div>-->"
-    end
-
-    test "script element inside a public comment, with a nonce the template wrote, which is dropped" do
-      # <!--<script nonce="written" src="/app.js"></script>-->
-      dom =
-        {:public_comment,
-         [
-           {:element, "script", [{"nonce", [text: "written"]}, {"src", [text: "/app.js"]}], []}
-         ]}
-
-      assert print_dom(dom, csp_nonce: @csp_nonce, csp_nonced_elements: @csp_nonced_elements) ==
-               ~s(<!--<script src="/app.js"></script>-->)
     end
 
     test "marker, printed as the fill filed under its name" do

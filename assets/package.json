@@ -1,7 +1,6 @@
 {
   "dependencies": {
-    "esbuild": "^0.28",
-    "snabbdom-to-html": "^7"
+    "esbuild": "^0.28"
   },
   "devDependencies": {
     "chai": "^6",

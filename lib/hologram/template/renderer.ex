@@ -17,8 +17,6 @@ defmodule Hologram.Template.Renderer do
   alias Hologram.Template.TrustedHTML
 
   # https://html.spec.whatwg.org/multipage/syntax.html#void-elements
-  #
-  # WARNING: must match VOID_ELEMENTS in the client's markup printer (markup_printer.mjs).
   @void_elems ~w(area base br col embed hr img input link meta param source track wbr)
 
   # The elements the HTML parser reads as raw text: their content reaches the language they hold -
@@ -26,8 +24,6 @@ defmodule Hologram.Template.Renderer do
   # different program in the document than the tree holds. See print_node/3.
   #
   # https://html.spec.whatwg.org/multipage/syntax.html#raw-text-elements
-  #
-  # WARNING: must match RAW_TEXT_ELEMENTS in the client's markup printer (markup_printer.mjs).
   @raw_text_elems ~w(script style)
 
   # The elements trusted HTML can't be interpolated in: the HTML parser reads their content as text
@@ -302,9 +298,7 @@ defmodule Hologram.Template.Renderer do
   names the nonce for, among the elements HTML gives a nonce attribute to: link, script and style.
   A nonce the template wrote on a link, script or style element is dropped whatever kinds are
   stamped, since only the generated one is in the policy. Without the options, with a `nil` nonce
-  or with no element kinds, nothing is stamped. Nothing is stamped inside a public comment either:
-  what's commented out neither loads nor runs, and the browser hides the nonce of an element but not
-  the text of a comment.
+  or with no element kinds, nothing is stamped.
 
   Given a `fills:` map from a name to HTML, a `<hologram-fill name="...">` marker element is printed
   as the HTML filed under its name, and a marker the map names nothing for prints nothing, its
@@ -1349,7 +1343,6 @@ defmodule Hologram.Template.Renderer do
 
   defp outer_key_parts(%{outer: outer}), do: outer
 
-  # WARNING: must match the client's markup printer (markup_printer.mjs).
   defp print_attribute({name, []}), do: name
 
   defp print_attribute({name, [text: ""]}), do: name
@@ -1369,9 +1362,6 @@ defmodule Hologram.Template.Renderer do
   # code of a raw text element. A comment passes it along rather than clearing it: "<!--" inside a
   # script or a style opens no comment, so escaping the text it wraps would corrupt the code it
   # belongs to.
-  #
-  # WARNING: must match the client's markup printer (markup_printer.mjs), which prints the content
-  # of public comments.
   defp print_node(nodes, parent_tag_name, print_opts) when is_list(nodes) do
     Enum.map_join(nodes, &print_node(&1, parent_tag_name, print_opts))
   end
@@ -1410,13 +1400,12 @@ defmodule Hologram.Template.Renderer do
     end
   end
 
-  # Nothing inside a comment is stamped with the nonce. See print_dom/2.
   defp print_node({:public_comment, children}, parent_tag_name, print_opts) do
-    children_print_opts = %{print_opts | csp_stamp: nil}
-
-    "<!--#{print_node(children, parent_tag_name, children_print_opts)}-->"
+    "<!--#{print_node(children, parent_tag_name, print_opts)}-->"
   end
 
+  # WARNING: the client renderer's #escapeCommentText (renderer.mjs) must escape the text of a
+  # public comment the way these clauses do.
   defp print_node({:text, text}, parent_tag_name, _print_opts)
        when parent_tag_name in @raw_text_elems do
     text
