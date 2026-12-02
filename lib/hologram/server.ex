@@ -633,8 +633,8 @@ defmodule Hologram.Server do
   the `:content_security_policy` config. Setting either raises when Hologram writes the
   response, a page, a navigation's page data or a command reply, and both are free on a
   response that middleware or a page's `init/3` ends with `put_status/2`. When an error page
-  is shown in place of that response, both are dropped, with the other headers that describe
-  the body it meant to send.
+  is shown in place of that response, both are dropped, with the other headers the Error Pages
+  docs list as describing the body it meant to send. The rest, like `content-language`, go out.
 
   ## Parameters
 
