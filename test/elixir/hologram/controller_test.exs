@@ -308,6 +308,106 @@ defmodule Hologram.ControllerTest do
     end
   end
 
+  # Raises in init/3.
+  defmodule ErrorPage8 do
+    use Hologram.ErrorPage
+
+    status :any
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def init(_params, _component, _server) do
+      raise "expected error page init error"
+    end
+
+    @impl Page
+    def template do
+      ~HOLO"ErrorPage8"
+    end
+  end
+
+  # Raises in the template.
+  defmodule ErrorPage9 do
+    use Hologram.ErrorPage
+
+    status :any
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def template do
+      ~HOLO"""
+      {raise("expected error page template error")}
+      """
+    end
+  end
+
+  # Throws in init/3.
+  defmodule ErrorPage10 do
+    use Hologram.ErrorPage
+
+    status :any
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def init(_params, _component, _server) do
+      throw(:expected_error_page_throw)
+    end
+
+    @impl Page
+    def template do
+      ~HOLO"ErrorPage10"
+    end
+  end
+
+  # Exits in init/3.
+  defmodule ErrorPage11 do
+    use Hologram.ErrorPage
+
+    status :any
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def init(_params, _component, _server) do
+      exit(:expected_error_page_exit)
+    end
+
+    @impl Page
+    def template do
+      ~HOLO"ErrorPage11"
+    end
+  end
+
+  # Its state can't be serialized into the response.
+  defmodule ErrorPage12 do
+    use Hologram.ErrorPage
+
+    status :any
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    state :callback, :any
+
+    @impl Page
+    def init(_params, component, _server) do
+      put_state(component, :callback, fn -> :ok end)
+    end
+
+    @impl Page
+    def template do
+      ~HOLO"ErrorPage12"
+    end
+  end
+
+  @exception_log_opts [
+    colors: [enabled: false],
+    format: {__MODULE__, :format_log},
+    metadata: [:crash_reason]
+  ]
+
   # Public, since Logger calls it. Prints the crash reason, which Logger's own format leaves out.
   def format_log(level, message, _timestamp, metadata) do
     "#{level}: #{message}\n#{inspect(metadata[:crash_reason])}\n"
@@ -367,13 +467,7 @@ defmodule Hologram.ControllerTest do
   # Runs the function, which must raise a wrapped exception, and returns what it logged, formatted by
   # format_log/4, along with the exception.
   defp capture_exception_log(fun) do
-    log_opts = [
-      colors: [enabled: false],
-      format: {__MODULE__, :format_log},
-      metadata: [:crash_reason]
-    ]
-
-    {error, log} = with_log(log_opts, fn -> assert_raise WrapperError, fun end)
+    {error, log} = with_log(@exception_log_opts, fn -> assert_raise WrapperError, fun end)
 
     {log, error}
   end
@@ -610,7 +704,18 @@ defmodule Hologram.ControllerTest do
 
   # Registers the pages whose renders raise, and error pages for the statuses 404 and 500.
   defp setup_exception_pages(_context) do
-    Enum.each([ErrorPage1, ErrorPage2, ErrorPage7], fn error_page ->
+    error_pages = [
+      ErrorPage1,
+      ErrorPage2,
+      ErrorPage7,
+      ErrorPage8,
+      ErrorPage9,
+      ErrorPage10,
+      ErrorPage11,
+      ErrorPage12
+    ]
+
+    Enum.each(error_pages, fn error_page ->
       ETS.put(ChunkRegistryStub.ets_table_name(), {:page, error_page}, [])
       ETS.put(PageDigestRegistryStub.ets_table_name(), error_page, "digest-#{error_page}")
     end)
@@ -4178,6 +4283,137 @@ defmodule Hologram.ControllerTest do
 
       refute_received {:plug_conn, :sent}
     end
+
+    test "logs the exception the error page raises in init/3, sends nothing and raises the original one" do
+      stub_page_module_resolver([], %{500 => ErrorPage8})
+
+      log =
+        capture_log(@exception_log_opts, fn ->
+          assert_error RuntimeError, "expected template error", fn ->
+            request_page(Module72, "/hologram-test-fixtures-controller-module72")
+          end
+        end)
+
+      assert String.starts_with?(
+               log,
+               "error: Hologram.ControllerTest.ErrorPage8 raised while rendering the error page for an exception:\n\n** (RuntimeError) expected error page init error\n"
+             )
+
+      assert log =~ "\n{%RuntimeError{message: \"expected error page init error\"}, [{"
+      refute_received {:plug_conn, :sent}
+    end
+
+    test "logs the exception the error page raises in its template, sends nothing and raises the original one" do
+      stub_page_module_resolver([], %{500 => ErrorPage9})
+
+      log =
+        capture_log(@exception_log_opts, fn ->
+          assert_error RuntimeError, "expected template error", fn ->
+            request_page(Module72, "/hologram-test-fixtures-controller-module72")
+          end
+        end)
+
+      assert String.starts_with?(
+               log,
+               "error: Hologram.ControllerTest.ErrorPage9 raised while rendering the error page for an exception:\n\n** (RuntimeError) expected error page template error\n"
+             )
+
+      assert log =~ "\n{%RuntimeError{message: \"expected error page template error\"}, [{"
+      refute_received {:plug_conn, :sent}
+    end
+
+    test "logs the exception raised when the error page's response can't be built, sends nothing and raises the original one" do
+      stub_page_module_resolver([], %{500 => ErrorPage12})
+
+      log =
+        capture_log(@exception_log_opts, fn ->
+          assert_error RuntimeError, "expected template error", fn ->
+            request_page(Module72, "/hologram-test-fixtures-controller-module72")
+          end
+        end)
+
+      assert String.starts_with?(
+               log,
+               "error: Hologram.ControllerTest.ErrorPage12 raised while rendering the error page for an exception:\n\n** (ArgumentError) term contains a function that is not a named function capture\n"
+             )
+
+      assert log =~
+               "\n{%ArgumentError{message: \"term contains a function that is not a named function capture\"}, [{"
+
+      refute_received {:plug_conn, :sent}
+    end
+
+    test "logs what the error page throws, sends nothing and raises the original exception" do
+      stub_page_module_resolver([], %{500 => ErrorPage10})
+
+      log =
+        capture_log(@exception_log_opts, fn ->
+          assert_error RuntimeError, "expected template error", fn ->
+            request_page(Module72, "/hologram-test-fixtures-controller-module72")
+          end
+        end)
+
+      assert String.starts_with?(
+               log,
+               "error: Hologram.ControllerTest.ErrorPage10 raised while rendering the error page for an exception:\n\n** (throw) :expected_error_page_throw\n"
+             )
+
+      assert log =~ "\n{{:nocatch, :expected_error_page_throw}, [{"
+      refute_received {:plug_conn, :sent}
+    end
+
+    test "logs what the error page exits with, sends nothing and raises the original exception" do
+      stub_page_module_resolver([], %{500 => ErrorPage11})
+
+      log =
+        capture_log(@exception_log_opts, fn ->
+          assert_error RuntimeError, "expected template error", fn ->
+            request_page(Module72, "/hologram-test-fixtures-controller-module72")
+          end
+        end)
+
+      assert String.starts_with?(
+               log,
+               "error: Hologram.ControllerTest.ErrorPage11 raised while rendering the error page for an exception:\n\n** (exit) :expected_error_page_exit\n"
+             )
+
+      assert log =~ "\n{:expected_error_page_exit, [{"
+      refute_received {:plug_conn, :sent}
+    end
+
+    test "logs the exception the error page lookup raises, sends nothing and raises the original one" do
+      stub(PageModuleResolverMock, :persistent_term_key, fn -> raise "expected lookup error" end)
+
+      log =
+        capture_log(@exception_log_opts, fn ->
+          assert_error RuntimeError, "expected template error", fn ->
+            request_page(Module72, "/hologram-test-fixtures-controller-module72")
+          end
+        end)
+
+      assert String.starts_with?(
+               log,
+               "error: Looking up the error page for an exception raised:\n\n** (RuntimeError) expected lookup error\n"
+             )
+
+      assert log =~ "\n{%RuntimeError{message: \"expected lookup error\"}, [{"
+      refute_received {:plug_conn, :sent}
+    end
+
+    test "raises the exception of an error page shown for a response, without showing another one" do
+      stub_page_module_resolver([], %{500 => ErrorPage7, :any => ErrorPage8})
+
+      log =
+        capture_log(fn ->
+          assert_error RuntimeError, "expected error page init error", fn ->
+            request_page(Module63, "/hologram-test-fixtures-controller-module63/403")
+          end
+        end)
+
+      assert log == ""
+      refute_received {:error_page_7_middleware_run, _server}
+      refute_received {:plug_conn, :sent}
+    end
   end
 
   describe "handle_page_request/5" do
@@ -6071,6 +6307,92 @@ defmodule Hologram.ControllerTest do
         request_page_data(Module72, "/hologram/page/Hologram.Test.Fixtures.Controller.Module72")
       end
 
+      refute_received {:plug_conn, :sent}
+    end
+
+    test "logs the exception the error page raises in init/3, sends nothing and raises the original one" do
+      stub_page_module_resolver([], %{500 => ErrorPage8})
+
+      log =
+        capture_log(@exception_log_opts, fn ->
+          assert_error RuntimeError, "expected template error", fn ->
+            request_page_data(
+              Module72,
+              "/hologram/page/Hologram.Test.Fixtures.Controller.Module72"
+            )
+          end
+        end)
+
+      assert String.starts_with?(
+               log,
+               "error: Hologram.ControllerTest.ErrorPage8 raised while rendering the error page for an exception:\n\n** (RuntimeError) expected error page init error\n"
+             )
+
+      assert log =~ "\n{%RuntimeError{message: \"expected error page init error\"}, [{"
+      refute_received {:plug_conn, :sent}
+    end
+
+    test "logs the exception the error page raises in its template, sends nothing and raises the original one" do
+      stub_page_module_resolver([], %{500 => ErrorPage9})
+
+      log =
+        capture_log(@exception_log_opts, fn ->
+          assert_error RuntimeError, "expected template error", fn ->
+            request_page_data(
+              Module72,
+              "/hologram/page/Hologram.Test.Fixtures.Controller.Module72"
+            )
+          end
+        end)
+
+      assert String.starts_with?(
+               log,
+               "error: Hologram.ControllerTest.ErrorPage9 raised while rendering the error page for an exception:\n\n** (RuntimeError) expected error page template error\n"
+             )
+
+      assert log =~ "\n{%RuntimeError{message: \"expected error page template error\"}, [{"
+      refute_received {:plug_conn, :sent}
+    end
+
+    test "logs the exception raised when the error page's response can't be built, sends nothing and raises the original one" do
+      stub_page_module_resolver([], %{500 => ErrorPage12})
+
+      log =
+        capture_log(@exception_log_opts, fn ->
+          assert_error RuntimeError, "expected template error", fn ->
+            request_page_data(
+              Module72,
+              "/hologram/page/Hologram.Test.Fixtures.Controller.Module72"
+            )
+          end
+        end)
+
+      assert String.starts_with?(
+               log,
+               "error: Hologram.ControllerTest.ErrorPage12 raised while rendering the error page for an exception:\n\n** (ArgumentError) term contains a function that is not a named function capture\n"
+             )
+
+      assert log =~
+               "\n{%ArgumentError{message: \"term contains a function that is not a named function capture\"}, [{"
+
+      refute_received {:plug_conn, :sent}
+    end
+
+    test "raises the exception of an error page shown for a response, without showing another one" do
+      stub_page_module_resolver([], %{500 => ErrorPage7, :any => ErrorPage8})
+
+      log =
+        capture_log(fn ->
+          assert_error RuntimeError, "expected error page init error", fn ->
+            request_page_data(
+              Module63,
+              "/hologram/page/Hologram.Test.Fixtures.Controller.Module63?status=403"
+            )
+          end
+        end)
+
+      assert log == ""
+      refute_received {:error_page_7_middleware_run, _server}
       refute_received {:plug_conn, :sent}
     end
   end

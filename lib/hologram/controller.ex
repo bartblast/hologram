@@ -664,7 +664,8 @@ defmodule Hologram.Controller do
   # Answers a page request whose run raised, threw or exited: sends the app's error page for the status
   # 500, whatever status the exception declares, and raises the exception again, so whatever logs or
   # tracks exceptions gets it. With the response sent already, nothing up the stack renders its own.
-  # Without such an error page nothing is sent, which leaves the response to whatever is up the stack.
+  # Without such an error page, or when it raises too, nothing is sent, which leaves the response to
+  # whatever is up the stack.
   #
   # The error page's run starts from the server struct the failed run started from, so nothing the
   # failed run put on its own reaches the error page or the response.
@@ -678,11 +679,8 @@ defmodule Hologram.Controller do
   defp answer_exception(server_struct, kind, reason, stacktrace, build_error_page_response) do
     terminal_server_struct = %{server_struct | status: 500}
 
-    if error_page = await_error_page(terminal_server_struct) do
-      sent_conn =
-        error_page
-        |> build_error_page_response.(terminal_server_struct)
-        |> send_built_response()
+    if built_conn = build_exception_response(terminal_server_struct, build_error_page_response) do
+      sent_conn = send_built_response(built_conn)
 
       maybe_log_exception(kind, reason, stacktrace)
 
@@ -696,7 +694,8 @@ defmodule Hologram.Controller do
   # turns what the run ended with, a rendered page or a terminal response, into the response of that
   # form. The response is built first and sent last, so an exception in the run can still be answered
   # with an error page. One in the run of an error page is not, since that would hide a broken error
-  # page, or loop.
+  # page, or loop: it is raised when the error page is shown for a response, and logged when the error
+  # page is shown for an exception, which is the one raised then.
   defp answer_page_request(
          initial_conn,
          page_module,
@@ -824,6 +823,37 @@ defmodule Hologram.Controller do
       ]
 
     Enum.filter(opts, fn {_key, value} -> value != nil end)
+  end
+
+  # The response with the error page shown for an exception, nil when there is no such error page or
+  # when it can't be built. What goes wrong here is logged rather than raised, so it doesn't take the
+  # place of the exception the error page is shown for.
+  defp build_exception_response(terminal_server_struct, build_error_page_response) do
+    if error_page = await_error_page(terminal_server_struct) do
+      try do
+        build_error_page_response.(error_page, terminal_server_struct)
+      catch
+        kind, reason ->
+          log_error_page_exception(
+            "#{inspect(error_page)} raised while rendering the error page for an exception",
+            kind,
+            reason,
+            __STACKTRACE__
+          )
+
+          nil
+      end
+    end
+  catch
+    kind, reason ->
+      log_error_page_exception(
+        "Looking up the error page for an exception raised",
+        kind,
+        reason,
+        __STACKTRACE__
+      )
+
+      nil
   end
 
   # The response to a first page load: the page's markup, or the terminal response as it stands.
@@ -1094,6 +1124,22 @@ defmodule Hologram.Controller do
       {key, :delete}, acc -> MapSet.delete(acc, key)
     end)
     |> MapSet.to_list()
+  end
+
+  defp log_error_page_exception(message, kind, reason, stacktrace) do
+    normalized_reason = Exception.normalize(kind, reason, stacktrace)
+
+    crash_reason =
+      if kind == :throw do
+        {{:nocatch, normalized_reason}, stacktrace}
+      else
+        {normalized_reason, stacktrace}
+      end
+
+    Logger.error(
+      "#{message}:\n\n" <> Exception.format(kind, normalized_reason, stacktrace),
+      crash_reason: crash_reason
+    )
   end
 
   # In dev a live reload may still be building the page's bundle: the render names the bundle, so
