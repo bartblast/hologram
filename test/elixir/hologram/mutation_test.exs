@@ -32,6 +32,8 @@ defmodule Hologram.MutationTest do
   alias Hologram.Test.Fixtures.Entity.Module53
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
   alias Hologram.Test.Fixtures.Job.Module4, as: JobModule4
+  alias Hologram.Test.Fixtures.Job.Module5, as: JobModule5
+  alias Hologram.Test.Fixtures.Job.Module7, as: JobModule7
   alias Hologram.Test.Fixtures.Mutation.Module1, as: MutationModule1
   alias Hologram.Test.Fixtures.Mutation.Module2, as: MutationModule2
   alias Hologram.Test.Fixtures.Mutation.Module3, as: MutationModule3
@@ -69,6 +71,28 @@ defmodule Hologram.MutationTest do
   # way the wire keys it. A delete touches every column, so it carries all of them.
   defp based_on(row) do
     Map.new(row.__meta__.revisions, fn {name, revision} -> {Atom.to_string(name), revision} end)
+  end
+
+  defp cancel_write(%job_type{id: id}) do
+    %{"op" => "cancel", "type" => inspect(job_type), "id" => id}
+  end
+
+  # What a cancel of the given job is answered with, as its row stands.
+  defp cancel_answer(%{__meta__: %{revisions: revisions}} = row) do
+    %{
+      "$revisions" => %{"ended_at" => revisions.ended_at, "status" => revisions.status},
+      "ended_at" => Codec.encode_wire(row.ended_at, :datetime),
+      "status" => Atom.to_string(row.status)
+    }
+  end
+
+  # A job its rules let the given user, and nobody else, read and cancel.
+  defp create_cancellable_job(user, changes \\ %{}) do
+    job = Context.with_actor(user.id, fn -> Job.create!(JobModule5) end)
+
+    if changes != %{}, do: :ok = EntityOperations.update(JobModule5, job.id, changes)
+
+    job
   end
 
   defp count_edges(entity_type, relationship, source_id, target_id) do
@@ -2727,6 +2751,196 @@ defmodule Hologram.MutationTest do
       assert reason =~ "not allowed to delete Hologram.Test.Fixtures.Job.Module4"
 
       assert EntityOperations.get(JobModule4, job.id) != nil
+    end
+
+    for status <- [:queued, :running] do
+      test "cancels a #{status} job, answering its status and when it ended" do
+        user = create_user("canceller@example.com")
+        job = create_cancellable_job(user, %{attempt: 1, status: unquote(status)})
+
+        assert {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => kept}} =
+                 run(envelope([cancel_write(job)]), server(user.id))
+
+        row = EntityOperations.get(JobModule5, job.id)
+
+        assert %{attempt: 1, ended_at: %DateTime{}, status: :cancelled} = row
+        assert dropped == %{}
+        assert kept == %{"0" => cancel_answer(row)}
+      end
+    end
+
+    for status <- [:done, :failed, :cancelled] do
+      test "leaves a #{status} job as it is, answering its status and when it ended" do
+        user = create_user("late-canceller@example.com")
+
+        job =
+          create_cancellable_job(user, %{
+            ended_at: ~U[2025-01-02 03:04:05.000000Z],
+            status: unquote(status)
+          })
+
+        row = EntityOperations.get(JobModule5, job.id)
+        batch = envelope([cancel_write(job)])
+
+        assert {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => kept}} =
+                 run(batch, server(user.id))
+
+        assert dropped == %{}
+        assert kept == %{"0" => cancel_answer(row)}
+        assert kept["0"]["status"] == unquote(to_string(status))
+
+        assert EntityOperations.get(JobModule5, job.id) == row
+        assert oplog_rows(batch["replica_id"]) == []
+      end
+    end
+
+    test "treats a cancel of a job that is not there as done" do
+      write = cancel_write(%JobModule5{id: Entity.generate_id()})
+
+      assert run(envelope([write]), server()) ==
+               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+    end
+
+    test "refuses a cancel the job's rules refuse, whatever its status, with the batch it rode in" do
+      owner = create_user("cancel-owner@example.com")
+      other_user = create_user("cancel-other@example.com")
+
+      for changes <- [%{}, %{ended_at: ~U[2025-01-02 03:04:05.000000Z], status: :done}],
+          user_id <- [other_user.id, nil] do
+        job = create_cancellable_job(owner, changes)
+        row = EntityOperations.get(JobModule5, job.id)
+        public_id = Entity.generate_id()
+
+        message = "not allowed to cancel #{inspect(JobModule5)} #{inspect(job.id)}"
+
+        assert run(envelope([public_write(public_id), cancel_write(job)]), server(user_id)) ==
+                 rejected(1, %Hologram.AccessDeniedError{message: message})
+
+        assert EntityOperations.get(JobModule5, job.id) == row
+        assert EntityOperations.get(MutationModule2, public_id) == nil
+      end
+    end
+
+    # A rule reading the status is judged on the row as it is now, so it refuses a late cancel.
+    test "refuses a late cancel by a rule that reads the status" do
+      user = create_user("status-rule-canceller@example.com")
+      job = Context.with_actor(user.id, fn -> Job.create!(JobModule7) end)
+
+      :ok = EntityOperations.update(JobModule7, job.id, %{status: :done})
+
+      assert {:ok, %{"status" => "rejected", "reason" => reason, "write" => 0}} =
+               run(envelope([cancel_write(job)]), server(user.id))
+
+      assert reason =~ "not allowed to cancel Hologram.Test.Fixtures.Job.Module7"
+
+      assert EntityOperations.get(JobModule7, job.id).status == :done
+    end
+
+    test "answers no status of a cancelled job its user may not read" do
+      user = create_user("blind-canceller@example.com")
+      job = Job.create!(JobModule7)
+
+      assert run(envelope([cancel_write(job)]), server(user.id)) ==
+               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+      assert EntityOperations.get(JobModule7, job.id).status == :cancelled
+    end
+
+    # The create's stamp can be ahead of the server's clock, and the cancel still lands on top of it.
+    test "creates and cancels a job in one batch" do
+      user = create_user("create-canceller@example.com")
+      job = %JobModule5{id: Entity.generate_id()}
+      a_minute_ahead = (System.os_time(:millisecond) + 60_000) * 1024
+
+      writes = [
+        create_write(JobModule5, job.id, %{"label" => "x"}, stamp: a_minute_ahead),
+        cancel_write(job)
+      ]
+
+      assert {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => kept}} =
+               run(envelope(writes), server(user.id))
+
+      row = EntityOperations.get(JobModule5, job.id)
+
+      assert %{ended_at: %DateTime{}, label: "x", status: :cancelled} = row
+      assert row.actor_id == user.id
+      assert row.__meta__.revisions.status > a_minute_ahead
+      assert dropped == %{}
+      assert kept == %{"1" => cancel_answer(row)}
+    end
+
+    test "answers nothing for a cancel of a job a later write of the batch deletes" do
+      user = create_user("cancel-deleter@example.com")
+      job = %JobModule7{id: Entity.generate_id()}
+
+      writes = [
+        create_write(JobModule7, job.id, %{}),
+        cancel_write(job),
+        delete_write(JobModule7, job.id)
+      ]
+
+      assert run(envelope(writes), server(user.id)) ==
+               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+      assert EntityOperations.get(JobModule7, job.id) == nil
+    end
+
+    test "treats a cancel of a job an earlier write of the batch deletes as done" do
+      user = create_user("delete-canceller@example.com")
+      job = Context.with_actor(user.id, fn -> Job.create!(JobModule7) end)
+
+      writes = [delete_write(JobModule7, job.id, stamp: stamp_above(job)), cancel_write(job)]
+
+      assert run(envelope(writes), server(user.id)) ==
+               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+      assert EntityOperations.get(JobModule7, job.id) == nil
+    end
+
+    test "cancels a job for a signed-out visitor its rules let cancel it" do
+      user = create_user("visitor-cancelled@example.com")
+      job = Context.with_actor(user.id, fn -> Job.create!(JobModule7) end)
+
+      assert {:ok, %{"status" => "confirmed", "kept" => kept}} =
+               run(envelope([cancel_write(job)]), server())
+
+      row = EntityOperations.get(JobModule7, job.id)
+
+      assert row.status == :cancelled
+      assert kept == %{"0" => cancel_answer(row)}
+    end
+
+    test "records the batch, the user and the rules on the effect of a cancel" do
+      user = create_user("recorded-canceller@example.com")
+      job = create_cancellable_job(user)
+      replica_id = Entity.generate_id()
+
+      run(envelope([cancel_write(job)], replica_id: replica_id, seq: 7), server(user.id))
+
+      assert oplog_rows(replica_id) == [
+               %{
+                 actor_id: user.id,
+                 authority: "rules",
+                 entity_id: job.id,
+                 mutation_ref: %{"replica_id" => replica_id, "seq" => 7},
+                 op: "patch_entity",
+                 type: "Hologram.Test.Fixtures.Job.Module5"
+               }
+             ]
+    end
+
+    test "answers a resent cancel from its record without cancelling again" do
+      user = create_user("cancel-resender@example.com")
+      job = create_cancellable_job(user)
+      batch = envelope([cancel_write(job)])
+
+      assert {:ok, %{"status" => "confirmed"} = answer} = run(batch, server(user.id))
+
+      # As if the job was queued again in between, so a second cancel would change it.
+      :ok = EntityOperations.update(JobModule5, job.id, %{ended_at: nil, status: :queued})
+
+      assert run(batch, server(user.id)) == {:ok, answer}
+      assert EntityOperations.get(JobModule5, job.id).status == :queued
     end
 
     test "refuses a value the declarations refuse" do

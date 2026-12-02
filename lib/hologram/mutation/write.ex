@@ -4,10 +4,10 @@ defmodule Hologram.Mutation.Write do
   # One write of a batch, as the server holds it once the envelope has been parsed: the op, the
   # entity type module, the id of the row it acts on, and what the op carries - values keyed by
   # field and decoded to the terms the model declares, the amounts to move counters by, the
-  # revisions the writer saw, and the stamp its writer authored - or, for an
-  # edge, the relationship and the row at the other end. An edge also says whether it came from the
-  # same call as the write before it: one update/1 sends its values and each of its edges as writes
-  # of their own.
+  # revisions the writer saw, and the stamp its writer authored - or, for an edge, the relationship
+  # and the row at the other end. A cancel of a job carries nothing more than the row. An edge also
+  # says whether it came from the same call as the write before it: one update/1 sends its values
+  # and each of its edges as writes of their own.
   #
   # Every field is already checked against THIS build's model by the time one of these exists, so
   # what reads it does not check again.
@@ -34,7 +34,8 @@ defmodule Hologram.Mutation.Write do
           deltas: %{atom => integer},
           entity_type: module | nil,
           id: String.t() | nil,
-          op: :create | :update | :delete | :add_relationship | :delete_relationship | nil,
+          op:
+            :create | :update | :delete | :cancel | :add_relationship | :delete_relationship | nil,
           relationship: atom | nil,
           same_call: boolean,
           stamp: pos_integer | nil,
@@ -58,7 +59,7 @@ defmodule Hologram.Mutation.Write do
 
   A create builds a struct the way `Entity.new/2` does - the given id and values, with the declared
   defaults filled - and every other op names the row by id and records what it does on the struct's
-  metadata, the way the pure stages record it.
+  metadata, the way the pure stages record it. A cancel has nothing to record.
 
   The attribute fields of a non-create op's struct are the type's declared defaults and describe
   nothing: a write against an existing row carries what it changes, not a picture of the row, and
@@ -120,6 +121,10 @@ defmodule Hologram.Mutation.Write do
     metadata = %Metadata{claim: :client, revisions: write.based_on, stamp: write.stamp}
 
     struct!(write.entity_type, id: write.id, __meta__: metadata)
+  end
+
+  def to_entity(%__MODULE__{op: :cancel} = write) do
+    struct!(write.entity_type, id: write.id, __meta__: %Metadata{claim: :client})
   end
 
   def to_entity(write) do

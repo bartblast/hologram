@@ -414,6 +414,25 @@ defmodule Hologram.Mutation.TranslationTest do
     assert leads == %{}
   end
 
+  test "renames the type of a cancel" do
+    cancel = %{"op" => "cancel", "type" => @old_task_label, "id" => "1"}
+
+    assert {:ok, %{"writes" => [translated]}, %{positions: [0]}} =
+             translate(batch([cancel]), steps([@rename_old_task]))
+
+    assert translated == %{cancel | "type" => "Hologram.Test.Fixtures.Policy.NewTask"}
+  end
+
+  test "drops a cancel of a deleted type" do
+    op = %{op: :delete_entity, entity: @old_task}
+    cancel = %{"op" => "cancel", "type" => @old_task_label, "id" => "1"}
+
+    assert {:ok, %{"writes" => [_update]}, %{left_out: left_out, positions: [1]}} =
+             translate(batch([cancel, update(%{"stage" => "x"})]), steps([op]))
+
+    assert left_out == %{}
+  end
+
   test "drops a delete of a deleted type and refuses any other write of it" do
     op = %{op: :delete_entity, entity: @old_task}
     delete = %{"op" => "delete", "type" => @old_task_label, "id" => "1", "stamp" => 5}

@@ -113,6 +113,7 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_job_module4",
                "test_fixtures_job_module5",
                "test_fixtures_job_module6",
+               "test_fixtures_job_module7",
                "test_fixtures_mix_tasks_compile_hologram_module12",
                "test_fixtures_mutation_module1",
                "test_fixtures_mutation_module2",
@@ -708,6 +709,7 @@ defmodule Hologram.DB.IntrospectionTest do
                  "Hologram.Test.Fixtures.Job.Module4",
                  "Hologram.Test.Fixtures.Job.Module5",
                  "Hologram.Test.Fixtures.Job.Module6",
+                 "Hologram.Test.Fixtures.Job.Module7",
                  "Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module12",
                  "Hologram.Test.Fixtures.Mutation.Module1",
                  "Hologram.Test.Fixtures.Mutation.Module2",
@@ -901,6 +903,14 @@ defmodule Hologram.DB.IntrospectionTest do
                ],
                "test_fixtures_job_module6_actor_kind_$enum" => ["user", "visitor", "server"],
                "test_fixtures_job_module6_status_$enum" => [
+                 "queued",
+                 "running",
+                 "done",
+                 "failed",
+                 "cancelled"
+               ],
+               "test_fixtures_job_module7_actor_kind_$enum" => ["user", "visitor", "server"],
+               "test_fixtures_job_module7_status_$enum" => [
                  "queued",
                  "running",
                  "done",

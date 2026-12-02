@@ -3,7 +3,8 @@ defmodule Hologram.Mutation.Translation.BatchRows do
 
   # The rows a batch writes, as its writes spell them at one step of the walk, each by the lives the
   # batch gives it: one begins with the create making the row, or with the first write of a row at
-  # rest, and ends with the delete taking it. A row made again under its id begins another.
+  # rest, and ends with the delete taking it. A row made again under its id begins another. A cancel
+  # of a job is left out of them.
 
   # A write of a row, the index it had in the batch as it arrived, and the fields it has whose values
   # can't be known.
@@ -69,6 +70,11 @@ defmodule Hologram.Mutation.Translation.BatchRows do
   end
 
   defp untouched, do: %{base: :rest, changes: [], gone: false}
+
+  # A cancel carries no value, and one of a row gone already is applied as nothing, so it is no change
+  # of a life and begins none. A fill reading the status or the end time of a job the batch cancels
+  # therefore gets them as they were before the cancel.
+  defp put_change(lives, "cancel", _change), do: lives
 
   defp put_change(lives, "create", change) do
     [%{base: :created, changes: [change], gone: false} | lives]

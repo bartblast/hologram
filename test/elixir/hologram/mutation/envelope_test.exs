@@ -34,6 +34,10 @@ defmodule Hologram.Mutation.EnvelopeTest do
     }
   end
 
+  defp cancel(entity_type, id \\ @id) do
+    %{"op" => "cancel", "type" => inspect(entity_type), "id" => id}
+  end
+
   defp create(entity_type, data, opts \\ []) do
     %{
       "op" => "create",
@@ -165,6 +169,61 @@ defmodule Hologram.Mutation.EnvelopeTest do
                stamp: 5,
                target_id: nil
              }
+    end
+
+    test "parses a cancel of a job into a write" do
+      assert {:ok, %Envelope{writes: [write]}} = parse(raw([cancel(JobModule1)]))
+
+      assert write == %Write{entity_type: JobModule1, id: @id, op: :cancel}
+    end
+
+    test "reads empty parts of a cancel as none" do
+      entry =
+        JobModule1
+        |> cancel()
+        |> Map.merge(%{
+          "based_on" => %{},
+          "claim" => nil,
+          "data" => %{},
+          "deltas" => %{},
+          "stamp" => nil,
+          "was" => %{}
+        })
+
+      assert {:ok, %Envelope{writes: [%Write{op: :cancel}]}} = parse(raw([entry]))
+    end
+
+    test "refuses a cancel of a type that isn't a job" do
+      for entity_type <- [Module2, RoleGrant] do
+        assert parse(raw([cancel(entity_type)])) ==
+                 {:error,
+                  "write 0: #{inspect(entity_type)} is not a job type - only a job can be cancelled"}
+      end
+    end
+
+    test "refuses a cancel carrying values, amounts, revisions or a stamp" do
+      cases = [
+        {"based_on", %{"status" => 1}, "a cancel carries no based_on"},
+        {"based_on", "nope", "a cancel carries no based_on"},
+        {"data", %{"status" => "cancelled"}, "a cancel carries no data"},
+        {"deltas", %{"attempt" => 1}, "only an update carries deltas"},
+        {"stamp", 5, "a cancel carries no stamp"},
+        {"was", %{"actor_id" => nil}, "only an update carries was"}
+      ]
+
+      for {key, value, message} <- cases do
+        entry =
+          JobModule1
+          |> cancel()
+          |> Map.put(key, value)
+
+        assert parse(raw([entry])) == {:error, "write 0: #{message}"}
+      end
+    end
+
+    test "answers a cancel's id that is text but no entity id as a refused value" do
+      assert {:refused, %Envelope{writes: []}, 0, %{id: [{:type, :id}]}} =
+               parse(raw([cancel(JobModule1, "nope")]))
     end
 
     test "reads a missing based_on as no revisions" do
@@ -306,9 +365,11 @@ defmodule Hologram.Mutation.EnvelopeTest do
         {[update, same_call(update)], not_an_edge},
         {[update, same_call(created)], not_an_edge},
         {[update, same_call(deleted)], not_an_edge},
+        {[update, same_call(cancel(JobModule1))], not_an_edge},
         {[same_call(edge)], no_row_write},
         {[created, same_call(edge)], no_row_write},
         {[deleted, same_call(edge)], no_row_write},
+        {[cancel(JobModule1), same_call(edge)], no_row_write},
         {[update(Module16, %{"name" => "x"}, id: @target_id), same_call(edge)], no_row_write},
         {[update(Module2, %{"c" => "x"}), same_call(edge)], no_row_write}
       ]
@@ -481,7 +542,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
 
       assert parse(raw([entry])) ==
                {:error,
-                "write 0: op must be one of create, update, delete, add_relationship, " <>
+                "write 0: op must be one of create, update, delete, cancel, add_relationship, " <>
                   "delete_relationship"}
     end
 
@@ -1079,6 +1140,7 @@ defmodule Hologram.Mutation.EnvelopeTest do
         create(PolicyModule2, %{"public" => true}),
         update(PolicyModule2, %{"public" => true}),
         delete(PolicyModule2),
+        cancel(JobModule1),
         edge("add_relationship", Module16, "secrets"),
         edge("delete_relationship", Module16, "secrets"),
         create(RoleGrant, grant_data()),

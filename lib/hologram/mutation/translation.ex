@@ -27,6 +27,9 @@ defmodule Hologram.Mutation.Translation do
   alias Hologram.Mutation.Translation.Cast
   alias Hologram.Mutation.Translation.Fill
 
+  # The ops of a write that is dropped when what it acts on is gone.
+  @dropped_ops ["cancel", "delete"]
+
   @edge_ops ["add_relationship", "delete_relationship"]
 
   # The ops besides change_attribute and change_relationship whose backfill or declared default can
@@ -72,12 +75,12 @@ defmodule Hologram.Mutation.Translation do
     reference to under its field when the relationship was widened before. A nil a create sent is
     not one
 
-  A write left with nothing to write is dropped, and so is a delete of a type deleted since, or a
-  revocation of a role deleted since. Any other write of a deleted type, or grant of a deleted
-  role, answers `{:rejected, index, reason}`, the index the write's call started at in the batch
-  as it arrived, and so does a write whose value of an attribute retyped since can't be cast to the
-  type, or that moves a counter no longer an integer, with its violations as the reason, under the
-  field's name as the write spelled it.
+  A write left with nothing to write is dropped, and so is a delete or a cancel of a type deleted
+  since, or a revocation of a role deleted since. Any other write of a deleted type, or grant of a
+  deleted role, answers `{:rejected, index, reason}`, the index the write's call started at in the
+  batch as it arrived, and so does a write whose value of an attribute retyped since can't be cast
+  to the type, or that moves a counter no longer an integer, with its violations as the reason,
+  under the field's name as the write spelled it.
 
   A to-one widened to a to-many since is set through a link: a create or an update setting it
   becomes the write and the link, at the same index, or the link alone when an update carried
@@ -695,10 +698,10 @@ defmodule Hologram.Mutation.Translation do
 
   defp same_call?(_entry), do: false
 
-  # The writes the given function names a reason for are taken out of the batch: a delete or a
-  # revocation of what is gone has nothing left to take, and is dropped, and any other refuses the
-  # batch. The walk goes on, so the refusal named is that of the first write the batch sent, as
-  # the parse names the first write it refuses, whichever step it is refused at.
+  # The writes the given function names a reason for are taken out of the batch: a delete, a
+  # revocation or a cancel of what is gone has nothing left to act on, and is dropped, and any other
+  # refuses the batch. The walk goes on, so the refusal named is that of the first write the batch
+  # sent, as the parse names the first write it refuses, whichever step it is refused at.
   defp remove_writes(walked, reason_of) do
     reason_of = fn entry -> if is_map(entry), do: reason_of.(entry) end
 
@@ -706,7 +709,7 @@ defmodule Hologram.Mutation.Translation do
       Enum.find_value(walked.writes, fn {entry, index} ->
         reason = reason_of.(entry)
 
-        if reason != nil and entry["op"] != "delete", do: {index, reason}
+        if reason != nil and entry["op"] not in @dropped_ops, do: {index, reason}
       end)
 
     %{

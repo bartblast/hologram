@@ -54,6 +54,22 @@ defmodule Hologram.Mutation.Translation.BatchRowsTest do
              }
     end
 
+    test "leaves a cancel out of the row's writes" do
+      create = write("create", "1")
+      cancel = write("cancel", "1")
+      delete = write("delete", "1")
+
+      assert last(rows([cancel]), "A", "1") == @untouched
+
+      assert last(rows([create, cancel]), "A", "1") == %{
+               base: :created,
+               changes: [change(create, 0)],
+               gone: false
+             }
+
+      assert last(rows([delete, cancel]), "A", "1") == %{@untouched | gone: true}
+    end
+
     test "returns an untouched row for one the batch doesn't write" do
       assert last(rows([write("create", "1")]), "B", "1") == @untouched
       assert last(rows([write("create", "1")]), "A", "2") == @untouched

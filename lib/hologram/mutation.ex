@@ -267,9 +267,10 @@ defmodule Hologram.Mutation do
   end
 
   # Each clause answers what the write LOST - nothing, or the values a newer edit kept it from
-  # setting - and what of the row to answer in their place: nothing, the columns it lost, or the
-  # whole row. The answer itself is read off the row once the batch is done, for a user who may
-  # read it (readable_kept/2). A refusal never returns from here: it rolls the whole batch back.
+  # setting - and what of the row to answer in their place: nothing, the columns it lost, the ones a
+  # cancel is about, or the whole row. The answer itself is read off the row once the batch is done,
+  # for a user who may read it (readable_kept/2). A refusal never returns from here: it rolls the
+  # whole batch back.
   #
   # A grant is not the writer's to evaluate: it goes to the grant verb's own rules, under the
   # session's actor, and a denial there is the same rejection any denied write answers with. A
@@ -372,6 +373,18 @@ defmodule Hologram.Mutation do
 
         apply_delete(write, row, index)
     end
+  end
+
+  # A cancel sets nothing of its sender's, so there is nothing to merge. The writer locks the row,
+  # judges the cancel by the rules, and leaves a job that has ended as it is. Either way the answer is
+  # the status and when the job ended, as the browser knows neither.
+  defp apply_write(%Write{op: :cancel} = write, _followers, _index, _created_rows) do
+    :ok =
+      write
+      |> Write.to_entity()
+      |> Writer.cancel()
+
+    {%{}, {:columns, [:ended_at, :status]}}
   end
 
   # An edge leading its call carries the call's other edges with it, so they are judged together
@@ -581,11 +594,11 @@ defmodule Hologram.Mutation do
     end
   end
 
-  # A row a later write of the batch took away. A delete of it answers as one that won, which is
-  # what the batch leaves, and so does an update: the browser applies the delete after it. A
-  # repeated grant is withheld: answered with nothing, the browser would file the grant, and only a
-  # write of its own taking the row away would remove it again, which a row gone another way never
-  # gets.
+  # A row a later write of the batch took away, or one a cancel didn't find. A delete of it answers
+  # as one that won, which is what the batch leaves, and so does an update: the browser applies the
+  # delete after it. A cancel has no columns to answer with. A repeated grant is withheld: answered
+  # with nothing, the browser would file the grant, and only a write of its own taking the row away
+  # would remove it again, which a row gone another way never gets.
   defp gone_entry(%Write{op: :create}, :row), do: %{"$withheld" => true}
 
   defp gone_entry(_write, _spec), do: nil
@@ -639,8 +652,10 @@ defmodule Hologram.Mutation do
   # the value the row held before either writer touched it. Naming the winner is what lets it move
   # straight from what it wrote to what stands, with nothing in between.
   #
-  # Server-only columns cannot appear here: a client cannot write one, so none can lose - and
-  # WireData would drop it in any case.
+  # A cancel is answered the same way, with what it set or with what the job had ended as.
+  #
+  # Server-only columns cannot appear here: a client cannot write one, so none can lose, and neither
+  # column a cancel answers is one - and WireData would drop it in any case.
   defp kept_values(%entity_type{} = row, names) do
     values =
       row
@@ -881,7 +896,8 @@ defmodule Hologram.Mutation do
 
   # Only an answer that can carry a row names the log. A row it carries is numbered by the log: one
   # the batch reads as it runs, or a grant a replay reads again (see current_answer/3). The columns
-  # of an update carry no numbers, and the browser takes none from the row a delete is answered with.
+  # of an update or a cancel carry no numbers, and the browser takes none from the row a delete is
+  # answered with.
   defp put_log_id({:ok, %{"status" => "confirmed"} = answer} = result) do
     case FinalSeq.log_id() do
       nil -> result
@@ -935,7 +951,8 @@ defmodule Hologram.Mutation do
   # leaves it, which the batch's own writes can change: a winning column of the same write, a later
   # write of the batch or a later delete of the row. Read off the row then, so a value that stood
   # only while the row was hidden never comes back either. Read where each row is still locked by
-  # its write, so what the answer says is what the batch commits.
+  # its write, so what the answer says is what the batch commits. Only a cancel that found no row
+  # holds no lock: a job created under that id in between is answered as it stands.
   defp readable_kept(specs, writes) do
     actor_id = Context.actor_user_id()
 
