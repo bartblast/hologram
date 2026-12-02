@@ -471,7 +471,7 @@ defmodule Hologram.Migration.Value.CheckTest do
 
     @prefix "the backfill of :link on MyApp.Task (line 7) "
 
-    @required_pairs [street: {:name, [:title]}, keeper: {:name, [:reviewer_id]}]
+    @required_pairs [street: {:name, [:title]}, keeper_id: {:name, [:reviewer_id]}]
 
     defp create(pairs), do: %Value{term: {:create, pairs}}
 
@@ -566,12 +566,24 @@ defmodule Hologram.Migration.Value.CheckTest do
       assert create_refusal(create_op([{:nope, {:value, 1}} | @required_pairs])) ==
                @prefix <>
                  "gives nope: in its create, which MyApp.Address can't be given at this op - " <>
-                 "it takes: city, keeper, label, listed, street"
+                 "it takes: city, keeper, keeper_id, label, listed, street"
     end
 
-    test "refuses a to-one's column" do
-      assert create_refusal(create_op([{:keeper_id, {:name, [:reviewer_id]}} | @required_pairs])) =~
-               "gives keeper_id: in its create, which MyApp.Address can't be given"
+    test "takes a required to-one by its own name" do
+      pairs = [street: {:name, [:title]}, keeper: {:name, [:reviewer]}]
+
+      assert validate_ops!([create_op(pairs)], @create_model) == :ok
+    end
+
+    test "refuses a to-one given by both its keys" do
+      pairs = [{:keeper, {:name, [:reviewer]}} | @required_pairs]
+
+      for pairs <- [pairs, Enum.reverse(pairs)] do
+        assert create_refusal(create_op(pairs)) ==
+                 @prefix <>
+                   "gives keeper: and keeper_id: in its create, which are one to-one of " <>
+                   "MyApp.Address - give one of them"
+      end
     end
 
     test "refuses a system attribute" do
@@ -584,6 +596,11 @@ defmodule Hologram.Migration.Value.CheckTest do
                @prefix <> "gives tasks: in its create, a to-many of MyApp.Address"
     end
 
+    test "refuses a to-many's name with _id as an unknown key" do
+      assert create_refusal(create_op([{:tasks_id, {:name, [:id]}} | @required_pairs])) =~
+               @prefix <> "gives tasks_id: in its create, which MyApp.Address can't be given"
+    end
+
     test "refuses a key that is both a field and a relationship" do
       model =
         update_in(
@@ -591,8 +608,37 @@ defmodule Hologram.Migration.Value.CheckTest do
           &[{:keeper, :string, [optional: true]} | &1]
         )
 
-      assert create_refusal(create_op(@required_pairs), model) =~
+      pairs = [street: {:name, [:title]}, keeper: {:name, [:reviewer]}]
+
+      assert create_refusal(create_op(pairs), model) =~
                "gives keeper: in its create, which is both a relationship and a field"
+    end
+
+    test "refuses the reference of a to-one sharing its name with a field" do
+      model =
+        update_in(
+          @create_model.entities[MyApp.Address].attributes,
+          &[{:keeper, :string, [optional: true]} | &1]
+        )
+
+      assert create_refusal(create_op(@required_pairs), model) ==
+               @prefix <>
+                 "gives keeper_id: in its create, the reference of keeper, which is both a " <>
+                 "relationship and a field of MyApp.Address at this op - rename one of them in " <>
+                 "an op above the backfill"
+    end
+
+    test "refuses a key that is both a to-one's reference and something else" do
+      for {list_key, member} <- [
+            {:attributes, {:keeper_id, :string, [optional: true]}},
+            {:relationships, {:keeper_id, MyApp.User, [optional: true]}},
+            {:relationships, {:keeper_id, [MyApp.User], []}}
+          ] do
+        model = update_in(@create_model.entities[MyApp.Address][list_key], &[member | &1])
+
+        assert create_refusal(create_op(@required_pairs), model) =~
+                 "gives keeper_id: in its create, which is both a relationship and a field"
+      end
     end
 
     test "refuses to leave out required members with no default" do

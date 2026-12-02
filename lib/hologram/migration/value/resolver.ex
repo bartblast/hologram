@@ -60,6 +60,29 @@ defmodule Hologram.Migration.Value.Resolver do
   @max_float_integer trunc(:math.pow(2, 1023) * (2 - :math.pow(2, -52)))
 
   @doc """
+  Returns what the given key of a create names on its target, which has the given model entry, with
+  the member it gives: an attribute, a to-one by its own name, which takes an entity, or a to-one by
+  its reference, which takes an id. Returns :to_many for a to-many's name, and :unknown for a key
+  naming nothing there.
+
+  Returns :ambiguous with the name to blame for a key naming more than one thing there, and for the
+  reference of a to-one sharing its own name with an attribute, since a resolved create has its
+  members by that name.
+  """
+  @spec create_key(%{atom => any}, atom) ::
+          {:attribute | :entity | :reference, tuple} | {:ambiguous, atom} | :to_many | :unknown
+  def create_key(entry, key) do
+    case {attribute(entry, key), relationship(entry, key), referencing_to_one(entry, key)} do
+      {nil, nil, nil} -> :unknown
+      {nil, {_name, [_target], _opts}, nil} -> :to_many
+      {attribute, nil, nil} -> {:attribute, attribute}
+      {nil, to_one, nil} -> {:entity, to_one}
+      {nil, nil, to_one} -> reference_key_member(entry, to_one)
+      _several -> {:ambiguous, key}
+    end
+  end
+
+  @doc """
   Returns what the members of the given target type that the given resolved create backfill leaves
   out hold in the rows it makes: each declared default as a resolved value, by member name. The
   model and the op's target are the ones `resolve!/4` takes.
@@ -100,7 +123,9 @@ defmodule Hologram.Migration.Value.Resolver do
   to-many, a value that doesn't fit its type, and a result of another type than the member's.
 
   Each value of a create backfill resolves the same way for the member of the to-one's target it
-  goes into, which Hologram.Migration.Value.Check has found to be one the target can take.
+  goes into, which Hologram.Migration.Value.Check has found to be one the target can take. There a
+  to-one takes an entity under its own name and an id under its reference, and the resolved pair has
+  the to-one's own name either way.
   """
   @spec resolve!(Value.t(), %{atom => any}, module, target) :: %{term: resolved, type: type}
   def resolve!(%Value{term: term} = value, model, entity_type, target) do
@@ -258,19 +283,6 @@ defmodule Hologram.Migration.Value.Resolver do
     }
   end
 
-  # The member of a create's target the given key names, as resolve!/4 takes the one it fills.
-  defp create_target(name, target_type, context) do
-    entry = Map.fetch!(context.model.entities, target_type)
-
-    case {attribute(entry, name), relationship(entry, name)} do
-      {{_name, type, opts}, nil} ->
-        %{kind: :attribute, line: context.line, name: name, opts: opts, type: type}
-
-      {nil, {_name, type, _opts}} ->
-        %{kind: :relationship, line: context.line, name: name, type: type}
-    end
-  end
-
   # A row holds its related data under the relationship's name, so a field of that name would be
   # read as the related row. The model allows the pair mid-history, while a field is being
   # converted into a relationship.
@@ -283,6 +295,10 @@ defmodule Hologram.Migration.Value.Resolver do
       )
     end
   end
+
+  defp created_type(:attribute, member, owner), do: attribute_type(member, owner)
+
+  defp created_type(_kind, {_name, target, _opts}, _owner), do: {:reference, target}
 
   defp entry!(owner, context) do
     case context.model.entities do
@@ -405,6 +421,24 @@ defmodule Hologram.Migration.Value.Resolver do
     end
   end
 
+  # The to-one the given path ends in, as the type it's read on and the type it points at, or nil
+  # for a path ending in anything else.
+  defp path_to_one!(path, context) do
+    name = List.last(path)
+    owner = path_owner!(context.entity, path, Map.put(context, :path_head, hd(path)))
+    entry = entry!(owner, context)
+
+    case relationship(entry, name) do
+      {^name, type, _opts} when not is_list(type) ->
+        check_unambiguous!(name, owner, entry, "reads", context)
+
+        {owner, type}
+
+      _other_member ->
+        nil
+    end
+  end
+
   # A path's first name, read on the row itself. A later hop can carry the same name on another
   # type.
   defp own_field?(hop, owner, context) do
@@ -452,17 +486,27 @@ defmodule Hologram.Migration.Value.Resolver do
     :"#{name}_id"
   end
 
+  defp reference_key_member(entry, {name, _target, _opts} = to_one) do
+    if attribute(entry, name), do: {:ambiguous, name}, else: {:reference, to_one}
+  end
+
   defp reference_target(entry, name) do
+    case referencing_to_one(entry, name) do
+      {_name, target, _opts} -> target
+      nil -> nil
+    end
+  end
+
+  # The to-one whose reference has the given name.
+  defp referencing_to_one(entry, name) do
     text = Atom.to_string(name)
 
     if String.ends_with?(text, "_id") do
       relationship_name = String.replace_suffix(text, "_id", "")
 
-      entry.relationships
-      |> Enum.find(fn {candidate, _type, _opts} ->
-        Atom.to_string(candidate) == relationship_name
+      Enum.find(entry.relationships, fn {candidate, type, _opts} ->
+        not is_list(type) and Atom.to_string(candidate) == relationship_name
       end)
-      |> to_one_target()
     end
   end
 
@@ -472,6 +516,32 @@ defmodule Hologram.Migration.Value.Resolver do
       message:
         "the backfill of #{inspect(context.member)} on #{inspect(context.entity)} " <>
           "(line #{context.line})#{context[:part]} #{message}"
+  end
+
+  @spec refuse_entity_type!(list(atom), {module, module}, String.t(), %{atom => any}) :: no_return
+  defp refuse_entity_type!(path, {owner, type}, expected, context) do
+    refuse!(
+      context,
+      "reads #{inspect(List.last(path))} of #{inspect(owner)}, a #{inspect(type)}, where " <>
+        "#{expected} goes"
+    )
+  end
+
+  # A field given under a to-one's own name. The other spelling is shown only when it would take
+  # the field.
+  @spec refuse_field_entity!(list(atom), type, tuple, %{atom => any}) :: no_return
+  defp refuse_field_entity!(path, type, {key, target, _opts}, context) do
+    owner = path_owner!(context.entity, path, context)
+    reading = "reads #{inspect(List.last(path))} of #{inspect(owner)}"
+
+    if type == {:reference, target} do
+      refuse!(
+        context,
+        "#{reading}, an id, where an entity goes - write #{spell_pair(reference_key(key), path)}"
+      )
+    else
+      refuse!(context, "#{reading}, #{spell_field_type(type)}, where a #{inspect(target)} goes")
+    end
   end
 
   @spec refuse_hop!(atom, list(atom), module, %{atom => any}, :set | :value, %{atom => any}) ::
@@ -545,6 +615,54 @@ defmodule Hologram.Migration.Value.Resolver do
     end
   end
 
+  defp resolve_created(:entity, {:name, path} = term, member, expected, context) do
+    case path_to_one!(path, context) do
+      nil ->
+        {_resolved, type} = resolve_term(term, expected, context)
+        refuse_field_entity!(path, type, member, context)
+
+      to_one ->
+        resolve_entity(path, to_one, expected, context)
+    end
+  end
+
+  # A pinned id is a constant by now, so how it was written is gone.
+  defp resolve_created(:entity, _term, {name, _target, _opts}, _expected, context) do
+    refuse!(
+      context,
+      "takes an entity, which is a to-one or a path ending in one - an id goes under " <>
+        "#{reference_key(name)}:"
+    )
+  end
+
+  defp resolve_created(:reference, {:name, path} = term, {name, target, _opts}, expected, context) do
+    case path_to_one!(path, context) do
+      nil ->
+        resolve_term(term, expected, context)
+
+      {owner, ^target} ->
+        refuse!(
+          context,
+          "reads #{inspect(List.last(path))} of #{inspect(owner)}, an entity, where an id goes - " <>
+            "write #{spell_pair(name, path)}"
+        )
+
+      to_one ->
+        refuse_entity_type!(path, to_one, spell_type(expected), context)
+    end
+  end
+
+  defp resolve_created(_kind, term, _member, expected, context) do
+    resolve_term(term, expected, context)
+  end
+
+  # What a row stores of an entity is its id, so it's read by its reference from here on.
+  defp resolve_entity(path, {_owner, type} = to_one, {:reference, target} = expected, context) do
+    if type != target, do: refuse_entity_type!(path, to_one, "a #{inspect(target)}", context)
+
+    {{:name, List.replace_at(path, -1, reference_key(List.last(path))), expected}, expected}
+  end
+
   defp resolve_position!(n, context) do
     max_position = Value.max_position()
 
@@ -598,19 +716,21 @@ defmodule Hologram.Migration.Value.Resolver do
 
   defp resolve_term({:create, pairs}, {:reference, target_type} = expected, context) do
     resolved =
-      Enum.map(pairs, fn {name, term} ->
-        member_context = Map.put(context, :part, ", in #{name}: of its create,")
+      Enum.map(pairs, fn {key, term} ->
+        member_context = Map.put(context, :part, ", in #{key}: of its create,")
 
-        member_type =
-          name
-          |> create_target(target_type, context)
-          |> target_type(target_type)
+        {kind, member} =
+          context.model.entities
+          |> Map.fetch!(target_type)
+          |> create_key(key)
 
-        {resolved_term, type} = resolve_term(term, member_type, member_context)
+        member_type = created_type(kind, member, target_type)
+
+        {resolved_term, type} = resolve_created(kind, term, member, member_type, member_context)
 
         check_fits!(type, member_type, member_context)
 
-        {name, %{term: resolved_term, type: type}}
+        {elem(member, 0), %{term: resolved_term, type: type}}
       end)
 
     {{:create, resolved}, expected}
@@ -721,29 +841,11 @@ defmodule Hologram.Migration.Value.Resolver do
     {{:most_common, resolved_set, attribute, type, ranks(type)}, type}
   end
 
-  # A to-one takes an entity as its whole value. Its id is what the row stores, so it's read by its
-  # reference from here on.
-  defp resolve_whole({:name, path} = term, expected, %{kind: :relationship} = target, context) do
-    name = List.last(path)
-    owner = path_owner!(context.entity, path, Map.put(context, :path_head, hd(path)))
-    entry = entry!(owner, context)
-
-    case relationship(entry, name) do
-      {^name, type, _opts} when not is_list(type) ->
-        check_unambiguous!(name, owner, entry, "reads", context)
-
-        if type != target.type do
-          refuse!(
-            context,
-            "reads #{inspect(name)} of #{inspect(owner)}, a #{inspect(type)}, where a " <>
-              "#{inspect(target.type)} goes"
-          )
-        end
-
-        {{:name, List.replace_at(path, -1, reference_key(name)), expected}, expected}
-
-      _other_member ->
-        resolve_term(term, expected, context)
+  # A to-one takes an entity as its whole value.
+  defp resolve_whole({:name, path} = term, expected, %{kind: :relationship}, context) do
+    case path_to_one!(path, context) do
+      nil -> resolve_term(term, expected, context)
+      to_one -> resolve_entity(path, to_one, expected, context)
     end
   end
 
@@ -799,6 +901,20 @@ defmodule Hologram.Migration.Value.Resolver do
     end
   end
 
+  defp spell_field_type({:enum, _owner, _name, _values}), do: "an enum"
+
+  defp spell_field_type({:reference, target}), do: "a reference to #{inspect(target)}"
+
+  defp spell_field_type(type) when type in [:id, :integer], do: "an #{type}"
+
+  defp spell_field_type(type), do: "a #{type}"
+
+  # A pair of a create as the migration writes it.
+  defp spell_pair(key, path) do
+    "#{Macro.inspect_atom(:key, key)} " <>
+      Enum.map_join(path, ".", &Macro.inspect_atom(:remote_call, &1))
+  end
+
   defp spell_type({:enum, owner, name, _values}) do
     "the enum #{inspect(name)} of #{inspect(owner)}"
   end
@@ -837,10 +953,6 @@ defmodule Hologram.Migration.Value.Resolver do
 
     type in @time_types
   end
-
-  defp to_one_target({_name, target, _opts}) when not is_list(target), do: target
-
-  defp to_one_target(_relationship), do: nil
 
   defp validate_args!(args, context) do
     entry = entry!(context.entity, context)

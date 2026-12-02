@@ -180,9 +180,19 @@ defmodule Hologram.Migration do
         delete_attribute :city
       end
 
-  Each key is an attribute or a to-one of the target, named as it's declared (`owner:`, not
-  `owner_id:`). Each value is a constant or an expression read on the row being moved, in the words
-  above. Two rows holding the same values get a row each.
+  Each key is an attribute or a to-one of the target. Each value is a constant or an expression read
+  on the row being moved, in the words above. Two rows holding the same values get a row each.
+
+  A to-one goes under its own name with an entity, or under `<name>_id` with an id:
+
+      create(street: street, owner: creator)
+      create(street: street, owner: trip.owner)
+      create(street: street, owner_id: creator_id)
+      create(street: street, owner_id: ^@admin_id)
+      create(street: street, owner_id: coalesce(creator_id, ^@admin_id))
+
+  The entity is a to-one or a path ending in one, and the id can be any expression giving one. Giving
+  both `owner:` and `owner_id:` is refused.
 
     * `create` is the whole backfill, written bare. It can't be part of another value, sit in a
       `fn`, or take a `Type |> filter(...)` query, which needs a `fn`
@@ -199,7 +209,7 @@ defmodule Hologram.Migration do
 
   A required to-one makes a row for every row it fills. An optional one makes none where every given
   value is nil, and the reference stays nil there. Declared defaults don't count as given.
-  Giving a value that's never nil makes a row every time, like the `id` in `trip: id` below.
+  Giving a value that's never nil makes a row every time, like the `id` in `trip_id: id` below.
 
   The rows made are new ones, as if server code with no signed-in user ran `DB.create!` for each.
   Each has its own id, serial and field revisions, and its times are when the migration ran. None of
@@ -228,7 +238,7 @@ defmodule Hologram.Migration do
       modify_entity Offgrid.Trip do
         add_relationship :tmp_address, Offgrid.Address,
           optional: true,
-          backfill: create(street: street, city: city, trip: id)
+          backfill: create(street: street, city: city, trip_id: id)
 
         delete_relationship :tmp_address
         delete_attribute :street

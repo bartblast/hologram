@@ -774,10 +774,20 @@ defmodule Hologram.Migration.Generator do
     end)
   end
 
+  # Only a link back to the row reads its id, and an id goes under the to-one's reference. The name
+  # is one the app declares, so it's bounded by the code.
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp move_key(name, :id) do
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+    :"#{name}_id"
+  end
+
+  defp move_key(name, _field), do: name
+
   defp move_value({:create, pairs}) do
     args =
       Enum.map_join(pairs, ", ", fn {name, field} ->
-        "#{Macro.inspect_atom(:key, name)} #{field}"
+        "#{Macro.inspect_atom(:key, move_key(name, field))} #{field}"
       end)
 
     "create(#{args})"

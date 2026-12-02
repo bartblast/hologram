@@ -819,7 +819,7 @@ defmodule Hologram.Migration.GeneratorTest do
            [
              {move,
               "add_relationship :tmp_address, MyApp.Address, optional: true, " <>
-                "backfill: create(city: city, street: street, trip: id)\n" <>
+                "backfill: create(city: city, street: street, trip_id: id)\n" <>
                 "    delete_relationship :tmp_address\n"}
            ]},
           {"a merge", "merge", [create_address, link_trip],
@@ -852,7 +852,7 @@ defmodule Hologram.Migration.GeneratorTest do
            [
              {move, ""},
              {"    #{line}\n",
-              "    #{line}, backfill: create(city: city, street: street, trip: id)\n"}
+              "    #{line}, backfill: create(city: city, street: street, trip_id: id)\n"}
            ]},
           {"a merge from a target whose attributes change type and gain values", "merge_changed",
            [
@@ -2173,7 +2173,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert rendered =~
                "#   add_relationship :work, MyApp.Address, optional: true, " <>
-                 "backfill: create(street: street, trip: id)  - each row gets a MyApp.Address"
+                 "backfill: create(street: street, trip_id: id)  - each row gets a MyApp.Address"
     end
 
     test "renders a move question whose link points from the target" do
@@ -2213,7 +2213,7 @@ defmodule Hologram.Migration.GeneratorTest do
       modify_entity MyApp.Trip do
         # RESOLVE: :street disappeared from MyApp.Trip as :trip to it appeared on MyApp.Address, which declares the same.
         # To move their values, write both ops here, then delete the resolve! line. To drop them, delete the resolve! line alone. API:
-        #   add_relationship :tmp_address, MyApp.Address, optional: true, backfill: create(street: street, trip: id)  - each row gets a MyApp.Address of its own, with what it reads deleted below
+        #   add_relationship :tmp_address, MyApp.Address, optional: true, backfill: create(street: street, trip_id: id)  - each row gets a MyApp.Address of its own, with what it reads deleted below
         #   delete_relationship :tmp_address
         resolve! :move, attributes: [:street], to: MyApp.Address
       end
@@ -2302,7 +2302,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       rendered = render(plan, @module)
 
-      assert rendered =~ ~s|backfill: create(street: street, "trip-link": id)  -|
+      assert rendered =~ ~s|backfill: create(street: street, "trip-link_id": id)  -|
       assert rendered =~ ~s|backfill: place."street-name"  -|
     end
 
