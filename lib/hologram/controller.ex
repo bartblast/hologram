@@ -740,7 +740,7 @@ defmodule Hologram.Controller do
         client_claimed_sub_keys,
         renderer_opts
       )
-      |> build_response.()
+      |> build_and_publish(server_struct, build_response)
     end
 
     case outcome do
@@ -789,6 +789,27 @@ defmodule Hologram.Controller do
         maybe_await_page_bundle(error_page)
         await_error_page(terminal_server_struct, error_page)
     end
+  end
+
+  # Builds the response to what a run ended with, a rendered page or a terminal response, then
+  # publishes what the run queued for other connections: the identity announce and the broadcasts. They
+  # go out last, so an exception in the build drops them with the rest of what the run did. An announce
+  # of a login that was never saved would switch the user's open tabs to an identity their session
+  # doesn't have.
+  defp build_and_publish(run_result, server_struct, build_response) do
+    built_conn = build_response.(run_result)
+
+    case run_result do
+      {:rendered, _conn, %{server_struct: rendered_server_struct}} ->
+        Realtime.maybe_announce_identity_change(server_struct, rendered_server_struct)
+        Realtime.flush_broadcasts(rendered_server_struct)
+
+      {:terminal, _conn, terminal_server_struct} ->
+        Realtime.maybe_announce_identity_change(server_struct, terminal_server_struct)
+        Realtime.flush_terminal_broadcasts(terminal_server_struct)
+    end
+
+    built_conn
   end
 
   defp build_cookie_opts(cookie_struct) do
@@ -886,8 +907,8 @@ defmodule Hologram.Controller do
   end
 
   # What follows a page's render: the header checks, the live reload note, the subscription
-  # transition, the identity announce and the broadcasts, with the decorations applied to the
-  # connection.
+  # transition and the self echoes, with the decorations applied to the connection. The identity
+  # announce and the broadcasts wait until the response is built (see build_and_publish/3).
   defp complete_page_lifecycle(
          conn,
          page_module,
@@ -911,21 +932,16 @@ defmodule Hologram.Controller do
       renderer_opts[:initial_page?]
     )
 
-    # Transition subscriptions before flushing broadcasts so a registry failure
-    # (GenServer.call timeout) leaves no half-done state. flush_broadcasts is
-    # effectively infallible, so once transition succeeds both side effects land.
+    # When the response fails to build after this, the error page shown for it makes a transition of
+    # its own, which replaces the whole set again.
     {sub_receipt_adds, sub_receipt_drops} =
       transition_subscriptions(rendered_server_struct, client_claimed_sub_keys)
 
-    Realtime.maybe_announce_identity_change(server_struct, rendered_server_struct)
-
-    # Snapshot self-echoes before flush_broadcasts/1 clears the queue. The renderer stays out of
-    # them on purpose, so this Realtime-domain computation lives in the controller, which is also
-    # why it is returned rather than written into the boot data here.
+    # Taken while the broadcasts are still queued. The renderer stays out of the self echoes on
+    # purpose, so this Realtime-domain computation lives in the controller, which is also why they are
+    # returned rather than written into the boot data here.
     self_echoes =
       Realtime.get_self_echoes(rendered_server_struct, rendered_server_struct.subscriptions)
-
-    flushed_server_struct = Realtime.flush_broadcasts(rendered_server_struct)
 
     result = %{
       chunk_digests: page_chunk_digests(page_module, state_chunk_digests, self_echoes),
@@ -934,12 +950,13 @@ defmodule Hologram.Controller do
       page_module: page_module,
       requested_page: nil,
       self_echoes: self_echoes,
+      server_struct: rendered_server_struct,
       sub_receipt_adds: sub_receipt_adds,
       sub_receipt_drops: sub_receipt_drops,
       tree: rendered_tree
     }
 
-    {:rendered, decorate_conn(conn, server_struct, flushed_server_struct), result}
+    {:rendered, decorate_conn(conn, server_struct, rendered_server_struct), result}
   end
 
   # A page request answered by its middleware or by the page's init/3 before anything was rendered.
@@ -951,12 +968,16 @@ defmodule Hologram.Controller do
     if error_page = await_error_page(terminal_server_struct) do
       {:error_page, error_page, terminal_server_struct}
     else
-      Realtime.maybe_announce_identity_change(server_struct, terminal_server_struct)
+      decorated_conn = decorate_conn(conn, server_struct, terminal_server_struct)
 
-      flushed_server_struct = Realtime.flush_terminal_broadcasts(terminal_server_struct)
-      decorated_conn = decorate_conn(conn, server_struct, flushed_server_struct)
+      built_conn =
+        build_and_publish(
+          {:terminal, decorated_conn, terminal_server_struct},
+          server_struct,
+          build_response
+        )
 
-      {:built, build_response.({:terminal, decorated_conn, flushed_server_struct})}
+      {:built, built_conn}
     end
   end
 
@@ -1356,9 +1377,9 @@ defmodule Hologram.Controller do
     end
   end
 
-  # Everything a page response does before it is sent: middleware, render, subscription transition,
-  # broadcasts and the build of the response, which gets the connection with every decoration the run
-  # accumulated already applied - headers, session and cookie operations, the user id. Returns the
+  # Everything a page response does before it is sent: middleware, render, subscription transition, the
+  # build of the response and the broadcasts. The build gets the connection with every decoration the
+  # run accumulated already applied - headers, session and cookie operations, the user id. Returns the
   # connection with the response set, or the error page to show in its place, which is yet to run.
   #
   # A page must behave the same whichever form it is asked for, markup or data, which it only does
@@ -1397,7 +1418,7 @@ defmodule Hologram.Controller do
               renderer_opts
             )
 
-          {:built, build_response.(rendered)}
+          {:built, build_and_publish(rendered, server_struct, build_response)}
       end
     end
   end

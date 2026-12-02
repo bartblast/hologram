@@ -105,7 +105,9 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module86
   alias Hologram.Test.Fixtures.Controller.Module87
   alias Hologram.Test.Fixtures.Controller.Module88
+  alias Hologram.Test.Fixtures.Controller.Module89
   alias Hologram.Test.Fixtures.Controller.Module9
+  alias Hologram.Test.Fixtures.Controller.Module90
   alias Plug.Conn.WrapperError
 
   @page_modules Reflection.list_pages()
@@ -323,6 +325,18 @@ defmodule Hologram.ControllerTest do
     start_supervised!(SubscriptionRegistry)
 
     :ok
+  end
+
+  # Replaces the bindings of the given instance the way its connection does, for each replacement this
+  # process was asked for, and returns the subscription keys of each, in order.
+  defp apply_subscription_replacements(instance_id) do
+    receive do
+      {:replace_subscriptions, sub_keys, user_id} ->
+        SubscriptionRegistry.replace_bindings(instance_id, sub_keys, user_id)
+        [sub_keys | apply_subscription_replacements(instance_id)]
+    after
+      0 -> []
+    end
   end
 
   defp binary_to_hex(binary) do
@@ -601,7 +615,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), error_page, "digest-#{error_page}")
     end)
 
-    Enum.each([Module42, Module72, Module74, Module76, Module81], fn page_module ->
+    Enum.each([Module42, Module72, Module74, Module76, Module81, Module89], fn page_module ->
       ETS.put(PageDigestRegistryStub.ets_table_name(), page_module, "digest-#{page_module}")
     end)
 
@@ -3931,6 +3945,24 @@ defmodule Hologram.ControllerTest do
       assert body =~ "ErrorPage7, status = 500"
     end
 
+    test "shows the error page for state that can't be serialized into the boot data" do
+      error =
+        assert_raise WrapperError, fn ->
+          request_page(Module89, "/hologram-test-fixtures-controller-module89")
+        end
+
+      assert %WrapperError{
+               conn: %Plug.Conn{halted: true, state: :sent, status: 500},
+               kind: :error,
+               reason: %ArgumentError{
+                 message: "term contains a function that is not a named function capture"
+               }
+             } = error
+
+      assert_received {_ref, {500, _headers, body}}
+      assert body =~ "ErrorPage7, status = 500"
+    end
+
     test "shows the error page for a throw, then throws again" do
       assert catch_throw(request_page(Module77, "/hologram-test-fixtures-controller-module77")) ==
                :expected_throw
@@ -4105,6 +4137,36 @@ defmodule Hologram.ControllerTest do
       refute_receive {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
       refute_received {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
       refute_received {:identity_changed, _session_id, _user_id}
+    end
+
+    test "fires no broadcast or identity change of a run whose response can't be built" do
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      instance_id = subscribe_to_identity_channel(:instance)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.session_announce_topic(session_id))
+
+      assert_raise WrapperError, fn ->
+        render_page_with_instance(Module89, instance_id, [], %{hologram_session_id: session_id})
+      end
+
+      refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
+      refute_received {:identity_changed, _session_id, _user_id}
+    end
+
+    test "leaves no subscription of a run whose response can't be built" do
+      :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
+
+      topic = Realtime.instance_announce_topic("test-instance-id")
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      assert_raise WrapperError, fn ->
+        render_page_with_instance(Module89, "test-instance-id")
+      end
+
+      assert apply_subscription_replacements("test-instance-id") == [[{:room_page, "page"}], []]
+      assert SubscriptionRegistry.bindings_of("test-instance-id") == %{}
+
+      assert_received {_ref, {500, _headers, body}}
+      assert boot_data_term(body, "subReceiptAdds") == []
     end
 
     test "sends nothing and raises the exception as it is when there is no error page for 500" do
@@ -5772,6 +5834,47 @@ defmodule Hologram.ControllerTest do
       assert Jason.decode!(body)["pageModule"] == serialized_term(ErrorPage7)
     end
 
+    test "shows the error page for state that can't be serialized into the payload" do
+      error =
+        assert_raise WrapperError, fn ->
+          request_page_data(Module89, "/hologram/page/Hologram.Test.Fixtures.Controller.Module89")
+        end
+
+      assert %WrapperError{
+               conn: %Plug.Conn{halted: true, state: :sent, status: 500},
+               kind: :error,
+               reason: %ArgumentError{
+                 message: "term contains a function that is not a named function capture"
+               }
+             } = error
+
+      assert_received {_ref, {500, _headers, body}}
+      assert Jason.decode!(body)["pageModule"] == serialized_term(ErrorPage7)
+    end
+
+    test "shows the error page for a redirect whose target can't be resolved" do
+      stub_page_module_resolver([Module1], %{500 => ErrorPage7})
+
+      error =
+        assert_raise WrapperError, fn ->
+          request_page_data(Module90, "/hologram/page/Hologram.Test.Fixtures.Controller.Module90")
+        end
+
+      assert %WrapperError{
+               conn: %Plug.Conn{halted: true, state: :sent, status: 500} = conn,
+               kind: :error,
+               reason: %Hologram.ParamError{message: message}
+             } = error
+
+      assert message ==
+               ~s/can't cast param "aaa" with value "abc" to integer in page "Hologram.Test.Fixtures.Controller.Module1"/
+
+      assert Plug.Conn.get_resp_header(conn, "location") == []
+
+      assert_received {_ref, {500, _headers, body}}
+      assert Jason.decode!(body)["pageModule"] == serialized_term(ErrorPage7)
+    end
+
     test "shows the error page for any status when no other one names 500" do
       stub_page_module_resolver([], %{404 => ErrorPage1, :any => ErrorPage2})
 
@@ -5894,6 +5997,71 @@ defmodule Hologram.ControllerTest do
       refute_receive {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
       refute_received {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
       refute_received {:identity_changed, _session_id, _user_id}
+    end
+
+    test "fires no broadcast or identity change of a run whose payload can't be built" do
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+
+      Enum.each(
+        [
+          Realtime.identity_topic(:instance, "test-instance-id"),
+          Realtime.session_announce_topic(session_id)
+        ],
+        &Phoenix.PubSub.subscribe(Hologram.PubSub, &1)
+      )
+
+      assert_raise WrapperError, fn ->
+        request_page_data(
+          Module89,
+          "/hologram/page/Hologram.Test.Fixtures.Controller.Module89",
+          %{hologram_session_id: session_id}
+        )
+      end
+
+      refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
+      refute_received {:identity_changed, _session_id, _user_id}
+    end
+
+    test "fires no broadcast or identity change of a run whose redirect target can't be resolved" do
+      stub_page_module_resolver([Module1], %{500 => ErrorPage7})
+
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+
+      Enum.each(
+        [
+          Realtime.identity_topic(:instance, "test-instance-id"),
+          Realtime.session_announce_topic(session_id)
+        ],
+        &Phoenix.PubSub.subscribe(Hologram.PubSub, &1)
+      )
+
+      assert_raise WrapperError, fn ->
+        request_page_data(
+          Module90,
+          "/hologram/page/Hologram.Test.Fixtures.Controller.Module90",
+          %{hologram_session_id: session_id}
+        )
+      end
+
+      refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
+      refute_received {:identity_changed, _session_id, _user_id}
+    end
+
+    test "leaves no subscription of a run whose payload can't be built" do
+      :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
+
+      topic = Realtime.instance_announce_topic("test-instance-id")
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      assert_raise WrapperError, fn ->
+        request_page_data(Module89, "/hologram/page/Hologram.Test.Fixtures.Controller.Module89")
+      end
+
+      assert apply_subscription_replacements("test-instance-id") == [[{:room_page, "page"}], []]
+      assert SubscriptionRegistry.bindings_of("test-instance-id") == %{}
+
+      assert_received {_ref, {500, _headers, body}}
+      assert Jason.decode!(body)["subReceiptAdds"] == serialized_term([])
     end
 
     test "sends nothing and raises the exception as it is when there is no error page for 500" do
