@@ -630,9 +630,10 @@ defmodule Hologram.Migration.BackfillContentionTest do
 
       assert Task.await(migration, 30_000) == :ok
 
-      # Refused as it is with no migration running.
-      assert {:error, %Postgrex.Error{postgres: %{code: :foreign_key_violation}}} =
-               Task.await(delete, 30_000)
+      # Refused as it is with no migration running. PostgreSQL 18 and later report the RESTRICT key
+      # as a restrict violation, earlier versions as a foreign key violation.
+      assert {:error, %Postgrex.Error{postgres: %{code: code}}} = Task.await(delete, 30_000)
+      assert code in [:foreign_key_violation, :restrict_violation]
     end
   end
 
