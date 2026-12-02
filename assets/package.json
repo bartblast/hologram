@@ -1,9 +1,4 @@
 {
-  "dependencies": {
-    "esbuild": "^0.28",
-    "lodash": "^4",
-    "snabbdom-to-html": "^7"
-  },
   "devDependencies": {
     "chai": "^6",
     "eslint": "^9",

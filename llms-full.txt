@@ -42,15 +42,8 @@ This guide will walk you through the installation process step by step.
 - `Elixir` version 1.19 or higher
 - `OTP` version 28.1 or higher
 - A working `Phoenix` application (see Phoenix installation guide: https://hexdocs.pm/phoenix/installation.html#phoenix)
-- `Node.js` version 20 or higher and `npm`, if not already installed, you can get them via `asdf`:
 
-```
-$ asdf plugin add nodejs
-$ asdf install nodejs latest
-$ asdf global nodejs latest
-```
-
-See asdf installation guide (https://asdf-vm.com/guide/getting-started.html) if you need to install asdf first.
+Hologram itself doesn't need `Node.js` or `npm`. You need them only if your app imports npm packages, see Path Resolution in the JavaScript Interop documentation.
 
 #### 1. Add Hologram Package
 
@@ -4279,7 +4272,7 @@ js_import :Chart, from: "chart.js", as: :MyChart
 Import paths are resolved as follows:
 
 - **Relative paths** (`./` or `../`) are resolved relative to the Elixir source file that contains the `js_import`. This means you can colocate JS files next to your Elixir modules.
-- **Bare specifiers** (no `./` or `../` prefix) are resolved as npm packages. Make sure the package is installed in your `assets/package.json`.
+- **Bare specifiers** (no `./` or `../` prefix) are resolved as npm packages. Add the package to your `assets/package.json` and install it with `npm install --prefix assets`, which needs `Node.js` and `npm`. Hologram doesn't install your app's npm packages.
 - **Paths from the assets directory** work with relative paths from the caller.
 
 ##### Duplicate Binding Names

@@ -103,7 +103,6 @@ defmodule Hologram.MixProject do
       # (see Hologram.Reflection.bundles_dir/0), so every env would share them again.
       files: [
         "assets/js",
-        "assets/package.json",
         "config",
         "lib",
         ".formatter.exs",
@@ -138,7 +137,7 @@ defmodule Hologram.MixProject do
       description:
         "Full stack isomorphic Elixir web framework that can be used on top of Phoenix.",
       dialyzer: [
-        plt_add_apps: [:ex_unit, :iex, :mix, :wallaby],
+        plt_add_apps: [:ex_unit, :iex, :inets, :mix, :public_key, :ssl, :wallaby],
         # Never in "priv": Mix links the build priv dir to the project's priv dir when it has one,
         # and only the CI job that holds the PLTs would have it, so the build caches of the CI jobs
         # would differ.

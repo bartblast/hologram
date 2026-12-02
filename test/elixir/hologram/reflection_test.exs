@@ -545,6 +545,10 @@ defmodule Hologram.ReflectionTest do
     end
   end
 
+  test "esbuild_dir/0" do
+    assert esbuild_dir() == "#{File.cwd!()}/_build/test/lib/hologram/esbuild"
+  end
+
   describe "exception?/1" do
     test "module which is an exception" do
       assert exception?(ArgumentError)
@@ -761,10 +765,6 @@ defmodule Hologram.ReflectionTest do
 
   test "hologram_dep_dir/0" do
     assert hologram_dep_dir() == File.cwd!() <> "/deps/hologram"
-  end
-
-  test "js_deps_install_lock_file_name/0" do
-    assert js_deps_install_lock_file_name() == "hologram_js_deps_install.lock"
   end
 
   describe "js_imports?/1" do

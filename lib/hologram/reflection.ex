@@ -53,8 +53,6 @@ defmodule Hologram.Reflection do
 
   @ignored_modules [Kernel.SpecialForms]
 
-  @js_deps_install_lock_file_name "hologram_js_deps_install.lock"
-
   @module_info_plt_dump_file_name "module_info.plt"
 
   @page_digest_plt_dump_file_name "page_digest.plt"
@@ -447,6 +445,17 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
+  Returns the path of the dir the compiler installs the esbuild binary in. Each build env has one of
+  its own. It sits beside the build dir and not in it, because `mix release` copies the build dir.
+  """
+  @spec esbuild_dir() :: String.t()
+  def esbuild_dir do
+    build_dir()
+    |> Path.dirname()
+    |> Path.join("esbuild")
+  end
+
+  @doc """
   Returns true if the given term is an exception module, or false otherwise.
   """
   @spec exception?(any) :: boolean
@@ -497,12 +506,6 @@ defmodule Hologram.Reflection do
   def hologram_dep_dir do
     fallback_dir = Path.join(Mix.Project.deps_path(), "hologram")
     Map.get(Mix.Project.deps_paths(), :hologram, fallback_dir)
-  end
-
-  @doc "Returns the file name of the lock the compiler holds while it installs Hologram's JS deps."
-  @spec js_deps_install_lock_file_name :: String.t()
-  def js_deps_install_lock_file_name do
-    @js_deps_install_lock_file_name
   end
 
   @doc """

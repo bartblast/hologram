@@ -58,9 +58,10 @@ jobs:
       # - Underlying older constraints, superseded by the floors above: multi-letter uppercase
       #   sigils (~HOLO) were introduced in Elixir 1.15.0, Elixir 1.15+ requires Erlang/OTP 24+,
       #   and cowlib 2.14+ requires OTP 23+.
-      # - Node.js only builds the JS step (actual JS runs in browsers), so we pin the latest LTS
-      #   only, matching .tool-versions for dev/prod/CI parity. Floor rationale: the Web Crypto API
-      #   requires Node 19+, and a few JS libs used by Hologram require Node 20+.
+      # - Hologram builds without Node.js. Only the JavaScript tests and the apps that import npm
+      #   packages still use it, so we pin the latest LTS only, matching .tool-versions for
+      #   dev/prod/CI parity. Floor rationale: the Web Crypto API requires Node 19+, and a few JS
+      #   libs used by the JavaScript tests require Node 20+.
       # - Windows only smoke-tests the newest Elixir on the newest OTP: Windows failures are
       #   OS-specific (paths, shell), not Elixir- or OTP-version-specific, so Ubuntu carries full
       #   coverage.
@@ -162,7 +163,7 @@ jobs:
   lib_compile_task_tests:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
-    name: Lib Compile Task Tests on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Lib Compile Task Tests on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}
     strategy:
       fail-fast: false
       # Mix.Tasks.Compile.HologramTest (tagged :compile_task) is most of the lib suite's serial
@@ -181,19 +182,15 @@ jobs:
           - os: ubuntu-latest
             elixir: "1.19.5"
             otp: "28.5"
-            node: "24.13.0"
           - os: ubuntu-latest
             elixir: "1.20.0"
             otp: "28.5"
-            node: "24.13.0"
           - os: ubuntu-latest
             elixir: "1.20.0"
             otp: "29.0"
-            node: "24.13.0"
           - os: windows-2022
             elixir: "1.20.0"
             otp: "29.0"
-            node: "24.13.0"
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
@@ -210,12 +207,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-
-      # Step: Setup Node.js.
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: ${{ matrix.node }}
 
       ### LIB CHECKS ###
 
@@ -245,15 +236,6 @@ jobs:
         uses: nick-fields/retry@v4
         with:
           command: mix deps.get
-          timeout_minutes: 3
-          max_attempts: 10
-
-      # Step: Download lib JavaScript dependencies.
-      - name: Download lib JavaScript deps
-        uses: nick-fields/retry@v4
-        with:
-          command: cd assets && npm clean-install
-          shell: bash
           timeout_minutes: 3
           max_attempts: 10
 
@@ -775,7 +757,7 @@ jobs:
     # ended, and it is still done long before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
-    name: Cluster Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Cluster Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
         working-directory: test/cluster
@@ -790,10 +772,6 @@ jobs:
         otp:
           # Run cluster tests on latest pinned stable OTP version only
           - "29.0"
-        node:
-          # Run cluster tests on latest LTS version only.
-          # Must match .tool-versions for dev/prod/CI parity.
-          - "24.13.0"
     env:
       IS_HIGHEST_MATRIX_COMBINATION: "true"
     steps:
@@ -812,12 +790,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-
-      # Step: Setup Node.js.
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: ${{ matrix.node }}
 
       ### CLUSTER TESTS APP CHECKS ###
 
@@ -921,7 +893,7 @@ jobs:
         if: success() || failure()
         uses: actions/upload-artifact@v7
         with:
-          name: cluster-fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
+          name: cluster-fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}
           path: test/cluster/tmp/screenshots
 
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
@@ -930,7 +902,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || hashFiles('test/cluster/tmp/chromedriver/hangs.txt') != '') }}
         uses: actions/upload-artifact@v7
         with:
-          name: cluster-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
+          name: cluster-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}
           path: test/cluster/tmp/chromedriver
   cowboy_tests:
     runs-on: ubuntu-latest
@@ -939,7 +911,7 @@ jobs:
     # ended, and it is still done long before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
-    name: Cowboy Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Cowboy Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
         working-directory: test/cowboy
@@ -954,10 +926,6 @@ jobs:
         otp:
           # Run cowboy tests on latest pinned stable OTP version only
           - "29.0"
-        node:
-          # Run cowboy tests on latest LTS version only.
-          # Must match .tool-versions for dev/prod/CI parity.
-          - "24.13.0"
     env:
       IS_HIGHEST_MATRIX_COMBINATION: "true"
     steps:
@@ -976,12 +944,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-
-      # Step: Setup Node.js.
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: ${{ matrix.node }}
 
       ### COWBOY TESTS APP CHECKS ###
 
@@ -1015,6 +977,26 @@ jobs:
           shell: bash
           timeout_minutes: 3
           max_attempts: 10
+
+      # Step: Remove Node.js and npm, which come with the runner image, to check that an app that
+      # imports no npm packages builds without them. The esbuild binary and the bundles go from the
+      # restored build too, so that the test step, which runs the Hologram compiler, makes them anew.
+      - name: Remove Node.js and the cached bundles
+        run: |
+          for name in node npm npx corepack; do
+            which -a "$name" | xargs -r sudo rm -f
+          done
+
+          hash -r
+
+          for name in node npm; do
+            if command -v "$name"; then
+              echo "$name is still on the PATH"
+              exit 1
+            fi
+          done
+
+          rm -rf _build/test/lib/hologram/esbuild _build/test/lib/hologram/priv
 
       # Step: Compile the cowboy tests app project treating any warnings as errors.
       - name: Check cowboy tests app project compiles without warnings
@@ -1085,7 +1067,7 @@ jobs:
         if: success() || failure()
         uses: actions/upload-artifact@v7
         with:
-          name: cowboy-fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
+          name: cowboy-fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}
           path: test/cowboy/tmp/screenshots
 
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
@@ -1094,7 +1076,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || hashFiles('test/cowboy/tmp/chromedriver/hangs.txt') != '') }}
         uses: actions/upload-artifact@v7
         with:
-          name: cowboy-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
+          name: cowboy-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}
           path: test/cowboy/tmp/chromedriver
   ecosystem_tests:
     runs-on: ubuntu-latest
@@ -1103,7 +1085,7 @@ jobs:
     # ended, and it is still done long before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
-    name: Ecosystem Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Ecosystem Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
         working-directory: test/ecosystem
@@ -1118,10 +1100,6 @@ jobs:
         otp:
           # Run ecosystem tests on latest pinned stable OTP version only
           - "29.0"
-        node:
-          # Run ecosystem tests on latest LTS version only.
-          # Must match .tool-versions for dev/prod/CI parity.
-          - "24.13.0"
     env:
       IS_HIGHEST_MATRIX_COMBINATION: "true"
     steps:
@@ -1140,12 +1118,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-
-      # Step: Setup Node.js.
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: ${{ matrix.node }}
 
       ### ECOSYSTEM TESTS APP CHECKS ###
 
@@ -1249,7 +1221,7 @@ jobs:
         if: success() || failure()
         uses: actions/upload-artifact@v7
         with:
-          name: ecosystem-fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
+          name: ecosystem-fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}
           path: test/ecosystem/tmp/screenshots
 
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
@@ -1258,7 +1230,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || hashFiles('test/ecosystem/tmp/chromedriver/hangs.txt') != '') }}
         uses: actions/upload-artifact@v7
         with:
-          name: ecosystem-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
+          name: ecosystem-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}
           path: test/ecosystem/tmp/chromedriver
   umbrella_tests:
     runs-on: ubuntu-latest

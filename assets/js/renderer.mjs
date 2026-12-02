@@ -23,7 +23,6 @@ import Utils from "./utils.mjs";
 import Vdom, {TRUSTED_HTML_SEL} from "./vdom.mjs";
 
 import {h as vnode} from "./vendor/snabbdom/build/index.js";
-import vnodeToHtml from "snabbdom-to-html";
 
 // The drop effects a $data_transfer drop_effect takes.
 //
@@ -59,6 +58,22 @@ const ELIXIR_REFERENCE_HINT =
 // WARNING: must match @ref_expectation in Hologram.Template.Renderer.
 const REF_EXPECTATION =
   "$ref takes an identifier, like :search or {:message, 42}";
+
+// The characters the text of a public comment is escaped for, as the server escapes it. Elsewhere
+// text is set through the DOM, which needs no escaping, but a comment's text isn't decoded by the
+// HTML parser, so the entities stay in it.
+//
+// WARNING: must match HtmlEntities.encode/1, which the server escapes text with.
+const COMMENT_TEXT_ESCAPES = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+
+// One character class over the keys above, so the replace is a single pass.
+const COMMENT_TEXT_ESCAPABLE_CHARS = /[&<>"']/g;
 
 // The characters a value cannot carry into a script element as the text of a JavaScript string
 // literal, each with the escape sequence it is written as instead. Every sequence is valid inside
@@ -1625,6 +1640,16 @@ export default class Renderer {
     const start = text.lastIndexOf("<!--");
 
     return start !== -1 && !text.includes("-->", start + 2);
+  }
+
+  // Based on print_node/3 (text case)
+  //
+  // WARNING: must match print_node/3's last text clause on the server.
+  static #escapeCommentText(text) {
+    return text.replace(
+      COMMENT_TEXT_ESCAPABLE_CHARS,
+      (char) => COMMENT_TEXT_ESCAPES[char],
+    );
   }
 
   // Based on escape_first_char/2
@@ -3957,7 +3982,7 @@ export default class Renderer {
     const childrenDom = dom.data[1];
 
     // Rendered without a key scope, as render_tree/3's public comment clause renders them: the
-    // comment is one node, and its children are markup inside it. They are not the content of the
+    // comment is one node, and its children are the text inside it. They are not the content of the
     // element it sits in either, so they get no parent tag name. Inside a script or a style element
     // #renderElement refuses the comment.
     const childrenVdom = Renderer.renderDom(
@@ -3978,15 +4003,13 @@ export default class Renderer {
       );
     }
 
-    const commentContent = childrenVdom
-      .map((child) =>
-        typeof child === "string"
-          ? child
-          : vnodeToHtml(Renderer.#withScriptsInMarkup(child)),
-      )
+    // A template can only put text and expressions in a comment, so the children are strings, or
+    // false for a value that isn't valid UTF-8, which has no text.
+    const commentText = childrenVdom
+      .filter((child) => typeof child === "string")
       .join("");
 
-    return vnode("!", commentContent);
+    return vnode("!", $.#escapeCommentText(commentText));
   }
 
   // The key an element carries for the place it holds in its template, or null when it has none.
@@ -4544,39 +4567,6 @@ export default class Renderer {
     );
 
     return within === null ? undefined : Bitstring.toText(within);
-  }
-
-  // A vnode printed as markup, the way the server prints it, with every script's URL and code put
-  // back where markup has them: data.hologramScript is the vdom's carrier for them, which
-  // snabbdom-to-html does not read.
-  static #withScriptsInMarkup(vnodeOrText) {
-    if (typeof vnodeOrText === "string" || vnodeOrText.sel === undefined) {
-      return vnodeOrText;
-    }
-
-    const children = (vnodeOrText.children ?? []).map((child) =>
-      Renderer.#withScriptsInMarkup(child),
-    );
-
-    const script = vnodeOrText.data?.hologramScript;
-
-    if (script === undefined) {
-      return {...vnodeOrText, children};
-    }
-
-    const attrs =
-      script.src === null
-        ? vnodeOrText.data.attrs
-        : {
-            ...vnodeOrText.data.attrs,
-            src: script.src === "" ? true : script.src,
-          };
-
-    return vnode(
-      vnodeOrText.sel,
-      {...vnodeOrText.data, attrs},
-      script.code === null ? [] : [script.code],
-    );
   }
 
   // Based on write_code_children/2

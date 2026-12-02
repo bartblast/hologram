@@ -89,4 +89,18 @@ export default class Utils {
     // see benchmarks here: https://thecodebarbarian.com/object-assign-vs-object-spread.html
     return {...obj};
   }
+
+  // Keeps the first of the items the comparator considers equal. The comparator can be
+  // any equivalence, so each item is compared with every item kept so far.
+  static uniqWith(items, comparator) {
+    const result = [];
+
+    for (const item of items) {
+      if (!result.some((keptItem) => comparator(item, keptItem))) {
+        result.push(item);
+      }
+    }
+
+    return result;
+  }
 }

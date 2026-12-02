@@ -1704,6 +1704,8 @@ defmodule Hologram.Template.Renderer do
     |> String.replace("\r", "&#13;")
   end
 
+  # WARNING: the client renderer's #escapeCommentText (renderer.mjs) must escape the text of a
+  # public comment the way this clause does.
   defp print_node({:text, text}, _parent_tag_name, _print_opts), do: HtmlEntities.encode(text)
 
   # Printed the way the browser's parser reads it under the parent it sits in, between the comments

@@ -308,17 +308,10 @@ describe("Renderer", () => {
     });
 
     it("with single child", () => {
-      // <!--<div></div>-->
+      // <!--abc-->
       const node = Type.tuple([
         Type.atom("public_comment"),
-        Type.list([
-          Type.tuple([
-            Type.atom("element"),
-            Type.bitstring("div"),
-            Type.list(),
-            Type.list(),
-          ]),
-        ]),
+        Type.list([Type.tuple([Type.atom("text"), Type.bitstring("abc")])]),
       ]);
 
       const result = Renderer.renderDom(
@@ -329,76 +322,25 @@ describe("Renderer", () => {
         parentTagName,
       );
 
-      const expected = vnode("!", "<div></div>");
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    // A script vnode carries its URL and code beside its attributes and children, and the comment
-    // prints them where markup has them, as the server does.
-    it("with a script child", () => {
-      // <!--<div><script src="/app.js"></script><script>go();</script></div>-->
-      const node = Type.tuple([
-        Type.atom("public_comment"),
-        Type.list([
-          Type.tuple([
-            Type.atom("element"),
-            Type.bitstring("div"),
-            Type.list(),
-            Type.list([
-              Type.tuple([
-                Type.atom("element"),
-                Type.bitstring("script"),
-                Type.list([
-                  Type.tuple([
-                    Type.bitstring("src"),
-                    Type.keywordList([
-                      [Type.atom("text"), Type.bitstring("/app.js")],
-                    ]),
-                  ]),
-                ]),
-                Type.list(),
-              ]),
-              Type.tuple([
-                Type.atom("element"),
-                Type.bitstring("script"),
-                Type.list(),
-                Type.list([
-                  Type.tuple([Type.atom("text"), Type.bitstring("go();")]),
-                ]),
-              ]),
-            ]),
-          ]),
-        ]),
-      ]);
-
-      const result = Renderer.renderDom(
-        node,
-        context,
-        slots,
-        defaultTarget,
-        parentTagName,
-      );
-
-      const expected = vnode(
-        "!",
-        '<div><script src="/app.js"></script><script>go();</script></div>',
-      );
+      const expected = vnode("!", "abc");
 
       assert.deepStrictEqual(result, expected);
     });
 
     it("with multiple children", () => {
-      // <!--abc<div></div>-->
+      // <!--a & b{"<c>"} "d" {123}-->
       const node = Type.tuple([
         Type.atom("public_comment"),
         Type.list([
-          Type.tuple([Type.atom("text"), Type.bitstring("abc")]),
+          Type.tuple([Type.atom("text"), Type.bitstring("a & b")]),
           Type.tuple([
-            Type.atom("element"),
-            Type.bitstring("div"),
-            Type.list(),
-            Type.list(),
+            Type.atom("expression"),
+            Type.tuple([Type.bitstring("<c>")]),
+          ]),
+          Type.tuple([Type.atom("text"), Type.bitstring(' "d" ')]),
+          Type.tuple([
+            Type.atom("expression"),
+            Type.tuple([Type.integer(123)]),
           ]),
         ]),
       ]);
@@ -411,9 +353,34 @@ describe("Renderer", () => {
         parentTagName,
       );
 
-      const expected = vnode("!", "abc<div></div>");
+      const expected = vnode("!", "a &amp; b&lt;c&gt; &quot;d&quot; 123");
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("with a value that isn't valid UTF-8", () => {
+      // <!--a{<<0xFF>>}b-->
+      const node = Type.tuple([
+        Type.atom("public_comment"),
+        Type.list([
+          Type.tuple([Type.atom("text"), Type.bitstring("a")]),
+          Type.tuple([
+            Type.atom("expression"),
+            Type.tuple([Bitstring.fromBytes([0xff])]),
+          ]),
+          Type.tuple([Type.atom("text"), Type.bitstring("b")]),
+        ]),
+      ]);
+
+      const result = Renderer.renderDom(
+        node,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(result, vnode("!", "ab"));
     });
 
     it("numbers a repeated key in one children list", () => {
@@ -468,89 +435,6 @@ describe("Renderer", () => {
           "1a2b3c:1:2",
         ],
       );
-    });
-
-    it("with nested stateful components", () => {
-      const cid3 = Type.bitstring("component_3");
-      const cid7 = Type.bitstring("component_7");
-
-      // <!--<div attr="value"><Module3 /><Module7 /></div>-->
-      const node = Type.tuple([
-        Type.atom("public_comment"),
-        Type.list([
-          Type.tuple([
-            Type.atom("element"),
-            Type.bitstring("div"),
-            Type.list([
-              Type.tuple([
-                Type.bitstring("attr"),
-                Type.keywordList([
-                  [Type.atom("text"), Type.bitstring("value")],
-                ]),
-              ]),
-            ]),
-            Type.list([
-              Type.tuple([
-                Type.atom("component"),
-                Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module3"),
-                Type.list([
-                  Type.tuple([
-                    Type.bitstring("cid"),
-                    Type.keywordList([[Type.atom("text"), cid3]]),
-                  ]),
-                ]),
-                Type.list(),
-              ]),
-              Type.tuple([
-                Type.atom("component"),
-                Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module7"),
-                Type.list([
-                  Type.tuple([
-                    Type.bitstring("cid"),
-                    Type.keywordList([[Type.atom("text"), cid7]]),
-                  ]),
-                ]),
-                Type.list(),
-              ]),
-            ]),
-          ]),
-        ]),
-      ]);
-
-      const entry3 = componentRegistryEntryFixture({
-        module: Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module3"),
-        state: Type.map([
-          [Type.atom("a"), Type.integer(1)],
-          [Type.atom("b"), Type.integer(2)],
-        ]),
-      });
-
-      ComponentRegistry.putEntry(cid3, entry3);
-
-      const entry7 = componentRegistryEntryFixture({
-        module: Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module7"),
-        state: Type.map([
-          [Type.atom("c"), Type.integer(3)],
-          [Type.atom("d"), Type.integer(4)],
-        ]),
-      });
-
-      ComponentRegistry.putEntry(cid7, entry7);
-
-      const result = Renderer.renderDom(
-        node,
-        context,
-        slots,
-        defaultTarget,
-        parentTagName,
-      );
-
-      const expected = vnode(
-        "!",
-        '<div attr="value"><div>state_a = 1, state_b = 2</div><div>state_c = 3, state_d = 4</div></div>',
-      );
-
-      assert.deepStrictEqual(result, expected);
     });
   });
 
@@ -12445,13 +12329,15 @@ describe("Renderer", () => {
       assert.deepStrictEqual(result, expected);
     });
 
-    // Note: server-side version escapes
     it("text inside public comments", () => {
-      // <!-- abc < xyz -->
+      // <!-- a & b < c > d "e" 'f' -->
       const node = Type.tuple([
         Type.atom("public_comment"),
         Type.list([
-          Type.tuple([Type.atom("text"), Type.bitstring(" abc < xyz ")]),
+          Type.tuple([
+            Type.atom("text"),
+            Type.bitstring(` a & b < c > d "e" 'f' `),
+          ]),
         ]),
       ]);
 
@@ -12463,7 +12349,10 @@ describe("Renderer", () => {
         parentTagName,
       );
 
-      const expected = vnode("!", " abc < xyz ");
+      const expected = vnode(
+        "!",
+        " a &amp; b &lt; c &gt; d &quot;e&quot; &#39;f&#39; ",
+      );
 
       assert.deepStrictEqual(result, expected);
     });
@@ -12861,16 +12750,15 @@ describe("Renderer", () => {
       });
     });
 
-    // Note: server-side version escapes
     it("expression inside public comments", () => {
-      // <!-- {"abc < xyz"} -->
+      // <!-- {@text} -->
       const node = Type.tuple([
         Type.atom("public_comment"),
         Type.list([
           Type.tuple([Type.atom("text"), Type.bitstring(" ")]),
           Type.tuple([
             Type.atom("expression"),
-            Type.tuple([Type.bitstring("abc < xyz")]),
+            Type.tuple([Type.bitstring(`a & b < c > d "e" 'f'`)]),
           ]),
           Type.tuple([Type.atom("text"), Type.bitstring(" ")]),
         ]),
@@ -12884,7 +12772,10 @@ describe("Renderer", () => {
         parentTagName,
       );
 
-      const expected = vnode("!", " abc < xyz ");
+      const expected = vnode(
+        "!",
+        " a &amp; b &lt; c &gt; d &quot;e&quot; &#39;f&#39; ",
+      );
 
       assert.deepStrictEqual(result, expected);
     });
