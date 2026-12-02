@@ -76,21 +76,19 @@ defmodule Hologram.Migration.Value.RowCreate do
   already pointing at one is left alone, and so is one whose every given value is nil when the op
   skips those. Returns how many rows it made, keeping each with its source row until
   drop_created!/0 and for log!/3, for the current transaction at most. With none to make it keeps
-  nothing, so an empty database needs no temporary table. A tightening's source table is locked
-  first, with or without rows to make.
+  nothing, so an empty database needs no temporary table. The caller holds the locks that keep other
+  sessions from changing the source table, the target and what the op reads, until the transaction
+  ends.
 
   A `:before_write` function is called once the rows to make are known, before their keys are
   checked and anything is written, with a query giving the ids of their source rows, and with a query
   giving the rows and the parameters it binds.
 
   Raises before writing anything on a required field or to-one left nil, a value its unique index
-  can't carry, an id no row of its target holds and a key that would repeat. Raises as it writes on
-  a key that repeats after another session changed the data meanwhile.
+  can't carry, an id no row of its target holds and a key that would repeat.
   """
   @spec run!(%{atom => any}, keyword) :: non_neg_integer
   def run!(op, opts \\ []) do
-    lock_source!(op)
-
     if qualifying?(op) do
       keep_source_ids!(op)
 
@@ -145,23 +143,6 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   defp field_name(%{source: :system, name: name}), do: name
 
-  # The keys were free when they were asked about, but another session can take one, or change what
-  # the op reads through a path or an aggregate. The target isn't locked: a request saving a row of
-  # it and then a source row in one transaction would deadlock with that. An index that wasn't
-  # asked about, like one over an expression, says nothing about another session.
-  defp insert_rows!(op, checked_indexes, insert, params) do
-    case Connection.query(insert, params) do
-      {:ok, _result} ->
-        :ok
-
-      {:error, %{postgres: %{code: :unique_violation, constraint: index}} = error} ->
-        if index in checked_indexes, do: raise_taken_key!(op, index), else: raise(error)
-
-      {:error, error} ->
-        raise error
-    end
-  end
-
   defp json(nil, _column), do: nil
 
   # Stored and logged as the same label, which the running code may hold no atom for.
@@ -192,7 +173,6 @@ defmodule Hologram.Migration.Value.RowCreate do
     :ok
   end
 
-  # The source table is locked by now, so the statements after this one read the same rows.
   # sobelow_skip ["SQL.Query"]
   defp keep_source_ids!(op) do
     FillCheck.create_temp_table!(
@@ -247,19 +227,6 @@ defmodule Hologram.Migration.Value.RowCreate do
        ~s|RETURNING "$c"."source_id", "$c"."id", "$t"."server_updated_seq" AS "link_seq"|,
      [written_at, op.column, stamp]}
   end
-
-  # The tightening below takes this lock anyway, and raising a weaker one to it can deadlock. Until
-  # it's held, another session could add a row that would miss its value. An added to-one needs no
-  # lock here: its ADD COLUMN holds this one.
-  # sobelow_skip ["SQL.Query"]
-  defp lock_source!(%{nulls_only: true} = op) do
-    {:ok, _result} =
-      Connection.query("LOCK TABLE #{qualified(op.table)} IN ACCESS EXCLUSIVE MODE")
-
-    :ok
-  end
-
-  defp lock_source!(_op), do: :ok
 
   defp log_effect([_source_id, owner_id, target_id], %{op: :add_relationship} = read) do
     %{
@@ -323,21 +290,13 @@ defmodule Hologram.Migration.Value.RowCreate do
     table != nil
   end
 
-  # What an op skipping nils reads through a path or an aggregate isn't locked, so a row that
-  # qualified may no longer do.
-  defp make_rows!(0, _op, _before_write) do
-    drop_created!()
-
-    0
-  end
-
   defp make_rows!(count, op, before_write) do
     rows = created_rows(op)
 
     check_values!(op)
     if before_write, do: before_write.(~s|SELECT "source_id" FROM #{@created}|, rows)
-    checked_indexes = Preflight.check_created_keys!(op, rows)
-    write!(op, checked_indexes)
+    Preflight.check_created_keys!(op, rows)
+    write!(op)
 
     count
   end
@@ -486,16 +445,6 @@ defmodule Hologram.Migration.Value.RowCreate do
     exists?
   end
 
-  @spec raise_taken_key!(%{atom => any}, String.t()) :: no_return
-  defp raise_taken_key!(op, index) do
-    refuse!(
-      op,
-      ~s(creates rows in "#{op.entry.table}" repeating a key of the unique index "#{index}" ) <>
-        "after another session changed the data meanwhile - nothing was changed by this file - " <>
-        "fix the data or the backfill, or drop the unique declaration before the op"
-    )
-  end
-
   # Paged by the source row ahead of the join, so each page reads its own rows and not the table.
   defp read_sql(table, id, seq, columns) do
     selected = Enum.map_join(columns, ", ", &~s("$t".#{Mapper.quote_identifier(&1.name)}))
@@ -559,7 +508,7 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   defp value_checks(_kind, _column, _quoted), do: []
 
-  defp write!(op, checked_indexes) do
+  defp write!(op) do
     # A migration can run before the node has made its clock.
     Clock.init()
 
@@ -572,7 +521,7 @@ defmodule Hologram.Migration.Value.RowCreate do
         written_at: written_at
       })
 
-    insert_rows!(op, checked_indexes, insert, params)
+    Connection.query!(insert, params)
 
     {link, link_params} = link_statement(op, stamp, written_at)
 

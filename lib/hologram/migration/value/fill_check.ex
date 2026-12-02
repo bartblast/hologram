@@ -122,8 +122,8 @@ defmodule Hologram.Migration.Value.FillCheck do
   @doc """
   Fills the rows holding NULL in the given `fill_column` op's column with its expression, keeping
   their ids until drop_filled_ids!/0, for the current transaction at most. One statement does both,
-  so a row committed while it starts can't be filled without being kept. It isn't paged, since a
-  term reading the filled column through a self-reference would see earlier pages.
+  since nothing tells a filled row from the others afterwards. It isn't paged, since a term reading
+  the filled column through a self-reference would see earlier pages.
 
   Raises naming the grant when the role may not create temporary tables.
   """

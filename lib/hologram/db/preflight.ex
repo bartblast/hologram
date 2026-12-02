@@ -17,8 +17,8 @@ defmodule Hologram.DB.Preflight do
   A migration file checks each op right before applying it, so the check sees the names
   and the schema the file's earlier ops left - a rename included. A refusal still comes
   before the refused op's own DDL, and the file's transaction takes back the ops before
-  it. The trade is that the check runs while those earlier ops hold their locks, after
-  their work - which a file that applies pays anyway.
+  it. The trade is that the check runs under the file's locks, after the earlier ops' work -
+  which a file that applies pays anyway.
 
   A column counts as filled only when the op carries its fill - the renderer stamps a
   declared default where the op sits, as :backfill on an add and :fill on a tightening. A
@@ -29,8 +29,8 @@ defmodule Hologram.DB.Preflight do
   the check would pass a fill the migrator never runs. Whether a tightening's fill makes rows
   repeat a unique key is asked when the fill runs (see check_fill!/1).
 
-  The schema is read only for an op the checks can refuse, so a file of renames, plain
-  indexes or safe casts costs no catalog reads.
+  The schema is read only for an op the checks can refuse, so checking a rename, a plain
+  index or a safe cast costs no catalog reads.
   """
   @spec check!(%{atom => any}) :: :ok
   def check!(op) do
@@ -103,18 +103,15 @@ defmodule Hologram.DB.Preflight do
   rows come as a query giving them and the parameters it binds. The indexes are read from the
   catalog and skipped as check_fill!/1 does.
 
-  Returns the names of the indexes it asked about, or raises naming both tables, the key and how
-  many keys would repeat.
+  Returns :ok, or raises naming both tables, the key and how many keys would repeat.
   """
-  @spec check_created_keys!(%{atom => any}, {String.t(), list}) :: [String.t()]
+  @spec check_created_keys!(%{atom => any}, {String.t(), list}) :: :ok
   def check_created_keys!(%{entry: %{table: table}} = op, rows) do
     table
     |> standing_unique_indexes(not_ready_invalid_indexes())
     |> Enum.filter(&created_key?(op, &1))
-    |> Enum.map(fn index ->
+    |> Enum.each(fn index ->
       raise_created_duplicate_keys!(op, index.columns, count_created_repeats(op, rows, index))
-
-      index.name
     end)
   end
 
@@ -523,7 +520,7 @@ defmodule Hologram.DB.Preflight do
   defp check_null_tightening!(op, actual, mapping) do
     # A migration's tightening carries its fill, stamped by the renderer, or is marked filled when
     # a computed fill counted its NULLs already or a create backfill gave every row a value under
-    # its lock; schema reconciliation's is looked up in the mapping.
+    # the file's lock; schema reconciliation's is looked up in the mapping.
     fillable? =
       op.before.type == op.after.type and
         (Map.has_key?(op, :fill) or Map.has_key?(op, :filled) or
@@ -872,7 +869,7 @@ defmodule Hologram.DB.Preflight do
     Introspection.schema().tables[table].indexes
     |> Enum.sort_by(fn {name, _index} -> name end)
     |> Enum.reject(fn {name, _index} -> MapSet.member?(skipped_names, name) end)
-    |> Enum.map(fn {name, index} -> Map.put(index, :name, name) end)
+    |> Enum.map(fn {_name, index} -> index end)
     |> Enum.filter(&(&1.unique and not Map.has_key?(&1, :non_plain)))
   end
 

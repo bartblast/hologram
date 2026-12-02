@@ -677,9 +677,9 @@ defmodule Hologram.Migration.ExtractTest do
       holder = start_supervised!({Postgrex, scratch_opts}, id: :holder)
       writer = start_supervised!({Postgrex, scratch_opts}, id: :writer)
 
-      # Stops the migration as it writes the new rows, after it has read what they hold.
+      # Stops the migration as it logs the new rows, with its locks held.
       Postgrex.query!(holder, "BEGIN", [])
-      Postgrex.query!(holder, ~s|LOCK TABLE "hologram_data"."my_app_user" IN SHARE MODE|, [])
+      Postgrex.query!(holder, ~s|LOCK TABLE "hologram_system"."oplog" IN SHARE MODE|, [])
 
       migration = Task.async(fn -> route(scratch, fn -> apply_file(context, ops) end) end)
 
@@ -711,9 +711,7 @@ defmodule Hologram.Migration.ExtractTest do
       end)
     end
 
-    # The row is written before the check, which can't see it yet, and saved after it, as the
-    # insert waits to learn whether its key is taken.
-    test "refuses a key another session takes between the check and the insert",
+    test "refuses a key another session takes while the file waits for the target",
          %{create: create, first_model: first_model, scratch: scratch, scratch_opts: scratch_opts} do
       unique =
         migration("20260813100000", [change_attribute(MyApp.User, :nick, unique: true)])
@@ -769,10 +767,8 @@ defmodule Hologram.Migration.ExtractTest do
 
       assert Task.await(migration).message ==
                ~s(the backfill of column "owner_id" on table "my_app_trip" creates rows in ) <>
-                 ~s("my_app_user" repeating a key of the unique index "my_app_user_nick_$uidx" ) <>
-                 "after another session changed the data meanwhile - nothing was changed by " <>
-                 "this file - fix the data or the backfill, or drop the unique declaration " <>
-                 "before the op"
+                 ~s{"my_app_user" that would make 1 key repeat over ("nick") - fix the data or } <>
+                 "the backfill, or drop the unique declaration before the op"
 
       route(scratch, fn ->
         assert schema_rows() == schema
@@ -781,8 +777,6 @@ defmodule Hologram.Migration.ExtractTest do
       end)
     end
 
-    # The insert waits for the target while the team is renamed. The check only reads the target, so
-    # it's through by then.
     test "refuses a key repeating after another session changes a row the backfill reads",
          %{create: create, first_model: first_model, scratch: scratch, scratch_opts: scratch_opts} do
       teams =
@@ -840,10 +834,8 @@ defmodule Hologram.Migration.ExtractTest do
 
       assert Task.await(migration).message ==
                ~s(the backfill of column "owner_id" on table "my_app_trip" creates rows in ) <>
-                 ~s("my_app_user" repeating a key of the unique index "my_app_user_nick_$uidx" ) <>
-                 "after another session changed the data meanwhile - nothing was changed by " <>
-                 "this file - fix the data or the backfill, or drop the unique declaration " <>
-                 "before the op"
+                 ~s{"my_app_user" that would make 1 key repeat over ("nick") - fix the data or } <>
+                 "the backfill, or drop the unique declaration before the op"
 
       route(scratch, fn ->
         assert schema_rows() == schema
@@ -852,8 +844,7 @@ defmodule Hologram.Migration.ExtractTest do
       end)
     end
 
-    # No check asks about an index over an expression, so nothing says another session changed the
-    # data.
+    # No check asks about an index over an expression.
     test "leaves a key repeated under an index no check asks about to PostgreSQL's error",
          %{scratch: scratch} = context do
       ops = [
@@ -2016,43 +2007,6 @@ defmodule Hologram.Migration.ExtractTest do
   end
 
   describe "RowCreate.run!/1" do
-    test "locks the source of a tightening with no row to make a row for", %{scratch: scratch} do
-      assert locked_after_run(scratch, true) == {0, true}
-    end
-
-    test "takes no such lock for an added to-one", %{scratch: scratch} do
-      assert locked_after_run(scratch, false) == {0, false}
-    end
-
-    # The trigger changes what the op reads between its first two statements, as another session
-    # can over a table the op doesn't lock.
-    @tag :requires_superuser
-    test "keeps nothing when the rows that qualified no longer do", %{scratch: scratch} do
-      route(scratch, fn ->
-        insert_trip("a", street: "Main")
-
-        for statement <- [
-              "CREATE FUNCTION public.clear_streets() RETURNS event_trigger LANGUAGE plpgsql AS " <>
-                ~s|$$ BEGIN UPDATE "hologram_data"."my_app_trip" SET "street" = NULL; END $$|,
-              "CREATE EVENT TRIGGER clear_streets ON ddl_command_end " <>
-                "WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION public.clear_streets()"
-            ] do
-          {:ok, _result} = Connection.query(statement)
-        end
-
-        op = %{owner_op(false) | given_sql: {[{"street", ~s("$r0"."street")}], "", []}}
-
-        assert Connection.transaction(fn ->
-                 count = RowCreate.run!(op)
-
-                 {:ok, %{rows: [[kept]]}} =
-                   Connection.query(~s|SELECT to_regclass('pg_temp."$created"')::text|)
-
-                 {count, kept}
-               end) == {:ok, {0, nil}}
-      end)
-    end
-
     @tag :requires_superuser
     test "refuses a role that may not create temporary tables, naming the grant",
          %{scratch: scratch, scratch_opts: scratch_opts} do
@@ -2062,7 +2016,7 @@ defmodule Hologram.Migration.ExtractTest do
         "a backfill creating rows needs a temporary table, which this database role may not " <>
           "create - run GRANT TEMPORARY ON DATABASE <database> TO <role>"
 
-      op = owner_op(false)
+      op = %{column: "owner_id", given_sql: nil, table: "my_app_trip"}
 
       route(scratch, fn ->
         insert_trip("a")
@@ -2081,31 +2035,6 @@ defmodule Hologram.Migration.ExtractTest do
           RowCreate.run!(op)
         end
       end)
-    end
-
-    defp locked_after_run(scratch, nulls_only?) do
-      route(scratch, fn ->
-        {:ok, result} =
-          Connection.transaction(fn ->
-            op = owner_op(nulls_only?)
-            count = RowCreate.run!(op)
-
-            {:ok, %{rows: [[locked?]]}} =
-              Connection.query(
-                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE pid = pg_backend_pid() " <>
-                  "AND relation = 'hologram_data.my_app_trip'::regclass " <>
-                  "AND mode = 'AccessExclusiveLock' AND granted)"
-              )
-
-            {count, locked?}
-          end)
-
-        result
-      end)
-    end
-
-    defp owner_op(nulls_only?) do
-      %{column: "owner_id", given_sql: nil, nulls_only: nulls_only?, table: "my_app_trip"}
     end
   end
 

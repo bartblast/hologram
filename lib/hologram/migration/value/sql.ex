@@ -219,6 +219,25 @@ defmodule Hologram.Migration.Value.SQL do
   end
 
   @doc """
+  Returns the names of the tables the given resolved backfill reads beside the row it fills, each
+  once, through the given mapping of the schema at the op. The table of the row itself is among
+  them only when the backfill reads other rows of it. An Elixir fn reads only the row.
+  """
+  @spec read_tables(
+          %{required(:term) => Resolver.resolved(), optional(atom) => any},
+          module,
+          %{module => %{atom => any}}
+        ) :: list(String.t())
+  def read_tables(%{term: term}, entity_type, mapping) do
+    scope = %{depth: 0, entity: entity_type, mapping: mapping}
+
+    term
+    |> subterms()
+    |> Enum.flat_map(&term_tables(&1, scope))
+    |> Enum.uniq()
+  end
+
+  @doc """
   Returns the sort key columns the given resolved backfill orders by, in the form the companion
   fill takes, each once however many of its words order by it.
   """
@@ -297,6 +316,15 @@ defmodule Hologram.Migration.Value.SQL do
 
     "(SELECT #{inner_sql} FROM #{qualified_table(target_table)} AS #{row_alias(inner_scope)} " <>
       "WHERE #{row_alias(inner_scope)}.\"id\" = #{column_sql(scope, reference)})"
+  end
+
+  # The tables of the rows the given to-one hops lead to, one after another.
+  defp hop_tables([], _scope), do: []
+
+  defp hop_tables([name | rest], scope) do
+    {reference, inner_scope} = hop(name, scope)
+
+    [reference.references | hop_tables(rest, inner_scope)]
   end
 
   # What the insert selects for the given column, or nil for one it leaves NULL.
@@ -422,6 +450,16 @@ defmodule Hologram.Migration.Value.SQL do
     {owner_id_sql, join_table}
   end
 
+  # The tables that tell which rows the given set holds. The last hop is the reference owner_id/2
+  # reads, not the row it points at.
+  defp set_tables({:referencing, type, _ref}, scope), do: [Map.fetch!(scope.mapping, type).table]
+
+  defp set_tables({:relationship, path}, scope) do
+    {_owner_id_sql, join_table} = set_source(path, scope)
+
+    [join_table.name | hop_tables(Enum.drop(path, -2), scope)]
+  end
+
   defp slot(value, type, scope, reversed_params) do
     encoded = Codec.encode(value, Resolver.codec_type(type))
     number = length(reversed_params) + 1
@@ -545,6 +583,21 @@ defmodule Hologram.Migration.Value.SQL do
 
     {sql, reversed_params}
   end
+
+  # The tables the given word itself reads, as term_sql/3 and join_sql/2 render it.
+  defp term_tables({:name, path, _type}, scope) do
+    path
+    |> Enum.drop(-1)
+    |> hop_tables(scope)
+  end
+
+  defp term_tables({:count, set}, scope), do: set_tables(set, scope)
+
+  defp term_tables({:most_common, set, _attribute, _type, _ranks}, scope) do
+    [set_entry(set, scope).table | set_tables(set, scope)]
+  end
+
+  defp term_tables(_term, _scope), do: []
 
   defp terms_sql(terms, scope, reversed_params) do
     Enum.map_reduce(terms, reversed_params, &term_sql(&1, scope, &2))
