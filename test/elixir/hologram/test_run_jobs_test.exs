@@ -119,6 +119,14 @@ defmodule Hologram.TestRunJobsTest do
       assert %{attempt: 0, status: :queued} = reload(waiting)
     end
 
+    test "runs no cancelled job" do
+      job = create_job(:ok)
+      :ok = Job.cancel(job)
+
+      assert run_jobs() == []
+      assert %{attempt: 0, status: :cancelled} = reload(job)
+    end
+
     test "runs a job once" do
       create_job(:ok)
 

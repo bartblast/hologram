@@ -56,7 +56,7 @@ defmodule Hologram.Job do
   work: run/1 has to be safe to repeat. A job that must never run twice sets `max_attempts: 1`.
 
   The attempt limit is checked when an attempt fails, so a job already waiting for a retry when
-  the limit is lowered still gets that run. To stop the ones past the new limit at once, delete
+  the limit is lowered still gets that run. To stop the ones past the new limit at once, cancel
   them as part of the deploy. For a new limit of 3 they are `status == :queued and attempt >= 3`.
 
   A run that doesn't end within its time limit is killed and counts as a failed attempt, so a run
@@ -97,14 +97,25 @@ defmodule Hologram.Job do
   The names are taken, so a job type can't declare its own attribute or relationship under one of
   them. The times are by the clock of the node that wrote them.
 
-  Deleting a job removes its row and doesn't stop a run in progress, though no retry follows. To
-  make a delete a cancel, allow it only while the job is queued, which refuses it while the job runs
-  and once it has ended:
+  A job that hasn't ended can be cancelled, by its struct or by its type and id:
 
-      allow :delete, when: status == :queued
+      Job.cancel(job)
+      Job.cancel(MyApp.Jobs.NotifyMembers, id)
 
-  A job waiting for a retry is queued too, so it can still be deleted, which stops the retry. To
-  allow deleting only jobs that never started, use `status == :queued and attempt == 0`.
+  It ends `:cancelled` and is never run again, whether it was waiting for its first run, waiting for
+  a retry or running. A job that has already ended is left as it is. In a session the job type's
+  rules say who may cancel:
+
+      allow :cancel, when: actor_id == user_id()
+
+  Leave the status out of that rule. With `status == :queued` in it, cancelling a job that has just
+  ended is refused instead of changing nothing.
+
+  Cancelling doesn't stop a run in progress, but its outcome isn't recorded and no retry follows. So
+  a cancelled job may have done all, part or none of its work, and its run can still write after the
+  cancel: cleaning up right after a cancel can race with it.
+
+  Deleting a job removes its row and doesn't stop a run in progress, though no retry follows.
 
   `actor_kind` says who the job runs as: `:user` for the user in `actor`, `:visitor` for a
   signed-out visitor, or `:server` for the server. There is no `actor` for the last two.
@@ -255,6 +266,48 @@ defmodule Hologram.Job do
   end
 
   @doc """
+  Cancels the given job, so that it is never run again, and returns :ok.
+
+  A job that is queued, for its first run or for a retry, or running becomes cancelled, with the time
+  in its ended_at. Its other fields stay as they are, the attempt count and the last error included.
+  A job that has already ended is left alone, and so is an id naming no row, both with :ok.
+
+  In a session, the cancel is evaluated against the session user's policies for :cancel, an anonymous
+  session's for a signed-out visitor, against the row as it stands, and raises
+  Hologram.AccessDeniedError when no rule grants it, also for a job that has already ended. A job
+  claiming the server's own authority through trust/1 is cancelled without evaluation, and code
+  outside a session cancels raw without a claim. A job whose id names no row is not evaluated at all:
+  there is nothing to authorize against.
+
+  Inside a transaction the cancel takes effect when the transaction commits. Until then the job's row
+  is locked, so a worker about to start the job, or to record how its run ended, waits.
+
+  Raises Hologram.MisuseError for a struct that is not a job.
+  """
+  @spec cancel(Entity.t()) :: :ok
+  def cancel(job) when is_struct(job) do
+    validate_job_type!(job.__struct__, "cancel")
+
+    Writer.cancel(job)
+  end
+
+  @doc """
+  Cancels the job of the given job type with the given id. cancel/1 for a type and an id rather than a
+  struct in hand.
+
+  Naming the job by type and id carries no claim, so a trusted cancel in a session is
+  `job |> trust() |> Job.cancel()`.
+
+  Raises Hologram.MisuseError for a module that is not a job type.
+  """
+  @spec cancel(module, Entity.id()) :: :ok
+  def cancel(job_type, id) do
+    validate_job_type!(job_type, "cancel")
+
+    Writer.cancel(job_type, id)
+  end
+
+  @doc """
   Creates a job of the given job type from the given values (a map or a keyword list), enqueuing it.
 
   The job is written as a row of its type, in whatever transaction the caller is already in, with
@@ -392,7 +445,7 @@ defmodule Hologram.Job do
   # the call claimed. Built here rather than in each verb so that the bang has the job in hand and
   # can name the values a refusal objected to.
   defp build(job_type, values, opts) do
-    validate_job_type!(job_type)
+    validate_job_type!(job_type, "create")
 
     claim = parse_claim!(opts)
 
@@ -430,11 +483,11 @@ defmodule Hologram.Job do
     :ok
   end
 
-  defp validate_job_type!(job_type) do
+  defp validate_job_type!(job_type, verb) do
     if not Reflection.job?(job_type) do
       raise MisuseError,
         message:
-          "#{inspect(job_type)} is not a job type - Job.create takes a module defined with use Hologram.Job"
+          "#{inspect(job_type)} is not a job type - Job.#{verb} takes a module defined with use Hologram.Job"
     end
 
     :ok

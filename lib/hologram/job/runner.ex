@@ -56,6 +56,20 @@ defmodule Hologram.Job.Runner do
   @uncommitted_lock_key {__MODULE__, :uncommitted_lock}
 
   @doc """
+  Cancels the given job, read locked in the transaction the caller is in, and returns :ok. A queued
+  or running job becomes cancelled, and one that has ended is left alone.
+
+  Whether the job may be cancelled is for the caller to judge (see Hologram.DB.Writer.cancel/1).
+  """
+  @spec cancel(struct) :: :ok
+  def cancel(%job_type{id: id, status: status}) when status in [:queued, :running] do
+    :ok =
+      EntityOperations.update(job_type, id, %{ended_at: DateTime.utc_now(), status: :cancelled})
+  end
+
+  def cancel(_ended_job), do: :ok
+
+  @doc """
   Claims the job of the given type with the given id for this worker: reads its row locked, takes
   its run lock on the given RunLock connection, and moves it from queued to running in one
   transaction, counting the attempt and recording when it started and on which node.

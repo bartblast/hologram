@@ -38,12 +38,24 @@ defmodule Hologram.DB.Writer do
   alias Hologram.Entity.Model
   alias Hologram.Entity.Validator
   alias Hologram.Job
+  alias Hologram.Job.Runner
   alias Hologram.MisuseError
   alias Hologram.Policy
   alias Hologram.Reflection
 
   # What a write no rule reading the row after the change covers is judged with.
   @not_judged %{absent: [], clock_stamp: nil, invalid: [], new_row: nil, unjudged: []}
+
+  @doc false
+  @spec cancel(struct) :: :ok
+  def cancel(%job_type{id: id, __meta__: %Metadata{claim: claim}}) do
+    cancel_row(job_type, id, claim)
+  end
+
+  # Naming the job by type and id carries no claim, so this is cancel/1 of a struct that carries none.
+  @doc false
+  @spec cancel(module, String.t()) :: :ok
+  def cancel(job_type, id), do: cancel_row(job_type, id, nil)
 
   @doc false
   @spec create(struct) :: {:ok, struct} | {:error, %{atom => list(atom | {atom, any})}}
@@ -311,6 +323,34 @@ defmodule Hologram.DB.Writer do
       :ok -> apply_relationship_ops(entity_type, id, relationship_ops)
       {:error, violations} -> {:error, violations}
     end
+  end
+
+  defp cancel_as(row, authority) do
+    Authority.with_authority(authority, fn -> Runner.cancel(row) end)
+  end
+
+  # The rules are judged whatever the job's status is, so cancelling a job that has ended tells
+  # someone who may not cancel it nothing. No row is nothing to authorize against, as for a delete.
+  #
+  # Locked FOR NO KEY UPDATE, like the claim and the outcome write it competes with for the row: the
+  # first to commit wins, and the other then reads the row as it was committed.
+  defp cancel_row(job_type, id, claim) do
+    {:ok, :ok} =
+      Connection.retry_on_deadlock(fn ->
+        case EntityOperations.get(job_type, id, lock: :no_key_update) do
+          nil ->
+            :ok
+
+          row ->
+            authority = Authority.resolve(claim)
+
+            evaluate!(authority, :cancel, row)
+
+            cancel_as(row, authority)
+        end
+      end)
+
+    :ok
   end
 
   # The executor returns what the row IS - the metadata the struct carried toward the write is
