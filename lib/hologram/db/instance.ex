@@ -179,6 +179,8 @@ defmodule Hologram.DB.Instance do
   runs only. Its names resolve while a `Hologram.DB.Instance.Store` runs.
   """
   @spec new(String.t()) :: t
+  # The id is random and new instances are made in test runs only, so the atoms stay few.
+  # sobelow_skip ["DOS.ModuleConcat"]
   def new(database) do
     id =
       @id_bytes
