@@ -12,12 +12,15 @@ defmodule HologramFeatureTests.TemplateSyntaxTest do
   alias HologramFeatureTests.TemplateSyntax.IfBlockPage
   alias HologramFeatureTests.TemplateSyntax.InlineStylesheetPage
   alias HologramFeatureTests.TemplateSyntax.InterpolationPage
+  alias HologramFeatureTests.TemplateSyntax.JSONScriptInterpolationPage
   alias HologramFeatureTests.TemplateSyntax.PropSpreadPage
   alias HologramFeatureTests.TemplateSyntax.PublicCommentEscapingPage
   alias HologramFeatureTests.TemplateSyntax.PublicCommentPage
   alias HologramFeatureTests.TemplateSyntax.RawBlockPage
   alias HologramFeatureTests.TemplateSyntax.ScriptInterpolationPage
+  alias HologramFeatureTests.TemplateSyntax.ScriptTextPage
   alias HologramFeatureTests.TemplateSyntax.StyleInterpolationPage
+  alias HologramFeatureTests.TemplateSyntax.SVGScriptTextPage
   alias HologramFeatureTests.TemplateSyntax.TextAndElementPage
 
   @broadcast_channel :template_syntax_dynamic_component
@@ -113,6 +116,94 @@ defmodule HologramFeatureTests.TemplateSyntaxTest do
       |> assert_script_result("return window.__xss;", nil)
     end
 
+    # The value goes on with the "<" the template wrote before it, and the two spell the script's end
+    # tag. The string arriving whole means the tag did not end the element.
+    feature "in script element, after a tag start", %{session: session} do
+      session
+      |> visit(ScriptTextPage)
+      |> assert_script_result("return window.__scriptTextTag;", ["</script>"])
+    end
+
+    # The browser decodes entities there, so the string arriving as the page has it means the entity in it
+    # did not end the string, and one entry means hydration adopted the element.
+    feature "in script element inside SVG", %{session: session} do
+      session
+      |> visit(SVGScriptTextPage)
+      |> assert_script_result("return window.__svgScriptText;", ["&quot;);window.__svgXss=true//"])
+      |> assert_script_result("return window.__svgXss;", nil)
+    end
+
+    # The color is there before and after hydration, so the entity the template wrote in the selector
+    # reads as the character on both sides. The value started no tag, or the marker it carries would be
+    # set.
+    feature "in style element inside SVG", %{session: session} do
+      session
+      |> visit(SVGScriptTextPage)
+      |> assert_script_result("return window.__svgStyleText.fill;", "rgb(1, 2, 3)")
+      |> assert_script_result(
+        "return getComputedStyle(document.getElementById('svg_style_text_path')).fill;",
+        "rgb(1, 2, 3)"
+      )
+      |> assert_script_result("return window.__svgXss;", nil)
+      |> assert_script_result(
+        "return window.__svgStyleText.text === document.getElementById('svg_style_text_sheet').textContent;",
+        true
+      )
+    end
+
+    # The values are the page's, repeated here rather than read from it. The elements kept at parse
+    # time are the server's, so finding the same ones after hydration means the client rendered the
+    # same text and the boot patch adopted them.
+    feature "in JSON script element", %{session: session} do
+      value = ~s(</script><script>window.__xss = true</script><!-- "a" 'b' `c` ${d} e\\f\ng)
+
+      session
+      |> visit(JSONScriptInterpolationPage)
+      |> assert_script_result(
+        "return JSON.parse(document.getElementById('document').textContent);",
+        %{"@type" => "Product", "name" => "document 1 #{value}"}
+      )
+      |> assert_script_result(
+        "return JSON.parse(document.getElementById('skeleton').textContent);",
+        %{
+          "@type" => "Product",
+          "name" => "skeleton 1 #{value}",
+          "description" => "about skeleton 1 #{value}"
+        }
+      )
+      |> assert_script_result(
+        "return window.__jsonScripts.document === document.getElementById('document');",
+        true
+      )
+      |> assert_script_result(
+        "return window.__jsonScripts.skeleton === document.getElementById('skeleton');",
+        true
+      )
+      |> assert_script_result("return window.__xss;", nil)
+    end
+
+    feature "in JSON script element, changed by an action", %{session: session} do
+      value = ~s(</script><script>window.__xss = true</script><!-- "a" 'b' `c` ${d} e\\f\ng)
+
+      session
+      |> visit(JSONScriptInterpolationPage)
+      |> click(css("#swap_button"))
+      |> assert_has(css("#result", text: "swapped? = true"))
+      |> assert_script_result(
+        "return JSON.parse(document.getElementById('document').textContent);",
+        %{"@type" => "Product", "name" => "document 2 #{value}"}
+      )
+      |> assert_script_result(
+        "return JSON.parse(document.getElementById('skeleton').textContent);",
+        %{
+          "@type" => "Product",
+          "name" => "skeleton 2 #{value}",
+          "description" => "about skeleton 2 #{value}"
+        }
+      )
+      |> assert_script_result("return window.__xss;", nil)
+    end
+
     # The value read back out of the stylesheet is compared against the same value carried through
     # a script interpolation, which #1101 established arrives exact - so the expected value is not
     # written out a second time here. Chrome serializes a computed "content" with wrapping quotes
@@ -150,6 +241,14 @@ defmodule HologramFeatureTests.TemplateSyntaxTest do
       "return window.__inlineStylesheet.text === document.getElementById('inline_stylesheet_sheet').textContent;",
       true
     )
+  end
+
+  # The backslashes of the template's text reach the script as written, so JavaScript is what reads
+  # the escape sequences. One entry means the script ran once, so hydration adopted the element.
+  feature "script text with escape sequences", %{session: session} do
+    session
+    |> visit(ScriptTextPage)
+    |> assert_script_result("return window.__scriptTextEscapes;", [~s(a\nb "c" d\\e)])
   end
 
   feature "public comment", %{session: session} do

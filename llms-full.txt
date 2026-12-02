@@ -489,6 +489,8 @@ put_state(component, module: MyButton, heading_tag: "h2")
 
 Nothing beyond the dispatch is new. Once resolved, a dynamic node behaves exactly like the equivalent static one - `<{MyButton} label="x">` is `<MyButton label="x">` and `<{"div"} class="x">` is `<div class="x">`. All prop, attribute, event, void element, spread and slot semantics carry over unchanged.
 
+A `<script>` or `<style>` element can only hold text. When a dynamic tag like `<{"script"}>` renders one with an element or an HTML comment inside, Hologram raises a `Hologram.MisuseError`.
+
 Since dispatch happens per render, changing the module under a given `cid` replaces the component: the outgoing one is unmounted and the incoming one initializes its own state from scratch.
 
 ##### Closing Tags
@@ -570,9 +572,52 @@ An interpolation written without quotes, such as `var x = {@value};`, puts the v
 
 Being valid JavaScript is not the same as being safe. Write a bare interpolation only for code your own application generates, such as a number or a boolean, and never for anything coming from a user, a request or a database. To pass structured data, interpolate into a string and parse it: `JSON.parse("{@json}")`.
 
+###### Inside JSON Script Elements
+
+A `<script>` with a JSON `type` holds data, so Hologram escapes the values in it as JSON instead of JavaScript. The JSON types are `application/json`, `text/json`, `importmap`, `speculationrules` and any type that ends with `+json`, like `application/ld+json` for JSON-LD structured data. In a script of any other type, values keep the JavaScript escaping.
+
+To put a whole document in the script, encode it in `init/3` and interpolate it without quotes:
+
+```elixir
+state :json_ld, :string
+
+def init(_params, component, _server) do
+  json_ld =
+    JSON.encode!(%{
+      "@context" => "https://schema.org",
+      "@type" => "Product",
+      "name" => "Coffee mug"
+    })
+
+  put_state(component, :json_ld, json_ld)
+end
+```
+
+```holo
+<script type="application/ld+json">{@json_ld}</script>
+```
+
+The strings in the document can hold anything, `</script>` included.
+
+You can also write the JSON in the template and interpolate values between double quotes. Escape the braces of the JSON as `\{` and `\}`:
+
+```holo
+<script type="application/ld+json">
+  \{
+    "@context": "https://schema.org",
+    "@type": "Product",
+    "name": "{@name}"
+  \}
+</script>
+```
+
+Parsing the JSON gives back the value exactly as it is, and no value can end its string or the script element.
+
+Without quotes, interpolate only complete JSON that your application encoded, like a document, a number or a boolean. Hologram doesn't check that it's valid, and a value from a user could add keys to the document. Put a user's text between double quotes, or encode it with the rest of the document.
+
 ###### Inside Style Elements
 
-A `<style>` element works the same way, with CSS in place of JavaScript. The browser hands its text to the CSS parser without decoding entities, so the stylesheet reaches the page exactly as the template spells it, child combinators and ampersands included. An interpolated expression there is escaped as the text of a CSS string literal, so between quotes, double or single, the stylesheet receives the value exactly as it is:
+A `<style>` element works like a script that holds JavaScript, with CSS in its place. The browser hands its text to the CSS parser without decoding entities, so the stylesheet reaches the page exactly as the template spells it, child combinators and ampersands included. An interpolated expression there is escaped as the text of a CSS string literal, so between quotes, double or single, the stylesheet receives the value exactly as it is:
 
 ```holo
 <style>
@@ -789,6 +834,8 @@ To output literal curly braces in your template, escape them with a backslash:
 ```holo
 <p>\{@literal\} {@variable}</p>
 ```
+
+Any other backslash reaches the page as you write it, so `"\n"` in a script or `\d` in a regular expression needs no doubling. To output a backslash followed by a brace, write `\\{` or `\\}`.
 
 #### Raw Block
 
@@ -4590,7 +4637,7 @@ end
 
 ```holo
 <script>
-  Hologram.dispatchAction("init_from_js", "page", {value: 99});
+  Hologram.dispatchAction("init_from_js", "page", \{value: 99\});
 </script>
 ```
 
