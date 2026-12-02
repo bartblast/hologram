@@ -752,20 +752,26 @@ defmodule Hologram.Template.Renderer do
   # which the client's merge step does.
   def render_tree(nodes, env, server_struct) when is_list(nodes) do
     # There may be nil DOM nodes resulting from "if" blocks, e.g. {%if false}abc{/if}
-    {rendered_nodes, component_registry, mutated_server_struct} =
+    {reversed_node_lists, component_registry, mutated_server_struct} =
       nodes
       |> Enum.filter(& &1)
       |> Enum.reduce({[], %{}, server_struct}, fn node,
-                                                  {acc_nodes, acc_component_registry,
+                                                  {acc_node_lists, acc_component_registry,
                                                    acc_server_struct} ->
         {tree, component_registry, mutated_server_struct} =
           render_tree(node, env, acc_server_struct)
 
-        {acc_nodes ++ List.wrap(tree), Map.merge(acc_component_registry, component_registry),
-         mutated_server_struct}
+        {[List.wrap(tree) | acc_node_lists],
+         Map.merge(acc_component_registry, component_registry), mutated_server_struct}
       end)
 
-    {merge_neighbouring_text_nodes(rendered_nodes), component_registry, mutated_server_struct}
+    merged_nodes =
+      reversed_node_lists
+      |> Enum.reverse()
+      |> Enum.concat()
+      |> merge_neighbouring_text_nodes()
+
+    {merged_nodes, component_registry, mutated_server_struct}
   end
 
   @doc """
