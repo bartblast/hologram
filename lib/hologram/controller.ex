@@ -28,6 +28,7 @@ defmodule Hologram.Controller do
   alias Hologram.Server.Middleware
   alias Hologram.Template.Renderer
   alias Phoenix.Controller
+  alias Plug.Conn.WrapperError
 
   # The response headers an error page's run doesn't get from the requested page's run: the ones that
   # describe the body the requested page meant to send, and the policy of that response.
@@ -660,9 +661,42 @@ defmodule Hologram.Controller do
     |> Enum.unzip()
   end
 
+  # Answers a page request whose run raised, threw or exited: sends the app's error page for the status
+  # 500, whatever status the exception declares, and raises the exception again, so whatever logs or
+  # tracks exceptions gets it. With the response sent already, nothing up the stack renders its own.
+  # Without such an error page nothing is sent, which leaves the response to whatever is up the stack.
+  #
+  # The error page's run starts from the server struct the failed run started from, so nothing the
+  # failed run put on its own reaches the error page or the response.
+  @spec answer_exception(
+          Server.t(),
+          :error | :exit | :throw,
+          term,
+          Exception.stacktrace(),
+          (module, Server.t() -> Plug.Conn.t())
+        ) :: no_return
+  defp answer_exception(server_struct, kind, reason, stacktrace, build_error_page_response) do
+    terminal_server_struct = %{server_struct | status: 500}
+
+    if error_page = await_error_page(terminal_server_struct) do
+      sent_conn =
+        error_page
+        |> build_error_page_response.(terminal_server_struct)
+        |> send_built_response()
+
+      maybe_log_exception(kind, reason, stacktrace)
+
+      WrapperError.reraise(sent_conn, kind, reason, stacktrace)
+    else
+      :erlang.raise(kind, reason, stacktrace)
+    end
+  end
+
   # Answers a page request, whichever form the page is asked for in, markup or data: build_response
   # turns what the run ended with, a rendered page or a terminal response, into the response of that
-  # form. The response is built first and sent last, in one place.
+  # form. The response is built first and sent last, so an exception in the run can still be answered
+  # with an error page. One in the run of an error page is not, since that would hide a broken error
+  # page, or loop.
   defp answer_page_request(
          initial_conn,
          page_module,
@@ -683,36 +717,44 @@ defmodule Hologram.Controller do
     }
 
     outcome =
-      run_page_lifecycle(
-        conn,
-        page_module,
-        server_struct,
-        client_claimed_sub_keys,
-        renderer_opts,
-        build_response
-      )
-
-    built_conn =
-      case outcome do
-        {:built, built_conn} ->
-          built_conn
-
-        {:error_page, error_page, terminal_server_struct} ->
-          conn
-          |> run_error_page_lifecycle(
-            error_page,
-            page_module,
-            server_struct,
-            terminal_server_struct,
-            client_claimed_sub_keys,
-            renderer_opts
-          )
-          |> build_response.()
+      try do
+        run_page_lifecycle(
+          conn,
+          page_module,
+          server_struct,
+          client_claimed_sub_keys,
+          renderer_opts,
+          build_response
+        )
+      catch
+        kind, reason -> {:exception, kind, reason, __STACKTRACE__}
       end
 
-    built_conn
-    |> Plug.Conn.send_resp()
-    |> Plug.Conn.halt()
+    build_error_page_response = fn error_page, terminal_server_struct ->
+      conn
+      |> run_error_page_lifecycle(
+        error_page,
+        page_module,
+        server_struct,
+        terminal_server_struct,
+        client_claimed_sub_keys,
+        renderer_opts
+      )
+      |> build_response.()
+    end
+
+    case outcome do
+      {:built, built_conn} ->
+        send_built_response(built_conn)
+
+      {:error_page, error_page, terminal_server_struct} ->
+        error_page
+        |> build_error_page_response.(terminal_server_struct)
+        |> send_built_response()
+
+      {:exception, kind, reason, stacktrace} ->
+        answer_exception(server_struct, kind, reason, stacktrace, build_error_page_response)
+    end
   end
 
   defp apply_subscription_deltas(%Server{__meta__: %{subscription_ops: ops}}) when ops == %{},
@@ -967,8 +1009,9 @@ defmodule Hologram.Controller do
 
   defp error_page_dropped_headers(_status), do: @error_page_dropped_headers
 
-  # The server struct an error page's run starts from: the one the requested page's run ended with,
-  # without what belonged to the requested page and the headers that don't fit the error page.
+  # The server struct an error page's run starts from: the one the requested page's run ended with, or
+  # the one it started from when it raised, without what belonged to the requested page and the headers
+  # that don't fit the error page.
   defp error_page_server_struct(terminal_server_struct, params) do
     response_headers =
       Map.drop(
@@ -1057,6 +1100,25 @@ defmodule Hologram.Controller do
   defp maybe_forbid_storing(conn, _server) do
     Plug.Conn.put_resp_header(conn, "cache-control", "no-store")
   end
+
+  # By default web servers log an exception only when the status it declares is a 5xx, since they take
+  # any other one for an answer the client was given. Here the client was given a 500, so an exception
+  # they skip is logged here.
+  defp maybe_log_exception(:error, %WrapperError{reason: reason, stack: stacktrace}, _stacktrace) do
+    maybe_log_exception(:error, reason, stacktrace)
+  end
+
+  defp maybe_log_exception(:error, reason, stacktrace) do
+    exception = Exception.normalize(:error, reason, stacktrace)
+
+    if !server_error_exception?(exception) do
+      :error
+      |> Exception.format(exception, stacktrace)
+      |> Logger.error(crash_reason: {exception, stacktrace})
+    end
+  end
+
+  defp maybe_log_exception(_kind, _reason, _stacktrace), do: :ok
 
   # In dev a live reload builds the pages open in tabs first, and the page a tab shows is the page
   # it rendered last. A first page also renders the tab's document, which loads the app's assets, so
@@ -1246,10 +1308,11 @@ defmodule Hologram.Controller do
         "error page #{Reflection.module_name(error_page)} set the response status to #{status}, but it's shown for a response that already has the status #{response_status}. Render what the error page should show, or have the requested page's middleware or init/3 end the request with put_redirect or with a body (put_response_body), which is sent without an error page."
   end
 
-  # Renders an error page in place of the response the requested page's run ended with, whose status
-  # the response keeps. The identity announce and the decorations compare against the server struct
-  # the requested page's run started from, so what either run changed is applied once. The result
-  # names the requested page with its params, so the client can ask for it again.
+  # Renders an error page in place of the response the requested page's run ended with, or of the one it
+  # never got to when it raised, with the status of the given terminal server struct. The identity
+  # announce and the decorations compare against the server struct the requested page's run started
+  # from, so what the terminal server struct and the error page's run changed is applied once. The
+  # result names the requested page with its params, so the client can ask for it again.
   defp run_error_page_lifecycle(
          conn,
          error_page,
@@ -1355,10 +1418,26 @@ defmodule Hologram.Controller do
     |> put_identity_tag_header()
   end
 
+  defp send_built_response(conn) do
+    conn
+    |> Plug.Conn.send_resp()
+    |> Plug.Conn.halt()
+  end
+
   defp send_json(conn, payload) do
     conn
     |> put_json(payload)
     |> Plug.Conn.send_resp()
+  end
+
+  # Whether the status the exception declares is a 5xx, which it is when it declares none. A status
+  # given by name, which a Plug.Exception implementation may return, doesn't count as one, since not
+  # every web server logs an exception with it. Reading the status raises when it isn't a valid one,
+  # like a nil plug_status, and that must not take the place of the exception itself.
+  defp server_error_exception?(exception) do
+    Plug.Exception.status(exception) in 500..599
+  rescue
+    _error -> false
   end
 
   # A term travels as a nested JSON value rather than as a JSON string holding one: the client then

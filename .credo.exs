@@ -103,7 +103,8 @@
           {Credo.Check.Warning.IoInspect, []},
           {Credo.Check.Warning.LazyLogging, []},
           {Credo.Check.Warning.MapGetUnsafePass, []},
-          {Credo.Check.Warning.MissedMetadataKeyInLoggerConfig, []},
+          # crash_reason is Logger's own key, which crash trackers read and log lines don't print.
+          {Credo.Check.Warning.MissedMetadataKeyInLoggerConfig, [metadata_keys: [:crash_reason]]},
           {Credo.Check.Warning.MixEnv, []},
           {Credo.Check.Warning.OperationOnSameValues, []},
           {Credo.Check.Warning.OperationWithConstantResult, []},
