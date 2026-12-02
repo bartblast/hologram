@@ -247,7 +247,7 @@ defmodule Hologram.JobWithoutUserEntityTest do
 
   test "a query naming the actor names no field" do
     expected_msg =
-      "unknown attribute :actor_id in Hologram.Test.Fixtures.Job.Module1 - known attributes: :actor_kind, :attempt, :created_at, :error, :id, :scheduled_at, :server_created_at, :server_created_seq, :server_updated_at, :server_updated_seq, :status, :updated_at"
+      "unknown attribute :actor_id in Hologram.Test.Fixtures.Job.Module1 - known attributes: :actor_kind, :attempt, :created_at, :ended_at, :error, :id, :node, :scheduled_at, :server_created_at, :server_created_seq, :server_updated_at, :server_updated_seq, :started_at, :status, :updated_at"
 
     assert_error MisuseError, expected_msg, fn -> filter(Module1, actor_id: nil) end
   end
@@ -270,7 +270,7 @@ defmodule Hologram.JobWithoutUserEntityTest do
     end
 
     expected_msg =
-      "invalid predicate for allow :read in Hologram.JobWithoutUserEntityTest.RuleFixture - unknown attribute :actor_id in Hologram.JobWithoutUserEntityTest.RuleFixture - known attributes: :actor_kind, :attempt, :created_at, :error, :id, :scheduled_at, :server_created_at, :server_created_seq, :server_updated_at, :server_updated_seq, :status, :updated_at"
+      "invalid predicate for allow :read in Hologram.JobWithoutUserEntityTest.RuleFixture - unknown attribute :actor_id in Hologram.JobWithoutUserEntityTest.RuleFixture - known attributes: :actor_kind, :attempt, :created_at, :ended_at, :error, :id, :node, :scheduled_at, :server_created_at, :server_created_seq, :server_updated_at, :server_updated_seq, :started_at, :status, :updated_at"
 
     assert_error Hologram.CompileError, expected_msg, fn ->
       Validator.validate_model!([RuleFixture], [])

@@ -174,8 +174,11 @@ describe("Elixir_Hologram_Entity", () => {
             actor_id: "id",
             actor_kind: "enum",
             attempt: "integer",
+            ended_at: "datetime",
             error: "string",
+            node: "string",
             scheduled_at: "datetime",
+            started_at: "datetime",
             status: "enum",
           },
           constraints: {},
@@ -192,12 +195,15 @@ describe("Elixir_Hologram_Entity", () => {
             "actor_id",
             "actor_kind",
             "attempt",
+            "ended_at",
             "error",
+            "node",
             "scheduled_at",
+            "started_at",
             "status",
           ],
           relationships: {},
-          serverOnly: ["error"],
+          serverOnly: ["error", "node"],
         },
         [ITEM]: {
           attributes: {
@@ -697,8 +703,11 @@ describe("Elixir_Hologram_Entity", () => {
       assert.deepEqual(field(job, "actor_id"), Type.nil());
       assert.deepEqual(field(job, "actor_kind"), Type.atom("visitor"));
       assert.deepEqual(field(job, "attempt"), Type.integer(0));
+      assert.deepEqual(field(job, "ended_at"), Type.nil());
       assert.deepEqual(field(job, "error"), Model.serverOnly("error"));
+      assert.deepEqual(field(job, "node"), Model.serverOnly("node"));
       assert.deepEqual(field(job, "scheduled_at"), Type.nil());
+      assert.deepEqual(field(job, "started_at"), Type.nil());
     });
 
     // What Model.box leaves in place of a relationship, so a row built here reads like one that

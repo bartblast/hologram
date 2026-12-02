@@ -58,7 +58,7 @@ defmodule Hologram.Job.Runner do
   @doc """
   Claims the job of the given type with the given id for this worker: reads its row locked, takes
   its run lock on the given RunLock connection, and moves it from queued to running in one
-  transaction, counting the attempt.
+  transaction, counting the attempt and recording when it started and on which node.
 
   Returns `{:claimed, job}` with the row as this worker claimed it, `:taken` when the row is not
   queued and due any more - another worker claimed it first, it has already run, it was cancelled,
@@ -319,7 +319,12 @@ defmodule Hologram.Job.Runner do
     if RunLock.acquire(run_lock, lock_name(job_type, id)) do
       Process.put(@uncommitted_lock_key, true)
 
-      changes = %{attempt: job.attempt + 1, status: :running}
+      changes = %{
+        attempt: job.attempt + 1,
+        node: Atom.to_string(node()),
+        started_at: DateTime.utc_now(),
+        status: :running
+      }
 
       :ok = EntityOperations.update(job_type, id, changes)
 
@@ -349,14 +354,14 @@ defmodule Hologram.Job.Runner do
 
   # What a failed attempt writes: the job waits for its next attempt while it has any left. The
   # attempt was counted when it was claimed, so the job's limit is reached on the attempt that
-  # equals it.
+  # equals it, and only then has the job ended.
   defp attempt_failed_changes(job_type, attempt, text) do
     if attempt < Job.max_attempts(job_type) do
       scheduled_at = DateTime.add(DateTime.utc_now(), retry_delay_ms(attempt), :millisecond)
 
       %{error: text, scheduled_at: scheduled_at, status: :queued}
     else
-      %{error: text, status: :failed}
+      %{ended_at: DateTime.utc_now(), error: text, status: :failed}
     end
   end
 
@@ -371,7 +376,9 @@ defmodule Hologram.Job.Runner do
   end
 
   # A run that ended done leaves no error of an earlier attempt behind.
-  defp outcome_changes(_job, :done), do: %{error: nil, status: :done}
+  defp outcome_changes(_job, :done) do
+    %{ended_at: DateTime.utc_now(), error: nil, status: :done}
+  end
 
   defp outcome_changes(%job_type{attempt: attempt}, {:failed, text}) do
     attempt_failed_changes(job_type, attempt, text)

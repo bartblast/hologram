@@ -22,8 +22,11 @@ defmodule Hologram.JobTest do
       assert Module1.__attributes__() == [
                {:actor_kind, :enum, [values: [:user, :visitor, :server], default: :visitor]},
                {:attempt, :integer, [default: 0]},
+               {:ended_at, :datetime, [optional: true]},
                {:error, :string, [optional: true, server_only: true]},
+               {:node, :string, [optional: true, server_only: true]},
                {:scheduled_at, :datetime, [optional: true]},
+               {:started_at, :datetime, [optional: true]},
                {:status, :enum,
                 [
                   values: [:queued, :running, :done, :failed, :cancelled],
@@ -71,7 +74,10 @@ defmodule Hologram.JobTest do
       assert job.actor == %Entity.NotIncluded{__meta__: %{field: :actor}}
       assert job.actor_id == nil
       assert job.actor_kind == :visitor
+      assert job.ended_at == nil
       assert job.error == nil
+      assert job.node == nil
+      assert job.started_at == nil
     end
 
     test "raises when a framework attribute is redeclared" do
@@ -294,7 +300,16 @@ defmodule Hologram.JobTest do
   describe "framework_attribute_names/0" do
     test "names the attributes only the framework sets" do
       assert framework_attribute_names() ==
-               [:actor_kind, :attempt, :error, :scheduled_at, :status]
+               [
+                 :actor_kind,
+                 :attempt,
+                 :ended_at,
+                 :error,
+                 :node,
+                 :scheduled_at,
+                 :started_at,
+                 :status
+               ]
     end
 
     test "names every declared attribute of a job type declaring none of its own" do
@@ -307,7 +322,18 @@ defmodule Hologram.JobTest do
   describe "framework_field_names/0" do
     test "names the fields only the framework sets" do
       assert framework_field_names() ==
-               [:actor, :actor_id, :actor_kind, :attempt, :error, :scheduled_at, :status]
+               [
+                 :actor,
+                 :actor_id,
+                 :actor_kind,
+                 :attempt,
+                 :ended_at,
+                 :error,
+                 :node,
+                 :scheduled_at,
+                 :started_at,
+                 :status
+               ]
     end
   end
 

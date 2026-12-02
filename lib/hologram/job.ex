@@ -81,10 +81,21 @@ defmodule Hologram.Job do
   move forward.
 
   Every job also carries what the framework records about it, readable like any attribute and the
-  framework's alone to write: `status`, `attempt` (how many runs have started), `scheduled_at`
-  (when it is next due), `error` (server-only), `actor_kind` and `actor`, a relationship to the
-  app's user entity whose reference is `actor_id`. The names are taken, so a job type can't declare
-  its own attribute or relationship under one of them.
+  framework's alone to write:
+
+    * `status` - `:queued`, `:running`, `:done`, `:failed` or `:cancelled`
+    * `attempt` - how many runs have started
+    * `scheduled_at` - when the job is next due
+    * `started_at` - when the latest run started, empty before the first one
+    * `ended_at` - when the job ended, empty while it is queued, running or waiting for a retry
+    * `node` - the name of the node that ran the latest attempt, empty before the first one
+      (server-only)
+    * `error` - why the latest failed attempt failed, emptied when the job is done (server-only)
+    * `actor_kind` and `actor` - who the job runs as. `actor` is a relationship to the app's user
+      entity, whose reference is `actor_id`
+
+  The names are taken, so a job type can't declare its own attribute or relationship under one of
+  them. The times are by the clock of the node that wrote them.
 
   Deleting a job removes its row and doesn't stop a run in progress, though no retry follows. To
   make a delete a cancel, allow it only while the job is queued, which refuses it while the job runs
@@ -175,8 +186,11 @@ defmodule Hologram.Job do
 
       attribute :actor_kind, :enum, values: [:user, :visitor, :server], default: :visitor
       attribute :attempt, :integer, default: 0
+      attribute :ended_at, :datetime, optional: true
       attribute :error, :string, optional: true, server_only: true
+      attribute :node, :string, optional: true, server_only: true
       attribute :scheduled_at, :datetime, optional: true
+      attribute :started_at, :datetime, optional: true
 
       attribute :status, :enum,
         values: [:queued, :running, :done, :failed, :cancelled],
@@ -341,15 +355,26 @@ defmodule Hologram.Job do
   # The framework's fields that are attributes, sorted - the ones a job type of any model has,
   # whether or not the model has a user entity type for the actor to point at.
   def framework_attribute_names do
-    [:actor_kind, :attempt, :error, :scheduled_at, :status]
+    [:actor_kind, :attempt, :ended_at, :error, :node, :scheduled_at, :started_at, :status]
   end
 
   @doc """
-  Returns the names of the fields every job type carries and only the framework sets, sorted: the acting user at the enqueue and the reference to that user, who the job runs as, how many runs have started, the failure record, when the job is next due, and the status.
+  Returns the names of the fields every job type carries and only the framework sets, sorted: the acting user at the enqueue and the reference to that user, who the job runs as, how many runs have started, when the job ended, the failure record, the node that ran the latest attempt, when the job is next due, when the latest run started, and the status.
   """
   @spec framework_field_names() :: list(atom)
   def framework_field_names do
-    [:actor, :actor_id, :actor_kind, :attempt, :error, :scheduled_at, :status]
+    [
+      :actor,
+      :actor_id,
+      :actor_kind,
+      :attempt,
+      :ended_at,
+      :error,
+      :node,
+      :scheduled_at,
+      :started_at,
+      :status
+    ]
   end
 
   @doc false

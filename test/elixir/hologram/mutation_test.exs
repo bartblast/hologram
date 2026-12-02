@@ -2597,7 +2597,10 @@ defmodule Hologram.MutationTest do
       assert job.actor_id == user.id
       assert job.actor_kind == :user
       assert job.attempt == 0
+      assert job.ended_at == nil
       assert job.error == nil
+      assert job.node == nil
+      assert job.started_at == nil
       assert DateTime.diff(DateTime.utc_now(), job.scheduled_at, :minute) == 0
     end
 
@@ -2659,9 +2662,12 @@ defmodule Hologram.MutationTest do
         "actor_id" => newer,
         "actor_kind" => newer,
         "attempt" => newer,
+        "ended_at" => newer,
         "error" => newer,
         "label" => revision,
+        "node" => newer,
         "scheduled_at" => newer,
+        "started_at" => newer,
         "status" => newer
       })
 

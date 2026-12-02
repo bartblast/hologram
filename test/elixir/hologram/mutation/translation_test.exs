@@ -598,8 +598,11 @@ defmodule Hologram.Mutation.TranslationTest do
   @job_attributes [
     %{op: :add_attribute, entity: @job, name: :actor_kind, type: :string, opts: []},
     %{op: :add_attribute, entity: @job, name: :attempt, type: :integer, opts: []},
+    %{op: :add_attribute, entity: @job, name: :ended_at, type: :datetime, opts: []},
     %{op: :add_attribute, entity: @job, name: :error, type: :string, opts: [server_only: true]},
-    %{op: :add_attribute, entity: @job, name: :scheduled_at, type: :datetime, opts: []}
+    %{op: :add_attribute, entity: @job, name: :node, type: :string, opts: [server_only: true]},
+    %{op: :add_attribute, entity: @job, name: :scheduled_at, type: :datetime, opts: []},
+    %{op: :add_attribute, entity: @job, name: :started_at, type: :datetime, opts: []}
   ]
 
   @job_actor %{

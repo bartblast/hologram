@@ -609,6 +609,22 @@ defmodule Hologram.Mutation.EnvelopeTest do
                 ~s[write 0: "scheduled_at" is not a field of Hologram.Test.Fixtures.Job.Module1 a client can write]}
     end
 
+    test "refuses what a job records of its run as a field" do
+      for {field, value} <- [
+            {"ended_at", "2000-01-01T00:00:00Z"},
+            {"node", "app@host"},
+            {"started_at", "2000-01-01T00:00:00Z"}
+          ],
+          entry <- [
+            create(JobModule1, %{field => value}),
+            update(JobModule1, %{field => value})
+          ] do
+        assert parse(raw([entry])) ==
+                 {:error,
+                  ~s[write 0: "#{field}" is not a field of Hologram.Test.Fixtures.Job.Module1 a client can write]}
+      end
+    end
+
     test "refuses a job's actor as a field, by its relationship name and by its reference" do
       for field <- ["actor", "actor_id"] do
         for entry <- [

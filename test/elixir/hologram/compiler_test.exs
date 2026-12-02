@@ -3612,7 +3612,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/"frameworkFields":["actor","actor_id","actor_kind","attempt","error","scheduled_at","status"]/
+               ~s/"frameworkFields":["actor","actor_id","actor_kind","attempt","ended_at","error","node","scheduled_at","started_at","status"]/
              )
     end
 

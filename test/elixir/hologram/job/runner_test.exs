@@ -45,6 +45,11 @@ defmodule Hologram.Job.RunnerTest do
     assert DateTime.compare(scheduled_at, DateTime.add(after_op, max_ms, :millisecond)) != :gt
   end
 
+  defp assert_between(time, before, after_op) do
+    assert DateTime.compare(time, before) != :lt
+    assert DateTime.compare(time, after_op) != :gt
+  end
+
   defp create_user(email) do
     %{email: email}
     |> Module14.new()
@@ -80,6 +85,18 @@ defmodule Hologram.Job.RunnerTest do
       Connection.query(statement, [Codec.encode(entity_id, :id)])
 
     Enum.map(rows, fn [authority, actor_id] -> {authority, Codec.decode(actor_id, :id)} end)
+  end
+
+  # The nodes the log's entries for the given row set, in order.
+  defp oplog_nodes(entity_id) do
+    statement =
+      ~s|SELECT "data"->>'node' FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "entity_id" = $1 AND "data" ? 'node' ORDER BY "seq"|
+
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(entity_id, :id)])
+
+    List.flatten(rows)
   end
 
   describe "claim/3" do
@@ -214,6 +231,54 @@ defmodule Hologram.Job.RunnerTest do
       :ok = EntityOperations.update(Module1, job.id, %{attempt: 3})
 
       assert {:claimed, %{attempt: 4}} = claim(Module1, job.id, run_lock)
+    end
+
+    test "records when the run started and on which node", %{run_lock: run_lock} do
+      job = Job.create!(Module1)
+
+      before_claim = DateTime.utc_now()
+      assert {:claimed, claimed_job} = claim(Module1, job.id, run_lock)
+      after_claim = DateTime.utc_now()
+
+      row = EntityOperations.get(Module1, job.id)
+
+      assert_between(row.started_at, before_claim, after_claim)
+      assert row.node == Atom.to_string(node())
+      assert row.ended_at == nil
+      assert claimed_job.started_at == row.started_at
+      assert claimed_job.node == row.node
+    end
+
+    test "keeps the node of the claim in the change log", %{run_lock: run_lock} do
+      job = Job.create!(Module1)
+
+      assert {:claimed, _job} = claim(Module1, job.id, run_lock)
+
+      claim_node =
+        job.id
+        |> oplog_nodes()
+        |> List.last()
+
+      assert claim_node == Atom.to_string(node())
+    end
+
+    test "replaces the start and the node of an earlier attempt", %{run_lock: run_lock} do
+      job = Job.create!(Module1)
+
+      :ok =
+        EntityOperations.update(Module1, job.id, %{
+          attempt: 1,
+          node: "earlier@host",
+          started_at: ~U[2000-01-01 00:00:00.000000Z]
+        })
+
+      before_claim = DateTime.utc_now()
+      assert {:claimed, _job} = claim(Module1, job.id, run_lock)
+
+      row = EntityOperations.get(Module1, job.id)
+
+      assert_between(row.started_at, before_claim, DateTime.utc_now())
+      assert row.node == Atom.to_string(node())
     end
 
     # The look that named it read it before another node put it back to wait.
@@ -437,6 +502,8 @@ defmodule Hologram.Job.RunnerTest do
 
       assert row.status == :done
       assert row.error == nil
+      assert row.node == Atom.to_string(node())
+      assert_between(row.ended_at, row.started_at, DateTime.utc_now())
     end
 
     test "runs a queued job to failed, with the error on its row", %{run_lock: run_lock} do
@@ -448,6 +515,8 @@ defmodule Hologram.Job.RunnerTest do
 
       assert row.status == :failed
       assert row.error =~ "** (RuntimeError) boom"
+      assert row.node == Atom.to_string(node())
+      assert_between(row.ended_at, row.started_at, DateTime.utc_now())
     end
 
     test "puts a failed job with attempts left back to wait, with the error on its row", %{
@@ -463,7 +532,10 @@ defmodule Hologram.Job.RunnerTest do
 
       assert row.status == :queued
       assert row.attempt == 1
+      assert row.ended_at == nil
       assert row.error =~ "** (RuntimeError) boom"
+      assert row.node == Atom.to_string(node())
+      assert_between(row.started_at, before_run, after_run)
       assert_scheduled_between(row.scheduled_at, before_run, after_run, 27_000, 33_000)
       assert lock_free?(job)
     end
@@ -815,12 +887,14 @@ defmodule Hologram.Job.RunnerTest do
     test "fails a job on its last attempt, saying it passed its limit" do
       job = abandoned_job()
 
+      before_failure = DateTime.utc_now()
       assert time_out(Module1, job.id, 5_000) == :ok
 
       row = EntityOperations.get(Module1, job.id)
 
       assert row.status == :failed
       assert row.error =~ "the run passed its time limit of 5000 ms and was killed"
+      assert_between(row.ended_at, before_failure, DateTime.utc_now())
     end
 
     test "puts a job with attempts left back to wait" do
@@ -834,6 +908,7 @@ defmodule Hologram.Job.RunnerTest do
 
       assert row.status == :queued
       assert row.attempt == 1
+      assert row.ended_at == nil
       assert row.error =~ "the run passed its time limit of 5000 ms and was killed"
       assert DateTime.compare(row.scheduled_at, DateTime.utc_now()) == :gt
     end
@@ -916,6 +991,7 @@ defmodule Hologram.Job.RunnerTest do
 
       assert row.status == :queued
       assert row.attempt == 1
+      assert row.ended_at == nil
       assert row.error =~ "the run was cut short before its outcome was recorded"
       assert_scheduled_between(row.scheduled_at, before_sweep, after_sweep, 27_000, 33_000)
     end
@@ -930,12 +1006,14 @@ defmodule Hologram.Job.RunnerTest do
     test "fails a running job whose run lock nobody holds" do
       job = abandoned_job()
 
+      before_failure = DateTime.utc_now()
       assert sweep([Module1], MapSet.new()) == :ok
 
       row = EntityOperations.get(Module1, job.id)
 
       assert row.status == :failed
       assert row.error =~ "the run was cut short before its outcome was recorded"
+      assert_between(row.ended_at, before_failure, DateTime.utc_now())
     end
 
     # The sandbox keeps one transaction open for the whole test, so the first sweep's lock on the

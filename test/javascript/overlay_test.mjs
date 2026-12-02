@@ -92,10 +92,13 @@ describe("Overlay", () => {
         actor_kind: "enum",
         attempt: "integer",
         created_at: "datetime",
+        ended_at: "datetime",
         error: "string",
         id: "id",
         label: "string",
+        node: "string",
         scheduled_at: "datetime",
+        started_at: "datetime",
         status: "enum",
         updated_at: "datetime",
       },
@@ -114,14 +117,17 @@ describe("Overlay", () => {
         "actor_id",
         "actor_kind",
         "attempt",
+        "ended_at",
         "error",
+        "node",
         "scheduled_at",
+        "started_at",
         "status",
       ],
       relationships: {
         actor: {optional: true, toMany: false, type: "MyApp.User"},
       },
-      serverOnly: ["error"],
+      serverOnly: ["error", "node"],
     };
 
     Model.reset();
@@ -325,7 +331,9 @@ describe("Overlay", () => {
 
         assert.strictEqual(row.attempt, 0);
         assert.strictEqual(row.status, "queued");
+        assert.notProperty(row, "ended_at");
         assert.notProperty(row, "scheduled_at");
+        assert.notProperty(row, "started_at");
         assert.notProperty(row.$revisions, "attempt");
       });
 
@@ -621,7 +629,9 @@ describe("Overlay", () => {
           actor_kind: 10,
           attempt: 10,
           label: 10,
+          ended_at: 10,
           scheduled_at: 10,
+          started_at: 10,
           status: 10,
           ...revisions,
         },
@@ -637,7 +647,9 @@ describe("Overlay", () => {
           actor_id: stamp + 1,
           actor_kind: stamp + 1,
           attempt: stamp + 1,
+          ended_at: stamp + 1,
           scheduled_at: stamp + 1,
+          started_at: stamp + 1,
           status: stamp + 1,
         });
 

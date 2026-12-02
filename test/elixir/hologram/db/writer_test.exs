@@ -102,8 +102,11 @@ defmodule Hologram.DB.WriterTest do
       actor_id: nil,
       actor_kind: :visitor,
       attempt: 0,
+      ended_at: DateTime.utc_now(),
       error: "failed",
+      node: "app@host",
       scheduled_at: DateTime.utc_now(),
+      started_at: DateTime.utc_now(),
       status: :done
     ]
   end
