@@ -225,6 +225,57 @@ defmodule Hologram.Sync.Lens do
   end
 
   @doc """
+  Returns the current value of the given enum attribute of the given entity type that the tab calls
+  by the given name. A name the tab has for none of the changed values is returned as it is.
+  """
+  @spec current_enum_value(t, module, atom, any) :: any
+  def current_enum_value(lens, entity_type, attribute, old_value) do
+    lens
+    |> type_entry(entity_type)
+    |> Map.fetch!(:enums)
+    |> Map.get(attribute, %{})
+    |> current_name(old_value)
+  end
+
+  @doc """
+  Returns the current names of everything the tab has under another name, by the tab's name: entity
+  types, attributes, relationships, reference fields of relationships, enum values and roles. One
+  name can stand for several things, each renamed on its own.
+  """
+  @spec current_names(t) :: %{atom => list(atom)}
+  def current_names(lens) do
+    type_names = Enum.map(lens.types, fn {entity_type, entry} -> {entity_type, entry.old} end)
+
+    # A type new since has members the walk may have renamed, none of which the tab knows.
+    member_names =
+      for {_entity_type, entry} <- lens.types,
+          entry.old != @new,
+          name <- member_names(entry),
+          do: name
+
+    [type_names, lens.global_roles, member_names]
+    |> Enum.concat()
+    |> Enum.reject(fn {current, old} -> old in [@new, current] end)
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.group_by(fn {_current, old} -> old end, fn {current, _old} -> current end)
+  end
+
+  @doc """
+  Returns the current role that the tab calls by the given name: one of the given entity type, or a
+  global one for nil. A name the tab has for none of the changed roles is returned as it is.
+  """
+  @spec current_role(t, module | nil, any) :: any
+  def current_role(lens, nil, old_role), do: current_name(lens.global_roles, old_role)
+
+  def current_role(lens, entity_type, old_role) do
+    lens
+    |> type_entry(entity_type)
+    |> Map.fetch!(:roles)
+    |> current_name(old_role)
+  end
+
+  @doc """
   Returns the current entity type of the given type label as the tab spells it - a type it names
   by its name at its point of the history - or nil for a label naming no type of the current model.
   Asked of a resolved lens (see `resolve/2`).
@@ -510,6 +561,16 @@ defmodule Hologram.Sync.Lens do
   @spec reordered?(t, module, atom) :: boolean
   def reordered?(lens, entity_type, attribute) do
     attribute in Map.get(lens.reordered, entity_type, [])
+  end
+
+  # The marker of what is new since is no name of the tab's, though a client can send it as one.
+  defp current_name(_names, @new), do: @new
+
+  defp current_name(names, old_name) do
+    {current, _old} =
+      Enum.find(names, {old_name, old_name}, fn {_current, old} -> old == old_name end)
+
+    current
   end
 
   defp delta(lens, %{type: label} = delta) do
@@ -935,6 +996,23 @@ defmodule Hologram.Sync.Lens do
   end
 
   defp attribute_change(_change, _server_only?), do: :unservable
+
+  # The current names of a type's members with the tab's. The values of an attribute new since are
+  # left out, since the tab knows none of them.
+  defp member_names(entry) do
+    references =
+      for {name, old} <- entry.relationships,
+          old != @new,
+          do: {reference_key(name), reference_key(old)}
+
+    enum_values =
+      for {attribute, values} <- entry.enums,
+          Map.get(entry.attributes, attribute) != @new,
+          value <- values,
+          do: value
+
+    Enum.concat([entry.attributes, entry.relationships, references, enum_values, entry.roles])
+  end
 
   defp new_entry(entity_type) do
     %{attributes: %{}, enums: %{}, old: entity_type, relationships: %{}, roles: %{}}

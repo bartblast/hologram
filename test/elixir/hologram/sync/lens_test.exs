@@ -557,6 +557,92 @@ defmodule Hologram.Sync.LensTest do
     end
   end
 
+  describe "current_enum_value/4" do
+    test "tells the value the tab calls by a name, or the name itself" do
+      lens =
+        lens!([
+          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :open, to: :active},
+          %{op: :add_enum_value, entity: @trip, attribute: :status, value: :open}
+        ])
+
+      assert current_enum_value(lens, @trip, :status, :open) == :active
+      assert current_enum_value(lens, @trip, :status, :draft) == :draft
+      assert current_enum_value(lens, @trip, :kind, :open) == :open
+      assert current_enum_value(lens, @stop, :status, :open) == :open
+    end
+
+    test "tells a value renamed to false" do
+      lens =
+        lens!([
+          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :no, to: false}
+        ])
+
+      assert current_enum_value(lens, @trip, :status, :no) == false
+    end
+
+    test "takes the new-since marker for no value's name" do
+      lens =
+        lens!([%{op: :add_enum_value, entity: @trip, attribute: :status, value: :active}])
+
+      assert current_enum_value(lens, @trip, :status, new_since()) == new_since()
+    end
+  end
+
+  describe "current_names/1" do
+    test "tells the current names of everything renamed, by the tab's name" do
+      lens =
+        lens!([
+          %{op: :rename_entity, from: @journey, to: @trip},
+          %{op: :rename_attribute, entity: @trip, from: :state, to: :status},
+          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :open, to: :active},
+          %{op: :rename_relationship, entity: @trip, from: :owner, to: :organizer},
+          %{op: :rename_role, entity: @trip, from: :owner, to: :leader},
+          %{op: :rename_role, from: @staff, to: @admin},
+          %{op: :rename_attribute, entity: @stop, from: :state, to: :phase}
+        ])
+
+      assert current_names(lens) == %{
+               @journey => [@trip],
+               @staff => [@admin],
+               open: [:active],
+               owner: [:leader, :organizer],
+               owner_id: [:organizer_id],
+               state: [:phase, :status]
+             }
+    end
+
+    test "leaves out what is new since and what was renamed and back" do
+      lens =
+        lens!([
+          %{op: :create_entity, entity: @stop},
+          %{op: :rename_attribute, entity: @stop, from: :name, to: :title},
+          %{op: :add_attribute, entity: @trip, name: :kind, type: :enum, opts: []},
+          %{op: :rename_enum_value, entity: @trip, attribute: :kind, from: :bus, to: :coach},
+          %{op: :add_relationship, entity: @trip, name: :guide, type: @stop, opts: []},
+          %{op: :rename_attribute, entity: @trip, from: :notes, to: :text},
+          %{op: :rename_attribute, entity: @trip, from: :text, to: :notes}
+        ])
+
+      assert current_names(lens) == %{}
+    end
+  end
+
+  describe "current_role/3" do
+    test "tells the role the tab calls by a name, or the name itself" do
+      lens =
+        lens!([
+          %{op: :rename_role, entity: @trip, from: :owner, to: :leader},
+          %{op: :rename_role, from: @staff, to: @admin}
+        ])
+
+      assert current_role(lens, @trip, :owner) == :leader
+      assert current_role(lens, @trip, :guest) == :guest
+      assert current_role(lens, @stop, :owner) == :owner
+      assert current_role(lens, nil, @staff) == @admin
+      assert current_role(lens, nil, :owner) == :owner
+    end
+  end
+
   describe "old_name?/3" do
     test "tells the old names of what was renamed, a to-one's reference field included" do
       lens =
