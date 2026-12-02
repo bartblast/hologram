@@ -28,6 +28,7 @@ import PerformanceTimer from "./performance_timer.mjs";
 import Renderer from "./renderer.mjs";
 import ScriptRegistry from "./script_registry.mjs";
 import Serializer from "./serializer.mjs";
+import ServerErrorOverlay from "./server_error_overlay.mjs";
 import Sse from "./sse.mjs";
 import Throttler from "./throttler.mjs";
 import Type from "./type.mjs";
@@ -209,6 +210,13 @@ export default class Hologram {
   static #restoresInFlight = new Set();
 
   static #scrollPosition = null;
+
+  // The lines of the server exception the page about to mount is shown for, which the server sends
+  // only with an error page and only in dev and test. Held apart from the mount data, since a
+  // document whose page is restored from a snapshot reads none, and its error page is shown for an
+  // exception all the same.
+  static #serverError = null;
+
   static #shouldLoadMountData = true;
 
   // Numbers the snapshots saved, in the order they were made (see #writePageSnapshot).
@@ -860,6 +868,7 @@ export default class Hologram {
   // Made public to make tests easier
   static readBootData() {
     $.#bootData = null;
+    $.#serverError = null;
 
     const blocks = Array.from(
       document.querySelectorAll(
@@ -895,6 +904,7 @@ export default class Hologram {
     globalThis.Hologram.instanceId = bootData.instanceId;
 
     $.#bootData = bootData;
+    $.#serverError = bootData.serverError ?? null;
   }
 
   // Made public to make tests easier
@@ -1550,6 +1560,9 @@ export default class Hologram {
     Throttler.cancelAll();
     EventListenerRegistry.detachAll();
     ElementRefRegistry.clear();
+
+    // A page left before it mounted never showed its exception.
+    $.#serverError = null;
 
     // Nothing of the destination is on screen yet, whichever way it arrives.
     $.isPageShown = false;
@@ -2397,6 +2410,11 @@ export default class Hologram {
 
     ActionQueue.append(waitingEntries);
 
+    // Taken here rather than in the frame below, by which time a later navigation may have put its
+    // own in place.
+    const serverError = $.#serverError;
+    $.#serverError = null;
+
     window.requestAnimationFrame(() => {
       // The render below is what puts the mounted page's markup on screen (see the top of
       // #mountPage), so the displayed epoch catches up here. Before the render rather than after
@@ -2405,6 +2423,10 @@ export default class Hologram {
       // epoch. A navigation started since may have moved the displayed epoch further on, and
       // keeps it.
       $.domEpoch = Math.max($.domEpoch, epoch);
+
+      // A restored page replaces the markup of the page left only here. Before the render, as in
+      // #showNewPage.
+      ServerErrorOverlay.hide();
 
       // The registry arrives with every struct's props empty - this render is what writes them, so
       // that the payload doesn't carry each prop value a second time - which is one more reason
@@ -2417,6 +2439,17 @@ export default class Hologram {
         // either way. Leaving it set would hold every action from here on.
         $.isMounting = false;
         $.isPageShown = false;
+
+        // After the render, so that the patch can't touch the overlay, and also when the render
+        // raised, since the server's exception is still the first thing to look at. A navigation
+        // that has put another page on screen since leaves nothing to show it over.
+        if (
+          serverError !== null &&
+          $.domEpoch === epoch &&
+          globalThis.Hologram.config.errorOverlay
+        ) {
+          ServerErrorOverlay.show(serverError);
+        }
       }
 
       if ($.#scrollPosition) {
@@ -2608,6 +2641,8 @@ export default class Hologram {
       subReceiptDrops: Deserializer.deserialize(payload.subReceiptDrops),
     };
 
+    $.#serverError = payload.serverError ?? null;
+
     // See: docs/navigation_payload_wire_format.md
     const tree = Renderer.decodeTree(payload.tree);
     const newVirtualDocument = Renderer.renderTree(tree);
@@ -2620,6 +2655,10 @@ export default class Hologram {
     // on both sides of every element it keeps, and leaves focus alone.
     Renderer.isPageArrival = true;
     Renderer.resetFocusCandidates();
+
+    // The overlay belongs to the page being left. Taken down before the patch, since taking it down
+    // gives the body back the scrolling that page had, and the patch may set the destination's.
+    ServerErrorOverlay.hide();
 
     Hologram.virtualDocument = Vdom.patchVirtualDocument(
       Hologram.virtualDocument,
