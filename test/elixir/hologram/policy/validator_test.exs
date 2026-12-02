@@ -341,6 +341,206 @@ defmodule Hologram.Policy.ValidatorTest do
       end
     end
 
+    test "accepts a cancel line on a job type" do
+      defmodule CancelJobFixture do
+        use Hologram.Job
+
+        allow :cancel, when: actor_id == user_id()
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      assert validate_model!([CancelJobFixture, Module14], []) == :ok
+    end
+
+    test "accepts a cancel line a job type takes from a policy module" do
+      defmodule CancelJobPolicy do
+        use Hologram.Policy
+
+        allow :cancel
+      end
+
+      defmodule TakenCancelJobFixture do
+        use Hologram.Job
+
+        policy Hologram.Policy.ValidatorTest.CancelJobPolicy
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      assert validate_model!([TakenCancelJobFixture], []) == :ok
+    end
+
+    test "rejects a cancel line on an entity type that is not a job type" do
+      defmodule CancelEntityFixture do
+        use Hologram.Entity
+
+        allow :cancel
+      end
+
+      expected_msg =
+        "unsupported allow :cancel in Hologram.Policy.ValidatorTest.CancelEntityFixture - :cancel is an operation of job types alone, and Hologram.Policy.ValidatorTest.CancelEntityFixture is not a job type. To keep :cancel as a name can? and via: ask by, put it on a line of the operation the rule grants in Hologram.Policy.ValidatorTest.CancelEntityFixture, like allow :update, as: :cancel"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        validate_model!([CancelEntityFixture], [])
+      end
+    end
+
+    test "rejects a cancel line an entity type that is not a job type takes from a policy module" do
+      defmodule CancelEntityPolicy do
+        use Hologram.Policy
+
+        allow :cancel
+      end
+
+      defmodule TakenCancelEntityFixture do
+        use Hologram.Entity
+
+        policy Hologram.Policy.ValidatorTest.CancelEntityPolicy
+      end
+
+      expected_msg =
+        "unsupported allow :cancel in Hologram.Policy.ValidatorTest.TakenCancelEntityFixture, taken from Hologram.Policy.ValidatorTest.CancelEntityPolicy - :cancel is an operation of job types alone, and Hologram.Policy.ValidatorTest.TakenCancelEntityFixture is not a job type. To keep :cancel as a name can? and via: ask by, put it on a line of the operation the rule grants in Hologram.Policy.ValidatorTest.TakenCancelEntityFixture, like allow :update, as: :cancel"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        validate_model!([TakenCancelEntityFixture], [])
+      end
+    end
+
+    test "accepts a line named cancel on an entity type that is not a job type" do
+      defmodule CancelNameEntityFixture do
+        use Hologram.Entity
+
+        allow :update, as: :cancel
+      end
+
+      assert validate_model!([CancelNameEntityFixture], []) == :ok
+    end
+
+    test "rejects a line named cancel on a job type" do
+      defmodule CancelNameJobFixture do
+        use Hologram.Job
+
+        allow :update, as: :cancel
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      expected_msg =
+        "invalid as option :cancel for allow :update, as: :cancel in Hologram.Policy.ValidatorTest.CancelNameJobFixture - a name can't be a framework operation, since can? and via ask those by the same atom, and on a job type :cancel is one. To say who may cancel the job, declare allow :cancel in Hologram.Policy.ValidatorTest.CancelNameJobFixture"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        validate_model!([CancelNameJobFixture], [])
+      end
+    end
+
+    test "rejects a line named cancel a job type takes from a policy module" do
+      defmodule CancelNameJobPolicy do
+        use Hologram.Policy
+
+        allow :update, as: :cancel
+      end
+
+      defmodule TakenCancelNameJobFixture do
+        use Hologram.Job
+
+        policy Hologram.Policy.ValidatorTest.CancelNameJobPolicy
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      expected_msg =
+        "invalid as option :cancel for allow :update, as: :cancel in Hologram.Policy.ValidatorTest.TakenCancelNameJobFixture, taken from Hologram.Policy.ValidatorTest.CancelNameJobPolicy - a name can't be a framework operation, since can? and via ask those by the same atom, and on a job type :cancel is one. To say who may cancel the job, declare allow :cancel in Hologram.Policy.ValidatorTest.TakenCancelNameJobFixture"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        validate_model!([TakenCancelNameJobFixture], [])
+      end
+    end
+
+    test "accepts a cancel line with to and as options on a job type" do
+      defmodule CancelOptionsJobFixture do
+        use Hologram.Job
+
+        role :owner
+
+        allow :cancel, as: :stop, to: :owner
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      assert validate_model!([CancelOptionsJobFixture, Module14], []) == :ok
+    end
+
+    test "accepts a cancel line delegating to another operation of the related row" do
+      defmodule CancelViaUpdateProjectFixture do
+        use Hologram.Entity
+
+        allow :read
+        allow :update
+      end
+
+      defmodule CancelViaUpdateJobFixture do
+        use Hologram.Job
+
+        relationship :project, Hologram.Policy.ValidatorTest.CancelViaUpdateProjectFixture
+
+        allow :cancel, via: {:update, project}
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      assert validate_model!([CancelViaUpdateJobFixture, CancelViaUpdateProjectFixture], []) ==
+               :ok
+    end
+
+    test "accepts a line delegating to the cancel operation of a job" do
+      defmodule DelegatedCancelJobFixture do
+        use Hologram.Job
+
+        allow :cancel
+        allow :read
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      defmodule ViaCancelEntityFixture do
+        use Hologram.Entity
+
+        relationship :job, Hologram.Policy.ValidatorTest.DelegatedCancelJobFixture
+
+        allow :update, via: {:cancel, job}
+      end
+
+      assert validate_model!([DelegatedCancelJobFixture, ViaCancelEntityFixture], []) == :ok
+    end
+
+    test "rejects a cancel line delegating to a row of a type that can't be asked about cancel" do
+      defmodule CancelViaJobFixture do
+        use Hologram.Job
+
+        relationship :project, Module1
+
+        allow :cancel, via: project
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      expected_msg =
+        "invalid via option :project for allow :cancel in Hologram.Policy.ValidatorTest.CancelViaJobFixture - unknown operation :cancel for Hologram.Test.Fixtures.Entity.Module1 - the framework's operations are :create, :delete, :grant_role, :read, :read_roles, :revoke_role and :update, and its allow lines carry no name"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        validate_model!([CancelViaJobFixture, Module1], [])
+      end
+    end
+
     test "rejects multiple user entity designations" do
       defmodule InlinePolicyFixture27 do
         use Hologram.Entity, user: true

@@ -757,6 +757,28 @@ defmodule Hologram.Policy.Validator do
     end
   end
 
+  # An operation of job types alone is refused on any other type, and as a name on a job type, where
+  # can? and via ask the operation by the same atom. Both wait for the whole model, since a policy
+  # module doesn't know who takes it.
+  defp validate_job_operation!(entity_type, operation, name, where) do
+    job? = Reflection.job?(entity_type)
+
+    cond do
+      operation in Policy.job_operations() and not job? ->
+        raise Hologram.CompileError,
+          message:
+            "unsupported #{where} - #{inspect(operation)} is an operation of job types alone, and #{inspect(entity_type)} is not a job type. To keep #{inspect(operation)} as a name can? and via: ask by, put it on a line of the operation the rule grants in #{inspect(entity_type)}, like allow :update, as: #{inspect(operation)}"
+
+      name in Policy.job_operations() and job? ->
+        raise Hologram.CompileError,
+          message:
+            "invalid as option #{inspect(name)} for #{where} - a name can't be a framework operation, since can? and via ask those by the same atom, and on a job type #{inspect(name)} is one. To say who may #{name} the job, declare allow #{inspect(name)} in #{inspect(entity_type)}"
+
+      true ->
+        :ok
+    end
+  end
+
   defp validate_own_reference!(entity_type, role_name, where) do
     declared_names = declared_role_names(entity_type)
 
@@ -781,6 +803,7 @@ defmodule Hologram.Policy.Validator do
 
     # Checked first, so a line that can't stay isn't asked to be fixed.
     validate_delete_line!(entity_type, operation, where)
+    validate_job_operation!(entity_type, operation, name, where)
 
     validate_fields!(
       entity_type,
@@ -1256,7 +1279,8 @@ defmodule Hologram.Policy.Validator do
   # A name is a key of the compiled policy, as an operation is, so it must mean one thing: the
   # lines of one operation. A name labelling lines of two would make can? ask about both at once.
   # A name spelling an operation is refused where the line is written (see
-  # Hologram.Entity.Validator).
+  # Hologram.Entity.Validator), one spelling an operation of job types alone in
+  # validate_job_operation!/4.
   defp validate_rule_names!(entity_type, lines) do
     _first_line_by_name =
       lines

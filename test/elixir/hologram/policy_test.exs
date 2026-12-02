@@ -12,10 +12,12 @@ defmodule Hologram.PolicyTest do
       expand_global_role: 2,
       field_rules: 2,
       framework_operations: 0,
+      framework_operations: 1,
       grant_role_qualifying_roles: 1,
       grant_role_qualifying_roles: 2,
       hash: 1,
       held_chains: 2,
+      job_operations: 0,
       line_held_chains: 2,
       locked_set_links: 1,
       new_row_chains: 1,
@@ -57,6 +59,7 @@ defmodule Hologram.PolicyTest do
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module4
   alias Hologram.Test.Fixtures.Entity.Module42
+  alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
   alias Hologram.Test.Fixtures.Policy
   alias Hologram.Test.Fixtures.Role
 
@@ -236,7 +239,7 @@ defmodule Hologram.PolicyTest do
 
     test "raises at the policy module's own compile for an operation that is not the framework's" do
       expected_msg =
-        "unknown operation :archive used for allow in Hologram.PolicyTest.CustomOperationPolicyFixture - an allow line names one of the framework's operations, :create, :delete, :grant_role, :read, :read_roles, :revoke_role and :update. To keep :archive as a name can? and via: ask by, put it on a line of the operation the rule grants, like allow :update, as: :archive, only: [...] or allow :delete, as: :archive"
+        "unknown operation :archive used for allow in Hologram.PolicyTest.CustomOperationPolicyFixture - an allow line names one of the framework's operations, :create, :delete, :grant_role, :read, :read_roles, :revoke_role and :update, or on a job type :cancel. To keep :archive as a name can? and via: ask by, put it on a line of the operation the rule grants, like allow :update, as: :archive, only: [...] or allow :delete, as: :archive"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         defmodule CustomOperationPolicyFixture do
@@ -1608,6 +1611,29 @@ defmodule Hologram.PolicyTest do
     end
   end
 
+  describe "framework_operations/1" do
+    test "returns the operations every entity type has for an entity type that is not a job type" do
+      assert framework_operations(Module1) == framework_operations()
+    end
+
+    test "returns the operations every entity type has for the grant store" do
+      assert framework_operations(RoleGrant) == framework_operations()
+    end
+
+    test "adds the operations of job types alone for a job type, sorted" do
+      assert framework_operations(JobModule1) == [
+               :cancel,
+               :create,
+               :delete,
+               :grant_role,
+               :read,
+               :read_roles,
+               :revoke_role,
+               :update
+             ]
+    end
+  end
+
   describe "grant_role_qualifying_roles/1" do
     test "returns the expanded own roles across the grant_role rules" do
       assert grant_role_qualifying_roles(Policy.Module1) == [:owner]
@@ -2205,6 +2231,12 @@ defmodule Hologram.PolicyTest do
     end
   end
 
+  describe "job_operations/0" do
+    test "returns the operations of job types alone" do
+      assert job_operations() == [:cancel]
+    end
+  end
+
   describe "line_held_chains/2" do
     defmodule LineHeldOwner do
       use Hologram.Entity
@@ -2706,6 +2738,20 @@ defmodule Hologram.PolicyTest do
       assert operations(RoleGrant) == framework_operations()
     end
 
+    test "returns the framework's operations for a job type, its own among them" do
+      assert operations(JobModule1) == framework_operations(JobModule1)
+    end
+
+    test "returns a job operation an entity type that is not a job type carries as a name" do
+      defmodule CancelNameOperationsFixture do
+        use Hologram.Entity
+
+        allow :update, as: :cancel
+      end
+
+      assert operations(CancelNameOperationsFixture) == [:cancel | framework_operations()]
+    end
+
     test "includes a name carried by a line taken from a policy module" do
       defmodule TakenOperationPolicyFixture do
         use Hologram.Policy
@@ -3002,6 +3048,38 @@ defmodule Hologram.PolicyTest do
       end
 
       assert validate_operation!(NamedOperationFixture, :archive) == :ok
+    end
+
+    test "passes a job operation on a job type declaring no line for it" do
+      assert validate_operation!(JobModule1, :cancel) == :ok
+    end
+
+    test "passes a job operation an entity type that is not a job type carries as a name" do
+      defmodule CancelNameFixture do
+        use Hologram.Entity
+
+        allow :update, as: :cancel
+      end
+
+      assert validate_operation!(CancelNameFixture, :cancel) == :ok
+    end
+
+    test "raises on a job operation for an entity type that is not a job type" do
+      expected_msg =
+        "unknown operation :cancel for Hologram.Test.Fixtures.Entity.Module1 - the framework's operations are :create, :delete, :grant_role, :read, :read_roles, :revoke_role and :update, and its allow lines carry no name"
+
+      assert_error MisuseError, expected_msg, fn ->
+        validate_operation!(Module1, :cancel)
+      end
+    end
+
+    test "lists the job operations among the framework's for a job type" do
+      expected_msg =
+        "unknown operation :pin for Hologram.Test.Fixtures.Job.Module1 - the framework's operations are :cancel, :create, :delete, :grant_role, :read, :read_roles, :revoke_role and :update, and its allow lines carry no name"
+
+      assert_error MisuseError, expected_msg, fn ->
+        validate_operation!(JobModule1, :pin)
+      end
     end
 
     test "passes a role tuple naming a role the entity type declares" do

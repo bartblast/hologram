@@ -24,6 +24,8 @@ defmodule Hologram.AuthTest do
   alias Hologram.Test.Fixtures.Entity.Module29, as: Label
   alias Hologram.Test.Fixtures.Entity.Module32, as: CountedChannel
   alias Hologram.Test.Fixtures.Entity.Module33, as: CountedMessage
+  alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
+  alias Hologram.Test.Fixtures.Job.Module5, as: JobModule5
   alias Hologram.Test.Fixtures.Policy.Module1
   alias Hologram.Test.Fixtures.Policy.Module10
   alias Hologram.Test.Fixtures.Policy.Module11
@@ -603,6 +605,18 @@ defmodule Hologram.AuthTest do
       refute can?("02wSyz8E9khZO7aC2RayBN", :create, %Module1{public: true})
     end
 
+    test "answers cancelling a job by the job type's cancel lines" do
+      job = %JobModule5{actor_id: "02wSyz8E9khZO7aC2RayBN"}
+
+      assert can?("02wSyz8E9khZO7aC2RayBN", :cancel, job)
+      refute can?("7k2mPq9RsTvWxYz3AbCdEf", :cancel, job)
+      refute can?(nil, :cancel, job)
+    end
+
+    test "denies cancelling a job whose type declares no cancel line" do
+      refute can?("02wSyz8E9khZO7aC2RayBN", :cancel, %JobModule1{})
+    end
+
     test "answers a name by the lines carrying it" do
       owner = create_user("named-owner@example.com")
       other = create_user("named-other@example.com")
@@ -1144,6 +1158,15 @@ defmodule Hologram.AuthTest do
 
       assert_error MisuseError, expected_msg, fn ->
         can?("02wSyz8E9khZO7aC2RayBN", :transfer, %Module1{public: true})
+      end
+    end
+
+    test "raises on cancelling an entity that is not a job" do
+      expected_msg =
+        "unknown operation :cancel for Hologram.Test.Fixtures.Policy.Module1 - the framework's operations are :create, :delete, :grant_role, :read, :read_roles, :revoke_role and :update, and its allow lines carry the names :archive and :publish"
+
+      assert_error MisuseError, expected_msg, fn ->
+        can?("02wSyz8E9khZO7aC2RayBN", :cancel, %Module1{public: true})
       end
     end
 

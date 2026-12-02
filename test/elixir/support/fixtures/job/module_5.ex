@@ -8,6 +8,7 @@ defmodule Hologram.Test.Fixtures.Job.Module5 do
 
   derived :actor_email, :string, fn actor -> actor.email end
 
+  allow :cancel, when: actor_id == user_id()
   allow :create, when: actor_id == user_id()
   allow :read, when: actor_id == user_id()
 

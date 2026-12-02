@@ -94,9 +94,10 @@ defmodule Hologram.Auth do
   the acting user never match then. A user id in any spelling other than the 22 base62 characters
   Hologram generates names no user entity, so it is answered as an anonymous session too - as
   somebody holding nothing, an inequality on the acting user would grant it every row it doesn't
-  own. A framework operation the entity type declares no rule for is
-  denied; an atom that is neither a framework operation nor a name an allow line on the entity type
-  carries is refused with Hologram.MisuseError - see Hologram.Policy.validate_operation!/2.
+  own. A framework operation the entity type declares no rule for is denied, `:cancel` among them on
+  a job type alone; an atom that is neither a framework operation of the entity type nor a name an
+  allow line on it carries is refused with Hologram.MisuseError - see
+  Hologram.Policy.validate_operation!/2.
 
   The operation is an atom, or `{:grant_role, role}` / `{:revoke_role, role}` asking about one role -
   the bare `:grant_role` or `:revoke_role` asks whether the user may grant or revoke some role at all.

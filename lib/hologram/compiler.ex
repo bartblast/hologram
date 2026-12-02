@@ -3258,8 +3258,9 @@ defmodule Hologram.Compiler do
   name some allow line carries, or returns :ok.
 
   Every literal ask `operation_asks/3` reads is judged against the build's whole vocabulary - the
-  framework's operations and every name an allow line on any of the given entity types carries -
-  because the entity argument's type is not known at the ask. A role tuple's role has to be one
+  framework's operations, those of job types alone only when one of the given entity types is a job
+  type, and every name an allow line on any of the given entity types carries - because the entity
+  argument's type is not known at the ask. A role tuple's role has to be one
   some entity type declares, and every field an `{:update, field}` or `{:update, fields}` tuple
   names a field some entity type's update sets (`Hologram.Policy.update_fields/1`). A computed
   operation passes here and is judged at run time, by `Hologram.Policy.validate_operation!/2` and
@@ -3286,6 +3287,13 @@ defmodule Hologram.Compiler do
       |> Enum.uniq()
       |> Enum.sort()
 
+    # Taken type by type, since an operation of job types alone can be a name on any other type.
+    carried_names =
+      entity_types
+      |> Enum.flat_map(&(Policy.operations(&1) -- Policy.framework_operations(&1)))
+      |> Enum.uniq()
+      |> Enum.sort()
+
     role_names =
       entity_types
       |> Enum.flat_map(&Keyword.keys(&1.__roles__()))
@@ -3297,7 +3305,12 @@ defmodule Hologram.Compiler do
       |> Enum.flat_map(&Policy.update_fields/1)
       |> MapSet.new()
 
-    declared = %{field_names: field_names, role_names: role_names, vocabulary: vocabulary}
+    declared = %{
+      carried_names: carried_names,
+      field_names: field_names,
+      role_names: role_names,
+      vocabulary: vocabulary
+    }
 
     call_graph
     |> operation_asks(ir_plt, opts)
@@ -7077,18 +7090,13 @@ defmodule Hologram.Compiler do
     started_at
   end
 
-  defp carried_names_description(vocabulary) do
-    case vocabulary -- Policy.framework_operations() do
-      [] ->
-        "no allow line in this build carries a name"
+  defp carried_names_description([]), do: "no allow line in this build carries a name"
 
-      [name] ->
-        "the name this build's allow lines carry is #{inspect(name)}"
+  defp carried_names_description([name]),
+    do: "the name this build's allow lines carry is #{inspect(name)}"
 
-      names ->
-        "the names this build's allow lines carry are #{spoken_names(names)}"
-    end
-  end
+  defp carried_names_description(names),
+    do: "the names this build's allow lines carry are #{spoken_names(names)}"
 
   defp declared_roles_description([]), do: "no entity type declares a role"
 
@@ -7141,14 +7149,14 @@ defmodule Hologram.Compiler do
 
   defp validate_operation_ask!(%{operation: {:dynamic}}, _declared), do: :ok
 
-  defp validate_operation_ask!(%{operation: operation} = ask, %{vocabulary: vocabulary})
+  defp validate_operation_ask!(%{operation: operation} = ask, declared)
        when is_atom(operation) do
-    if operation in vocabulary do
+    if operation in declared.vocabulary do
       :ok
     else
       raise Hologram.CompileError,
         message:
-          "unknown operation #{inspect(operation)} in #{ask_location(ask)} - it is neither a framework operation nor a name an allow line carries; #{carried_names_description(vocabulary)}"
+          "unknown operation #{inspect(operation)} in #{ask_location(ask)} - it is neither a framework operation nor a name an allow line carries; #{carried_names_description(declared.carried_names)}"
     end
   end
 

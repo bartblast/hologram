@@ -855,7 +855,7 @@ defmodule Hologram.Entity.ValidatorTest do
 
     test "rejects an operation that is not one of the framework's, pointing at a named line" do
       expected_msg =
-        "unknown operation :pin used for allow in Hologram.Entity.ValidatorTest.CustomOperationFixture - an allow line names one of the framework's operations, :create, :delete, :grant_role, :read, :read_roles, :revoke_role and :update. To keep :pin as a name can? and via: ask by, put it on a line of the operation the rule grants, like allow :update, as: :pin, only: [...] or allow :delete, as: :pin"
+        "unknown operation :pin used for allow in Hologram.Entity.ValidatorTest.CustomOperationFixture - an allow line names one of the framework's operations, :create, :delete, :grant_role, :read, :read_roles, :revoke_role and :update, or on a job type :cancel. To keep :pin as a name can? and via: ask by, put it on a line of the operation the rule grants, like allow :update, as: :pin, only: [...] or allow :delete, as: :pin"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         defmodule CustomOperationFixture do
@@ -868,7 +868,7 @@ defmodule Hologram.Entity.ValidatorTest do
 
     test "offers no name for an operation that couldn't be one" do
       expected_msg =
-        "unknown operation nil used for allow in Hologram.Entity.ValidatorTest.NilOperationFixture - an allow line names one of the framework's operations, :create, :delete, :grant_role, :read, :read_roles, :revoke_role and :update"
+        "unknown operation nil used for allow in Hologram.Entity.ValidatorTest.NilOperationFixture - an allow line names one of the framework's operations, :create, :delete, :grant_role, :read, :read_roles, :revoke_role and :update, or on a job type :cancel"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         defmodule NilOperationFixture do
@@ -1198,6 +1198,20 @@ defmodule Hologram.Entity.ValidatorTest do
           allow :update, only: nil
         end
       end
+    end
+
+    test "accepts an operation of job types alone and a name spelling one" do
+      defmodule JobOperationFixture do
+        use Hologram.Entity
+
+        allow :cancel
+        allow :update, as: :cancel
+      end
+
+      assert JobOperationFixture.__policies__() == [
+               {:cancel, nil, nil, [], nil, nil},
+               {:update, nil, nil, [], :cancel, nil}
+             ]
     end
 
     test "rejects a name spelling a framework operation" do
