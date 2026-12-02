@@ -31,7 +31,6 @@ defmodule HologramFeatureTests.TaskRulesPage do
       <button $click={command: :carried_read}> Carried read </button>
       <button $click={command: :hold_bare}> Hold bare </button>
       <button $click={command: :hold_carried}> Hold carried </button>
-      <button $click={command: :hold_supervised}> Hold supervised </button>
       <button $click={command: :nested_supervised}> Nested supervised </button>
       <button $click={command: :release_held}> Release held </button>
       <button $click={command: :sign_in_author}> Sign in author </button>
@@ -128,22 +127,6 @@ defmodule HologramFeatureTests.TaskRulesPage do
     put_action(server, :show_result, result: "holding_carried")
   end
 
-  # The test starts the supervisor, outside any request, so the task inherits nothing from this
-  # process and can only be told apart by what this process has done.
-  def command(:hold_supervised, _params, server) do
-    memo_id = memo().id
-
-    {:ok, task} =
-      Task.Supervisor.start_child(
-        __MODULE__.TaskSupervisor,
-        holding(self(), fn -> refusing(fn -> read(memo_id) end) end)
-      )
-
-    await_held(task)
-
-    put_action(server, :show_result, result: "holding_supervised")
-  end
-
   # The inner task reads once the supervised task that started it has ended, so only what it copied
   # from that task leads back to this process.
   def command(:nested_supervised, _params, server) do
@@ -177,7 +160,7 @@ defmodule HologramFeatureTests.TaskRulesPage do
     send(holder, {:go, self()})
 
     receive do
-      {:held_result, result, _command_pid} ->
+      {:held_result, result} ->
         Process.demonitor(monitor, [:flush])
 
         put_action(server, :show_result, result: "released_#{result}")
@@ -248,7 +231,7 @@ defmodule HologramFeatureTests.TaskRulesPage do
       send(command_pid, :held)
 
       receive do
-        {:go, release_pid} -> send(release_pid, {:held_result, fun.(), command_pid})
+        {:go, release_pid} -> send(release_pid, {:held_result, fun.()})
       after
         @hold_cap -> :ok
       end

@@ -296,6 +296,27 @@ defmodule Hologram.Auth.ContextTest do
              end)
     end
 
+    # The supervisor's task has no link to the session but its caller, which lives on between
+    # sessions, as a connection's process does.
+    test "raises Hologram.MisuseError in a task a supervisor started for a session that has ended" do
+      supervisor = start_supervised!(Task.Supervisor)
+      test_pid = self()
+      ref = make_ref()
+
+      {:ok, pid} =
+        with_actor("user_id_77", fn ->
+          Task.Supervisor.start_child(supervisor, fn ->
+            receive do
+              :go -> send(test_pid, {ref, refused?(&session?/0)})
+            end
+          end)
+        end)
+
+      send(pid, :go)
+
+      assert_receive {^ref, true}, @receive_timeout
+    end
+
     test "raises Hologram.MisuseError in a process whose caller's node can't be asked" do
       remote_pid = unreachable_node_pid()
 

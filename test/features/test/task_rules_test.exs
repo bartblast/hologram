@@ -54,20 +54,6 @@ defmodule HologramFeatureTests.TaskRulesTest do
     |> assert_text(css("#result"), result)
   end
 
-  # Lets the held task read while no request is being served. Bandit clears the dictionary of the
-  # connection's process after each request, so this is when that process holds nothing from one.
-  defp release_held_between_requests do
-    send(:global.whereis_name({TaskRulesPage, :held}), {:go, self()})
-
-    assert_receive {:held_result, result, command_pid}, 10_000
-
-    # Else the connection closed, and the task is refused because its caller ended, whether or not
-    # the record survived.
-    assert Process.alive?(command_pid)
-
-    result
-  end
-
   defp sign_in_stranger(session) do
     session
     |> visit(TaskRulesPage)
@@ -111,17 +97,6 @@ defmodule HologramFeatureTests.TaskRulesTest do
     |> click_and_expect("Hold bare", "holding_bare")
     |> click_and_expect("Sign in stranger", "signed_in_stranger")
     |> click_and_expect("Release held", "released_refused")
-  end
-
-  feature "refuses a supervised task that reads after its caller's requests ended", %{
-    session: session
-  } do
-    session
-    |> sign_in_author()
-    |> click_and_expect("Hold supervised", "holding_supervised")
-    |> click_and_expect("Sign in stranger", "signed_in_stranger")
-
-    assert release_held_between_requests() == "refused"
   end
 
   feature "refuses a Task whose supervised starter has ended", %{session: session} do
