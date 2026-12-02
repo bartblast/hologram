@@ -14,6 +14,7 @@ defmodule Hologram.Sync.Lens.Term do
   alias Hologram.Entity.Derived
   alias Hologram.Entity.Model
   alias Hologram.Query
+  alias Hologram.Query.Stage
   alias Hologram.Sync.Lens
 
   @new Lens.new_since()
@@ -64,6 +65,25 @@ defmodule Hologram.Sync.Lens.Term do
     {:ok, old_term(lens, term)}
   catch
     :new_since -> :error
+  end
+
+  @doc """
+  Returns the given read term (see `Hologram.Sync.Subscription.read_term/1`), in the current names,
+  without the rows the tab is kept from (see `Hologram.Sync.Lens.servable?/2`), so a page is filled
+  and a count is taken over the rows it can be told about.
+
+  That goes for the rows the term answers with and the sets it includes, at any level. A to-one
+  include and a derived field's rows are read by their own rules whatever the term's clauses say, so
+  a row kept from the tab can still come with those, for the caller to leave out of the result.
+
+  What the term's own clauses, a derived field and the access rules read is judged by the rows as
+  they are: a row whose comment has moved to a status new since still has that comment.
+  """
+  @spec withhold(Lens.t(), Query.t()) :: Query.t()
+  def withhold(lens, read_term) do
+    lens
+    |> servable_set(read_term)
+    |> Stage.normalize()
   end
 
   # A derived field or an inverse (see `Hologram.Sync.Lens.old_name?/3`).
@@ -338,6 +358,50 @@ defmodule Hologram.Sync.Lens.Term do
     global_roles = Enum.map(Model.roles(), &{&1, Lens.old_global_role(lens, &1)})
 
     Enum.uniq(entity_roles ++ global_roles)
+  end
+
+  defp servable_include(lens, term) do
+    Map.new(term.include, fn {name, sub_term} ->
+      cond do
+        Derived.declared?(term.entity, name) -> {name, sub_term}
+        set?(term.entity, name) -> {name, servable_set(lens, sub_term)}
+        true -> {name, %{sub_term | include: servable_include(lens, sub_term)}}
+      end
+    end)
+  end
+
+  # The rule of `Hologram.Sync.Lens.servable?/2` as predicates. A `not_in` without nil, and a `!=` of
+  # a value, hold for a row with no value.
+  defp servable_predicates(lens, RoleGrant) do
+    %{entity_types: new_types, roles: new_roles} = Lens.new_grant_values(lens)
+
+    type_predicates = if new_types == [], do: [], else: [entity_type: {:not_in, new_types}]
+
+    role_predicates =
+      for {entity_type, roles} <- new_roles do
+        {:or, [[entity_type: {:!=, entity_type}], [role: {:not_in, roles}]]}
+      end
+
+    type_predicates ++ role_predicates
+  end
+
+  defp servable_predicates(lens, entity_type) do
+    for {attribute, values} <- Lens.new_enum_values(lens, entity_type) do
+      {attribute, {:not_in, values}}
+    end
+  end
+
+  defp servable_set(lens, term) do
+    filtered_term = Stage.filter(term, servable_predicates(lens, term.entity))
+
+    %{filtered_term | include: servable_include(lens, term)}
+  end
+
+  # Whether the relationship or the inverse of the given name leads to a set of rows.
+  defp set?(entity_type, name) do
+    definitions = entity_type.__relationships__() ++ entity_type.__inverse_relationships__()
+
+    match?({_name, [_target], _opts}, List.keyfind(definitions, name, 0))
   end
 
   defp with_name({:outer, levels, _name}, old_name), do: {:outer, levels, old_name}

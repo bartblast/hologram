@@ -454,18 +454,54 @@ defmodule Hologram.Sync.Lens do
   """
   @spec withholds?(t, module) :: boolean
   def withholds?(lens, RoleGrant) do
-    Enum.any?(lens.global_roles, fn {_role, old} -> old == @new end) or
-      Enum.any?(lens.types, fn {_entity_type, entry} ->
-        entry.old == @new or Enum.any?(entry.roles, fn {_role, old} -> old == @new end)
-      end)
+    new_grant_values(lens) != %{entity_types: [], roles: %{}}
   end
 
-  def withholds?(lens, entity_type) do
-    lens
-    |> sent_enums(entity_type)
-    |> Enum.any?(fn {_attribute, values} ->
-      Enum.any?(values, fn {_value, old} -> old == @new end)
-    end)
+  def withholds?(lens, entity_type), do: new_enum_values(lens, entity_type) != %{}
+
+  @doc """
+  Returns the values new since of each enum attribute of the given entity type that the tab is sent,
+  by attribute: a row holding one is kept from the tab (see `servable?/2`). An attribute with no such
+  value is left out. A role grant's values are `new_grant_values/1`'s.
+  """
+  @spec new_enum_values(t, module) :: %{atom => list(atom)}
+  def new_enum_values(lens, entity_type) do
+    for {attribute, values} <- sent_enums(lens, entity_type),
+        new_values = new_names(values),
+        new_values != [],
+        into: %{},
+        do: {attribute, new_values}
+  end
+
+  @doc """
+  Returns what a role grant can name that is new since, which keeps the grant from the tab (see
+  `servable?/2`): the entity types, and the roles by the entity type they are held on, the global
+  ones under nil. The roles of an entity type new since are left out, since the type alone decides.
+  """
+  @spec new_grant_values(t) :: %{
+          entity_types: list(module),
+          roles: %{(module | nil) => list(atom)}
+        }
+  def new_grant_values(lens) do
+    {new_types, known_types} =
+      Enum.split_with(lens.types, fn {_entity_type, entry} -> entry.old == @new end)
+
+    entity_roles =
+      Enum.map(known_types, fn {entity_type, entry} -> {entity_type, entry.roles} end)
+
+    roles =
+      for {scope, roles} <- [{nil, lens.global_roles} | entity_roles],
+          new_roles = new_names(roles),
+          new_roles != [],
+          into: %{},
+          do: {scope, new_roles}
+
+    entity_types =
+      new_types
+      |> Enum.map(fn {entity_type, _entry} -> entity_type end)
+      |> Enum.sort()
+
+    %{entity_types: entity_types, roles: roles}
   end
 
   @doc """
@@ -1017,6 +1053,8 @@ defmodule Hologram.Sync.Lens do
   defp new_entry(entity_type) do
     %{attributes: %{}, enums: %{}, old: entity_type, relationships: %{}, roles: %{}}
   end
+
+  defp new_names(names), do: Enum.sort(for {name, @new} <- names, do: name)
 
   defp old_member(lens, entity_type, kind, name) do
     entry = type_entry(lens, entity_type)

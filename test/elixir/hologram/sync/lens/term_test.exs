@@ -58,6 +58,8 @@ defmodule Hologram.Sync.Lens.TermTest do
   defmodule Subtask do
     use Hologram.Entity
 
+    attribute :size, :enum, values: [:big, :small]
+
     relationship :task, Task
 
     allow :read
@@ -74,6 +76,7 @@ defmodule Hologram.Sync.Lens.TermTest do
 
     relationship :labels, [Label]
     relationship :project, Project
+    relationship :subtask, Subtask, inverse: task
 
     derived :heading, :string, fn title -> title <> "!" end
     derived :stage, :enum, [values: [:done, :open]], fn status -> status end
@@ -677,6 +680,109 @@ defmodule Hologram.Sync.Lens.TermTest do
              ])
 
       refute refused?(query, [%{op: :create_entity, entity: Module39}])
+    end
+  end
+
+  describe "withhold/2" do
+    @add_done %{op: :add_enum_value, entity: Task, attribute: :status, value: :done, opts: []}
+
+    defp withheld(query, ops) do
+      ops
+      |> lens!()
+      |> withhold(Stage.normalize(query))
+    end
+
+    test "returns a term whose rows the tab is never kept from as it is" do
+      query =
+        Task
+        |> filter(title == "a")
+        |> include([project, labels.tasks])
+        |> sort(position)
+
+      assert withheld(query, [@rename_done, @rename_title]) == Stage.normalize(query)
+    end
+
+    test "leaves out the values new since beside the term's own clauses" do
+      add_previous = %{@add_done | attribute: :previous_status, value: :open}
+
+      query =
+        Task
+        |> filter(title == "a")
+        |> sort(position)
+        |> take(2)
+
+      expected =
+        Stage.filter(query, previous_status: {:not_in, [:open]}, status: {:not_in, [:done]})
+
+      assert withheld(query, [@add_done, add_previous]) == Stage.normalize(expected)
+    end
+
+    test "leaves them out of a count" do
+      query = count(Task)
+      expected = Stage.filter(query, status: {:not_in, [:done]})
+
+      assert withheld(query, [@add_done]) == Stage.normalize(expected)
+    end
+
+    test "leaves them out of an included set at any level, an inverse one among them" do
+      term = withheld(include(Project, tasks.labels.tasks), [@add_done])
+
+      assert term.filter == []
+      assert term.include.tasks.filter == [{:status, :not_in, [:done]}]
+
+      labels = term.include.tasks.include.labels
+
+      assert labels.filter == []
+      assert labels.include.tasks.filter == [{:status, :not_in, [:done]}]
+    end
+
+    test "leaves the grants new since out of an included set" do
+      ops = [%{op: :add_role, entity: Module12, name: :viewer, opts: []}]
+      term = withheld(include(Member, grants), ops)
+
+      assert term.filter == []
+      assert term.include.grants == withheld(RoleGrant, ops)
+    end
+
+    test "gives an inverse to one row no clause" do
+      ops = [%{op: :add_enum_value, entity: Subtask, attribute: :size, value: :big, opts: []}]
+
+      assert withheld(include(Task, subtask), ops).include.subtask.filter == []
+      assert withheld(Subtask, ops).filter == [{:size, :not_in, [:big]}]
+    end
+
+    test "gives a to-one include no clause, and still the sets under it" do
+      term = withheld(include(Subtask, task.project.tasks), [@add_done])
+
+      assert term.include.task.filter == []
+
+      assert term.include.task.include.project.include.tasks.filter == [
+               {:status, :not_in, [:done]}
+             ]
+    end
+
+    test "leaves a derived field's rows and a derived value as they are" do
+      query = include(Project, done_tasks.labels.tasks)
+
+      assert withheld(query, [@add_done]) == Stage.normalize(query)
+      assert withheld(include(Task, heading), [@add_done]).include == %{heading: nil}
+    end
+
+    test "leaves out the grants of an entity type and of a role new since" do
+      ops = [
+        %{op: :create_entity, entity: Module39},
+        %{op: :add_role, entity: Module12, name: :viewer, opts: []},
+        %{op: :add_role, role: GlobalRole, opts: []}
+      ]
+
+      expected =
+        Stage.filter(RoleGrant,
+          entity_type: {:not_in, [Module39]},
+          or: [[entity_type: {:!=, nil}], [role: {:not_in, [GlobalRole]}]],
+          or: [[entity_type: {:!=, Module12}], [role: {:not_in, [:viewer]}]]
+        )
+
+      assert withheld(RoleGrant, ops) == Stage.normalize(expected)
     end
   end
 end

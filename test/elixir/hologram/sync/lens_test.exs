@@ -1275,6 +1275,71 @@ defmodule Hologram.Sync.LensTest do
     end
   end
 
+  describe "new_enum_values/2" do
+    test "tells the values new since by attribute, without those renamed" do
+      lens =
+        lens!([
+          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []},
+          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :coach, opts: []},
+          %{op: :rename_enum_value, entity: Module39, attribute: :kind, from: :a, to: :guest},
+          %{op: :rename_enum_value, entity: Module39, attribute: :size, from: :b, to: :large}
+        ])
+
+      assert new_enum_values(lens, Module39) == %{kind: [:coach, :staff]}
+      assert new_enum_values(lens, Module34) == %{}
+    end
+
+    test "tells a value added and then renamed under its current name" do
+      lens =
+        lens!([
+          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :crew, opts: []},
+          %{op: :rename_enum_value, entity: Module39, attribute: :kind, from: :crew, to: :staff}
+        ])
+
+      assert new_enum_values(lens, Module39) == %{kind: [:staff]}
+    end
+
+    test "tells no value of an attribute the tab is never sent" do
+      new_attribute = [
+        %{op: :add_attribute, entity: Module39, name: :kind, type: :enum, opts: [values: [:a]]},
+        %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []}
+      ]
+
+      # Module21's `balance` is server-only.
+      server_only = [
+        %{op: :add_enum_value, entity: Module21, attribute: :balance, value: :x, opts: []}
+      ]
+
+      assert new_enum_values(lens!(new_attribute), Module39) == %{}
+      assert new_enum_values(lens!(server_only), Module21) == %{}
+    end
+  end
+
+  describe "new_grant_values/1" do
+    test "tells the entity types and the roles new since, without those renamed" do
+      lens =
+        lens!([
+          %{op: :create_entity, entity: Module30},
+          %{op: :add_role, entity: Module30, name: :owner, opts: []},
+          %{op: :rename_entity, from: @trip, to: Module34},
+          %{op: :add_role, entity: Module39, name: :guide, opts: []},
+          %{op: :add_role, entity: Module39, name: :coach, opts: []},
+          %{op: :rename_role, entity: Module39, from: :a, to: :b},
+          %{op: :add_role, role: @staff, opts: []},
+          %{op: :rename_role, from: MyApp.Roles.Boss, to: @admin}
+        ])
+
+      assert new_grant_values(lens) == %{
+               entity_types: [Module30],
+               roles: %{nil => [@staff], Module39 => [:coach, :guide]}
+             }
+    end
+
+    test "tells nothing when nothing is new" do
+      assert new_grant_values(lens!([])) == %{entity_types: [], roles: %{}}
+    end
+  end
+
   describe "servable_members/2" do
     test "a set leaves out the rows the tab is kept from" do
       lens =
