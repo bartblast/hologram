@@ -13,6 +13,9 @@ defmodule Hologram.Template.DOM do
   # The refs that name the window and the document, which a template can't give an element.
   @built_in_refs [:window, :document]
 
+  # The elements whose text the HTML parser reads as it is written, without decoding entities in it.
+  @raw_text_tags ["script", "style"]
+
   @ref_expectation "$ref takes an identifier, like :search or {:message, 42}"
 
   # Tags a key would name nothing new. "document" and "window" render no node at all, and "slot"
@@ -65,6 +68,7 @@ defmodule Hologram.Template.DOM do
     {code, _last_tag_type} =
       tags
       |> add_slot_keys(hash)
+      |> mark_raw_text()
       |> Enum.reduce({"", nil}, fn tag, {code_acc, last_tag_type} ->
         current_tag_type = if is_tuple(tag), do: elem(tag, 0), else: tag
 
@@ -144,6 +148,7 @@ defmodule Hologram.Template.DOM do
               :end_tag,
               :expression,
               :public_comment_end,
+              :raw_text,
               :self_closing_tag,
               :text
             ] do
@@ -295,6 +300,19 @@ defmodule Hologram.Template.DOM do
 
   defp drop_attribute?(_spread), do: false
 
+  # Escapes the text for a double-quoted string in the generated code, so that the string's value is
+  # the text exactly. Besides the characters that mean something in such a string, those are the line
+  # break and bidirectional formatting characters Elixir refuses in one unless they are escaped. A
+  # newline stays as it is, so that the lines of the generated code follow the template's.
+  defp escape_string_content(text) do
+    text
+    |> String.replace(["\\", "\"", "\#{"], &"\\#{&1}")
+    |> String.replace(
+      ~r/[\x{B}\x{C}\x{D}\x{85}\x{2028}\x{2029}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u,
+      fn <<code_point::utf8>> -> "\\u{#{Integer.to_string(code_point, 16)}}" end
+    )
+  end
+
   defp extract_expression_content(expr_str) do
     expr_str
     |> String.slice(1, String.length(expr_str) - 2)
@@ -418,6 +436,31 @@ defmodule Hologram.Template.DOM do
 
   defp literal_value(ast), do: ast
 
+  # Tells the text directly in a script or style element from the rest of the template's text, since
+  # the HTML parser decodes no entities there. The stack holds the names of the open tags, innermost
+  # first.
+  defp mark_raw_text(tags) do
+    {marked_tags, _open_tag_names} = Enum.map_reduce(tags, [], &mark_raw_text/2)
+
+    marked_tags
+  end
+
+  defp mark_raw_text({:end_tag, _tag_name} = tag, [_open_tag_name | rest]), do: {tag, rest}
+
+  defp mark_raw_text({:start_tag, {tag_name, _attributes}} = tag, open_tag_names) do
+    {tag, [tag_name | open_tag_names]}
+  end
+
+  defp mark_raw_text({:text, text} = tag, [open_tag_name | _rest] = open_tag_names) do
+    if raw_text_tag?(open_tag_name) do
+      {{:raw_text, text}, open_tag_names}
+    else
+      {tag, open_tag_names}
+    end
+  end
+
+  defp mark_raw_text(tag, open_tag_names), do: {tag, open_tag_names}
+
   defp matches_closer?({:block, "else"}, {:block_end, "if"}), do: true
 
   defp matches_closer?({:block, block_name}, {:block_end, block_name}), do: true
@@ -470,6 +513,14 @@ defmodule Hologram.Template.DOM do
   end
 
   defp normalize_newlines(term), do: term
+
+  defp raw_text_tag?({:expression, _templ_expr}), do: false
+
+  # A component's name is a module alias, so <SCRIPT> is a component rather than a script element.
+  defp raw_text_tag?(tag_name) do
+    Helpers.tag_type(tag_name) == :element and
+      Helpers.normalize_tag_name(tag_name) in @raw_text_tags
+  end
 
   # The text form names the ref the atom spells, so it takes only a name that can be written as an
   # atom without quotes. Any other identifier is an expression's to give. It runs when the template
@@ -644,7 +695,7 @@ defmodule Hologram.Template.DOM do
   end
 
   defp render_code({:doctype, content}) do
-    "{:doctype, \"#{content}\"}"
+    ~s({:doctype, "#{escape_string_content(content)}"})
   end
 
   defp render_code({:end_tag, _tag_name}) do
@@ -661,6 +712,10 @@ defmodule Hologram.Template.DOM do
 
   defp render_code(:public_comment_start) do
     "{:public_comment, ["
+  end
+
+  defp render_code({:raw_text, str}) do
+    ~s({:text, "#{escape_string_content(str)}"})
   end
 
   defp render_code({:self_closing_tag, {tag_name, attributes}}) do
@@ -717,12 +772,7 @@ defmodule Hologram.Template.DOM do
   end
 
   defp render_code({:text, str}) do
-    escaped_str =
-      str
-      |> HtmlEntities.decode()
-      |> String.replace(~s("), ~s(\\"))
-
-    ~s({:text, "#{escaped_str}"})
+    render_code({:raw_text, HtmlEntities.decode(str)})
   end
 
   # Every event's raw segments are parsed and validated into tagged modifiers at compile time.

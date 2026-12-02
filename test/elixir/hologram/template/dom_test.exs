@@ -43,6 +43,197 @@ defmodule Hologram.Template.DOMTest do
 
       assert result == [{:text, ~s'aaa "bbb" ccc'}]
     end
+
+    test "with backslashes" do
+      text = ~S(a\nb \d \\ \u{41} c)
+
+      assert build_ast([{:text, text}]) == [{:text, text}]
+    end
+
+    test "ending with a backslash" do
+      assert build_ast([{:text, "C:\\"}]) == [{:text, "C:\\"}]
+    end
+
+    test "with a backslash before a double quote" do
+      text = ~S(a\"b "C:\\")
+
+      assert build_ast([{:text, text}]) == [{:text, text}]
+    end
+
+    test "with a backslash coming from an HTML entity" do
+      assert build_ast([{:text, "a&#92;nb"}]) == [{:text, ~S(a\nb)}]
+    end
+
+    test "with Elixir interpolation syntax" do
+      text = ~S(a #{1 + 1} \#{b})
+
+      assert build_ast([{:text, text}]) == [{:text, text}]
+    end
+
+    test "with Elixir interpolation syntax coming from an HTML entity" do
+      assert build_ast([{:text, "a &#35;{1 + 1}"}]) == [{:text, ~S(a #{1 + 1})}]
+    end
+
+    test "with line breaks" do
+      text = "a\nb\r\nc\rd"
+
+      assert build_ast([{:text, text}]) == [{:text, text}]
+    end
+
+    test "with line break characters other than a newline" do
+      text = "a\u000Bb\u000Cc\u0085d\u2028e\u2029f"
+
+      assert build_ast([{:text, text}]) == [{:text, text}]
+    end
+
+    test "with bidirectional formatting characters" do
+      text =
+        "\u202A \u202B \u202C \u202D \u202E \u2066 \u2067 \u2068 \u2069"
+
+      assert build_ast([{:text, text}]) == [{:text, text}]
+    end
+
+    test "line breaks move the line of the code that follows" do
+      assert [{:text, "a\n\nb"}, {:expression, {:{}, [line: 3], [{:c, [line: 3], nil}]}}] =
+               build_ast([{:text, "a\n\nb"}, {:expression, "{c}"}])
+    end
+  end
+
+  describe "build_ast/1, text in script and style elements" do
+    for tag_name <- ["script", "style"] do
+      test "#{tag_name}, with backslashes and double quotes" do
+        text = ~S(a = "b\nc \"d\" \d C:\\")
+
+        tags = [
+          {:start_tag, {unquote(tag_name), []}},
+          {:text, text},
+          {:end_tag, unquote(tag_name)}
+        ]
+
+        assert build_ast(tags) == [
+                 {:{}, [line: 1], [:element, unquote(tag_name), [key(tags, 0)], [text: text]]}
+               ]
+      end
+
+      test "#{tag_name}, with Elixir interpolation syntax" do
+        text = ~S(a #{1 + 1})
+
+        tags = [
+          {:start_tag, {unquote(tag_name), []}},
+          {:text, text},
+          {:end_tag, unquote(tag_name)}
+        ]
+
+        assert build_ast(tags) == [
+                 {:{}, [line: 1], [:element, unquote(tag_name), [key(tags, 0)], [text: text]]}
+               ]
+      end
+
+      test "#{tag_name}, doesn't decode HTML entities" do
+        text = "a &amp; &quot;b&quot; &#92;"
+
+        tags = [
+          {:start_tag, {unquote(tag_name), []}},
+          {:text, text},
+          {:end_tag, unquote(tag_name)}
+        ]
+
+        assert build_ast(tags) == [
+                 {:{}, [line: 1], [:element, unquote(tag_name), [key(tags, 0)], [text: text]]}
+               ]
+      end
+
+      test "#{tag_name}, doesn't decode HTML entities inside a block" do
+        tags = [
+          {:start_tag, {unquote(tag_name), []}},
+          {:block_start, {"if", "{ true}"}},
+          {:text, "&lt;"},
+          {:block_start, "else"},
+          {:text, "&gt;"},
+          {:block_end, "if"},
+          {:text, "&amp;"},
+          {:end_tag, unquote(tag_name)}
+        ]
+
+        assert build_ast(tags) == [
+                 {:{}, [line: 1],
+                  [
+                    :element,
+                    unquote(tag_name),
+                    [key(tags, 0)],
+                    [
+                      {:if, [line: 1], [true, [do: [text: "&lt;"], else: [text: "&gt;"]]]},
+                      {:text, "&amp;"}
+                    ]
+                  ]}
+               ]
+      end
+
+      test "#{tag_name}, decodes HTML entities in an attribute" do
+        tags = [
+          {:start_tag, {unquote(tag_name), [{"title", [text: "a &amp; b"]}]}},
+          {:end_tag, unquote(tag_name)}
+        ]
+
+        assert build_ast(tags) == [
+                 {:{}, [line: 1],
+                  [:element, unquote(tag_name), [{"title", [text: "a & b"]}, key(tags, 0)], []]}
+               ]
+      end
+
+      test "#{tag_name}, decodes HTML entities in the text after it" do
+        tags = [
+          {:start_tag, {unquote(tag_name), []}},
+          {:end_tag, unquote(tag_name)},
+          {:text, "a &amp; b"}
+        ]
+
+        assert build_ast(tags) == [
+                 {:{}, [line: 1], [:element, unquote(tag_name), [key(tags, 0)], []]},
+                 {:text, "a & b"}
+               ]
+      end
+    end
+
+    test "doesn't decode HTML entities when the tag name has uppercase letters" do
+      tags = [{:start_tag, {"sCRIPT", []}}, {:text, "a &amp; b"}, {:end_tag, "sCRIPT"}]
+
+      assert build_ast(tags) == [
+               {:{}, [line: 1], [:element, "script", [key(tags, 0)], [text: "a &amp; b"]]}
+             ]
+    end
+
+    test "decodes HTML entities in a component whose name spells script" do
+      tags = [{:start_tag, {"Script", []}}, {:text, "a &amp; b"}, {:end_tag, "Script"}]
+
+      assert build_ast(tags) == [
+               {:{}, [line: 1],
+                [
+                  :component,
+                  {:alias!, [line: 1], [{:__aliases__, [line: 1], [:Script]}]},
+                  [],
+                  [text: "a & b"]
+                ]}
+             ]
+    end
+
+    test "decodes HTML entities in a dynamic tag" do
+      tags = [
+        {:start_tag, {{:expression, ~s({"script"})}, []}},
+        {:text, "a &amp; b"},
+        {:end_tag, {:expression, ~s({"script"})}}
+      ]
+
+      assert build_ast(tags) == [
+               {:{}, [line: 1],
+                [
+                  :dynamic_tag,
+                  {:{}, [line: 1], ["script"]},
+                  [key(tags, 0)],
+                  [text: "a & b"]
+                ]}
+             ]
+    end
   end
 
   describe "build_ast/1, public comment node" do
@@ -263,6 +454,19 @@ defmodule Hologram.Template.DOMTest do
       assert build_ast(tags) == [doctype: "html"]
     end
 
+    test "with double quotes" do
+      # <!DOCTYPE html SYSTEM "about:legacy-compat">
+      tags = [doctype: ~s(html SYSTEM "about:legacy-compat")]
+
+      assert build_ast(tags) == [doctype: ~s(html SYSTEM "about:legacy-compat")]
+    end
+
+    test "with backslashes and Elixir interpolation syntax" do
+      content = ~S(html SYSTEM "a\nb #{1 + 1}")
+
+      assert build_ast(doctype: content) == [doctype: content]
+    end
+
     test "inside component node" do
       # <MyComponent><!DOCTYPE html></MyComponent>
       tags = [
@@ -397,6 +601,42 @@ defmodule Hologram.Template.DOMTest do
                     unquote(expected_tag_name_ast),
                     [{"my_key_1", [text: "my_value_1"]}, {"my_key_2", [text: "my_value_2"]}] ++
                       key_attrs(unquote(tag_type), tags, 0),
+                    []
+                  ]}
+               ]
+      end
+
+      test "#{tag_type} node #{attr_or_prop} with backslashes, double quotes and Elixir interpolation syntax" do
+        text = ~S(a\nb \d \"c\" #{1 + 1} "C:\\")
+
+        tags = [
+          {:start_tag, {unquote(tag_name), [{"my_key", [text: text]}]}},
+          {:end_tag, unquote(tag_name)}
+        ]
+
+        assert build_ast(tags) == [
+                 {:{}, [line: 1],
+                  [
+                    unquote(tag_type),
+                    unquote(expected_tag_name_ast),
+                    [{"my_key", [text: text]}] ++ key_attrs(unquote(tag_type), tags, 0),
+                    []
+                  ]}
+               ]
+      end
+
+      test "#{tag_type} node #{attr_or_prop} with HTML entities" do
+        tags = [
+          {:start_tag, {unquote(tag_name), [{"my_key", [text: "a &amp; &quot;b&quot; &#92;n"]}]}},
+          {:end_tag, unquote(tag_name)}
+        ]
+
+        assert build_ast(tags) == [
+                 {:{}, [line: 1],
+                  [
+                    unquote(tag_type),
+                    unquote(expected_tag_name_ast),
+                    [{"my_key", [text: ~S(a & "b" \n)]}] ++ key_attrs(unquote(tag_type), tags, 0),
                     []
                   ]}
                ]
@@ -4236,6 +4476,12 @@ defmodule Hologram.Template.DOMTest do
       ]
 
       assert build_ast(parse) == [{:text, "raw"}, {:text, "raw"}, {:text, "raw"}]
+    end
+
+    test "keeps Elixir interpolation syntax inside raw block" do
+      parse = [{:block_start, "raw"}, {:text, ~S(#{1 + 1})}, {:block_end, "raw"}]
+
+      assert build_ast(parse) == [{:text, ~S(#{1 + 1})}]
     end
   end
 

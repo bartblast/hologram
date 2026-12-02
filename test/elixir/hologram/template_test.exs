@@ -17,6 +17,17 @@ defmodule Hologram.TemplateTest do
       assert dom_ast("\n\t content \t\n") == [{:text, "content"}]
     end
 
+    test "keeps backslashes as written, except in escaped curly brackets" do
+      assert dom_ast(~S(a\nb \"c\" \{d\} "C:\\")) == [{:text, ~S(a\nb \"c\" {d} "C:\\")}]
+    end
+
+    test "keeps script text as written, except in escaped curly brackets" do
+      assert [{:{}, [line: 1], [:element, "script", [{"$key", [text: _key]}], [text: text]]}] =
+               dom_ast(~S(<script>a = ["b\n\"c\" &amp; C:\\d", \{e: 1\}]</script>))
+
+      assert text == ~S(a = ["b\n\"c\" &amp; C:\\d", {e: 1}])
+    end
+
     test "raises on an element left unclosed inside another element" do
       markup = """
       <div>
