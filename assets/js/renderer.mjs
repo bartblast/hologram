@@ -1623,6 +1623,20 @@ export default class Renderer {
     );
   }
 
+  // Based on escape_json_text/1
+  //
+  // Writes a value that is JSON itself, such as a whole document or a number. It isn't checked to be
+  // valid.
+  //
+  // Valid JSON has a "<" only inside a string, where the escape reads back as it, and a raw carriage
+  // return only as whitespace. The HTML parser turns "\r\n" and "\r" into "\n", so they are written
+  // that way, or the text rendered here would differ from the one in the page.
+  //
+  // WARNING: must match escape_json_text/1 on the server.
+  static #escapeJsonText(text) {
+    return text.replace(/\r\n?/g, "\n").replaceAll("<", "\\u003C");
+  }
+
   // Based on stringify_for_script_interpolation/1
   static #escapeScriptText(text) {
     return text.replace(
@@ -4350,8 +4364,8 @@ export default class Renderer {
   // Based on write_json_script_children/1
   //
   // Turns a JSON script's children into its final text. A marker becomes the text of a JSON string inside
-  // one, and otherwise what any other script gets. Only literal text opens or closes a string, so no
-  // value changes how the next one is written.
+  // one, and JSON text anywhere else. Only literal text opens or closes a string, so no value changes how
+  // the next one is written.
   //
   // A "<" in the literal text is written as an escape, since a value could otherwise go on with it and
   // form "</script". Valid JSON has one only inside a string, where the escape reads back as it.
@@ -4382,7 +4396,7 @@ export default class Renderer {
       }
 
       if (position === "outside") {
-        return $.#escapeScriptText(child.jsonScriptValue);
+        return $.#escapeJsonText(child.jsonScriptValue);
       }
 
       const text = $.#escapeJsonStringText(child.jsonScriptValue);

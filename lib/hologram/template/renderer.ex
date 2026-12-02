@@ -1029,6 +1029,20 @@ defmodule Hologram.Template.Renderer do
     )
   end
 
+  # Writes a value that is JSON itself, such as a whole document or a number. It isn't checked to be
+  # valid.
+  #
+  # Valid JSON has a "<" only inside a string, where the escape reads back as it, and a raw carriage
+  # return only as whitespace. The HTML parser turns "\r\n" and "\r" into "\n", so they are written
+  # that way, or the text the client renders would differ from the one in the page.
+  #
+  # WARNING: must match the client renderer's #escapeJsonText (renderer.mjs).
+  defp escape_json_text(text) do
+    text
+    |> String.replace(["\r\n", "\r"], "\n")
+    |> String.replace("<", "\\u003C")
+  end
+
   defp evaluate_prop_value({name, [expression: expression]}) do
     {name, expression_value(expression)}
   end
@@ -2175,8 +2189,8 @@ defmodule Hologram.Template.Renderer do
   end
 
   # Turns a JSON script's children into its final text. A marker becomes the text of a JSON string inside
-  # one, and otherwise what any other script gets. Only literal text opens or closes a string, so no
-  # value changes how the next one is written.
+  # one, and JSON text anywhere else. Only literal text opens or closes a string, so no value changes how
+  # the next one is written.
   #
   # A "<" in the literal text is written as an escape, since a value could otherwise go on with it and
   # form "</script". Valid JSON has one only inside a string, where the escape reads back as it.
@@ -2189,7 +2203,7 @@ defmodule Hologram.Template.Renderer do
     {written_nodes, _position} =
       Enum.map_reduce(nodes, :outside, fn
         {:json_script_value, text}, :outside ->
-          {{:text, stringify_for_script_interpolation(text)}, :outside}
+          {{:text, escape_json_text(text)}, :outside}
 
         {:json_script_value, text}, :string ->
           {{:text, escape_json_string_text(text)}, :string}

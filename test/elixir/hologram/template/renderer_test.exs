@@ -3499,6 +3499,111 @@ defmodule Hologram.Template.RendererTest do
     end
   end
 
+  describe "JSON script elements, bare value" do
+    test "document" do
+      json = ~S|{"a": "b's \"c\" \\ \n `$` & >", "d": [1, true, null]}|
+
+      # <script type="application/json">{json}</script>
+      assert json_script_text(expression: {json}) == json
+    end
+
+    test "closing script tag" do
+      assert json_script_text(expression: {~s'{"a": "</script>"}'}) ==
+               ~S'{"a": "\u003C/script>"}'
+    end
+
+    test "opening comment delimiter" do
+      assert json_script_text(expression: {~s'{"a": "<!--"}'}) == ~S'{"a": "\u003C!--"}'
+    end
+
+    test "less-than char after an escaped backslash" do
+      text = json_script_text(expression: {~S'"a\\<"'})
+
+      assert text == ~S'"a\\\u003C"'
+      assert Jason.decode!(text) == ~S'a\<'
+    end
+
+    test "line feed and tab chars" do
+      assert json_script_text(expression: {"{\n\t\"a\": 1\n}"}) == "{\n\t\"a\": 1\n}"
+    end
+
+    test "carriage return and line feed chars" do
+      assert json_script_text(expression: {"{\r\n\"a\": 1\r\n}"}) == "{\n\"a\": 1\n}"
+    end
+
+    test "lone carriage return chars" do
+      assert json_script_text(expression: {"{\r\"a\": 1\r\r}"}) == "{\n\"a\": 1\n\n}"
+    end
+
+    test "non-ASCII text travels as itself" do
+      assert json_script_text(expression: {~s'"全息图"'}) == ~s'"全息图"'
+    end
+
+    test "integer" do
+      # <script type="application/json">\{"a": {123}\}</script>
+      assert json_script_text(text: ~s'{"a": ', expression: {123}, text: "}") == ~s'{"a": 123}'
+    end
+
+    test "float" do
+      assert json_script_text(text: ~s'{"a": ', expression: {1.23}, text: "}") == ~s'{"a": 1.23}'
+    end
+
+    test "boolean" do
+      assert json_script_text(text: ~s'{"a": ', expression: {true}, text: "}") == ~s'{"a": true}'
+    end
+
+    test "nil" do
+      assert json_script_text(text: "[", expression: {nil}, text: "]") == "[]"
+    end
+
+    test "map" do
+      assert_error Protocol.UndefinedError,
+                   ~r/protocol String.Chars not implemented for/,
+                   fn -> json_script_text(expression: {%{a: 1}}) end
+    end
+
+    test "next to quoted values" do
+      # <script type="application/json">["{"a'\"b"}", {~s'{"c": "d\'<"}'}, "{"e'\"f"}"]</script>
+      children_dom = [
+        text: ~s'["',
+        expression: {~s'a\'"b'},
+        text: ~s'", ',
+        expression: {~s'{"c": "d\'<"}'},
+        text: ~s', "',
+        expression: {~s'e\'"f'},
+        text: ~s'"]'
+      ]
+
+      text = json_script_text(children_dom)
+
+      assert text == ~S|["a'\"b", {"c": "d'\u003C"}, "e'\"f"]|
+      assert Jason.decode!(text) == [~s'a\'"b', %{"c" => "d'<"}, ~s'e\'"f']
+    end
+
+    test "holding an unpaired double quote, before a quoted value" do
+      # Not valid JSON, but it doesn't change how the next value is written.
+      children_dom = [expression: {~s'"'}, text: ~s', "', expression: {~s'a"b'}, text: ~s'"']
+
+      assert json_script_text(children_dom) == ~S'", "a\"b"'
+    end
+
+    test "reads back as the document" do
+      all_ascii_chars =
+        0..127
+        |> Enum.to_list()
+        |> List.to_string()
+
+      document = %{"a" => all_ascii_chars, "b" => [1, 2.5, true, nil, %{"c" => "</script><!--"}]}
+      json = Jason.encode!(document, pretty: true)
+
+      # <script type="application/ld+json">{json}</script>
+      text = script_text([{"type", [text: "application/ld+json"]}], expression: {json})
+
+      refute text =~ "<"
+      assert Jason.decode!(text) == document
+    end
+  end
+
   describe "JSON script elements, position of a value" do
     test "after a value holding a double quote" do
       # <script type="application/json">["{"a\"b"}", "{"c\"d"}"]</script>

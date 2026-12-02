@@ -13334,6 +13334,161 @@ describe("Renderer", () => {
       });
     });
 
+    describe("bare value", () => {
+      const bareValueText = (value) => jsonScriptText([expressionNode(value)]);
+
+      // The code of <script type="application/json">\{"a": {value}\}</script>
+      const memberText = (value) =>
+        jsonScriptText([
+          textNode('{"a": '),
+          expressionNode(value),
+          textNode("}"),
+        ]);
+
+      it("document", () => {
+        const json =
+          '{"a": "b\'s \\"c\\" \\\\ \\n `$` & >", "d": [1, true, null]}';
+
+        // <script type="application/json">{json}</script>
+        assert.equal(bareValueText(Type.bitstring(json)), json);
+      });
+
+      it("closing script tag", () => {
+        assert.equal(
+          bareValueText(Type.bitstring('{"a": "</script>"}')),
+          '{"a": "\\u003C/script>"}',
+        );
+      });
+
+      it("opening comment delimiter", () => {
+        assert.equal(
+          bareValueText(Type.bitstring('{"a": "<!--"}')),
+          '{"a": "\\u003C!--"}',
+        );
+      });
+
+      it("less-than char after an escaped backslash", () => {
+        const text = bareValueText(Type.bitstring('"a\\\\<"'));
+
+        assert.equal(text, '"a\\\\\\u003C"');
+        assert.equal(JSON.parse(text), "a\\<");
+      });
+
+      it("line feed and tab chars", () => {
+        assert.equal(
+          bareValueText(Type.bitstring('{\n\t"a": 1\n}')),
+          '{\n\t"a": 1\n}',
+        );
+      });
+
+      it("carriage return and line feed chars", () => {
+        assert.equal(
+          bareValueText(Type.bitstring('{\r\n"a": 1\r\n}')),
+          '{\n"a": 1\n}',
+        );
+      });
+
+      it("lone carriage return chars", () => {
+        assert.equal(
+          bareValueText(Type.bitstring('{\r"a": 1\r\r}')),
+          '{\n"a": 1\n\n}',
+        );
+      });
+
+      it("non-ASCII text travels as itself", () => {
+        assert.equal(bareValueText(Type.bitstring('"全息图"')), '"全息图"');
+      });
+
+      it("integer", () => {
+        assert.equal(memberText(Type.integer(123)), '{"a": 123}');
+      });
+
+      it("float", () => {
+        assert.equal(memberText(Type.float(1.23)), '{"a": 1.23}');
+      });
+
+      it("boolean", () => {
+        assert.equal(memberText(Type.boolean(true)), '{"a": true}');
+      });
+
+      it("nil", () => {
+        const text = jsonScriptText([
+          textNode("["),
+          expressionNode(Type.nil()),
+          textNode("]"),
+        ]);
+
+        assert.equal(text, "[]");
+      });
+
+      it("map", () => {
+        // The String.Chars protocol, stubbed in these tests, is what raises for a map.
+        const stub = sinon
+          .stub(globalThis.Elixir_String_Chars, "to_string/1")
+          .callsFake(() => Interpreter.raiseArgumentError("my message"));
+
+        try {
+          assertBoxedError(
+            () => bareValueText(Type.map([[Type.atom("a"), Type.integer(1)]])),
+            "ArgumentError",
+            "my message",
+          );
+        } finally {
+          stub.restore();
+        }
+      });
+
+      it("next to quoted values", () => {
+        // <script type="application/json">["{"a'\"b"}", {~s'{"c": "d\'<"}'}, "{"e'\"f"}"]</script>
+        const text = jsonScriptText([
+          textNode('["'),
+          expressionNode(Type.bitstring("a'\"b")),
+          textNode('", '),
+          expressionNode(Type.bitstring('{"c": "d\'<"}')),
+          textNode(', "'),
+          expressionNode(Type.bitstring("e'\"f")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\'\\"b", {"c": "d\'\\u003C"}, "e\'\\"f"]');
+        assert.deepStrictEqual(JSON.parse(text), [
+          "a'\"b",
+          {c: "d'<"},
+          "e'\"f",
+        ]);
+      });
+
+      it("holding an unpaired double quote, before a quoted value", () => {
+        // Not valid JSON, but it doesn't change how the next value is written.
+        const text = jsonScriptText([
+          expressionNode(Type.bitstring('"')),
+          textNode(', "'),
+          expressionNode(Type.bitstring('a"b')),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '", "a\\"b"');
+      });
+
+      it("reads back as the document", () => {
+        const document = {
+          a: String.fromCharCode(...Array(128).keys()),
+          b: [1, 2.5, true, null, {c: "</script><!--"}],
+        };
+
+        const json = JSON.stringify(document, null, 2);
+
+        // <script type="application/ld+json">{json}</script>
+        const text = scriptText(
+          [attribute("type", [textNode("application/ld+json")])],
+          [expressionNode(Type.bitstring(json))],
+        );
+
+        assert.notInclude(text, "<");
+        assert.deepStrictEqual(JSON.parse(text), document);
+      });
+    });
+
     describe("position of a value", () => {
       const componentNode = (moduleName, propsDom, childrenDom = []) =>
         Type.tuple([
