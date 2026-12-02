@@ -807,15 +807,17 @@ defmodule Hologram.Controller do
   end
 
   # Builds the response to what a run ended with, a rendered page or a terminal response, then
-  # publishes what the run queued for other connections: the identity announce and the broadcasts. They
-  # go out last, so an exception in the build drops them with the rest of what the run did. An announce
-  # of a login that was never saved would switch the user's open tabs to an identity their session
-  # doesn't have.
+  # publishes what the run queued for other connections: the page's subscriptions, the identity announce
+  # and the broadcasts. They go out last, so an exception in the build drops them with the rest of what
+  # the run did. The subscriptions of a page that never reaches the tab would replace those of the page
+  # the tab still shows, and an announce of a login that was never saved would switch the user's open
+  # tabs to an identity their session doesn't have.
   defp build_and_publish(run_result, server_struct, build_response) do
     built_conn = build_response.(run_result)
 
     case run_result do
       {:rendered, _conn, %{server_struct: rendered_server_struct}} ->
+        publish_subscriptions(rendered_server_struct)
         Realtime.maybe_announce_identity_change(server_struct, rendered_server_struct)
         Realtime.flush_broadcasts(rendered_server_struct)
 
@@ -980,10 +982,8 @@ defmodule Hologram.Controller do
       renderer_opts[:initial_page?]
     )
 
-    # When the response fails to build after this, the error page shown for it makes a transition of
-    # its own, which replaces the whole set again.
     {sub_receipt_adds, sub_receipt_drops} =
-      transition_subscriptions(rendered_server_struct, client_claimed_sub_keys)
+      diff_subscriptions(rendered_server_struct, client_claimed_sub_keys)
 
     # Taken while the broadcasts are still queued. The renderer stays out of the self echoes on
     # purpose, so this Realtime-domain computation lives in the controller, which is also why they are
@@ -1028,6 +1028,28 @@ defmodule Hologram.Controller do
 
       {:built, built_conn}
     end
+  end
+
+  # The receipt changes a page's response carries: receipts for the subscriptions the page-render tree
+  # (page + layout + component init/3) declares and the client doesn't hold yet, and the keys of those it
+  # holds and the page doesn't declare. `client_claimed_sub_keys` is `[]` for the initial render and the
+  # keys the client claims to currently hold for subsequent navigations. It needs no registry read.
+  #
+  # Drops here are intentionally NOT tombstoned (unlike `apply_subscription_deltas/1`,
+  # the explicit-removal path). This is the high-frequency cleanup path (every
+  # navigation), and a drop means only "the new page didn't re-declare this
+  # binding", not an authoritative revocation - tombstoning every navigation
+  # would both explode tombstone volume and, via the `created_at` threshold,
+  # reject the snapshot-restored receipt a prior page still relies on when the
+  # user navigates back. Authoritative removal stays on the explicit-delete
+  # path.
+  defp diff_subscriptions(%Server{instance_id: nil}, _client_claimed_sub_keys), do: {[], []}
+
+  defp diff_subscriptions(server, client_claimed_sub_keys) do
+    {add_keys, drop_keys} =
+      SubscriptionRegistry.diff_sub_keys(server.subscriptions, client_claimed_sub_keys)
+
+    {build_receipts(add_keys, server), drop_keys}
   end
 
   # A page's policy belongs in the config. The policy Hologram sends names the page's nonce, which
@@ -1341,6 +1363,19 @@ defmodule Hologram.Controller do
     Plug.Conn.resp(typed_conn, conn.status || 200, html)
   end
 
+  # Replaces the instance's whole set of subscriptions with the ones its new page declares. Addressed to
+  # the connection rather than applied here, since another node may hold it. Nothing is awaited, and a
+  # miss is legitimate on an initial render, where no connection exists yet and the receipts ride the
+  # response into the handshake.
+  defp publish_subscriptions(%Server{instance_id: nil}), do: :ok
+
+  defp publish_subscriptions(server) do
+    topic = Realtime.instance_announce_topic(server.instance_id)
+    envelope = {:replace_subscriptions, server.subscriptions, server.user_id}
+
+    Phoenix.PubSub.broadcast(Hologram.PubSub, topic, envelope)
+  end
+
   # Tells the client which identity this response leaves behind (see Session.identity_tag/1), so it
   # can tell when the user changed and stop restoring the pages it saved for the previous one.
   # Read after the session ops and the user id are applied, so it names the identity the browser
@@ -1650,44 +1685,6 @@ defmodule Hologram.Controller do
       tombstone_at_or_after?(binding_key, receipt.created_at) or
         tombstone_at_or_after?(channel_key, receipt.created_at)
     end)
-  end
-
-  # Called after a successful page render. Reconciles the registry's binding
-  # set for this instance against the union of `put_subscription` calls
-  # accumulated across the page-render tree (page + layout + component init/3).
-  # `client_claimed_sub_keys` is `[]` for the initial render and the keys the
-  # client claims to currently hold for subsequent navigations.
-  # `authorizing_user_id` is `nil` until the auth gate is wired.
-  #
-  # Drops here are intentionally NOT tombstoned (unlike `apply_subscription_deltas/1`,
-  # the explicit-removal path). This is the high-frequency cleanup path (every
-  # navigation), and a drop means only "the new page didn't re-declare this
-  # binding", not an authoritative revocation - tombstoning every navigation
-  # would both explode tombstone volume and, via the `created_at` threshold,
-  # reject the snapshot-restored receipt a prior page still relies on when the
-  # user navigates back. Authoritative removal stays on the explicit-delete
-  # path.
-  defp transition_subscriptions(server, client_claimed_sub_keys)
-
-  defp transition_subscriptions(%Server{instance_id: nil}, _client_claimed_sub_keys), do: {[], []}
-
-  defp transition_subscriptions(
-         %Server{instance_id: instance_id, subscriptions: subscriptions} = server,
-         client_claimed_sub_keys
-       ) do
-    {add_keys, drop_keys} =
-      SubscriptionRegistry.diff_sub_keys(subscriptions, client_claimed_sub_keys)
-
-    # Addressed to the connection rather than applied here, since another node may hold
-    # it. Nothing is awaited: the diff above needed no registry read, and a miss is
-    # legitimate on an initial render, where no connection exists yet and the receipts
-    # ride this response into the handshake.
-    topic = Realtime.instance_announce_topic(instance_id)
-    envelope = {:replace_subscriptions, subscriptions, server.user_id}
-
-    Phoenix.PubSub.broadcast(Hologram.PubSub, topic, envelope)
-
-    {build_receipts(add_keys, server), drop_keys}
   end
 
   defp validate_csrf_token(conn) do

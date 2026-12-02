@@ -4518,7 +4518,7 @@ defmodule Hologram.ControllerTest do
         render_page_with_instance(Module89, "test-instance-id")
       end
 
-      assert apply_subscription_replacements("test-instance-id") == [[{:room_page, "page"}], []]
+      assert apply_subscription_replacements("test-instance-id") == [[]]
       assert SubscriptionRegistry.bindings_of("test-instance-id") == %{}
 
       assert_received {_ref, {500, _headers, body}}
@@ -6804,7 +6804,7 @@ defmodule Hologram.ControllerTest do
         request_page_data(Module89, "/hologram/page/Hologram.Test.Fixtures.Controller.Module89")
       end
 
-      assert apply_subscription_replacements("test-instance-id") == [[{:room_page, "page"}], []]
+      assert apply_subscription_replacements("test-instance-id") == [[]]
       assert SubscriptionRegistry.bindings_of("test-instance-id") == %{}
 
       assert_received {_ref, {500, _headers, body}}
@@ -6863,6 +6863,24 @@ defmodule Hologram.ControllerTest do
 
       assert log =~ "\n{%RuntimeError{message: \"expected error page template error\"}, [{"
       refute_received {:plug_conn, :sent}
+    end
+
+    test "keeps the subscriptions of the page the tab shows when the error page's response can't be built" do
+      stub_page_module_resolver([], %{500 => ErrorPage12})
+
+      topic = Realtime.instance_announce_topic("test-instance-id")
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      capture_log(@exception_log_opts, fn ->
+        assert_error RuntimeError, "expected template error", fn ->
+          request_page_data(
+            Module72,
+            "/hologram/page/Hologram.Test.Fixtures.Controller.Module72"
+          )
+        end
+      end)
+
+      refute_receive {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
     end
 
     test "logs the exception raised when the error page's response can't be built, sends nothing and raises the original one" do
