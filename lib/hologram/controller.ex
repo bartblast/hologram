@@ -919,11 +919,21 @@ defmodule Hologram.Controller do
 
   defp error_page(_server), do: nil
 
+  # A 416's content-range names the size of the resource the request asked a range of, not the size
+  # of the body, so it stays true for the error page shown in its place.
+  defp error_page_dropped_headers(416),
+    do: List.delete(@error_page_dropped_headers, "content-range")
+
+  defp error_page_dropped_headers(_status), do: @error_page_dropped_headers
+
   # The server struct an error page's run starts from: the one the requested page's run ended with,
   # without what belonged to the requested page and the headers that don't fit the error page.
   defp error_page_server_struct(terminal_server_struct, params) do
     response_headers =
-      Map.drop(terminal_server_struct.response_headers, @error_page_dropped_headers)
+      Map.drop(
+        terminal_server_struct.response_headers,
+        error_page_dropped_headers(terminal_server_struct.status)
+      )
 
     %{
       terminal_server_struct

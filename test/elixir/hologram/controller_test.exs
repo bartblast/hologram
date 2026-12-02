@@ -87,6 +87,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module66
   alias Hologram.Test.Fixtures.Controller.Module67
   alias Hologram.Test.Fixtures.Controller.Module68
+  alias Hologram.Test.Fixtures.Controller.Module69
   alias Hologram.Test.Fixtures.Controller.Module8
   alias Hologram.Test.Fixtures.Controller.Module9
 
@@ -4310,6 +4311,19 @@ defmodule Hologram.ControllerTest do
       assert Plug.Conn.get_resp_header(conn, "content-encoding") == []
       assert Plug.Conn.get_resp_header(conn, "content-language") == ["pl"]
       assert Plug.Conn.get_resp_header(conn, "location") == ["/my-path"]
+    end
+
+    test "keeps the content-range header of a 416, which names the size of the requested resource" do
+      stub_page_module_resolver([], %{416 => ErrorPage5})
+
+      conn = request_page(Module69, "/hologram-test-fixtures-controller-module69")
+
+      assert_received {:error_page_5_middleware_run, server}
+
+      assert server.response_headers == %{"content-range" => "bytes */123"}
+
+      assert conn.status == 416
+      assert Plug.Conn.get_resp_header(conn, "content-range") == ["bytes */123"]
     end
 
     test "keeps a header the error page's run sets that is dropped from the requested page's run" do

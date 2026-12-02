@@ -3364,7 +3364,7 @@ The error page's middleware and `init/3` continue with the server struct the req
 Some of it is left out:
 
 - The subscriptions the requested page queued.
-- The headers that describe the body it meant to send: `content-digest`, `content-disposition`, `content-encoding`, `content-length`, `content-location`, `content-md5`, `content-range`, `content-type`, `etag`, `last-modified` and `repr-digest`.
+- The headers that describe the body it meant to send: `content-digest`, `content-disposition`, `content-encoding`, `content-length`, `content-location`, `content-md5`, `content-range`, `content-type`, `etag`, `last-modified` and `repr-digest`. A 416 keeps its `content-range`, since it names the size of the resource the request asked a range of.
 - Its `content-security-policy` header. The error page gets the policy from your config, like any page.
 
 Hologram sends the broadcasts the requested page queued once the error page has rendered, and drops them if the error page raises.
