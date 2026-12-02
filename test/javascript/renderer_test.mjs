@@ -8682,6 +8682,26 @@ describe("Renderer", () => {
         vnode("constructor", {attrs: {}, on: {}}, []),
       );
     });
+
+    it("tag name made of script and another word", () => {
+      // <{"script json"}><!DOCTYPE html>{"abc"}</{"script json"}>
+      const childrenDom = Type.list([
+        Type.tuple([Type.atom("doctype"), Type.bitstring("html")]),
+        Type.tuple([
+          Type.atom("expression"),
+          Type.tuple([Type.bitstring("abc")]),
+        ]),
+      ]);
+
+      const result = render(
+        dynamicTag(Type.bitstring("script json"), Type.list(), childrenDom),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        vnode("script json", {attrs: {}, on: {}}, ["abc"]),
+      );
+    });
   });
 
   describe("dynamic tag node, component branch", () => {
@@ -13207,8 +13227,6 @@ describe("Renderer", () => {
   // IMPORTANT!
   // Keep client-side Renderer "value completing a sequence" and server-side Renderer "value completing
   // a sequence" unit tests consistent.
-  //
-  // The server also tests a comment and a style element nested in a script. The client drops both.
   describe("value completing a sequence", () => {
     const textNode = (text) =>
       Type.tuple([Type.atom("text"), Type.bitstring(text)]);
@@ -13797,18 +13815,6 @@ describe("Renderer", () => {
         ]);
 
         assert.equal(text, '"<\\00002F style>"');
-      });
-
-      it("inside a public comment", () => {
-        // <{"style"}><!--<{"/style>"}--></{"style"}>
-        const commentNode = Type.tuple([
-          Type.atom("public_comment"),
-          Type.list([textNode("<"), expressionNode(Type.bitstring("/style>"))]),
-        ]);
-
-        assert.deepStrictEqual(renderElement("style", [commentNode]).children, [
-          vnode("!", "<\\00002F style>"),
-        ]);
       });
 
       it("value not going on with the sequence", () => {
@@ -14408,45 +14414,6 @@ describe("Renderer", () => {
 
         assert.equal(dynamicTagText(node), '"abc\'xyz"');
       });
-
-      it("inside a nested element", () => {
-        // Not seen in the script's code, which holds only text, so the element is rendered alone, the
-        // way a JSON script renders its children.
-        const node = Type.tuple([
-          Type.atom("element"),
-          Type.bitstring("b"),
-          Type.list(),
-          Type.list([expressionNode(Type.bitstring("'<"))]),
-        ]);
-
-        const result = Renderer.renderDom(
-          node,
-          context,
-          slots,
-          defaultTarget,
-          "script json",
-        );
-
-        assert.deepStrictEqual(result, vnode("b", {attrs: {}, on: {}}, ["'<"]));
-        assert.equal(dynamicTagText(node), '"');
-      });
-
-      it("inside a public comment", () => {
-        // Not seen in the script's code, which holds only text, so the comment is rendered alone, the
-        // way a JSON script renders its children.
-        const result = Renderer.renderDom(
-          Type.tuple([
-            Type.atom("public_comment"),
-            Type.list([expressionNode(Type.bitstring("'<"))]),
-          ]),
-          context,
-          slots,
-          defaultTarget,
-          "script json",
-        );
-
-        assert.deepStrictEqual(result, vnode("!", "\\'\\u{3C}"));
-      });
     });
 
     describe("type", () => {
@@ -14660,6 +14627,185 @@ describe("Renderer", () => {
           "Phoenix.HTML safe tuples aren't supported in Hologram templates, use trust_html/1 instead",
         );
       });
+    });
+  });
+
+  // IMPORTANT!
+  // Keep client-side Renderer "elements that can only hold text" and server-side Renderer "elements that
+  // can only hold text" unit tests consistent.
+  describe("elements that can only hold text", () => {
+    const textNode = (text) =>
+      Type.tuple([Type.atom("text"), Type.bitstring(text)]);
+
+    const expressionNode = (value) =>
+      Type.tuple([Type.atom("expression"), Type.tuple([value])]);
+
+    const commentNode = (childrenDom) =>
+      Type.tuple([Type.atom("public_comment"), Type.list(childrenDom)]);
+
+    const componentNode = (moduleName, propsDom, childrenDom) =>
+      Type.tuple([
+        Type.atom("component"),
+        Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${moduleName}`),
+        Type.list(propsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const dynamicTagNode = (tagName, attrsDom, childrenDom) =>
+      Type.tuple([
+        Type.atom("dynamic_tag"),
+        Type.tuple([Type.bitstring(tagName)]),
+        Type.list(attrsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    // A script, a JSON script and a style, each written as a dynamic tag holding the given children.
+    const textOnlyNodes = (childrenDom) => {
+      const jsonTypeAttribute = Type.tuple([
+        Type.bitstring("type"),
+        Type.list([textNode("application/json")]),
+      ]);
+
+      return [
+        ["script", dynamicTagNode("script", [], childrenDom)],
+        ["script", dynamicTagNode("script", [jsonTypeAttribute], childrenDom)],
+        ["style", dynamicTagNode("style", [], childrenDom)],
+      ];
+    };
+
+    const assertRefused = (childrenDom, found) => {
+      for (const [tagName, node] of textOnlyNodes(childrenDom)) {
+        assertBoxedError(
+          () => render(node),
+          "ArgumentError",
+          `a <${tagName}> element can only hold text, but it has ${found} inside`,
+        );
+      }
+    };
+
+    it("element", () => {
+      // <{"script"}>"a<b>{"c"}</b>"</{"script"}>
+      const elementNode = element("b", [expressionNode(Type.bitstring("c"))]);
+
+      assertRefused(
+        [textNode('"a'), elementNode, textNode('"')],
+        "a <b> element",
+      );
+    });
+
+    it("script element", () => {
+      // <{"script"}><{"script"}>{"a"}</{"script"}></{"script"}>
+      const scriptNode = dynamicTagNode(
+        "script",
+        [],
+        [expressionNode(Type.bitstring("a"))],
+      );
+
+      assertRefused([scriptNode], "a <script> element");
+    });
+
+    it("style element", () => {
+      // <{"script"}><{"style"}>{"a"}</{"style"}></{"script"}>
+      const styleNode = dynamicTagNode(
+        "style",
+        [],
+        [expressionNode(Type.bitstring("a"))],
+      );
+
+      assertRefused([styleNode], "a <style> element");
+    });
+
+    it("public comment", () => {
+      // <{"script"}>{"a"}<!--b {"c"}--></{"script"}>
+      assertRefused(
+        [
+          expressionNode(Type.bitstring("a")),
+          commentNode([textNode("b "), expressionNode(Type.bitstring("c"))]),
+        ],
+        "an HTML comment",
+      );
+    });
+
+    it("doctype", () => {
+      // <{"script"}><!DOCTYPE html></{"script"}>
+      assertRefused(
+        [Type.tuple([Type.atom("doctype"), Type.bitstring("html")])],
+        "a doctype",
+      );
+    });
+
+    it("element in the template of a component", () => {
+      // <{"script"}><Module94 body="a" /></{"script"}>
+      const bodyProp = Type.tuple([
+        Type.bitstring("body"),
+        Type.list([textNode("a")]),
+      ]);
+
+      assertRefused(
+        [componentNode("Module94", [bodyProp], [])],
+        "a <div> element",
+      );
+    });
+
+    it("element in the slot content of a component", () => {
+      // <{"script"}><Module8><b></b></Module8></{"script"}>
+      assertRefused(
+        [componentNode("Module8", [], [element("b", [])])],
+        "a <b> element",
+      );
+    });
+
+    it("names the first one", () => {
+      // <{"script"}><!--a--><b></b></{"script"}>
+      assertRefused(
+        [commentNode([textNode("a")]), element("b", [])],
+        "an HTML comment",
+      );
+    });
+
+    it("trusted HTML is refused first", () => {
+      // <{"script"}><b></b>{trust_html("<i>a</i>")}</{"script"}>
+      const trustedHtml = Type.struct("Hologram.Template.TrustedHTML", [
+        [Type.atom("html"), Type.bitstring("<i>a</i>")],
+      ]);
+
+      const childrenDom = [element("b", []), expressionNode(trustedHtml)];
+
+      for (const [tagName, node] of textOnlyNodes(childrenDom)) {
+        assertBoxedError(
+          () => render(node),
+          "ArgumentError",
+          `trusted HTML can't be interpolated inside a <${tagName}> element, whose content the browser reads as text`,
+        );
+      }
+    });
+
+    it("component rendering only text", () => {
+      // <{"script"}><Module8>{"1"}</Module8></{"script"}>
+      const [script, jsonScript, style] = textOnlyNodes([
+        componentNode("Module8", [], [expressionNode(Type.bitstring("1"))]),
+      ]).map(([_tagName, node]) => render(node));
+
+      assert.equal(script.data.hologramScript.code, "abc1xyz");
+      assert.equal(jsonScript.data.hologramScript.code, "abc1xyz");
+      assert.equal(style.children.length, 1);
+      assert.equal(style.children[0].text, "abc1xyz");
+    });
+
+    it("tag rendering no node", () => {
+      // <{"script"}>a<window />b</{"script"}>
+      const result = render(
+        dynamicTagNode(
+          "script",
+          [],
+          [textNode("a"), element("window", []), textNode("b")],
+        ),
+      );
+
+      assert.equal(result.data.hologramScript.code, "ab");
     });
   });
 

@@ -154,8 +154,12 @@ const GUARDED_SEQUENCES = {
 };
 
 // What the render functions are given as the parent tag name inside a script element that holds JSON.
-// No tag can have this name.
-const JSON_SCRIPT = "script json";
+// A symbol, since the name of a dynamic tag can be any string.
+const JSON_SCRIPT = Symbol("JSON_SCRIPT");
+
+// What the render functions are given as the parent tag name inside an element the HTML parser reads as
+// raw text.
+const RAW_TEXT_PARENTS = new Set([JSON_SCRIPT, "script", "style"]);
 
 // The types of the script elements that hold JSON, next to every type ending with "+json". Other types
 // the browser doesn't run are left out on purpose: what they hold can be code another program
@@ -456,19 +460,13 @@ export default class Renderer {
 
         // Inside a script or a style element the value is written as the text of a string literal of
         // the language that element holds, and how depends on the text before it too. So there it
-        // renders to a marker #renderElement or #renderPublicComment replaces - see
-        // #writeCodeChildren and #writeJsonScriptChildren.
+        // renders to a marker #renderElement replaces - see #writeCodeChildren and
+        // #writeJsonScriptChildren.
         //
         // WARNING: must match render_tree/3's script and style clause on the server.
-        switch (parentTagName) {
-          case JSON_SCRIPT:
-          case "script":
-          case "style":
-            return {interpolatedValue: text};
-
-          default:
-            return text;
-        }
+        return RAW_TEXT_PARENTS.has(parentTagName)
+          ? {interpolatedValue: text}
+          : text;
       }
 
       case "page":
@@ -511,8 +509,12 @@ export default class Renderer {
           keyScope,
         );
 
+      // A script or a style element can't hold a doctype, so there it renders to a marker
+      // #validateTextOnly finds.
       case "doctype":
-        return Type.nil();
+        return RAW_TEXT_PARENTS.has(parentTagName)
+          ? {isDoctype: true}
+          : Type.nil();
 
       // A node of an evaluated tree the server shipped on navigation, holding the string trust_html/1
       // was given. The module that rendered it isn't on the wire, and nothing compares it: the diff
@@ -527,7 +529,6 @@ export default class Renderer {
           context,
           slots,
           defaultTarget,
-          parentTagName,
           parentModule,
           slotsParentModule,
         );
@@ -1693,13 +1694,13 @@ export default class Renderer {
     return text.replace(/\r\n?/g, "\n").replaceAll("<", "\\u003C");
   }
 
-  // Based on escape_literal_continuation/4
+  // Based on escape_literal_continuation/3
   //
   // Writes the first character of a literal text as an escape when the text completes a guarded
   // sequence the text before it starts. Neighbouring literal texts are merged and a value that goes on
   // with such a start has its first character escaped, so only an empty value can stand between the two.
   //
-  // WARNING: must match escape_literal_continuation/4 on the server.
+  // WARNING: must match escape_literal_continuation/3 on the server.
   static #escapeLiteralContinuation(text, sequenceStart, tagName) {
     if (
       sequenceStart !== "" &&
@@ -1711,11 +1712,11 @@ export default class Renderer {
     return text;
   }
 
-  // Based on escape_literal_script_tags/2
+  // Based on escape_literal_script_tags/1
   //
   // Writes the first character after the "<" of every script tag in a script's literal text as an escape.
   //
-  // WARNING: must match escape_literal_script_tags/2 on the server.
+  // WARNING: must match escape_literal_script_tags/1 on the server.
   static #escapeLiteralScriptTags(childrenVdom) {
     return childrenVdom.map((child) =>
       typeof child === "string"
@@ -1743,13 +1744,13 @@ export default class Renderer {
     );
   }
 
-  // Based on escape_value_continuation/4
+  // Based on escape_value_continuation/3
   //
   // Writes the first character of an escaped value as an escape when the value completes a guarded
   // sequence the text before it starts, or goes on with it to its end, so that what follows could
   // complete it.
   //
-  // WARNING: must match escape_value_continuation/4 on the server.
+  // WARNING: must match escape_value_continuation/3 on the server.
   static #escapeValueContinuation(text, sequenceStart, tagName) {
     if (text === "" || sequenceStart === "") {
       return text;
@@ -3561,6 +3562,10 @@ export default class Renderer {
       );
     }
 
+    if (currentTagName === "script" || currentTagName === "style") {
+      $.#validateTextOnly(childrenVdom, currentTagName);
+    }
+
     if (isJsonScript) {
       childrenVdom = $.#writeJsonScriptChildren(childrenVdom);
     } else if (currentTagName === "script" || currentTagName === "style") {
@@ -3938,26 +3943,21 @@ export default class Renderer {
     context,
     slots,
     defaultTarget,
-    parentTagName,
     parentModule,
     slotsParentModule,
   ) {
     const childrenDom = dom.data[1];
 
     // Rendered without a key scope, as render_tree/3's public comment clause renders them: the
-    // comment is one node, and its children are markup inside it. They are not the script's own text
-    // either, so in a JSON script its values get the JavaScript escaping, as they do there. They are
-    // also guarded as a script's are, which the server has no need for, but nothing sees it: a script
-    // holds only text here.
-    const contentTagName =
-      parentTagName === JSON_SCRIPT ? "script" : parentTagName;
-
-    let childrenVdom = Renderer.renderDom(
+    // comment is one node, and its children are markup inside it. They are not the content of the
+    // element it sits in either, so they get no parent tag name. Inside a script or a style element
+    // #renderElement refuses the comment.
+    const childrenVdom = Renderer.renderDom(
       childrenDom,
       context,
       slots,
       defaultTarget,
-      contentTagName,
+      null,
       parentModule,
       slotsParentModule,
       null,
@@ -3968,10 +3968,6 @@ export default class Renderer {
       Interpreter.raiseArgumentError(
         "trusted HTML can't be interpolated inside an HTML comment, only as an element's content",
       );
-    }
-
-    if (contentTagName === "script" || contentTagName === "style") {
-      childrenVdom = $.#writeCodeChildren(childrenVdom, contentTagName);
     }
 
     const commentContent = childrenVdom
@@ -4485,6 +4481,39 @@ export default class Renderer {
     return key;
   }
 
+  // Based on validate_text_only/2
+  //
+  // The browser reads all that a script or a style element holds as text, so any other node in it would
+  // reach the page as code. Only a tag the parser doesn't know for a script or a style can hold one, such
+  // as a dynamic tag. The rendered children are what is checked, so a component that renders only text is
+  // fine.
+  //
+  // WARNING: must match validate_text_only/2 on the server.
+  static #validateTextOnly(childrenVdom, tagName) {
+    const node = childrenVdom.find(
+      (child) =>
+        typeof child !== "string" && child.interpolatedValue === undefined,
+    );
+
+    if (node === undefined) {
+      return;
+    }
+
+    let found;
+
+    if (node.isDoctype) {
+      found = "a doctype";
+    } else if (node.sel === "!") {
+      found = "an HTML comment";
+    } else {
+      found = `a <${node.sel}> element`;
+    }
+
+    Interpreter.raiseArgumentError(
+      `a <${tagName}> element can only hold text, but it has ${found} inside`,
+    );
+  }
+
   // WARNING: must match value_dom_to_text/1 on the server: parts evaluate raw and
   // concatenate, with no escaping.
   static #valueDomToText(valueDom) {
@@ -4542,10 +4571,10 @@ export default class Renderer {
     );
   }
 
-  // Based on write_code_children/3
+  // Based on write_code_children/2
   //
-  // Turns the children of a script or a style element, or of a comment in one, into their final text. A
-  // marker becomes the text of a string literal of the language the element holds.
+  // Turns the children of a script or a style element into their final text. A marker becomes the text
+  // of a string literal of the language the element holds.
   //
   // An escaped value holds no "<", but it can go on with one of the literal text, as "/script>" does in
   // "<{@value}", and end the element. So the walk keeps the start of a guarded sequence the text so far
@@ -4558,10 +4587,7 @@ export default class Renderer {
   // "<!--<script{@value}></script>-->". So in a script that holds both a "<!--" and a value, the tags of
   // the literal text are escaped as well.
   //
-  // The server also guards what the elements around this one must not hold. Here those hold it as a
-  // node, not as text.
-  //
-  // WARNING: must match write_code_children/3 on the server.
+  // WARNING: must match write_code_children/2 on the server.
   static #writeCodeChildren(childrenVdom, tagName) {
     const guardedChildren =
       tagName === "script" &&
@@ -4582,10 +4608,6 @@ export default class Renderer {
             : $.#escapeStyleText(child.interpolatedValue);
 
         text = $.#escapeValueContinuation(escapedText, sequenceStart, tagName);
-      } else if (typeof child !== "string") {
-        // The server prints a nested element or comment with a "<" at its start and a ">" at its end.
-        sequenceStart = "";
-        return child;
       } else {
         text = $.#escapeLiteralContinuation(child, sequenceStart, tagName);
       }
@@ -4622,14 +4644,9 @@ export default class Renderer {
 
       const isAfterBackslash = position === "string_escape";
 
-      // A value is written after the second backslash, and the "<" a nested element or comment starts
-      // with is what the first one escapes.
+      // The value is written after the second backslash.
       if (isAfterBackslash) {
         position = "string";
-      }
-
-      if (child.interpolatedValue === undefined) {
-        return child;
       }
 
       if (position === "outside") {

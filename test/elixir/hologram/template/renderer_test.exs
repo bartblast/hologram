@@ -3554,70 +3554,6 @@ defmodule Hologram.Template.RendererTest do
                {~S'<script>"<\u002Fscript>"</script>', %{}, @server}
     end
 
-    test "inside a public comment" do
-      # <{"script"}><!--<{"/script>"}--></{"script"}>
-      node =
-        {:dynamic_tag, {"script"}, [], [{:public_comment, [text: "<", expression: {"/script>"}]}]}
-
-      assert render_dom(node, @env, @server) ==
-               {~S"<script><!--<\u002Fscript>--></script>", %{}, @server}
-    end
-
-    test "script tags in the literal text of a public comment, value between them" do
-      # <{"script"}><!--<script>{"-->"}</script>--></{"script"}>
-      comment_node = {:public_comment, [text: "<script>", expression: {"-->"}, text: "</script>"]}
-      node = {:dynamic_tag, {"script"}, [], [comment_node]}
-
-      assert render_dom(node, @env, @server) ==
-               {~S"<script><!--<\u0073cript>--><\u002Fscript>--></script>", %{}, @server}
-    end
-
-    test "script tags in the literal text of a public comment, no value" do
-      # <{"script"}><!--<script>a</script>--></{"script"}>
-      node = {:dynamic_tag, {"script"}, [], [{:public_comment, [text: "<script>a</script>"]}]}
-
-      assert render_dom(node, @env, @server) ==
-               {"<script><!--<script>a</script>--></script>", %{}, @server}
-    end
-
-    test "script tags in the literal text of a nested style element, value between them" do
-      # <{"script"}><{"style"}>"<!--<script>{"-->"}</script>"</{"style"}></{"script"}>
-      style_children = [text: ~s'"<!--<script>', expression: {"-->"}, text: ~s'</script>"']
-      node = {:dynamic_tag, {"script"}, [], [{:element, "style", [], style_children}]}
-
-      assert render_dom(node, @env, @server) ==
-               {~S'<script><style>"<!--<\000073 cript>--><\00002F script>"</style></script>', %{},
-                @server}
-    end
-
-    test "inside a nested style element" do
-      # <{"script"}><{"style"}>"<{"/script>"}</{"style"}></{"script"}>
-      style_node = {:element, "style", [], [text: ~s'"<', expression: {"/script>"}]}
-      node = {:dynamic_tag, {"script"}, [], [style_node]}
-
-      assert render_dom(node, @env, @server) ==
-               {~S'<script><style>"<\00002F script></style></script>', %{}, @server}
-    end
-
-    test "inside a nested style element, after the closing script tag's name" do
-      # <{"script"}><{"style"}>"</script{">"}</{"style"}></{"script"}>
-      style_node = {:element, "style", [], [text: ~s'"</script', expression: {">"}]}
-      node = {:dynamic_tag, {"script"}, [], [style_node]}
-
-      assert render_dom(node, @env, @server) ==
-               {~S'<script><style>"</script\00003E </style></script>', %{}, @server}
-    end
-
-    test "inside a style element nested in a JSON script element" do
-      # <{"script"} type="application/json"><{"style"}>"<{"/script>"}</{"style"}></{"script"}>
-      style_node = {:element, "style", [], [text: ~s'"<', expression: {"/script>"}]}
-      node = {:dynamic_tag, {"script"}, [{"type", [text: "application/json"]}], [style_node]}
-
-      assert render_dom(node, @env, @server) ==
-               {~S'<script type="application/json"><style>"<\00002F script></style></script>',
-                %{}, @server}
-    end
-
     test "value not going on with the sequence" do
       # <script>"<{"b>"}"</script>
       assert script_text([], text: ~s'"<', expression: {"b>"}, text: ~s'"') == ~s'"<b>"'
@@ -3839,15 +3775,6 @@ defmodule Hologram.Template.RendererTest do
 
       assert render_dom(node, @env, @server) ==
                {~S'<style>"<\00002F style>"</style>', %{}, @server}
-    end
-
-    test "inside a public comment" do
-      # <{"style"}><!--<{"/style>"}--></{"style"}>
-      node =
-        {:dynamic_tag, {"style"}, [], [{:public_comment, [text: "<", expression: {"/style>"}]}]}
-
-      assert render_dom(node, @env, @server) ==
-               {~S"<style><!--<\00002F style>--></style>", %{}, @server}
     end
 
     test "value not going on with the sequence" do
@@ -4185,35 +4112,6 @@ defmodule Hologram.Template.RendererTest do
       assert json_script_text(text: "\"a\\\\<b\"") == ~S'"a\\\u003Cb"'
     end
 
-    test "after an unpaired backslash and a nested element" do
-      children_dom = [
-        {:text, "\"a\\"},
-        {:element, "b", [], []},
-        {:expression, {~s'"'}},
-        {:text, ~s'"'}
-      ]
-
-      node = {:dynamic_tag, {"script"}, [{"type", [text: "application/json"]}], children_dom}
-
-      assert render_dom(node, @env, @server) ==
-               {~S|<script type="application/json">"a\<b></b>\""</script>|, %{}, @server}
-    end
-
-    test "inside a public comment, after a less-than char in the literal text" do
-      # <{"script"} type="application/json">"<!--<{"/script>"}-->"</{"script"}>
-      children_dom = [
-        {:text, ~s'"'},
-        {:public_comment, [text: "<", expression: {"/script>"}]},
-        {:text, ~s'"'}
-      ]
-
-      node = {:dynamic_tag, {"script"}, [{"type", [text: "application/json"]}], children_dom}
-
-      assert render_dom(node, @env, @server) ==
-               {~S|<script type="application/json">"<!--\u003C/script>-->"</script>|, %{},
-                @server}
-    end
-
     test "inside an if block" do
       # <script type="application/json">["{%if true}{"a'b"}", "{/if}{"c'd"}"]</script>
       children_dom = [
@@ -4272,34 +4170,6 @@ defmodule Hologram.Template.RendererTest do
 
       assert render_dom(node, @env, @server) ==
                {~s'<script type="application/json">"abc\'xyz"</script>', %{}, @server}
-    end
-
-    test "inside a nested element" do
-      # <{"script"} type="application/json">"<b>{"'<"}</b>"</{"script"}>
-      children_dom = [
-        {:text, ~s'"'},
-        {:element, "b", [], [expression: {"'<"}]},
-        {:text, ~s'"'}
-      ]
-
-      node = {:dynamic_tag, {"script"}, [{"type", [text: "application/json"]}], children_dom}
-
-      assert render_dom(node, @env, @server) ==
-               {~s'<script type="application/json">"<b>&#39;&lt;</b>"</script>', %{}, @server}
-    end
-
-    test "inside a public comment" do
-      # <{"script"} type="application/json">"<!--{"'<"}-->"</{"script"}>
-      children_dom = [
-        {:text, ~s'"'},
-        {:public_comment, [expression: {"'<"}]},
-        {:text, ~s'"'}
-      ]
-
-      node = {:dynamic_tag, {"script"}, [{"type", [text: "application/json"]}], children_dom}
-
-      assert render_dom(node, @env, @server) ==
-               {~S|<script type="application/json">"<!--\'\u{3C}-->"</script>|, %{}, @server}
     end
   end
 
@@ -4463,6 +4333,126 @@ defmodule Hologram.Template.RendererTest do
       assert_raise ArgumentError,
                    "Phoenix.HTML safe tuples aren't supported in Hologram templates, use trust_html/1 instead",
                    fn -> json_script_text(children_dom) end
+    end
+  end
+
+  # IMPORTANT!
+  # Keep client-side Renderer "elements that can only hold text" and server-side Renderer "elements that
+  # can only hold text" unit tests consistent.
+  describe "elements that can only hold text" do
+    # A script, a JSON script and a style, each written as a dynamic tag holding the given children.
+    defp text_only_nodes(children_dom) do
+      json_type_attribute = {"type", [text: "application/json"]}
+
+      [
+        {"script", {:dynamic_tag, {"script"}, [], children_dom}},
+        {"script", {:dynamic_tag, {"script"}, [json_type_attribute], children_dom}},
+        {"style", {:dynamic_tag, {"style"}, [], children_dom}}
+      ]
+    end
+
+    defp assert_refused(children_dom, found) do
+      for {tag_name, node} <- text_only_nodes(children_dom) do
+        assert_error ArgumentError,
+                     "a <#{tag_name}> element can only hold text, but it has #{found} inside",
+                     fn -> render_dom(node, @env, @server) end
+      end
+    end
+
+    test "element" do
+      # <{"script"}>"a<b>{"c"}</b>"</{"script"}>
+      element_node = {:element, "b", [], [expression: {"c"}]}
+
+      assert_refused([{:text, ~s'"a'}, element_node, {:text, ~s'"'}], "a <b> element")
+    end
+
+    test "script element" do
+      # <{"script"}><{"script"}>{"a"}</{"script"}></{"script"}>
+      script_node = {:dynamic_tag, {"script"}, [], [expression: {"a"}]}
+
+      assert_refused([script_node], "a <script> element")
+    end
+
+    test "style element" do
+      # <{"script"}><{"style"}>{"a"}</{"style"}></{"script"}>
+      style_node = {:dynamic_tag, {"style"}, [], [expression: {"a"}]}
+
+      assert_refused([style_node], "a <style> element")
+    end
+
+    test "public comment" do
+      # <{"script"}>{"a"}<!--b {"c"}--></{"script"}>
+      comment_node = {:public_comment, [text: "b ", expression: {"c"}]}
+
+      assert_refused([{:expression, {"a"}}, comment_node], "an HTML comment")
+    end
+
+    test "doctype" do
+      # <{"script"}><!DOCTYPE html></{"script"}>
+      assert_refused([{:doctype, "html"}], "a doctype")
+    end
+
+    test "element in the template of a component" do
+      # <{"script"}><Module94 body="a" /></{"script"}>
+      component_node = {:component, Module94, [{"body", [text: "a"]}], []}
+
+      assert_refused([component_node], "a <div> element")
+    end
+
+    test "element in the slot content of a component" do
+      # <{"script"}><Module8><b></b></Module8></{"script"}>
+      component_node = {:component, Module8, [], [{:element, "b", [], []}]}
+
+      assert_refused([component_node], "a <b> element")
+    end
+
+    test "names the first one" do
+      # <{"script"}><!--a--><b></b></{"script"}>
+      assert_refused(
+        [{:public_comment, [text: "a"]}, {:element, "b", [], []}],
+        "an HTML comment"
+      )
+    end
+
+    test "trusted HTML is refused first" do
+      # <{"script"}><b></b>{trust_html("<i>a</i>")}</{"script"}>
+      children_dom = [
+        {:element, "b", [], []},
+        {:expression, {%TrustedHTML{html: "<i>a</i>"}}}
+      ]
+
+      for {tag_name, node} <- text_only_nodes(children_dom) do
+        assert_error ArgumentError,
+                     "trusted HTML can't be interpolated inside a <#{tag_name}> element, whose content the browser reads as text",
+                     fn -> render_dom(node, @env, @server) end
+      end
+    end
+
+    test "component rendering only text" do
+      # <{"script"}><Module8>{"1"}</Module8></{"script"}>
+      component_node = {:component, Module8, [], [expression: {"1"}]}
+
+      html =
+        [component_node]
+        |> text_only_nodes()
+        |> Enum.map(fn {_tag_name, node} ->
+          {html, %{}, @server} = render_dom(node, @env, @server)
+          html
+        end)
+
+      assert html == [
+               "<script>abc1xyz</script>",
+               ~s'<script type="application/json">abc1xyz</script>',
+               "<style>abc1xyz</style>"
+             ]
+    end
+
+    test "tag rendering no node" do
+      # <{"script"}>a<window />b</{"script"}>
+      node =
+        {:dynamic_tag, {"script"}, [], [{:text, "a"}, {:element, "window", [], []}, {:text, "b"}]}
+
+      assert render_dom(node, @env, @server) == {"<script>ab</script>", %{}, @server}
     end
   end
 
@@ -5437,13 +5427,6 @@ defmodule Hologram.Template.RendererTest do
       dom = {:public_comment, [{:text, "abc < xyz"}, {:element, "div", [], []}]}
 
       assert print_dom(dom) == "<!--abc &lt; xyz<div></div>-->"
-    end
-
-    test "public comment node, inside script element" do
-      # <script><!--abc < xyz--></script>
-      dom = {:element, "script", [], [{:public_comment, [{:text, "abc < xyz"}]}]}
-
-      assert print_dom(dom) == "<script><!--abc < xyz--></script>"
     end
 
     test "trusted HTML node" do
