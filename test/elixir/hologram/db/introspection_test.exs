@@ -113,6 +113,7 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_job_module4",
                "test_fixtures_job_module5",
                "test_fixtures_job_module6",
+               "test_fixtures_job_module7",
                "test_fixtures_mix_tasks_compile_hologram_module12",
                "test_fixtures_mutation_module1",
                "test_fixtures_mutation_module2",
@@ -708,6 +709,7 @@ defmodule Hologram.DB.IntrospectionTest do
                  "Hologram.Test.Fixtures.Job.Module4",
                  "Hologram.Test.Fixtures.Job.Module5",
                  "Hologram.Test.Fixtures.Job.Module6",
+                 "Hologram.Test.Fixtures.Job.Module7",
                  "Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module12",
                  "Hologram.Test.Fixtures.Mutation.Module1",
                  "Hologram.Test.Fixtures.Mutation.Module2",
@@ -840,16 +842,20 @@ defmodule Hologram.DB.IntrospectionTest do
                  "queued",
                  "running",
                  "done",
-                 "failed"
+                 "failed",
+                 "cancelled"
                ],
                "test_fixtures_job_module2_actor_kind_$enum" => ["user", "visitor", "server"],
                "test_fixtures_job_module2_status_$enum" => [
                  "queued",
                  "running",
                  "done",
-                 "failed"
+                 "failed",
+                 "cancelled"
                ],
                "test_fixtures_job_module3_outcome_$enum" => [
+                 "cancelled_error",
+                 "cancelled_ok",
                  "create_allowed_row",
                  "create_next",
                  "create_row",
@@ -876,28 +882,40 @@ defmodule Hologram.DB.IntrospectionTest do
                  "queued",
                  "running",
                  "done",
-                 "failed"
+                 "failed",
+                 "cancelled"
                ],
                "test_fixtures_job_module4_actor_kind_$enum" => ["user", "visitor", "server"],
                "test_fixtures_job_module4_status_$enum" => [
                  "queued",
                  "running",
                  "done",
-                 "failed"
+                 "failed",
+                 "cancelled"
                ],
                "test_fixtures_job_module5_actor_kind_$enum" => ["user", "visitor", "server"],
                "test_fixtures_job_module5_status_$enum" => [
                  "queued",
                  "running",
                  "done",
-                 "failed"
+                 "failed",
+                 "cancelled"
                ],
                "test_fixtures_job_module6_actor_kind_$enum" => ["user", "visitor", "server"],
                "test_fixtures_job_module6_status_$enum" => [
                  "queued",
                  "running",
                  "done",
-                 "failed"
+                 "failed",
+                 "cancelled"
+               ],
+               "test_fixtures_job_module7_actor_kind_$enum" => ["user", "visitor", "server"],
+               "test_fixtures_job_module7_status_$enum" => [
+                 "queued",
+                 "running",
+                 "done",
+                 "failed",
+                 "cancelled"
                ],
                "test_fixtures_entity_module4_c_$enum" => ["x", "y"],
                "test_fixtures_entity_module53_kind_$enum" => ["x", "y"]

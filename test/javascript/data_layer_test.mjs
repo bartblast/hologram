@@ -2157,6 +2157,8 @@ describe("DataLayer", () => {
       assert.deepStrictEqual(
         globalThis.Elixir_Hologram_Job.__exports__,
         new Set([
+          "cancel/1",
+          "cancel/2",
           "create!/1",
           "create!/2",
           "create!/3",

@@ -3612,7 +3612,19 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/"frameworkFields":["actor","actor_id","actor_kind","attempt","error","scheduled_at","status"]/
+               ~s/"frameworkFields":["actor","actor_id","actor_kind","attempt","ended_at","error","node","scheduled_at","started_at","status"]/
+             )
+    end
+
+    test "names the operations a job type can be asked about, the job ones among them" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([JobModule1])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"operations":["cancel","create","delete","grant_role","read","read_roles",/ <>
+                 ~s/"revoke_role","update"],/
              )
     end
 
@@ -12182,6 +12194,51 @@ defmodule Hologram.CompilerTest do
           graph,
           single_ask_plt(":publsh")
         )
+      end
+    end
+
+    test "doesn't raise for a job operation when the model has a job type" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      assert validate_operations!([Entity1, JobModule1], graph, single_ask_plt(":cancel")) == :ok
+    end
+
+    test "raises on a job operation when the model has no job type" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown operation :cancel in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - it is neither a framework operation nor a name an allow line carries; no allow line in this build carries a name"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!([Entity1], graph, single_ask_plt(":cancel"))
+      end
+    end
+
+    test "leaves a job operation out of the names when only job types bring it" do
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown operation :publsh in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - it is neither a framework operation nor a name an allow line carries; no allow line in this build carries a name"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!([JobModule1], graph, single_ask_plt(":publsh"))
+      end
+    end
+
+    test "lists a job operation among the names when a line of another type carries it" do
+      defmodule CancelNameFixture do
+        use Hologram.Entity
+
+        allow :update, as: :cancel
+      end
+
+      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+
+      expected_msg =
+        "unknown operation :publsh in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - it is neither a framework operation nor a name an allow line carries; the name this build's allow lines carry is :cancel"
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_operations!([CancelNameFixture, JobModule1], graph, single_ask_plt(":publsh"))
       end
     end
 

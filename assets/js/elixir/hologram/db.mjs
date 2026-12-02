@@ -255,7 +255,7 @@ function splitAttributeOps(attributeOps) {
   return {changes, deltas};
 }
 
-// The row a delete names, or a refusal, because a client answers only for the rows it holds.
+// The row a write names, or a refusal, because a client answers only for the rows it holds.
 //
 // The server answers :ok for a row that is not there, and that answer does not carry: ITS absent
 // means the row is gone, where THIS one means "I do not have it" - which on a partial replica is
@@ -460,8 +460,10 @@ export function writeRefusal(entityType, violations, values) {
 export {
   appendWrites,
   currentBatch,
+  heldRow,
   isServerOnlySentinel,
   raiseWriteError,
+  structField,
   structValues,
   validateChangeNames,
 };

@@ -12,6 +12,7 @@ defmodule Hologram.Mutation.WriteTest do
   alias Hologram.Test.Fixtures.Entity.Module15
   alias Hologram.Test.Fixtures.Entity.Module16
   alias Hologram.Test.Fixtures.Entity.Module2
+  alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
   alias Hologram.Test.Fixtures.Policy.Module2, as: PolicyModule2
 
   @actor_id "02y1zRviSAYGVwSyzxs4qB"
@@ -151,6 +152,12 @@ defmodule Hologram.Mutation.WriteTest do
              }
     end
 
+    test "builds a cancel of nothing but the job's id" do
+      write = %Write{entity_type: JobModule1, id: @id, op: :cancel}
+
+      assert to_entity(write) == struct!(JobModule1, id: @id, __meta__: %Metadata{claim: :client})
+    end
+
     test "records an added edge" do
       write = %Write{
         entity_type: Module16,
@@ -205,11 +212,13 @@ defmodule Hologram.Mutation.WriteTest do
         create,
         %{create | op: :update},
         %{create | op: :delete},
+        %Write{entity_type: JobModule1, id: @id, op: :cancel},
         added_edge,
         %{added_edge | op: :delete_relationship}
       ]
 
       assert Enum.map(writes, &to_entity(&1).__meta__.claim) == [
+               :client,
                :client,
                :client,
                :client,

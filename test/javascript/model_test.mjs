@@ -186,8 +186,11 @@ describe("Model", () => {
             "actor_id",
             "actor_kind",
             "attempt",
+            "ended_at",
             "error",
+            "node",
             "scheduled_at",
+            "started_at",
             "status",
           ],
           relationships: {},
@@ -2466,8 +2469,8 @@ describe("Model", () => {
 
   // IMPORTANT!
   // The messages here are the server's, pinned by the same-named cases in describe
-  // "validate_operation!/2" of test/elixir/hologram/policy_test.exs, and the list by its
-  // "framework_operations/0". Always update both together.
+  // "validate_operation!/2" of test/elixir/hologram/policy_test.exs, and the lists by its
+  // "framework_operations/0" and "job_operations/0". Always update both together.
   describe("validateOperation()", () => {
     it("names the framework's seven operations, sorted", () => {
       assert.deepEqual(Model.frameworkOperations, [
@@ -2481,6 +2484,10 @@ describe("Model", () => {
       ]);
     });
 
+    it("names the operations of job types alone", () => {
+      assert.deepEqual(Model.jobOperations, ["cancel"]);
+    });
+
     it("passes every framework operation on a type whose entry lists none", () => {
       for (const operation of Model.frameworkOperations) {
         Model.validateOperation(TASK, Type.atom(operation));
@@ -2489,6 +2496,53 @@ describe("Model", () => {
 
     it("passes an operation the type's allow lines name", () => {
       Model.validateOperation(PROJECT, Type.atom("archive"));
+    });
+
+    it("passes a job operation on a job type whose entry lists none", () => {
+      Model.validateOperation(NOTIFY, Type.atom("cancel"));
+    });
+
+    it("passes a job operation an entity type that is not a job type carries as a name", () => {
+      globalThis.Hologram.sync.model[PROJECT].operations.push("cancel");
+
+      Model.validateOperation(PROJECT, Type.atom("cancel"));
+    });
+
+    // Telling a job type takes the entry, and a job type declaring no rule may have none.
+    it("passes a job operation on a type with no entry", () => {
+      Model.validateOperation("MyApp.Unmodelled", Type.atom("cancel"));
+    });
+
+    it("raises on a job operation for an entity type that is not a job type", () => {
+      assertBoxedError(
+        () => Model.validateOperation(TASK, Type.atom("cancel")),
+        "Hologram.MisuseError",
+        "unknown operation :cancel for MyApp.Task - the framework's operations are :create, :delete, :grant_role, :read, :read_roles, :revoke_role and :update, and its allow lines carry no name",
+      );
+    });
+
+    it("raises on a job operation for an entry without framework fields", () => {
+      delete globalThis.Hologram.sync.model[TASK].frameworkFields;
+
+      assertBoxedError(
+        () => Model.validateOperation(TASK, Type.atom("cancel")),
+        "Hologram.MisuseError",
+        "unknown operation :cancel for MyApp.Task - the framework's operations are :create, :delete, :grant_role, :read, :read_roles, :revoke_role and :update, and its allow lines carry no name",
+      );
+    });
+
+    // The build lists the framework's operations in the entry too, and none of them is a name.
+    it("lists the job operations among the framework's for a job type", () => {
+      globalThis.Hologram.sync.model[NOTIFY].operations = [
+        "cancel",
+        ...Model.frameworkOperations,
+      ];
+
+      assertBoxedError(
+        () => Model.validateOperation(NOTIFY, Type.atom("pin")),
+        "Hologram.MisuseError",
+        `unknown operation :pin for ${NOTIFY} - the framework's operations are :cancel, :create, :delete, :grant_role, :read, :read_roles, :revoke_role and :update, and its allow lines carry no name`,
+      );
     });
 
     it("passes a role tuple naming a role the type declares", () => {

@@ -102,8 +102,11 @@ defmodule Hologram.DB.WriterTest do
       actor_id: nil,
       actor_kind: :visitor,
       attempt: 0,
+      ended_at: DateTime.utc_now(),
       error: "failed",
+      node: "app@host",
       scheduled_at: DateTime.utc_now(),
+      started_at: DateTime.utc_now(),
       status: :done
     ]
   end
@@ -160,23 +163,9 @@ defmodule Hologram.DB.WriterTest do
     old
   end
 
-  # The log's entries for the given row, in order, as {op, authority, actor id}.
-  defp oplog_authorities(entity_id) do
-    statement =
-      ~s|SELECT "op", "authority", "actor_id" FROM "hologram_system"."oplog" | <>
-        ~s|WHERE "entity_id" = $1 ORDER BY "seq"|
-
-    {:ok, %Postgrex.Result{rows: rows}} =
-      Connection.query(statement, [Codec.encode(entity_id, :id)])
-
-    Enum.map(rows, fn [op, authority, actor_id] ->
-      {op, authority, Codec.decode(actor_id, :id)}
-    end)
-  end
-
   defp last_oplog_authority(entity_id) do
     entity_id
-    |> oplog_authorities()
+    |> entity_oplog_authorities()
     |> List.last()
   end
 
@@ -800,7 +789,7 @@ defmodule Hologram.DB.WriterTest do
         ~s(not allowed to create Hologram.Test.Fixtures.Policy.Module2 "#{entity.id}")
 
       assert_error AccessDeniedError, expected_msg, fn -> create(client_entity) end
-      assert oplog_authorities(entity.id) == []
+      assert entity_oplog_authorities(entity.id) == []
     end
 
     test "refuses no claim in a process a session started that carries none" do
@@ -812,7 +801,7 @@ defmodule Hologram.DB.WriterTest do
         end
       end)
 
-      assert oplog_authorities(entity.id) == []
+      assert entity_oplog_authorities(entity.id) == []
     end
   end
 
@@ -1013,7 +1002,7 @@ defmodule Hologram.DB.WriterTest do
 
       entries =
         source.id
-        |> oplog_authorities()
+        |> entity_oplog_authorities()
         |> Enum.take(-3)
 
       assert entries == [
@@ -1632,7 +1621,7 @@ defmodule Hologram.DB.WriterTest do
 
       [patch_entry | edge_entries] =
         source.id
-        |> oplog_authorities()
+        |> entity_oplog_authorities()
         |> Enum.take(-3)
 
       assert patch_entry == {"patch_entity", "rules", user.id}

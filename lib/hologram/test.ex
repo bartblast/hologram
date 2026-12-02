@@ -126,7 +126,8 @@ defmodule Hologram.Test do
 
   Returns the runs in order, each as `{job_type, id, :done}` or `{job_type, id, :failed}`. A job that
   failed keeps the error on its row and, while it has attempts left, stays queued for its retry time,
-  as in production. The same call doesn't run it again.
+  as in production. The same call doesn't run it again. Cancelling a job while it runs here doesn't
+  stop it: its row ends cancelled, and the answer is still what its run did.
 
   Raises Hologram.MisuseError anywhere but in a test of `Hologram.Test.DatabaseCase` and its processes,
   and inside a transaction.
@@ -278,8 +279,8 @@ defmodule Hologram.Test do
     end
   end
 
-  # A job that is taken was run, rescheduled or deleted since the look, by a job before it or by
-  # another process of the test, so no look lists it until it's due again.
+  # A job that is taken was run, rescheduled, cancelled or deleted since the look, by a job before it
+  # or by another process of the test, so no look lists it until it's due again.
   defp run_job(%job_type{id: id}, instance, runs) do
     case Runner.process(job_type, id, instance.run_lock) do
       :taken -> runs

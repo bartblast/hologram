@@ -205,6 +205,9 @@ defmodule Hologram.Entity do
   An allow line grants the given operation, one of the framework's: `:create`, `:read`,
   `:update`, `:delete`, `:grant_role`, `:revoke_role` or `:read_roles`. A word of the app's own,
   like `:archive`, is a name on a line (`as:`), not an operation - any other atom fails the build.
+  A job type (`Hologram.Job`) has one more, `:cancel`, which says who may cancel the job:
+  `allow :cancel, when: actor_id == user_id()`. On any other entity type an `allow :cancel` line
+  fails the build, and `:cancel` is free to be a name there, `allow :update, as: :cancel`.
   A `:delete` line on the user entity type fails the build too, since deleting users is not
   supported yet.
   Every key on the line is an option:
@@ -214,8 +217,9 @@ defmodule Hologram.Entity do
       `can?(user, :archive, channel)`, and a `via:` delegate to it, `via: {:archive, channel}`.
       The name labels the line, it doesn't narrow it - a named update line grants every update
       its other options allow. Several lines of one operation may share a name, and `can?` is true
-      when any of them holds. A name can't be a framework operation, and one name can't label lines
-      of two operations (`allow :grant_role` and `allow {:grant_role, role}` are one operation).
+      when any of them holds. A name can't be a framework operation, `:cancel` on a job type
+      included, and one name can't label lines of two operations (`allow :grant_role` and
+      `allow {:grant_role, role}` are one operation).
     * `only:` / `except:` - on an update line, the fields it covers: `only: [topic]` covers the
       listed fields, `except: [project]` every field but the listed ones, fields added to the
       entity type later included. A field is an attribute or a relationship, a to-one by its

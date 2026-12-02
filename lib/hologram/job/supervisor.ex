@@ -1,8 +1,8 @@
 defmodule Hologram.Job.Supervisor do
   @moduledoc false
 
-  # The worker, the connection it hears writes on, the one its runs hold their run locks on, and
-  # the supervisor the runs are tasks under.
+  # The worker, the connection it hears writes and cancels on, the one its runs hold their run locks
+  # on, and the supervisor the runs are tasks under.
   #
   # rest_for_one, so either connection ending takes the runs and the worker with it. A worker left
   # standing would keep waiting on a listener that is gone, which nothing reports: it would fall
@@ -32,7 +32,7 @@ defmodule Hologram.Job.Supervisor do
   alias Hologram.Job.Worker
 
   @doc """
-  Returns the name of the connection the default instance's worker hears writes on.
+  Returns the name of the connection the default instance's worker hears writes and cancels on.
   """
   @spec notifications() :: atom
   def notifications, do: Instance.default().job_notifications

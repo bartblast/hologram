@@ -203,6 +203,23 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Returns the oplog entries of the row with the given ID, oldest first, as {op, authority, actor ID}.
+  """
+  @spec entity_oplog_authorities(String.t()) :: list({String.t(), String.t(), String.t() | nil})
+  def entity_oplog_authorities(entity_id) do
+    statement =
+      ~s|SELECT "op", "authority", "actor_id" FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "entity_id" = $1 ORDER BY "seq"|
+
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(entity_id, :id)])
+
+    Enum.map(rows, fn [op, authority, actor_id] ->
+      {op, authority, Codec.decode(actor_id, :id)}
+    end)
+  end
+
+  @doc """
   Determines whether the given ETS table exists.
   """
   @spec ets_table_exists?(ETS.tid()) :: boolean

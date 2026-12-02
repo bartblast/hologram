@@ -6,6 +6,7 @@ defmodule Hologram.Mutation.OldModelTest do
   import Hologram.Mutation
 
   alias Hologram.Auth
+  alias Hologram.Auth.Context
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB
   alias Hologram.DB.Codec
@@ -28,6 +29,7 @@ defmodule Hologram.Mutation.OldModelTest do
   alias Hologram.Test.Fixtures.Entity.Module27, as: Topic
   alias Hologram.Test.Fixtures.Entity.Module53, as: Note
   alias Hologram.Test.Fixtures.Job.Module1, as: Job
+  alias Hologram.Test.Fixtures.Job.Module5, as: Export
   alias Hologram.Test.Fixtures.Mutation.Module6, as: Ticket
   alias Hologram.Test.Fixtures.Policy.Module2, as: Shared
   alias Hologram.Test.Fixtures.Policy.Module38, as: Room
@@ -39,6 +41,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
   # The names a type renamed since had at the batch's point.
   @old_gone Hologram.Test.Fixtures.Entity.OldGone
+  @old_export Hologram.Test.Fixtures.Job.OldExport
   @old_job Hologram.Test.Fixtures.Job.OldJob
   @old_note Hologram.Test.Fixtures.Entity.OldNote
   @old_shared Hologram.Test.Fixtures.Policy.OldShared
@@ -336,6 +339,50 @@ defmodule Hologram.Mutation.OldModelTest do
     assert actor_id == user.id
   end
 
+  test "lands an old job cancel under its renamed job type, answering its status and when it ended" do
+    Lens.reset_cache()
+
+    statuses = [:queued, :running, :done, :failed, :cancelled]
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: @old_export},
+         %{op: :add_attribute, entity: @old_export, name: :ended_at, type: :datetime, opts: []},
+         %{
+           op: :add_attribute,
+           entity: @old_export,
+           name: :status,
+           type: :enum,
+           opts: [values: statuses]
+         }
+       ], [%{op: :rename_entity, from: @old_export, to: Export}]}
+    )
+
+    user = create_user("old-job-cancel@example.com")
+    job = Context.with_actor(user.id, fn -> Hologram.Job.create!(Export) end)
+    task = create_task()
+
+    writes = [
+      update_write(task, %{"stage" => "review"}),
+      %{"op" => "cancel", "type" => inspect(@old_export), "id" => job.id}
+    ]
+
+    assert {:ok, %{"status" => "confirmed", "kept" => kept}} =
+             run(envelope(writes), server(user.id))
+
+    assert %{status: :cancelled, __meta__: %{revisions: revisions}} =
+             row = EntityOperations.get(Export, job.id)
+
+    assert kept == %{
+             "1" => %{
+               "$revisions" => %{"ended_at" => revisions.ended_at, "status" => revisions.status},
+               "ended_at" => Codec.encode_wire(row.ended_at, :datetime),
+               "status" => "cancelled"
+             }
+           }
+  end
+
   test "lands an old grant under a renamed type and role, under the id its new labels derive" do
     member = create_user("old-grant-member@example.com")
     user = create_user("old-grant-user@example.com")
@@ -527,6 +574,18 @@ defmodule Hologram.Mutation.OldModelTest do
     }
 
     assert run(envelope([delete, update_write(task, %{"stage" => "review"})]), server()) ==
+             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+    assert EntityOperations.get(Task, task.id).phase == "review"
+  end
+
+  test "drops an old cancel of a deleted type" do
+    stand_deletes()
+
+    task = create_task()
+    cancel = %{"op" => "cancel", "type" => inspect(@old_gone), "id" => Entity.generate_id()}
+
+    assert run(envelope([cancel, update_write(task, %{"stage" => "review"})]), server()) ==
              {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
 
     assert EntityOperations.get(Task, task.id).phase == "review"

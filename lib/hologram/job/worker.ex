@@ -11,6 +11,10 @@ defmodule Hologram.Job.Worker do
   # reply or as a DOWN. A run's lock is its claim's and its process/3's to give up, and the worker
   # gives it up once more for a run that went down, which may have ended before its own release.
   # So the worker holds no lock of its own, and nothing it does needs a restart to free one.
+  #
+  # The run of a job cancelled while it runs is killed, whichever node the cancel was made on: the
+  # cancel is announced to every worker, and each poll checks the runs in flight too, so a lost
+  # announcement only delays the stop.
 
   use GenServer
 
@@ -23,11 +27,11 @@ defmodule Hologram.Job.Worker do
   alias Hologram.Job.RunLock
   alias Hologram.Job.Runner
 
-  # How long a queued job can wait when the announcements stop arriving - a listener whose
-  # connection died, or a pooler that drops them - and how long a run cut short on another node
-  # stays running before a sweep here records it. It bounds nothing else while announcements
-  # arrive, since every write announces itself and is answered at once. Policy rather than a
-  # derived figure: it trades a scan per interval against how late a job can run while the
+  # How long a queued job can wait, and a cancelled job's run go on, when the announcements stop
+  # arriving - a listener whose connection died, or a pooler that drops them - and how long a run cut
+  # short on another node stays running before a sweep here records it. It bounds nothing else while
+  # announcements arrive, since every write announces itself and is answered at once. Policy rather
+  # than a derived figure: it trades a scan per interval against how late a job can run while the
   # announcements are missing, and it is the figure the dispatcher carries for the same reason.
   @default_poll_interval_ms :timer.seconds(5)
 
@@ -38,10 +42,11 @@ defmodule Hologram.Job.Worker do
   starts run under it. It is optional, and each of them finds its instance as any process does unless
   given.
 
-  `:notifications` names a Hologram.DB.Listener connection to hear writes on. It is optional,
-  because the announcements are an optimization over the poll rather than the mechanism: without
-  one a job still runs, no sooner than `:poll_interval_ms` after it was created. That's 5 seconds
-  unless the option says otherwise, which only tests do.
+  `:notifications` names a Hologram.DB.Listener connection to hear writes and cancels on. It is
+  optional, because the announcements are an optimization over the poll rather than the mechanism:
+  without one a job still runs, and a cancelled job's run is still stopped, at the next poll. Polls
+  are `:poll_interval_ms` apart. That's 5 seconds unless the option says otherwise, which only tests
+  do.
 
   `:run_lock` names the Hologram.Job.RunLock connection the runs hold their run locks on. The
   worker waits for it to connect, then gives up every lock it holds as it starts: a worker
@@ -52,15 +57,17 @@ defmodule Hologram.Job.Worker do
   every run still under it as it starts, before giving the locks up: a run its predecessor left
   would otherwise go on with its lock gone.
 
-  `:queued`, `:sweep`, `:run`, `:release`, `:max_concurrency`, `:timeout` and `:time_out` are what
-  the worker looks for jobs, records runs cut short, runs a job, gives up a run's lock, reads a job
-  type's limit and time limit, and records a run killed for passing it with. They default to
-  `Hologram.Job.Runner.queued/3`, `Hologram.Job.Runner.sweep/2`, `Hologram.Job.Runner.process/3`,
-  `Hologram.Job.RunLock.release/2` of the run's lock name (see `Hologram.Job.Runner.lock_name/2`),
-  `Hologram.Job.max_concurrency/1`, `Hologram.Job.timeout/1` and `Hologram.Job.Runner.time_out/3`,
-  the run and the release on the `:run_lock` connection, so `:run_lock` is required unless both
-  `:run` and `:release` are given. Only tests give them: the seams are what let this process be
-  exercised without a database, the way the dispatcher takes the handler it routes through.
+  `:queued`, `:sweep`, `:run`, `:release`, `:max_concurrency`, `:timeout`, `:time_out` and
+  `:cancelled` are what the worker looks for jobs, records runs cut short, runs a job, gives up a
+  run's lock, reads a job type's limit and time limit, records a run killed for passing it, and asks
+  which of its runs' jobs are cancelled with. They default to `Hologram.Job.Runner.queued/3`,
+  `Hologram.Job.Runner.sweep/2`, `Hologram.Job.Runner.process/3`, `Hologram.Job.RunLock.release/2` of
+  the run's lock name (see `Hologram.Job.Runner.lock_name/2`), `Hologram.Job.max_concurrency/1`,
+  `Hologram.Job.timeout/1`, `Hologram.Job.Runner.time_out/3` and
+  `Hologram.Job.Runner.cancelled_ids/2`, the run and the release on the `:run_lock` connection, so
+  `:run_lock` is required unless both `:run` and `:release` are given. Only tests give them: the seams
+  are what let this process be exercised without a database, the way the dispatcher takes the handler
+  it routes through.
   """
   @spec start_link(keyword) :: GenServer.on_start()
   def start_link(opts) do
@@ -87,6 +94,7 @@ defmodule Hologram.Job.Worker do
     run_lock = Keyword.get(opts, :run_lock)
 
     state = %{
+      cancelled: Keyword.get(opts, :cancelled, &Runner.cancelled_ids/2),
       instance: instance,
       max_concurrency: Keyword.get(opts, :max_concurrency, &Job.max_concurrency/1),
       notifications: Keyword.get(opts, :notifications),
@@ -124,7 +132,7 @@ defmodule Hologram.Job.Worker do
       RunLock.release_all(state.run_lock)
     end
 
-    if state.notifications, do: listen_for_writes(state.notifications)
+    if state.notifications, do: listen(state.notifications)
 
     schedule_poll(state.poll_interval_ms)
 
@@ -146,12 +154,27 @@ defmodule Hologram.Job.Worker do
     {:noreply, wake_up(state, :look)}
   end
 
-  def handle_info({:notification, _connection, _ref, _channel, _payload}, state) do
-    {:noreply, wake_up(state, :look)}
+  def handle_info({:notification, _connection, _ref, channel, payload}, state) do
+    if channel == Runner.cancel_channel() do
+      stop_announced(state, payload)
+
+      {:noreply, state}
+    else
+      {:noreply, wake_up(state, :look)}
+    end
   end
 
+  # The runs of cancelled jobs are looked for first and apart from the rest, so that a sweep that is
+  # stopped doesn't keep them going. Only the model's job types are asked about: the type of a run can
+  # be gone, deleted in dev while it runs, and its read would fail, with an error logged, at every poll.
   def handle_info(:poll, state) do
     schedule_poll(state.poll_interval_ms)
+
+    with {:ok, job_types} <- guard(&Runner.job_types/0) do
+      running_types = Enum.filter(job_types, &(running_count(state, &1) > 0))
+
+      stop_cancelled(state, running_types)
+    end
 
     {:noreply, wake_up(state, :sweep)}
   end
@@ -219,6 +242,9 @@ defmodule Hologram.Job.Worker do
   # otherwise record it as cut short. If that write fails the row stays running with no lock held,
   # and the sweep records it after all. One that crashed on its own as the limit passed went down
   # with another reason, and is the sweep's.
+  #
+  # A run killed because its job was cancelled needs nothing recorded: its row isn't running, so the
+  # sweep leaves it alone.
   def handle_info({:DOWN, ref, :process, _pid, reason}, state)
       when is_map_key(state.runs, ref) do
     {{job_type, id}, runs} = Map.pop!(state.runs, ref)
@@ -261,11 +287,13 @@ defmodule Hologram.Job.Worker do
 
   # Every announcement and every nudge asks the same question, so the ones already waiting are
   # answered by the look about to run. The poll is left where it is: dropping it would stop the
-  # timer that keeps asking.
+  # timer that keeps asking. So is an announced cancel, which a look doesn't answer.
   defp drain_wakes do
+    oplog_channel = Oplog.channel()
+
     receive do
       :wake -> drain_wakes()
-      {:notification, _connection, _ref, _channel, _payload} -> drain_wakes()
+      {:notification, _connection, _ref, ^oplog_channel, _payload} -> drain_wakes()
     after
       0 -> :ok
     end
@@ -324,11 +352,11 @@ defmodule Hologram.Job.Worker do
     end
   end
 
-  # Runs the given function, and answers :stop or :skip instead of raising: a look or a sweep that
-  # fails is left to the next wake or poll, rather than crashed on. :stop for a failure every look
-  # would meet, :skip for any other. A crash would kill every run on the node through the kill as
-  # the next worker starts (see kill_runs/1), for a failure another try most likely gets past - a
-  # data model under a hold, which can't be read until it is released (see
+  # Runs the given function, and answers :stop or :skip instead of raising: a look, a sweep or a
+  # check for cancelled jobs that fails is left to a later wake or poll, rather than crashed on. :stop
+  # for a failure every look would meet, :skip for any other. A crash would kill every run on the node
+  # through the kill as the next worker starts (see kill_runs/1), for a failure another try most
+  # likely gets past - a data model under a hold, which can't be read until it is released (see
   # Hologram.Entity.Model.hold/0), a pool that couldn't hand over a connection, a connection the
   # server ended under the look. And a failure that keeps coming would crash each worker that
   # restarts, one after the other, past the supervisor's limit. Exits are not caught: a lock
@@ -343,8 +371,8 @@ defmodule Hologram.Job.Worker do
     error in DBConnection.ConnectionError ->
       if logging == :logged do
         Logger.warning(
-          "Hologram: the job worker couldn't get a database connection, and looks again at the " <>
-            "next wake or poll: " <> Exception.message(error)
+          "Hologram: the job worker couldn't get a database connection, and tries again by " <>
+            "the next poll: " <> Exception.message(error)
         )
       end
 
@@ -353,8 +381,8 @@ defmodule Hologram.Job.Worker do
     error ->
       if logging == :logged do
         Logger.error(
-          "Hologram: the job worker failed to look for jobs or to fail the runs cut short, and " <>
-            "tries again at the next wake or poll: " <>
+          "Hologram: the job worker failed to look for jobs, to fail the runs cut short or to " <>
+            "stop the runs of cancelled jobs, and tries again by the next poll: " <>
             Exception.format(:error, error, __STACKTRACE__)
         )
       end
@@ -370,14 +398,26 @@ defmodule Hologram.Job.Worker do
     |> Enum.each(&Task.Supervisor.terminate_child(runs_supervisor, &1))
   end
 
-  # Every write announces itself on the log's channel, jobs included - and PostgreSQL delivers a
-  # notification only once the transaction that sent it commits, which is what makes "after the
-  # batch commits" a property of the mechanism rather than something to check.
-  defp listen_for_writes(notifications) do
-    case Listener.listen(notifications, Oplog.channel()) do
-      {:ok, _ref} -> :ok
-      {:eventually, _ref} -> :ok
+  defp kill_type_runs(state, job_type, ids) do
+    for {ref, {^job_type, id}} <- state.runs, MapSet.member?(ids, id) do
+      {_timer, pid, _timeout} = Map.fetch!(state.timers, ref)
+
+      Process.exit(pid, :kill)
     end
+
+    :ok
+  end
+
+  # Every write announces itself on the log's channel, jobs included, and the cancel of a running job
+  # on a channel of its own - and PostgreSQL delivers a notification only once the transaction that
+  # sent it commits, which is what makes "after the batch commits" a property of the mechanism rather
+  # than something to check.
+  defp listen(notifications) do
+    for channel <- [Oplog.channel(), Runner.cancel_channel()] do
+      {_ok_or_eventually, _ref} = Listener.listen(notifications, channel)
+    end
+
+    :ok
   end
 
   defp pass_over(state, job_type, id) do
@@ -430,6 +470,49 @@ defmodule Hologram.Job.Worker do
       | runs: Map.put(state.runs, task.ref, {job_type, id}),
         timers: Map.put(state.timers, task.ref, {timer, task.pid, timeout})
     }
+  end
+
+  # The announcement names a run by its lock name. One this node doesn't run is another node's to stop,
+  # or has ended, so nothing is read for it.
+  defp stop_announced(state, lock_name) do
+    announced =
+      Enum.find_value(state.runs, fn {_ref, {job_type, id}} ->
+        if Runner.lock_name(job_type, id) == lock_name, do: job_type
+      end)
+
+    if announced, do: stop_cancelled(state, [announced])
+
+    :ok
+  end
+
+  # Kills the runs of the given types whose jobs are cancelled. The rows are asked even when a cancel
+  # was announced, so that a job deleted and created again under the same id doesn't lose its run to
+  # an old announcement.
+  #
+  # Killed the way a run past its time limit is, and with the same reach (see :run_timeout). What
+  # comes of it is the DOWN handler's, so the run stays in the state until then, and one still in a
+  # native call by the next poll is killed again, which changes nothing.
+  #
+  # A failure every type would meet stops the check where it is, like a sweep's.
+  defp stop_cancelled(state, job_types) do
+    Enum.reduce_while(job_types, :ok, fn job_type, :ok -> stop_cancelled_type(state, job_type) end)
+  end
+
+  defp stop_cancelled_type(state, job_type) do
+    ids = running_ids(state.runs, job_type)
+
+    case guard(fn -> state.cancelled.(job_type, ids) end) do
+      {:ok, cancelled_ids} ->
+        kill_type_runs(state, job_type, cancelled_ids)
+
+        {:cont, :ok}
+
+      :skip ->
+        {:cont, :ok}
+
+      :stop ->
+        {:halt, :ok}
+    end
   end
 
   defp sweep_if(state, job_types, :sweep), do: sweep_types(state, job_types, :logged)

@@ -56,7 +56,7 @@ defmodule Hologram.Job do
   work: run/1 has to be safe to repeat. A job that must never run twice sets `max_attempts: 1`.
 
   The attempt limit is checked when an attempt fails, so a job already waiting for a retry when
-  the limit is lowered still gets that run. To stop the ones past the new limit at once, delete
+  the limit is lowered still gets that run. To stop the ones past the new limit at once, cancel
   them as part of the deploy. For a new limit of 3 they are `status == :queued and attempt >= 3`.
 
   A run that doesn't end within its time limit is killed and counts as a failed attempt, so a run
@@ -81,19 +81,52 @@ defmodule Hologram.Job do
   move forward.
 
   Every job also carries what the framework records about it, readable like any attribute and the
-  framework's alone to write: `status`, `attempt` (how many runs have started), `scheduled_at`
-  (when it is next due), `error` (server-only), `actor_kind` and `actor`, a relationship to the
-  app's user entity whose reference is `actor_id`. The names are taken, so a job type can't declare
-  its own attribute or relationship under one of them.
+  framework's alone to write:
 
-  Deleting a job removes its row and doesn't stop a run in progress, though no retry follows. To
-  make a delete a cancel, allow it only while the job is queued, which refuses it while the job runs
-  and once it has ended:
+    * `status` - `:queued`, `:running`, `:done`, `:failed` or `:cancelled`
+    * `attempt` - how many runs have started
+    * `scheduled_at` - when the job is next due
+    * `started_at` - when the latest run started, empty before the first one
+    * `ended_at` - when the job ended, empty while it is queued, running or waiting for a retry
+    * `node` - the name of the node that ran the latest attempt, empty before the first one
+      (server-only)
+    * `error` - why the latest failed attempt failed, emptied when the job is done (server-only)
+    * `actor_kind` and `actor` - who the job runs as. `actor` is a relationship to the app's user
+      entity, whose reference is `actor_id`
 
-      allow :delete, when: status == :queued
+  The names are taken, so a job type can't declare its own attribute or relationship under one of
+  them. The times are by the clock of the node that wrote them.
 
-  A job waiting for a retry is queued too, so it can still be deleted, which stops the retry. To
-  allow deleting only jobs that never started, use `status == :queued and attempt == 0`.
+  A job that hasn't ended can be cancelled, by its struct or by its type and id:
+
+      Job.cancel(job)
+      Job.cancel(MyApp.Jobs.NotifyMembers, id)
+
+  It ends `:cancelled` and is never run again, whether it was waiting for its first run, waiting for
+  a retry or running. A job that has already ended is left as it is. In a session the job type's
+  rules say who may cancel:
+
+      allow :cancel, when: actor_id == user_id()
+
+  Leave the status out of that rule. With `status == :queued` in it, cancelling a job that has just
+  ended is refused instead of changing nothing.
+
+  Cancelling works in server code and in an action, like enqueuing. An action can cancel only a job
+  the browser has, and the page shows it as `:cancelled` at once, with `ended_at` empty until the
+  server answers. The rules are checked on the server, and a refusal takes back all the action's
+  writes. A cancel made offline is sent once the browser is back online, so it can arrive after the
+  job has ended. The job is then left as it is, and the page goes back to showing how it ended.
+
+  Cancelling a running job also kills its run, on whichever node it runs. That takes a moment, or up
+  to 5 seconds when the database's notifications don't reach the node, as behind some connection
+  poolers. A run in native code goes on until the call returns, as with a time limit. The outcome of
+  a cancelled job's run isn't recorded and no retry follows.
+
+  So `:cancelled` means the job won't run again, not that its run has stopped. The job may have done
+  all, part or none of its work, and its run can still write for a moment after the cancel: cleaning
+  up right after a cancel can race with it.
+
+  Deleting a job removes its row and doesn't stop a run in progress, though no retry follows.
 
   `actor_kind` says who the job runs as: `:user` for the user in `actor`, `:visitor` for a
   signed-out visitor, or `:server` for the server. There is no `actor` for the last two.
@@ -175,9 +208,15 @@ defmodule Hologram.Job do
 
       attribute :actor_kind, :enum, values: [:user, :visitor, :server], default: :visitor
       attribute :attempt, :integer, default: 0
+      attribute :ended_at, :datetime, optional: true
       attribute :error, :string, optional: true, server_only: true
+      attribute :node, :string, optional: true, server_only: true
       attribute :scheduled_at, :datetime, optional: true
-      attribute :status, :enum, values: [:queued, :running, :done, :failed], default: :queued
+      attribute :started_at, :datetime, optional: true
+
+      attribute :status, :enum,
+        values: [:queued, :running, :done, :failed, :cancelled],
+        default: :queued
 
       @doc """
       Returns true to indicate that the callee module is a job type module (has "use Hologram.Job" directive).
@@ -235,6 +274,54 @@ defmodule Hologram.Job do
         message:
           "#{inspect(env.module)} uses Hologram.Job but defines no run/1 - run/1 is the work a job does, run after its row commits"
     end
+  end
+
+  @doc """
+  Cancels the given job, so that it is never run again, and returns :ok.
+
+  A job that is queued, for its first run or for a retry, or running becomes cancelled, with the time
+  in its ended_at. Its other fields stay as they are, the attempt count and the last error included.
+  A job that has already ended is left alone, and so is an id naming no row, both with :ok.
+
+  The run of a running job is killed shortly after the cancel commits, on whichever node it runs. This
+  doesn't wait for it.
+
+  In a session, the cancel is evaluated against the session user's policies for :cancel, an anonymous
+  session's for a signed-out visitor, against the row as it stands, and raises
+  Hologram.AccessDeniedError when no rule grants it, also for a job that has already ended. A job
+  claiming the server's own authority through trust/1 is cancelled without evaluation, and code
+  outside a session cancels raw without a claim. A job whose id names no row is not evaluated at all:
+  there is nothing to authorize against.
+
+  Inside a transaction the cancel takes effect when the transaction commits. Until then the job's row
+  is locked, so a worker about to start the job, or to record how its run ended, waits.
+
+  In an action the cancel is sent with the action's other writes, and the server evaluates it. An id
+  naming no row the browser has raises Hologram.MisuseError there, and so does a trust/1 claim.
+
+  Raises Hologram.MisuseError for a struct that is not a job.
+  """
+  @spec cancel(Entity.t()) :: :ok
+  def cancel(job) when is_struct(job) do
+    validate_job_type!(job.__struct__, "cancel")
+
+    Writer.cancel(job)
+  end
+
+  @doc """
+  Cancels the job of the given job type with the given id. cancel/1 for a type and an id rather than a
+  struct in hand.
+
+  Naming the job by type and id carries no claim, so a trusted cancel in a session is
+  `job |> trust() |> Job.cancel()`.
+
+  Raises Hologram.MisuseError for a module that is not a job type.
+  """
+  @spec cancel(module, Entity.id()) :: :ok
+  def cancel(job_type, id) do
+    validate_job_type!(job_type, "cancel")
+
+    Writer.cancel(job_type, id)
   end
 
   @doc """
@@ -338,15 +425,26 @@ defmodule Hologram.Job do
   # The framework's fields that are attributes, sorted - the ones a job type of any model has,
   # whether or not the model has a user entity type for the actor to point at.
   def framework_attribute_names do
-    [:actor_kind, :attempt, :error, :scheduled_at, :status]
+    [:actor_kind, :attempt, :ended_at, :error, :node, :scheduled_at, :started_at, :status]
   end
 
   @doc """
-  Returns the names of the fields every job type carries and only the framework sets, sorted: the acting user at the enqueue and the reference to that user, who the job runs as, how many runs have started, the failure record, when the job is next due, and the status.
+  Returns the names of the fields every job type carries and only the framework sets, sorted: the acting user at the enqueue and the reference to that user, who the job runs as, how many runs have started, when the job ended, the failure record, the node that ran the latest attempt, when the job is next due, when the latest run started, and the status.
   """
   @spec framework_field_names() :: list(atom)
   def framework_field_names do
-    [:actor, :actor_id, :actor_kind, :attempt, :error, :scheduled_at, :status]
+    [
+      :actor,
+      :actor_id,
+      :actor_kind,
+      :attempt,
+      :ended_at,
+      :error,
+      :node,
+      :scheduled_at,
+      :started_at,
+      :status
+    ]
   end
 
   @doc false
@@ -364,7 +462,7 @@ defmodule Hologram.Job do
   # the call claimed. Built here rather than in each verb so that the bang has the job in hand and
   # can name the values a refusal objected to.
   defp build(job_type, values, opts) do
-    validate_job_type!(job_type)
+    validate_job_type!(job_type, "create")
 
     claim = parse_claim!(opts)
 
@@ -402,11 +500,11 @@ defmodule Hologram.Job do
     :ok
   end
 
-  defp validate_job_type!(job_type) do
+  defp validate_job_type!(job_type, verb) do
     if not Reflection.job?(job_type) do
       raise MisuseError,
         message:
-          "#{inspect(job_type)} is not a job type - Job.create takes a module defined with use Hologram.Job"
+          "#{inspect(job_type)} is not a job type - Job.#{verb} takes a module defined with use Hologram.Job"
     end
 
     :ok

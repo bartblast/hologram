@@ -30,6 +30,7 @@ defmodule Hologram.Job.WorkerRunLockTest do
   defp start_worker(run_lock, opts \\ []) do
     opts =
       [
+        cancelled: fn _job_type, _ids -> MapSet.new() end,
         queued: fn _job_type, _skip_ids, _count -> [] end,
         run_lock: run_lock,
         sweep: fn _job_types, _skip_ids -> :ok end

@@ -28,7 +28,7 @@ defmodule Hologram.Mutation.Envelope do
 
   @edge_ops [:add_relationship, :delete_relationship]
 
-  @ops "create, update, delete, add_relationship, delete_relationship"
+  @ops "create, update, delete, cancel, add_relationship, delete_relationship"
 
   defstruct batch_id: nil,
             instance_id: nil,
@@ -334,7 +334,7 @@ defmodule Hologram.Mutation.Envelope do
   end
 
   defp delete_data(entry, _entity_type) do
-    with :ok <- no_data(entry), do: {:ok, %{}}
+    with :ok <- no_data(entry, "a delete"), do: {:ok, %{}}
   end
 
   # The derivation reads the number an id spells, so an id that is not one derives nothing - and
@@ -419,6 +419,14 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
+  defp job_type(entity_type) do
+    if Reflection.job?(entity_type) do
+      :ok
+    else
+      {:error, "#{inspect(entity_type)} is not a job type - only a job can be cancelled"}
+    end
+  end
+
   # The counters a client may move: the settable fields narrowed to the attributes a delta can
   # apply to - a required integer, which is the one shape that always holds a number to add to.
   defp movable_fields(entity_type) do
@@ -435,18 +443,28 @@ defmodule Hologram.Mutation.Envelope do
     |> Map.new()
   end
 
-  # A delete takes the whole row, so there is nothing for it to carry values for - one that does
-  # was built by something that does not know what a delete is.
-  defp no_data(entry) do
-    case Map.get(entry, "data") do
+  # A cancel isn't merged: whether it comes too late is for the job's status to say, so what its
+  # writer had seen of the row decides nothing.
+  defp no_based_on(entry) do
+    case Map.get(entry, "based_on") do
       nil -> :ok
-      values when values == %{} -> :ok
-      _other -> {:error, "a delete carries no data"}
+      revisions when revisions == %{} -> :ok
+      _other -> {:error, "a cancel carries no based_on"}
     end
   end
 
-  # Only an update moves a counter: a create sets every field outright, a delete takes the row,
-  # and an edge changes no column.
+  # A delete takes the whole row and a cancel sets what the server says, so there is nothing for
+  # either to carry values for - one that does was built by something that does not know what it is.
+  defp no_data(entry, noun) do
+    case Map.get(entry, "data") do
+      nil -> :ok
+      values when values == %{} -> :ok
+      _other -> {:error, "#{noun} carries no data"}
+    end
+  end
+
+  # Only an update moves a counter: a create sets every field outright, a delete takes the row, a
+  # cancel sets only what the server says, and an edge changes no column.
   defp no_deltas(entry) do
     case Map.get(entry, "deltas") do
       nil -> :ok
@@ -472,14 +490,16 @@ defmodule Hologram.Mutation.Envelope do
 
   # An edge is a fact in a join table rather than a column of a row, so there is nothing for a
   # revision to be kept against - adding and removing the same pair commute, whoever wrote them.
-  defp no_stamp(entry) do
+  # What a cancel sets is stamped by the server's own clock.
+  defp no_stamp(entry, noun) do
     case Map.get(entry, "stamp") do
       nil -> :ok
-      _other -> {:error, "an edge carries no stamp"}
+      _other -> {:error, "#{noun} carries no stamp"}
     end
   end
 
-  # Only an update replaces a target: a create has none before it, and a delete sets no reference.
+  # Only an update replaces a target: a create has none before it, and a delete or a cancel sets no
+  # reference.
   defp no_was(entry) do
     case Map.get(entry, "was") do
       nil -> :ok
@@ -492,6 +512,20 @@ defmodule Hologram.Mutation.Envelope do
     case Map.get(raw, key) do
       value when is_integer(value) and value >= 0 -> {:ok, value}
       _other -> {:error, "#{key} must be a non-negative integer"}
+    end
+  end
+
+  defp parse_cancel(entry) do
+    with {:ok, entity_type} <- entity_type(entry),
+         :ok <- job_type(entity_type),
+         {:ok, id} <- id(entry),
+         :ok <- no_data(entry, "a cancel"),
+         :ok <- no_deltas(entry),
+         :ok <- no_was(entry),
+         :ok <- no_based_on(entry),
+         :ok <- no_claim(entry),
+         :ok <- no_stamp(entry, "a cancel") do
+      {:ok, %Write{entity_type: entity_type, id: id, op: :cancel}}
     end
   end
 
@@ -564,7 +598,7 @@ defmodule Hologram.Mutation.Envelope do
          {:ok, id} <- id(entry),
          {:ok, relationship} <- relationship(entry, entity_type),
          {:ok, target_id} <- target_id(entry, relationship),
-         :ok <- no_stamp(entry),
+         :ok <- no_stamp(entry, "an edge"),
          :ok <- no_deltas(entry),
          :ok <- no_was(entry),
          :ok <- no_claim(entry) do
@@ -583,6 +617,7 @@ defmodule Hologram.Mutation.Envelope do
     parsed =
       case Map.get(entry, "op") do
         "add_relationship" -> parse_edge(entry, :add_relationship)
+        "cancel" -> parse_cancel(entry)
         "create" -> parse_create(entry)
         "delete" -> parse_delete(entry)
         "delete_relationship" -> parse_edge(entry, :delete_relationship)

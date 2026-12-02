@@ -50,14 +50,22 @@ describe("Job actors", () => {
       actor_kind: "enum",
       attempt: "integer",
       created_at: "datetime",
+      ended_at: "datetime",
       error: "string",
       id: "id",
       label: "string",
+      node: "string",
       scheduled_at: "datetime",
+      started_at: "datetime",
       status: "enum",
       updated_at: "datetime",
     },
-    constraints: {label: {optional: true}, scheduled_at: {optional: true}},
+    constraints: {
+      ended_at: {optional: true},
+      label: {optional: true},
+      scheduled_at: {optional: true},
+      started_at: {optional: true},
+    },
     creatorRoles: [],
     defaults: {
       actor_kind: Type.atom("visitor"),
@@ -74,7 +82,7 @@ describe("Job actors", () => {
     },
     enumValues: {
       actor_kind: ["user", "visitor", "server"],
-      status: ["queued", "running", "done", "failed"],
+      status: ["queued", "running", "done", "failed", "cancelled"],
     },
     expandedRoles: {},
     frameworkFields: [
@@ -82,8 +90,11 @@ describe("Job actors", () => {
       "actor_id",
       "actor_kind",
       "attempt",
+      "ended_at",
       "error",
+      "node",
       "scheduled_at",
+      "started_at",
       "status",
     ],
     inverses: {},
@@ -99,7 +110,7 @@ describe("Job actors", () => {
     policy,
     relationships: {actor: {optional: true, toMany: false, type: USER}},
     roles: [],
-    serverOnly: ["error"],
+    serverOnly: ["error", "node"],
     verdicts,
   });
 

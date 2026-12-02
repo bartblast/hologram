@@ -18,6 +18,7 @@ defmodule Hologram.Job.RunnerTest do
   alias Hologram.Test.Fixtures.Entity.Module2, as: Entity2
   alias Hologram.Test.Fixtures.Job.Module1
   alias Hologram.Test.Fixtures.Job.Module3
+  alias Hologram.Test.Fixtures.Job.Module5
   alias Hologram.Test.Fixtures.Policy.Module9, as: PolicyModule9
 
   # The worker's lock connection, a session of its own beside the sandboxed one: advisory locks are
@@ -43,6 +44,11 @@ defmodule Hologram.Job.RunnerTest do
   defp assert_scheduled_between(scheduled_at, before, after_op, min_ms, max_ms) do
     assert DateTime.compare(scheduled_at, DateTime.add(before, min_ms, :millisecond)) != :lt
     assert DateTime.compare(scheduled_at, DateTime.add(after_op, max_ms, :millisecond)) != :gt
+  end
+
+  defp assert_between(time, before, after_op) do
+    assert DateTime.compare(time, before) != :lt
+    assert DateTime.compare(time, after_op) != :gt
   end
 
   defp create_user(email) do
@@ -80,6 +86,60 @@ defmodule Hologram.Job.RunnerTest do
       Connection.query(statement, [Codec.encode(entity_id, :id)])
 
     Enum.map(rows, fn [authority, actor_id] -> {authority, Codec.decode(actor_id, :id)} end)
+  end
+
+  # The nodes the log's entries for the given row set, in order.
+  defp oplog_nodes(entity_id) do
+    statement =
+      ~s|SELECT "data"->>'node' FROM "hologram_system"."oplog" | <>
+        ~s|WHERE "entity_id" = $1 AND "data" ? 'node' ORDER BY "seq"|
+
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(statement, [Codec.encode(entity_id, :id)])
+
+    List.flatten(rows)
+  end
+
+  describe "cancel_channel/0" do
+    test "returns the channel's name" do
+      assert cancel_channel() == "hologram_job_cancel"
+    end
+  end
+
+  describe "cancelled_ids/2" do
+    defp job_with_status(status) do
+      job = job(:ok)
+      :ok = EntityOperations.update(Module3, job.id, %{status: status})
+
+      job.id
+    end
+
+    test "returns the given ids whose jobs are cancelled" do
+      first = job_with_status(:cancelled)
+      second = job_with_status(:cancelled)
+      _not_asked = job_with_status(:cancelled)
+
+      others = Enum.map([:queued, :running, :done, :failed], &job_with_status/1)
+      ids = MapSet.new([first, second, Entity.generate_id() | others])
+
+      assert cancelled_ids(Module3, ids) == MapSet.new([first, second])
+    end
+
+    test "returns only jobs of the given type" do
+      id = job_with_status(:cancelled)
+
+      assert cancelled_ids(Module1, MapSet.new([id])) == MapSet.new()
+    end
+
+    test "returns the jobs under an acting user who may not read them" do
+      job = Job.create!(Module5)
+      :ok = EntityOperations.update(Module5, job.id, %{status: :cancelled})
+      user = create_user("cancelled-ids@example.com")
+      ids = MapSet.new([job.id])
+
+      assert as_user(user, fn -> DB.read(Module5) end) == []
+      assert as_user(user, fn -> cancelled_ids(Module5, ids) end) == ids
+    end
   end
 
   describe "claim/3" do
@@ -172,6 +232,20 @@ defmodule Hologram.Job.RunnerTest do
       assert EntityOperations.get(Module1, job.id).status == :done
     end
 
+    test "skips a cancelled job", %{run_lock: run_lock} do
+      job = Job.create!(Module1)
+
+      :ok = EntityOperations.update(Module1, job.id, %{status: :cancelled})
+
+      assert claim(Module1, job.id, run_lock) == :taken
+
+      row = EntityOperations.get(Module1, job.id)
+
+      assert row.status == :cancelled
+      assert row.attempt == 0
+      assert lock_free?(job)
+    end
+
     test "skips a job that is not there", %{run_lock: run_lock} do
       assert claim(Module1, Entity.generate_id(), run_lock) == :taken
     end
@@ -200,6 +274,54 @@ defmodule Hologram.Job.RunnerTest do
       :ok = EntityOperations.update(Module1, job.id, %{attempt: 3})
 
       assert {:claimed, %{attempt: 4}} = claim(Module1, job.id, run_lock)
+    end
+
+    test "records when the run started and on which node", %{run_lock: run_lock} do
+      job = Job.create!(Module1)
+
+      before_claim = DateTime.utc_now()
+      assert {:claimed, claimed_job} = claim(Module1, job.id, run_lock)
+      after_claim = DateTime.utc_now()
+
+      row = EntityOperations.get(Module1, job.id)
+
+      assert_between(row.started_at, before_claim, after_claim)
+      assert row.node == Atom.to_string(node())
+      assert row.ended_at == nil
+      assert claimed_job.started_at == row.started_at
+      assert claimed_job.node == row.node
+    end
+
+    test "keeps the node of the claim in the change log", %{run_lock: run_lock} do
+      job = Job.create!(Module1)
+
+      assert {:claimed, _job} = claim(Module1, job.id, run_lock)
+
+      claim_node =
+        job.id
+        |> oplog_nodes()
+        |> List.last()
+
+      assert claim_node == Atom.to_string(node())
+    end
+
+    test "replaces the start and the node of an earlier attempt", %{run_lock: run_lock} do
+      job = Job.create!(Module1)
+
+      :ok =
+        EntityOperations.update(Module1, job.id, %{
+          attempt: 1,
+          node: "earlier@host",
+          started_at: ~U[2000-01-01 00:00:00.000000Z]
+        })
+
+      before_claim = DateTime.utc_now()
+      assert {:claimed, _job} = claim(Module1, job.id, run_lock)
+
+      row = EntityOperations.get(Module1, job.id)
+
+      assert_between(row.started_at, before_claim, DateTime.utc_now())
+      assert row.node == Atom.to_string(node())
     end
 
     # The look that named it read it before another node put it back to wait.
@@ -423,6 +545,8 @@ defmodule Hologram.Job.RunnerTest do
 
       assert row.status == :done
       assert row.error == nil
+      assert row.node == Atom.to_string(node())
+      assert_between(row.ended_at, row.started_at, DateTime.utc_now())
     end
 
     test "runs a queued job to failed, with the error on its row", %{run_lock: run_lock} do
@@ -434,6 +558,8 @@ defmodule Hologram.Job.RunnerTest do
 
       assert row.status == :failed
       assert row.error =~ "** (RuntimeError) boom"
+      assert row.node == Atom.to_string(node())
+      assert_between(row.ended_at, row.started_at, DateTime.utc_now())
     end
 
     test "puts a failed job with attempts left back to wait, with the error on its row", %{
@@ -449,7 +575,10 @@ defmodule Hologram.Job.RunnerTest do
 
       assert row.status == :queued
       assert row.attempt == 1
+      assert row.ended_at == nil
       assert row.error =~ "** (RuntimeError) boom"
+      assert row.node == Atom.to_string(node())
+      assert_between(row.started_at, before_run, after_run)
       assert_scheduled_between(row.scheduled_at, before_run, after_run, 27_000, 33_000)
       assert lock_free?(job)
     end
@@ -588,6 +717,27 @@ defmodule Hologram.Job.RunnerTest do
       assert lock_free?(job)
     end
 
+    # With attempts left, so a failure recorded on the row would put it back in the queue.
+    for {outcome, answer} <- [cancelled_error: :failed, cancelled_ok: :done] do
+      test "leaves a job cancelled while it ran cancelled when the run ends #{answer}", %{
+        run_lock: run_lock
+      } do
+        job = fresh_job(unquote(outcome))
+
+        :ok = EntityOperations.update(Module3, job.id, %{error: "earlier"})
+
+        assert process(Module3, job.id, run_lock) == unquote(answer)
+
+        row = EntityOperations.get(Module3, job.id)
+
+        assert row.status == :cancelled
+        assert row.attempt == 1
+        assert row.error == "earlier"
+        assert row.scheduled_at == job.scheduled_at
+        assert lock_free?(job)
+      end
+    end
+
     test "records nothing for a job whose row is gone", %{run_lock: run_lock} do
       job = job(:delete_self)
 
@@ -718,10 +868,11 @@ defmodule Hologram.Job.RunnerTest do
     end
 
     test "leaves out jobs that are not queued" do
-      [running, done, queued] = jobs_oldest_first(3)
+      [running, done, cancelled, queued] = jobs_oldest_first(4)
 
       :ok = EntityOperations.update(Module3, running, %{status: :running})
       :ok = EntityOperations.update(Module3, done, %{status: :done})
+      :ok = EntityOperations.update(Module3, cancelled, %{status: :cancelled})
 
       assert queued_ids([], 5) == [queued]
     end
@@ -779,12 +930,14 @@ defmodule Hologram.Job.RunnerTest do
     test "fails a job on its last attempt, saying it passed its limit" do
       job = abandoned_job()
 
+      before_failure = DateTime.utc_now()
       assert time_out(Module1, job.id, 5_000) == :ok
 
       row = EntityOperations.get(Module1, job.id)
 
       assert row.status == :failed
       assert row.error =~ "the run passed its time limit of 5000 ms and was killed"
+      assert_between(row.ended_at, before_failure, DateTime.utc_now())
     end
 
     test "puts a job with attempts left back to wait" do
@@ -798,6 +951,7 @@ defmodule Hologram.Job.RunnerTest do
 
       assert row.status == :queued
       assert row.attempt == 1
+      assert row.ended_at == nil
       assert row.error =~ "the run passed its time limit of 5000 ms and was killed"
       assert DateTime.compare(row.scheduled_at, DateTime.utc_now()) == :gt
     end
@@ -812,6 +966,19 @@ defmodule Hologram.Job.RunnerTest do
       row = EntityOperations.get(Module1, job.id)
 
       assert row.status == :done
+      assert row.error == nil
+    end
+
+    test "leaves a job cancelled before the kill landed" do
+      job = abandoned_job()
+
+      :ok = EntityOperations.update(Module1, job.id, %{status: :cancelled})
+
+      assert time_out(Module1, job.id, 5_000) == :ok
+
+      row = EntityOperations.get(Module1, job.id)
+
+      assert row.status == :cancelled
       assert row.error == nil
     end
 
@@ -867,6 +1034,7 @@ defmodule Hologram.Job.RunnerTest do
 
       assert row.status == :queued
       assert row.attempt == 1
+      assert row.ended_at == nil
       assert row.error =~ "the run was cut short before its outcome was recorded"
       assert_scheduled_between(row.scheduled_at, before_sweep, after_sweep, 27_000, 33_000)
     end
@@ -881,12 +1049,14 @@ defmodule Hologram.Job.RunnerTest do
     test "fails a running job whose run lock nobody holds" do
       job = abandoned_job()
 
+      before_failure = DateTime.utc_now()
       assert sweep([Module1], MapSet.new()) == :ok
 
       row = EntityOperations.get(Module1, job.id)
 
       assert row.status == :failed
       assert row.error =~ "the run was cut short before its outcome was recorded"
+      assert_between(row.ended_at, before_failure, DateTime.utc_now())
     end
 
     # The sandbox keeps one transaction open for the whole test, so the first sweep's lock on the
@@ -932,6 +1102,19 @@ defmodule Hologram.Job.RunnerTest do
       assert sweep([Module1], MapSet.new()) == :ok
 
       assert EntityOperations.get(Module1, job.id).status == :queued
+    end
+
+    test "leaves cancelled jobs" do
+      job = abandoned_job()
+
+      :ok = EntityOperations.update(Module1, job.id, %{status: :cancelled})
+
+      assert sweep([Module1], MapSet.new()) == :ok
+
+      row = EntityOperations.get(Module1, job.id)
+
+      assert row.status == :cancelled
+      assert row.error == nil
     end
 
     test "sweeps every type it is given" do

@@ -4394,6 +4394,9 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert {Hologram.Entity, :new, 2} in result
     assert {Hologram.Entity, :validate, 1} in result
     assert {Hologram.Entity, :validate, 2} in result
+
+    assert {Hologram.Job, :cancel, 1} in result
+    assert {Hologram.Job, :cancel, 2} in result
   end
 
   test "module_vertices/2", %{empty_call_graph: call_graph} do

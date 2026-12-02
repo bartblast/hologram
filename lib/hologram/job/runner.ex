@@ -21,6 +21,10 @@ defmodule Hologram.Job.Runner do
   alias Hologram.Reflection
   alias Hologram.Sync.FinalSeq
 
+  # The channel a cancel of a running job is announced on. One of its own, because the oplog's
+  # carries no payload and every write wakes every worker on it.
+  @cancel_channel "hologram_job_cancel"
+
   # What the row of a run cut short says. Nothing recorded how far run/1 got, so it claims nothing
   # either way - and the run that knew is gone.
   @cut_short_error "the run was cut short before its outcome was recorded - the node stopped, the run crashed or was killed, its lock connection was lost, or the outcome write failed - so run/1 may have done all, part or none of its work"
@@ -56,14 +60,57 @@ defmodule Hologram.Job.Runner do
   @uncommitted_lock_key {__MODULE__, :uncommitted_lock}
 
   @doc """
+  Cancels the given job, read locked in the transaction the caller is in, and returns :ok. A queued
+  or running job becomes cancelled, and one that has ended is left alone.
+
+  The cancel of a running job is announced on cancel_channel/0 with the job's run lock name, so the
+  worker running it stops the run. PostgreSQL delivers the announcement once the transaction commits.
+
+  Whether the job may be cancelled is for the caller to judge (see Hologram.DB.Writer.cancel/1).
+  """
+  @spec cancel(struct) :: :ok
+  def cancel(%job_type{id: id, status: status}) when status in [:queued, :running] do
+    :ok =
+      EntityOperations.update(job_type, id, %{ended_at: DateTime.utc_now(), status: :cancelled})
+
+    if status == :running, do: announce_cancel(job_type, id)
+
+    :ok
+  end
+
+  def cancel(_ended_job), do: :ok
+
+  @doc """
+  Returns the channel the cancel of a running job is announced on, with the job's run lock name (see
+  lock_name/2) as the payload.
+  """
+  @spec cancel_channel() :: String.t()
+  def cancel_channel, do: @cancel_channel
+
+  @doc """
+  Returns the ids among the given ones whose jobs of the given type are cancelled.
+  """
+  @spec cancelled_ids(module, MapSet.t(String.t())) :: MapSet.t(String.t())
+  def cancelled_ids(job_type, ids) do
+    id_list = MapSet.to_list(ids)
+
+    # Read raw and with a trust claim, like queued/3.
+    job_type
+    |> filter(id in ^id_list and status == :cancelled)
+    |> trust()
+    |> DB.read()
+    |> MapSet.new(& &1.id)
+  end
+
+  @doc """
   Claims the job of the given type with the given id for this worker: reads its row locked, takes
   its run lock on the given RunLock connection, and moves it from queued to running in one
-  transaction, counting the attempt.
+  transaction, counting the attempt and recording when it started and on which node.
 
   Returns `{:claimed, job}` with the row as this worker claimed it, `:taken` when the row is not
-  queued and due any more - another worker claimed it first, it has already run, it is gone, or it
-  was put back to wait for a later time - or `:locked` when the row is queued but another session
-  holds its run lock, so it stays queued for a later try.
+  queued and due any more - another worker claimed it first, it has already run, it was cancelled,
+  it is gone, or it was put back to wait for a later time - or `:locked` when the row is queued but
+  another session holds its run lock, so it stays queued for a later try.
 
   The lock is taken before the claim commits, so whoever reads the row as running finds it held.
   A claim that raises or exits after taking it gives it back, and raises or exits as it was going
@@ -132,8 +179,9 @@ defmodule Hologram.Job.Runner do
 
   The outcome is recorded only on a row still running this attempt. One a sweep on another node
   has already judged keeps that verdict - its lock was lost mid-run, so this run looked abandoned -
-  even when another worker has since claimed the job's next attempt, and a row that is gone has
-  nothing to record it on. The answer is what run/1 did either way.
+  even when another worker has since claimed the job's next attempt. One cancelled while the job
+  ran stays cancelled, so a failure isn't recorded on it and no retry follows, and a row that is
+  gone has nothing to record it on. The answer is what run/1 did either way.
   """
   @spec process(module, String.t(), GenServer.server() | nil) ::
           :done | :failed | :taken | :locked
@@ -238,7 +286,8 @@ defmodule Hologram.Job.Runner do
   Records a failed attempt for each running job of the given job types whose run lock no session
   holds - a run cut short, by a node that stopped, a run that crashed or was killed, a lost lock
   connection, or an outcome write that failed - with an error saying so, and returns :ok. Such a job
-  goes back in the queue to wait for its next attempt, or is left failed when it was its last.
+  goes back in the queue to wait for its next attempt, or is left failed when it was its last. A
+  cancelled job is not running, so it is never put back, whether or not its run ended.
 
   Leaves out the jobs whose ids are in the given set: the ones the caller is running itself, whose
   locks its own session holds.
@@ -262,8 +311,8 @@ defmodule Hologram.Job.Runner do
   for passing the given time limit in milliseconds, and returns :ok.
 
   Called once the run is dead and its lock given up, and judged like a sweep's row: a run that
-  recorded its outcome before the kill landed keeps it, and so does a row already swept, or one
-  another worker has claimed again, whose lock it holds.
+  recorded its outcome before the kill landed keeps it, and so does a row already swept or
+  cancelled, or one another worker has claimed again, whose lock it holds.
   """
   @spec time_out(module, String.t(), pos_integer) :: :ok
   def time_out(job_type, id, timeout) do
@@ -272,6 +321,13 @@ defmodule Hologram.Job.Runner do
       id,
       "the run passed its time limit of #{timeout} ms and was killed, so run/1 may have done all, part or none of its work"
     )
+  end
+
+  defp announce_cancel(job_type, id) do
+    {:ok, _result} =
+      Connection.query("SELECT pg_notify($1, $2)", [@cancel_channel, lock_name(job_type, id)])
+
+    :ok
   end
 
   # Whatever run/1 does, the run goes on to record it: a job that raises is a failed job rather than
@@ -317,7 +373,12 @@ defmodule Hologram.Job.Runner do
     if RunLock.acquire(run_lock, lock_name(job_type, id)) do
       Process.put(@uncommitted_lock_key, true)
 
-      changes = %{attempt: job.attempt + 1, status: :running}
+      changes = %{
+        attempt: job.attempt + 1,
+        node: Atom.to_string(node()),
+        started_at: DateTime.utc_now(),
+        status: :running
+      }
 
       :ok = EntityOperations.update(job_type, id, changes)
 
@@ -347,14 +408,14 @@ defmodule Hologram.Job.Runner do
 
   # What a failed attempt writes: the job waits for its next attempt while it has any left. The
   # attempt was counted when it was claimed, so the job's limit is reached on the attempt that
-  # equals it.
+  # equals it, and only then has the job ended.
   defp attempt_failed_changes(job_type, attempt, text) do
     if attempt < Job.max_attempts(job_type) do
       scheduled_at = DateTime.add(DateTime.utc_now(), retry_delay_ms(attempt), :millisecond)
 
       %{error: text, scheduled_at: scheduled_at, status: :queued}
     else
-      %{error: text, status: :failed}
+      %{ended_at: DateTime.utc_now(), error: text, status: :failed}
     end
   end
 
@@ -369,7 +430,9 @@ defmodule Hologram.Job.Runner do
   end
 
   # A run that ended done leaves no error of an earlier attempt behind.
-  defp outcome_changes(_job, :done), do: %{error: nil, status: :done}
+  defp outcome_changes(_job, :done) do
+    %{ended_at: DateTime.utc_now(), error: nil, status: :done}
+  end
 
   defp outcome_changes(%job_type{attempt: attempt}, {:failed, text}) do
     attempt_failed_changes(job_type, attempt, text)
@@ -383,8 +446,8 @@ defmodule Hologram.Job.Runner do
   # is not the creating user's to authorize. Reached only after invoke/1 has put the actor back, so
   # nothing of the run is still in scope.
   #
-  # Read locked, so a sweep judging the row at the same moment either commits first - and its
-  # verdict stands - or waits and finds the row recorded.
+  # Read locked, so a sweep or a cancel of the row at the same moment either commits first - and
+  # what it wrote stands - or waits and finds the row recorded.
   #
   # Only for the attempt this run claimed: running alone doesn't say whose run it is, since a run
   # that lost its lock can be swept back into the queue and claimed again while it is still going.
@@ -401,7 +464,7 @@ defmodule Hologram.Job.Runner do
           %{status: :running, attempt: ^attempt, server_created_at: ^created_at} ->
             :ok = EntityOperations.update(job_type, id, outcome_changes(job, outcome))
 
-          _swept_or_gone ->
+          _swept_cancelled_or_gone ->
             :ok
         end
       end)

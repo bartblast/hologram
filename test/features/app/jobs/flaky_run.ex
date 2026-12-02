@@ -6,6 +6,7 @@ defmodule HologramFeatureTests.Jobs.FlakyRun do
 
   allow :create
   allow :read, when: actor_id == user_id()
+  allow :cancel, when: actor_id == user_id()
 
   # Fails until the attempt it's told to succeed on, standing for a target that is down for a while.
   @impl Hologram.Job

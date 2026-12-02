@@ -414,6 +414,25 @@ defmodule Hologram.Mutation.TranslationTest do
     assert leads == %{}
   end
 
+  test "renames the type of a cancel" do
+    cancel = %{"op" => "cancel", "type" => @old_task_label, "id" => "1"}
+
+    assert {:ok, %{"writes" => [translated]}, %{positions: [0]}} =
+             translate(batch([cancel]), steps([@rename_old_task]))
+
+    assert translated == %{cancel | "type" => "Hologram.Test.Fixtures.Policy.NewTask"}
+  end
+
+  test "drops a cancel of a deleted type" do
+    op = %{op: :delete_entity, entity: @old_task}
+    cancel = %{"op" => "cancel", "type" => @old_task_label, "id" => "1"}
+
+    assert {:ok, %{"writes" => [_update]}, %{left_out: left_out, positions: [1]}} =
+             translate(batch([cancel, update(%{"stage" => "x"})]), steps([op]))
+
+    assert left_out == %{}
+  end
+
   test "drops a delete of a deleted type and refuses any other write of it" do
     op = %{op: :delete_entity, entity: @old_task}
     delete = %{"op" => "delete", "type" => @old_task_label, "id" => "1", "stamp" => 5}
@@ -598,8 +617,11 @@ defmodule Hologram.Mutation.TranslationTest do
   @job_attributes [
     %{op: :add_attribute, entity: @job, name: :actor_kind, type: :string, opts: []},
     %{op: :add_attribute, entity: @job, name: :attempt, type: :integer, opts: []},
+    %{op: :add_attribute, entity: @job, name: :ended_at, type: :datetime, opts: []},
     %{op: :add_attribute, entity: @job, name: :error, type: :string, opts: [server_only: true]},
-    %{op: :add_attribute, entity: @job, name: :scheduled_at, type: :datetime, opts: []}
+    %{op: :add_attribute, entity: @job, name: :node, type: :string, opts: [server_only: true]},
+    %{op: :add_attribute, entity: @job, name: :scheduled_at, type: :datetime, opts: []},
+    %{op: :add_attribute, entity: @job, name: :started_at, type: :datetime, opts: []}
   ]
 
   @job_actor %{

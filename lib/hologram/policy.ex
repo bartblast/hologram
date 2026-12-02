@@ -93,6 +93,12 @@ defmodule Hologram.Policy do
   # both tiers - always update both together.
   @framework_operations [:create, :delete, :grant_role, :read, :read_roles, :revoke_role, :update]
 
+  # The operations the framework asks about on job types alone. Any other entity type may use such a
+  # word as a name of its own (allow :update, as: :cancel).
+  # IMPORTANT: Model.jobOperations in assets/js/model.mjs is the hand-ported twin, pinned on both
+  # tiers - always update both together.
+  @job_operations [:cancel]
+
   # The three operations gating the grant lifecycle
   @gate_operations [:grant_role, :read_roles, :revoke_role]
 
@@ -449,12 +455,24 @@ defmodule Hologram.Policy do
   end
 
   @doc """
-  Returns the operations the framework itself asks about, sorted: the four verbs' own (create, delete, read, update) and the three grant lifecycle gates (grant_role, read_roles, revoke_role).
+  Returns the operations the framework itself asks about on every entity type, sorted: the four verbs' own (create, delete, read, update) and the three grant lifecycle gates (grant_role, read_roles, revoke_role).
 
-  Every entity type can be asked about each of them, declared or not - an undeclared one is denied by default rather than refused as unknown.
+  Every entity type can be asked about each of them, declared or not - an undeclared one is denied by default rather than refused as unknown. A job type has more, see `framework_operations/1`.
   """
   @spec framework_operations() :: list(atom)
   def framework_operations, do: @framework_operations
+
+  @doc """
+  Returns the operations the framework itself asks about on the given entity type, sorted: the ones every entity type has (see `framework_operations/0`), and on a job type the ones job types alone have (see `job_operations/0`).
+  """
+  @spec framework_operations(module) :: list(atom)
+  def framework_operations(entity_type) do
+    if Reflection.job?(entity_type) do
+      Enum.sort(@framework_operations ++ @job_operations)
+    else
+      @framework_operations
+    end
+  end
 
   @doc """
   Returns the own roles qualifying their holders to grant some role on the given entity type, sorted.
@@ -630,6 +648,14 @@ defmodule Hologram.Policy do
   end
 
   @doc """
+  Returns the operations the framework asks about on job types alone, sorted: cancel, which says who may cancel a job.
+
+  Only a job type's allow lines can grant one. Any other entity type may carry the word as a name (`as:`).
+  """
+  @spec job_operations() :: list(atom)
+  def job_operations, do: @job_operations
+
+  @doc """
   Returns the chains the rule of one allow line of the given entity type reads that a client
   answers from the rows it holds, sorted - what `held_chains/2` returns for a key, for one line as
   `__policies__/0` lists it. Several lines can share a key, like the limited update lines covering
@@ -768,14 +794,14 @@ defmodule Hologram.Policy do
   def stored_spelling(clauses), do: stored_spelling(clauses, 0)
 
   @doc """
-  Returns the operations the given entity type can be asked about, sorted: the framework's own seven, and every name an allow line carries - its own lines and the ones taken from its policy modules alike, since both land in __policies__/0.
+  Returns the operations the given entity type can be asked about, sorted: the framework's own for the type (see `framework_operations/1`), and every name an allow line carries - its own lines and the ones taken from its policy modules alike, since both land in __policies__/0.
   """
   @spec operations(module) :: list(atom)
   def operations(entity_type) do
     entity_type.__policies__()
     |> Enum.map(fn {_operation, _to, _via, _predicates, name, _fields} -> name end)
     |> Enum.reject(&is_nil/1)
-    |> Enum.concat(@framework_operations)
+    |> Enum.concat(framework_operations(entity_type))
     |> Enum.uniq()
     |> Enum.sort()
   end
@@ -955,7 +981,7 @@ defmodule Hologram.Policy do
   @doc """
   Refuses an operation the given entity type cannot be asked about, or returns :ok.
 
-  A framework operation always passes. An atom passes when an allow line on the entity type carries it as its name (`as:`). A {:grant_role, role} or {:revoke_role, role} tuple passes when the entity type declares the role, and an {:update, field} or {:update, fields} tuple when every field it names is one of `update_fields/1` - a list naming at least one. Anything else raises Hologram.MisuseError naming what the entity type does declare - so a typo or a renamed operation fails at the line that asks, on the tier asking, instead of being denied as if the rules had been consulted.
+  A framework operation of the entity type always passes (see `framework_operations/1`). An atom passes when an allow line on the entity type carries it as its name (`as:`). A {:grant_role, role} or {:revoke_role, role} tuple passes when the entity type declares the role, and an {:update, field} or {:update, fields} tuple when every field it names is one of `update_fields/1` - a list naming at least one. Anything else raises Hologram.MisuseError naming what the entity type does declare - so a typo or a renamed operation fails at the line that asks, on the tier asking, instead of being denied as if the rules had been consulted.
 
   The client mirrors the same refusals in validateOperation in assets/js/model.mjs - a hand-ported pair, so a change here is a change there.
   """
@@ -2420,7 +2446,8 @@ defmodule Hologram.Policy do
   end
 
   defp unknown_operation_message(entity_type, operation) do
-    names = operations(entity_type) -- @framework_operations
+    framework_operations = framework_operations(entity_type)
+    names = operations(entity_type) -- framework_operations
 
     carried =
       case names do
@@ -2429,7 +2456,7 @@ defmodule Hologram.Policy do
         _names -> "carry the names #{join_names(names)}"
       end
 
-    "unknown operation #{inspect(operation)} for #{inspect(entity_type)} - the framework's operations are #{join_names(@framework_operations)}, and its allow lines #{carried}"
+    "unknown operation #{inspect(operation)} for #{inspect(entity_type)} - the framework's operations are #{join_names(framework_operations)}, and its allow lines #{carried}"
   end
 
   defp unknown_tuple_message(entity_type, operation) do

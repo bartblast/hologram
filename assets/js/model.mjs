@@ -61,6 +61,13 @@ export default class Model {
     "update",
   ];
 
+  // IMPORTANT!
+  // The twin of Hologram.Policy.job_operations/0 - the operations the framework asks about on job
+  // types alone. Any other type may carry such a word as a name. Pinned on both tiers
+  // ("job_operations/0" in test/elixir/hologram/policy_test.exs, "jobOperations" in
+  // test/javascript/model_test.mjs). Always update both together.
+  static jobOperations = ["cancel"];
+
   static #entries = {};
 
   // Moves whenever the model's entries are read afresh, so what was worked out from them can tell
@@ -478,7 +485,9 @@ export default class Model {
   // The client's Hologram.Policy.validate_operation!/2: refuses an operation the given entity type
   // cannot be asked about, with the server's own sentences (pinned as pairs in
   // test/elixir/hologram/policy_test.exs and test/javascript/model_test.mjs). A framework
-  // operation always passes. An atom passes when the type's baked operations list names it. A
+  // operation of the type always passes. An atom passes when the type's baked operations list names
+  // it. An operation of job types alone passes on a type with no entry too, since telling a job type
+  // takes the entry: a job type declaring no rule may have none, and the server denies it there. A
   // {:grant_role, role} / {:revoke_role, role} tuple - a two-tuple of atoms, which is the caller's
   // shape check to make - passes when the type's baked roles name the role, and an {:update, field}
   // or {:update, fields} tuple - a field atom or a proper list - when every field it names is one
@@ -493,16 +502,18 @@ export default class Model {
 
     if (Type.isAtom(operation)) {
       const name = operation.value;
+      const frameworkOperations = Model.#frameworkOperationsOf(baked);
 
       if (
-        Model.frameworkOperations.includes(name) ||
-        operations.includes(name)
+        frameworkOperations.includes(name) ||
+        operations.includes(name) ||
+        (!baked && Model.jobOperations.includes(name))
       ) {
         return;
       }
 
       const names = operations.filter(
-        (candidate) => !Model.frameworkOperations.includes(candidate),
+        (candidate) => !frameworkOperations.includes(candidate),
       );
 
       let carried;
@@ -516,7 +527,7 @@ export default class Model {
       }
 
       Interpreter.raiseMisuseError(
-        `unknown operation ${Interpreter.inspect(operation)} for ${type} - the framework's operations are ${Model.#joinNames(Model.frameworkOperations)}, and its allow lines ${carried}`,
+        `unknown operation ${Interpreter.inspect(operation)} for ${type} - the framework's operations are ${Model.#joinNames(frameworkOperations)}, and its allow lines ${carried}`,
       );
     }
 
@@ -1174,6 +1185,14 @@ export default class Model {
     ]
       .filter((name) => !current.includes(name))
       .sort();
+  }
+
+  // The client's Hologram.Policy.framework_operations/1, read off the raw baked entry: a job type is
+  // the one whose entry names framework fields. A hand-built entry without the key is no job's.
+  static #frameworkOperationsOf(baked) {
+    return (baked?.frameworkFields ?? []).length > 0
+      ? Model.frameworkOperations.concat(Model.jobOperations).sort()
+      : Model.frameworkOperations;
   }
 
   // The framework's state on the struct, as the server would fill it for a row that was READ:

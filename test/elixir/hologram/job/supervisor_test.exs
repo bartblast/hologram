@@ -174,6 +174,7 @@ defmodule Hologram.Job.SupervisorTest do
         {RunLock, name: run_lock, port: TCPProxy.port(proxy)},
         Supervisor.child_spec({Task.Supervisor, name: runs}, id: runs),
         {Worker,
+         cancelled: fn _job_type, _ids -> MapSet.new() end,
          name: worker,
          queued: queued,
          run: run,

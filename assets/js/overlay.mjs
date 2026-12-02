@@ -150,6 +150,8 @@ export default class Overlay {
   // Applied against the BASE row rather than the folded one: a later batch may still be pending
   // over the same row, and its values are not the server's to store.
   //
+  // A cancel of a job isn't moved: the server alone sets the status, and its answer names it.
+  //
   // Where a write LOST, the answer says what stands in its place, and that is absorbed into the
   // base first - so the column goes straight from what this client wrote to the winning value,
   // with nothing shown in between. Without it the only thing left to show is the value the row
@@ -210,6 +212,14 @@ export default class Overlay {
         keptEntry !== undefined &&
         "id" in keptEntry
       ) {
+        return;
+      }
+
+      // A cancel only asks, and the answer says what came of it: the job cancelled, or ended first.
+      // It has no stamp to weigh against the base, so applied here, a replayed answer could cancel a
+      // job a newer frame put back in the queue. A user who may not read the job is answered
+      // nothing, and the base stays as it was.
+      if (write.op === "cancel") {
         return;
       }
 
@@ -383,6 +393,9 @@ export default class Overlay {
 
   static #applyWrite(type, row, write) {
     switch (write.op) {
+      case "cancel":
+        return Overlay.#cancelled(row);
+
       // A base row under an id this client minted can only be the frame confirming this very
       // create, arriving before its answer did - nothing else writes that id. What the server
       // filed is then the better copy of the row: it carries whatever the server settled beyond
@@ -407,6 +420,15 @@ export default class Overlay {
       default:
         return row;
     }
+  }
+
+  // The job as a cancel will leave it, or the row itself when the job has ended, which the server
+  // leaves as it is too. So when the job ended first, that shows as soon as its frame lands. Only the
+  // status changes: the server's clock says when the job ended, and stamps both.
+  static #cancelled(row) {
+    return row !== null && ["queued", "running"].includes(row.status)
+      ? Object.assign({}, row, {status: "cancelled"})
+      : row;
   }
 
   // The row a create will store, built from the write alone - the id it minted, the values it
