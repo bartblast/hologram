@@ -948,6 +948,151 @@ defmodule Hologram.Migration.Value.ResolverTest do
     end
   end
 
+  describe "create_defaults!/4" do
+    setup do
+      model =
+        update_in(
+          @model.entities[MyApp.Tag].attributes,
+          &(&1 ++
+              [
+                {:active, :boolean, [default: false]},
+                {:kind, :enum, [default: :draft, values: [:draft, :live]]},
+                {:label, :string, [optional: true]},
+                {:rating, :float, [default: 3, optional: true]},
+                {:ref, :uuid, [default: String.upcase(@uuid)]}
+              ])
+        )
+
+      [model: model]
+    end
+
+    test "returns the declared defaults, false among them", %{model: model} do
+      assert create_defaults!([name: {}], model, MyApp.Trip, relationship_target(MyApp.Tag)) == [
+               active: %{term: {:value, false, :boolean}, type: :boolean},
+               kind: %{
+                 term: {:value, :draft, {:enum, MyApp.Tag, :kind, [:draft, :live]}},
+                 type: {:enum, MyApp.Tag, :kind, [:draft, :live]}
+               },
+               rating: %{term: {:value, 3.0, :float}, type: :float},
+               ref: %{term: {:value, @uuid, :uuid}, type: :uuid}
+             ]
+    end
+
+    test "leaves out the members given", %{model: model} do
+      pairs = [active: {}, kind: {}, name: {}, ref: {}]
+
+      assert [rating: _value] =
+               create_defaults!(pairs, model, MyApp.Trip, relationship_target(MyApp.Tag))
+    end
+
+    test "refuses a default the member can't hold" do
+      model =
+        put_in(@model.entities[MyApp.Tag].attributes, [
+          {:kind, :enum, [default: :old, values: [:draft]]}
+        ])
+
+      error =
+        assert_raise Hologram.CompileError, fn ->
+          create_defaults!([], model, MyApp.Trip, relationship_target(MyApp.Tag))
+        end
+
+      assert error.message =~
+               "the backfill of :value on MyApp.Trip (line 9), in the default of :kind, which " <>
+                 "its create leaves out, holds :old"
+    end
+  end
+
+  describe "resolve!/4, create" do
+    defp create_refusal(pairs, target_type) do
+      error =
+        assert_raise Hologram.CompileError, fn ->
+          resolved({:create, pairs}, relationship_target(target_type))
+        end
+
+      prefix = "the backfill of :value on MyApp.Trip (line 9), in "
+
+      assert String.starts_with?(error.message, prefix)
+
+      String.replace_prefix(error.message, prefix, "")
+    end
+
+    test "resolves each value on the source, for the target's member" do
+      pairs = [
+        currency: {:coalesce, [{:name, [:nickname]}, {:value, "none"}]},
+        guide: {:name, [:owner_id]},
+        price: {:value, 3},
+        state: {:value, :live}
+      ]
+
+      state = {:enum, MyApp.Stop, :state, [:live, :draft]}
+
+      assert resolved({:create, pairs}, relationship_target(MyApp.Stop)) == %{
+               term:
+                 {:create,
+                  [
+                    currency: %{
+                      term:
+                        {:coalesce, [{:name, [:nickname], :string}, {:value, "none", :string}]},
+                      type: :string
+                    },
+                    guide: %{
+                      term: {:name, [:owner_id], {:reference, MyApp.User}},
+                      type: {:reference, MyApp.User}
+                    },
+                    price: %{term: {:value, 3.0, :float}, type: :float},
+                    state: %{term: {:value, :live, state}, type: state}
+                  ]},
+               type: {:reference, MyApp.Stop}
+             }
+    end
+
+    test "reads an id for a to-one at the source" do
+      assert %{term: {:create, [trip: %{term: {:name, [:id], {:reference, MyApp.Trip}}}]}} =
+               resolved({:create, [trip: {:name, [:id]}]}, relationship_target(MyApp.Stop))
+    end
+
+    test "reads a to-one path, a count and a most common value" do
+      pairs = [
+        code: {:count, {:relationship, [:stops]}},
+        currency: {:most_common, {:relationship, [:tags]}, :name}
+      ]
+
+      assert %{term: {:create, [code: %{type: :integer}, currency: %{type: :string}]}} =
+               resolved({:create, pairs}, relationship_target(MyApp.Stop))
+
+      assert %{term: {:create, [name: %{term: {:name, [:owner, :name], :string}}]}} =
+               resolved(
+                 {:create, [name: {:name, [:owner, :name]}]},
+                 relationship_target(MyApp.Tag)
+               )
+    end
+
+    test "refuses a name the source lacks, naming the member" do
+      assert create_refusal([name: {:name, [:nope]}], MyApp.Tag) =~
+               "name: of its create, reads :nope"
+    end
+
+    test "refuses a name only the target has" do
+      assert create_refusal([name: {:name, [:name]}], MyApp.Tag) =~
+               "name: of its create, reads :name"
+    end
+
+    test "refuses a value of another type" do
+      assert create_refusal([name: {:name, [:seats]}], MyApp.Tag) =~
+               "name: of its create, gives a value of type :integer where a value of type " <>
+                 ":string goes"
+    end
+
+    test "refuses a constant its member can't hold" do
+      assert create_refusal([name: {:value, 3}], MyApp.Tag) =~ "name: of its create, holds 3"
+    end
+
+    test "refuses a reference to another type" do
+      assert create_refusal([guide: {:name, [:id]}], MyApp.Stop) =~
+               "guide: of its create, gives a value of type"
+    end
+  end
+
   describe "resolve!/4, most_common" do
     test "takes the attribute's type" do
       assert resolved({:most_common, {:relationship, [:tags]}, :name}, attribute_target(:string)) ==

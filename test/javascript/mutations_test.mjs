@@ -129,6 +129,50 @@ describe("Mutations", () => {
       });
     });
 
+    it("sends a batch under the given model hash and pair", async () => {
+      responding({dropped: {}, status: "confirmed"});
+
+      await Mutations.send(batch, {
+        modelHash: "old-model-hash",
+        replica: {id: "old-replica-id", token: "old-replica-token"},
+      });
+
+      const body = JSON.parse(sentBody());
+
+      assert.equal(body.model_hash, "old-model-hash");
+      assert.equal(body.replica_id, "old-replica-id");
+      assert.equal(body.replica_token, "old-replica-token");
+      assert.equal(body.batch_id, batch.id);
+      assert.equal(body.seq, 7);
+      assert.deepStrictEqual(body.writes, batch.writes);
+    });
+
+    it("sends under the pair in use when given only a model hash", async () => {
+      responding({dropped: {}, status: "confirmed"});
+
+      await Mutations.send(batch, {modelHash: "old-model-hash"});
+
+      const body = JSON.parse(sentBody());
+
+      assert.equal(body.model_hash, "old-model-hash");
+      assert.equal(body.replica_id, "test-replica-id");
+      assert.equal(body.replica_token, "test-replica-token");
+    });
+
+    it("sends under the current model hash when given only a pair", async () => {
+      responding({dropped: {}, status: "confirmed"});
+
+      await Mutations.send(batch, {
+        replica: {id: "old-replica-id", token: "old-replica-token"},
+      });
+
+      const body = JSON.parse(sentBody());
+
+      assert.equal(body.model_hash, "test-model-hash");
+      assert.equal(body.replica_id, "old-replica-id");
+      assert.equal(body.replica_token, "old-replica-token");
+    });
+
     // The server applies a batch as the session's user, so it has to know whose this one is.
     it("names a visitor's batch as nobody's", async () => {
       responding({dropped: {}, status: "confirmed"});

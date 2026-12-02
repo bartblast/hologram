@@ -23,6 +23,9 @@ defmodule Hologram.DB.Connection do
   alias Hologram.DB.Instance
   alias Hologram.MisuseError
 
+  # As many times as the driver tries a statement on another connection.
+  @checkout_retries 3
+
   @connection_key {__MODULE__, :connection}
 
   @ecto_call_key {__MODULE__, :ecto_call}
@@ -38,6 +41,61 @@ defmodule Hologram.DB.Connection do
   @timeout_key {__MODULE__, :timeout}
 
   @transaction_key {__MODULE__, :transaction}
+
+  @doc """
+  Returns a function that runs the given one with its queries and transactions going through what the
+  calling process's do - the connection, the timeout and the test sandbox - whichever process calls
+  it. A transaction stays with the process that opened it, so inside one this raises
+  Hologram.MisuseError.
+  """
+  @spec capture((-> result)) :: (-> result) when result: any
+  def capture(fun) do
+    if in_transaction?() do
+      raise MisuseError, "cannot hand a transaction to another process"
+    end
+
+    keys = [@connection_key, @timeout_key, @transaction_key]
+    captured = Enum.map(keys, &{&1, Process.get(&1)})
+
+    fn ->
+      outer = Enum.map(keys, &{&1, Process.get(&1)})
+      Enum.each(captured, fn {key, value} -> restore_key(key, value) end)
+
+      try do
+        fun.()
+      after
+        Enum.each(outer, fn {key, value} -> restore_key(key, value) end)
+      end
+    end
+  end
+
+  @doc """
+  Runs the given function with the calling process's queries and transactions on one connection,
+  checked out for as long as it runs. Inside a transaction, the test sandbox included, they are on
+  one already. A connection found closed is passed over for another, as it is for a statement that
+  goes to the pool.
+
+  Options:
+
+    * `:on_checkout` - a function called when a connection is at hand, before anything is sent on it.
+
+    * `:on_retry` - a function called before another connection is waited for, when the one at hand
+      was found closed.
+  """
+  @spec checkout((-> result), keyword) :: result when result: any
+  def checkout(fun, opts \\ []) do
+    on_checkout = Keyword.get(opts, :on_checkout, fn -> :ok end)
+    on_retry = Keyword.get(opts, :on_retry, fn -> :ok end)
+
+    case mode() do
+      {:pool, connection} ->
+        checkout(fun, connection, on_checkout, on_retry, @checkout_retries)
+
+      _sandbox_or_transaction ->
+        on_checkout.()
+        fun.()
+    end
+  end
 
   @doc """
   Marks the calling process as running inside an externally managed transaction (the test
@@ -246,7 +304,7 @@ defmodule Hologram.DB.Connection do
   enclosing routing rather than clearing it, so an inner connection cannot strand the
   outer one.
   """
-  @spec with_connection(GenServer.server(), (-> any)) :: any
+  @spec with_connection(GenServer.server() | DBConnection.t(), (-> any)) :: any
   def with_connection(connection, fun) do
     outer_mode = Process.get(@transaction_key)
     outer_connection = Process.get(@connection_key)
@@ -263,6 +321,15 @@ defmodule Hologram.DB.Connection do
       restore_key(@ecto_call_key, outer_ecto_call)
       restore_key(@transaction_key, outer_mode)
     end
+  end
+
+  @doc """
+  Runs the given function as with_timeout/2 does, unless the calling process has a default timeout
+  already, which stays.
+  """
+  @spec with_default_timeout(timeout, (-> result)) :: result when result: any
+  def with_default_timeout(timeout, fun) do
+    if Process.get(@timeout_key), do: fun.(), else: with_timeout(timeout, fun)
   end
 
   @doc """
@@ -285,6 +352,37 @@ defmodule Hologram.DB.Connection do
       fun.()
     after
       restore_key(@timeout_key, outer_timeout)
+    end
+  end
+
+  # The driver sends nothing to check a connection out, and tries no statement of a checked out one on
+  # another, so a statement is sent before the function is run. A text query takes one trip, where a
+  # prepared one takes two.
+  defp checkout(fun, connection, on_checkout, on_retry, retries) do
+    outcome =
+      DBConnection.run(
+        connection,
+        fn connection ->
+          on_checkout.()
+
+          case Postgrex.query(connection, "SELECT 1", [], with_timeout_opt(query_type: :text)) do
+            {:ok, _result} -> {:ok, with_connection(connection, fun)}
+            {:error, error} -> {:error, error}
+          end
+        end,
+        with_timeout_opt([])
+      )
+
+    case outcome do
+      {:ok, result} ->
+        result
+
+      {:error, %DBConnection.ConnectionError{reason: :closed}} when retries > 0 ->
+        on_retry.()
+        checkout(fun, connection, on_checkout, on_retry, retries - 1)
+
+      {:error, error} ->
+        raise error
     end
   end
 

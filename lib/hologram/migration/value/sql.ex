@@ -8,8 +8,10 @@ defmodule Hologram.Migration.Value.SQL do
 
   alias Hologram.DB.Codec
   alias Hologram.DB.Mapper
+  alias Hologram.DB.Oplog
   alias Hologram.DB.QueryCompiler
   alias Hologram.DB.WordSQL
+  alias Hologram.Migration.Value
   alias Hologram.Migration.Value.Resolver
 
   @plain_sql_types %{
@@ -40,14 +42,86 @@ defmodule Hologram.Migration.Value.SQL do
           Resolver.target()
         ) :: {String.t(), String.t(), list}
   def render(%{term: term, type: type}, entity_type, mapping, target) do
-    aggregates = aggregates(term)
-    scope = %{aggregates: Map.new(aggregates), depth: 0, entity: entity_type, mapping: mapping}
+    {[sql], joins, params} = render_terms([term], entity_type, mapping)
 
-    {sql, reversed_params} = term_sql(term, scope, [])
-    joins = Enum.map_join(aggregates, " ", &join_sql(&1, scope))
+    {cast_to_target(sql, type, entity_type, mapping, target), joins, params}
+  end
 
-    {cast_to_target(sql, type, entity_type, mapping, target), joins,
-     Enum.reverse(reversed_params)}
+  @doc """
+  Returns the SQL expression of each column the given created rows hold, beside the name of the
+  target's column it goes into, with the joins they all read through and the parameters they bind,
+  in order. They're read over one row of the given entity type, so a word several of them use joins
+  once and the parameters are numbered across them. A statement binding the parameters has to use
+  every expression.
+  """
+  @spec render_created(Value.created_rows(), module, %{module => %{atom => any}}) ::
+          {list({String.t(), String.t()}), String.t(), list}
+  def render_created(%{columns: columns, target: target}, entity_type, mapping) do
+    {sqls, joins, params} =
+      columns
+      |> Enum.map(& &1.value.term)
+      |> render_terms(entity_type, mapping)
+
+    values =
+      Enum.zip_with(columns, sqls, fn %{kind: kind, member: {name, type, _opts}, value: value},
+                                      sql ->
+        column = member_column!(mapping, target, {kind, name})
+        member_target = %{kind: kind, name: name, type: type}
+
+        {column.name, cast_to_target(sql, value.type, target, mapping, member_target)}
+      end)
+
+    {values, joins, params}
+  end
+
+  @doc """
+  Returns the statement inserting the given rendered created rows into the table of the given target
+  entry of the mapping, with the parameters it binds. It makes one row for each row of the given
+  relation, whose source_id names the row of the source table it's read from and whose id is its
+  own.
+
+  A row is stored as a normal create stores it: both pairs of timestamps hold the given moment,
+  both sequence numbers hold one serial of the row's own, and every field, given or not, has the
+  given stamp as its revision. The companions are left NULL.
+  """
+  @spec insert_statement(
+          String.t(),
+          %{atom => any},
+          {list({String.t(), String.t()}), String.t(), list},
+          String.t(),
+          %{stamp: pos_integer, written_at: DateTime.t()}
+        ) :: {String.t(), list}
+  def insert_statement(source_table, entry, {values, joins, params}, relation, written) do
+    %{stamp: stamp, written_at: written_at} = written
+    value_sqls = Map.new(values)
+    written_at_slot = "$#{length(params) + 1}::timestamptz"
+    revisions_slot = "$#{length(params) + 2}::jsonb"
+
+    revisions =
+      for %{source: {kind, _name}, name: name} <- entry.columns,
+          kind in [:attribute, :relationship],
+          into: %{},
+          do: {name, stamp}
+
+    inserted =
+      for column <- entry.columns,
+          sql = inserted_sql(column, value_sqls, written_at_slot, revisions_slot),
+          do: {Mapper.quote_identifier(column.name), sql}
+
+    column_list = Enum.map_join(inserted, ", ", &elem(&1, 0))
+    select_list = Enum.map_join(inserted, ", ", &elem(&1, 1))
+
+    # Materialized, so a join reading the rows again doesn't take their serials again, and sorted,
+    # so the serials go out in the source rows' order whichever order the join takes.
+    statement =
+      ~s|WITH "$new" AS MATERIALIZED (SELECT "source_id", "id", #{Oplog.next_seq_sql()} AS "n" | <>
+        ~s|FROM (SELECT "source_id", "id" FROM #{relation} ORDER BY "source_id" OFFSET 0) | <>
+        ~s|AS "$sorted") INSERT INTO #{qualified_table(entry.table)} (#{column_list}) | <>
+        ~s|SELECT #{select_list} FROM #{qualified_table(source_table)} AS "$r0" | <>
+        ~s|JOIN "$new" ON "$new"."source_id" = "$r0"."id"| <>
+        if(joins == "", do: "", else: " #{joins}")
+
+    {statement, Enum.concat(params, [written_at, revisions])}
   end
 
   @doc """
@@ -138,10 +212,29 @@ defmodule Hologram.Migration.Value.SQL do
   def enum_uses(%{term: term, type: type}, entity_type, mapping, target) do
     literals =
       for {:value, value, {:enum, owner, name, _values}} <- subterms(term) do
-        {attribute_column!(mapping, owner, name).sql_type, Codec.encode(value, :enum)}
+        {member_column!(mapping, owner, {:attribute, name}).sql_type, Codec.encode(value, :enum)}
       end
 
     literals ++ copied_enum_values(type, entity_type, mapping, target)
+  end
+
+  @doc """
+  Returns the names of the tables the given resolved backfill reads beside the row it fills, each
+  once, through the given mapping of the schema at the op. The table of the row itself is among
+  them only when the backfill reads other rows of it. An Elixir fn reads only the row.
+  """
+  @spec read_tables(
+          %{required(:term) => Resolver.resolved(), optional(atom) => any},
+          module,
+          %{module => %{atom => any}}
+        ) :: list(String.t())
+  def read_tables(%{term: term}, entity_type, mapping) do
+    scope = %{depth: 0, entity: entity_type, mapping: mapping}
+
+    term
+    |> subterms()
+    |> Enum.flat_map(&term_tables(&1, scope))
+    |> Enum.uniq()
   end
 
   @doc """
@@ -165,22 +258,15 @@ defmodule Hologram.Migration.Value.SQL do
   end
 
   # Each word over the rows pointing at this one, with the alias its join goes under.
-  defp aggregates(term) do
-    term
-    |> subterms()
+  defp aggregates(terms) do
+    terms
+    |> Enum.flat_map(&subterms/1)
     |> Enum.filter(&referencing?/1)
     |> Enum.uniq()
     |> Enum.with_index()
     |> Enum.map(fn {aggregate, index} ->
       {aggregate, Mapper.quote_identifier("$a#{index}")}
     end)
-  end
-
-  defp attribute_column!(mapping, owner, name) do
-    mapping
-    |> Map.fetch!(owner)
-    |> Map.fetch!(:columns)
-    |> Enum.find(&(&1.source == {:attribute, name}))
   end
 
   defp cast_to_target(sql, {:enum, owner, name, _values}, entity_type, mapping, %{
@@ -204,7 +290,7 @@ defmodule Hologram.Migration.Value.SQL do
          type: :enum
        })
        when {owner, name} != {entity_type, target_name} do
-    target_sql_type = attribute_column!(mapping, entity_type, target_name).sql_type
+    target_sql_type = member_column!(mapping, entity_type, {:attribute, target_name}).sql_type
 
     Enum.map(values, &{target_sql_type, Codec.encode(&1, :enum)})
   end
@@ -212,7 +298,7 @@ defmodule Hologram.Migration.Value.SQL do
   defp copied_enum_values(_type, _entity_type, _mapping, _target), do: []
 
   defp enum_sql_type(mapping, owner, name) do
-    column = attribute_column!(mapping, owner, name)
+    column = member_column!(mapping, owner, {:attribute, name})
 
     "#{Mapper.quote_identifier(Mapper.data_schema())}.#{Mapper.quote_identifier(column.sql_type)}"
   end
@@ -231,6 +317,26 @@ defmodule Hologram.Migration.Value.SQL do
     "(SELECT #{inner_sql} FROM #{qualified_table(target_table)} AS #{row_alias(inner_scope)} " <>
       "WHERE #{row_alias(inner_scope)}.\"id\" = #{column_sql(scope, reference)})"
   end
+
+  # The tables of the rows the given to-one hops lead to, one after another.
+  defp hop_tables([], _scope), do: []
+
+  defp hop_tables([name | rest], scope) do
+    {reference, inner_scope} = hop(name, scope)
+
+    [reference.references | hop_tables(rest, inner_scope)]
+  end
+
+  # What the insert selects for the given column, or nil for one it leaves NULL.
+  defp inserted_sql(%{name: "id"}, _value_sqls, _written_at, _revisions), do: ~s|"$new"."id"|
+
+  defp inserted_sql(%{source: :revisions}, _value_sqls, _written_at, revisions), do: revisions
+
+  defp inserted_sql(%{source: :system} = column, _value_sqls, written_at, _revisions) do
+    if Mapper.sequence?(column), do: ~s|"$new"."n"|, else: written_at
+  end
+
+  defp inserted_sql(column, value_sqls, _written_at, _revisions), do: value_sqls[column.name]
 
   defp join_on(query, name) do
     ~s|LEFT JOIN (#{query}) AS #{name} ON #{name}.k = "$r0"."id"|
@@ -260,6 +366,13 @@ defmodule Hologram.Migration.Value.SQL do
       "FROM #{qualified_table(entry.table)} WHERE #{key} IS NOT NULL AND #{value} IS NOT NULL"
 
     join_on(WordSQL.most_common_by(key, value, sort_key, source), name)
+  end
+
+  defp member_column!(mapping, owner, source) do
+    mapping
+    |> Map.fetch!(owner)
+    |> Map.fetch!(:columns)
+    |> Enum.find(&(&1.source == source))
   end
 
   # The id of the row a set hangs off, and the entity type it's of, read through the given to-one
@@ -304,6 +417,16 @@ defmodule Hologram.Migration.Value.SQL do
     entity_type
   end
 
+  defp render_terms(terms, entity_type, mapping) do
+    aggregates = aggregates(terms)
+    scope = %{aggregates: Map.new(aggregates), depth: 0, entity: entity_type, mapping: mapping}
+
+    {sqls, reversed_params} = terms_sql(terms, scope, [])
+    joins = Enum.map_join(aggregates, " ", &join_sql(&1, scope))
+
+    {sqls, joins, Enum.reverse(reversed_params)}
+  end
+
   defp row_alias(%{depth: depth}), do: Mapper.quote_identifier("$r#{depth}")
 
   defp set_entry({:referencing, type, _ref}, scope), do: Map.fetch!(scope.mapping, type)
@@ -325,6 +448,16 @@ defmodule Hologram.Migration.Value.SQL do
       |> Enum.find(&(&1.relationship == set_name))
 
     {owner_id_sql, join_table}
+  end
+
+  # The tables that tell which rows the given set holds. The last hop is the reference owner_id/2
+  # reads, not the row it points at.
+  defp set_tables({:referencing, type, _ref}, scope), do: [Map.fetch!(scope.mapping, type).table]
+
+  defp set_tables({:relationship, path}, scope) do
+    {_owner_id_sql, join_table} = set_source(path, scope)
+
+    [join_table.name | hop_tables(Enum.drop(path, -2), scope)]
   end
 
   defp slot(value, type, scope, reversed_params) do
@@ -450,6 +583,21 @@ defmodule Hologram.Migration.Value.SQL do
 
     {sql, reversed_params}
   end
+
+  # The tables the given word itself reads, as term_sql/3 and join_sql/2 render it.
+  defp term_tables({:name, path, _type}, scope) do
+    path
+    |> Enum.drop(-1)
+    |> hop_tables(scope)
+  end
+
+  defp term_tables({:count, set}, scope), do: set_tables(set, scope)
+
+  defp term_tables({:most_common, set, _attribute, _type, _ranks}, scope) do
+    [set_entry(set, scope).table | set_tables(set, scope)]
+  end
+
+  defp term_tables(_term, _scope), do: []
 
   defp terms_sql(terms, scope, reversed_params) do
     Enum.map_reduce(terms, reversed_params, &term_sql(&1, scope, &2))

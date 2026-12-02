@@ -36,6 +36,7 @@ describe("Elixir_Hologram_DB", () => {
   const NOTIFY = "MyApp.Jobs.Notify";
   const ROLE_GRANT = "Hologram.Auth.RoleGrant";
   const TASK = "MyApp.Task";
+  const USER = "MyApp.User";
   const VAULT = "MyApp.Vault";
 
   const task = Type.alias(TASK);
@@ -47,6 +48,7 @@ describe("Elixir_Hologram_DB", () => {
   const transaction = Elixir_Hologram_DB["transaction/2"];
   const createBang = Elixir_Hologram_DB["create!/1"];
   const deleteBang = Elixir_Hologram_DB["delete!/2"];
+  const deleteEntityBang = Elixir_Hologram_DB["delete!/1"];
   const updateBang = Elixir_Hologram_DB["update!/1"];
   const updateByIdBang = Elixir_Hologram_DB["update!/3"];
   const decrement = Elixir_Hologram_Query_Stage["decrement/3"];
@@ -75,6 +77,21 @@ describe("Elixir_Hologram_DB", () => {
       pairs.map(([name, value]) => Type.tuple([Type.atom(name), value])),
     );
 
+  // Gives the job type a relationship the framework sets, with its reference field.
+  const declareActorRelationship = () => {
+    const entry = globalThis.Hologram.sync.model[NOTIFY];
+
+    delete entry.attributes.actor_id;
+
+    entry.frameworkFields = ["actor", ...entry.frameworkFields];
+
+    entry.relationships = {
+      actor: {optional: true, toMany: false, type: USER},
+    };
+
+    Model.reset();
+  };
+
   const row = (id, overrides = {}) => ({
     done: false,
     id,
@@ -98,7 +115,7 @@ describe("Elixir_Hologram_DB", () => {
           constraints: {api_token: {optional: true}},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           operations: [
             "archive",
             "create",
@@ -119,7 +136,7 @@ describe("Elixir_Hologram_DB", () => {
           constraints: {stock: {min: Type.integer(0)}},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {},
           serverOnly: [],
         },
@@ -131,7 +148,7 @@ describe("Elixir_Hologram_DB", () => {
           creatorRoles: ["owner"],
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {},
           serverOnly: [],
         },
@@ -139,6 +156,7 @@ describe("Elixir_Hologram_DB", () => {
         [NOTIFY]: {
           attributes: {
             actor_id: "id",
+            actor_kind: "enum",
             error: "string",
             id: "id",
             reason: "string",
@@ -147,11 +165,11 @@ describe("Elixir_Hologram_DB", () => {
           constraints: {},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [
+          frameworkFields: [
             "actor_id",
+            "actor_kind",
             "attempt",
             "error",
-            "run_as_server",
             "scheduled_at",
             "status",
           ],
@@ -163,7 +181,7 @@ describe("Elixir_Hologram_DB", () => {
           constraints: {},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {},
           serverOnly: [],
         },
@@ -187,7 +205,7 @@ describe("Elixir_Hologram_DB", () => {
             },
           },
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           operations: [
             "archive",
             "create",
@@ -205,6 +223,15 @@ describe("Elixir_Hologram_DB", () => {
           },
           serverOnly: [],
         },
+        [USER]: {
+          attributes: {id: "id", name: "string"},
+          constraints: {},
+          defaults: {},
+          enumValues: {},
+          frameworkFields: [],
+          relationships: {},
+          serverOnly: [],
+        },
         // A counter the client is never shown, so a move naming it is refused by name the way a
         // put is - which the row alone cannot say, since it carries no column for it at all.
         [VAULT]: {
@@ -212,7 +239,7 @@ describe("Elixir_Hologram_DB", () => {
           constraints: {},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {},
           serverOnly: ["balance"],
         },
@@ -1395,6 +1422,36 @@ describe("Elixir_Hologram_DB", () => {
       );
     });
 
+    it("raises for a put of an attribute the framework sets on a job, and appends nothing", () => {
+      const job = Model.box(NOTIFY, {id: ID_2, status: "queued"});
+
+      assertBoxedError(
+        () =>
+          update(
+            putAttribute(job, pairs([["status", Type.bitstring("done")]])),
+          ),
+        "Hologram.MisuseError",
+        ":status of MyApp.Jobs.Notify is set by the framework - an update can't change it",
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
+    it("raises for a put of the reference of a relationship the framework sets", () => {
+      declareActorRelationship();
+
+      const job = Model.box(NOTIFY, {id: ID_2, status: "queued"});
+
+      assertBoxedError(
+        () =>
+          update(
+            putAttribute(job, pairs([["actor_id", Type.bitstring(ID_1)]])),
+          ),
+        "Hologram.MisuseError",
+        ":actor_id of MyApp.Jobs.Notify is set by the framework - an update can't change it",
+      );
+    });
+
     // The stage refuses the sentinel, so only a struct carrying a real number reaches the verb -
     // which is what Entity.new and a form both hand it.
     it("raises for a move naming a counter the client was never shown", () => {
@@ -1550,7 +1607,7 @@ describe("Elixir_Hologram_DB", () => {
         constraints: {},
         defaults: {},
         enumValues: {},
-        frameworkAttributes: [],
+        frameworkFields: [],
         inverses: {},
         policy: {},
         relationships: {},
@@ -2617,6 +2674,44 @@ describe("Elixir_Hologram_DB", () => {
       );
     });
 
+    it("raises for a field the framework sets on a job, before judging the other names", () => {
+      assertBoxedError(
+        () =>
+          updateById(
+            Type.alias(NOTIFY),
+            Type.bitstring(ID_1),
+            changes([
+              ["nope", Type.integer(1)],
+              ["status", Type.bitstring("done")],
+            ]),
+          ),
+        "Hologram.MisuseError",
+        ":status of MyApp.Jobs.Notify is set by the framework - an update can't change it",
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+    });
+
+    for (const [name, value] of [
+      ["actor", Type.nil()],
+      ["actor_id", Type.bitstring(ID_1)],
+    ]) {
+      it(`raises for ${name} of a relationship the framework sets`, () => {
+        declareActorRelationship();
+
+        assertBoxedError(
+          () =>
+            updateById(
+              Type.alias(NOTIFY),
+              Type.bitstring(ID_1),
+              changes([[name, value]]),
+            ),
+          "Hologram.MisuseError",
+          `:${name} of MyApp.Jobs.Notify is set by the framework - an update can't change it`,
+        );
+      });
+    }
+
     // Every offending name at once, where the struct form refuses the first it meets - and a
     // system attribute is among them, because it is not a settable column.
     it("raises naming every field that cannot be updated", () => {
@@ -2687,6 +2782,40 @@ describe("Elixir_Hologram_DB", () => {
           op: "delete",
           stamp: STAMP,
           type: TASK,
+        },
+      ]);
+    });
+
+    // The server refuses a write naming a field the framework sets, so a delete can't say it was
+    // based on one.
+    it("leaves the fields the framework sets out of a job's revision map", () => {
+      declareActorRelationship();
+
+      LocalDatabase.putRow(NOTIFY, {
+        actor_id: null,
+        actor_kind: "visitor",
+        id: ID_2,
+        reason: "created",
+        status: "done",
+        $revisions: {
+          actor_id: 10,
+          actor_kind: 10,
+          attempt: 12,
+          reason: 11,
+          scheduled_at: 10,
+          status: 13,
+        },
+      });
+
+      deleteById(Type.alias(NOTIFY), Type.bitstring(ID_2));
+
+      assert.deepStrictEqual(Batches.current().writes, [
+        {
+          based_on: {reason: 11},
+          id: ID_2,
+          op: "delete",
+          stamp: STAMP,
+          type: NOTIFY,
         },
       ]);
     });
@@ -2792,6 +2921,84 @@ describe("Elixir_Hologram_DB", () => {
         "Hologram.MisuseError",
         "delete was called outside an action - a client write happens inside an action, whose writes ship together when it returns",
       );
+    });
+  });
+
+  describe("a delete of a user", () => {
+    const REFUSAL =
+      "cannot delete MyApp.User - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign out each of their sessions with delete_user_id";
+
+    const user = Type.alias(USER);
+
+    beforeEach(() => {
+      globalThis.Hologram.sync.userEntity = USER;
+      Batches.open("todos");
+
+      LocalDatabase.putRow(USER, {
+        id: ID_1,
+        name: "Ann",
+        $revisions: {name: 10},
+      });
+    });
+
+    const held = () => Model.box(USER, LocalDatabase.getRow(USER, ID_1));
+
+    const assertRefused = (fun) => {
+      assertBoxedError(fun, "Hologram.MisuseError", REFUSAL);
+      assert.deepStrictEqual(Batches.current().writes, []);
+      assert.isNotNull(LocalDatabase.getRow(USER, ID_1));
+    };
+
+    it("is refused by delete/1", () => {
+      assertRefused(() => deleteEntity(held()));
+    });
+
+    it("is refused by delete/2", () => {
+      assertRefused(() => deleteById(user, Type.bitstring(ID_1)));
+    });
+
+    it("is refused by delete!/1", () => {
+      assertRefused(() => deleteEntityBang(held()));
+    });
+
+    it("is refused by delete!/2", () => {
+      assertRefused(() => deleteBang(user, Type.bitstring(ID_1)));
+    });
+
+    it("is refused the same way for a row this client does not hold", () => {
+      assertRefused(() => deleteById(user, Type.bitstring(ID_2)));
+    });
+
+    it("is refused the same way when no action is open", () => {
+      Batches.reset();
+
+      assertBoxedError(
+        () => deleteById(user, Type.bitstring(ID_1)),
+        "Hologram.MisuseError",
+        REFUSAL,
+      );
+    });
+
+    const assertDeleted = () => {
+      assert.deepStrictEqual(
+        deleteById(user, Type.bitstring(ID_1)),
+        Type.atom("ok"),
+      );
+
+      assert.strictEqual(Batches.current().writes[0].type, USER);
+      assert.isNull(LocalDatabase.getRow(USER, ID_1));
+    };
+
+    it("passes for a type that isn't the user entity type", () => {
+      globalThis.Hologram.sync.userEntity = NOTE;
+
+      assertDeleted();
+    });
+
+    it("passes when the client has no user entity type", () => {
+      globalThis.Hologram.sync.userEntity = null;
+
+      assertDeleted();
     });
   });
 
@@ -3630,6 +3837,8 @@ describe("Elixir_Hologram_DB", () => {
     });
   });
 
+  const lazyMsg = `DB.read can't answer the query: it reads ${TASK} (sync_mode: :lazy), and the browser holds only the rows its derived fields loaded. For the rows on screen, read the field loading them, like component.derived.products. To show other rows, set the state a field's query reads, so that the field loads them. For anything else, read them in a command.`;
+
   describe("read/1", () => {
     it("answers every row of a type as a list of structs", () => {
       LocalDatabase.putRow(TASK, row(ID_1));
@@ -3669,6 +3878,31 @@ describe("Elixir_Hologram_DB", () => {
         "Hologram.MisuseError",
         `DB.read can't answer the query: it filters or sorts on server_only attributes (${DOC} :api_token) - the client never holds those values, so it could not evaluate the reference locally. Drop the reference, or read the rows in init/3 or a command, through the trusted backend API.`,
       );
+    });
+
+    // The browser holds only the rows of a lazy type its derived fields loaded.
+    it("refuses a query reading a lazy type", () => {
+      globalThis.Hologram.sync.lazyTypes = [TASK];
+
+      for (const query of [task, one(task), count(task)]) {
+        assertBoxedError(() => read(query), "Hologram.MisuseError", lazyMsg);
+      }
+    });
+
+    // Naming a lazy type in browser code wouldn't let it be read here either.
+    it("tells a lazy type before a type sync doesn't send", () => {
+      globalThis.Hologram.sync.lazyTypes = [TASK];
+      globalThis.Hologram.sync.syncedTypes = [];
+
+      assertBoxedError(() => read(task), "Hologram.MisuseError", lazyMsg);
+    });
+
+    it("answers a query of another type than the lazy ones", () => {
+      globalThis.Hologram.sync.lazyTypes = [NOTE];
+
+      LocalDatabase.putRow(TASK, row(ID_1));
+
+      assert.equal(read(task).data.length, 1);
     });
 
     it("answers the rows a filter admits", () => {
@@ -3747,6 +3981,16 @@ describe("Elixir_Hologram_DB", () => {
         () => readById(task, Type.bitstring(ID_1)),
         "Hologram.MisuseError",
         `DB.read can't answer the query: it reads ${TASK}, which browser code never names, so sync never sends its rows - name the entity type, or the relationship or derived field leading to it, as written in browser code, like include(project) or %Project{}`,
+      );
+    });
+
+    it("refuses a lazy type, as read/1 does", () => {
+      globalThis.Hologram.sync.lazyTypes = [TASK];
+
+      assertBoxedError(
+        () => readById(task, Type.bitstring(ID_1)),
+        "Hologram.MisuseError",
+        lazyMsg,
       );
     });
 

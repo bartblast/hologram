@@ -461,12 +461,12 @@ defmodule HologramSyncTests.Consistency.Client do
   defp handle_frame(%{"event" => "sync_resync", "data" => data}, state, _received_at) do
     %{"reason" => reason} = Jason.decode!(data)
 
-    # A refill keeps the final limit, unless the log the numbers came from is gone or the place
-    # naming it can't be read.
+    # A refill keeps the final limit, unless the log the numbers came from is gone, the place
+    # naming it can't be read or a rebuild says the limit and the numbers can be wrong.
     refilled =
       cond do
         reason == "identity" -> reset(state)
-        reason in ["retention", "cursor"] -> forget_final(begin_refill(state))
+        reason in ["retention", "cursor", "rebuild"] -> forget_final(begin_refill(state))
         true -> begin_refill(state)
       end
 
@@ -720,8 +720,8 @@ defmodule HologramSyncTests.Consistency.Client do
     if current == nil or number > current, do: Map.put(row, name, number), else: row
   end
 
-  # The log the numbers came from is gone, so the limit, the numbers waiting for it and the numbers
-  # the rows hold go - `LocalDatabase.forgetFinal`.
+  # The log the numbers came from is gone or the numbers can be wrong, so the limit, the numbers
+  # waiting for it and the numbers the rows hold go - `LocalDatabase.forgetFinal`.
   defp forget_final(state) do
     tables =
       Map.new(state.tables, fn {type, rows} ->
@@ -980,7 +980,7 @@ defmodule HologramSyncTests.Consistency.Client do
 
   defp cursor_seq(cursor) do
     case Cursor.decode(cursor) do
-      {:ok, {seq, _tx, _at}, _log_id, _policy_hash, _types_hash} -> {:ok, seq}
+      {:ok, {seq, _tx, _at}, _log_id, _policy_hash, _types_hash, _rebuild_seq} -> {:ok, seq}
       :error -> :error
     end
   end

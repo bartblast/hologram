@@ -134,6 +134,9 @@ defmodule Hologram.Entity.Model do
   states the designation as it stood at that point rather than as the current modules
   spell it.
 
+  A job type's actor points at the designated user entity type among the given ones, and a job
+  type has no actor when none of them is designated.
+
   A to-many's sort option is left out - it orders reads and changes nothing stored.
 
   :role_grant is the role grant store's fixed part - its fields with their types and options, and
@@ -152,13 +155,15 @@ defmodule Hologram.Entity.Model do
   """
   @spec from_modules(list(module), list(module)) :: %{atom => any}
   def from_modules(entity_types, role_modules \\ []) do
+    user_entity = Enum.find(entity_types, &Reflection.user_entity?/1)
+
     entities =
       entity_types
       |> Enum.reject(&(&1 == RoleGrant))
       |> Map.new(fn entity_type ->
         entry = %{
           attributes: normalize_members(entity_type.__attributes__()),
-          relationships: normalize_members(entity_type.__relationships__()),
+          relationships: normalize_members(relationships(entity_type, user_entity)),
           roles: normalize_roles(entity_type.__roles__()),
           uniques: entity_type.__uniques__()
         }
@@ -167,7 +172,6 @@ defmodule Hologram.Entity.Model do
       end)
 
     roles = Map.new(role_modules, &{&1, %{extends: Enum.sort(&1.__extends__())}})
-    user_entity = Enum.find(entity_types, &Reflection.user_entity?/1)
 
     %{
       entities: entities,
@@ -347,7 +351,7 @@ defmodule Hologram.Entity.Model do
   The given ops are also checked as one migration file: a relationship left pointing at a
   deleted entity type, a designation change that leaves the role grants behind, and a
   required attribute or to-one relationship added without a value for its rows to an entity
-  type the ops did not create before it. `validate_filled_adds: false` skips that last check, for a caller
+  type the ops did not create before it, or created rows of since. `validate_filled_adds: false` skips that last check, for a caller
   folding a file piece by piece after folding it whole - a piece cannot tell an entity type
   an earlier piece created from one that predates the file. The other two hold for each
   piece on its own: a piece is applied on its own, and one that deletes a target or moves
@@ -355,13 +359,21 @@ defmodule Hologram.Entity.Model do
   """
   @spec fold(%{atom => any}, list(%{atom => any}), keyword) :: %{atom => any}
   def fold(model, ops, opts \\ []) do
-    folded = Enum.reduce(ops, model, &apply_op/2)
+    {created_targets, folded} =
+      Enum.map_reduce(ops, model, fn op, acc ->
+        next_model = apply_op(op, acc)
+
+        {created_target(op, next_model), next_model}
+      end)
+
     deleted_types = for %{op: :delete_entity, entity: entity_type} <- ops, do: entity_type
 
     validate_deleted_targets!(folded, deleted_types)
 
     if Keyword.get(opts, :validate_filled_adds, true) do
-      validate_filled_adds!(ops)
+      ops
+      |> Enum.zip(created_targets)
+      |> validate_filled_adds!()
     end
 
     validate_grant_deletes!(model, ops)
@@ -812,10 +824,13 @@ defmodule Hologram.Entity.Model do
   # Fills the cache from the module info dump, through a PLT that lives only for the read: the
   # running app keeps the three lists, not the info of every module.
   defp load_facts do
+    dump_path = Path.join(Reflection.build_dir(), Reflection.module_info_plt_dump_file_name())
+
+    refuse_first_build_read!(dump_path)
+
     module_info_plt = PLT.start()
 
     try do
-      dump_path = Path.join(Reflection.build_dir(), Reflection.module_info_plt_dump_file_name())
       PLT.load(module_info_plt, dump_path)
 
       put_facts(
@@ -954,6 +969,27 @@ defmodule Hologram.Entity.Model do
         "reorder_enum_values changes order only - #{segments} - " <>
           "a rename is rename_enum_value, a removal is delete_enum_value, " <>
           "an addition is add_enum_value"
+  end
+
+  # The first compile writes the dump once every module is compiled, so code that runs while one is,
+  # a module body's, finds none yet. Any other missing dump is left for the read to raise over.
+  defp refuse_first_build_read!(dump_path) do
+    if Code.can_await_module_compilation?() and File.stat(dump_path) == {:error, :enoent} do
+      raise Hologram.CompileError,
+        message:
+          "this code runs while its module compiles and needs the data model, which isn't built yet - move the code into a function"
+    end
+
+    :ok
+  end
+
+  # The relationships of the given type in a model whose user entity type is the given one.
+  defp relationships(entity_type, user_entity) do
+    if Reflection.job?(entity_type) do
+      Entity.resolve_relationships(entity_type.__declared_relationships__(), user_entity)
+    else
+      entity_type.__relationships__()
+    end
   end
 
   defp rename_enum_value_member(values, opts, op) do
@@ -1184,31 +1220,19 @@ defmodule Hologram.Entity.Model do
   # holding nothing. Before the add, by its position: an entity type the ops create and then
   # rename stays created under its new name, and one they rename away leaves its old name to
   # whatever the ops create under it later - an add before that lands on the renamed table
-  # and its rows.
+  # and its rows. A create backfill into it ends the exemption, since its rows stand from there
+  # on. Each op comes with the type it creates rows of, nil when it creates none.
   #
   # A value is what fills the rows, so the options are read for one rather than for their
   # presence: nil is what every option means by its own absence, and normalization drops it,
   # so default: nil leaves exactly the attribute that was written without a default at all.
-  defp validate_filled_adds!(ops) do
+  defp validate_filled_adds!(targeted_ops) do
     {unfilled, _created_types} =
-      Enum.reduce(ops, {[], MapSet.new()}, fn
-        %{op: kind} = op, {unfilled, created_types}
-        when kind in [:add_attribute, :add_relationship] ->
-          if MapSet.member?(created_types, op.entity) or filled?(op),
-            do: {unfilled, created_types},
-            else: {[op | unfilled], created_types}
+      Enum.reduce(targeted_ops, {[], MapSet.new()}, fn {op, created_target},
+                                                       {unfilled, created_types} ->
+        unfilled = if unfilled?(op, created_types), do: [op | unfilled], else: unfilled
 
-        %{op: :create_entity, entity: entity_type}, {unfilled, created_types} ->
-          {unfilled, MapSet.put(created_types, entity_type)}
-
-        %{op: :delete_entity, entity: entity_type}, {unfilled, created_types} ->
-          {unfilled, MapSet.delete(created_types, entity_type)}
-
-        %{op: :rename_entity} = op, {unfilled, created_types} ->
-          {unfilled, rename_created(created_types, op)}
-
-        _op, acc ->
-          acc
+        {unfilled, track_created(op, MapSet.delete(created_types, created_target))}
       end)
 
     {relationships, attributes} = Enum.split_with(unfilled, &(&1.op == :add_relationship))
@@ -1242,6 +1266,44 @@ defmodule Hologram.Entity.Model do
     op.opts[:optional] == true or not is_nil(op.opts[:default]) or
       not is_nil(op.opts[:backfill])
   end
+
+  # The type a create backfill makes rows of, read in the model right after its op, since an op
+  # tightening a relationship doesn't name it. Nil for any other op.
+  defp created_target(%{op: kind, entity: entity_type, name: name} = op, model)
+       when kind in [:add_relationship, :change_relationship] do
+    options = if kind == :add_relationship, do: op.opts, else: op.changes
+
+    with %{term: {:create, _pairs}} <- options[:backfill],
+         {_name, target, _opts} <-
+           List.keyfind(model.entities[entity_type].relationships, name, 0) do
+      target
+    else
+      _no_create -> nil
+    end
+  end
+
+  defp created_target(_op, _model), do: nil
+
+  defp track_created(%{op: :create_entity, entity: entity_type}, created_types) do
+    MapSet.put(created_types, entity_type)
+  end
+
+  defp track_created(%{op: :delete_entity, entity: entity_type}, created_types) do
+    MapSet.delete(created_types, entity_type)
+  end
+
+  defp track_created(%{op: :rename_entity} = op, created_types) do
+    rename_created(created_types, op)
+  end
+
+  defp track_created(_op, created_types), do: created_types
+
+  defp unfilled?(%{op: kind} = op, created_types)
+       when kind in [:add_attribute, :add_relationship] do
+    not MapSet.member?(created_types, op.entity) and not filled?(op)
+  end
+
+  defp unfilled?(_op, _created_types), do: false
 
   defp unfilled_names(ops) do
     ops

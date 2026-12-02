@@ -343,6 +343,38 @@ defmodule Hologram.RouterTest do
     end
   end
 
+  describe "/hologram/sync" do
+    test "routes POST sync request" do
+      Phoenix.PubSub.subscribe(
+        Hologram.PubSub,
+        Realtime.instance_announce_topic("my_instance_id")
+      )
+
+      unmasked_csrf_token = CSRFProtection.generate_unmasked_token()
+
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram/sync", "")
+        |> Plug.Test.init_test_session(%{CSRFProtection.session_key() => unmasked_csrf_token})
+        |> Plug.Conn.put_req_header(
+          "x-csrf-token",
+          CSRFProtection.get_masked_token(unmasked_csrf_token)
+        )
+        |> Map.put(:body_params, %{
+          "instance_id" => "my_instance_id",
+          "number" => 1,
+          "ops" => [["release", "my_key"]],
+          "replaces" => [],
+          "token" => "my_token"
+        })
+        |> call([])
+
+      assert conn.halted == true
+      assert conn.status == 204
+      assert_received {:sync_request, "my_token", _request}
+    end
+  end
+
   describe "/hologram/websocket" do
     test "upgrades websocket connection" do
       conn =

@@ -120,13 +120,34 @@ defmodule Hologram.DB.Oplog do
     mutation_ref = Ref.get()
 
     effects
-    |> Enum.chunk_every(@max_rows_per_insert)
-    |> Enum.each(&insert(&1, model_hash, actor_id, authority, mutation_ref))
+    |> Stream.map(&Map.merge(&1, %{data: data(&1), old: old(&1)}))
+    |> insert_all(model_hash, actor_id, authority, mutation_ref)
 
     if not notify(model_hash) do
       hologram_version = to_string(Application.spec(:hologram, :vsn))
       ModelHistory.record_model(model_hash, model, hologram_version)
     end
+
+    :ok
+  end
+
+  @doc """
+  Appends one oplog entry for each of the given effects of a migration, in the caller's transaction,
+  and announces them the way `append/1` does. The effects are shaped as `append/1` takes them, but
+  their `:data` and `:old` are in JSON form already, since a migration's types need no compiled
+  module here that could say how to encode them. The `:data` of a relationship op holds its
+  `:relationship` and its `:target_id`.
+
+  The given model hash is the one of the model the migration leaves, which the running model can be
+  past. The caller records that model in the same transaction. The entries carry no actor and no
+  batch of client writes, and their authority is the framework's.
+  """
+  @spec append_encoded(list(map), String.t()) :: :ok
+  def append_encoded([], _model_hash), do: :ok
+
+  def append_encoded(effects, model_hash) do
+    insert_all(effects, model_hash, nil, :framework, nil)
+    notify(model_hash)
 
     :ok
   end
@@ -400,7 +421,7 @@ defmodule Hologram.DB.Oplog do
   for a returning client as it did for a connected one. Everything here is committed, but a serial
   below an effect returned can belong to a save still running, which commits after - so a caller
   dating a place by what this returns takes the final limit before (see
-  `Hologram.Sync.FinalLimit` and `Hologram.Sync.Catchup.gap/4`).
+  `Hologram.Sync.FinalLimit` and `Hologram.Sync.Catchup.gap/5`).
 
   The limit is not a page - nothing here resumes from where it stopped. It is what keeps a reader
   from pulling an unbounded tail into memory, and a caller that gets `limit` rows back should treat
@@ -691,6 +712,13 @@ defmodule Hologram.DB.Oplog do
     {:ok, _result} = Connection.query(statement, values)
   end
 
+  # Effects encoded by a stream are encoded a statement's worth at a time.
+  defp insert_all(effects, model_hash, actor_id, authority, mutation_ref) do
+    effects
+    |> Stream.chunk_every(@max_rows_per_insert)
+    |> Enum.each(&insert(&1, model_hash, actor_id, authority, mutation_ref))
+  end
+
   # Wakes the dispatchers and returns whether the model under the given hash is recorded, in one
   # statement, so that asking costs a write no round trip. Asked of the database each time: a cached
   # yes would outlive a rolled back transaction, or a database reset under a running node.
@@ -723,12 +751,12 @@ defmodule Hologram.DB.Oplog do
       Atom.to_string(op),
       Codec.encode_enum_value(entity_type),
       Codec.encode(entity_id, :id),
-      data(effect),
+      Map.get(effect, :data),
       model_hash,
       actor_id,
       Atom.to_string(authority),
       Map.get(effect, :revisions),
-      old(effect),
+      Map.get(effect, :old),
       mutation_ref
     ]
   end

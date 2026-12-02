@@ -3,6 +3,8 @@ defmodule Hologram.JobTest do
 
   import Hologram.Job
 
+  alias Hologram.Entity
+  alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Job.Module1
   alias Hologram.Test.Fixtures.Job.Module2
   alias Hologram.Test.Fixtures.Job.Module3
@@ -18,22 +20,53 @@ defmodule Hologram.JobTest do
 
     test "declares the attributes the framework owns" do
       assert Module1.__attributes__() == [
-               {:actor_id, :id, [optional: true]},
+               {:actor_kind, :enum, [values: [:user, :visitor, :server], default: :visitor]},
                {:attempt, :integer, [default: 0]},
                {:error, :string, [optional: true, server_only: true]},
-               {:run_as_server, :boolean, [default: false]},
                {:scheduled_at, :datetime, [optional: true]},
                {:status, :enum, [values: [:queued, :running, :done, :failed], default: :queued]}
              ]
+    end
 
-      assert Module1.__relationships__() == []
+    test "declares the actor with a placeholder for the user entity type" do
+      assert Module1.__declared_relationships__() == [{:actor, :user_entity, [optional: true]}]
+    end
+
+    test "points the actor at the user entity type" do
+      assert Module1.__relationships__() == [{:actor, Module14, [optional: true]}]
+    end
+
+    test "lists the declared relationships, sorted by name" do
+      defmodule RelatedJob do
+        use Hologram.Job
+
+        relationship :above, Module14, optional: true
+        relationship :below, [Module14]
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      assert RelatedJob.__declared_relationships__() == [
+               {:above, Module14, [optional: true]},
+               {:actor, :user_entity, [optional: true]},
+               {:below, [Module14], []}
+             ]
+
+      assert RelatedJob.__relationships__() == [
+               {:above, Module14, [optional: true]},
+               {:actor, Module14, [optional: true]},
+               {:below, [Module14], []}
+             ]
     end
 
     test "builds a job queued, with nothing recorded of a run" do
       job = Module1.new()
 
       assert job.status == :queued
+      assert job.actor == %Entity.NotIncluded{__meta__: %{field: :actor}}
       assert job.actor_id == nil
+      assert job.actor_kind == :visitor
       assert job.error == nil
     end
 
@@ -47,6 +80,60 @@ defmodule Hologram.JobTest do
           use Hologram.Job
 
           attribute :status, :string
+
+          @impl Hologram.Job
+          def run(_job), do: :ok
+        end
+        """)
+      end
+    end
+
+    test "raises when the actor is redeclared" do
+      expected_msg =
+        "duplicate name :actor used for relationship in Hologram.Test.Fixtures.Job.RedeclaringActorJob - attribute, relationship and derived field names share one namespace and must be unique"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Job.RedeclaringActorJob do
+          use Hologram.Job
+
+          relationship :actor, Hologram.Test.Fixtures.Entity.Module14
+
+          @impl Hologram.Job
+          def run(_job), do: :ok
+        end
+        """)
+      end
+    end
+
+    test "raises when the actor as an attribute is redeclared" do
+      expected_msg =
+        "duplicate name :actor used for attribute in Hologram.Test.Fixtures.Job.RedeclaringActorAttributeJob - attribute, relationship and derived field names share one namespace and must be unique"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Job.RedeclaringActorAttributeJob do
+          use Hologram.Job
+
+          attribute :actor, :string
+
+          @impl Hologram.Job
+          def run(_job), do: :ok
+        end
+        """)
+      end
+    end
+
+    test "raises when the actor reference is redeclared" do
+      expected_msg =
+        "attribute :actor_id in Hologram.Test.Fixtures.Job.RedeclaringActorReferenceJob derives entity field :actor_id, which collides with relationship :actor - every declaration must derive distinct fields"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        Code.eval_string("""
+        defmodule Hologram.Test.Fixtures.Job.RedeclaringActorReferenceJob do
+          use Hologram.Job
+
+          attribute :actor_id, :id
 
           @impl Hologram.Job
           def run(_job), do: :ok
@@ -203,7 +290,27 @@ defmodule Hologram.JobTest do
   describe "framework_attribute_names/0" do
     test "names the attributes only the framework sets" do
       assert framework_attribute_names() ==
-               [:actor_id, :attempt, :error, :run_as_server, :scheduled_at, :status]
+               [:actor_kind, :attempt, :error, :scheduled_at, :status]
+    end
+
+    test "names every declared attribute of a job type declaring none of its own" do
+      names = Enum.map(Module1.__attributes__(), fn {name, _type, _opts} -> name end)
+
+      assert framework_attribute_names() == names
+    end
+  end
+
+  describe "framework_field_names/0" do
+    test "names the fields only the framework sets" do
+      assert framework_field_names() ==
+               [:actor, :actor_id, :actor_kind, :attempt, :error, :scheduled_at, :status]
+    end
+  end
+
+  describe "framework_field_update_message/2" do
+    test "names the field and the job type" do
+      assert framework_field_update_message(Module1, :actor) ==
+               ":actor of Hologram.Test.Fixtures.Job.Module1 is set by the framework - an update can't change it"
     end
   end
 end

@@ -13,6 +13,8 @@ defmodule Hologram.MutationTest do
   alias Hologram.DB.Mapper
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Entity.Validator
+  alias Hologram.Job
   alias Hologram.Mutation.Record
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
@@ -29,6 +31,7 @@ defmodule Hologram.MutationTest do
   alias Hologram.Test.Fixtures.Entity.Module3
   alias Hologram.Test.Fixtures.Entity.Module53
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
+  alias Hologram.Test.Fixtures.Job.Module4, as: JobModule4
   alias Hologram.Test.Fixtures.Mutation.Module1, as: MutationModule1
   alias Hologram.Test.Fixtures.Mutation.Module2, as: MutationModule2
   alias Hologram.Test.Fixtures.Mutation.Module3, as: MutationModule3
@@ -88,6 +91,11 @@ defmodule Hologram.MutationTest do
 
   defp create_source do
     DB.create!(Module16.new())
+  end
+
+  # A queued job of the given user, with a value for its app's own field.
+  defp create_job(user) do
+    Context.with_actor(user.id, fn -> Job.create!(JobModule4, label: "a") end)
   end
 
   # A row Mutation.Module6's rule lets anyone update while it's open and holds no locked tag.
@@ -323,6 +331,11 @@ defmodule Hologram.MutationTest do
       |> Enum.max()
 
     max(stamp(), highest + 1)
+  end
+
+  # What a delete of a user answers, at the given place in its batch.
+  defp user_delete_rejected(index) do
+    rejected(index, %Hologram.AccessDeniedError{message: Validator.user_delete_message(Module14)})
   end
 
   describe "run/2" do
@@ -1622,6 +1635,44 @@ defmodule Hologram.MutationTest do
       assert EntityOperations.get(MutationModule1, row.id) != nil
     end
 
+    test "refuses a signed-in user's delete of its own row" do
+      user = create_user("delete-self@example.com")
+
+      write = delete_write(Module14, user.id, stamp: stamp_above(user))
+
+      assert run(envelope([write]), server(user.id)) == user_delete_rejected(0)
+      assert EntityOperations.get(Module14, user.id) != nil
+    end
+
+    test "refuses a delete of a user from an anonymous session" do
+      user = create_user("delete-anonymous@example.com")
+
+      write = delete_write(Module14, user.id, stamp: stamp_above(user))
+
+      assert run(envelope([write]), server()) == user_delete_rejected(0)
+      assert EntityOperations.get(Module14, user.id) != nil
+    end
+
+    test "refuses a delete of a user whose row is not there" do
+      write = delete_write(Module14, Entity.generate_id())
+
+      assert run(envelope([write]), server()) == user_delete_rejected(0)
+    end
+
+    test "rolls back the writes before a refused delete of a user" do
+      user = create_user("delete-rollback@example.com")
+      landing_id = Entity.generate_id()
+
+      writes = [
+        public_write(landing_id),
+        delete_write(Module14, user.id, stamp: stamp_above(user))
+      ]
+
+      assert run(envelope(writes), server(user.id)) == user_delete_rejected(1)
+      assert EntityOperations.get(MutationModule2, landing_id) == nil
+      assert EntityOperations.get(Module14, user.id) != nil
+    end
+
     test "refuses a reader's update" do
       owner = create_user("note-owner-3@example.com")
       reader = create_user("note-reader-3@example.com")
@@ -2544,6 +2595,7 @@ defmodule Hologram.MutationTest do
 
       assert job.status == :queued
       assert job.actor_id == user.id
+      assert job.actor_kind == :user
       assert job.attempt == 0
       assert job.error == nil
       assert DateTime.diff(DateTime.utc_now(), job.scheduled_at, :minute) == 0
@@ -2579,6 +2631,96 @@ defmodule Hologram.MutationTest do
                run(envelope(writes), server(user.id))
 
       assert EntityOperations.get(JobModule1, job_id) == nil
+    end
+
+    test "applies a delete of a job based on the app's fields alone" do
+      user = create_user("job-remover@example.com")
+      job = create_job(user)
+
+      write =
+        delete_write(JobModule4, job.id,
+          based_on: %{"label" => job.__meta__.revisions.label},
+          stamp: stamp_above(job)
+        )
+
+      assert run(envelope([write]), server(user.id)) ==
+               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+      assert EntityOperations.get(JobModule4, job.id) == nil
+    end
+
+    test "applies a delete of a job whose framework fields moved past it" do
+      user = create_user("job-remover-moved@example.com")
+      job = create_job(user)
+      revision = job.__meta__.revisions.label
+      newer = revision + 1_000_000
+
+      set_revisions(JobModule4, job.id, %{
+        "actor_id" => newer,
+        "actor_kind" => newer,
+        "attempt" => newer,
+        "error" => newer,
+        "label" => revision,
+        "scheduled_at" => newer,
+        "status" => newer
+      })
+
+      write =
+        delete_write(JobModule4, job.id,
+          based_on: %{"label" => revision},
+          stamp: newer - 1
+        )
+
+      assert run(envelope([write]), server(user.id)) ==
+               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+      assert EntityOperations.get(JobModule4, job.id) == nil
+    end
+
+    test "drops a delete of a job when an app's field moved past it, answering the row" do
+      user = create_user("job-remover-blocked@example.com")
+      job = create_job(user)
+      revision = job.__meta__.revisions.label
+      newer = revision + 1_000_000
+
+      set_revisions(JobModule4, job.id, %{"label" => newer, "status" => revision})
+
+      write =
+        delete_write(JobModule4, job.id,
+          based_on: %{"label" => revision},
+          stamp: newer - 1
+        )
+
+      assert {:ok, answer} = run(envelope([write]), server(user.id))
+
+      assert answer["dropped"] == %{"0" => %{"label" => nil, "status" => nil}}
+      assert answer["kept"]["0"]["id"] == job.id
+      assert answer["kept"]["0"]["label"] == "a"
+      assert answer["kept"]["0"]["status"] == "queued"
+      assert answer["kept"]["0"]["$revisions"] == %{"label" => newer, "status" => revision}
+
+      assert EntityOperations.get(JobModule4, job.id) != nil
+    end
+
+    # The browser may not have seen the job start, so the rule is judged on the row as it is now.
+    test "refuses a delete of a job its rules refuse as it stands" do
+      user = create_user("job-remover-refused@example.com")
+      job = create_job(user)
+
+      :ok = EntityOperations.update(JobModule4, job.id, %{status: :running})
+
+      write =
+        delete_write(JobModule4, job.id,
+          based_on: %{"label" => job.__meta__.revisions.label},
+          stamp: stamp_above(job)
+        )
+
+      assert {:ok, %{"status" => "rejected", "reason" => reason, "write" => 0}} =
+               run(envelope([write]), server(user.id))
+
+      assert reason =~ "not allowed to delete Hologram.Test.Fixtures.Job.Module4"
+
+      assert EntityOperations.get(JobModule4, job.id) != nil
     end
 
     test "refuses a value the declarations refuse" do
@@ -2930,6 +3072,24 @@ defmodule Hologram.MutationTest do
       assert EntityOperations.get(MutationModule5, id) == nil
     end
 
+    test "refuses a job's create by a signed-in user whose row is gone" do
+      id = Entity.generate_id()
+      write = create_write(JobModule1, id, %{})
+
+      assert run(envelope([write]), server(Entity.generate_id())) ==
+               rejected(0, :actor_not_found)
+
+      assert EntityOperations.get(JobModule1, id) == nil
+    end
+
+    test "names only the missing user for a job's create that has other violations" do
+      id = Entity.generate_id()
+      write = create_write(JobModule4, id, %{"label" => "too long"})
+
+      assert run(envelope([write]), server(Entity.generate_id())) ==
+               rejected(0, :actor_not_found)
+    end
+
     test "refuses a create whose id is text but no entity id" do
       write = create_write(MutationModule7, "NOT-AN-ID", %{"title" => "x"})
 
@@ -3016,7 +3176,7 @@ defmodule Hologram.MutationTest do
       assert {:ok, %{"status" => "confirmed"}} =
                run(envelope([create_write(JobModule1, id, %{})]), server(7))
 
-      assert %{actor_id: nil, run_as_server: false} = EntityOperations.get(JobModule1, id)
+      assert %{actor_id: nil, actor_kind: :visitor} = EntityOperations.get(JobModule1, id)
     end
 
     test "records a signed-out visitor's job create to run under the rules" do
@@ -3025,7 +3185,7 @@ defmodule Hologram.MutationTest do
       assert {:ok, %{"status" => "confirmed"}} =
                run(envelope([create_write(JobModule1, id, %{})]), server())
 
-      assert %{actor_id: nil, run_as_server: false} = EntityOperations.get(JobModule1, id)
+      assert %{actor_id: nil, actor_kind: :visitor} = EntityOperations.get(JobModule1, id)
     end
 
     # A grant naming the session's own user id beside a create would pass as the creator's grant if

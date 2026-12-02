@@ -16,6 +16,7 @@ defmodule Hologram.Migrator do
   alias Hologram.DB.Schema
   alias Hologram.DB.SchemaReconciler
   alias Hologram.DB.SortKey
+  alias Hologram.DB.TableLock
   alias Hologram.DB.TermCodec
   alias Hologram.Entity
   alias Hologram.Entity.Model
@@ -23,6 +24,7 @@ defmodule Hologram.Migrator do
   alias Hologram.Migration.Loader
   alias Hologram.Migration.Renderer
   alias Hologram.Migration.Value.FillCheck
+  alias Hologram.Migration.Value.RowCreate
   alias Hologram.Migration.Value.RowFill
   alias Hologram.Migration.Value.SQL
   alias Hologram.Reflection
@@ -620,9 +622,15 @@ defmodule Hologram.Migrator do
   # The re-read inside the transaction stays, and is not redundant with the lock: the lock
   # keeps two nodes from applying at once, and this is what tells a node that WAITED for it
   # that the file it was about to apply is already there.
+  #
+  # READ COMMITTED whatever the database's default: the locks only help while each statement after
+  # them reads what committed before it, and a stronger level reads from the transaction's first
+  # snapshot, which is older than they are.
   defp apply_migration(migration, render, later_ops, context) do
     {:ok, status} =
       Connection.transaction(fn ->
+        execute_statements(["SET TRANSACTION ISOLATION LEVEL READ COMMITTED"])
+
         if migration.version in applied_versions() do
           :skipped
         else
@@ -695,6 +703,26 @@ defmodule Hologram.Migrator do
 
   defp apply_op(%{op: :fill_companions} = op, _later_ops) do
     SchemaReconciler.backfill_companions!(op.columns, op.mapping)
+  end
+
+  # The rows are asked about before any is written. What they hold is read back after, as for any
+  # computed fill, with their sort and search keys written in the same pass. Both tables are
+  # written, the source table only in the rows that get one - see drop_removed_indexes/3.
+  defp apply_op(%{op: :create_rows} = op, later_ops) do
+    before_write = fn source_ids, rows ->
+      drop_removed_indexes(op.table, {:link, op.column, source_ids}, later_ops)
+      drop_removed_indexes(op.entry.table, {:insert, op, rows}, later_ops)
+    end
+
+    if RowCreate.run!(op, before_write: before_write) > 0 do
+      FillCheck.create_filled_ids!()
+      RowCreate.keep_filled_ids!()
+
+      Enum.each(op.columns, &FillCheck.check!(&1, on_page: fill_companions_writer(&1)))
+
+      FillCheck.drop_filled_ids!()
+      RowCreate.drop_created!()
+    end
   end
 
   # An Elixir fn has no SQL, so it can't be asked about beforehand: what it writes meets the
@@ -854,12 +882,13 @@ defmodule Hologram.Migrator do
   # drop_removed_indexes/3 looks ahead through.
   defp apply_transactional(migration, render, later_ops, context) do
     page_size = Map.get(context, :grant_id_page_size, @grant_id_page_size)
+    mapping = Mapper.derive_from_model!(render.post_model)
+
+    lock_tables!(render, mapping)
 
     render.transactional
     |> Enum.map(&put_grant_id_page_size(&1, page_size))
     |> apply_ops(render.tail ++ later_ops)
-
-    mapping = Mapper.derive_from_model!(render.post_model)
 
     # A companion this file adds is filled AFTER every op has applied, not at its own add:
     # the diff applies add_column before alter_column, so a source column being cast to
@@ -867,8 +896,9 @@ defmodule Hologram.Migrator do
     # names the added columns as the file leaves them, so a rename after the add is followed.
     # It writes only the rows whose source holds a value. A companion comes with a text
     # attribute, so its source either arrives with this file, holding values only when an add
-    # filled them, or turns text with a type change - both of which asked about the invalid
-    # unique indexes on the table already, against these same rows (see apply_op/2).
+    # filled them or a create made the rows, or turns text with a type change - all of which
+    # asked about the invalid unique indexes on the table already, against these same rows (see
+    # apply_op/2).
     SchemaReconciler.backfill_companions!(render.added_columns, mapping)
 
     # The tail's checks run here, against the schema the statements above just produced and
@@ -878,6 +908,10 @@ defmodule Hologram.Migrator do
     # check against an absent column answers zero, which a backfilled unique column must not
     # get.
     Preflight.run!(render.tail, Introspection.schema(), mapping)
+
+    # The log names a row's type and fields by the model its hash names, so the entries of the rows
+    # this file made are read from them here, once every op has run.
+    RowCreate.log!(render.created_rows, mapping, Model.hash(render.post_model))
 
     # The model's row goes in under the locks of the file's DDL, unlike the reconciler's: no node
     # writes under the model of a pending file, since a node records its model before it serves, so
@@ -909,14 +943,22 @@ defmodule Hologram.Migrator do
       |> Mapper.derive_from_model!()
       |> Schema.from_mapping()
 
+    actual = Introspection.schema()
+
     renames =
-      Introspection.schema()
+      actual
       |> Schema.diff(expected)
       |> Enum.filter(&(&1.op in @rename_ops))
 
     if renames != [] do
       {:ok, _result} =
         Connection.transaction(fn ->
+          # Every table the renames change, before the first of them, whose own locks a further one
+          # would be waited for under.
+          renames
+          |> TableLock.plan(actual)
+          |> TableLock.lock!()
+
           Enum.each(renames, &execute_statements(DDL.statements(&1)))
         end)
 
@@ -1192,7 +1234,8 @@ defmodule Hologram.Migrator do
   # A type change rebuilds every index on its table, and a fill writes through every index
   # that takes writes, so either fails on an invalid unique index over rows repeating its key -
   # the one the build before the pending files leaves over such rows (create_applied_indexes/4),
-  # or a tail's build that a running node's write failed. When the index stays, the change is
+  # or a tail's build that a running node's write failed. Making rows fails on one that takes
+  # writes when a new row repeats its key. When the index stays, the change is
   # refused, naming the rows (Preflight.check_invalid_unique_indexes!/3). When an op after
   # this one takes the index away (removed_later?/4), the rows are about to stop mattering,
   # so the index is dropped here and the change goes on.
@@ -1200,9 +1243,9 @@ defmodule Hologram.Migrator do
   # Dropped inside the file's transaction: a refusal later in the file takes the drop back,
   # and a node stopping after the commit leaves the index absent under an applied file, which
   # the next boot builds again before its pending files - invalid over the same rows, taking
-  # no writes - and meets the same way. A plain drop, which locks the table against reads
-  # until the commit. A type change, an enum rebuild and an add take that lock themselves; a
-  # fill takes it only at its tightening, so here it comes ahead of the fill's UPDATE.
+  # no writes - and meets the same way. A plain drop, which needs the lock that keeps reads
+  # out until the commit: the file holds it from its start on every table asked about here, a
+  # create's target included while an invalid unique index stands on it (see lock_tables!/2).
   #
   # Logged as it runs, like any step of a file, so a refusal later in the file follows a line
   # about a drop the transaction took back.
@@ -1400,6 +1443,15 @@ defmodule Hologram.Migrator do
     {:cont, %{walked | unique?: true}}
   end
 
+  # Writes both the target's new rows and the source rows pointing at them.
+  defp follow_index(
+         %{op: :create_rows, entry: %{table: target}, table: source},
+         %{removed?: false, table: table} = walked
+       )
+       when table in [source, target] do
+    {:cont, %{walked | written?: true}}
+  end
+
   defp follow_index(%{op: :drop_index, index: index}, %{index: index, removed?: false} = walked) do
     {:cont, %{walked | removed?: true}}
   end
@@ -1484,6 +1536,18 @@ defmodule Hologram.Migrator do
     known_versions = MapSet.new(migrations, & &1.version)
 
     Enum.all?(applied, &MapSet.member?(known_versions, &1))
+  end
+
+  # Every table the file's transactional ops change or read, before the first of them: what one of
+  # them checks or reads then holds until the commit. The companions filled after the ops are an op
+  # of their own here.
+  defp lock_tables!(render, mapping) do
+    fill_op = %{op: :fill_companions, columns: render.added_columns, mapping: mapping}
+
+    render.transactional
+    |> Enum.concat([fill_op])
+    |> TableLock.plan(Introspection.schema(), invalid_indexes())
+    |> TableLock.lock!()
   end
 
   defp log_changed_files(migrations, context) do
@@ -1587,10 +1651,8 @@ defmodule Hologram.Migrator do
   # index refuses (see Hologram.Auth.RoleGrant.identity_columns/0) - and, where that index was
   # missing or unbuilt, the count before the first page (see the apply_op/2 clause).
   #
-  # No node writes grants meanwhile: a value renamed in place takes no lock on the store, so a
-  # grant written under the old label during the file could keep the id that label derives. That
-  # holds while a deploy stops the old nodes before the new ones start - old and new nodes
-  # running against one database at once is not supported yet (#1627).
+  # No grant is written meanwhile: the file locks the store from its start, so one committed before
+  # that is read here, and one written after it waits for the commit.
   defp rederive_grant_ids(op, after_id) do
     statement = DDL.grant_identity_statement(op.table, op.column)
 
@@ -1638,8 +1700,9 @@ defmodule Hologram.Migrator do
   # cast turns into one cannot be told apart again. That loss is harmless while no unique
   # index comes back to the table. So when the pending ops also create one there, the index
   # has to be one no change could have asked: not covering a column the change at hand
-  # converts or fills, and with no type change, fill or enum rebuild on its table before its
-  # removal. Any unique index on the table and any such change count, whatever their columns -
+  # converts or fills, and with no type change, fill, created rows or enum rebuild on its table
+  # before its removal. Creating rows counts as covering the index, which is asked about only when
+  # a new row repeats its key. Any unique index on the table and any such change count, whatever their columns -
   # following columns through the renames would buy a release that swaps one unique key for
   # another while converting one of them, which can update its rows instead.
   defp removed_later?(index, table, covered?, later_ops) do

@@ -3,6 +3,7 @@ defmodule Hologram.Policy.ValidatorTest do
 
   import Hologram.Policy.Validator
 
+  alias Hologram.Entity.Validator, as: EntityValidator
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module13
   alias Hologram.Test.Fixtures.Entity.Module14
@@ -266,6 +267,80 @@ defmodule Hologram.Policy.ValidatorTest do
       assert validate_model!([InlinePolicyFixture37], []) == :ok
     end
 
+    test "returns :ok for lines of the other operations on the user entity type" do
+      defmodule UserOtherOperationsFixture do
+        use Hologram.Entity, user: true
+
+        role :admin
+
+        allow :create
+        allow :read
+        allow :update, when: id == user_id()
+        allow :grant_role, to: :admin
+        allow :read_roles, to: :admin
+        allow :revoke_role, to: :admin
+      end
+
+      assert validate_model!([UserOtherOperationsFixture], []) == :ok
+    end
+
+    test "returns :ok for a delete line on an entity type other than the user entity type" do
+      defmodule OtherTypeDeleteFixture do
+        use Hologram.Entity
+
+        allow :delete
+      end
+
+      assert validate_model!([Module14, OtherTypeDeleteFixture], []) == :ok
+    end
+
+    test "rejects a delete line on the user entity type" do
+      defmodule UserDeleteFixture do
+        use Hologram.Entity, user: true
+
+        allow :delete
+      end
+
+      expected_msg =
+        "unsupported allow :delete in Hologram.Policy.ValidatorTest.UserDeleteFixture - deleting users is not supported yet. To close an account, overwrite its personal fields with DB.update, revoke the roles the user holds with Auth.revoke_role and sign out each of their sessions with delete_user_id"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        validate_model!([UserDeleteFixture], [])
+      end
+    end
+
+    test "rejects a delete line with to and when options on the user entity type" do
+      defmodule UserDeleteOptionsFixture do
+        use Hologram.Entity, user: true
+
+        role :admin
+
+        allow :delete, to: :admin, when: id == user_id()
+      end
+
+      expected_msg =
+        "unsupported allow :delete in Hologram.Policy.ValidatorTest.UserDeleteOptionsFixture - #{EntityValidator.user_delete_explanation()}"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        validate_model!([UserDeleteOptionsFixture], [])
+      end
+    end
+
+    test "rejects a delete line on the user entity type before checking the line's options" do
+      defmodule UserDeleteInvalidOptionsFixture do
+        use Hologram.Entity, user: true
+
+        allow :delete, to: :unknown, when: unknown == 1
+      end
+
+      expected_msg =
+        "unsupported allow :delete in Hologram.Policy.ValidatorTest.UserDeleteInvalidOptionsFixture - #{EntityValidator.user_delete_explanation()}"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        validate_model!([UserDeleteInvalidOptionsFixture], [])
+      end
+    end
+
     test "rejects multiple user entity designations" do
       defmodule InlinePolicyFixture27 do
         use Hologram.Entity, user: true
@@ -328,6 +403,19 @@ defmodule Hologram.Policy.ValidatorTest do
       assert_error Hologram.CompileError, expected_msg, fn ->
         validate_model!([InlinePolicyFixture127], [])
       end
+    end
+
+    test "accepts a condition on a job's actor" do
+      defmodule InlinePolicyFixture206 do
+        use Hologram.Job
+
+        allow :read, when: actor_id == user_id()
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      assert validate_model!([InlinePolicyFixture206, Module14], []) == :ok
     end
 
     test "rejects user_id() in an alternative without a user entity designation" do
@@ -2618,6 +2706,21 @@ defmodule Hologram.Policy.ValidatorTest do
       assert validate_model!([NamedGrantLinesFixture, Module14], []) == :ok
     end
 
+    test "rejects a named delete line on the user entity type" do
+      defmodule UserNamedDeleteFixture do
+        use Hologram.Entity, user: true
+
+        allow :delete, as: :purge
+      end
+
+      expected_msg =
+        "unsupported allow :delete, as: :purge in Hologram.Policy.ValidatorTest.UserNamedDeleteFixture - #{EntityValidator.user_delete_explanation()}"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        validate_model!([UserNamedDeleteFixture], [])
+      end
+    end
+
     test "rejects one name on lines of two operations" do
       defmodule TwoOperationNameFixture do
         use Hologram.Entity
@@ -2886,6 +2989,74 @@ defmodule Hologram.Policy.ValidatorTest do
       end
     end
 
+    test "rejects a job's actor and its reference field in an only list" do
+      defmodule OnlyActorJobFixture do
+        use Hologram.Job
+
+        attribute :reason, :string, optional: true
+
+        allow :update, only: [actor]
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      defmodule OnlyActorIdJobFixture do
+        use Hologram.Job
+
+        attribute :reason, :string, optional: true
+
+        allow :update, only: [actor_id]
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      for {job_type, name} <- [{OnlyActorJobFixture, :actor}, {OnlyActorIdJobFixture, :actor_id}] do
+        expected_msg =
+          "invalid only option [#{name}] for allow :update in #{inspect(job_type)} - #{inspect(name)} is the framework's to set, so no only or except list names it"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          validate_model!([job_type], [])
+        end
+      end
+    end
+
+    test "rejects a job's actor and its reference field in an except list" do
+      defmodule ExceptActorJobFixture do
+        use Hologram.Job
+
+        attribute :reason, :string, optional: true
+
+        allow :update, except: [actor]
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      defmodule ExceptActorIdJobFixture do
+        use Hologram.Job
+
+        attribute :reason, :string, optional: true
+
+        allow :update, except: [actor_id]
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+
+      fixtures = [{ExceptActorJobFixture, :actor}, {ExceptActorIdJobFixture, :actor_id}]
+
+      for {job_type, name} <- fixtures do
+        expected_msg =
+          "invalid except option [#{name}] for allow :update in #{inspect(job_type)} - #{inspect(name)} is the framework's to set, so no only or except list names it"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          validate_model!([job_type], [])
+        end
+      end
+    end
+
     test "rejects an inverse relationship" do
       defmodule InverseFieldChild do
         use Hologram.Entity
@@ -3098,6 +3269,27 @@ defmodule Hologram.Policy.ValidatorTest do
   # Every message below has a local-line twin in the describe above, asserting the same text
   # WITHOUT the tail - so the pair pins that the tail appears exactly when the line was taken.
   describe "validate_model!/2 for a line taken from a policy" do
+    test "rejects a delete line on the user entity type" do
+      defmodule TakenUserDeletePolicy do
+        use Hologram.Policy
+
+        allow :delete
+      end
+
+      defmodule TakenUserDeleteEntity do
+        use Hologram.Entity, user: true
+
+        policy TakenUserDeletePolicy
+      end
+
+      expected_msg =
+        "unsupported allow :delete in Hologram.Policy.ValidatorTest.TakenUserDeleteEntity, taken from Hologram.Policy.ValidatorTest.TakenUserDeletePolicy - #{EntityValidator.user_delete_explanation()}"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        validate_model!([TakenUserDeleteEntity], [])
+      end
+    end
+
     test "rejects a field-limited line naming user_id() without a user entity designation" do
       defmodule TakenActorLimitedPolicy do
         use Hologram.Policy

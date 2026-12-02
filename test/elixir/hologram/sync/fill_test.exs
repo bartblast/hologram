@@ -10,6 +10,8 @@ defmodule Hologram.Sync.FillTest do
   alias Hologram.Entity
   alias Hologram.Mutation.Record
   alias Hologram.Query.Stage
+  alias Hologram.Sync.FillTest.EagerNote
+  alias Hologram.Sync.FillTest.LazyLabel
   alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.PackedIds
   alias Hologram.Test.Fixtures.Entity.Module14
@@ -58,6 +60,20 @@ defmodule Hologram.Sync.FillTest do
     rows
     |> Enum.map(& &1.id)
     |> Enum.sort()
+  end
+
+  defmodule LazyLabel do
+    use Hologram.Entity, sync_mode: :lazy
+
+    relationship :notes, [Hologram.Sync.FillTest.EagerNote], inverse: labels
+    relationship :pins, [Hologram.Sync.FillTest.EagerNote]
+  end
+
+  defmodule EagerNote do
+    use Hologram.Entity
+
+    relationship :labels, [Hologram.Sync.FillTest.LazyLabel]
+    relationship :pinned_by, [Hologram.Sync.FillTest.LazyLabel], inverse: pins
   end
 
   describe "read/4" do
@@ -169,6 +185,71 @@ defmodule Hologram.Sync.FillTest do
     end
   end
 
+  describe "read_held_rows/5" do
+    test "answers the rows of the given ids the user may read" do
+      user = policy_user("fill_held@example.com")
+      public = policy_entity(true)
+      granted = policy_entity(false)
+      hidden = policy_entity(false)
+      policy_entity(true)
+
+      Auth.grant_role(user, :viewer, granted)
+
+      {rows, _applied_seq} =
+        read_held_rows(
+          PolicyModule1,
+          [public.id, granted.id, hidden.id],
+          user.id,
+          nil,
+          [PolicyModule1]
+        )
+
+      assert sorted_ids(rows) == Enum.sort([public.id, granted.id])
+    end
+
+    test "includes only the targets of a set the user may read" do
+      public = policy_entity(true)
+      private = policy_entity(false)
+      container = DB.create!(PolicyModule3.new())
+
+      add_relationship(PolicyModule3, container.id, :children, public.id)
+      add_relationship(PolicyModule3, container.id, :children, private.id)
+
+      {[row], _applied_seq} =
+        read_held_rows(PolicyModule3, [container.id], nil, nil, [PolicyModule1, PolicyModule3])
+
+      assert sorted_ids(row.children) == [public.id]
+    end
+
+    # Past the first chunk of ids, so the rows of every chunk are answered.
+    test "answers the rows of every chunk of ids" do
+      first = policy_entity(true)
+      last = policy_entity(true)
+      missing = for _index <- 1..600, do: Entity.generate_id()
+
+      ids = [first.id | missing] ++ [last.id]
+
+      {rows, _applied_seq} = read_held_rows(PolicyModule1, ids, nil, nil, [PolicyModule1])
+
+      assert sorted_ids(rows) == Enum.sort([first.id, last.id])
+    end
+
+    test "answers the highest sequence number the replica has had confirmed" do
+      public = policy_entity(true)
+      confirmed(@replica_id, 1)
+      confirmed(@replica_id, 2)
+
+      assert {[_row], 2} = read_held_rows(PolicyModule1, [public.id], nil, @replica_id, [])
+    end
+
+    test "reads nothing given no ids" do
+      policy_entity(true)
+      confirmed(@replica_id, 1)
+
+      assert read_held_rows(PolicyModule1, [], nil, @replica_id, [PolicyModule1]) == {[], nil}
+    end
+  end
+
   describe "read_ids/2" do
     test "answers the ids of the rows of the type the user may read" do
       user = policy_user("fill_ids@example.com")
@@ -192,6 +273,18 @@ defmodule Hologram.Sync.FillTest do
       policy_entity(false)
 
       assert read_ids(PolicyModule1, nil) == ""
+    end
+  end
+
+  describe "synced_set_names/2" do
+    test "names the sets of the synced types, lazy ones included" do
+      synced = MapSet.new([EagerNote, LazyLabel])
+
+      assert synced_set_names(EagerNote, synced) == [:labels, :pinned_by]
+    end
+
+    test "leaves out a set of a type that isn't synced" do
+      assert synced_set_names(EagerNote, MapSet.new([EagerNote])) == []
     end
   end
 
@@ -221,6 +314,19 @@ defmodule Hologram.Sync.FillTest do
 
     test "leaves out an inverse of a to-many whose target is not synced" do
       assert term(Module29, [Module29]) == Stage.normalize(Module29)
+    end
+
+    # Only the queries reading a lazy type send its rows, and they bring the pairs with them.
+    test "leaves out a set and an inverse of a to-many whose target is of a lazy type" do
+      assert term(EagerNote, [EagerNote, LazyLabel]) == Stage.normalize(EagerNote)
+    end
+
+    test "includes the sets of a lazy type whose target is of an eager one" do
+      assert term(LazyLabel, [EagerNote, LazyLabel]) ==
+               LazyLabel
+               |> Stage.normalize()
+               |> Stage.include(:notes)
+               |> Stage.include(:pins)
     end
   end
 end

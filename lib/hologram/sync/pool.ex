@@ -1,13 +1,14 @@
 defmodule Hologram.Sync.Pool do
   @moduledoc false
 
-  # The database connections sync's own heavy reads go through: a first arrival's fill and a
-  # returning client's catch-up. A wave of clients coming back after a deploy is all of those at
-  # once, and on the app's own pool it would leave the app's requests queueing behind them. On a
-  # pool of its own the wave queues behind itself, and the app's requests go on being answered.
+  # The database connections sync's own heavy reads go through: a first arrival's fill, a returning
+  # client's catch-up and the lazy queries a client subscribes to. A wave of clients coming back
+  # after a deploy is all of those at once, and on the app's own pool it would leave the app's
+  # requests queueing behind them. On a pool of its own the wave queues behind itself, and the app's
+  # requests go on being answered.
   # What keeps a connected client current stays on the app's pool - the dispatcher's per-batch
-  # reads, and a type read again whole for a grant that moved under a connected client - since a
-  # wave must not hold that up either.
+  # reads, a type read again whole for a grant that moved under a connected client, and a lazy
+  # query read again for a batch - since a wave must not hold that up either.
   #
   # Its size defaults to how many catch-ups run at once (see `Hologram.Sync.Gate`), so each has a
   # connection. Fills aren't let in by turn, so they queue here for one - which is why a wait here

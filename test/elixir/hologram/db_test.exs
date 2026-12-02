@@ -19,6 +19,7 @@ defmodule Hologram.DBTest do
   alias Hologram.DB.Schema
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Entity.Validator
   alias Hologram.MisuseError
   alias Hologram.Query
   alias Hologram.Reflection
@@ -28,6 +29,7 @@ defmodule Hologram.DBTest do
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module10
   alias Hologram.Test.Fixtures.Entity.Module13
+  alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module19
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module26
@@ -46,6 +48,18 @@ defmodule Hologram.DBTest do
   @rendering_sql_msg "DB.sql can't run while a template or a derived function is being evaluated: its rows aren't entities, so nothing hides their server-only values. Run it in init/3 or a command and pass the template what it may show."
 
   @stale_model_msg "the code changed since the last compile that validated the data model - fix the compile error, if there is one, and save again"
+
+  defp assert_user_delete_refused(user, fun) do
+    assert_error MisuseError, Validator.user_delete_message(Module14), fn -> fun.() end
+
+    assert read(Module14, user.id) != nil
+  end
+
+  defp create_user(email) do
+    [email: email]
+    |> Module14.new()
+    |> create!()
+  end
 
   # A server that answers every connection the way PostgreSQL does while it starts up: a FATAL
   # 57P03 in place of the authentication request. Returns its port.
@@ -153,7 +167,7 @@ defmodule Hologram.DBTest do
 
           def executor, do: DB.pool_name()
 
-          def job_fields, do: Job.framework_attribute_names()
+          def job_fields, do: Job.framework_field_names()
         end
         """)
 
@@ -166,7 +180,7 @@ defmodule Hologram.DBTest do
       assert module.executor() == pool_name()
 
       assert module.job_fields() ==
-               [:actor_id, :attempt, :error, :run_as_server, :scheduled_at, :status]
+               [:actor, :actor_id, :actor_kind, :attempt, :error, :scheduled_at, :status]
     end
 
     test "refuses a call to an own function named like a reserved query word" do
@@ -322,16 +336,20 @@ defmodule Hologram.DBTest do
       assert Enum.map(children, & &1.id) == [DBConnection.ConnectionPool]
     end
 
-    test "adds the schema reconciliation boot step in dev" do
+    test "adds the schema reconciliation and local database rebuild boot steps in dev" do
       System.put_env("HOLOGRAM_ENV", "dev")
       on_exit(fn -> System.delete_env("HOLOGRAM_ENV") end)
 
       {:ok, {_flags, children}} = init([])
 
-      assert Enum.map(children, & &1.id) == [DBConnection.ConnectionPool, :schema_reconciliation]
+      assert Enum.map(children, & &1.id) == [
+               DBConnection.ConnectionPool,
+               :schema_reconciliation,
+               :local_database_rebuild
+             ]
     end
 
-    test "adds the migration apply boot step outside dev and test" do
+    test "adds the migration apply and local database rebuild boot steps outside dev and test" do
       System.put_env("HOLOGRAM_ENV", "prod")
       on_exit(fn -> System.delete_env("HOLOGRAM_ENV") end)
 
@@ -350,7 +368,11 @@ defmodule Hologram.DBTest do
 
       {:ok, {_flags, children}} = init([])
 
-      assert Enum.map(children, & &1.id) == [DBConnection.ConnectionPool, :migrations]
+      assert Enum.map(children, & &1.id) == [
+               DBConnection.ConnectionPool,
+               :migrations,
+               :local_database_rebuild
+             ]
     end
   end
 
@@ -973,6 +995,18 @@ defmodule Hologram.DBTest do
         delete(RoleGrant, "02wSyz8E9khZO82QLJOgGt")
       end
     end
+
+    test "refuses a user outside a session" do
+      user = create_user("delete-2-raw@example.com")
+
+      assert_user_delete_refused(user, fn -> delete(Module14, user.id) end)
+    end
+
+    test "refuses a user whose row does not exist" do
+      assert_error MisuseError, Validator.user_delete_message(Module14), fn ->
+        delete(Module14, Entity.generate_id())
+      end
+    end
   end
 
   describe "delete/1" do
@@ -981,6 +1015,53 @@ defmodule Hologram.DBTest do
 
       assert delete(entity) == :ok
       assert read(Module1, entity.id) == nil
+    end
+
+    test "refuses a user outside a session" do
+      user = create_user("delete-1-raw@example.com")
+
+      assert_user_delete_refused(user, fn -> delete(user) end)
+    end
+
+    test "refuses a user deleting itself in its session" do
+      user = create_user("delete-1-self@example.com")
+
+      assert_user_delete_refused(user, fn -> as_user(user.id, fn -> delete(user) end) end)
+    end
+
+    test "refuses a user in a session of another user" do
+      user = create_user("delete-1-other@example.com")
+      other = create_user("delete-1-other-session@example.com")
+
+      assert_user_delete_refused(user, fn -> as_user(other.id, fn -> delete(user) end) end)
+    end
+
+    test "refuses a user in an anonymous session" do
+      user = create_user("delete-1-anonymous@example.com")
+
+      assert_user_delete_refused(user, fn ->
+        Context.with_actor(nil, fn -> delete(user) end)
+      end)
+    end
+
+    test "refuses a trusted user struct" do
+      user = create_user("delete-1-trusted@example.com")
+
+      assert_user_delete_refused(user, fn ->
+        as_user(user.id, fn ->
+          user
+          |> Query.trust()
+          |> delete()
+        end)
+      end)
+    end
+
+    test "refuses a user struct whose row does not exist" do
+      assert_error MisuseError, Validator.user_delete_message(Module14), fn ->
+        [email: "delete-1-missing@example.com"]
+        |> Module14.new()
+        |> delete()
+      end
     end
   end
 
@@ -1038,6 +1119,12 @@ defmodule Hologram.DBTest do
         transaction(fn -> delete!(target) end)
       end
     end
+
+    test "refuses a user" do
+      user = create_user("delete-bang-1@example.com")
+
+      assert_user_delete_refused(user, fn -> delete!(user) end)
+    end
   end
 
   describe "delete!/2" do
@@ -1073,6 +1160,12 @@ defmodule Hologram.DBTest do
 
       assert error.reason == %{referenced_by: Module3, relationship: :c}
       assert unnumbered(read(Module1, target.id)) == target
+    end
+
+    test "refuses a user" do
+      user = create_user("delete-bang-2@example.com")
+
+      assert_user_delete_refused(user, fn -> delete!(Module14, user.id) end)
     end
   end
 

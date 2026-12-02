@@ -15,14 +15,15 @@ defmodule Hologram.Sync.Carry do
   # land after the stream delivered a later change to the same row - and overwriting would put
   # back a value nothing would correct. That holds for a row filed after the client read its store.
   # One filed before is settled by the store read, which keeps the stored copy unless the tab
-  # leads from the stored place and that place isn't past the point the render read at (see
-  # `LocalDatabase.restore` in local_database.mjs).
+  # leads from the stored place and that place isn't past the point the render read at, nor of a
+  # later rebuild than the render's node knew (see `LocalDatabase.restore` in local_database.mjs).
   #
   # Gathered in the process dictionary rather than threaded through the render: what a render
   # resolved is ambient to it, the way the acting user is, and the alternative is a new argument
   # on every render function. Both are request-scoped and neither outlives the response.
 
   alias Hologram.DB.Codec
+  alias Hologram.DB.QueryCache
   alias Hologram.Entity
   alias Hologram.Entity.NotIncluded
   alias Hologram.Query
@@ -33,6 +34,7 @@ defmodule Hologram.Sync.Carry do
   @count_types_key {__MODULE__, :count_types}
   @counts_key {__MODULE__, :counts}
   @grant_scopes_key {__MODULE__, :grant_scopes}
+  @lazy_keys_key {__MODULE__, :lazy_keys}
   @read_key {__MODULE__, :read}
 
   # The largest integer a JavaScript Number holds exactly, Number.MAX_SAFE_INTEGER.
@@ -50,6 +52,7 @@ defmodule Hologram.Sync.Carry do
     Process.delete(@key)
     Process.delete(@count_types_key)
     Process.delete(@counts_key)
+    Process.delete(@lazy_keys_key)
     Process.delete(@read_key)
 
     # Armed rather than cleared: a permission check outside a render finds no set here and
@@ -95,6 +98,39 @@ defmodule Hologram.Sync.Carry do
 
     :ok
   end
+
+  @doc """
+  Records the key of the given normalized query term when it reads a lazy entity type, with the
+  ids of the rows the given result of it holds, and returns :ok. A query reading only eager types
+  records nothing.
+
+  A lazy type's rows reach the client only through the queries reading them, so the client can't
+  tell a complete answer from part of one by the rows it holds. What it is told is which queries
+  this render answered in full, and with which rows: until its own subscription to one is ready,
+  the rows the render carried for it, in the order the render read them, are the whole answer.
+  Other rows the client holds may match the query too and shift its window, so the answer is
+  those rows, not the query run again over what the client holds. A count has no rows behind it,
+  so it records nil - its number is carried beside it (see `collect_count/4`).
+
+  The key is the query's spelling alone (see `spell_query/1`), without the component or the field
+  running it, so two fields running one query share it. A term spelled as unknown - a trusted one,
+  or one with a source - is never one the client subscribes to, so it records nothing.
+  """
+  @spec collect_lazy_key(Query.t(), [struct] | struct | integer | nil) :: :ok
+  def collect_lazy_key(%Query{source: nil, trust: false} = term, result) do
+    if term
+       |> Window.entity_types()
+       |> Enum.any?(&QueryCache.lazy?/1) do
+      Process.put(
+        @lazy_keys_key,
+        Map.put(gathered_lazy_keys(), spell_query(term), root_ids(result))
+      )
+    end
+
+    :ok
+  end
+
+  def collect_lazy_key(_term, _result), do: :ok
 
   @doc """
   Records that a permission check asked the grant store about the given user and scope, and
@@ -222,6 +258,20 @@ defmodule Hologram.Sync.Carry do
   end
 
   @doc """
+  Returns the keys of the lazy queries gathered so far, each with the ids of the rows the render
+  answered it with, in order, or nil for a count, and clears what was gathered (see
+  `collect_lazy_key/2`).
+  """
+  @spec take_lazy_keys() :: %{String.t() => [any] | nil}
+  def take_lazy_keys do
+    keys = gathered_lazy_keys()
+
+    Process.delete(@lazy_keys_key)
+
+    keys
+  end
+
+  @doc """
   Returns the {user id, scope} pairs the render's permission checks asked about, and clears them.
   """
   @spec take_grant_scopes() :: MapSet.t({String.t() | nil, tuple | atom})
@@ -232,6 +282,39 @@ defmodule Hologram.Sync.Carry do
 
     scopes
   end
+
+  # The entities the given query result holds - the rows themselves and everything they embed, however
+  # deep, one reached more than once as often as it is reached. A count holds none.
+  @doc false
+  @spec entities(any) :: [struct]
+  def entities(%NotIncluded{}), do: []
+
+  def entities(nil), do: []
+
+  def entities(results) when is_list(results), do: Enum.flat_map(results, &entities/1)
+
+  def entities(%entity_type{} = entity) do
+    embedded =
+      entity_type
+      |> Entity.includable_names()
+      |> Enum.flat_map(&entities(Map.fetch!(entity, &1)))
+
+    [entity | embedded]
+  end
+
+  def entities(_count), do: []
+
+  # The ids of the rows a query's result holds at its top level, in its order: a set's rows, the
+  # one row, or none. A count holds no rows.
+  @doc false
+  @spec root_ids([struct] | struct | integer | nil) :: [any] | nil
+  def root_ids(result) when is_integer(result), do: nil
+
+  def root_ids(nil), do: []
+
+  def root_ids(results) when is_list(results), do: Enum.map(results, & &1.id)
+
+  def root_ids(%{id: id}), do: [id]
 
   # Spells the given normalized query term as text, the way the client spells its own normalized
   # term of the same query (QuerySpelling.spell in query_spelling.mjs), so an answer the server
@@ -276,26 +359,11 @@ defmodule Hologram.Sync.Carry do
     "#{inspect(module)}/#{name}/#{spell_query(term)}"
   end
 
-  defp entities(%NotIncluded{}), do: []
-
-  defp entities(nil), do: []
-
-  defp entities(results) when is_list(results), do: Enum.flat_map(results, &entities/1)
-
-  defp entities(%entity_type{} = entity) do
-    embedded =
-      entity_type
-      |> Entity.includable_names()
-      |> Enum.flat_map(&entities(Map.fetch!(entity, &1)))
-
-    [entity | embedded]
-  end
-
-  defp entities(_count), do: []
-
   defp gathered, do: Process.get(@key, %{})
 
   defp gathered_counts, do: Process.get(@counts_key, %{})
+
+  defp gathered_lazy_keys, do: Process.get(@lazy_keys_key, %{})
 
   # Ordered by id within each type, so that one render's rows are spelled the same way twice -
   # what a map hands its values over in follows the hashes of the keys.

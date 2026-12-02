@@ -1,19 +1,24 @@
 defmodule Hologram.Sync.Cursor do
   @moduledoc false
 
-  # Where a client got to in the oplog, in which log, under which rules and with which entity types
-  # synced, as a string it stores and hands back, reading only the seq at its front. The place is an
-  # entry's seq, with its transaction and the time it was written, which tell it from another entry
-  # given the same seq after the server lost the first's commit. The log id tells this log from one
-  # a dropped database was claimed again with, whose serials start over. The rules ride along
-  # because a deploy can change them without moving a row: what a client holds at a place is what
-  # those rules let it see, not what the current ones do. The types ride along for the same reason -
-  # a deploy that starts syncing a type moves no row of it, and a client filled before holds none.
-  # Opaque by convention, not by secrecy: what a place is made of can change without the protocol
-  # changing because the client interprets nothing in one but its seq, not because it could not.
-  # Nothing here hides the place or depends on its being hidden. The client reads the seq at the
-  # front to tell whether the place it stored is past the point a page's render read at (see
-  # LocalDatabase.restore), so the seq stays the first field.
+  # Where a client got to in the oplog, in which log, under which rules, with which entity types
+  # synced and after which rebuild of its local database, as a string it stores and hands back,
+  # reading only the seq at its front and the rebuild it names. The place is an entry's seq, with
+  # its transaction and the time it was written, which tell it from another entry given the same
+  # seq after the server lost the first's commit. The log id tells this log from one a dropped
+  # database was claimed again with, whose serials start over. The rules ride along because a
+  # deploy can change them without moving a row: what a client holds at a place is what those
+  # rules let it see, not what the current ones do. The types ride along for the same reason - a
+  # deploy that starts syncing a type moves no row of it, and a client filled before holds none.
+  # So does the number of the last rebuild the client did (see `Hologram.Sync.Rebuild`): starting
+  # one moves no row either. It's the last field, left out for a client that did none, so a
+  # database that never had a rebuild hands out the cursors it did before there were any. Opaque
+  # by convention, not by secrecy: what a place is made of can change without the protocol
+  # changing because the client interprets nothing in one but its seq and its rebuild, not because
+  # it could not. Nothing here hides the place or depends on its being hidden. The client reads
+  # the seq at the front to tell whether the place it stored is past the point a page's render
+  # read at, and the rebuild to tell whether the page was rendered before it (see
+  # LocalDatabase.restore), so the seq stays the first field and the rebuild the seventh.
   #
   # Decoding treats it as what it is - a string a client sends - so it is parsed rather than
   # trusted. A forged one costs nothing: replaying from the wrong place reads rows that are
@@ -40,33 +45,42 @@ defmodule Hologram.Sync.Cursor do
   Returns the cursor naming the given place (see `Hologram.DB.Oplog.place/1`) in the log with the
   given id (see `Hologram.DB.Oplog.log_id/0`), under the rules with the given policy hash
   (see `Hologram.Policy.cursor_hash/0`) - the rules the rows a client holds there were judged by -
-  and with the given types hash (see `types_hash/3`), naming the entity types sync sends and the
-  model the rows were read under. A place is only worth resuming from under the rules that decided
-  what it holds, with the types it was filled with, under the model it was filled under.
+  and with the given types hash (see `types_hash/4`), naming the entity types sync sends and the
+  model the rows were read under - and with the given number of the last rebuild the client did
+  (see `Hologram.Sync.Rebuild.seq/0`), 0 for none. A place is only worth resuming from under the
+  rules that decided what it holds, with the types it was filled with, under the model it was
+  filled under.
   """
-  @spec encode(Oplog.place(), String.t(), String.t(), String.t()) :: String.t()
-  def encode({seq, tx, inserted_at}, log_id, policy_hash, types_hash) when is_binary(log_id) do
-    "#{seq}.#{tx}.#{inserted_at}.#{log_id}.#{policy_hash}.#{types_hash}"
+  @spec encode(Oplog.place(), String.t(), String.t(), String.t(), non_neg_integer) :: String.t()
+  def encode({seq, tx, inserted_at}, log_id, policy_hash, types_hash, rebuild_seq)
+      when is_binary(log_id) do
+    cursor = "#{seq}.#{tx}.#{inserted_at}.#{log_id}.#{policy_hash}.#{types_hash}"
+
+    if rebuild_seq == 0, do: cursor, else: "#{cursor}.#{rebuild_seq}"
   end
 
   @doc """
   Returns the place the given cursor names, the id of the log it is in, the policy hash it was
-  judged under and the types hash it was filled with, or `:error` for one this build cannot read -
-  which includes a place no row of the log could carry, since the columns it would be compared
-  against have ceilings and an Elixir integer does not, and a cursor naming no log, no rules or no
-  types, as one written before cursors named them does.
+  judged under, the types hash it was filled with and the number of the last rebuild its client
+  did, 0 when it names none, or `:error` for one this build cannot read - which includes a place no
+  row of the log could carry, since the columns it would be compared against have ceilings and an
+  Elixir integer does not, and a cursor naming no log, no rules or no types, as one written before
+  cursors named them does.
   """
-  @spec decode(term) :: {:ok, Oplog.place(), String.t(), String.t(), String.t()} | :error
+  @spec decode(term) ::
+          {:ok, Oplog.place(), String.t(), String.t(), String.t(), non_neg_integer} | :error
   def decode(cursor) when is_binary(cursor) do
-    with [seq, tx, inserted_at, log_id, policy_hash, types_hash] <- String.split(cursor, "."),
+    with [seq, tx, inserted_at, log_id, policy_hash, types_hash | rest] <-
+           String.split(cursor, "."),
          {seq, ""} <- Integer.parse(seq),
          {tx, ""} <- Integer.parse(tx),
          {inserted_at, ""} <- Integer.parse(inserted_at),
          true <- in_range?(seq, @max_bigint) and in_range?(tx, @max_tx),
          true <- in_range?(inserted_at, @max_bigint),
          true <- String.match?(log_id, ~r/\A[0-9a-f]{32}\z/),
-         true <- hex?(policy_hash) and hex?(types_hash) do
-      {:ok, {seq, tx, inserted_at}, log_id, policy_hash, types_hash}
+         true <- hex?(policy_hash) and hex?(types_hash),
+         {:ok, rebuild_seq} <- decode_rebuild_seq(rest) do
+      {:ok, {seq, tx, inserted_at}, log_id, policy_hash, types_hash, rebuild_seq}
     else
       _unreadable -> :error
     end
@@ -76,10 +90,17 @@ defmodule Hologram.Sync.Cursor do
 
   @doc """
   Returns the hash a cursor names the given entity types by - the types sync sends (see
-  `Hologram.DB.QueryCache.synced_types/0`) - whether the browser checks permissions (see
+  `Hologram.DB.QueryCache.synced_types/0`) - those of them sync sends only the rows queries read
+  (see `Hologram.DB.QueryCache.lazy_types/0`), whether the browser checks permissions (see
   `Hologram.DB.QueryCache.permission_checking?/0`), and the hash of the data model the rows were
   read under (see `Hologram.Entity.Model.hash/0`), as the same short digest
   `Hologram.Policy.hash/1` is. The types' order moves nothing.
+
+  The lazy types are in it because a client filled while a type synced whole holds rows of it no
+  query of its asks for, and one filled while it synced lazily holds none of the rows the fill
+  sends now - a deploy changing a type's sync mode moves no row. A place naming other lazy types
+  sends the client everything again, like a place filled with other types. No lazy type adds
+  nothing, so a place written before types could sync lazily keeps its hash.
 
   Whether the browser checks permissions is in it because the rows a client holds carry the server's
   verdicts only when it does (see `Hologram.Sync.Frame.row_verdicts/2`): a client filled without
@@ -92,18 +113,37 @@ defmodule Hologram.Sync.Cursor do
   older model keeps across the deploy the rows it was filled with. A client of the current model
   never names a place from another: its store is one per model hash.
   """
-  @spec types_hash(list(module), boolean, String.t()) :: String.t()
-  def types_hash(entity_types, permission_checking?, model_hash) do
-    labels =
-      entity_types
-      |> Enum.map(&Codec.encode_enum_value/1)
-      |> Enum.sort()
-      |> Enum.join(",")
-
+  @spec types_hash(list(module), list(module), boolean, String.t()) :: String.t()
+  def types_hash(entity_types, lazy_types, permission_checking?, model_hash) do
+    lazy = if lazy_types == [], do: "", else: ";lazy:" <> labels(lazy_types)
     checks = if permission_checking?, do: ";checks", else: ""
 
-    CryptographicUtils.short_digest(labels <> checks <> ";" <> model_hash, 16)
+    CryptographicUtils.short_digest(
+      labels(entity_types) <> lazy <> checks <> ";" <> model_hash,
+      16
+    )
   end
+
+  defp labels(entity_types) do
+    entity_types
+    |> Enum.map(&Codec.encode_enum_value/1)
+    |> Enum.sort()
+    |> Enum.join(",")
+  end
+
+  defp decode_rebuild_seq([]), do: {:ok, 0}
+
+  defp decode_rebuild_seq([field]) do
+    with true <- String.match?(field, ~r/\A[0-9]+\z/),
+         rebuild_seq = String.to_integer(field),
+         true <- in_range?(rebuild_seq, @max_bigint) do
+      {:ok, rebuild_seq}
+    else
+      _unreadable -> :error
+    end
+  end
+
+  defp decode_rebuild_seq(_more_fields), do: :error
 
   defp in_range?(value, ceiling), do: value >= 0 and value <= ceiling
 

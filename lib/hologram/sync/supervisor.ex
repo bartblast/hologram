@@ -87,7 +87,7 @@ defmodule Hologram.Sync.Supervisor do
 
   # A server that lost commits the dispatcher read stops every session: each was dated past them,
   # and its client, back through the doors, is told to let go of what it holds when its place is
-  # gone (see `Hologram.Sync.Catchup.check/3`). Run by the dispatcher, whose instance's sessions
+  # gone (see `Hologram.Sync.Catchup.check/4`). Run by the dispatcher, whose instance's sessions
   # these are.
   defp cut_sessions_on_loss, do: Sessions.cut_all({:shutdown, :commits_lost})
 

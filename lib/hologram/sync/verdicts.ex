@@ -16,8 +16,11 @@ defmodule Hologram.Sync.Verdicts do
   # The bookkeeping is kept here, apart from the session that holds it, so what is told when can be
   # judged without a running session.
 
+  alias Hologram.DB.QueryCache
   alias Hologram.Policy
+  alias Hologram.Sync.Catchup
   alias Hologram.Sync.Frame
+  alias Hologram.Sync.Recheck
 
   @doc """
   Returns the given rows' verdicts, `{row, verdicts}`, that differ from what was told, in the order
@@ -78,6 +81,27 @@ defmodule Hologram.Sync.Verdicts do
   end
 
   @doc """
+  Returns what `stale/3` does for the given rows, all of the given entity type, with the verdicts
+  read in a recheck, a statement for many rows, rather than worked out row by row. A row the given
+  user may no longer read is left out.
+
+  For the held rows of a lazy type read again whole, which one change can have every session on the
+  node do at once (see `Hologram.Sync.Search`).
+  """
+  @spec recheck_stale(module, list(struct), %{String.t() => map}, String.t() | nil) ::
+          list({struct, map})
+  def recheck_stale(entity_type, rows, told, actor_user_id) do
+    if Policy.verdict_operations(entity_type) != [] and QueryCache.permission_checking?() do
+      rows
+      |> Enum.chunk_every(Catchup.rows_per_frame())
+      |> Enum.flat_map(&recheck_verdicts(entity_type, &1, actor_user_id))
+      |> moved(told)
+    else
+      []
+    end
+  end
+
+  @doc """
   Returns the rows among the given ones whose verdicts for the given user differ from what was
   told, each with its verdicts now, in the order given. Only rows of a type the server sends
   verdicts on are worked out (see `Hologram.Policy.verdict_operations/1`): a row of any other type
@@ -86,7 +110,7 @@ defmodule Hologram.Sync.Verdicts do
   `Hologram.Sync.Frame.row_verdicts/2`), and no rule reads any a client holds of it from an earlier
   build.
 
-  For the rows a client holds of a type read again whole - a batch's rows come with theirs worked
+  For the rows a client holds of an eager type read again whole - a batch's rows come with theirs worked
   out (see `moved/2`).
   """
   @spec stale(list(struct), %{String.t() => map}, String.t() | nil) :: list({struct, map})
@@ -95,5 +119,14 @@ defmodule Hologram.Sync.Verdicts do
     |> Enum.filter(&(Policy.verdict_operations(&1.__struct__) != []))
     |> Enum.map(&{&1, Frame.row_verdicts(actor_user_id, &1)})
     |> moved(told)
+  end
+
+  defp recheck_verdicts(entity_type, rows, actor_user_id) do
+    ids = Enum.map(rows, & &1.id)
+    %{^entity_type => rechecked} = Recheck.run(%{entity_type => ids}, [actor_user_id])
+
+    for row <- rows, {_fresh_row, _readers, verdicts} <- [rechecked[row.id]] do
+      {row, Recheck.verdicts(verdicts, actor_user_id)}
+    end
   end
 end

@@ -453,6 +453,231 @@ defmodule Hologram.Migration.Value.CheckTest do
     end
   end
 
+  describe "validate_ops!/2, a create backfill" do
+    @create_model put_in(@model.entities[MyApp.Address], %{
+                    attributes: [
+                      {:city, :string, [default: "none"]},
+                      {:label, :string, [optional: true]},
+                      {:listed, :boolean, [default: false]},
+                      {:street, :string, []}
+                    ],
+                    relationships: [
+                      {:keeper, MyApp.User, []},
+                      {:tasks, [MyApp.Task], []}
+                    ],
+                    roles: [],
+                    uniques: []
+                  })
+
+    @prefix "the backfill of :link on MyApp.Task (line 7) "
+
+    @required_pairs [street: {:name, [:title]}, keeper: {:name, [:reviewer_id]}]
+
+    defp create(pairs), do: %Value{term: {:create, pairs}}
+
+    defp create_op(pairs, opts \\ []) do
+      add_relationship(MyApp.Address, Keyword.put(opts, :backfill, create(pairs)))
+    end
+
+    defp create_refusal(op, model \\ @create_model) do
+      error = assert_raise Hologram.CompileError, fn -> validate_ops!([op], model) end
+
+      error.message
+    end
+
+    test "takes one giving every required member with no default" do
+      assert validate_ops!([create_op(@required_pairs)], @create_model) == :ok
+    end
+
+    test "takes one on an optional to-one" do
+      op = create_op(@required_pairs, optional: true)
+
+      assert validate_ops!([op], @create_model) == :ok
+    end
+
+    test "takes optional members and ones with a default" do
+      pairs = [{:label, {:name, [:code]}}, {:city, {:value, "Oslo"}} | @required_pairs]
+
+      assert validate_ops!([create_op(pairs)], @create_model) == :ok
+    end
+
+    test "takes one on a to-one turning required" do
+      model =
+        update_in(
+          @create_model.entities[MyApp.Task].relationships,
+          &[{:address, MyApp.Address, [optional: true]} | &1]
+        )
+
+      op =
+        change(:change_relationship, :address, optional: false, backfill: create(@required_pairs))
+
+      assert validate_ops!([op], model) == :ok
+    end
+
+    test "takes a target an op above creates" do
+      ops = [
+        %{op: :create_entity, entity: MyApp.Place, line: 5},
+        %{
+          op: :add_attribute,
+          entity: MyApp.Place,
+          name: :name,
+          type: :string,
+          opts: [],
+          line: 6
+        },
+        add_relationship(MyApp.Place, backfill: create(name: {:name, [:title]}))
+      ]
+
+      assert validate_ops!(ops, @model) == :ok
+    end
+
+    test "refuses one on an attribute" do
+      assert create_refusal(add_attribute(:string, backfill: create(street: {:name, [:title]}))) ==
+               "the backfill of :value on MyApp.Task (line 7) creates rows to point at, and an " <>
+                 "attribute holds no reference - add a to-one"
+    end
+
+    test "refuses one on a to-many" do
+      op = add_relationship([MyApp.Address], backfill: create(@required_pairs))
+
+      assert create_refusal(op) =~ @prefix <> "fills a to-many relationship"
+    end
+
+    test "refuses one of the op's own type" do
+      op = add_relationship(MyApp.Task, backfill: create(title: {:name, [:title]}))
+
+      assert create_refusal(op) =~
+               @prefix <> "creates rows of MyApp.Task from its own rows"
+    end
+
+    test "refuses a target a later op creates" do
+      ops = [
+        add_relationship(MyApp.Place, backfill: create(name: {:name, [:title]})),
+        %{op: :create_entity, entity: MyApp.Place, line: 8}
+      ]
+
+      error = assert_raise Hologram.CompileError, fn -> validate_ops!(ops, @model) end
+
+      assert error.message =~
+               @prefix <> "creates rows of MyApp.Place, which the model doesn't hold"
+    end
+
+    test "refuses an unknown key, naming the target's members" do
+      assert create_refusal(create_op([{:nope, {:value, 1}} | @required_pairs])) ==
+               @prefix <>
+                 "gives nope: in its create, which MyApp.Address can't be given at this op - " <>
+                 "it takes: city, keeper, label, listed, street"
+    end
+
+    test "refuses a to-one's column" do
+      assert create_refusal(create_op([{:keeper_id, {:name, [:reviewer_id]}} | @required_pairs])) =~
+               "gives keeper_id: in its create, which MyApp.Address can't be given"
+    end
+
+    test "refuses a system attribute" do
+      assert create_refusal(create_op([{:id, {:name, [:id]}} | @required_pairs])) =~
+               "gives id: in its create, which MyApp.Address can't be given"
+    end
+
+    test "refuses a to-many key" do
+      assert create_refusal(create_op([{:tasks, {:name, [:id]}} | @required_pairs])) =~
+               @prefix <> "gives tasks: in its create, a to-many of MyApp.Address"
+    end
+
+    test "refuses a key that is both a field and a relationship" do
+      model =
+        update_in(
+          @create_model.entities[MyApp.Address].attributes,
+          &[{:keeper, :string, [optional: true]} | &1]
+        )
+
+      assert create_refusal(create_op(@required_pairs), model) =~
+               "gives keeper: in its create, which is both a relationship and a field"
+    end
+
+    test "refuses to leave out required members with no default" do
+      assert create_refusal(create_op(label: {:name, [:code]})) ==
+               @prefix <>
+                 "creates rows of MyApp.Address without keeper:, street: - give every required " <>
+                 "to-one, and every required field that declares no default"
+    end
+
+    test "refuses to leave out a required to-one whose op states a default" do
+      model =
+        put_in(@create_model.entities[MyApp.Address].relationships, [
+          {:keeper, MyApp.User, [default: @id]}
+        ])
+
+      assert create_refusal(create_op(street: {:name, [:title]}), model) =~
+               @prefix <> "creates rows of MyApp.Address without keeper: -"
+    end
+
+    test "refuses a value of another type than its member's" do
+      pairs = Keyword.put(@required_pairs, :street, {:name, [:rank]})
+
+      assert create_refusal(create_op(pairs)) =~
+               "(line 7), in street: of its create, gives a value of type :integer"
+    end
+
+    test "refuses a rule the type of a given member can't take" do
+      model =
+        put_in(@create_model.entities[MyApp.Address].attributes, [
+          {:street, :string, [max: 3]}
+        ])
+
+      assert create_refusal(create_op(@required_pairs), model) ==
+               @prefix <>
+                 "fills the attribute :street of the created rows, declaring max: 3, which a " <>
+                 ":string attribute can't take"
+    end
+
+    test "refuses a rule the type of a defaulted member can't take" do
+      model =
+        update_in(
+          @create_model.entities[MyApp.Address].attributes,
+          &[{:floor, :integer, [default: 1, max_length: 3]} | &1]
+        )
+
+      assert create_refusal(create_op(@required_pairs), model) =~
+               "fills the attribute :floor of the created rows, declaring max_length: 3"
+    end
+
+    test "leaves the rules of a member it writes nothing to alone" do
+      model =
+        update_in(
+          @create_model.entities[MyApp.Address].attributes,
+          &[{:floor, :integer, [max_length: 3, optional: true]} | &1]
+        )
+
+      assert validate_ops!([create_op(@required_pairs)], model) == :ok
+    end
+  end
+
+  describe "validate_enum_uses!/2, the rows of a create backfill" do
+    @create_rows %{
+      op: :create_rows,
+      entity: MyApp.Task,
+      enum_uses: [{"address_kind", "fresh"}],
+      line: 7,
+      member: :link,
+      nulls_only: false
+    }
+
+    test "refuses a value an earlier op adds to its type" do
+      add = %{op: :add_enum_value, enum_type: "address_kind", value: "fresh"}
+
+      assert_raise Hologram.CompileError,
+                   ~r/backfill of :link on MyApp.Task \(line 7\) uses the enum value "fresh"/,
+                   fn -> validate_enum_uses!([add, @create_rows], false) end
+    end
+
+    test "passes a value its type had" do
+      add = %{op: :add_enum_value, enum_type: "address_kind", value: "other"}
+
+      assert validate_enum_uses!([add, @create_rows], false) == :ok
+    end
+  end
+
   describe "validate_ops!/2, a constant on a relationship" do
     test "takes an id" do
       op = add_relationship(MyApp.User, optional: true, backfill: @id)
@@ -916,6 +1141,57 @@ defmodule Hologram.Migration.Value.CheckTest do
   end
 
   describe "put_byte_bounds/2" do
+    # A type born in the file with a unique name, the given ops, then a fill of the name, which a
+    # later op casts, so only an index standing while it fills bounds it. The other given ops go
+    # between the fill and the cast.
+    defp born_ops(ops_between, ops_below_fill \\ []) do
+      List.flatten([
+        %{op: :create_entity, entity: MyApp.Place, line: 1},
+        %{
+          op: :add_attribute,
+          entity: MyApp.Place,
+          name: :name,
+          type: :string,
+          opts: [optional: true, unique: true],
+          line: 2
+        },
+        %{
+          op: :add_attribute,
+          entity: MyApp.Place,
+          name: :code,
+          type: :string,
+          opts: [optional: true],
+          line: 3
+        },
+        ops_between,
+        change_place(:name, optional: false, backfill: %Value{term: {:name, [:code]}}),
+        ops_below_fill,
+        change_place(:name, type: :integer)
+      ])
+    end
+
+    defp change_place(name, changes) do
+      %{op: :change_attribute, entity: MyApp.Place, name: name, changes: changes, line: 8}
+    end
+
+    defp create_place do
+      add_relationship(MyApp.Place, optional: true, backfill: create(name: {:name, [:title]}))
+    end
+
+    defp created_bounds(ops) do
+      ops
+      |> put_byte_bounds(@model)
+      |> Enum.find(&(&1.op == :add_relationship))
+      |> Map.fetch!(:created_max_bytes)
+    end
+
+    defp fill_bound(ops) do
+      ops
+      |> put_byte_bounds(@model)
+      |> Enum.find(&Map.has_key?(&1, :max_bytes))
+      |> Map.fetch!(:max_bytes)
+    end
+
     test "bounds a computed fill by a unique index a later op adds" do
       ops = [
         add_attribute(:string, optional: true, backfill: %Value{term: {:name, [:code]}}),
@@ -923,6 +1199,196 @@ defmodule Hologram.Migration.Value.CheckTest do
       ]
 
       assert [%{max_bytes: 2692}, _unique] = put_byte_bounds(ops, @model)
+    end
+
+    test "bounds a create backfill by a key a born target has above it" do
+      assert created_bounds(born_ops([create_place()])) == %{name: 2692}
+    end
+
+    test "bounds a fill below a create backfill by a key the born target has above it" do
+      assert fill_bound(born_ops([create_place()])) == 2692
+    end
+
+    # An applied file whose fill ran over no rows must stay accepted.
+    test "doesn't bound a fill on a table born in the file with no create backfill into it" do
+      assert fill_bound(born_ops([])) == nil
+    end
+
+    test "doesn't bound a fill on a table born in the file above a create backfill into it" do
+      assert fill_bound(born_ops([], [create_place()])) == nil
+    end
+
+    test "doesn't bound by a key a born target gets and drops below a create backfill" do
+      ops = [
+        change_place(:name, unique: false),
+        create_place(),
+        change_place(:name, unique: true),
+        change_place(:name, unique: false)
+      ]
+
+      assert created_bounds(born_ops(ops)) == %{}
+      assert fill_bound(born_ops(ops)) == nil
+    end
+
+    test "doesn't bound by a key a born target gets below a create backfill and drops in a later chunk" do
+      ops = [
+        change_place(:name, unique: false),
+        create_place(),
+        change_place(:name, unique: true),
+        %{op: :rename_attribute, entity: MyApp.Task, from: :title, to: :heading, line: 8},
+        change_place(:name, unique: false)
+      ]
+
+      assert created_bounds(born_ops(ops)) == %{}
+      assert fill_bound(born_ops(ops)) == nil
+    end
+
+    test "doesn't count a key a born target gets between two create backfills into it as standing" do
+      ops = [
+        change_place(:name, unique: false),
+        create_place(),
+        change_place(:name, unique: true),
+        %{create_place() | name: :other}
+      ]
+
+      assert %{created_max_bytes: other_bounds} =
+               ops
+               |> born_ops()
+               |> put_byte_bounds(@model)
+               |> Enum.find(&(&1.op == :add_relationship and &1.name == :other))
+
+      assert other_bounds == %{}
+      assert fill_bound(born_ops(ops)) == nil
+    end
+
+    test "bounds by a key a born target gets below a create backfill and keeps" do
+      ops = [
+        change_place(:name, unique: false),
+        create_place(),
+        change_place(:name, unique: true)
+      ]
+
+      # Without the cast, which would convert what the file writes.
+      kept =
+        ops
+        |> born_ops()
+        |> Enum.drop(-1)
+
+      assert created_bounds(kept) == %{name: 2692}
+      assert fill_bound(kept) == 2692
+    end
+
+    test "bounds by a composite key a born target has above a create backfill" do
+      ops = [
+        change_place(:name, unique: false),
+        %{
+          op: :add_attribute,
+          entity: MyApp.Place,
+          name: :zip,
+          type: :string,
+          opts: [optional: true],
+          line: 3
+        },
+        %{op: :add_unique, entity: MyApp.Place, fields: [:zip, :name], line: 4},
+        create_place()
+      ]
+
+      assert created_bounds(born_ops(ops)) == %{name: 1335, zip: 1335}
+    end
+
+    test "counts a key a born target has above a create backfill on a to-one turning required" do
+      ops = [
+        add_relationship(MyApp.Place, optional: true),
+        change(:change_relationship, :link,
+          optional: false,
+          backfill: create(name: {:name, [:title]})
+        )
+      ]
+
+      assert fill_bound(born_ops(ops)) == 2692
+    end
+
+    test "doesn't count a key a target standing before the file gets above a create backfill" do
+      model =
+        put_in(@model.entities[MyApp.Place], %{
+          attributes: [{:name, :string, [optional: true]}],
+          relationships: [],
+          roles: [],
+          uniques: []
+        })
+
+      ops = [
+        change_place(:name, unique: true),
+        create_place(),
+        change_place(:name, type: :integer)
+      ]
+
+      assert [_unique, %{created_max_bytes: bounds}, _cast] = put_byte_bounds(ops, model)
+      assert bounds == %{}
+    end
+
+    test "forgets the rows of a born target deleted and created again" do
+      ops = [
+        create_place(),
+        %{op: :delete_relationship, entity: MyApp.Task, name: :link, line: 4},
+        %{op: :delete_entity, entity: MyApp.Place, line: 5}
+      ]
+
+      [create_entity, name | _fill] = born_ops([])
+
+      assert fill_bound([create_entity, name | ops] ++ born_ops([])) == nil
+    end
+
+    test "follows the keys of a born target as it is renamed below a create backfill" do
+      [create_entity, name | below] = born_ops([])
+
+      above = [
+        %{create_entity | entity: MyApp.Spot},
+        %{name | entity: MyApp.Spot},
+        add_relationship(MyApp.Spot, optional: true, backfill: create(name: {:name, [:title]})),
+        %{op: :rename_entity, from: MyApp.Spot, to: MyApp.Place, line: 6}
+      ]
+
+      assert fill_bound(above ++ below) == 2692
+    end
+
+    test "bounds the target's unique attributes for a create backfill" do
+      model =
+        put_in(@model.entities[MyApp.Address], %{
+          attributes: [{:label, :string, [optional: true]}, {:street, :string, [unique: true]}],
+          relationships: [],
+          roles: [],
+          uniques: []
+        })
+
+      op = add_relationship(MyApp.Address, backfill: create(street: {:name, [:title]}))
+
+      assert [%{created_max_bytes: %{street: 2692}} = bounded] = put_byte_bounds([op], model)
+      assert Map.keys(bounded.created_max_bytes) == [:street]
+      refute Map.has_key?(bounded, :max_bytes)
+    end
+
+    test "bounds a create backfill by an index a later op adds on the target" do
+      model =
+        put_in(@model.entities[MyApp.Address], %{
+          attributes: [{:street, :string, []}],
+          relationships: [],
+          roles: [],
+          uniques: []
+        })
+
+      ops = [
+        add_relationship(MyApp.Address, backfill: create(street: {:name, [:title]})),
+        %{
+          op: :change_attribute,
+          entity: MyApp.Address,
+          name: :street,
+          changes: [unique: true],
+          line: 8
+        }
+      ]
+
+      assert [%{created_max_bytes: %{street: 2692}}, _unique] = put_byte_bounds(ops, model)
     end
 
     test "doesn't bound a computed fill by an index the file adds before a later op converts it" do

@@ -17,10 +17,10 @@ defmodule Hologram.Migration.Value.FillCheck do
 
   @rule_keys [:format, :in, :length, :max, :max_length, :min, :min_length]
 
-  # The rows a fill of NULLs writes, kept apart since once it has run nothing else tells them from
-  # the rows that already held a value. Named in pg_temp, since a search path listing pg_temp
-  # after another schema would let a table of that name there take the writes, the read and the
-  # drop.
+  # The rows a fill of NULLs writes or a create backfill makes, kept apart since once it has run
+  # nothing else tells them from the rows that already held a value. Named in pg_temp, since a
+  # search path listing pg_temp after another schema would let a table of that name there take the
+  # writes, the read and the drop.
   @filled_ids ~s(pg_temp."$fill_ids")
 
   @doc """
@@ -49,10 +49,11 @@ defmodule Hologram.Migration.Value.FillCheck do
   def check_bytes!(_op), do: :ok
 
   @doc """
-  Validates the values the given `fill_column` op left in its column, in pages of the given size,
-  and returns :ok. A fill of NULLs reads only the rows fill_nulls!/1 kept. The options are
-  `:page_size` and `:on_page`, a function each page's rows go to as [id, value] lists. With no
-  function, a member declaring no rule and no byte bound isn't read back.
+  Validates the values the given `fill_column` op, or column of a `create_rows` op, left in its
+  column, in pages of the given size, and returns :ok. One with `nulls_only: true` has only the
+  rows whose ids are kept read. The options are `:page_size` and `:on_page`, a function each page's
+  rows go to as [id, value] lists. With no function, a member declaring no rule and no byte bound
+  isn't read back.
 
   Raises naming each broken rule and how many rows break it.
   """
@@ -74,23 +75,34 @@ defmodule Hologram.Migration.Value.FillCheck do
   end
 
   @doc """
-  Creates the temporary table a fill of NULLs keeps the ids it writes in, for the current
-  transaction at most, and returns :ok.
+  Creates the temporary table the ids of the rows check!/2 reads back with `nulls_only` are kept
+  in, for the current transaction at most, and returns :ok.
 
   Raises naming the grant when the role may not create temporary tables.
   """
   @spec create_filled_ids!() :: :ok
   def create_filled_ids! do
-    statement = ~s|CREATE TEMP TABLE #{@filled_ids} (id uuid PRIMARY KEY) ON COMMIT DROP|
+    create_temp_table!(
+      ~s|CREATE TEMP TABLE #{@filled_ids} (id uuid PRIMARY KEY) ON COMMIT DROP|,
+      "a backfill filling the rows holding nil"
+    )
+  end
 
+  @doc """
+  Creates a temporary table with the given statement, and returns :ok.
+
+  Raises naming the grant when the role may not create temporary tables, after the given words for
+  what needs one.
+  """
+  @spec create_temp_table!(String.t(), String.t()) :: :ok
+  def create_temp_table!(statement, needed_by) do
     case Connection.query(statement) do
       {:ok, _result} ->
         :ok
 
       {:error, %{postgres: %{code: :insufficient_privilege}}} ->
-        raise "a backfill filling the rows holding nil needs a temporary table, which this " <>
-                "database role may not create - run GRANT TEMPORARY ON DATABASE <database> TO " <>
-                "<role>"
+        raise "#{needed_by} needs a temporary table, which this database " <>
+                "role may not create - run GRANT TEMPORARY ON DATABASE <database> TO <role>"
 
       {:error, error} ->
         raise error
@@ -98,7 +110,7 @@ defmodule Hologram.Migration.Value.FillCheck do
   end
 
   @doc """
-  Drops the ids fill_nulls!/1 kept, so another fill of the same file can keep its own.
+  Drops the ids kept, so another op of the same file can keep its own.
   """
   @spec drop_filled_ids!() :: :ok
   def drop_filled_ids! do
@@ -110,8 +122,8 @@ defmodule Hologram.Migration.Value.FillCheck do
   @doc """
   Fills the rows holding NULL in the given `fill_column` op's column with its expression, keeping
   their ids until drop_filled_ids!/0, for the current transaction at most. One statement does both,
-  so a row committed while it starts can't be filled without being kept. It isn't paged, since a
-  term reading the filled column through a self-reference would see earlier pages.
+  since nothing tells a filled row from the others afterwards. It isn't paged, since a term reading
+  the filled column through a self-reference would see earlier pages.
 
   Raises naming the grant when the role may not create temporary tables.
   """
@@ -131,7 +143,7 @@ defmodule Hologram.Migration.Value.FillCheck do
   end
 
   @doc """
-  Keeps the given ids among the rows a fill of NULLs wrote, and returns :ok.
+  Keeps the given ids among the rows check!/2 reads back, and returns :ok.
   """
   @spec keep_filled_ids!(list(String.t())) :: :ok
   def keep_filled_ids!(ids) do
@@ -140,6 +152,17 @@ defmodule Hologram.Migration.Value.FillCheck do
         ~s|INSERT INTO #{@filled_ids} SELECT unnest($1::uuid[])|,
         [Enum.map(ids, &Codec.encode(&1, :id))]
       )
+
+    :ok
+  end
+
+  @doc """
+  Keeps the ids the given query gives among the rows check!/2 reads back, and returns :ok.
+  """
+  @spec keep_filled_ids_of!(String.t()) :: :ok
+  # sobelow_skip ["SQL.Query"]
+  def keep_filled_ids_of!(query) do
+    {:ok, _result} = Connection.query("INSERT INTO #{@filled_ids} #{query}")
 
     :ok
   end
@@ -156,6 +179,24 @@ defmodule Hologram.Migration.Value.FillCheck do
       {:error, %{postgres: %{code: :foreign_key_violation} = error}} -> raise_missing!(op, error)
       {:error, error} -> raise error
     end
+  end
+
+  @doc """
+  Raises naming each of the given rules the given op's fill breaks and how many rows break it.
+  """
+  @spec raise_broken!(%{atom => any}, %{any => pos_integer}) :: no_return
+  def raise_broken!(op, broken) do
+    rules =
+      broken
+      |> Enum.map(fn {reason, count} ->
+        "#{Check.requirement_description(reason)} (#{pluralize_rows(count)})"
+      end)
+      |> Enum.sort()
+      |> Enum.join(", ")
+
+    raise ~s(the backfill of column "#{op.column}" on table "#{op.table}" writes values ) <>
+            "breaking the attribute's declared rules: #{rules} - change the expression or " <>
+            "the rule"
   end
 
   defp byte_reasons(value, max_bytes)
@@ -182,21 +223,6 @@ defmodule Hologram.Migration.Value.FillCheck do
   defp pluralize_rows(1), do: "1 row"
 
   defp pluralize_rows(count), do: "#{count} rows"
-
-  @spec raise_broken!(%{atom => any}, %{any => pos_integer}) :: no_return
-  defp raise_broken!(op, broken) do
-    rules =
-      broken
-      |> Enum.map(fn {reason, count} ->
-        "#{Check.requirement_description(reason)} (#{pluralize_rows(count)})"
-      end)
-      |> Enum.sort()
-      |> Enum.join(", ")
-
-    raise ~s(the backfill of column "#{op.column}" on table "#{op.table}" writes values ) <>
-            "breaking the attribute's declared rules: #{rules} - change the expression or " <>
-            "the rule"
-  end
 
   @spec raise_missing!(%{atom => any}, %{atom => any}) :: no_return
   defp raise_missing!(op, error) do

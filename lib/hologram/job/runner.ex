@@ -90,21 +90,31 @@ defmodule Hologram.Job.Runner do
   end
 
   @doc """
-  Calls the given job's run/1 with it, as whoever created it: as the recorded user, raw with no
-  session for a job marked run_as_server, and otherwise as an anonymous session, so a job with
-  neither mark is judged by the rules rather than trusted.
+  Calls the given job's run/1 with it, as whoever its actor_kind says: as the recorded user for
+  :user, as an anonymous session for :visitor, and raw with no session for :server. A kind and an
+  actor_id that disagree fail the attempt without calling run/1, since either could be the wrong one.
 
   Returns `:done` when run/1 answered `:ok` or `{:ok, value}` - the value is not kept, since what a
   job did is in the rows it wrote - or `{:failed, text}` for `{:error, reason}`, for a raise, throw
-  or exit, and for any other return, each with the text that goes on the row.
+  or exit, for any other return, and for a kind and an actor_id that disagree, each with the text that
+  goes on the row.
   """
   @spec invoke(struct) :: :done | {:failed, String.t()}
-  def invoke(%{actor_id: nil, run_as_server: true} = job) do
+  def invoke(%{actor_kind: :user, actor_id: actor_id} = job) when actor_id != nil do
+    Context.with_actor(actor_id, fn -> attempt(job) end)
+  end
+
+  def invoke(%{actor_kind: :visitor, actor_id: nil} = job) do
+    Context.with_actor(nil, fn -> attempt(job) end)
+  end
+
+  def invoke(%{actor_kind: :server, actor_id: nil} = job) do
     Context.without_session(fn -> attempt(job) end)
   end
 
-  def invoke(job) do
-    Context.with_actor(job.actor_id, fn -> attempt(job) end)
+  def invoke(%{actor_kind: actor_kind, actor_id: actor_id}) do
+    {:failed,
+     "run/1 was not called, because the job's actor_kind #{inspect(actor_kind)} and actor_id #{inspect(actor_id)} disagree on who it runs as"}
   end
 
   @doc """

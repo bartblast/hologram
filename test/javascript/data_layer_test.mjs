@@ -20,9 +20,11 @@ import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
 import Deltas from "../../assets/js/deltas.mjs";
+import Deserializer from "../../assets/js/deserializer.mjs";
 import Durability from "../../assets/js/durability.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
+import LazyQueries from "../../assets/js/lazy_queries.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import ManuallyPortedElixirHologramAuth from "../../assets/js/elixir/hologram/auth.mjs";
 import ManuallyPortedElixirHologramDB from "../../assets/js/elixir/hologram/db.mjs";
@@ -30,8 +32,10 @@ import ManuallyPortedElixirHologramEntity from "../../assets/js/elixir/hologram/
 import ManuallyPortedElixirHologramJob from "../../assets/js/elixir/hologram/job.mjs";
 import ManuallyPortedElixirHologramQueryStage from "../../assets/js/elixir/hologram/query/stage.mjs";
 import Model from "../../assets/js/model.mjs";
+import OldDatabases from "../../assets/js/old_databases.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import QueryCheck from "../../assets/js/query_check.mjs";
+import QueryKernel from "../../assets/js/query_kernel.mjs";
 import QuerySpelling from "../../assets/js/query_spelling.mjs";
 import ReloadNotice from "../../assets/js/reload_notice.mjs";
 import Replica from "../../assets/js/replica.mjs";
@@ -104,11 +108,12 @@ describe("DataLayer", () => {
 
       assert.deepStrictEqual(
         DataLayer.answerDerivedQuery(
+          null,
           "MyApp.Tasks",
           Type.atom("total"),
           [],
           term,
-        ),
+        ).value,
         Type.integer(2),
       );
     });
@@ -126,11 +131,12 @@ describe("DataLayer", () => {
 
       assert.deepStrictEqual(
         DataLayer.answerDerivedQuery(
+          null,
           "MyApp.Tasks",
           Type.atom("total"),
           [],
           term,
-        ),
+        ).value,
         Type.integer(42),
       );
     });
@@ -140,16 +146,17 @@ describe("DataLayer", () => {
     describe("after another page's mount data", () => {
       const answerTotal = (term) =>
         DataLayer.answerDerivedQuery(
+          null,
           "MyApp.Tasks",
           Type.atom("total"),
           [],
           term,
-        );
+        ).value;
 
       const visitPages = (term) => {
         const key = `MyApp.Tasks/total/${QuerySpelling.spell(term)}`;
 
-        sinon.stub(Deltas, "apply");
+        sinon.stub(Deltas, "apply").returns(new Set());
 
         DataLayer.ingestMountData({
           actorUserId: null,
@@ -225,11 +232,12 @@ describe("DataLayer", () => {
 
     it("answers rows from the local database, boxed for the template", () => {
       const result = DataLayer.answerDerivedQuery(
+        null,
         "MyApp.Listing",
         Type.atom("tasks"),
         [],
         sortedByTitle(),
-      );
+      ).value;
 
       assert.deepStrictEqual(boxedTasks(result), allTasks());
     });
@@ -241,11 +249,12 @@ describe("DataLayer", () => {
       LocalDatabase.markAllSynced();
 
       const result = DataLayer.answerDerivedQuery(
+        null,
         "MyApp.Complete",
         Type.atom("count"),
         [],
         notDoneCount(),
-      );
+      ).value;
 
       assert.deepStrictEqual(result, Type.integer(1));
     });
@@ -256,6 +265,7 @@ describe("DataLayer", () => {
       const spell = sinon.spy(QuerySpelling, "spell");
 
       DataLayer.answerDerivedQuery(
+        null,
         "MyApp.Complete",
         Type.atom("count"),
         [],
@@ -272,60 +282,121 @@ describe("DataLayer", () => {
       };
     };
 
-    // Whichever page the component is on, and whether or not the stream connected on it: a type's
-    // marker is a claim about the rows the client holds.
-    it("counts locally once every type the count reads is complete", () => {
-      countReading("MyApp.NavigatedTo", [TASK, "MyApp.Project"]);
-      LocalDatabase.syncCounts = {
-        [carriedKey("MyApp.NavigatedTo", "count", notDoneCount())]: 42,
+    describe("of rows filtered through a relationship", () => {
+      const PROJECT = "MyApp.Project";
+
+      const inProjectCount = () => ({
+        ...notDoneCount(),
+        filter: [[["project", "id"], "==", "p1"]],
+      });
+
+      const answerCount = (module = "MyApp.NavigatedTo") =>
+        DataLayer.answerDerivedQuery(
+          null,
+          module,
+          Type.atom("count"),
+          [],
+          inProjectCount(),
+        ).value;
+
+      const carryCount = (module) => {
+        const key = carriedKey(module, "count", inProjectCount());
+
+        LocalDatabase.syncCountTypes = {[key]: [TASK, PROJECT]};
+        LocalDatabase.syncCounts = {[key]: 42};
       };
-      LocalDatabase.markTypesSynced([TASK, "MyApp.Project"]);
 
-      const result = DataLayer.answerDerivedQuery(
-        "MyApp.NavigatedTo",
-        Type.atom("count"),
-        [],
-        notDoneCount(),
-      );
+      beforeEach(() => {
+        const model = globalThis.Hologram.sync.model;
 
-      assert.deepStrictEqual(result, Type.integer(1));
-    });
+        model[PROJECT] = {
+          attributes: {id: "id"},
+          relationships: {},
+          serverOnly: [],
+        };
 
-    it("keeps carrying while a type the count reads is not complete", () => {
-      countReading("MyApp.NavigatedTo", [TASK, "MyApp.Project"]);
-      LocalDatabase.syncCounts = {
-        [carriedKey("MyApp.NavigatedTo", "count", notDoneCount())]: 42,
-      };
-      LocalDatabase.markTypesSynced([TASK]);
+        model[TASK].relationships = {
+          project: {toMany: false, type: PROJECT},
+        };
 
-      const result = DataLayer.answerDerivedQuery(
-        "MyApp.NavigatedTo",
-        Type.atom("count"),
-        [],
-        notDoneCount(),
-      );
+        Model.reset();
 
-      assert.deepStrictEqual(result, Type.integer(42));
-    });
+        LocalDatabase.putRow(PROJECT, {id: "p1"});
+        LocalDatabase.putRow(TASK, {
+          ...LocalDatabase.baseRow(TASK, "t1"),
+          project_id: "p1",
+        });
 
-    // A tab that took over the stream greets with the page it is on, which may not be the page the
-    // completeness it holds was told for (#1582). A type's marker is the same claim on every page,
-    // so the count waits for the types it reads, whatever page the stream was greeted with.
-    it("keeps carrying on a page reached by a tab that took over while a type the count reads is not complete", () => {
-      countReading("MyApp.TakenOverPage", ["MyApp.Project"]);
-      LocalDatabase.syncCounts = {
-        [carriedKey("MyApp.TakenOverPage", "count", notDoneCount())]: 42,
-      };
-      LocalDatabase.markTypesSynced([TASK]);
+        carryCount("MyApp.NavigatedTo");
+      });
 
-      const result = DataLayer.answerDerivedQuery(
-        "MyApp.TakenOverPage",
-        Type.atom("count"),
-        [],
-        notDoneCount(),
-      );
+      afterEach(() => {
+        Model.reset();
+      });
 
-      assert.deepStrictEqual(result, Type.integer(42));
+      // Whichever page the component is on, and whether or not the stream connected on it: a
+      // type's marker is a claim about the rows the client holds.
+      it("counts locally once every type the count reads is complete", () => {
+        LocalDatabase.markTypesSynced([TASK, PROJECT]);
+
+        assert.deepStrictEqual(answerCount(), Type.integer(1));
+      });
+
+      it("keeps carrying while a type the count reads is not complete", () => {
+        LocalDatabase.markTypesSynced([TASK]);
+
+        assert.deepStrictEqual(answerCount(), Type.integer(42));
+      });
+
+      // A tab that took over the stream greets with the page it is on, which may not be the page the
+      // completeness it holds was told for (#1582). A type's marker is the same claim on every page,
+      // so the count waits for the types it reads, whatever page the stream was greeted with.
+      it("keeps carrying on a page reached by a tab that took over until every type the count reads is complete", () => {
+        carryCount("MyApp.TakenOverPage");
+        LocalDatabase.markTypesSynced([TASK]);
+
+        assert.deepStrictEqual(
+          answerCount("MyApp.TakenOverPage"),
+          Type.integer(42),
+        );
+
+        LocalDatabase.markTypesSynced([PROJECT]);
+
+        assert.deepStrictEqual(
+          answerCount("MyApp.TakenOverPage"),
+          Type.integer(1),
+        );
+      });
+
+      // The types travel per query, not per field: one instance's types being complete says nothing
+      // about another's.
+      it("waits for the types the query it ran reads, apart from another instance's", () => {
+        const synced = carriedKey("MyApp.TwoReads", "count", doneCount(true));
+        const filling = carriedKey("MyApp.TwoReads", "count", inProjectCount());
+
+        LocalDatabase.syncCounts = {[filling]: 42, [synced]: 7};
+        LocalDatabase.syncCountTypes = {
+          [filling]: [TASK, PROJECT],
+          [synced]: [TASK],
+        };
+        LocalDatabase.markTypesSynced([TASK]);
+
+        const answer = (isDone, term) =>
+          DataLayer.answerDerivedQuery(
+            null,
+            "MyApp.TwoReads",
+            Type.atom("count"),
+            [Type.boolean(isDone)],
+            term,
+          ).value;
+
+        assert.deepStrictEqual(answer(true, doneCount(true)), Type.integer(1));
+
+        assert.deepStrictEqual(
+          answer(false, inProjectCount()),
+          Type.integer(42),
+        );
+      });
     });
 
     // A count carried with no types can only count on the whole pot.
@@ -336,11 +407,12 @@ describe("DataLayer", () => {
       LocalDatabase.markTypesSynced([TASK]);
 
       const result = DataLayer.answerDerivedQuery(
+        null,
         "MyApp.Unlisted",
         Type.atom("count"),
         [],
         notDoneCount(),
-      );
+      ).value;
 
       assert.deepStrictEqual(result, Type.integer(42));
     });
@@ -354,38 +426,78 @@ describe("DataLayer", () => {
       };
 
       const result = DataLayer.answerDerivedQuery(
+        null,
         "MyApp.TwoInstances",
         Type.atom("count"),
         [Type.boolean(true)],
         doneCount(true),
-      );
+      ).value;
 
       assert.deepStrictEqual(result, Type.integer(7));
     });
 
-    // The types travel per query, not per field: one instance's types being complete says nothing
-    // about another's.
-    it("waits for the types the query it ran reads, apart from another instance's", () => {
-      const synced = carriedKey("MyApp.TwoReads", "count", doneCount(true));
-      const filling = carriedKey("MyApp.TwoReads", "count", doneCount(false));
+    // The client holds only the rows of a lazy type its queries loaded, so no marker makes a count
+    // over one local.
+    describe("a count reading a lazy type", () => {
+      beforeEach(() => {
+        globalThis.Hologram.sync.lazyTypes = [TASK];
+      });
 
-      LocalDatabase.syncCounts = {[filling]: 42, [synced]: 7};
-      LocalDatabase.syncCountTypes = {
-        [filling]: ["MyApp.Project"],
-        [synced]: [TASK],
-      };
-      LocalDatabase.markTypesSynced([TASK]);
+      it("keeps carrying once the whole pot is complete", () => {
+        countReading("MyApp.Lazy", [TASK]);
+        LocalDatabase.syncCounts = {
+          [carriedKey("MyApp.Lazy", "count", notDoneCount())]: 42,
+        };
+        LocalDatabase.markAllSynced();
 
-      const answer = (done) =>
-        DataLayer.answerDerivedQuery(
-          "MyApp.TwoReads",
+        const result = DataLayer.answerDerivedQuery(
+          null,
+          "MyApp.Lazy",
           Type.atom("count"),
-          [Type.boolean(done)],
-          doneCount(done),
-        );
+          [],
+          notDoneCount(),
+        ).value;
 
-      assert.deepStrictEqual(answer(true), Type.integer(1));
-      assert.deepStrictEqual(answer(false), Type.integer(42));
+        assert.deepStrictEqual(result, Type.integer(42));
+      });
+
+      it("keeps carrying once its types are marked", () => {
+        countReading("MyApp.Lazy", [TASK]);
+        LocalDatabase.syncCounts = {
+          [carriedKey("MyApp.Lazy", "count", notDoneCount())]: 42,
+        };
+        LocalDatabase.markTypesSynced([TASK]);
+
+        const result = DataLayer.answerDerivedQuery(
+          null,
+          "MyApp.Lazy",
+          Type.atom("count"),
+          [],
+          notDoneCount(),
+        ).value;
+
+        assert.deepStrictEqual(result, Type.integer(42));
+      });
+
+      it("counts a count reading no lazy type locally once the whole pot is complete", () => {
+        globalThis.Hologram.sync.lazyTypes = ["MyApp.Project"];
+
+        countReading("MyApp.Eager", [TASK]);
+        LocalDatabase.syncCounts = {
+          [carriedKey("MyApp.Eager", "count", notDoneCount())]: 42,
+        };
+        LocalDatabase.markAllSynced();
+
+        const result = DataLayer.answerDerivedQuery(
+          null,
+          "MyApp.Eager",
+          Type.atom("count"),
+          [],
+          notDoneCount(),
+        ).value;
+
+        assert.deepStrictEqual(result, Type.integer(1));
+      });
     });
 
     it("leaves a query that does not count alone", () => {
@@ -394,13 +506,1163 @@ describe("DataLayer", () => {
       };
 
       const result = DataLayer.answerDerivedQuery(
+        null,
         "MyApp.NotCounting",
         Type.atom("tasks"),
         [],
         sortedByTitle(),
-      );
+      ).value;
 
       assert.deepStrictEqual(boxedTasks(result), allTasks());
+    });
+
+    // The client holds only the rows of a lazy type some query loaded, so a query reading one is
+    // never answered from them: it waits until it is ready, holding its last ready answer.
+    describe("a query reading a lazy type", () => {
+      const CID = Type.bitstring("my_component");
+      const HELD_ID = "02wLIRxqmq3AUo6vl2OW37";
+      const one = ManuallyPortedElixirHologramQueryStage["one/1"];
+
+      const doneTasks = (done) =>
+        DataLayer.normalizeQuery(
+          filter(
+            Type.alias(TASK),
+            Type.list([Type.tuple([Type.atom("done"), Type.boolean(done)])]),
+          ),
+        );
+
+      const taskById = (id) =>
+        DataLayer.normalizeQuery(
+          one(
+            filter(
+              Type.alias(TASK),
+              Type.list([Type.tuple([Type.atom("id"), Type.bitstring(id)])]),
+            ),
+          ),
+        );
+
+      const answer = (cid, term) =>
+        DataLayer.answerDerivedQuery(
+          cid,
+          "MyApp.Lazy",
+          Type.atom("tasks"),
+          [],
+          term,
+        );
+
+      const carry = (term, rootIds) =>
+        LocalDatabase.carryQueries({[QuerySpelling.spell(term)]: rootIds});
+
+      const titles = (result) =>
+        boxedTasks(result).map(([_type, title]) => title);
+
+      beforeEach(() => {
+        globalThis.Hologram.sync.lazyTypes = [TASK];
+      });
+
+      it("answers an empty set, not ready, for a set nothing carried", () => {
+        assert.deepStrictEqual(answer(CID, sortedByTitle()), {
+          ready: false,
+          value: Type.list(),
+        });
+      });
+
+      it("answers nil, not ready, for one row nothing carried", () => {
+        const term = DataLayer.normalizeQuery(one(Type.alias(TASK)));
+
+        assert.deepStrictEqual(answer(CID, term), {
+          ready: false,
+          value: Type.nil(),
+        });
+      });
+
+      it("answers nil, not ready, for a count nothing carried", () => {
+        assert.deepStrictEqual(answer(CID, notDoneCount()), {
+          ready: false,
+          value: Type.nil(),
+        });
+      });
+
+      it("answers a carried query with the rows it was answered with, in their order", () => {
+        LocalDatabase.putRow(TASK, {
+          done: true,
+          id: "t3",
+          title: "Ask Bob",
+          title$sort: "ask bob",
+        });
+
+        carry(sortedByTitle(), ["t2", "t1"]);
+
+        const result = answer(CID, sortedByTitle());
+
+        assert.isTrue(result.ready);
+        assert.deepStrictEqual(titles(result.value), ["Call Ann", "Buy milk"]);
+      });
+
+      describe("with this client's own writes", () => {
+        const KEY = QuerySpelling.spell;
+        const STAMP = 1_756_100_000_123 * 1024;
+
+        const pushed = (write, seq = null) => {
+          const batch = new Batch("tasks");
+
+          batch.append({stamp: STAMP, type: TASK, ...write});
+          batch.seq = seq;
+          Overlay.push(batch);
+
+          return batch;
+        };
+
+        const create = (title, seq = null) =>
+          pushed(
+            {
+              data: {done: false, title, title$sort: title.toLowerCase()},
+              id: "t3",
+              op: "create",
+            },
+            seq,
+          );
+
+        const ready = (term, rootIds, appliedSeq = null) =>
+          LocalDatabase.readyQuery(KEY(term), rootIds, appliedSeq);
+
+        const shown = (term) => titles(answer(CID, term).value);
+
+        beforeEach(() => {
+          Object.assign(globalThis.Hologram.sync.model[TASK], {
+            constraints: {},
+            defaults: {},
+            enumValues: {},
+            frameworkFields: [],
+          });
+
+          Model.reset();
+          Overlay.reset();
+        });
+
+        afterEach(() => {
+          Overlay.reset();
+        });
+
+        it("answers a ready query with its ids, though other held rows match", () => {
+          ready(sortedByTitle(), ["t2"]);
+
+          assert.deepStrictEqual(shown(sortedByTitle()), ["Call Ann"]);
+        });
+
+        it("answers a skipping query with its ids, though the rows it skips aren't held", () => {
+          const term = {...sortedByTitle(), skip: 1};
+          ready(term, ["t1", "t2"]);
+
+          assert.deepStrictEqual(shown(term), ["Buy milk", "Call Ann"]);
+        });
+
+        it("leaves out a held row the server didn't answer with, though no held row makes a none fail", () => {
+          globalThis.Hologram.sync.model[TASK].relationships = {
+            parents: {toMany: true, type: TASK},
+          };
+
+          Model.reset();
+
+          const term = {
+            ...sortedByTitle(),
+            filter: [
+              {
+                filter: [["done", "==", true]],
+                quantifier: "none",
+                source: ["parents"],
+              },
+            ],
+          };
+
+          ready(term, ["t1"]);
+          pushed({data: {title: "Call Al"}, id: "t2", op: "update"});
+
+          assert.deepStrictEqual(shown(term), ["Buy milk"]);
+        });
+
+        it("adds a row its own write created", () => {
+          ready(sortedByTitle(), ["t1", "t2"]);
+          create("Buy tea");
+
+          assert.deepStrictEqual(shown(sortedByTitle()), [
+            "Buy milk",
+            "Buy tea",
+            "Call Ann",
+          ]);
+        });
+
+        it("adds a row its own write created to a carried answer", () => {
+          carry(sortedByTitle(), ["t1", "t2"]);
+          create("Buy tea");
+
+          assert.deepStrictEqual(shown(sortedByTitle()), [
+            "Buy milk",
+            "Buy tea",
+            "Call Ann",
+          ]);
+        });
+
+        it("drops a row its own write made match no more", () => {
+          ready(doneTasks(false), ["t1"]);
+          pushed({data: {done: true}, id: "t1", op: "update"});
+
+          assert.deepStrictEqual(shown(doneTasks(false)), []);
+        });
+
+        it("keeps a row its own write created, with a none that rows not held can fail, once confirmed", () => {
+          globalThis.Hologram.sync.model[TASK].relationships = {
+            parents: {toMany: true, type: TASK},
+          };
+
+          Model.reset();
+
+          const term = {
+            ...sortedByTitle(),
+            filter: [
+              {
+                filter: [["done", "==", true]],
+                quantifier: "none",
+                source: ["parents"],
+              },
+            ],
+          };
+
+          ready(term, ["t1", "t2"]);
+          const batch = create("Buy tea", 4);
+          const expected = ["Buy milk", "Buy tea", "Call Ann"];
+
+          assert.deepStrictEqual(shown(term), expected);
+
+          Overlay.promote(batch, {}, {});
+
+          assert.deepStrictEqual(shown(term), expected);
+        });
+
+        describe("of a query the page no longer shows", () => {
+          const render = (term) => {
+            DataLayer.markRendered();
+            const result = answer(CID, term);
+            DataLayer.rendered();
+
+            return result;
+          };
+
+          beforeEach(() => {
+            LazyQueries.reset();
+          });
+
+          afterEach(() => {
+            LazyQueries.reset();
+          });
+
+          it("keeps the row of a batch confirmed meanwhile", () => {
+            ready(sortedByTitle(), ["t1", "t2"]);
+            render(sortedByTitle());
+            render(doneTasks(true));
+
+            const batch = create("Buy tea", 4);
+            render(doneTasks(true));
+            Overlay.promote(batch, {}, {});
+
+            const result = render(sortedByTitle());
+
+            assert.isTrue(result.ready);
+
+            assert.deepStrictEqual(titles(result.value), [
+              "Buy milk",
+              "Buy tea",
+              "Call Ann",
+            ]);
+          });
+
+          describe("notes the writes", () => {
+            let noting, batch;
+
+            const isTagged = () =>
+              LocalDatabase.baseTargetIds(TASK, "tags", "t1").has("x");
+
+            beforeEach(() => {
+              LocalDatabase.addFact(TASK, "tags", "t1", "x");
+
+              ready(sortedByTitle(), ["t1", "t2"]);
+              render(sortedByTitle());
+
+              batch = create("Buy tea", 4);
+              render(doneTasks(true));
+
+              noting = sinon.spy(QueryKernel, "ownChanges");
+            });
+
+            afterEach(() => {
+              noting.restore();
+            });
+
+            it("once while nothing changes", () => {
+              render(doneTasks(true));
+
+              sinon.assert.notCalled(noting);
+            });
+
+            for (const [what, change] of [
+              ["a batch is made", () => create("Buy jam", 5)],
+              [
+                "a write is added to a batch",
+                () =>
+                  batch.append({
+                    data: {done: true},
+                    id: "t1",
+                    op: "update",
+                    stamp: STAMP,
+                    type: TASK,
+                  }),
+              ],
+              [
+                "a write takes the place of another",
+                () => {
+                  const write = batch.writes.pop();
+                  batch.append({...write, data: {...write.data, done: true}});
+                },
+              ],
+              ["a write lands", () => batch.land(new Set([`${TASK} t3`]))],
+              ["a batch is numbered anew", () => batch.seal(6)],
+              [
+                "a row is filed",
+                () =>
+                  LocalDatabase.putRow(TASK, LocalDatabase.baseRow(TASK, "t1")),
+              ],
+              ["a row goes", () => LocalDatabase.deleteRow(TASK, "t2")],
+              [
+                "a pair goes",
+                () => {
+                  assert.isTrue(isTagged());
+                  LocalDatabase.deleteFact(TASK, "tags", "t1", "x");
+                  assert.isFalse(isTagged());
+                },
+              ],
+              [
+                "the query is answered again",
+                () => ready(sortedByTitle(), ["t1", "t2"]),
+              ],
+            ]) {
+              it(`again when ${what}`, () => {
+                change();
+                render(doneTasks(true));
+
+                sinon.assert.calledOnce(noting);
+              });
+            }
+          });
+
+          it("notes the writes again when a type it reads is marked whole", () => {
+            const PROJECT = "MyApp.Project";
+            const model = globalThis.Hologram.sync.model;
+
+            model[PROJECT] = {
+              attributes: {id: "id"},
+              relationships: {},
+              serverOnly: [],
+            };
+
+            model[TASK].relationships = {
+              project: {toMany: false, type: PROJECT},
+            };
+
+            Model.reset();
+
+            const term = {
+              ...sortedByTitle(),
+              filter: [[["project", "id"], "!=", "p1"]],
+            };
+
+            ready(term, ["t1", "t2"]);
+            render(term);
+
+            create("Buy tea", 4);
+            render(doneTasks(true));
+
+            const noting = sinon.spy(QueryKernel, "ownChanges");
+            render(doneTasks(true));
+            sinon.assert.notCalled(noting);
+
+            LocalDatabase.markTypesSynced([PROJECT]);
+            render(doneTasks(true));
+
+            sinon.assert.calledOnce(noting);
+          });
+
+          it("leaves one the session hasn't answered as it is", () => {
+            render(sortedByTitle());
+            render(doneTasks(true));
+
+            create("Buy tea", 4);
+            render(doneTasks(true));
+
+            assert.isNull(LocalDatabase.queryState(KEY(sortedByTitle())));
+          });
+        });
+
+        it("keeps the row of a batch confirmed before the query is read with it", () => {
+          ready(sortedByTitle(), ["t1", "t2"]);
+          const batch = create("Buy tea", 4);
+          answer(CID, sortedByTitle());
+
+          Overlay.promote(batch, {}, {});
+
+          assert.deepStrictEqual(shown(sortedByTitle()), [
+            "Buy milk",
+            "Buy tea",
+            "Call Ann",
+          ]);
+        });
+
+        it("leaves it to the ids once the query is read with the batch", () => {
+          ready(sortedByTitle(), ["t1", "t2"]);
+          create("Buy tea", 4);
+          answer(CID, sortedByTitle());
+
+          ready(sortedByTitle(), ["t2", "t1"], 4);
+
+          assert.deepStrictEqual(shown(sortedByTitle()), [
+            "Call Ann",
+            "Buy milk",
+          ]);
+        });
+
+        it("leaves a row to the ids read with the batch changing it, though another batch waits", () => {
+          ready(sortedByTitle(), ["t1", "t2"]);
+          create("Buy tea", 4);
+          pushed({data: {title: "Call Al"}, id: "t2", op: "update"}, 5);
+          answer(CID, sortedByTitle());
+
+          ready(sortedByTitle(), ["t1", "t2"], 4);
+
+          assert.deepStrictEqual(shown(sortedByTitle()), [
+            "Buy milk",
+            "Call Al",
+          ]);
+        });
+
+        it("takes back what a refused batch changed", () => {
+          ready(sortedByTitle(), ["t1", "t2"]);
+          const batch = pushed({id: "t1", op: "delete"}, 4);
+          assert.deepStrictEqual(shown(sortedByTitle()), ["Call Ann"]);
+
+          Overlay.remove(batch);
+
+          assert.deepStrictEqual(shown(sortedByTitle()), [
+            "Buy milk",
+            "Call Ann",
+          ]);
+        });
+      });
+
+      it("answers one held row asked for by its id at once", () => {
+        LocalDatabase.putRow(TASK, {
+          done: false,
+          id: HELD_ID,
+          title: "Ask Bob",
+          title$sort: "ask bob",
+        });
+
+        const result = answer(CID, taskById(HELD_ID));
+
+        assert.isTrue(result.ready);
+
+        assert.deepStrictEqual(
+          result.value.data[Type.encodeMapKey(Type.atom("title"))][1],
+          Type.bitstring("Ask Bob"),
+        );
+      });
+
+      it("answers one row asked for by its id once it is held, though the page's render found none", () => {
+        carry(taskById(HELD_ID), []);
+
+        assert.deepStrictEqual(answer(CID, taskById(HELD_ID)), {
+          ready: true,
+          value: Type.nil(),
+        });
+
+        LocalDatabase.putRow(TASK, {
+          done: false,
+          id: HELD_ID,
+          title: "Ask Bob",
+          title$sort: "ask bob",
+        });
+
+        const result = answer(CID, taskById(HELD_ID));
+
+        assert.isTrue(result.ready);
+
+        assert.deepStrictEqual(
+          result.value.data[Type.encodeMapKey(Type.atom("title"))][1],
+          Type.bitstring("Ask Bob"),
+        );
+      });
+
+      it("waits for one held row asked for by its id when it includes a lazy type", () => {
+        globalThis.Hologram.sync.model[TASK].relationships = {
+          parent: {toMany: false, type: TASK},
+        };
+
+        Model.reset();
+
+        LocalDatabase.putRow(TASK, {
+          done: false,
+          id: HELD_ID,
+          parent_id: null,
+          title: "Ask Bob",
+          title$sort: "ask bob",
+        });
+
+        const term = {
+          ...taskById(HELD_ID),
+          include: {parent: DataLayer.normalizeQuery(Type.alias(TASK))},
+        };
+
+        assert.deepStrictEqual(answer(CID, term), {
+          ready: false,
+          value: Type.nil(),
+        });
+      });
+
+      it("waits for one row asked for by an id that isn't held", () => {
+        assert.deepStrictEqual(answer(CID, taskById(HELD_ID)), {
+          ready: false,
+          value: Type.nil(),
+        });
+      });
+
+      it("holds the last ready answer while the new query isn't ready", () => {
+        carry(doneTasks(false), ["t1"]);
+        answer(CID, doneTasks(false));
+
+        const result = answer(CID, doneTasks(true));
+
+        assert.isFalse(result.ready);
+        assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
+      });
+
+      it("swaps the new answer in at once when the new query is ready", () => {
+        carry(doneTasks(false), ["t1"]);
+        answer(CID, doneTasks(false));
+        answer(CID, doneTasks(true));
+
+        carry(doneTasks(true), ["t2"]);
+
+        const result = answer(CID, doneTasks(true));
+
+        assert.isTrue(result.ready);
+        assert.deepStrictEqual(titles(result.value), ["Call Ann"]);
+      });
+
+      it("drops a row deleted since from the last ready answer", () => {
+        carry(sortedByTitle(), ["t1", "t2"]);
+        answer(CID, sortedByTitle());
+
+        LocalDatabase.deleteRow(TASK, "t1");
+
+        const result = answer(CID, doneTasks(true));
+
+        assert.isFalse(result.ready);
+        assert.deepStrictEqual(titles(result.value), ["Call Ann"]);
+      });
+
+      it("answers a count with its live number ahead of the one the page carried", () => {
+        LocalDatabase.syncCounts = {
+          [carriedKey("MyApp.Lazy", "tasks", notDoneCount())]: 42,
+        };
+
+        LocalDatabase.putLiveCount(QuerySpelling.spell(notDoneCount()), 0);
+
+        assert.deepStrictEqual(answer(CID, notDoneCount()), {
+          ready: true,
+          value: Type.integer(0),
+        });
+      });
+
+      it("holds the live number of a count that went stale, not ready", () => {
+        LocalDatabase.syncCounts = {
+          [carriedKey("MyApp.Lazy", "tasks", notDoneCount())]: 3,
+        };
+
+        LocalDatabase.putLiveCount(QuerySpelling.spell(notDoneCount()), 5);
+        answer(CID, notDoneCount());
+
+        LocalDatabase.staleQuery(QuerySpelling.spell(notDoneCount()));
+
+        assert.deepStrictEqual(answer(CID, notDoneCount()), {
+          ready: false,
+          value: Type.integer(5),
+        });
+      });
+
+      it("holds the last answer of a query that went stale, not ready", () => {
+        carry(doneTasks(false), ["t1"]);
+        answer(CID, doneTasks(false));
+
+        LocalDatabase.staleQuery(QuerySpelling.spell(doneTasks(false)));
+
+        const result = answer(CID, doneTasks(false));
+
+        assert.isFalse(result.ready);
+        assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
+      });
+
+      it("holds the last carried count while the new count isn't ready", () => {
+        LocalDatabase.syncCounts = {
+          [carriedKey("MyApp.Lazy", "tasks", notDoneCount())]: 42,
+        };
+
+        answer(CID, notDoneCount());
+
+        assert.deepStrictEqual(answer(CID, doneCount(true)), {
+          ready: false,
+          value: Type.integer(42),
+        });
+      });
+
+      it("holds no last answer once the field was answered without a lazy query", () => {
+        carry(doneTasks(false), ["t1"]);
+        answer(CID, doneTasks(false));
+
+        globalThis.Hologram.sync.lazyTypes = ["MyApp.Project"];
+        answer(CID, sortedByTitle());
+        globalThis.Hologram.sync.lazyTypes = [TASK];
+
+        assert.deepStrictEqual(answer(CID, doneTasks(true)), {
+          ready: false,
+          value: Type.list(),
+        });
+      });
+
+      it("holds no last answer from before an eager count the page carried", () => {
+        LocalDatabase.syncCounts = {
+          [carriedKey("MyApp.Lazy", "tasks", notDoneCount())]: 42,
+          [carriedKey("MyApp.Lazy", "tasks", doneCount(true))]: 7,
+        };
+
+        answer(CID, notDoneCount());
+
+        globalThis.Hologram.sync.lazyTypes = ["MyApp.Project"];
+        answer(CID, doneCount(true));
+        globalThis.Hologram.sync.lazyTypes = [TASK];
+
+        LocalDatabase.syncCounts = {};
+
+        assert.deepStrictEqual(answer(CID, doneCount(true)), {
+          ready: false,
+          value: Type.nil(),
+        });
+      });
+
+      describe("subscribing", () => {
+        const ARGS = [Type.integer(1)];
+
+        const answerWith = (cid, term, args) =>
+          DataLayer.answerDerivedQuery(
+            cid,
+            "MyApp.Lazy",
+            Type.atom("tasks"),
+            args,
+            term,
+          );
+
+        let showing;
+
+        beforeEach(() => {
+          LazyQueries.reset();
+          showing = sinon.spy(LazyQueries, "show");
+        });
+
+        afterEach(() => {
+          LazyQueries.reset();
+        });
+
+        it("shows the lazy queries the finished render answered, with what they were called with", () => {
+          DataLayer.markRendered();
+          answerWith(CID, doneTasks(false), ARGS);
+          answerWith(null, notDoneCount(), []);
+          DataLayer.rendered();
+
+          assert.deepStrictEqual(
+            [...showing.firstCall.args[0]],
+            [
+              [
+                QuerySpelling.spell(doneTasks(false)),
+                {
+                  args: ARGS,
+                  cids: new Set([CID]),
+                  field: "tasks",
+                  module: "MyApp.Lazy",
+                  term: doneTasks(false),
+                },
+              ],
+              [
+                QuerySpelling.spell(notDoneCount()),
+                {
+                  args: [],
+                  cids: new Set([null]),
+                  field: "tasks",
+                  module: "MyApp.Lazy",
+                  term: notDoneCount(),
+                },
+              ],
+            ],
+          );
+        });
+
+        it("shows a query with the cid of each component that answered it", () => {
+          const other = Type.bitstring("other_component");
+
+          DataLayer.markRendered();
+          answerWith(CID, doneTasks(false), ARGS);
+          answerWith(other, doneTasks(false), ARGS);
+          DataLayer.rendered();
+
+          const [query] = showing.firstCall.args[0].values();
+
+          assert.deepStrictEqual([...query.cids], [CID, other]);
+        });
+
+        it("shows no query answered before the render", () => {
+          answerWith(CID, doneTasks(false), ARGS);
+          DataLayer.markRendered();
+          DataLayer.rendered();
+
+          assert.equal(showing.firstCall.args[0].size, 0);
+        });
+
+        it("shows no query reading no lazy type", () => {
+          globalThis.Hologram.sync.lazyTypes = ["MyApp.Project"];
+
+          DataLayer.markRendered();
+          answerWith(CID, doneTasks(false), ARGS);
+          DataLayer.rendered();
+
+          assert.equal(showing.firstCall.args[0].size, 0);
+        });
+
+        describe("a query the page showed before", () => {
+          const render = (term) => {
+            DataLayer.markRendered();
+            const result = answerWith(CID, term, ARGS);
+            DataLayer.rendered();
+
+            return result;
+          };
+
+          const ready = (term, rootIds) =>
+            LocalDatabase.readyQuery(QuerySpelling.spell(term), rootIds, null);
+
+          let posting;
+
+          beforeEach(() => {
+            posting = sinon.stub(Client, "sendSyncOps").resolves(204);
+            LazyQueries.started("my_token");
+
+            render(doneTasks(false));
+            ready(doneTasks(false), ["t1"]);
+            render(doneTasks(true));
+            ready(doneTasks(true), ["t2"]);
+          });
+
+          it("answers at once when it is shown again, and nothing is asked", async () => {
+            await new Promise((resolve) => setTimeout(resolve));
+
+            const asked = posting.args
+              .flatMap(([_token, _numbers, ops]) => ops)
+              .filter(([op]) => op === "subscribe")
+              .map(([_op, key]) => key);
+
+            assert.sameMembers(asked, [
+              QuerySpelling.spell(doneTasks(false)),
+              QuerySpelling.spell(doneTasks(true)),
+            ]);
+
+            posting.resetHistory();
+
+            const result = render(doneTasks(false));
+            await new Promise((resolve) => setTimeout(resolve));
+
+            assert.isTrue(result.ready);
+            assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
+            sinon.assert.notCalled(posting);
+          });
+
+          it("answers at once when it is shown again with the stream closed", () => {
+            DataLayer.streamClosed();
+
+            assert.isTrue(render(doneTasks(false)).ready);
+          });
+
+          for (const [mount, leave] of [
+            ["a page mount", () => DataLayer.ingestMountData({})],
+            ["a restore", () => DataLayer.mountRestoredPage()],
+          ]) {
+            it(`isn't ready when it is shown again after ${mount}`, () => {
+              leave();
+              render(doneTasks(true));
+
+              assert.isFalse(render(doneTasks(false)).ready);
+            });
+          }
+        });
+
+        describe("a page's answer", () => {
+          const KEY = "my_key";
+
+          const mount = () =>
+            DataLayer.ingestMountData({
+              actorUserId: LocalDatabase.actorUserId,
+              syncLazyKeys: {[KEY]: ["t1"]},
+              syncRows: [],
+            });
+
+          it("replaces an answer the session doesn't keep current", () => {
+            LocalDatabase.readyQuery(KEY, ["t2"], null);
+
+            mount();
+
+            assert.equal(LocalDatabase.queryState(KEY), "carried");
+            assert.deepStrictEqual(LocalDatabase.queryRootIds(KEY), ["t1"]);
+          });
+
+          it("leaves an answer the session keeps current", () => {
+            sinon.stub(LazyQueries, "keepsCurrent").returns(true);
+            LocalDatabase.readyQuery(KEY, ["t2"], null);
+            LocalDatabase.putLiveCount(KEY, 3);
+
+            mount();
+
+            assert.equal(LocalDatabase.queryState(KEY), "ready");
+            assert.deepStrictEqual(LocalDatabase.queryRootIds(KEY), ["t2"]);
+            assert.equal(LocalDatabase.liveCount(KEY), 3);
+          });
+
+          it("has its rows presented after its render", async () => {
+            const carrying = sinon.spy(LazyQueries, "pageCarried");
+            const posting = sinon.stub(Client, "sendSyncOps").resolves(204);
+
+            // The rows the tab holds already are presented and answered first.
+            LazyQueries.started("my_token");
+            await new Promise((resolve) => setTimeout(resolve));
+            LazyQueries.held({});
+            posting.resetHistory();
+
+            DataLayer.ingestMountData({
+              actorUserId: LocalDatabase.actorUserId,
+              syncLazyKeys: {[KEY]: ["t_new"]},
+              syncRows: {
+                put_entity: {[TASK]: [{id: "t_new", server_created_seq: 7}]},
+              },
+            });
+
+            sinon.assert.calledOnceWithExactly(carrying, [KEY]);
+
+            await new Promise((resolve) => setTimeout(resolve));
+            sinon.assert.notCalled(posting);
+
+            DataLayer.markRendered();
+            DataLayer.rendered();
+
+            assert.deepStrictEqual(
+              posting.args.map(([_token, _numbers, ops]) => ops),
+              [[["hold", {[TASK]: [["t_new", "7"]]}]]],
+            );
+          });
+        });
+      });
+
+      describe("across renders", () => {
+        const OTHER_CID = Type.bitstring("other_component");
+
+        const renderAnswering = (...answered) => {
+          DataLayer.markRendered();
+          const results = answered.map(([cid, term]) => answer(cid, term));
+          DataLayer.rendered();
+
+          return results;
+        };
+
+        beforeEach(() => {
+          DataLayer.leavePage();
+          carry(doneTasks(false), ["t1"]);
+        });
+
+        it("holds the last answer of a component in each render", () => {
+          renderAnswering([CID, doneTasks(false)]);
+          renderAnswering([CID, doneTasks(true)]);
+
+          const [result] = renderAnswering([CID, doneTasks(true)]);
+
+          assert.isFalse(result.ready);
+          assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
+        });
+
+        it("holds no last answer of a component a finished render left out", () => {
+          renderAnswering([CID, doneTasks(false)]);
+          renderAnswering([OTHER_CID, doneTasks(false)]);
+
+          const [result] = renderAnswering([CID, doneTasks(true)]);
+
+          assert.deepStrictEqual(result, {ready: false, value: Type.list()});
+        });
+
+        it("holds the last answer of a component a render that raised left out", () => {
+          renderAnswering([CID, doneTasks(false)]);
+
+          DataLayer.markRendered();
+
+          const [result] = renderAnswering([CID, doneTasks(true)]);
+
+          assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
+        });
+
+        it("holds no last answer an action computed for a component that left the page", () => {
+          renderAnswering([CID, doneTasks(false)]);
+          renderAnswering([OTHER_CID, doneTasks(false)]);
+
+          answer(CID, doneTasks(false));
+
+          const [result] = renderAnswering([CID, doneTasks(true)]);
+
+          assert.deepStrictEqual(result, {ready: false, value: Type.list()});
+        });
+      });
+
+      it("holds no last answer from an earlier page's mount", () => {
+        carry(doneTasks(false), ["t1"]);
+        answer(CID, doneTasks(false));
+
+        DataLayer.ingestMountData({});
+
+        assert.deepStrictEqual(answer(CID, doneTasks(true)), {
+          ready: false,
+          value: Type.list(),
+        });
+      });
+
+      describe("in a page restored from its snapshot", () => {
+        const KEY = QuerySpelling.spell;
+        const OTHER_CID = Type.bitstring("other_component");
+
+        // What a snapshot holds is what comes back from its serialization.
+        const restored = (entries) =>
+          Deserializer.deserialize(Serializer.serialize(entries, "client"));
+
+        const save = () => restored(DataLayer.pageAnswers());
+
+        const restore = (entries) => {
+          DataLayer.restoreAnswers(entries);
+          DataLayer.mountRestoredPage();
+        };
+
+        // The page is left for one that shows another component, whose queries are closed.
+        const leave = () => {
+          DataLayer.ingestMountData({});
+          DataLayer.markRendered();
+          DataLayer.rendered();
+          LocalDatabase.dropQuery(KEY(doneTasks(false)));
+          LocalDatabase.dropQuery(KEY(notDoneCount()));
+        };
+
+        beforeEach(() => {
+          DataLayer.leavePage();
+        });
+
+        afterEach(() => {
+          LazyQueries.reset();
+        });
+
+        it("answers with the rows it showed, not ready", () => {
+          carry(sortedByTitle(), ["t2", "t1"]);
+          answer(CID, sortedByTitle());
+
+          const entries = save();
+          leave();
+          LocalDatabase.dropQuery(KEY(sortedByTitle()));
+          restore(entries);
+
+          const result = answer(CID, sortedByTitle());
+
+          assert.isFalse(result.ready);
+
+          assert.deepStrictEqual(titles(result.value), [
+            "Call Ann",
+            "Buy milk",
+          ]);
+        });
+
+        it("leaves out a row gone since", () => {
+          carry(sortedByTitle(), ["t2", "t1"]);
+          answer(CID, sortedByTitle());
+
+          const entries = save();
+          leave();
+          LocalDatabase.dropQuery(KEY(sortedByTitle()));
+          LocalDatabase.deleteRow(TASK, "t2");
+          restore(entries);
+
+          assert.deepStrictEqual(titles(answer(CID, sortedByTitle()).value), [
+            "Buy milk",
+          ]);
+        });
+
+        it("answers with the number it showed for a count, not ready", () => {
+          const term = notDoneCount();
+
+          LocalDatabase.carryQueries({[KEY(term)]: null});
+          LocalDatabase.putLiveCount(KEY(term), 7);
+          answer(CID, term);
+
+          const entries = save();
+          leave();
+          restore(entries);
+
+          assert.deepStrictEqual(answer(CID, term), {
+            ready: false,
+            value: Type.integer(7),
+          });
+        });
+
+        it("is ready once the query is answered", () => {
+          carry(doneTasks(false), ["t1"]);
+          answer(CID, doneTasks(false));
+
+          const entries = save();
+          leave();
+          restore(entries);
+
+          assert.isFalse(answer(CID, doneTasks(false)).ready);
+
+          LocalDatabase.readyQuery(KEY(doneTasks(false)), [], null);
+
+          assert.deepStrictEqual(answer(CID, doneTasks(false)), {
+            ready: true,
+            value: Type.list(),
+          });
+        });
+
+        it("asks for the query after its first render", () => {
+          carry(doneTasks(false), ["t1"]);
+          answer(CID, doneTasks(false));
+
+          const entries = save();
+          leave();
+          restore(entries);
+
+          const showing = sinon.spy(LazyQueries, "show");
+
+          DataLayer.markRendered();
+          answer(CID, doneTasks(false));
+          DataLayer.rendered();
+
+          assert.deepStrictEqual(
+            [...showing.firstCall.args[0].keys()],
+            [KEY(doneTasks(false))],
+          );
+        });
+
+        it("doesn't hold the last answers of the page left", () => {
+          carry(doneTasks(false), ["t1"]);
+          answer(OTHER_CID, doneTasks(false));
+
+          restore([]);
+
+          assert.deepStrictEqual(answer(OTHER_CID, doneTasks(true)), {
+            ready: false,
+            value: Type.list(),
+          });
+        });
+
+        it("holds none for a snapshot an earlier build took", () => {
+          carry(doneTasks(false), ["t1"]);
+          answer(CID, doneTasks(false));
+
+          restore(undefined);
+
+          assert.deepStrictEqual(DataLayer.pageAnswers(), []);
+        });
+
+        it("leaves the last answers of the page being left until the mount", () => {
+          carry(doneTasks(false), ["t1"]);
+          answer(CID, doneTasks(false));
+
+          DataLayer.restoreAnswers([]);
+
+          const result = answer(CID, doneTasks(true));
+
+          assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
+        });
+
+        it("saves the answers it arrived with before its mount", () => {
+          carry(doneTasks(false), ["t1"]);
+          answer(CID, doneTasks(false));
+
+          const entries = save();
+          leave();
+          answer(OTHER_CID, doneTasks(true));
+          DataLayer.restoreAnswers(entries);
+
+          assert.deepStrictEqual(DataLayer.pageAnswers(), entries);
+        });
+
+        it("holds none when another page mounted in its place", () => {
+          carry(doneTasks(false), ["t1"]);
+          answer(CID, doneTasks(false));
+
+          DataLayer.restoreAnswers(save());
+          DataLayer.ingestMountData({});
+
+          assert.deepStrictEqual(DataLayer.pageAnswers(), []);
+        });
+
+        // Marked carried, the count Back brought was ready in the first render and dropped by a
+        // session that started before it.
+        it("holds the number of a count when a session starts before its first render", () => {
+          const term = notDoneCount();
+          const countKey = `MyApp.Lazy/tasks/${KEY(term)}`;
+
+          LocalDatabase.carryCounts({[countKey]: 7}, {[countKey]: [TASK]});
+          answer(CID, term);
+
+          const entries = save();
+          const counts = DataLayer.pageCounts();
+
+          leave();
+          DataLayer.restoreAnswers(entries);
+          DataLayer.restoreCounts(counts);
+          LazyQueries.started("my_token");
+          DataLayer.mountRestoredPage();
+
+          assert.deepStrictEqual(counts, []);
+
+          assert.deepStrictEqual(answer(CID, term), {
+            ready: false,
+            value: Type.integer(7),
+          });
+        });
+      });
+
+      it("holds no last answer for a component rendered without a cid", () => {
+        carry(doneTasks(false), ["t1"]);
+        answer(null, doneTasks(false));
+
+        assert.deepStrictEqual(answer(null, doneTasks(true)), {
+          ready: false,
+          value: Type.list(),
+        });
+      });
+
+      it("answers a query reading no lazy type from the held rows", () => {
+        globalThis.Hologram.sync.lazyTypes = ["MyApp.Project"];
+
+        const result = answer(CID, sortedByTitle());
+
+        assert.isTrue(result.ready);
+        assert.deepStrictEqual(boxedTasks(result.value), allTasks());
+      });
     });
   });
 
@@ -503,6 +1765,18 @@ describe("DataLayer", () => {
 
       sinon.assert.calledOnceWithExactly(loading);
       sinon.assert.notCalled(joining);
+    });
+
+    // The page doesn't wait for other bundles' databases.
+    it("takes up the clocks of other bundles' databases without waiting", async () => {
+      const observing = sinon
+        .stub(Durability, "observeOldClocks")
+        .returns(new Promise(() => {}));
+
+      await DataLayer.boot(identity());
+
+      sinon.assert.calledOnceWithExactly(observing);
+      assert.isTrue(observing.calledAfter(loading));
     });
 
     // The store opened, the group was joined, and then the read failed: nothing is left to share,
@@ -889,7 +2163,7 @@ describe("DataLayer", () => {
           "create/1",
           "create/2",
           "create/3",
-          "framework_attribute_names/0",
+          "framework_field_names/0",
         ]),
       );
 
@@ -1010,7 +2284,18 @@ describe("DataLayer", () => {
       assert.isFalse(DataLayer.holdsUnsentWrites());
     });
 
-    it("is false for a tab stopped over its model", () => {
+    it("is true for a tab stopped over its model, which still sends", () => {
+      SyncStream.holdsWrites.callThrough();
+      SyncStream.stopReason = "model_hash";
+
+      try {
+        assert.isTrue(DataLayer.holdsUnsentWrites());
+      } finally {
+        SyncStream.stopReason = null;
+      }
+    });
+
+    it("is false for a tab that holds its writes", () => {
       SyncStream.holdsWrites.returns(true);
 
       assert.isFalse(DataLayer.holdsUnsentWrites());
@@ -1044,7 +2329,7 @@ describe("DataLayer", () => {
     let originalPeriod;
 
     beforeEach(() => {
-      applying = sinon.stub(Deltas, "apply");
+      applying = sinon.stub(Deltas, "apply").returns(new Set());
 
       originalPeriod = IdentityTracker.period;
       IdentityTracker.period = null;
@@ -1113,17 +2398,28 @@ describe("DataLayer", () => {
       });
     });
 
-    it("notes the point the page's render read at, with the log it is in", () => {
+    it("marks the lazy queries the page answered carried", () => {
+      DataLayer.ingestMountData({
+        actorUserId: null,
+        syncLazyKeys: {'{"a":1}': []},
+        syncRows: {},
+      });
+
+      assert.equal(LocalDatabase.queryState('{"a":1}'), "carried");
+    });
+
+    it("notes the point the page's render read at, with the log it is in and its node's rebuild seq", () => {
       const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
 
       DataLayer.ingestMountData({
         actorUserId: null,
         syncLogId: "log-1",
         syncPoint: "42",
+        syncRebuildSeq: 3,
         syncRows: {},
       });
 
-      sinon.assert.calledOnceWithExactly(noting, "42", "log-1");
+      sinon.assert.calledOnceWithExactly(noting, "42", "log-1", 3);
       sinon.assert.callOrder(noting, applying);
     });
 
@@ -1132,7 +2428,178 @@ describe("DataLayer", () => {
 
       DataLayer.ingestMountData({actorUserId: null, syncRows: {}});
 
-      sinon.assert.calledOnceWithExactly(noting, null, null);
+      sinon.assert.calledOnceWithExactly(noting, null, null, 0);
+    });
+
+    describe("a page rendered before a rebuild", () => {
+      const key = "MyApp.Counting/count/";
+      const rows = {put_entity: {"MyApp.Task": [{id: "t1"}]}};
+
+      let originalCursor;
+
+      beforeEach(() => {
+        originalCursor = SyncStream.syncCursor;
+      });
+
+      afterEach(() => {
+        SyncStream.syncCursor = originalCursor;
+      });
+
+      const mount = (cursor, syncRebuildSeq) => {
+        SyncStream.syncCursor = cursor;
+
+        DataLayer.ingestMountData({
+          actorEntityId: "u1",
+          actorUserId: "u1",
+          syncCountTypes: {[key]: ["MyApp.Task"]},
+          syncCounts: {[key]: 3},
+          syncLogId: "log-1",
+          syncPoint: "42",
+          syncRebuildSeq,
+          syncRows: rows,
+        });
+      };
+
+      const rebuilt = "12.7.1700000000000000.log-1.p0.t0.2";
+      const neverRebuilt = "12.7.1700000000000000.log-1.p0.t0";
+
+      for (const [name, seq] of [
+        ["lower than the held place's", 1],
+        ["missing", undefined],
+      ]) {
+        it(`files no rows and no counts of a page whose seq is ${name}`, () => {
+          const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
+
+          mount(rebuilt, seq);
+
+          sinon.assert.notCalled(applying);
+          sinon.assert.notCalled(noting);
+          assert.deepStrictEqual(LocalDatabase.syncCounts, {});
+          assert.deepStrictEqual(LocalDatabase.syncCountTypes, {});
+
+          // Who the page is for is the session's, which no rebuild repairs.
+          assert.equal(LocalDatabase.actorEntityId, "u1");
+          assert.equal(LocalDatabase.actorUserId, "u1");
+        });
+      }
+
+      for (const [name, cursor, seq] of [
+        ["equal to the held place's", rebuilt, 2],
+        ["higher than the held place's", rebuilt, 3],
+        ["0, with a place of no rebuild held", neverRebuilt, 0],
+        ["0, with no place held", null, 0],
+      ]) {
+        it(`files the rows and the counts of a page whose seq is ${name}`, () => {
+          mount(cursor, seq);
+
+          sinon.assert.calledOnceWithExactly(applying, rows, {
+            insertOnly: true,
+            logId: "log-1",
+          });
+
+          assert.deepStrictEqual(LocalDatabase.syncCounts, {[key]: 3});
+        });
+      }
+    });
+
+    // Nothing says yet which rebuild the place to come names.
+    describe("the lazy rows of a page", () => {
+      const PROJECT = "MyApp.Project";
+      const TASK = "MyApp.Task";
+
+      const mount = () =>
+        DataLayer.ingestMountData({
+          actorUserId: null,
+          syncLogId: "log-1",
+          syncPoint: "42",
+          syncRebuildSeq: 1,
+          syncRows: {
+            put_entity: {
+              [PROJECT]: [{id: "p1"}],
+              [TASK]: [{id: "t_held"}, {id: "t_page", server_updated_seq: 5}],
+            },
+          },
+        });
+
+      const refilled = () =>
+        [
+          [PROJECT, "p1"],
+          [TASK, "t_held"],
+          [TASK, "t_page"],
+        ]
+          .filter(([type, id]) => LocalDatabase.isRefilled(type, id))
+          .map(([_type, id]) => id);
+
+      beforeEach(() => {
+        applying.restore();
+
+        const definition = {
+          attributes: {id: "id", server_updated_seq: "integer"},
+          relationships: {},
+          serverOnly: [],
+        };
+
+        globalThis.Hologram.sync = {
+          lazyTypes: [TASK],
+          model: {[PROJECT]: definition, [TASK]: definition},
+        };
+
+        Model.reset();
+        LocalDatabase.reset();
+
+        DataLayer.isStoreRestored = true;
+        SyncStream.syncCursor = null;
+      });
+
+      afterEach(() => {
+        DataLayer.isStoreRestored = false;
+        SyncStream.syncCursor = null;
+
+        LocalDatabase.reset();
+        delete globalThis.Hologram.sync;
+        Model.reset();
+      });
+
+      it("are presented with no number when filed during a first fill", () => {
+        LocalDatabase.putRow(TASK, {id: "t_held"});
+        LocalDatabase.markCarried(TASK, "t_held");
+
+        mount();
+
+        assert.deepStrictEqual(refilled(), ["t_page"]);
+        assert.isNull(LocalDatabase.presentedSeq(TASK, "t_page"));
+      });
+
+      it("are presented with no number when filed during a refill", () => {
+        // The session vouched for the held row since the refill began, and a write was promoted
+        // onto it, which marks it carried again.
+        LocalDatabase.putRow(TASK, {id: "t_held"});
+        LocalDatabase.beginRefill();
+        LocalDatabase.unmarkCarried(TASK, "t_held");
+        LocalDatabase.markCarried(TASK, "t_held");
+
+        mount();
+
+        assert.deepStrictEqual(refilled(), ["t_page"]);
+      });
+
+      it("keep their numbers before the store is read", () => {
+        DataLayer.isStoreRestored = false;
+
+        mount();
+
+        assert.deepStrictEqual(refilled(), []);
+        assert.equal(LocalDatabase.presentedSeq(TASK, "t_page"), "5");
+      });
+
+      it("keep their numbers in a tab that holds a place", () => {
+        SyncStream.syncCursor = "12.7.1700000000000000.log-1.p0.t0.1";
+
+        mount();
+
+        assert.deepStrictEqual(refilled(), []);
+        assert.equal(LocalDatabase.presentedSeq(TASK, "t_page"), "5");
+      });
     });
 
     describe("the log the page names", () => {
@@ -1548,7 +3015,7 @@ describe("DataLayer", () => {
       reconnecting = sinon.stub(Sse, "reconnect");
 
       // A follow to another user starts the tab over.
-      sinon.stub(Deltas, "apply");
+      sinon.stub(Deltas, "apply").returns(new Set());
       sinon.stub(SyncStream, "scheduleRender");
 
       IdentityTracker.init("1.tag-1");
@@ -1994,7 +3461,7 @@ describe("DataLayer", () => {
       });
 
       it("takes in the new user's own row", () => {
-        const applying = sinon.stub(Deltas, "apply");
+        const applying = sinon.stub(Deltas, "apply").returns(new Set());
         const userRow = {put_entity: {"MyApp.User": [{id: "entity-2"}]}};
 
         followToSecondUser({userRow});
@@ -2004,6 +3471,32 @@ describe("DataLayer", () => {
           logId: null,
         });
       });
+
+      for (const [title, isStoreRestored] of [
+        ["presents the new user's row of a lazy type with no number", true],
+        ["leaves that row to the store read when it comes", false],
+      ]) {
+        it(title, () => {
+          globalThis.Hologram.sync.lazyTypes = [TASK];
+          DataLayer.isStoreRestored = isStoreRestored;
+
+          try {
+            followToSecondUser({
+              logId: "log-1",
+              userRow: {put_entity: {[TASK]: [{id: "entity-2"}]}},
+            });
+
+            assert.isNotNull(LocalDatabase.baseRow(TASK, "entity-2"));
+
+            assert.equal(
+              LocalDatabase.isRefilled(TASK, "entity-2"),
+              isStoreRestored,
+            );
+          } finally {
+            DataLayer.isStoreRestored = false;
+          }
+        });
+      }
 
       describe("the log the user row's message names", () => {
         const userRow = {
@@ -2350,6 +3843,18 @@ describe("DataLayer", () => {
           sinon.assert.calledOnce(flushing);
 
           assert.equal(SyncStream.syncCursor, "place-2");
+        });
+
+        it("wakes the sender of the old databases once it has moved", async () => {
+          const draining = sinon.stub(OldDatabases, "drain");
+
+          followToSecondUser();
+          sinon.assert.notCalled(draining);
+
+          await settle();
+
+          sinon.assert.calledOnceWithExactly(draining);
+          assert.isTrue(draining.calledAfter(readying));
         });
 
         // A store of another user's gives no place, and the tab readies as one that read it.
@@ -2807,7 +4312,7 @@ describe("DataLayer", () => {
           syncRows: {},
         });
 
-        sinon.assert.calledOnceWithExactly(noting, "42", "log-1");
+        sinon.assert.calledOnceWithExactly(noting, "42", "log-1", 0);
         sinon.assert.callOrder(resetting, noting);
       });
 
@@ -2822,6 +4327,21 @@ describe("DataLayer", () => {
         mount("u2");
 
         assert.isTrue(SyncStream.awaitingIdentity);
+      });
+
+      // The previous user's carried queries go with their rows, and then the page files its own.
+      it("marks the lazy queries the page answered carried for the user it follows", () => {
+        LocalDatabase.carryQueries({'{"earlier":1}': []});
+
+        DataLayer.ingestMountData({
+          actorUserId: "u2",
+          identityPeriod: IdentityTracker.period,
+          syncLazyKeys: {'{"later":1}': []},
+          syncRows: {},
+        });
+
+        assert.isNull(LocalDatabase.queryState('{"earlier":1}'));
+        assert.equal(LocalDatabase.queryState('{"later":1}'), "carried");
       });
 
       // Its response carries no pair.
@@ -2892,6 +4412,41 @@ describe("DataLayer", () => {
     });
   });
 
+  describe("readsLazyType()", () => {
+    const TASK = "MyApp.Task";
+
+    beforeEach(() => {
+      globalThis.Hologram.sync = {
+        model: {
+          [TASK]: {
+            attributes: {id: "id", title: "string"},
+            relationships: {},
+            serverOnly: [],
+          },
+        },
+      };
+
+      Model.reset();
+    });
+
+    afterEach(() => {
+      Model.reset();
+      delete globalThis.Hologram.sync;
+    });
+
+    it("tells a query reading a lazy type from another", () => {
+      const term = DataLayer.normalizeQuery(Type.alias(TASK));
+
+      globalThis.Hologram.sync.lazyTypes = ["MyApp.Project"];
+
+      assert.isFalse(DataLayer.readsLazyType(term));
+
+      globalThis.Hologram.sync.lazyTypes = [TASK];
+
+      assert.isTrue(DataLayer.readsLazyType(term));
+    });
+  });
+
   describe("followReplyIdentity()", () => {
     const TASK = "MyApp.Task";
 
@@ -2943,7 +4498,7 @@ describe("DataLayer", () => {
       LocalDatabase.putRow(TASK, {id: "t1", title: "the first user's"});
       SyncStream.followedTag = "1.tag-1";
 
-      applying = sinon.stub(Deltas, "apply");
+      applying = sinon.stub(Deltas, "apply").returns(new Set());
       reconnecting = sinon.stub(Sse, "reconnect");
       sinon.stub(SyncStream, "scheduleRender");
     });
@@ -3418,6 +4973,14 @@ describe("DataLayer", () => {
         });
       });
 
+      it("can be taken as a spare", () => {
+        Replica.adopt({id: "replica-1", token: "token-1"});
+
+        DataLayer.takeHandshake(answer());
+
+        assert.deepStrictEqual(Replica.takeSpare(), pair);
+      });
+
       it("is taken up by a tab in no group that holds none", () => {
         DataLayer.takeHandshake(answer());
 
@@ -3570,7 +5133,13 @@ describe("DataLayer", () => {
     let key, term;
 
     const answer = () =>
-      DataLayer.answerDerivedQuery("MyApp.Tasks", Type.atom("total"), [], term);
+      DataLayer.answerDerivedQuery(
+        null,
+        "MyApp.Tasks",
+        Type.atom("total"),
+        [],
+        term,
+      ).value;
 
     beforeEach(() => {
       globalThis.Hologram.sync = {
@@ -3622,7 +5191,7 @@ describe("DataLayer", () => {
       LocalDatabase.carryCounts({[key]: 42}, {[key]: [TASK]});
       answer();
 
-      sinon.stub(Deltas, "apply");
+      sinon.stub(Deltas, "apply").returns(new Set());
       DataLayer.ingestMountData({actorUserId: null, syncRows: {}});
 
       assert.deepStrictEqual(DataLayer.pageCounts(), []);
@@ -3644,7 +5213,7 @@ describe("DataLayer", () => {
     });
 
     it("gives the counts the page arrived with before its first render", () => {
-      sinon.stub(Deltas, "apply");
+      sinon.stub(Deltas, "apply").returns(new Set());
 
       DataLayer.ingestMountData({
         actorUserId: null,
@@ -3731,7 +5300,7 @@ describe("DataLayer", () => {
       it("lets them go at the next page's mount data", () => {
         DataLayer.restoreCounts([[key, 42, [TASK]]]);
 
-        sinon.stub(Deltas, "apply");
+        sinon.stub(Deltas, "apply").returns(new Set());
         DataLayer.ingestMountData({actorUserId: null, syncRows: {}});
 
         assert.deepStrictEqual(DataLayer.pageCounts(), []);
@@ -4177,6 +5746,19 @@ describe("DataLayer", () => {
       assert.isTrue(flushing.calledAfter(adopting));
     });
 
+    it("wakes the sender of the old databases once the tab is ready", () => {
+      const draining = sinon.stub(OldDatabases, "drain");
+
+      sinon
+        .stub(Durability, "restore")
+        .returns({batches: [], cursor: null, seq: 1});
+
+      DataLayer.restore();
+
+      sinon.assert.calledOnceWithExactly(draining);
+      assert.isTrue(draining.calledAfter(readying));
+    });
+
     it("takes up the store as one that leads from its place when it led from the join", () => {
       const restoring = sinon.stub(Durability, "restore").returns(null);
 
@@ -4220,6 +5802,40 @@ describe("DataLayer", () => {
 
       sinon.assert.calledOnce(restoring);
     });
+
+    for (const [title, cursor, refilled] of [
+      ["with no number when it took up no place", null, true],
+      ["with their numbers when it took up one", "Nzc4LjA", false],
+    ]) {
+      it(`presents the lazy rows of the page ${title}`, () => {
+        const originalSync = globalThis.Hologram.sync;
+
+        globalThis.Hologram.sync = {lazyTypes: ["MyApp.Task"], model: {}};
+
+        LocalDatabase.reset();
+        LocalDatabase.putRow("MyApp.Task", {id: "t1"});
+        LocalDatabase.markCarried("MyApp.Task", "t1");
+
+        sinon
+          .stub(Durability, "restore")
+          .returns({batches: [], cursor, seq: 0, tookRows: true});
+
+        let wasRefilled;
+
+        readying.callsFake(() => {
+          wasRefilled = LocalDatabase.isRefilled("MyApp.Task", "t1");
+        });
+
+        try {
+          DataLayer.restore();
+
+          assert.equal(wasRefilled, refilled);
+        } finally {
+          LocalDatabase.reset();
+          globalThis.Hologram.sync = originalSync;
+        }
+      });
+    }
 
     // A row taken up can hold the writes the store says have landed, and one refused doesn't.
     it("takes the landed marks of the stored batches with rows it takes up, before it says it is ready", () => {
@@ -4577,7 +6193,6 @@ describe("DataLayer", () => {
       DataLayer.isStoreRestored = false;
       LocalDatabase.actorUserId = null;
       LocalDatabase.actorEntityId = null;
-      LocalDatabase.identityEndedPeriod = null;
 
       SyncStream.awaitingIdentity = false;
       SyncStream.awaitingPair = false;
@@ -4945,6 +6560,14 @@ describe("DataLayer", () => {
     });
   });
 
+  it("streamClosed()", () => {
+    const ending = sinon.stub(LazyQueries, "disconnected");
+
+    DataLayer.streamClosed();
+
+    sinon.assert.calledOnce(ending);
+  });
+
   describe("streamOpened()", () => {
     it("wakes the sender", () => {
       const flushing = sinon.stub(Batches, "flush");
@@ -4952,6 +6575,16 @@ describe("DataLayer", () => {
       DataLayer.streamOpened();
 
       sinon.assert.calledOnceWithExactly(flushing);
+    });
+
+    it("wakes the sender of the old databases", () => {
+      sinon.stub(Batches, "flush");
+
+      const draining = sinon.stub(OldDatabases, "drain");
+
+      DataLayer.streamOpened();
+
+      sinon.assert.calledOnceWithExactly(draining);
     });
   });
 
@@ -4976,6 +6609,18 @@ describe("DataLayer", () => {
       DataLayer.streamBeat();
 
       sinon.assert.notCalled(flushing);
+    });
+
+    it("counts the beat for the old databases, whatever the queue holds", () => {
+      const beating = sinon.stub(OldDatabases, "beat");
+
+      sinon.stub(Batches, "flush");
+      sinon.stub(Batches, "pendingCount").onFirstCall().returns(0).returns(1);
+
+      DataLayer.streamBeat();
+      DataLayer.streamBeat();
+
+      sinon.assert.calledTwice(beating);
     });
   });
 });

@@ -30,6 +30,18 @@ defmodule Hologram.DB.OplogTest do
       Connection.query(~s|DELETE FROM "hologram_system"."model" WHERE "hash" = $1|, [Model.hash()])
   end
 
+  defp next_seqs(count) do
+    {:ok, %Postgrex.Result{rows: rows}} =
+      Connection.query(
+        ~s|SELECT "hologram_system"."next_seq"() FROM generate_series(1, $1)|,
+        [count]
+      )
+
+    rows
+    |> Enum.map(fn [seq] -> seq end)
+    |> Enum.sort()
+  end
+
   # Whether this connection holds the serial lock, shared. An advisory key of 64 bits shows in
   # pg_locks as its high and low halves.
   defp holds_serial_lock? do
@@ -915,6 +927,82 @@ defmodule Hologram.DB.OplogTest do
 
       assert [event] = read_unsent(seq - 1, [])
       assert event.data == %{"never_compiled" => 1}
+    end
+  end
+
+  describe "append_encoded/2" do
+    defp encoded_effect(values) do
+      Map.merge(
+        %{
+          op: :put_entity,
+          entity_type: MyApp.NeverCompiled,
+          entity_id: @entity_id,
+          data: %{"at" => "2026-01-02T03:04:05.000000Z", "state" => "live"},
+          old: nil,
+          revisions: %{"state" => 5},
+          seq: next_seq()
+        },
+        values
+      )
+    end
+
+    test "appends nothing for no effects" do
+      assert append_encoded([], "abc") == :ok
+      assert rows() == []
+    end
+
+    test "appends more effects than one statement can bind, in order" do
+      effect = encoded_effect(%{})
+
+      effects =
+        7_300
+        |> next_seqs()
+        |> Enum.with_index(1)
+        |> Enum.map(fn {seq, index} -> %{effect | data: %{"b" => index}, seq: seq} end)
+
+      assert append_encoded(effects, "abc") == :ok
+      assert Enum.map(rows(), & &1.data["b"]) == Enum.to_list(1..7_300)
+      assert seqs() == Enum.map(effects, & &1.seq)
+    end
+
+    test "gives an effect without a serial its own" do
+      effect = %{
+        op: :add_relationship,
+        entity_type: MyApp.NeverCompiled,
+        entity_id: @entity_id,
+        data: %{relationship: :stops, target_id: "abc"}
+      }
+
+      before_seq = next_seq()
+
+      assert append_encoded([effect], "abc") == :ok
+      assert [%{data: data, old: nil, op: "add_relationship", revisions: nil}] = rows()
+      assert data == %{"relationship" => "stops", "target_id" => "abc"}
+      assert [seq] = seqs()
+      assert seq > before_seq
+    end
+
+    test "records the values as given, of a type with no compiled module" do
+      effect = encoded_effect(%{op: :patch_entity, old: %{"owner_id" => nil}})
+
+      assert append_encoded([effect], "abc") == :ok
+
+      assert rows() == [
+               %{
+                 actor_id: nil,
+                 authority: "framework",
+                 data: %{"at" => "2026-01-02T03:04:05.000000Z", "state" => "live"},
+                 entity_id: @entity_id,
+                 model_hash: "abc",
+                 mutation_ref: nil,
+                 old: %{"owner_id" => nil},
+                 op: "patch_entity",
+                 revisions: %{"state" => 5},
+                 type: "MyApp.NeverCompiled"
+               }
+             ]
+
+      assert seqs() == [effect.seq]
     end
   end
 

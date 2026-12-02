@@ -11,6 +11,7 @@ defmodule Hologram.DB.QueryCacheTest do
   alias Hologram.Reflection
   alias Hologram.Test.Fixtures.Entity.Module2, as: Entity2
   alias Hologram.Test.Fixtures.Entity.Module33
+  alias Hologram.Test.Fixtures.Entity.Module62
 
   use_module_stub :query_cache
 
@@ -24,6 +25,7 @@ defmodule Hologram.DB.QueryCacheTest do
   defp expected_data do
     %{
       derived: %{},
+      lazy_types: Enum.filter(Reflection.list_entities(), &Reflection.lazy_entity?/1),
       permission_checking?: false,
       synced_types: Reflection.list_entities()
     }
@@ -68,6 +70,36 @@ defmodule Hologram.DB.QueryCacheTest do
     init(nil)
 
     assert synced_types() == [Entity2, Module33]
+  end
+
+  test "lazy_types/0" do
+    dump_query_cache(QueryCacheStub, false, [Entity2, Module33, Module62], [Entity2, Module62])
+
+    init(nil)
+
+    assert lazy_types() == [Entity2, Module62]
+  end
+
+  describe "lazy?/1" do
+    setup do
+      dump_query_cache(QueryCacheStub, false, [Entity2, Module62], [Module62])
+
+      init(nil)
+
+      :ok
+    end
+
+    test "returns true for a type the build syncs lazily" do
+      assert lazy?(Module62)
+    end
+
+    test "returns false for a type the build syncs whole" do
+      refute lazy?(Entity2)
+    end
+
+    test "returns false for a type the build doesn't sync" do
+      refute lazy?(Module33)
+    end
   end
 
   test "reload/0 picks up what the build has dumped since" do

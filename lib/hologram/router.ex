@@ -91,6 +91,10 @@ defmodule Hologram.Router do
     Controller.handle_sse_handshake_request(conn)
   end
 
+  post "/hologram/sync" do
+    Controller.handle_sync_request(conn)
+  end
+
   get "/hologram/websocket" do
     conn
     |> WebSockAdapter.upgrade(Connection, conn, timeout: 60_000)

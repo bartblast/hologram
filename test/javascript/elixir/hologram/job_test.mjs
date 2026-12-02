@@ -23,6 +23,8 @@ defineRuntimeGlobals();
 describe("Elixir_Hologram_Job", () => {
   const NOTIFY = "MyApp.Jobs.Notify";
   const TASK = "MyApp.Task";
+  const USER = "MyApp.User";
+  const USER_ID = "0aGJ5mNcXSwoOBqfO8DkYM";
 
   const notify = Type.alias(NOTIFY);
   const task = Type.alias(TASK);
@@ -52,36 +54,38 @@ describe("Elixir_Hologram_Job", () => {
       model: {
         [NOTIFY]: {
           attributes: {
-            actor_id: "id",
+            actor_kind: "enum",
             attempt: "integer",
             created_at: "datetime",
             error: "string",
             id: "id",
             reason: "string",
-            run_as_server: "boolean",
             scheduled_at: "datetime",
             status: "enum",
             updated_at: "datetime",
           },
           // The ones the framework fills, declared the way use Hologram.Job declares them: the
-          // actor, the failure record and the due time optional, the attempt count defaulted to 0
-          // the server mark to false, and the status to :queued.
+          // actor, the failure record and the due time optional, the actor's kind defaulted to
+          // :visitor, the attempt count to 0, and the status to :queued.
           constraints: {
-            actor_id: {optional: true},
             error: {optional: true},
             scheduled_at: {optional: true},
           },
           defaults: {
+            actor_kind: Type.atom("visitor"),
             attempt: Type.integer(0),
-            run_as_server: Type.boolean(false),
             status: Type.atom("queued"),
           },
-          enumValues: {status: ["queued", "running", "done", "failed"]},
-          frameworkAttributes: [
+          enumValues: {
+            actor_kind: ["user", "visitor", "server"],
+            status: ["queued", "running", "done", "failed"],
+          },
+          frameworkFields: [
+            "actor",
             "actor_id",
+            "actor_kind",
             "attempt",
             "error",
-            "run_as_server",
             "scheduled_at",
             "status",
           ],
@@ -94,7 +98,9 @@ describe("Elixir_Hologram_Job", () => {
             "revoke_role",
             "update",
           ],
-          relationships: {},
+          relationships: {
+            actor: {optional: true, toMany: false, type: USER},
+          },
           serverOnly: ["error"],
         },
         [TASK]: {
@@ -102,7 +108,7 @@ describe("Elixir_Hologram_Job", () => {
           constraints: {},
           defaults: {},
           enumValues: {},
-          frameworkAttributes: [],
+          frameworkFields: [],
           relationships: {},
           serverOnly: [],
         },
@@ -111,6 +117,7 @@ describe("Elixir_Hologram_Job", () => {
 
     Batches.reset();
     LocalDatabase.reset();
+    LocalDatabase.actorEntityId = null;
     Model.reset();
 
     timers = sinon.useFakeTimers(NOW_MS);
@@ -120,6 +127,7 @@ describe("Elixir_Hologram_Job", () => {
   afterEach(() => {
     timers.restore();
     Batches.reset();
+    LocalDatabase.actorEntityId = null;
   });
 
   describe("create/2 and create/3", () => {
@@ -142,9 +150,9 @@ describe("Elixir_Hologram_Job", () => {
       const [write] = Batches.current().writes;
 
       assert.notProperty(write.data, "actor_id");
+      assert.notProperty(write.data, "actor_kind");
       assert.notProperty(write.data, "attempt");
       assert.notProperty(write.data, "error");
-      assert.notProperty(write.data, "run_as_server");
       assert.notProperty(write.data, "scheduled_at");
       assert.notProperty(write.data, "status");
     });
@@ -161,6 +169,62 @@ describe("Elixir_Hologram_Job", () => {
 
       assert.deepStrictEqual(field(job, "reason"), Type.bitstring("x"));
       assert.match(Bitstring.toText(field(job, "id")), /^[0-9A-Za-z]{22}$/);
+    });
+
+    it("answers the job of a signed-in user stamped with that user", () => {
+      LocalDatabase.actorEntityId = USER_ID;
+
+      const job = create(notify, values([["reason", Type.bitstring("x")]]))
+        .data[1];
+
+      assert.deepStrictEqual(field(job, "actor_id"), Type.bitstring(USER_ID));
+      assert.deepStrictEqual(field(job, "actor_kind"), Type.atom("user"));
+      assert.deepStrictEqual(field(job, "actor"), Model.notIncluded("actor"));
+    });
+
+    it("answers a visitor's job with no actor", () => {
+      const job = create(notify, values([["reason", Type.bitstring("x")]]))
+        .data[1];
+
+      assert.deepStrictEqual(field(job, "actor_id"), Type.nil());
+      assert.deepStrictEqual(field(job, "actor_kind"), Type.atom("visitor"));
+    });
+
+    it("answers a visitor's job when the app has no user entity type", () => {
+      globalThis.Hologram.sync.model[NOTIFY].relationships = {};
+      Model.reset();
+
+      LocalDatabase.actorEntityId = USER_ID;
+
+      const job = create(notify, values([["reason", Type.bitstring("x")]]))
+        .data[1];
+
+      assert.deepStrictEqual(field(job, "actor_id"), Type.nil());
+      assert.deepStrictEqual(field(job, "actor_kind"), Type.atom("visitor"));
+      assert.deepStrictEqual(field(job, "actor"), Model.notIncluded("actor"));
+    });
+
+    it("answers the same actor as the row it enqueued reads with", () => {
+      LocalDatabase.actorEntityId = USER_ID;
+
+      const job = create(notify, values([["reason", Type.bitstring("x")]]))
+        .data[1];
+
+      const row = LocalDatabase.getRow(
+        NOTIFY,
+        Bitstring.toText(field(job, "id")),
+      );
+
+      assert.strictEqual(row.actor_id, USER_ID);
+      assert.strictEqual(row.actor_kind, "user");
+    });
+
+    it("leaves the actor out of a signed-in user's write", () => {
+      LocalDatabase.actorEntityId = USER_ID;
+
+      create(notify, values([["reason", Type.bitstring("x")]]));
+
+      assert.deepStrictEqual(Batches.current().writes[0].data, {reason: "x"});
     });
 
     // The arity-one form is the arity-two one with no values, which is all it claims - this job
@@ -272,6 +336,15 @@ describe("Elixir_Hologram_Job", () => {
       assert.deepStrictEqual(field(job, "reason"), Type.bitstring("x"));
     });
 
+    it("answers the job of a signed-in user stamped with that user", () => {
+      LocalDatabase.actorEntityId = USER_ID;
+
+      const job = createBang(notify, values([["reason", Type.bitstring("x")]]));
+
+      assert.deepStrictEqual(field(job, "actor_id"), Type.bitstring(USER_ID));
+      assert.deepStrictEqual(field(job, "actor_kind"), Type.atom("user"));
+    });
+
     it("raises naming the job type and each violated declaration", () => {
       assertBoxedError(
         () => createBang(notify, values([["reason", Type.nil()]])),
@@ -287,15 +360,16 @@ describe("Elixir_Hologram_Job", () => {
     });
   });
 
-  describe("framework_attribute_names/0", () => {
+  describe("framework_field_names/0", () => {
     it("answers the ones only the framework sets, sorted", () => {
       assert.deepStrictEqual(
-        Elixir_Hologram_Job["framework_attribute_names/0"](),
+        Elixir_Hologram_Job["framework_field_names/0"](),
         Type.list([
+          Type.atom("actor"),
           Type.atom("actor_id"),
+          Type.atom("actor_kind"),
           Type.atom("attempt"),
           Type.atom("error"),
-          Type.atom("run_as_server"),
           Type.atom("scheduled_at"),
           Type.atom("status"),
         ]),

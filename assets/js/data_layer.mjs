@@ -7,6 +7,7 @@ import Deltas from "./deltas.mjs";
 import Durability from "./durability.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import Interpreter from "./interpreter.mjs";
+import LazyQueries from "./lazy_queries.mjs";
 import LocalDatabase from "./local_database.mjs";
 import ManuallyPortedElixirHologramAuth from "./elixir/hologram/auth.mjs";
 import ManuallyPortedElixirHologramDB from "./elixir/hologram/db.mjs";
@@ -16,6 +17,8 @@ import ManuallyPortedElixirHologramEntity, {
 import ManuallyPortedElixirHologramJob from "./elixir/hologram/job.mjs";
 import ManuallyPortedElixirHologramQueryStage from "./elixir/hologram/query/stage.mjs";
 import Model from "./model.mjs";
+import OldDatabases from "./old_databases.mjs";
+import Overlay from "./overlay.mjs";
 import QueryCheck from "./query_check.mjs";
 import QueryKernel from "./query_kernel.mjs";
 import QuerySpelling from "./query_spelling.mjs";
@@ -37,6 +40,10 @@ const QUERY_REFUSALS_LIMIT = 5000;
 // The longest spelling the cache keeps, so that its limit bounds the memory it holds too.
 const QUERY_REFUSAL_KEY_LIMIT = 4096;
 
+// What #readyResult answers for a lazy query that isn't ready, which no result can be: a query of
+// one row answers null when no row matches.
+const NOT_READY = Symbol("not ready");
+
 // The client half of the data layer behind one class: each public static is a place where the
 // runtime hands control to the data layer. The data layer's own modules - the batches, the deltas,
 // the durable store, the local database, the model, the query kernel, the replica, the tabs and
@@ -52,9 +59,22 @@ export default class DataLayer {
     syncedTypes: null,
   };
 
-  // The keys of the carried counts of the page on screen, which its snapshot saves. Those it arrived
-  // with, so that a save before its first render keeps them, and those its renders answered with.
+  // The keys of the carried counts of the page on screen, which its snapshot saves, except for those
+  // reading a lazy type (see pageAnswers). Those it arrived with, so that a save before its first
+  // render keeps them, and those its renders answered with.
   static #shownCounts = new Set();
+
+  // The slots of the derived fields answered by a lazy query since the last render began (see
+  // answerDerivedQuery).
+  static #answeredSlots = new Set();
+
+  // The slots of those the last finished render showed, or null when the page has had none.
+  static #renderedSlots = null;
+
+  // The lazy queries answered since the last render began, as key -> {args, cids, field, module,
+  // term}, the args being the ones the field's function was called with, and the cids those of the
+  // components that ran it, null for one without (see LazyQueries.show).
+  static #shownQueries = new Map();
 
   // The counts of a restored page that came too early to be filed, which its next save keeps.
   static #unfiledCounts = [];
@@ -107,20 +127,76 @@ export default class DataLayer {
   // Based on run_query!/4
   //
   // Answers the given normalized term a derived field of the given module is defined by, for the
-  // given name. The arguments its function was called with are in the term, as the values it
-  // reads. The result is boxed here and
-  // nowhere else: rows live plain, and this is the boundary where one becomes something a
-  // template can read.
-  static answerDerivedQuery(module, name, args, term) {
-    const carried = $.#carriedCount(module, name, term);
+  // given name, in the component under the given cid - null for one rendered without a cid. The
+  // arguments its function was called with are in the term, as the values it reads. Returns
+  // {ready, value}: the value the field holds, and whether it is the answer to the term. The result
+  // is boxed here and nowhere else: rows live plain, and this is the boundary where one becomes
+  // something a template can read.
+  //
+  // A query reading a lazy type is never answered from whatever rows of the type are held, which
+  // are only the ones some query loaded. It is answered once it is ready (see #readyResult), and
+  // until then the field holds its last ready answer, read over the held rows it named, or an empty
+  // one when it has none: [] for a set, nil for one row or a count. Plain values, so a template, a
+  // field computed from it and the type check never see a special one. Only a component with a cid
+  // keeps a last answer, since nothing else tells one render's field from the next's.
+  static answerDerivedQuery(cid, module, name, args, term) {
+    const lazyKey = $.#lazyKey(term);
 
-    if (carried !== null) {
-      return Type.integer(carried);
+    const slot =
+      cid === null || lazyKey === null
+        ? null
+        : $.#answerSlot(cid, module, name);
+
+    if (lazyKey === null) {
+      $.forgetAnswer(cid, module, name);
     }
 
-    const result = QueryKernel.run(term);
+    if (slot !== null) {
+      $.#answeredSlots.add(slot);
+    }
 
-    return Model.boxResult(term, result);
+    if (lazyKey !== null) {
+      const cids = $.#shownQueries.get(lazyKey)?.cids ?? new Set();
+
+      $.#shownQueries.set(lazyKey, {
+        args,
+        cids: cids.add(cid),
+        field: name.value,
+        module,
+        term,
+      });
+    }
+
+    const carried =
+      $.#liveCount(lazyKey, term) ?? $.#carriedCount(module, name, term);
+
+    if (carried !== null) {
+      if (slot !== null) {
+        LocalDatabase.keepAnswer(slot, {count: carried, key: lazyKey});
+      }
+
+      return {ready: true, value: Type.integer(carried)};
+    }
+
+    if (lazyKey === null) {
+      return {ready: true, value: Model.boxResult(term, QueryKernel.run(term))};
+    }
+
+    const result = $.#readyResult(lazyKey, term);
+
+    if (result === NOT_READY) {
+      return {ready: false, value: $.#keptValue(slot, term)};
+    }
+
+    if (slot !== null) {
+      LocalDatabase.keepAnswer(slot, {
+        key: lazyKey,
+        rootIds: $.#rootIds(term, result),
+        term,
+      });
+    }
+
+    return {ready: true, value: Model.boxResult(term, result)};
   }
 
   // What the data layer needs before the page mounts: the replica identity, the durable store and
@@ -169,6 +245,11 @@ export default class DataLayer {
     // synchronous - everything from the mount onwards runs in one continuation, so the first local
     // write cannot land ahead of what a previous page load left.
     await Durability.load();
+
+    // The stamps of the writes still waiting in other bundles' databases, for this tab's own to be
+    // above once they are read. Not awaited, since the page doesn't wait for those databases, so a
+    // write made in its first moments can be stamped without them.
+    Durability.observeOldClocks();
 
     // A store that opened and then could not be read, or that another tab took away while it was
     // being read, leaves nothing to share - so the tab leads itself, as it would had the open
@@ -661,9 +742,9 @@ export default class DataLayer {
 
     Interpreter.defineManuallyPortedFunction(
       "Hologram.Job",
-      "framework_attribute_names/0",
+      "framework_field_names/0",
       "public",
-      ManuallyPortedElixirHologramJob["framework_attribute_names/0"],
+      ManuallyPortedElixirHologramJob["framework_field_names/0"],
     );
   }
 
@@ -678,9 +759,18 @@ export default class DataLayer {
     Batches.flush();
   }
 
+  // Drops the last ready answer kept for the given field (see answerDerivedQuery), once the field
+  // holds a value no lazy query answered, or a new component takes the cid: a later query starts
+  // from no answer rather than from one the field stopped showing.
+  static forgetAnswer(cid, module, name) {
+    if (cid !== null) {
+      LocalDatabase.dropAnswer($.#answerSlot(cid, module, name));
+    }
+  }
+
   // Whether this tab holds writes only in its memory that it can still send, which a reload would
-  // lose. A tab stopped over its model, or refused an identity, is left out: only a reload moves it
-  // on.
+  // lose. A tab refused a batch over its model, or refused an identity, is left out: only a reload
+  // moves it on.
   static holdsUnsentWrites() {
     return (
       Durability.mode === "memory" &&
@@ -704,6 +794,8 @@ export default class DataLayer {
   // A bundle built before any of this existed carries neither field - it leaves the database as it
   // was.
   static ingestMountData(mountData) {
+    $.leavePage();
+
     $.#shownCounts = new Set(Object.keys(mountData.syncCounts ?? {}));
     $.#unfiledCounts = [];
 
@@ -731,10 +823,26 @@ export default class DataLayer {
       LocalDatabase.actorEntityId = mountData.actorEntityId ?? null;
 
       const logId = mountData.syncLogId ?? null;
+      const rebuildSeq = mountData.syncRebuildSeq ?? 0;
+
+      // A page of a node behind the rebuild this tab did can have been rendered by the code the
+      // rebuild repaired, and nothing would take a wrong row of its away again. None of it is
+      // filed: a tab holding a place holds every row of a type that isn't lazy the server lets it
+      // see, the stream brings the rest, and the session is asked for the lazy queries. A tab with no
+      // place files it, and the fill's markers sweep what it doesn't send. Its rows of lazy types,
+      // which no fill sends, are judged by the session (see #markFiledRefilled).
+      if (rebuildSeq < LocalDatabase.rebuildSeqOf(SyncStream.syncCursor)) {
+        return;
+      }
 
       // After the follow above, whose reset would clear it: the store read judges the page's rows
-      // by the point its render read at and the log it is in (see LocalDatabase.restore).
-      LocalDatabase.noteCarriedPoint(mountData.syncPoint ?? null, logId);
+      // by the point its render read at, the log it is in and the rebuild its node knew (see
+      // LocalDatabase.restore).
+      LocalDatabase.noteCarriedPoint(
+        mountData.syncPoint ?? null,
+        logId,
+        rebuildSeq,
+      );
 
       // Only while no log is known. A page can be of an older log than the one the tab holds, so a
       // known log is never left on its word: its rows go in without their numbers. With no log
@@ -743,7 +851,27 @@ export default class DataLayer {
         LocalDatabase.enterLog(logId);
       }
 
-      Deltas.apply(mountData.syncRows, {insertOnly: true, logId});
+      const filed = Deltas.apply(mountData.syncRows, {
+        insertOnly: true,
+        logId,
+      });
+
+      if (SyncStream.syncCursor === null) {
+        $.#markFiledRefilled(filed);
+      }
+
+      // The lazy queries this render answered, each with the rows it answered it with, which are
+      // the whole answer. Not one the session keeps current, which has its changes since the
+      // render was made, and won't tell them again.
+      LocalDatabase.carryQueries(
+        Object.fromEntries(
+          Object.entries(mountData.syncLazyKeys ?? {}).filter(
+            ([key]) => !LazyQueries.keepsCurrent(key),
+          ),
+        ),
+      );
+
+      LazyQueries.pageCarried(Object.keys(mountData.syncLazyKeys ?? {}));
 
       // A count has no rows behind it, so the rows cannot carry one - the numbers this render
       // answered with travel beside them. They join the ones earlier visits carried rather than
@@ -837,7 +965,10 @@ export default class DataLayer {
       // left no log known.
       if (userRow) {
         LocalDatabase.enterLog(logId);
-        Deltas.apply(userRow, {insertOnly: true, logId});
+
+        // The tab gives up its place below.
+        $.#markFiledRefilled(Deltas.apply(userRow, {insertOnly: true, logId}));
+
         LocalDatabase.noteCarriedPoint(null, null);
       }
 
@@ -976,7 +1107,7 @@ export default class DataLayer {
     }
 
     if (replica?.id) {
-      Replica.fresh = {id: replica.id, token: replica.token};
+      Replica.keepFresh(replica);
 
       // A leader sends only under a pair it has written down, and a slot that belongs to another
       // user isn't its to write.
@@ -999,6 +1130,25 @@ export default class DataLayer {
     }
 
     return true;
+  }
+
+  // Marks the given rows, as Deltas.apply answers them, filed in a tab with no place, refilled when
+  // they are of a lazy type (see LocalDatabase.markRefilled). Nothing says yet which rebuild the place
+  // to come names, so any of them can be from before it. Not before the store is read, whose place
+  // says it (see LocalDatabase.restore).
+  static #markFiledRefilled(rowKeys) {
+    if (!$.isStoreRestored) {
+      return;
+    }
+
+    for (const rowKey of rowKeys) {
+      const separator = rowKey.indexOf(" ");
+      const type = rowKey.slice(0, separator);
+
+      if (LocalDatabase.isLazyType(type)) {
+        LocalDatabase.markRefilled(type, rowKey.slice(separator + 1));
+      }
+    }
   }
 
   // Holds no pair, and writes wait for the one the next handshake hands (see takeHandshake).
@@ -1118,7 +1268,17 @@ export default class DataLayer {
     $.#reconnectsAfterMount = Sse.isStarted;
   }
 
-  // The four sync kinds the stream delivers (see SyncStream.listen). A tab the server refused an
+  // Called by every page mount but a restored page's (see mountRestoredPage): the page that showed
+  // what is on screen was left. Its last ready answers go (see answerDerivedQuery), since a mounted
+  // page never shows what the page before it did, and so do the lazy queries it kept open, with the
+  // mounted page's first render.
+  static leavePage() {
+    $.#leaveScreen();
+
+    LocalDatabase.dropAnswers();
+  }
+
+  // The sync kinds the stream delivers (see SyncStream.listen). A tab the server refused an
   // identity shows its pair only on a handshake, so when the signed-in user changes it asks again,
   // since its owner may be back.
   static listenToStream(eventSource) {
@@ -1131,15 +1291,39 @@ export default class DataLayer {
     });
   }
 
+  // Called by the mount of a page restored from its snapshot, which no mount data comes with. The
+  // page starts with the last ready answers its snapshot saved, in place of the left page's, so each
+  // field shows what the page showed, not ready until its query is answered again.
+  static mountRestoredPage() {
+    $.#leaveScreen();
+
+    LocalDatabase.mountAnswers();
+  }
+
   // Called by every render: the rows the derived fields read are now the ones it computed them
   // from (see rowsChangedSinceRender).
+  //
+  // An action can compute the fields of a component that left the page, so what it kept since the
+  // last finished render goes unless that render showed the field (see rendered).
   static markRendered() {
     SyncStream.rowsChangedSinceRender = false;
+
+    if ($.#renderedSlots !== null) {
+      LocalDatabase.keepAnswersOf($.#renderedSlots);
+    }
+
+    $.#answeredSlots = new Set();
+    $.#shownQueries = new Map();
   }
 
   // Based on Stage.normalize/1
   static normalizeQuery(query) {
     return ManuallyPortedElixirHologramQueryStage["normalize/1"](query);
+  }
+
+  // Whether the given normalized term reads a lazy type (see QueryCheck).
+  static readsLazyType(term) {
+    return QueryCheck.readsLazyType(term);
   }
 
   // An action's writes are one batch: opened when it starts, sealed when it returns, discarded
@@ -1148,6 +1332,11 @@ export default class DataLayer {
   // runs.
   static openBatch(target) {
     Batches.open(target);
+  }
+
+  // The last ready answers of the page on screen, for its snapshot to keep (see restoreAnswers).
+  static pageAnswers() {
+    return LocalDatabase.answerEntries();
   }
 
   // The carried counts the page on screen is showing, for its snapshot to keep (see restoreCounts).
@@ -1214,15 +1403,36 @@ export default class DataLayer {
   // tab across models, and in-app the next page would run the new build's code over this tab's
   // runtime and store (see SyncStream.servedAcrossModels). Only the first shows the reload notice.
   static stopped() {
-    return SyncStream.stopReason !== null || SyncStream.servedAcrossModels();
+    return SyncStream.isStopped() || SyncStream.servedAcrossModels();
   }
 
   // Called by every render that finished: the page is now rendered for the user this tab holds, and
-  // a tab the server stopped serving says so to the person (see ReloadNotice).
+  // a tab the server stopped serving says so to the person (see ReloadNotice). The last ready
+  // answers of the fields it didn't show go: a component that left the page, like a closed popup,
+  // starts with none when it is shown again. The lazy queries it did show are kept subscribed, with
+  // the last ones the page showed before (see LazyQueries.show).
   static rendered() {
     $.isRenderedForPreviousUser = false;
 
-    ReloadNotice.update(SyncStream.stopReason !== null);
+    $.#renderedSlots = $.#answeredSlots;
+    $.#answeredSlots = new Set();
+
+    LocalDatabase.keepAnswersOf($.#renderedSlots);
+
+    LazyQueries.show($.#shownQueries);
+
+    // No field reads them any more, so this client's own writes are noted from here.
+    for (const [key, term] of LazyQueries.recentTerms()) {
+      if (
+        term.cardinality !== "count" &&
+        LocalDatabase.isQueryAnswered(key) &&
+        $.#ownBasisMoved(key, term)
+      ) {
+        $.#noteOwnChanges(key, term);
+      }
+    }
+
+    ReloadNotice.update(SyncStream.isStopped());
   }
 
   // Replaces the stream when the mount that just ended moved this tab to another user (see
@@ -1260,6 +1470,12 @@ export default class DataLayer {
   // for the next handshake to bring one that isn't (see takeHandshake).
   static waitsForCookie() {
     return SyncStream.laggingCookie;
+  }
+
+  // Whether the server refused this tab's pair, and writes wait for a handshake to bring one to
+  // switch to (see Replica.requestFresh).
+  static awaitsFreshPair() {
+    return Replica.awaitingFresh;
   }
 
   // Whether this tab followed a change of user and waits for a handshake to bring the new user's
@@ -1313,6 +1529,12 @@ export default class DataLayer {
   // What a tab does with what its restore took up, at its first visit and after moving to another
   // user's group (see #moveGroup).
   static #resume(resumed) {
+    // Nothing says which rebuild the pages mounted so far are to be judged by, as for one mounted
+    // later with no place (see #markFiledRefilled). Before the tab that leads is told of the rows.
+    if (resumed.cursor === null) {
+      LocalDatabase.markCarriedRefilled();
+    }
+
     Batches.resumeFrom(resumed.seq);
     Batches.adopt(resumed.batches);
 
@@ -1335,6 +1557,15 @@ export default class DataLayer {
     // Tabs.sends), so an action the mount ran flushed nothing, and the stream opens only after
     // this. Without it these batches would wait for the user to do something.
     Batches.flush();
+
+    // And the sender of what older bundles left queued for this user.
+    OldDatabases.drain();
+  }
+
+  // A page is about to be mounted from its snapshot, with the last ready answers the snapshot saved,
+  // which the mount puts in place (see mountRestoredPage) and a save before then keeps.
+  static restoreAnswers(entries) {
+    LocalDatabase.restoreAnswers(entries ?? []);
   }
 
   // A page is back on screen from its snapshot, with the counts the snapshot saved. They are the
@@ -1365,6 +1596,13 @@ export default class DataLayer {
     if (SyncStream.syncCursor === null) {
       LocalDatabase.restoreCountEntries(entries);
     }
+  }
+
+  // Another page mounts, and what the render before it showed is the left page's.
+  static #leaveScreen() {
+    $.#renderedSlots = null;
+
+    LazyQueries.pageLeft();
   }
 
   // Whether rows changed since the last render, which computed the derived fields from the rows it
@@ -1405,10 +1643,19 @@ export default class DataLayer {
       : Type.nil();
   }
 
+  // The sync session ends with its stream.
+  static streamClosed() {
+    LazyQueries.disconnected();
+  }
+
   // The one signal that actually means the network is worth trying again. A batch whose send got
   // no answer is still pending, and this is what wakes the queue that stopped behind it.
+  //
+  // The handshake before it can have brought the pair a batch of an old database waits for, so this
+  // wakes their sender too.
   static streamOpened() {
     Batches.flush();
+    OldDatabases.drain();
   }
 
   // A batch whose tab closed before saying it filed one has nothing to wake the sender, so with
@@ -1416,12 +1663,16 @@ export default class DataLayer {
   // already has, and it stops while offline, where there is nothing to send to anyway.
   //
   // Only with an empty queue, so a beat can never send a batch a second time. A queue holding one
-  // may be sending it, waiting out a retry's backoff, holding it for a stopped tab, or stopped by
-  // a send that raised.
+  // may be sending it, waiting out a retry's backoff, holding it (see SyncStream.holdsWrites), or
+  // stopped by a send that raised.
   static streamBeat() {
     if (Batches.pendingCount() === 0) {
       Batches.flush();
     }
+
+    // Whatever the own queue holds, as it says nothing about the old databases. A run of theirs
+    // never starts beside another, so a beat can't send a batch of theirs twice either.
+    OldDatabases.beat();
   }
 
   // Takes up the identity a stream handshake brought, if this tab asked for one, and wakes the
@@ -1451,6 +1702,12 @@ export default class DataLayer {
     return Replica.awaitingMint;
   }
 
+  // The slot the last ready answer of the given derived field is kept under, for the component
+  // under the given cid.
+  static #answerSlot(cid, module, name) {
+    return `${Type.encodeMapKey(cid)}/${module}/${name.value}`;
+  }
+
   // What a render that handed a page over counted, for as long as this client's own database cannot
   // count for itself.
   //
@@ -1474,8 +1731,9 @@ export default class DataLayer {
       return null;
     }
 
-    // Every count is local once the client holds every row, so no key needs spelling.
-    if (LocalDatabase.isAllSynced()) {
+    // Every count is local once the client holds every row, so no key needs spelling - unless the
+    // bundle has lazy types, whose rows the client never holds all of (see countsLocally).
+    if (LocalDatabase.isAllSynced() && !LocalDatabase.hasLazyTypes()) {
       return null;
     }
 
@@ -1492,6 +1750,154 @@ export default class DataLayer {
     }
 
     return carried;
+  }
+
+  // Whether the given term asks for one row by its id, which is held, with nothing lazy included:
+  // the row is all of its answer, and a held row gets every change and drop like any other.
+  static #isHeldById(term) {
+    if (
+      term.cardinality !== "one" ||
+      term.filter.length !== 1 ||
+      Number(term.skip ?? 0) !== 0
+    ) {
+      return false;
+    }
+
+    const clause = term.filter[0];
+
+    if (
+      !Array.isArray(clause) ||
+      clause[0] !== "id" ||
+      clause[1] !== "==" ||
+      (typeof clause[2] !== "string" && typeof clause[2] !== "number")
+    ) {
+      return false;
+    }
+
+    return (
+      LocalDatabase.getRow(term.entity, clause[2]) !== null &&
+      !QueryCheck.includeTypes(term).some((type) =>
+        LocalDatabase.isLazyType(type),
+      )
+    );
+  }
+
+  // Whether what this client's own pending writes change of the answer to the given lazy term under
+  // the given key can be other than when this was last asked: the answer, the held rows, the types held
+  // whole or the writes changed. Working that out reads every held row of the type once per batch.
+  static #ownBasisMoved(key, term) {
+    const before = LocalDatabase.ownBasis(key);
+    const types = QueryCheck.readTypes(term);
+
+    const basis = [
+      LocalDatabase.changes(),
+      Model.generation(),
+      ...types.map((type) => LocalDatabase.wasTypeSynced(type)),
+      ...Overlay.foldedOf(types),
+    ];
+
+    LocalDatabase.noteOwnBasis(key, basis);
+
+    return (
+      before === null ||
+      before.length !== basis.length ||
+      basis.some((value, index) => value !== before[index])
+    );
+  }
+
+  // Notes what this client's own pending writes change of the answer to the given lazy term under the
+  // given key, while they are told from the rows they were made on (see LocalDatabase.noteOwnRows).
+  static #noteOwnChanges(key, term) {
+    const batches = LocalDatabase.uncoveredBatches(
+      key,
+      QueryCheck.readTypes(term),
+    );
+
+    if (batches.length > 0) {
+      LocalDatabase.noteOwnRows(
+        key,
+        QueryKernel.ownChanges(
+          term,
+          LocalDatabase.queryRootIds(key),
+          batches,
+          LocalDatabase.queryOwnBatches(key),
+        ),
+        batches,
+      );
+    }
+  }
+
+  // The field's last ready answer kept under the given slot, read over the held rows it named, or
+  // the empty value of the given term's kind when there is none (see answerDerivedQuery).
+  static #keptValue(slot, term) {
+    const kept = slot === null ? null : LocalDatabase.keptAnswer(slot);
+
+    if (kept === null) {
+      return term.cardinality === "set" ? Type.list() : Type.nil();
+    }
+
+    if (Object.hasOwn(kept, "count")) {
+      return Type.integer(kept.count);
+    }
+
+    return Model.boxResult(
+      kept.term,
+      QueryKernel.runIds(kept.term, kept.rootIds),
+    );
+  }
+
+  // The number kept current for the given term, when it is a lazy count and has one, or null.
+  static #liveCount(key, term) {
+    return key !== null && term.cardinality === "count"
+      ? LocalDatabase.liveCount(key)
+      : null;
+  }
+
+  // The key of the given term when it reads a lazy type, or null: the term's spelling, without the
+  // module or the field, so fields running one query share it (see QuerySpelling.spell).
+  static #lazyKey(term) {
+    return QueryCheck.readsLazyType(term) ? QuerySpelling.spell(term) : null;
+  }
+
+  // The answer to the given lazy term under the given key when it is ready, or NOT_READY. It is
+  // ready when it is carried - a page's render answered it in full - or ready, read in full for this
+  // tab, and then it is the rows it was answered with, in their order: other held rows may match it
+  // too and shift its window. Only what this client's own writes change of it is worked out here,
+  // where the answer doesn't cover them (see LocalDatabase.queryOwnIds). A count is ready only when
+  // it is live or carried (see #liveCount and #carriedCount). And a term asking for one held row by
+  // its id is ready at once.
+  static #readyResult(key, term) {
+    if (term.cardinality === "count") {
+      return NOT_READY;
+    }
+
+    // Before the carried rows, since a row created or loaded after a render that found none is the
+    // answer all the same.
+    if ($.#isHeldById(term)) {
+      return QueryKernel.run(term);
+    }
+
+    if (LocalDatabase.isQueryAnswered(key)) {
+      $.#noteOwnChanges(key, term);
+
+      return QueryKernel.runIds(
+        term,
+        LocalDatabase.queryRootIds(key),
+        LocalDatabase.queryOwnIds(key),
+        LocalDatabase.queryOwnBatches(key),
+      );
+    }
+
+    return NOT_READY;
+  }
+
+  // The ids of the rows of the given unboxed result of the given term, in order.
+  static #rootIds(term, result) {
+    if (term.cardinality === "one") {
+      return result === null ? [] : [result.row.id];
+    }
+
+    return result.map((node) => node.row.id);
   }
 }
 

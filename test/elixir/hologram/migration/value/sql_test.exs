@@ -12,6 +12,21 @@ defmodule Hologram.Migration.Value.SQLTest do
   @model %{
     Model.empty()
     | entities: %{
+        MyApp.Address => %{
+          attributes: [
+            {:city, :string, [optional: true]},
+            {:rank, :integer, [optional: true]},
+            {:state, :enum, [values: [:draft, :live]]},
+            {:street, :string, []}
+          ],
+          relationships: [
+            {:owner, MyApp.User, [optional: true]},
+            {:tags, [MyApp.Tag], []},
+            {:trip, MyApp.Trip, [optional: true]}
+          ],
+          roles: [],
+          uniques: []
+        },
         MyApp.Trip => %{
           attributes: [
             {:kind, :enum, [values: [:draft, :live, :old]]},
@@ -44,6 +59,8 @@ defmodule Hologram.Migration.Value.SQLTest do
   }
 
   @state {:enum, MyApp.Trip, :state, [:draft, :live]}
+
+  defp address_entry, do: Map.fetch!(mapping(), MyApp.Address)
 
   defp mapping, do: Mapper.derive_from_model!(@model)
 
@@ -337,6 +354,258 @@ defmodule Hologram.Migration.Value.SQLTest do
 
       assert enum_uses(%{term: {:name, [:kind], own}, type: own}, MyApp.Trip, mapping(), target) ==
                []
+    end
+  end
+
+  describe "insert_statement/5" do
+    @relation ~s(pg_temp."$created")
+
+    setup do
+      [written: %{stamp: 7, written_at: ~U[2026-01-01 00:00:00.000000Z]}]
+    end
+
+    test "writes each column of the row, leaving the ones not given and the companions out", %{
+      written: written
+    } do
+      rendered = {[{"street", "$1::text"}, {"owner_id", ~s("$r0"."owner_id")}], "", ["a"]}
+
+      {statement, _params} =
+        insert_statement("my_app_trip", address_entry(), rendered, @relation, written)
+
+      assert statement ==
+               ~s|WITH "$new" AS MATERIALIZED (SELECT "source_id", "id", | <>
+                 ~s|"hologram_system"."next_seq"() AS "n" | <>
+                 ~s|FROM (SELECT "source_id", "id" FROM pg_temp."$created" | <>
+                 ~s|ORDER BY "source_id" OFFSET 0) AS "$sorted") | <>
+                 ~s|INSERT INTO "hologram_data"."my_app_address" ("id", "street", "owner_id", | <>
+                 ~s|"created_at", "server_created_at", "server_created_seq", | <>
+                 ~s|"server_updated_at", "server_updated_seq", "updated_at", "$revisions") | <>
+                 ~s|SELECT "$new"."id", $1::text, "$r0"."owner_id", $2::timestamptz, | <>
+                 ~s|$2::timestamptz, "$new"."n", $2::timestamptz, "$new"."n", | <>
+                 ~s|$2::timestamptz, $3::jsonb | <>
+                 ~s|FROM "hologram_data"."my_app_trip" AS "$r0" | <>
+                 ~s|JOIN "$new" ON "$new"."source_id" = "$r0"."id"|
+    end
+
+    test "binds the moment and every field's revision after the values", %{written: written} do
+      rendered = {[{"street", "$1::text"}], "", ["a"]}
+
+      {_statement, params} =
+        insert_statement("my_app_trip", address_entry(), rendered, @relation, written)
+
+      assert params == [
+               "a",
+               written.written_at,
+               %{
+                 "city" => 7,
+                 "owner_id" => 7,
+                 "rank" => 7,
+                 "state" => 7,
+                 "street" => 7,
+                 "trip_id" => 7
+               }
+             ]
+    end
+
+    test "puts the joins the values read through at the end", %{written: written} do
+      rendered = {[{"rank", ~s|"$a0".v|}], "LEFT JOIN x", []}
+
+      {statement, _params} =
+        insert_statement("my_app_trip", address_entry(), rendered, @relation, written)
+
+      assert String.ends_with?(statement, ~s|= "$r0"."id" LEFT JOIN x|)
+    end
+  end
+
+  describe "render_created/3" do
+    @address_state {:enum, MyApp.Address, :state, [:draft, :live]}
+
+    @referencing_count {:count, {:referencing, MyApp.Trip, :parent}}
+
+    defp created(columns) do
+      columns =
+        for {kind, member, term, type} <- columns do
+          %{given: true, kind: kind, member: member, value: %{term: term, type: type}}
+        end
+
+      render_created(
+        %{columns: columns, skip_nil: false, target: MyApp.Address},
+        MyApp.Trip,
+        mapping()
+      )
+    end
+
+    test "names the target's column each value goes into, a to-one's its reference" do
+      assert created([
+               {:attribute, {:street, :string, []}, {:name, [:title], :string}, :string},
+               {:relationship, {:trip, MyApp.Trip, []}, {:name, [:id], {:reference, MyApp.Trip}},
+                {:reference, MyApp.Trip}}
+             ]) == {[{"street", ~s("$r0"."title")}, {"trip_id", ~s("$r0"."id")}], "", []}
+    end
+
+    test "numbers the parameters across the values" do
+      concat = {:concat, [{:value, "a", :string}, {:value, "b", :string}]}
+
+      assert created([
+               {:attribute, {:street, :string, []}, concat, :string},
+               {:attribute, {:city, :string, []}, {:value, "c", :string}, :string},
+               {:attribute, {:rank, :integer, []}, {:value, 1, :integer}, :integer}
+             ]) ==
+               {[
+                  {"street", "($1::text || $2::text)"},
+                  {"city", "$3::text"},
+                  {"rank", "$4::int8"}
+                ], "", ["a", "b", "c", 1]}
+    end
+
+    test "joins a word several values use once, and gives other words aliases of their own" do
+      most_common = {:most_common, {:referencing, MyApp.Trip, :parent}, :title, :string, nil}
+
+      {values, joins, []} =
+        created([
+          {:attribute, {:rank, :integer, []}, @referencing_count, :integer},
+          {:attribute, {:street, :string, []}, most_common, :string},
+          {:attribute, {:city, :string, []}, {:coalesce, [most_common, most_common]}, :string}
+        ])
+
+      assert values == [
+               {"rank", ~s|COALESCE("$a0".v, 0)|},
+               {"street", ~s("$a1".v)},
+               {"city", ~s|COALESCE("$a1".v, "$a1".v)|}
+             ]
+
+      assert length(String.split(joins, "LEFT JOIN")) == 3
+      assert joins =~ ~s|AS "$a0" ON "$a0".k = "$r0"."id" LEFT JOIN |
+      assert String.ends_with?(joins, ~s|AS "$a1" ON "$a1".k = "$r0"."id"|)
+    end
+
+    test "casts an enum of the source to the target's type" do
+      member = {:state, :enum, [values: [:draft, :live]]}
+
+      assert created([{:attribute, member, {:name, [:state], @state}, @state}]) ==
+               {[
+                  {"state",
+                   ~s|("$r0"."state")::text::"hologram_data"."my_app_address_state_$enum"|}
+                ], "", []}
+    end
+
+    test "casts an enum value once, to the target's type" do
+      member = {:state, :enum, [values: [:draft, :live]]}
+
+      assert created([{:attribute, member, {:value, :live, @address_state}, @address_state}]) ==
+               {[{"state", ~s|$1::"hologram_data"."my_app_address_state_$enum"|}], "", ["live"]}
+    end
+  end
+
+  describe "read_tables/3" do
+    defp tables_read(term), do: read_tables(%{term: term}, MyApp.Trip, mapping())
+
+    test "names nothing for a value of the row itself" do
+      assert tables_read({:name, [:title], :string}) == []
+      assert tables_read({:name, [:owner_id], {:reference, MyApp.User}}) == []
+    end
+
+    test "names nothing for a literal" do
+      assert tables_read({:value, "a", :string}) == []
+    end
+
+    test "names nothing for an Elixir fn" do
+      assert tables_read({:function, MyApp.Migration, :fill, [:title], :string}) == []
+    end
+
+    test "names the table a path goes through" do
+      assert tables_read({:name, [:owner, :name], :string}) == ["my_app_user"]
+    end
+
+    test "names the table of the row a path reads a reference of" do
+      assert tables_read({:name, [:parent, :owner_id], {:reference, MyApp.User}}) ==
+               ["my_app_trip"]
+    end
+
+    test "names the table of each hop" do
+      assert tables_read({:name, [:parent, :owner, :name], :string}) ==
+               ["my_app_trip", "my_app_user"]
+    end
+
+    test "names a table two hops go through once" do
+      assert tables_read({:name, [:parent, :parent, :title], :string}) == ["my_app_trip"]
+    end
+
+    test "names the table of the rows counted" do
+      assert tables_read({:count, {:referencing, MyApp.Address, :trip}}) == ["my_app_address"]
+    end
+
+    test "names the table of the rows a most_common reads" do
+      term = {:most_common, {:referencing, MyApp.Address, :trip}, :city, :string, nil}
+
+      assert tables_read(term) == ["my_app_address"]
+    end
+
+    test "names the row's own table for the rows of it pointing at the row" do
+      assert tables_read({:count, {:referencing, MyApp.Trip, :parent}}) == ["my_app_trip"]
+    end
+
+    test "names the join table of a to-many counted" do
+      assert tables_read({:count, {:relationship, [:tags]}}) == ["my_app_trip_tags_$join"]
+    end
+
+    test "names the join table and the target of a to-many a most_common reads" do
+      term = {:most_common, {:relationship, [:tags]}, :label, :string, nil}
+
+      assert tables_read(term) == ["my_app_tag", "my_app_trip_tags_$join"]
+    end
+
+    test "leaves out the last hop in front of a to-many, whose row isn't read" do
+      assert tables_read({:count, {:relationship, [:parent, :tags]}}) ==
+               ["my_app_trip_tags_$join"]
+    end
+
+    test "names the hops before the last one in front of a to-many" do
+      term = {:most_common, {:relationship, [:parent, :parent, :tags]}, :rank, :integer, nil}
+
+      assert tables_read(term) == ["my_app_tag", "my_app_trip_tags_$join", "my_app_trip"]
+    end
+
+    test "reads the hops in front of a to-many from the given entity type" do
+      term = {:count, {:relationship, [:trip, :parent, :tags]}}
+
+      assert read_tables(%{term: term}, MyApp.Address, mapping()) ==
+               ["my_app_trip_tags_$join", "my_app_trip"]
+    end
+
+    test "names what each operand of a concat reads" do
+      term =
+        {:concat,
+         [
+           {:name, [:owner, :name], :string},
+           {:value, " ", :string},
+           {:name, [:parent, :title], :string}
+         ]}
+
+      assert tables_read(term) == ["my_app_user", "my_app_trip"]
+    end
+
+    test "names a table two operands of a coalesce read once" do
+      term =
+        {:coalesce, [{:name, [:owner, :name], :string}, {:name, [:owner, :name], :string}]}
+
+      assert tables_read(term) == ["my_app_user"]
+    end
+
+    test "names what the text of a split reads" do
+      term =
+        {:at, {:split, {:name, [:owner, :name], :string}, {:value, ", ", :string}},
+         {:value, 1, :integer}}
+
+      assert tables_read(term) == ["my_app_user"]
+    end
+
+    test "names what words inside other words read" do
+      count = {:count, {:referencing, MyApp.Address, :trip}}
+      path = {:name, [:parent, :owner, :name], :string}
+
+      assert tables_read({:coalesce, [{:concat, [path, count]}, {:value, "a", :string}]}) ==
+               ["my_app_trip", "my_app_user", "my_app_address"]
     end
   end
 

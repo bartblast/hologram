@@ -14,6 +14,7 @@ defmodule Hologram.DB.SchemaReconciler do
   alias Hologram.DB.Preflight
   alias Hologram.DB.Schema
   alias Hologram.DB.SortKey
+  alias Hologram.DB.TableLock
 
   # Fixed application-defined key for pg_advisory_xact_lock - serializes concurrent
   # reconciliations from multiple VMs against one database (the second waits, then
@@ -197,12 +198,13 @@ defmodule Hologram.DB.SchemaReconciler do
   The whole run is one crash-atomic transaction serialized by an advisory lock: guard
   check (claiming when virgin), upgrade the system tables to the running layout (see
   upgrade_system_tables!/1), introspect the actual schema, project the target from
-  the mapping, diff, apply and register the renames the diff recognised (after an alien
-  check of their own) and introspect again, alien check (dropping or renaming an object the
-  registry does not know fails loudly - hologram_data is model-managed), pre-flight data
-  validation (transformations the existing rows cannot follow fail with the ways out
-  before any DDL runs), render and apply the DDL, update the managed-object registry from
-  the op stream, and refresh the marker (last_reconciled_at, hologram_version). After the
+  the mapping, diff, alien check (dropping or renaming an object the registry does not know
+  fails loudly - hologram_data is model-managed, and the renames the diff recognised are
+  checked and registered first, so the changes are checked by the names they leave), lock the
+  tables the ops change (see `Hologram.DB.TableLock`), apply the renames and introspect again, pre-flight data validation
+  (transformations the existing rows cannot follow fail with the ways out before the DDL that
+  would apply them runs), render and apply the DDL, update the managed-object registry from the
+  changes, and refresh the marker (last_reconciled_at, hologram_version). After the
   transaction commits, each system table upgrade, each destructive action and each join table
   rename is logged as one concise line, and the data model the context carries is recorded (see
   `Hologram.DB.ModelHistory`). The context carries :mapping plus the guard facts (:otp_app, :env)
@@ -226,6 +228,10 @@ defmodule Hologram.DB.SchemaReconciler do
   def reconcile(context) do
     {:ok, {result, upgraded}} =
       Connection.transaction(fn ->
+        # READ COMMITTED whatever the database's default: a stronger level reads from a snapshot
+        # older than the table locks, and would miss what was written just before them.
+        {:ok, _result} = Connection.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+
         {:ok, _result} =
           Connection.query("SELECT pg_advisory_xact_lock($1)", [@advisory_lock_key])
 
@@ -392,10 +398,7 @@ defmodule Hologram.DB.SchemaReconciler do
   # A required add with a declared default applies as add-nullable, parameterized fill,
   # then tighten - so existing rows receive the default and the DDL never carries values.
   defp apply_op(%{op: :add_column} = op, mapping) do
-    fill =
-      if op.definition.null, do: :none, else: Preflight.fill_value(mapping, op.table, op.column)
-
-    case fill do
+    case op_fill(op, mapping) do
       :none ->
         execute_statements(DDL.statements(op))
 
@@ -424,14 +427,7 @@ defmodule Hologram.DB.SchemaReconciler do
     # standing over the column right before it applies.
     Preflight.check_cast!(op)
 
-    fill =
-      if op.before.null and not op.after.null and op.before.type == op.after.type do
-        Preflight.fill_value(mapping, op.table, op.column)
-      else
-        :none
-      end
-
-    case fill do
+    case op_fill(op, mapping) do
       :none ->
         :ok
 
@@ -443,7 +439,9 @@ defmodule Hologram.DB.SchemaReconciler do
 
         # The filled rows held no value, so their companions are NULL too - and a string's
         # equality reads its sort key, so a row left without one would match no `==`.
-        backfill_companions_of!(mapping, op.table, op.column)
+        mapping
+        |> companion_ops(op.table, op.column)
+        |> Enum.each(&backfill_op!(&1, mapping))
     end
 
     execute_statements(DDL.statements(op))
@@ -471,9 +469,9 @@ defmodule Hologram.DB.SchemaReconciler do
     Enum.each(ops, &apply_op(&1, mapping))
   end
 
-  # The row locks serialize the fill against concurrent entity updates - a live-reload
-  # fill runs while the endpoint serves, and an update slipping between the read and the
-  # companion write would get its fresh companion value overwritten from the stale read.
+  # An update slipping between the read and the companion write would get its fresh companion
+  # value overwritten from the stale read. The table locks of reconcile/1 and of the migrator keep
+  # it out, and the row locks do so without them.
   # sobelow_skip ["SQL.Query"]
   defp backfill_companion!(table, companion_name, source_name, derive) do
     select_sql =
@@ -490,22 +488,6 @@ defmodule Hologram.DB.SchemaReconciler do
 
       [id, value] ->
         {:ok, _result} = Connection.query(update_sql, [derive.(value), id])
-    end)
-  end
-
-  defp backfill_companions_of!(mapping, table, source_name) do
-    {_entity_type, entity_mapping} =
-      Enum.find(mapping, fn {_entity_type, table_mapping} -> table_mapping.table == table end)
-
-    entity_mapping.columns
-    |> Enum.filter(&Mapper.derived?/1)
-    |> Enum.each(fn %{source: {_kind, attribute_name}} = companion ->
-      if Enum.any?(
-           entity_mapping.columns,
-           &(&1.name == source_name and &1.source == {:attribute, attribute_name})
-         ) do
-        backfill_op!(%{table: table, column: companion.name}, mapping)
-      end
     end)
   end
 
@@ -648,6 +630,22 @@ defmodule Hologram.DB.SchemaReconciler do
     :claimed
   end
 
+  # Every companion of the given column, as ops naming them.
+  defp companion_ops(mapping, table, column_name) do
+    {_entity_type, %{columns: columns}} =
+      Enum.find(mapping, fn {_entity_type, table_mapping} -> table_mapping.table == table end)
+
+    case Enum.find(columns, &(&1.name == column_name)) do
+      %{source: {:attribute, name}} ->
+        for %{source: {_kind, ^name}} = column <- columns, Mapper.derived?(column) do
+          %{table: table, column: column.name}
+        end
+
+      _other_column ->
+        []
+    end
+  end
+
   # Everything past the guard: upgrade the system tables, then converge hologram_data to the
   # mapping. Returns the applied ops and the system table versions upgraded to.
   defp converge!(context) do
@@ -661,16 +659,21 @@ defmodule Hologram.DB.SchemaReconciler do
       |> Schema.diff(target)
       |> Enum.split_with(&(&1.op in @rename_ops))
 
-    # The renames apply and register first, so the alien check and the preflight below see the
-    # database and the registry as the renames leave them - the changes name objects by their
-    # target names. A preflight refusal still rolls the renames back.
+    # The renames register before the changes' alien check and apply before the preflight, so both
+    # see what the renames leave - the changes name objects by their target names. A refusal still
+    # rolls the renames back.
     check_aliens!(renames, registry())
-    apply_ops(renames, context.mapping)
     update_registry(renames)
+    check_aliens!(changes, registry())
+
+    # After the alien checks, so a table the run refuses to touch is never locked, and before the
+    # renames, whose own locks a further one would be waited for under.
+    lock_tables!(renames, changes, actual, context.mapping)
+
+    apply_ops(renames, context.mapping)
 
     renamed = if renames == [], do: actual, else: Introspection.schema()
 
-    check_aliens!(changes, registry())
     Preflight.run!(changes, renamed, context.mapping)
 
     apply_ops(changes, context.mapping)
@@ -737,6 +740,20 @@ defmodule Hologram.DB.SchemaReconciler do
     Enum.map(rows, fn [name] -> name end)
   end
 
+  # Every table the run's ops change, before the first of them: what the preflight and the fills
+  # read then holds until the commit. The companions filled after the ops are an op of their own
+  # here.
+  defp lock_tables!(renames, changes, actual, mapping) do
+    added_columns = Enum.filter(changes, &match?(%{op: :add_column}, &1))
+    fill_op = %{op: :fill_companions, columns: added_columns, mapping: mapping}
+
+    changes
+    |> Enum.flat_map(&with_fills(&1, mapping))
+    |> then(&Enum.concat([renames, &1, [fill_op]]))
+    |> TableLock.plan(actual)
+    |> TableLock.lock!()
+  end
+
   defp log_notable_op(%{op: :drop_column} = op, _mapping) do
     Logger.warning(
       ~s(Hologram: schema reconciliation dropped column "#{op.column}" on table "#{op.table}")
@@ -791,6 +808,25 @@ defmodule Hologram.DB.SchemaReconciler do
 
     rows != []
   end
+
+  # The encoded declared default the given op fills rows with, or :none.
+  defp op_fill(%{op: :add_column, definition: %{null: false}} = op, mapping) do
+    Preflight.fill_value(mapping, op.table, op.column)
+  end
+
+  defp op_fill(
+         %{
+           op: :alter_column,
+           before: %{null: true, type: type},
+           after: %{null: false, type: type}
+         } =
+           op,
+         mapping
+       ) do
+    Preflight.fill_value(mapping, op.table, op.column)
+  end
+
+  defp op_fill(_op, _mapping), do: :none
 
   defp raise_alien!(description) do
     raise "unknown #{description} in the #{Mapper.data_schema()} schema - " <>
@@ -1005,6 +1041,9 @@ defmodule Hologram.DB.SchemaReconciler do
   # claimed again database starts its serials over, and a cursor from the old log would read as a
   # place in the new one.
   #
+  # The marker's local_database_rebuild columns count the rebuilds of the browsers' local databases
+  # and hold whether the last boot had the option on (see `Hologram.Sync.Rebuild`).
+  #
   # The oplog's old column holds what the to-one references an update changed held before it,
   # which is what points sync at the rows a move took a row away from. It is NULL for an update
   # that changed no reference and for every other effect: a put has no before, a delete keeps the
@@ -1039,7 +1078,9 @@ defmodule Hologram.DB.SchemaReconciler do
         "hologram_version" text NOT NULL,
         "system_schema_version" integer NOT NULL,
         "last_reconciled_at" timestamptz NOT NULL,
-        "log_id" uuid NOT NULL DEFAULT gen_random_uuid()
+        "log_id" uuid NOT NULL DEFAULT gen_random_uuid(),
+        "local_database_rebuild_seq" integer NOT NULL DEFAULT 0,
+        "local_database_rebuild_enabled" boolean NOT NULL DEFAULT false
       )
       """,
       """
@@ -1145,6 +1186,26 @@ defmodule Hologram.DB.SchemaReconciler do
 
   defp system_upgrades(context) do
     Map.get(context, :system_upgrades, system_schema_upgrades())
+  end
+
+  # The given op as TableLock.plan/2 takes it: marked with the default it fills rows with, and for a
+  # tightening followed by the companions its fill writes.
+  defp with_fills(op, mapping) do
+    case {op_fill(op, mapping), op} do
+      {:none, op} ->
+        [op]
+
+      {{:ok, value}, %{op: :add_column}} ->
+        [Map.put(op, :backfill, value)]
+
+      {{:ok, value}, %{op: :alter_column}} ->
+        companions = companion_ops(mapping, op.table, op.column)
+
+        [
+          Map.put(op, :fill, value),
+          %{op: :fill_companions, columns: companions, mapping: mapping}
+        ]
+    end
   end
 
   # RuntimeError only: the refusals raise it, and an error of another kind, like a failed match

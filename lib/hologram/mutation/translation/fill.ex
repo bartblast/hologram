@@ -48,7 +48,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   # The ops that change what an enum attribute's values are called.
   @label_ops [:add_enum_value, :delete_enum_value, :rename_enum_value]
 
-  @framework_owned Enum.map(Job.framework_attribute_names(), &Atom.to_string/1)
+  @framework_owned Enum.map(Job.framework_field_names(), &Atom.to_string/1)
 
   @system_fields Enum.map(Entity.system_attributes(), &elem(&1, 0))
 
@@ -126,19 +126,22 @@ defmodule Hologram.Mutation.Translation.Fill do
   end
 
   @doc """
-  Returns whether no write may set the given attribute of the given entity type of the given model:
-  it is server-only, or the framework's own of a job. A name of no attribute is not one.
+  Returns whether no write may set the given field of the given entity type of the given model: it
+  is a server-only attribute, or a job's attribute or reference field that is the framework's own. A
+  name of no such field is not one.
   """
   @spec withheld?(%{atom => any}, module, String.t()) :: boolean
   def withheld?(model, entity_type, field) do
-    model.entities
-    |> Map.fetch!(entity_type)
-    |> Map.fetch!(:attributes)
-    |> Enum.any?(fn {name, _type, opts} ->
-      Atom.to_string(name) == field and
-        (opts[:server_only] == true or
-           (field in @framework_owned and Reflection.job?(entity_type)))
-    end)
+    entry = Map.fetch!(model.entities, entity_type)
+    framework? = field in @framework_owned and Reflection.job?(entity_type)
+
+    Enum.any?(entry.attributes, fn {name, _type, opts} ->
+      Atom.to_string(name) == field and (opts[:server_only] == true or framework?)
+    end) or
+      (framework? and
+         Enum.any?(entry.relationships, fn {name, type, _opts} ->
+           not is_list(type) and "#{name}_id" == field
+         end))
   end
 
   @doc """
@@ -1071,9 +1074,8 @@ defmodule Hologram.Mutation.Translation.Fill do
   defp carriable?(context, name) do
     case forward_member(context, context.entity, :field, name) do
       {type, member} ->
-        (field?(context.current, type, member) and
-           not withheld?(context.current, type, Atom.to_string(member))) or
-          reference?(context.current, type, member)
+        (field?(context.current, type, member) or reference?(context.current, type, member)) and
+          not withheld?(context.current, type, Atom.to_string(member))
 
       :error ->
         false

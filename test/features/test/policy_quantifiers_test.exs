@@ -2,13 +2,8 @@ defmodule HologramFeatureTests.PolicyQuantifiersTest do
   # async: false - each test truncates the shared tables.
   use HologramFeatureTests.TestCase, async: false
 
-  alias Hologram.Auth.RoleGrant
   alias Hologram.DB
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
-  alias HologramFeatureTests.Entities.Memo
   alias HologramFeatureTests.Entities.Milestone
-  alias HologramFeatureTests.Entities.Note
   alias HologramFeatureTests.Entities.Project
   alias HologramFeatureTests.Entities.ProjectMember
   alias HologramFeatureTests.Entities.User
@@ -24,19 +19,10 @@ defmodule HologramFeatureTests.PolicyQuantifiersTest do
   # member rows it holds, or the server's verdict when none of them matches, since it holds only
   # its user's own, and a project's delete - while none of its milestones exists - from the
   # milestones it holds, or the server's verdict when it holds none.
+  #
+  # Other tables reference the user table, so every table truncates with it.
   setup do
-    tables =
-      Enum.map_join(
-        [Memo, Milestone, Note, Project, ProjectMember, RoleGrant, User],
-        ", ",
-        fn entity_type ->
-          ~s("hologram_data"."#{Mapper.table_name(entity_type)}")
-        end
-      )
-
-    {:ok, _result} = Connection.query("TRUNCATE #{tables}", [])
-
-    :ok
+    truncate_every_entity_table()
   end
 
   defp add_member(project, user, seat) do

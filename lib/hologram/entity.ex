@@ -6,6 +6,7 @@ defmodule Hologram.Entity do
   alias Hologram.Entity.Derived
   alias Hologram.Entity.DerivedExpression
   alias Hologram.Entity.Expression
+  alias Hologram.Entity.Model
   alias Hologram.Entity.NotIncluded
   alias Hologram.Entity.ServerOnly
   alias Hologram.Entity.Validator
@@ -113,7 +114,7 @@ defmodule Hologram.Entity do
       register_relationship_locations_accumulator(),
       register_roles_attribute(),
       register_uniques_accumulator()
-    ] ++ user_entity_marker(opts)
+    ] ++ lazy_entity_marker(opts) ++ user_entity_marker(opts)
   end
 
   defmacro __before_compile__(env) do
@@ -176,13 +177,6 @@ defmodule Hologram.Entity do
         @spec __policy_sources__() :: list(module)
         def __policy_sources__, do: Enum.reverse(@__policy_sources__)
 
-        @doc """
-        Returns the list of relationship definitions for the compiled entity type, sorted by relationship name.
-        Inverse relationships are listed apart, with the inverse relationship definitions.
-        """
-        @spec __relationships__() :: list({atom, module | list(module), keyword})
-        def __relationships__, do: Enum.sort(@__relationships__)
-
         @doc false
         @spec __role_declarations__() :: list({atom, keyword, module})
         def __role_declarations__, do: Enum.reverse(@__role_declarations__)
@@ -199,6 +193,7 @@ defmodule Hologram.Entity do
         @spec __system_attributes__() :: list({atom, atom, keyword})
         def __system_attributes__, do: unquote(system_attributes)
       end,
+      relationships_function(env.module),
       relationship_reflection(env.module),
       derived_reflection(env.module)
     ]
@@ -210,6 +205,8 @@ defmodule Hologram.Entity do
   An allow line grants the given operation, one of the framework's: `:create`, `:read`,
   `:update`, `:delete`, `:grant_role`, `:revoke_role` or `:read_roles`. A word of the app's own,
   like `:archive`, is a name on a line (`as:`), not an operation - any other atom fails the build.
+  A `:delete` line on the user entity type fails the build too, since deleting users is not
+  supported yet.
   Every key on the line is an option:
 
     * `as:` - a name for the line, an atom: `allow :update, as: :archive, to: :owner`. The line
@@ -922,6 +919,25 @@ defmodule Hologram.Entity do
     target_type
   end
 
+  # The given relationships, as a job type declares them, with each placeholder target filled in with
+  # the given user entity type. With none there is nothing for such a relationship to point at, so
+  # it's left out.
+  @doc false
+  @spec resolve_relationships(
+          list({atom, module | list(module) | :user_entity, keyword}),
+          module | nil
+        ) :: list({atom, module | list(module), keyword})
+  def resolve_relationships(declared, nil) do
+    Enum.reject(declared, &match?({_name, :user_entity, _opts}, &1))
+  end
+
+  def resolve_relationships(declared, user_entity) do
+    Enum.map(declared, fn
+      {name, :user_entity, opts} -> {name, user_entity, opts}
+      relationship -> relationship
+    end)
+  end
+
   defp merge_role_opts(declared_opts, opts) do
     extends =
       [declared_opts, opts]
@@ -1365,6 +1381,39 @@ defmodule Hologram.Entity do
     end
   end
 
+  # The reflection of the stored relationships. A job type's actor points at the app's user entity
+  # type, which isn't known while the job type compiles, so its list is resolved at run time and the
+  # declared one is kept apart for a reader with a model of its own to resolve it in.
+  defp relationships_function(module) do
+    if Module.defines?(module, {:__is_hologram_job__, 0}) do
+      quote do
+        @doc false
+        @spec __declared_relationships__() ::
+                list({atom, module | list(module) | :user_entity, keyword})
+        def __declared_relationships__, do: Enum.sort(@__relationships__)
+
+        @doc """
+        Returns the list of relationship definitions for the compiled entity type, sorted by relationship name.
+        Inverse relationships are listed apart, with the inverse relationship definitions.
+        The actor's target is the app's user entity type, and the actor is left out in an app with none.
+        """
+        @spec __relationships__() :: list({atom, module | list(module), keyword})
+        def __relationships__ do
+          Entity.resolve_relationships(__declared_relationships__(), Model.user_entity())
+        end
+      end
+    else
+      quote do
+        @doc """
+        Returns the list of relationship definitions for the compiled entity type, sorted by relationship name.
+        Inverse relationships are listed apart, with the inverse relationship definitions.
+        """
+        @spec __relationships__() :: list({atom, module | list(module), keyword})
+        def __relationships__, do: Enum.sort(@__relationships__)
+      end
+    end
+  end
+
   # Spelled with the module ATOM rather than with an alias, so that an entity module's own
   # aliases cannot redirect the name.
   defp remote_type_ast(module, name \\ :t), do: {{:., [], [module, name]}, [], []}
@@ -1379,7 +1428,9 @@ defmodule Hologram.Entity do
   end
 
   defp relationship_field_type_asts({name, target, _opts}) do
-    union_types = [remote_type_ast(target), remote_type_ast(Entity.NotIncluded), nil]
+    # A placeholder's type isn't known while the module compiles, so the field admits any struct.
+    target_type = if target == :user_entity, do: {:struct, [], []}, else: remote_type_ast(target)
+    union_types = [target_type, remote_type_ast(Entity.NotIncluded), nil]
 
     # The reference field's atom is created by struct_fields/1, called just above in
     # __before_compile__ - this only has to find it.
@@ -1419,6 +1470,27 @@ defmodule Hologram.Entity do
     |> Enum.reduce(fn ast, acc -> {:|, [], [ast, acc]} end)
   end
 
+  defp lazy_entity_marker(opts) do
+    if Keyword.get(opts, :sync_mode) == :lazy do
+      [
+        quote do
+          @doc """
+          Returns true to indicate that the callee module is a lazy entity type module (has "use Hologram.Entity, sync_mode: :lazy" directive).
+
+          ## Examples
+
+              iex> __is_hologram_lazy_entity__()
+              true
+          """
+          @spec __is_hologram_lazy_entity__() :: boolean
+          def __is_hologram_lazy_entity__, do: true
+        end
+      ]
+    else
+      []
+    end
+  end
+
   defp user_entity_marker(opts) do
     if Keyword.get(opts, :user) == true do
       [
@@ -1451,6 +1523,10 @@ defmodule Hologram.Entity do
         message: Derived.read_only_message(entity_type, assigned_derived_name)
     end
 
+    # Before the relationships, so that a relationship the framework sets isn't answered with advice
+    # to set its reference, which is refused too.
+    validate_framework_values!(entity_type, values_map)
+
     assigned_inverse_name =
       entity_type.__inverse_relationships__()
       |> Enum.map(fn {name, _type, _opts} -> name end)
@@ -1473,18 +1549,16 @@ defmodule Hologram.Entity do
           "relationship #{inspect(assigned_relationship_name)} of #{inspect(entity_type)} cannot be assigned at construction - set a to-one reference via the :#{assigned_relationship_name}_id field, to-many edges via add_relationship"
     end
 
-    validate_framework_values!(entity_type, values_map)
-
     :ok
   end
 
   # A job is enqueued as queued, by whoever is acting, and what happens to it afterwards is the
-  # worker's to record - so the attributes carrying that are refused here rather than silently
+  # worker's to record - so the fields carrying that are refused here rather than silently
   # overwritten at the write.
   defp validate_framework_values!(entity_type, values_map) do
     framework_name =
       if Reflection.job?(entity_type) do
-        Enum.find(Job.framework_attribute_names(), &Map.has_key?(values_map, &1))
+        Enum.find(Job.framework_field_names(), &Map.has_key?(values_map, &1))
       end
 
     if framework_name do

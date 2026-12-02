@@ -11,8 +11,11 @@ defmodule HologramClusterTests.TestCase do
       # Kernel.tap/2 conflicts with Browser.tap/2
       import Kernel, except: [tap: 2]
 
+      # visit/2 comes from HologramClusterTests.BrowserHelpers, which takes a page module
+      # rather than a path, and waits for the page to mount.
+      import HologramClusterTests.BrowserHelpers
       import HologramClusterTests.Cluster
-      import Wallaby.Browser
+      import Wallaby.Browser, except: [visit: 2]
       import Wallaby.Feature
       import Wallaby.Query
 

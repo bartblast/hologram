@@ -23,6 +23,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Entity.NotIncluded
   alias Hologram.Entity.ServerOnly
   alias Hologram.Policy
+  alias Hologram.Reflection
   alias Hologram.Server
   alias Hologram.StaleModelError
   alias Hologram.Sync.Carry
@@ -42,6 +43,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Entity.Module37
   alias Hologram.Test.Fixtures.Entity.Module38
   alias Hologram.Test.Fixtures.Entity.Module4
+  alias Hologram.Test.Fixtures.Entity.Module62, as: Entity62
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyEntity
   alias Hologram.Test.Fixtures.Policy.Module2, as: PolicyParent
   alias Hologram.Test.Fixtures.Policy.Module33, as: PolicyVault
@@ -91,6 +93,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module196
   alias Hologram.Test.Fixtures.Template.Renderer.Module197
   alias Hologram.Test.Fixtures.Template.Renderer.Module202
+  alias Hologram.Test.Fixtures.Template.Renderer.Module203
 
   use_module_stub :asset_manifest_cache
   use_module_stub :asset_path_registry
@@ -354,6 +357,19 @@ defmodule Hologram.Template.RendererDerivedTest do
       assert_error Hologram.MisuseError,
                    "derived field :entities in Hologram.Test.Fixtures.Template.Renderer.Module149 reads Hologram.Test.Fixtures.Entity.Module2, which browser code never names, so sync never sends its rows - name the entity type, or the relationship or derived field leading to it, as written in browser code, like include(project) or %Project{}",
                    fn -> render_dom({:component, Module149, [], []}, @env, @server) end
+    end
+
+    # A lazy type stays among the synced types: sync sends the rows its queries read.
+    test "computes a query reading a type sync sends lazily" do
+      create_entities()
+
+      dump_query_cache(QueryCacheStub, false, [Entity2], [Entity2])
+      QueryCache.init(nil)
+
+      assert QueryCache.lazy?(Entity2)
+
+      assert render_dom({:component, Module149, [], []}, @env, @server) ==
+               {"entities = banana,cherry", %{}, @server}
     end
 
     test "raises on a count reading a type sync doesn't send" do
@@ -1213,6 +1229,113 @@ defmodule Hologram.Template.RendererDerivedTest do
 
       assert String.contains?(html, ~s|"syncCounts":{}|)
       assert String.contains?(html, ~s|"syncCountTypes":{}|)
+    end
+  end
+
+  # A lazy type's rows reach the client only through the queries reading them, so the page names
+  # the queries its render answered in full, by the query alone.
+  describe "the lazy queries a page hands its client" do
+    setup do
+      setup_page_rendering([
+        {Module167, :dummy_module_167_digest},
+        {Module175, :dummy_module_175_digest}
+      ])
+
+      :ok
+    end
+
+    test "carries the key of each query reading a lazy type" do
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [Entity2])
+      QueryCache.init(nil)
+
+      create_entities()
+
+      boot_data =
+        Module175
+        |> render_page_html()
+        |> boot_data()
+
+      count_prefix = "#{inspect(Module174)}/total/"
+
+      count_keys =
+        boot_data
+        |> Map.fetch!("syncCounts")
+        |> Map.keys()
+        |> Enum.map(&String.replace_prefix(&1, count_prefix, ""))
+        |> Enum.sort()
+
+      assert length(count_keys) == 2
+
+      assert boot_data
+             |> Map.fetch!("syncLazyKeys")
+             |> Map.keys()
+             |> Enum.sort() == count_keys
+    end
+
+    test "carries nil for a count's rows" do
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [Entity2])
+      QueryCache.init(nil)
+
+      create_entities()
+
+      assert Module175
+             |> render_page_html()
+             |> boot_data()
+             |> Map.fetch!("syncLazyKeys")
+             |> Map.values() == [nil, nil]
+    end
+
+    test "carries the key of a query whose include reads a lazy type" do
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [Entity2])
+      QueryCache.init(nil)
+
+      include_key =
+        ~s|{"cardinality":"set","entity":"#{inspect(Entity2)}","filter":[],"include":{},"skip":null,"sort":[["id","asc"]],"take":null}|
+
+      assert Module167
+             |> render_page_html()
+             |> boot_data()
+             |> Map.fetch!("syncLazyKeys")
+             |> Map.keys() == [
+               ~s|{"cardinality":"set","entity":"#{inspect(Module3)}","filter":[],"include":{"a":#{include_key}},"skip":null,"sort":[["id","asc"]],"take":null}|
+             ]
+    end
+
+    test "carries the ids of the rows a query was answered with" do
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [Entity2])
+      QueryCache.init(nil)
+
+      {:ok, required} = create(Module1.new())
+
+      {:ok, source} =
+        %{c_id: required.id}
+        |> Module3.new()
+        |> create()
+
+      assert Module167
+             |> render_page_html()
+             |> boot_data()
+             |> Map.fetch!("syncLazyKeys")
+             |> Map.values() == [[source.id]]
+    end
+
+    test "carries no key for a page whose queries read eager types only" do
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [])
+      QueryCache.init(nil)
+
+      html = render_page_html(Module175)
+
+      assert String.contains?(html, ~s|"syncLazyKeys":{}|)
+    end
+
+    test "has every field ready in its template" do
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [Entity62])
+      QueryCache.init(nil)
+
+      {html, _component_registry, _server_struct} =
+        render_dom({:component, Module203, [], []}, @env, @server)
+
+      assert html == "items ready = true, item_count ready = true"
     end
   end
 
