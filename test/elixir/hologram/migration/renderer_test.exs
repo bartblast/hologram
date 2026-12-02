@@ -2239,6 +2239,24 @@ defmodule Hologram.Migration.RendererTest do
         assert render([with_option], pre_model) == bare
       end
     end
+
+    test "refuses a value old clients can't be given" do
+      pre_model = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
+
+      op = %{
+        op: :delete_attribute,
+        entity: MyApp.Task,
+        name: :title,
+        opts: [old_clients_get: 5],
+        line: 3
+      }
+
+      expected_msg =
+        "the old_clients_get of :title on MyApp.Task (line 3) holds 5, which isn't a value of " <>
+          "type :string"
+
+      assert_error Hologram.CompileError, expected_msg, fn -> render([op], pre_model) end
+    end
   end
 
   describe "render/2" do

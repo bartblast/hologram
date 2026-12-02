@@ -296,7 +296,15 @@ defmodule Hologram.Migration do
 
   It's a constant or an expression in the words a backfill takes, a `fn` included, but not
   `create(...)`. Unlike a backfill it can be `nil`, written as the whole value: old clients see the
-  member as empty. `[]` is for a to-many relationship and an entity type: old clients see none.
+  member as empty, which only a member that was optional can be. `[]` is for a deleted to-many
+  relationship or entity type: old clients see none.
+
+  The value is of the type the member had before the op, and reads what the row has after it. So an
+  attribute it needs is added above the delete, and the deleted member itself can't be read. It reads
+  no `server_only` attribute, and none stands in for one, since no client is sent it. An added enum
+  value takes a value the enum already has. On `modify_attribute` and `modify_relationship` it goes
+  beside a change of an attribute's type, `optional: true` on a required member, or a to-one turned
+  into a to-many of the same entity type.
 
   A key declared with `unique` is a member of its entity type like any other: `add_unique`
   and `delete_unique` take the key's fields in declared order. A key follows a rename of a

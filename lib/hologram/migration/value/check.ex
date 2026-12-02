@@ -1,9 +1,9 @@
 defmodule Hologram.Migration.Value.Check do
   @moduledoc false
 
-  # What a file's backfills may not do: where one may be written, and whether its value suits the
-  # member it fills. The renderer asks, so a pending file is refused before any file applies, and
-  # a file already applied isn't judged again on every boot.
+  # What a file's backfills and old_clients_gets may not do: where one may be written, and whether
+  # its value suits the member it fills or old clients know. The renderer asks, so a pending file is
+  # refused before any file applies, and a file already applied isn't judged again on every boot.
 
   alias Hologram.Entity.Model
   alias Hologram.Entity.Validator
@@ -22,7 +22,8 @@ defmodule Hologram.Migration.Value.Check do
   }
 
   @doc """
-  Validates the backfills of the given ops, one file's, against the model before them.
+  Validates the backfills and the old_clients_gets of the given ops, one file's, against the model
+  before them.
 
   A `modify_attribute` or `modify_relationship` may carry one only while turning an optional member
   required, with no type change. A to-many takes none, and a backfill is never nil. A computed one
@@ -39,6 +40,13 @@ defmodule Hologram.Migration.Value.Check do
 
   An op stating an attribute's type or default must also leave it a default that suits the type,
   since a later fill would otherwise crash encoding it.
+
+  An `old_clients_get:` goes on a delete, a type change, a required member turned optional, a to-one
+  turned into a to-many of the same type and an added enum value, never on a `server_only` member,
+  which no client is sent. A deleted to-many or entity type takes only `[]`, and an added enum
+  value only a value the enum has before it. Any other is of the type the member had before the op,
+  and resolves against the model right after it. It's nil only for a member that was optional. Its
+  rules aren't asked about, since no row holds the value.
 
   Raises Hologram.CompileError naming the entity type, the member and the op's line.
   """
@@ -446,8 +454,18 @@ defmodule Hologram.Migration.Value.Check do
 
   defp line(_op), do: ""
 
-  defp location(%{entity: entity, name: name} = op) do
-    "the backfill of #{inspect(name)} on #{inspect(entity)}#{line(op)}"
+  defp location(op, option \\ :backfill)
+
+  defp location(%{op: :add_enum_value, entity: entity, attribute: name} = op, option) do
+    "the #{option} of #{inspect(name)} on #{inspect(entity)}#{line(op)}"
+  end
+
+  defp location(%{entity: entity, name: name} = op, option) do
+    "the #{option} of #{inspect(name)} on #{inspect(entity)}#{line(op)}"
+  end
+
+  defp location(%{entity: entity} = op, option) do
+    "the #{option} of #{inspect(entity)}#{line(op)}"
   end
 
   # The indexes standing while the fill runs bound what it writes. The ones the file builds after
@@ -550,6 +568,11 @@ defmodule Hologram.Migration.Value.Check do
     raise Hologram.CompileError, message: "#{location(op)} #{message}"
   end
 
+  @spec refuse_old_clients_get!(%{atom => any}, String.t()) :: no_return
+  defp refuse_old_clients_get!(op, message) do
+    raise Hologram.CompileError, message: "#{location(op, :old_clients_get)} #{message}"
+  end
+
   @spec refuse_unfit_rule!(%{atom => any}, {atom, any}, any, String.t()) :: no_return
   defp refuse_unfit_rule!(op, {key, rule_value}, type, filled) do
     refuse!(
@@ -557,6 +580,32 @@ defmodule Hologram.Migration.Value.Check do
       "fills #{filled} declaring #{key}: #{printed(rule_value)}, which a " <>
         "#{inspect(type)} attribute can't take"
     )
+  end
+
+  # Whether the change leaves old clients rows their member may not hold, so that a value for them
+  # means something. A relationship pointing at another entity type has none to give.
+  defp reshaped?(_kind, {name, type, opts}, {name, type, next_opts}) do
+    not is_list(type) and opts[:optional] != true and next_opts[:optional] == true
+  end
+
+  defp reshaped?(:attribute, _member, _next_member), do: true
+
+  defp reshaped?(:relationship, {_name, type, _opts}, {_next_name, next_type, _next_opts}) do
+    next_type == [type]
+  end
+
+  # A constant resolves as a literal in an expression does, so both are judged the same.
+  defp resolve_old_value!(value, {kind, member}, op, next_model) do
+    expression = if is_struct(value, Value), do: value, else: %Value{term: {:value, value}}
+
+    target =
+      kind
+      |> Value.fill_target(member, op)
+      |> Map.put(:option, :old_clients_get)
+
+    Value.resolve!(expression, next_model, op.entity, target)
+
+    :ok
   end
 
   # A rule the declaration would refuse for this type. An op's options aren't checked as a
@@ -734,6 +783,7 @@ defmodule Hologram.Migration.Value.Check do
 
   defp validate!(op, model, next_model, bounds) do
     validate_default!(op, next_model, bounds)
+    validate_old_clients_get!(op, model, next_model)
 
     case Value.fetch_backfill(op) do
       {:ok, backfill} ->
@@ -838,6 +888,101 @@ defmodule Hologram.Migration.Value.Check do
 
   defp validate_default!(_op, _next_model, _bounds), do: :ok
 
+  defp validate_none!([], _op, _deleted), do: :ok
+
+  defp validate_none!(_value, op, deleted) do
+    refuse_old_clients_get!(
+      op,
+      "isn't [] - old clients get none of a deleted #{deleted}, so it takes only []"
+    )
+  end
+
+  defp validate_old_clients_get!(op, model, next_model) do
+    case Value.fetch_old_clients_get(op) do
+      {:ok, value} -> validate_old_value!(value, op, model, next_model)
+      :error -> :ok
+    end
+  end
+
+  defp validate_old_member!(%{op: kind}, _member, _next_model)
+       when kind in [:delete_attribute, :delete_relationship],
+       do: :ok
+
+  defp validate_old_member!(op, member, next_model) do
+    {kind, {_next_name, _next_type, next_opts} = next_member} = Value.fill_member(op, next_model)
+
+    cond do
+      next_opts[:server_only] == true ->
+        refuse_old_clients_get!(
+          op,
+          "sits on a change turning the attribute server_only, and no client is sent one - " <>
+            "remove old_clients_get:"
+        )
+
+      not reshaped?(kind, member, next_member) ->
+        refuse_old_clients_get!(
+          op,
+          "sits on a change old clients need no value for - it goes on one changing an " <>
+            "attribute's type, turning a required member optional, or turning a to-one into a " <>
+            "to-many of the same entity type"
+        )
+
+      true ->
+        :ok
+    end
+  end
+
+  defp validate_old_value!(value, %{op: :delete_entity} = op, _model, _next_model) do
+    validate_none!(value, op, "entity type")
+  end
+
+  defp validate_old_value!(value, %{op: :add_enum_value} = op, model, _next_model) do
+    {_name, _type, opts} =
+      member = List.keyfind!(model.entities[op.entity].attributes, op.attribute, 0)
+
+    validate_sent!(member, op)
+
+    if value not in opts[:values] do
+      refuse_old_clients_get!(
+        op,
+        "isn't a value the enum has before #{inspect(op.value)} is added - old clients get one " <>
+          "of: #{Enum.map_join(opts[:values], ", ", &inspect/1)}"
+      )
+    end
+
+    :ok
+  end
+
+  defp validate_old_value!(value, op, model, next_model) do
+    {kind, {_name, type, opts} = member} = Value.fill_member(op, model)
+
+    validate_sent!(member, op)
+    validate_old_member!(op, member, next_model)
+
+    cond do
+      is_list(type) ->
+        validate_none!(value, op, "to-many")
+
+      value == [] ->
+        refuse_old_clients_get!(
+          op,
+          "is [], which is for a deleted to-many or entity type - give the value old clients get"
+        )
+
+      is_nil(value) and opts[:optional] != true ->
+        refuse_old_clients_get!(
+          op,
+          "is nil, and the member was required, so old clients need a value there - give one"
+        )
+
+      is_nil(value) ->
+        :ok
+
+      true ->
+        resolve_old_value!(value, {kind, member}, op, next_model)
+    end
+  end
+
   defp validate_present!(nil, op) do
     refuse!(op, "is nil - a backfill is the value rows receive, so it needs one")
   end
@@ -874,6 +1019,15 @@ defmodule Hologram.Migration.Value.Check do
     case unfit_rule(type, opts) do
       nil -> :ok
       rule -> refuse_unfit_rule!(op, rule, type, "an attribute")
+    end
+  end
+
+  defp validate_sent!({_name, _type, opts}, op) do
+    if opts[:server_only] == true do
+      refuse_old_clients_get!(
+        op,
+        "is for a server_only attribute, which no client is sent - remove old_clients_get:"
+      )
     end
   end
 

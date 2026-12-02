@@ -174,17 +174,18 @@ defmodule Hologram.Migration.Value do
   end
 
   @doc """
-  Returns the kind of the member the given op fills, and the member as the given model, the one
-  after the op, holds it.
+  Returns the kind of the member the given op names, and the member as the given model holds it: the
+  one after the op for the member a backfill fills, the one before it for the member old clients
+  know.
   """
   @spec fill_member(%{atom => any}, %{atom => any}) :: {:attribute | :relationship, tuple}
-  def fill_member(%{entity: entity, name: name, op: op}, next_model) do
+  def fill_member(%{entity: entity, name: name, op: op}, model) do
     {kind, list_key} =
-      if op in [:add_attribute, :modify_attribute],
+      if op in [:add_attribute, :delete_attribute, :modify_attribute],
         do: {:attribute, :attributes},
         else: {:relationship, :relationships}
 
-    {kind, List.keyfind(next_model.entities[entity][list_key], name, 0)}
+    {kind, List.keyfind(model.entities[entity][list_key], name, 0)}
   end
 
   @doc """

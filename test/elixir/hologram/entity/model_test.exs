@@ -2464,6 +2464,29 @@ defmodule Hologram.Entity.ModelTest do
   end
 
   describe "fold/2, old_clients_get" do
+    test "doesn't judge one, so an applied file replays whatever the rules are now" do
+      ops = [
+        %{op: :create_entity, entity: MyApp.Task, line: 1},
+        %{
+          op: :add_attribute,
+          entity: MyApp.Task,
+          name: :code,
+          type: :string,
+          opts: [],
+          line: 2
+        },
+        %{
+          op: :delete_attribute,
+          entity: MyApp.Task,
+          name: :code,
+          opts: [old_clients_get: 5],
+          line: 3
+        }
+      ]
+
+      assert fold(empty(), ops).entities[MyApp.Task].attributes == []
+    end
+
     test "gives the model the ops give without it" do
       task_model =
         task_model(%{

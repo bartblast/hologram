@@ -1140,6 +1140,375 @@ defmodule Hologram.Migration.Value.CheckTest do
     end
   end
 
+  describe "validate_ops!/2, old_clients_get" do
+    @old_model %{
+      Model.empty()
+      | entities: %{
+          MyApp.Note => %{
+            attributes: [{:text, :string, []}],
+            relationships: [{:task, MyApp.Task, []}],
+            roles: [],
+            uniques: []
+          },
+          MyApp.Task => %{
+            attributes: [
+              {:code, :string, [optional: true]},
+              {:secret, :string, [optional: true, server_only: true]},
+              {:secret_status, :enum, [server_only: true, values: [:todo]]},
+              {:stage, :enum, [values: [:done, :in_progress, :todo]]},
+              {:status, :enum, [values: [:done, :in_progress, :todo]]},
+              {:title, :string, [max_length: 3]}
+            ],
+            relationships: [
+              {:creator, MyApp.User, []},
+              {:owner, MyApp.User, [optional: true]},
+              {:reviewer, MyApp.User, []},
+              {:tags, [MyApp.User], []}
+            ],
+            roles: [],
+            uniques: []
+          },
+          MyApp.User => %{
+            attributes: [
+              {:name, :string, []},
+              {:token, :string, [server_only: true]}
+            ],
+            relationships: [],
+            roles: [],
+            uniques: []
+          }
+        },
+        roles: %{},
+        user_entity: nil
+    }
+
+    defp add_value(attribute, value) do
+      %{
+        op: :add_enum_value,
+        entity: MyApp.Task,
+        attribute: attribute,
+        value: :in_review,
+        opts: [old_clients_get: value],
+        line: 7
+      }
+    end
+
+    defp delete(kind, name, value) do
+      %{op: kind, entity: MyApp.Task, name: name, opts: [old_clients_get: value], line: 7}
+    end
+
+    defp delete_note(value) do
+      %{op: :delete_entity, entity: MyApp.Note, opts: [old_clients_get: value], line: 7}
+    end
+
+    defp old_refusal(ops) do
+      error =
+        assert_raise Hologram.CompileError, fn ->
+          ops
+          |> List.wrap()
+          |> validate_ops!(@old_model)
+        end
+
+      error.message
+    end
+
+    defp read(path), do: %Value{term: {:name, path}}
+
+    test "takes a value of the type the deleted attribute had" do
+      for value <- ["none", read([:code]), read([:owner, :name])] do
+        assert validate_ops!([delete(:delete_attribute, :title, value)], @old_model) == :ok
+      end
+    end
+
+    test "takes a deleted attribute's value breaking the rules it declared" do
+      op = delete(:delete_attribute, :title, "longer than 3")
+
+      assert validate_ops!([op], @old_model) == :ok
+    end
+
+    test "takes an integer on a deleted float, and a count on a deleted integer" do
+      count = %Value{term: {:count, {:relationship, [:tags]}}}
+
+      for {type, value} <- [float: 5, integer: count] do
+        model =
+          put_in(@old_model.entities[MyApp.Task].attributes, [{:points, type, []}])
+
+        assert validate_ops!([delete(:delete_attribute, :points, value)], model) == :ok
+      end
+    end
+
+    test "takes an fn on a deleted attribute" do
+      value = %Value{args: [:code], term: {:function, MyApp.Migration, :run, [:code]}}
+
+      assert validate_ops!([delete(:delete_attribute, :title, value)], @old_model) == :ok
+    end
+
+    test "takes the value of another enum holding no others on a deleted one" do
+      op = delete(:delete_attribute, :status, read([:stage]))
+
+      assert validate_ops!([op], @old_model) == :ok
+    end
+
+    test "takes an id and a reference on a deleted to-one" do
+      for value <- [@id, read([:creator_id])] do
+        assert validate_ops!([delete(:delete_relationship, :reviewer, value)], @old_model) == :ok
+      end
+    end
+
+    test "takes nil on a deleted optional member" do
+      for op <- [
+            delete(:delete_attribute, :code, nil),
+            delete(:delete_relationship, :owner, nil)
+          ] do
+        assert validate_ops!([op], @old_model) == :ok
+      end
+    end
+
+    test "takes [] on a deleted to-many and entity type" do
+      for op <- [delete(:delete_relationship, :tags, []), delete_note([])] do
+        assert validate_ops!([op], @old_model) == :ok
+      end
+    end
+
+    test "takes a delete reading an attribute added above it" do
+      add = %{
+        op: :add_attribute,
+        entity: MyApp.Task,
+        name: :label,
+        type: :string,
+        opts: [backfill: "a"],
+        line: 6
+      }
+
+      ops = [add, delete(:delete_attribute, :title, read([:label]))]
+
+      assert validate_ops!(ops, @old_model) == :ok
+    end
+
+    test "takes a value of the old type on a type change" do
+      ops = [
+        modify(:modify_attribute, :status, type: :string),
+        modify(:modify_attribute, :title, type: :integer, old_clients_get: "n/a"),
+        modify(:modify_attribute, :code, type: :integer, old_clients_get: nil),
+        modify(:modify_attribute, :stage, type: :string, old_clients_get: :todo)
+      ]
+
+      assert validate_ops!(ops, @old_model) == :ok
+    end
+
+    test "takes a type change's value read from the attribute of the new type" do
+      value = %Value{args: [:title], term: {:function, MyApp.Migration, :run, [:title]}}
+      op = modify(:modify_attribute, :title, type: :integer, old_clients_get: value)
+
+      assert validate_ops!([op], @old_model) == :ok
+    end
+
+    test "takes a value on a required member turned optional, reading the member too" do
+      for op <- [
+            modify(:modify_attribute, :title,
+              optional: true,
+              old_clients_get: %Value{term: {:coalesce, [{:name, [:title]}, {:value, "none"}]}}
+            ),
+            modify(:modify_relationship, :creator,
+              optional: true,
+              old_clients_get: read([:reviewer_id])
+            )
+          ] do
+        assert validate_ops!([op], @old_model) == :ok
+      end
+    end
+
+    test "takes an id of the target on a to-one turned into a to-many" do
+      most_common = %Value{term: {:most_common, {:relationship, [:owner]}, :id}}
+
+      for value <- [@id, nil, read([:creator_id]), most_common] do
+        op = modify(:modify_relationship, :owner, type: [MyApp.User], old_clients_get: value)
+
+        assert validate_ops!([op], @old_model) == :ok
+      end
+    end
+
+    test "takes an older value on an added enum value, one added above it included" do
+      above = %{add_value(:status, :todo) | value: :blocked}
+      ops = [above, add_value(:status, :blocked)]
+
+      assert validate_ops!(ops, @old_model) == :ok
+    end
+
+    test "refuses nil where the member was required" do
+      for {op, name} <- [
+            {delete(:delete_attribute, :title, nil), :title},
+            {delete(:delete_relationship, :creator, nil), :creator},
+            {modify(:modify_attribute, :title, type: :integer, old_clients_get: nil), :title},
+            {modify(:modify_attribute, :title, optional: true, old_clients_get: nil), :title},
+            {modify(:modify_relationship, :creator, optional: true, old_clients_get: nil),
+             :creator},
+            {modify(:modify_relationship, :creator, type: [MyApp.User], old_clients_get: nil),
+             :creator}
+          ] do
+        assert old_refusal(op) ==
+                 "the old_clients_get of #{inspect(name)} on MyApp.Task (line 7) is nil, and the " <>
+                   "member was required, so old clients need a value there - give one"
+      end
+    end
+
+    test "refuses [] on an op old clients get one value for" do
+      for op <- [
+            delete(:delete_attribute, :code, []),
+            delete(:delete_relationship, :owner, []),
+            modify(:modify_attribute, :title, type: :integer, old_clients_get: []),
+            modify(:modify_relationship, :owner, type: [MyApp.User], old_clients_get: [])
+          ] do
+        assert old_refusal(op) =~ " is [], which is for a deleted to-many or entity type - "
+      end
+    end
+
+    test "refuses anything but [] on a deleted to-many" do
+      for value <- [nil, @id, read([:creator_id])] do
+        assert old_refusal(delete(:delete_relationship, :tags, value)) ==
+                 "the old_clients_get of :tags on MyApp.Task (line 7) isn't [] - old clients get " <>
+                   "none of a deleted to-many, so it takes only []"
+      end
+    end
+
+    test "refuses anything but [] on a deleted entity type" do
+      for value <- [nil, "none", read([:text])] do
+        assert old_refusal(delete_note(value)) ==
+                 "the old_clients_get of MyApp.Note (line 7) isn't [] - old clients get none of " <>
+                   "a deleted entity type, so it takes only []"
+      end
+    end
+
+    test "refuses the deleted member itself" do
+      for {kind, name, field} <- [
+            {:delete_attribute, :title, :title},
+            {:delete_relationship, :creator, :creator_id}
+          ] do
+        assert old_refusal(delete(kind, name, read([field]))) =~
+                 "the old_clients_get of #{inspect(name)} on MyApp.Task (line 7) reads " <>
+                   "#{inspect(field)}, which MyApp.Task doesn't have at this op - it has: "
+      end
+    end
+
+    test "refuses an attribute added below the delete" do
+      add = %{
+        op: :add_attribute,
+        entity: MyApp.Task,
+        name: :label,
+        type: :string,
+        opts: [backfill: "a"],
+        line: 8
+      }
+
+      assert old_refusal([delete(:delete_attribute, :title, read([:label])), add]) =~
+               "reads :label, which MyApp.Task doesn't have at this op"
+    end
+
+    test "refuses a constant of another type than the member had" do
+      assert old_refusal(delete(:delete_attribute, :title, 5)) ==
+               "the old_clients_get of :title on MyApp.Task (line 7) holds 5, which isn't a " <>
+                 "value of type :string"
+
+      assert old_refusal(delete(:delete_attribute, :status, :gone)) =~
+               "holds :gone, which isn't the enum :status of MyApp.Task"
+
+      assert old_refusal(delete(:delete_relationship, :creator, "bob")) =~
+               ~s(holds "bob", which isn't a reference to MyApp.User)
+
+      assert old_refusal(modify(:modify_attribute, :title, type: :integer, old_clients_get: 5)) =~
+               "holds 5, which isn't a value of type :string"
+    end
+
+    test "refuses an expression of another type than the member had" do
+      assert old_refusal(delete(:delete_attribute, :title, read([:status]))) =~
+               "gives the enum :status of MyApp.Task where a value of type :string goes"
+
+      op = modify(:modify_attribute, :title, type: :integer, old_clients_get: read([:title]))
+
+      assert old_refusal(op) =~
+               "gives a value of type :integer where a value of type :string goes"
+    end
+
+    test "refuses a value on a server_only attribute" do
+      for op <- [
+            delete(:delete_attribute, :secret, nil),
+            modify(:modify_attribute, :secret, type: :integer, old_clients_get: "a"),
+            modify(:modify_attribute, :secret,
+              server_only: false,
+              type: :integer,
+              old_clients_get: "a"
+            ),
+            add_value(:secret_status, :todo)
+          ] do
+        assert old_refusal(op) =~
+                 "is for a server_only attribute, which no client is sent - remove old_clients_get:"
+      end
+    end
+
+    test "refuses a value on a change turning server_only on" do
+      for changes <- [[type: :integer], [optional: true], []] do
+        changes = changes ++ [server_only: true, old_clients_get: "a"]
+
+        assert old_refusal(modify(:modify_attribute, :title, changes)) =~
+                 "sits on a change turning the attribute server_only, and no client is sent one"
+      end
+    end
+
+    test "refuses a value reading a server_only attribute" do
+      for value <- [
+            read([:secret]),
+            %Value{args: [:secret], term: {:function, MyApp.Migration, :run, [:secret]}}
+          ] do
+        assert old_refusal(delete(:delete_attribute, :title, value)) ==
+                 "the old_clients_get of :title on MyApp.Task (line 7) reads :secret of " <>
+                   "MyApp.Task, which is server_only - old clients get the value, so it can't " <>
+                   "read what no client is sent"
+      end
+
+      for value <- [
+            read([:creator, :token]),
+            %Value{term: {:most_common, {:relationship, [:tags]}, :token}}
+          ] do
+        assert old_refusal(delete(:delete_attribute, :title, value)) =~
+                 "reads :token of MyApp.User, which is server_only"
+      end
+    end
+
+    test "refuses a value on a change old clients need none for" do
+      for op <- [
+            modify(:modify_attribute, :title, max_length: 9, old_clients_get: "a"),
+            modify(:modify_attribute, :title, type: :string, old_clients_get: "a"),
+            modify(:modify_attribute, :code, optional: true, old_clients_get: "a"),
+            modify(:modify_attribute, :code,
+              optional: false,
+              backfill: "a",
+              old_clients_get: "a"
+            ),
+            modify(:modify_relationship, :creator, type: MyApp.Note, old_clients_get: @id),
+            modify(:modify_relationship, :creator, type: [MyApp.Note], old_clients_get: @id),
+            modify(:modify_relationship, :tags, optional: true, old_clients_get: [])
+          ] do
+        assert old_refusal(op) =~ "sits on a change old clients need no value for - it goes on "
+      end
+    end
+
+    test "refuses anything but a value the enum has before the added one" do
+      for value <- [nil, [], :gone, :in_review, "todo", read([:todo])] do
+        assert old_refusal(add_value(:status, value)) ==
+                 "the old_clients_get of :status on MyApp.Task (line 7) isn't a value the enum " <>
+                   "has before :in_review is added - old clients get one of: :done, " <>
+                   ":in_progress, :todo"
+      end
+    end
+
+    test "refuses an enum value added below" do
+      below = %{add_value(:status, :todo) | value: :blocked}
+
+      assert old_refusal([add_value(:status, :blocked), below]) =~
+               "isn't a value the enum has before :in_review is added"
+    end
+  end
+
   describe "put_byte_bounds/2" do
     # A type born in the file with a unique name, the given ops, then a fill of the name, which a
     # later op casts, so only an index standing while it fills bounds it. The other given ops go

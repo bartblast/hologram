@@ -1,10 +1,10 @@
 defmodule Hologram.Migration.Value.Resolver do
   @moduledoc false
 
-  # Judges a lowered backfill against the model at its op: what each name reads there, and whether
-  # the types fit. An executor then needs no model to know a value's type, since the resolved term
-  # carries it. An enum's type names the attribute it belongs to, because PostgreSQL gives each
-  # enum attribute a type of its own, so two enums holding the same values still differ.
+  # Judges a lowered backfill or old_clients_get against the model at its op: what each name reads
+  # there, and whether the types fit. An executor then needs no model to know a value's type, since
+  # the resolved term carries it. An enum's type names the attribute it belongs to, because PostgreSQL
+  # gives each enum attribute a type of its own, so two enums holding the same values still differ.
 
   alias Hologram.DB.Codec
   alias Hologram.Entity
@@ -30,6 +30,7 @@ defmodule Hologram.Migration.Value.Resolver do
           required(:line) => pos_integer,
           required(:name) => atom,
           required(:type) => atom | module,
+          optional(:option) => Value.option(),
           optional(:opts) => keyword
         }
 
@@ -88,13 +89,15 @@ defmodule Hologram.Migration.Value.Resolver do
   end
 
   @doc """
-  Resolves the given backfill against the given model, the one standing right before the op, for
-  the given member of the given entity type. Returns the term with each value's type embedded, and
-  the type of its result.
+  Resolves the given value against the given model, for the given member of the given entity type.
+  Returns the term with each value's type embedded, and the type of its result. A backfill's model
+  is the one standing right before its op. An `old_clients_get:`, which the target names as its
+  option, resolves against the one right after, for the member as it was before.
 
   Raises Hologram.CompileError, naming the entity type, the member and the op's line, on a name the
   model doesn't have there, a to-one read by its own name, a set that isn't a stored to-many, a
-  value that doesn't fit its type, and a result of another type than the member's.
+  value that doesn't fit its type, and a result of another type than the member's. An
+  `old_clients_get:` also raises on a `server_only` attribute, which no client is sent.
 
   Each value of a create backfill resolves the same way for the member of the to-one's target it
   goes into, which Hologram.Migration.Value.Check has found to be one the target can take.
@@ -245,13 +248,27 @@ defmodule Hologram.Migration.Value.Resolver do
     end
   end
 
+  # What old clients get is sent to them, so it can't be worked out from what no client is sent.
+  defp check_sent!({name, _type, opts}, owner, %{option: :old_clients_get} = context) do
+    if opts[:server_only] == true do
+      refuse!(
+        context,
+        "reads #{inspect(name)} of #{inspect(owner)}, which is server_only - old clients get " <>
+          "the value, so it can't read what no client is sent"
+      )
+    end
+  end
+
+  defp check_sent!(_attribute, _owner, _context), do: :ok
+
   defp context(entity_type, model, target, args) do
     %{
       entity: entity_type,
       in_fn: args != [],
       line: target.line,
       member: target.name,
-      model: model
+      model: model,
+      option: Map.get(target, :option, :backfill)
     }
   end
 
@@ -276,7 +293,7 @@ defmodule Hologram.Migration.Value.Resolver do
       refuse!(
         context,
         "reads through #{inspect(name)} of #{inspect(owner)}, which is both a relationship and " <>
-          "a field at this op - rename one of them in an op above the backfill"
+          "a field at this op - rename one of them in an op above the #{context.option}"
       )
     end
   end
@@ -306,6 +323,13 @@ defmodule Hologram.Migration.Value.Resolver do
   defp fit_uuid!(value, type, context), do: refuse_value!(value, type, context)
 
   # An integer where a float goes is a float. Everything else must already be of its type.
+  defp fit_value!(nil, _type, %{option: :old_clients_get} = context) do
+    refuse!(
+      context,
+      "holds nil - for old clients to get nothing, nil is the whole value: old_clients_get: nil"
+    )
+  end
+
   defp fit_value!(nil, _type, context) do
     refuse!(context, "holds nil - nil is the absence a backfill exists to fill")
   end
@@ -383,6 +407,8 @@ defmodule Hologram.Migration.Value.Resolver do
 
     cond do
       member = attribute(entry, name) ->
+        check_sent!(member, owner, context)
+
         attribute_type(member, owner)
 
       name == :id ->
@@ -457,7 +483,7 @@ defmodule Hologram.Migration.Value.Resolver do
   defp refuse!(context, message) do
     raise Hologram.CompileError,
       message:
-        "the backfill of #{inspect(context.member)} on #{inspect(context.entity)} " <>
+        "the #{context.option} of #{inspect(context.member)} on #{inspect(context.entity)} " <>
           "(line #{context.line})#{context[:part]} #{message}"
   end
 
@@ -805,6 +831,8 @@ defmodule Hologram.Migration.Value.Resolver do
       if not field?(entry, arg) and relationship(entry, arg) == nil do
         refuse_unknown!(arg, context.entity, entry, context)
       end
+
+      if member = attribute(entry, arg), do: check_sent!(member, context.entity, context)
     end)
   end
 
