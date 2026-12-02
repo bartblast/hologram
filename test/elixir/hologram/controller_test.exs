@@ -116,6 +116,8 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module95
   alias Hologram.Test.Fixtures.Controller.Module96
   alias Hologram.Test.Fixtures.Controller.Module97
+  alias Hologram.Test.Fixtures.Controller.Module98
+  alias Hologram.Test.Fixtures.Controller.Module99
   alias Plug.Conn.WrapperError
 
   @page_modules Reflection.list_pages()
@@ -4223,6 +4225,16 @@ defmodule Hologram.ControllerTest do
       assert log == exception_log(reason, stacktrace)
     end
 
+    test "logs an exception whose declared status can't be read, then raises it again" do
+      {log, %WrapperError{reason: reason, stack: stacktrace}} =
+        capture_exception_log(fn ->
+          request_page(Module99, "/hologram-test-fixtures-controller-module99")
+        end)
+
+      assert %Module98{} = reason
+      assert log == exception_log(reason, stacktrace)
+    end
+
     test "logs the original exception when the one raised wraps it already" do
       {log, %WrapperError{reason: reason, stack: stacktrace}} =
         capture_exception_log(fn ->
@@ -4636,6 +4648,29 @@ defmodule Hologram.ControllerTest do
              )
 
       assert log =~ "\n{%RuntimeError{message: \"expected lookup error\"}, [{"
+      refute_received {:plug_conn, :sent}
+    end
+
+    test "logs the exception raised when the error page is sent, and raises the original one" do
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module72")
+        |> Plug.Test.init_test_session(%{})
+        |> Plug.Conn.register_before_send(fn _conn -> raise "expected send error" end)
+
+      log =
+        capture_log(@exception_log_opts, fn ->
+          assert_error RuntimeError, "expected template error", fn ->
+            handle_initial_page_request(conn, Module72)
+          end
+        end)
+
+      assert String.starts_with?(
+               log,
+               "error: Sending the error page for an exception failed:\n\n** (RuntimeError) expected send error\n"
+             )
+
+      assert log =~ "\n{%RuntimeError{message: \"expected send error\"}, [{"
       refute_received {:plug_conn, :sent}
     end
 
@@ -6851,6 +6886,28 @@ defmodule Hologram.ControllerTest do
       assert log =~
                "\n{%ArgumentError{message: \"term contains a function that is not a named function capture\"}, [{"
 
+      refute_received {:plug_conn, :sent}
+    end
+
+    test "logs the exception raised when the error page is sent, and raises the original one" do
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module72"
+        |> subsequent_page_request_conn()
+        |> Plug.Conn.register_before_send(fn _conn -> raise "expected send error" end)
+
+      log =
+        capture_log(@exception_log_opts, fn ->
+          assert_error RuntimeError, "expected template error", fn ->
+            handle_subsequent_page_request(conn, Module72)
+          end
+        end)
+
+      assert String.starts_with?(
+               log,
+               "error: Sending the error page for an exception failed:\n\n** (RuntimeError) expected send error\n"
+             )
+
+      assert log =~ "\n{%RuntimeError{message: \"expected send error\"}, [{"
       refute_received {:plug_conn, :sent}
     end
 

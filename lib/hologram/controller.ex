@@ -668,8 +668,8 @@ defmodule Hologram.Controller do
   # Answers a page request whose run raised, threw or exited: sends the app's error page for the status
   # 500, whatever status the exception declares, and raises the exception again, so whatever logs or
   # tracks exceptions gets it. With the response sent already, nothing up the stack renders its own.
-  # Without such an error page, or when it raises too, nothing is sent, which leaves the response to
-  # whatever is up the stack.
+  # Without such an error page, or when it raises too or can't be sent, the exception is raised as it
+  # is, which leaves the response to whatever is up the stack.
   #
   # The error page's run starts from the server struct the failed run started from, so nothing the
   # failed run put on its own reaches the error page or the response.
@@ -688,14 +688,14 @@ defmodule Hologram.Controller do
       build_error_page_response.(error_page, terminal_server_struct, server_error)
     end
 
-    if built_conn = build_exception_response(terminal_server_struct, build_response) do
-      sent_conn = send_built_response(built_conn)
-
+    with %Plug.Conn{} = built_conn <-
+           build_exception_response(terminal_server_struct, build_response),
+         %Plug.Conn{} = sent_conn <- send_exception_response(built_conn) do
       maybe_log_exception(kind, reason, stacktrace)
 
       WrapperError.reraise(sent_conn, kind, reason, stacktrace)
     else
-      :erlang.raise(kind, reason, stacktrace)
+      nil -> :erlang.raise(kind, reason, stacktrace)
     end
   end
 
@@ -1543,6 +1543,23 @@ defmodule Hologram.Controller do
     |> Plug.Conn.halt()
   end
 
+  # Sends the response with the error page shown for an exception, and returns nil when that fails, as
+  # when the client is gone or a before_send callback raises. What goes wrong here is logged rather than
+  # raised, so it doesn't take the place of the exception the error page is shown for.
+  defp send_exception_response(built_conn) do
+    send_built_response(built_conn)
+  catch
+    kind, reason ->
+      log_error_page_exception(
+        "Sending the error page for an exception failed",
+        kind,
+        reason,
+        __STACKTRACE__
+      )
+
+      nil
+  end
+
   defp send_json(conn, payload) do
     conn
     |> put_json(payload)
@@ -1552,11 +1569,12 @@ defmodule Hologram.Controller do
   # Whether the status the exception declares is a 5xx, which it is when it declares none. A status
   # given by name, which a Plug.Exception implementation may return, doesn't count as one, since not
   # every web server logs an exception with it. Reading the status raises when it isn't a valid one,
-  # like a nil plug_status, and that must not take the place of the exception itself.
+  # like a nil plug_status, and an implementation can throw or exit. None of that must take the place of
+  # the exception itself.
   defp server_error_exception?(exception) do
     Plug.Exception.status(exception) in 500..599
-  rescue
-    _error -> false
+  catch
+    _kind, _reason -> false
   end
 
   # The exception's text, as the lines the client shows over the error page. Nil when the client shows
