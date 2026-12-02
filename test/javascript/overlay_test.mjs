@@ -74,6 +74,9 @@ describe("Overlay", () => {
       overrides,
     );
 
+  const cancelWrite = (overrides = {}) =>
+    Object.assign({id: "j1", op: "cancel", type: JOB}, overrides);
+
   const createWrite = (overrides = {}) =>
     Object.assign(
       {
@@ -132,6 +135,23 @@ describe("Overlay", () => {
 
     Model.reset();
   };
+
+  const jobRow = (overrides = {}) =>
+    Object.assign(
+      {
+        attempt: 1,
+        ended_at: null,
+        error$sort: null,
+        id: "j1",
+        label: "a",
+        label$sort: "a",
+        node$sort: null,
+        status: "running",
+        updated_at: "2026-01-01T00:00:00.000000Z",
+        $revisions: {attempt: 10, ended_at: 10, label: 10, status: 10},
+      },
+      overrides,
+    );
 
   const updateWrite = (overrides = {}) =>
     Object.assign({id: "t1", op: "update", stamp, type: TODO}, overrides);
@@ -618,6 +638,73 @@ describe("Overlay", () => {
       assert.isNull(Overlay.foldRow(TODO, "t1", base({$revisions: {}})));
     });
 
+    describe("of a cancelled job", () => {
+      beforeEach(() => {
+        declareJob();
+      });
+
+      for (const status of ["queued", "running"]) {
+        it(`shows a ${status} one as cancelled and changes nothing else`, () => {
+          pushed(cancelWrite());
+
+          const row = jobRow({status});
+
+          assert.deepStrictEqual(
+            Overlay.foldRow(JOB, "j1", row),
+            jobRow({status: "cancelled"}),
+          );
+
+          assert.deepStrictEqual(row, jobRow({status}));
+        });
+      }
+
+      for (const status of ["done", "failed", "cancelled"]) {
+        it(`answers the base itself for a ${status} one`, () => {
+          pushed(cancelWrite());
+
+          const row = jobRow({status});
+
+          assert.strictEqual(Overlay.foldRow(JOB, "j1", row), row);
+        });
+      }
+
+      it("answers nothing for a row that is gone", () => {
+        pushed(cancelWrite());
+
+        assert.isNull(Overlay.foldRow(JOB, "j1", null));
+      });
+
+      it("shows a job created in the same batch as cancelled", () => {
+        pushed(createWrite({data: {}, id: "j1", type: JOB}), cancelWrite());
+
+        const row = Overlay.foldRow(JOB, "j1", null);
+
+        assert.strictEqual(row.status, "cancelled");
+        assert.strictEqual(row.updated_at, timestamp);
+        assert.notProperty(row, "ended_at");
+        assert.notProperty(row.$revisions, "status");
+      });
+
+      it("shows a job created in an earlier batch as cancelled", () => {
+        pushed(createWrite({data: {}, id: "j1", type: JOB}));
+        pushed(cancelWrite());
+
+        assert.strictEqual(
+          Overlay.foldRow(JOB, "j1", null).status,
+          "cancelled",
+        );
+      });
+
+      it("passes over a cancel whose frame has already arrived", () => {
+        const batch = pushed(cancelWrite());
+        batch.land(new Set([`${JOB} j1`]));
+
+        const row = jobRow();
+
+        assert.strictEqual(Overlay.foldRow(JOB, "j1", row), row);
+      });
+    });
+
     describe("of a deleted job", () => {
       const job = (revisions) => ({
         attempt: 1,
@@ -783,6 +870,24 @@ describe("Overlay", () => {
       pushed(updateWrite({data: {title: "Ship it"}}));
 
       assert.equal(Overlay.foldTable(TODO, table(base())).t1.title, "Ship it");
+    });
+
+    it("shows only the jobs that haven't ended as cancelled", () => {
+      declareJob();
+      pushed(cancelWrite(), cancelWrite({id: "j2"}));
+
+      const held = table(
+        jobRow(),
+        jobRow({id: "j2", status: "done"}),
+        jobRow({id: "j3"}),
+      );
+
+      const folded = Overlay.foldTable(JOB, held);
+
+      assert.strictEqual(folded.j1.status, "cancelled");
+      assert.strictEqual(folded.j2, held.j2);
+      assert.strictEqual(folded.j3, held.j3);
+      assert.strictEqual(held.j1.status, "running");
     });
 
     it("passes over a write whose frame has already arrived", () => {
@@ -1035,6 +1140,107 @@ describe("Overlay", () => {
 
     afterEach(() => {
       LocalDatabase.reset();
+    });
+
+    describe("a cancel of a job", () => {
+      const endedAt = "2026-01-01T00:00:05.000000Z";
+
+      const kept = (status, revision) => ({
+        ended_at: endedAt,
+        status,
+        $revisions: {ended_at: revision, status: revision},
+      });
+
+      beforeEach(() => {
+        declareJob();
+      });
+
+      // The cancel won, or the job ended first.
+      for (const status of ["cancelled", "done"]) {
+        it(`files the status and the end time the answer names, when it is ${status}`, () => {
+          LocalDatabase.putRow(JOB, jobRow());
+
+          const batch = pushed(cancelWrite());
+
+          Overlay.promote(batch, {0: kept(status, 20)});
+
+          assert.deepEqual(
+            LocalDatabase.baseRow(JOB, "j1"),
+            jobRow({
+              ended_at: endedAt,
+              status,
+              $revisions: {attempt: 10, ended_at: 20, label: 10, status: 20},
+            }),
+          );
+
+          assert.isFalse(Overlay.names(JOB, "j1"));
+        });
+      }
+
+      it("shows the job as done once its frame lands under the pending cancel", () => {
+        LocalDatabase.putRow(JOB, jobRow());
+        pushed(cancelWrite());
+
+        const shown = () =>
+          Overlay.foldRow(JOB, "j1", LocalDatabase.baseRow(JOB, "j1")).status;
+
+        assert.strictEqual(shown(), "cancelled");
+
+        LocalDatabase.putRow(JOB, jobRow({status: "done"}));
+
+        assert.strictEqual(shown(), "done");
+      });
+
+      it("leaves the base alone when the answer names nothing kept", () => {
+        LocalDatabase.putRow(JOB, jobRow());
+
+        const batch = pushed(cancelWrite());
+
+        Overlay.promote(batch, {});
+
+        assert.deepEqual(LocalDatabase.baseRow(JOB, "j1"), jobRow());
+        assert.isFalse(Overlay.names(JOB, "j1"));
+      });
+
+      // Such as the replayed answer of a cancel, after the job was put back in the queue.
+      it("leaves a base that has moved past the answer", () => {
+        const row = jobRow({
+          status: "queued",
+          $revisions: {attempt: 10, ended_at: 30, label: 10, status: 30},
+        });
+
+        LocalDatabase.putRow(JOB, row);
+
+        const batch = pushed(cancelWrite());
+
+        Overlay.promote(batch, {0: kept("cancelled", 20)});
+
+        assert.deepEqual(LocalDatabase.baseRow(JOB, "j1"), row);
+      });
+
+      it("files nothing for a job the base no longer holds", () => {
+        const batch = pushed(cancelWrite());
+
+        Overlay.promote(batch, {0: kept("cancelled", 20)});
+
+        assert.deepStrictEqual(Object.keys(LocalDatabase.baseTable(JOB)), []);
+      });
+
+      it("files a job created in the same batch as the answer names it", () => {
+        const batch = pushed(
+          createWrite({data: {label: "a"}, id: "j1", type: JOB}),
+          cancelWrite(),
+        );
+
+        Overlay.promote(batch, {1: kept("cancelled", stamp + 1)});
+
+        const row = LocalDatabase.baseRow(JOB, "j1");
+
+        assert.strictEqual(row.label, "a");
+        assert.strictEqual(row.status, "cancelled");
+        assert.strictEqual(row.ended_at, endedAt);
+        assert.strictEqual(row.$revisions.status, stamp + 1);
+      });
     });
 
     describe("a delete the answer kept the row of", () => {
