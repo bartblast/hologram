@@ -13,6 +13,7 @@ defmodule HologramFeatureTests.TemplateSyntaxTest do
   alias HologramFeatureTests.TemplateSyntax.InlineStylesheetPage
   alias HologramFeatureTests.TemplateSyntax.InterpolationPage
   alias HologramFeatureTests.TemplateSyntax.PropSpreadPage
+  alias HologramFeatureTests.TemplateSyntax.PublicCommentEscapingPage
   alias HologramFeatureTests.TemplateSyntax.PublicCommentPage
   alias HologramFeatureTests.TemplateSyntax.RawBlockPage
   alias HologramFeatureTests.TemplateSyntax.ScriptInterpolationPage
@@ -155,6 +156,21 @@ defmodule HologramFeatureTests.TemplateSyntaxTest do
     session
     |> visit(PublicCommentPage)
     |> assert_public_comment("my comment")
+  end
+
+  # The comment is read at parse time, before the runtime boots, so the first assertion is about the
+  # server's own text. The HTML parser doesn't decode entities in a comment, so they are in the text
+  # the browser holds. The client must render the same text, at hydration and after a change.
+  feature "public comment escaping", %{session: session} do
+    static_text = " a &amp; b &lt;br /&gt; &quot;c&quot; &#39;d&#39; "
+    current_text_script = "return document.getElementById('public_comment').firstChild.data;"
+
+    session
+    |> visit(PublicCommentEscapingPage)
+    |> assert_script_result("return window.__publicComment;", static_text <> "1 &lt; 2 ")
+    |> assert_script_result(current_text_script, static_text <> "1 &lt; 2 ")
+    |> click(button("Change value"))
+    |> await_script_result(current_text_script, static_text <> "3 &gt; 2 ")
   end
 
   describe "attribute spread" do
