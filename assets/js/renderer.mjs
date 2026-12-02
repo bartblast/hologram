@@ -4509,7 +4509,7 @@ export default class Renderer {
       found = `a <${node.sel}> element`;
     }
 
-    Interpreter.raiseArgumentError(
+    Interpreter.raiseMisuseError(
       `a <${tagName}> element can only hold text, but it has ${found} inside`,
     );
   }

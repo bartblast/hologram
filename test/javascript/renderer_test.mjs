@@ -14680,7 +14680,7 @@ describe("Renderer", () => {
       for (const [tagName, node] of textOnlyNodes(childrenDom)) {
         assertBoxedError(
           () => render(node),
-          "ArgumentError",
+          "Hologram.MisuseError",
           `a <${tagName}> element can only hold text, but it has ${found} inside`,
         );
       }

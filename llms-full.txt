@@ -482,7 +482,7 @@ put_state(component, module: MyButton, heading_tag: "h2")
 
 Nothing beyond the dispatch is new. Once resolved, a dynamic node behaves exactly like the equivalent static one - `<{MyButton} label="x">` is `<MyButton label="x">` and `<{"div"} class="x">` is `<div class="x">`. All prop, attribute, event, void element, spread and slot semantics carry over unchanged.
 
-A `<script>` or `<style>` element can only hold text. When a dynamic tag like `<{"script"}>` renders one with an element or an HTML comment inside, Hologram raises an `ArgumentError`.
+A `<script>` or `<style>` element can only hold text. When a dynamic tag like `<{"script"}>` renders one with an element or an HTML comment inside, Hologram raises a `Hologram.MisuseError`.
 
 Since dispatch happens per render, changing the module under a given `cid` replaces the component: the outgoing one is unmounted and the incoming one initializes its own state from scratch.
 

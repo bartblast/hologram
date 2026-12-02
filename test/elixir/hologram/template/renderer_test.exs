@@ -4401,7 +4401,7 @@ defmodule Hologram.Template.RendererTest do
 
     defp assert_refused(children_dom, found) do
       for {tag_name, node} <- text_only_nodes(children_dom) do
-        assert_error ArgumentError,
+        assert_error Hologram.MisuseError,
                      "a <#{tag_name}> element can only hold text, but it has #{found} inside",
                      fn -> render_dom(node, @env, @server) end
       end

@@ -2336,7 +2336,7 @@ defmodule Hologram.Template.Renderer do
       end)
 
     if found do
-      raise ArgumentError,
+      raise Hologram.MisuseError,
         message: "a <#{tag_name}> element can only hold text, but it has #{found} inside"
     end
   end
