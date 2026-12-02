@@ -386,7 +386,7 @@ defmodule Hologram.Mutation.Translation.Fill do
     end
   end
 
-  defp declared_default(%{op: :change_attribute} = op, pre_model, post_model, chunk_model) do
+  defp declared_default(%{op: :modify_attribute} = op, pre_model, post_model, chunk_model) do
     {_name, from_type, from_opts} = member(pre_model, op.entity, :attribute, op.name)
     {_name, to_type, _to_opts} = declared = member(post_model, op.entity, :attribute, op.name)
 
@@ -983,7 +983,7 @@ defmodule Hologram.Mutation.Translation.Fill do
           %{op: kind, entity: ^type, attribute: ^member} when kind in @label_ops ->
             {[{step, {type, member}}], {type, member}}
 
-          %{op: :change_attribute, entity: ^type, name: ^member} ->
+          %{op: :modify_attribute, entity: ^type, name: ^member} ->
             {[{step, {type, member}}], {type, member}}
 
           _other ->

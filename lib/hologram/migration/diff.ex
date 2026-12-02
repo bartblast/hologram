@@ -94,13 +94,13 @@ defmodule Hologram.Migration.Diff do
         do: name
   end
 
-  defp class_plan(add_ops, change_ops, delete_ops, deleted, added, question_fun) do
+  defp class_plan(add_ops, modify_ops, delete_ops, deleted, added, question_fun) do
     if deleted != [] and added != [] do
       question = question_fun.(add_ops ++ delete_ops)
 
-      {change_ops, [question]}
+      {modify_ops, [question]}
     else
-      {add_ops ++ change_ops ++ delete_ops, []}
+      {add_ops ++ modify_ops ++ delete_ops, []}
     end
   end
 
@@ -166,7 +166,7 @@ defmodule Hologram.Migration.Diff do
     }
   end
 
-  defp attribute_change_op(entity_type, old_by_name, {name, new_type, new_opts}) do
+  defp attribute_modify_op(entity_type, old_by_name, {name, new_type, new_opts}) do
     case old_by_name[name] do
       nil ->
         []
@@ -177,7 +177,7 @@ defmodule Hologram.Migration.Diff do
         if changes == [] do
           []
         else
-          [%{op: :change_attribute, entity: entity_type, name: name, changes: changes}]
+          [%{op: :modify_attribute, entity: entity_type, name: name, changes: changes}]
         end
     end
   end
@@ -196,7 +196,7 @@ defmodule Hologram.Migration.Diff do
     delete_ops = Enum.map(deleted, &%{op: :delete_attribute, entity: entity_type, name: &1})
 
     old_by_name = Map.new(old_members, fn {name, type, opts} -> {name, {type, opts}} end)
-    change_ops = Enum.flat_map(new_members, &attribute_change_op(entity_type, old_by_name, &1))
+    modify_ops = Enum.flat_map(new_members, &attribute_modify_op(entity_type, old_by_name, &1))
 
     enum_plans = Enum.map(new_members, &enum_value_plan(entity_type, old_by_name, &1))
 
@@ -216,7 +216,7 @@ defmodule Hologram.Migration.Diff do
 
     class_plan =
       add_ops
-      |> class_plan(change_ops, delete_ops, deleted, added, question_fun)
+      |> class_plan(modify_ops, delete_ops, deleted, added, question_fun)
       |> withhold_unfilled(entity_type, new_members, old_members)
 
     merge_plans([class_plan | enum_plans])
@@ -334,7 +334,7 @@ defmodule Hologram.Migration.Diff do
     delete_ops = Enum.map(deleted, &%{op: :delete_role, entity: entity_type, name: &1})
 
     old_by_name = Map.new(old_members)
-    change_ops = Enum.flat_map(new_members, &entity_role_change_op(entity_type, old_by_name, &1))
+    modify_ops = Enum.flat_map(new_members, &entity_role_modify_op(entity_type, old_by_name, &1))
 
     question_fun = fn withheld_ops ->
       %{
@@ -347,7 +347,7 @@ defmodule Hologram.Migration.Diff do
       }
     end
 
-    class_plan(add_ops, change_ops, delete_ops, deleted, added, question_fun)
+    class_plan(add_ops, modify_ops, delete_ops, deleted, added, question_fun)
   end
 
   defp diff_global_roles(replayed, current) do
@@ -363,10 +363,10 @@ defmodule Hologram.Migration.Diff do
     add_ops = Enum.map(added, &%{op: :add_role, role: &1, opts: add_role_opts(current.roles[&1])})
     delete_ops = Enum.map(deleted, &%{op: :delete_role, role: &1})
 
-    change_ops =
+    modify_ops =
       for module <- surviving, replayed.roles[module] != current.roles[module] do
         %{
-          op: :change_role,
+          op: :modify_role,
           role: module,
           changes: [extends: extends_delta(current.roles[module])]
         }
@@ -381,9 +381,9 @@ defmodule Hologram.Migration.Diff do
         withheld_ops: add_ops ++ delete_ops
       }
 
-      {change_ops, [question]}
+      {modify_ops, [question]}
     else
-      {add_ops ++ change_ops ++ delete_ops, []}
+      {add_ops ++ modify_ops ++ delete_ops, []}
     end
   end
 
@@ -415,7 +415,7 @@ defmodule Hologram.Migration.Diff do
     delete_ops = Enum.map(deleted, &%{op: :delete_relationship, entity: entity_type, name: &1})
 
     old_by_name = Map.new(old_members, fn {name, type, opts} -> {name, {type, opts}} end)
-    change_ops = Enum.flat_map(new_members, &relationship_change_op(entity_type, old_by_name, &1))
+    modify_ops = Enum.flat_map(new_members, &relationship_modify_op(entity_type, old_by_name, &1))
 
     question_fun = fn withheld_ops ->
       deleted_members = Enum.filter(old_members, &(elem(&1, 0) in deleted))
@@ -432,7 +432,7 @@ defmodule Hologram.Migration.Diff do
     end
 
     add_ops
-    |> class_plan(change_ops, delete_ops, deleted, added, question_fun)
+    |> class_plan(modify_ops, delete_ops, deleted, added, question_fun)
     |> withhold_unfilled(entity_type, new_members, old_members)
   end
 
@@ -557,7 +557,7 @@ defmodule Hologram.Migration.Diff do
     end
   end
 
-  defp entity_role_change_op(entity_type, old_by_name, {name, new_opts}) do
+  defp entity_role_modify_op(entity_type, old_by_name, {name, new_opts}) do
     case old_by_name[name] do
       nil ->
         []
@@ -568,7 +568,7 @@ defmodule Hologram.Migration.Diff do
         if changes == [] do
           []
         else
-          [%{op: :change_role, entity: entity_type, name: name, changes: changes}]
+          [%{op: :modify_role, entity: entity_type, name: name, changes: changes}]
         end
     end
   end
@@ -616,7 +616,7 @@ defmodule Hologram.Migration.Diff do
        when not is_list(type),
        do: type
 
-  defp extract_target(%{op: :change_relationship, name: name}, new_entry, true) do
+  defp extract_target(%{op: :modify_relationship, name: name}, new_entry, true) do
     {_name, type, _opts} = List.keyfind!(new_entry.relationships, name, 0)
 
     type
@@ -646,7 +646,7 @@ defmodule Hologram.Migration.Diff do
   defp frees_column?(%{op: op}) when op in [:delete_attribute, :delete_relationship], do: true
 
   # A to-one turning into a to-many leaves its column for a join table.
-  defp frees_column?(%{op: :change_relationship, changes: changes}),
+  defp frees_column?(%{op: :modify_relationship, changes: changes}),
     do: is_list(Keyword.get(changes, :type))
 
   defp frees_column?(_op), do: false
@@ -936,7 +936,7 @@ defmodule Hologram.Migration.Diff do
     fields in new_entry.uniques and names_any?(fields, deleted_names)
   end
 
-  defp relationship_change_op(entity_type, old_by_name, {name, new_type, new_opts}) do
+  defp relationship_modify_op(entity_type, old_by_name, {name, new_type, new_opts}) do
     case old_by_name[name] do
       nil ->
         []
@@ -948,7 +948,7 @@ defmodule Hologram.Migration.Diff do
         if changes == [] do
           []
         else
-          [%{op: :change_relationship, entity: entity_type, name: name, changes: changes}]
+          [%{op: :modify_relationship, entity: entity_type, name: name, changes: changes}]
         end
     end
   end
@@ -1035,14 +1035,14 @@ defmodule Hologram.Migration.Diff do
   # A member turning required with nothing to fill its nils: no default, or one that can't fill
   # them because the type changes in the same op. A to-many holds no nil, and one narrowing to a
   # to-one is refused whatever the answer, so it isn't asked about.
-  defp unfilled_tightening?(%{op: :change_attribute} = op, members, _old_members) do
+  defp unfilled_tightening?(%{op: :modify_attribute} = op, members, _old_members) do
     {_name, _type, opts} = List.keyfind!(members, op.name, 0)
 
     op.changes[:optional] == false and
       (is_nil(opts[:default]) or Keyword.has_key?(op.changes, :type))
   end
 
-  defp unfilled_tightening?(%{op: :change_relationship} = op, members, old_members) do
+  defp unfilled_tightening?(%{op: :modify_relationship} = op, members, old_members) do
     {_name, type, _opts} = List.keyfind!(members, op.name, 0)
     {_name, old_type, _opts} = List.keyfind!(old_members, op.name, 0)
 

@@ -59,7 +59,7 @@ defmodule Hologram.DB.ModelHistoryTest do
         rename_entity Hologram.Test.ModelHistoryGone.Old, Hologram.Test.ModelHistoryGone.New
         delete_entity Hologram.Test.ModelHistoryGone.Archive
 
-        change_entity Hologram.Test.ModelHistoryGone.New do
+        modify_entity Hologram.Test.ModelHistoryGone.New do
           rename_attribute :name, :title
           add_attribute :code, :string, optional: true, format: ~r/^[A-Z]+$/i
           add_attribute :due_on, :date, default: ~D[2026-08-13]

@@ -283,7 +283,7 @@ defmodule Hologram.Entity.Model do
   Returns the neutral value of the given option - the value whose meaning equals the
   option's absence: false for flag options, nil for value options.
 
-  The removal spelling of the migration change ops: a change setting an option to its
+  The removal spelling of the migration modify ops: a change setting an option to its
   neutral value removes it from the term.
   """
   @spec neutral_value(atom) :: false | nil
@@ -451,18 +451,18 @@ defmodule Hologram.Entity.Model do
     put_in(model, [:entities, op.entity, :uniques], Enum.sort([op.fields | entry.uniques]))
   end
 
-  defp apply_op(%{op: :change_attribute} = op, model) do
+  defp apply_op(%{op: :modify_attribute} = op, model) do
     update_member(
       model,
       op.entity,
       :attributes,
       "attribute",
       op.name,
-      &change_attribute_member(&1, op)
+      &modify_attribute_member(&1, op)
     )
   end
 
-  defp apply_op(%{op: :change_relationship} = op, model) do
+  defp apply_op(%{op: :modify_relationship} = op, model) do
     update_member(model, op.entity, :relationships, "relationship", op.name, fn
       {name, type, opts} ->
         new_type = Keyword.get(op.changes, :type, type)
@@ -476,13 +476,13 @@ defmodule Hologram.Entity.Model do
     end)
   end
 
-  defp apply_op(%{op: :change_role, entity: _entity} = op, model) do
+  defp apply_op(%{op: :modify_role, entity: _entity} = op, model) do
     update_member(model, op.entity, :roles, "role", op.name, fn {name, opts} ->
       {name, normalize_opts(Keyword.merge(opts, op.changes))}
     end)
   end
 
-  defp apply_op(%{op: :change_role, role: _role} = op, model) do
+  defp apply_op(%{op: :modify_role, role: _role} = op, model) do
     entry = fetch_role!(model, op.role)
 
     extends =
@@ -702,7 +702,7 @@ defmodule Hologram.Entity.Model do
     put_members(model, entity_type, list_key, [normalize_member(member) | members])
   end
 
-  defp change_attribute_member({name, type, opts}, op) do
+  defp modify_attribute_member({name, type, opts}, op) do
     new_type = Keyword.get(op.changes, :type, type)
 
     validate_values_change!(op, type, new_type)
@@ -884,7 +884,7 @@ defmodule Hologram.Entity.Model do
   # A role's extends takes one role name or a list of them, and a list's order carries no
   # meaning, so the term keeps the targets as a sorted list without repeats - the form a merged
   # declaration already has and the global role entries use. No targets is the neutral nil,
-  # which the change ops spell for a removed extension.
+  # which the modify ops spell for a removed extension.
   defp normalize_value(:extends, targets) do
     sorted_targets =
       targets
@@ -1123,7 +1123,7 @@ defmodule Hologram.Entity.Model do
     end
   end
 
-  # The same requirement change_attribute enforces when a type becomes :enum, at the other
+  # The same requirement modify_attribute enforces when a type becomes :enum, at the other
   # door into an enum attribute - without it the values are missing from the model and the
   # first enum op raises a bare KeyError, naming neither the attribute nor its entity.
   defp validate_added_enum_values!(%{type: :enum} = op) do
@@ -1270,7 +1270,7 @@ defmodule Hologram.Entity.Model do
   # The type a create backfill makes rows of, read in the model right after its op, since an op
   # tightening a relationship doesn't name it. Nil for any other op.
   defp created_target(%{op: kind, entity: entity_type, name: name} = op, model)
-       when kind in [:add_relationship, :change_relationship] do
+       when kind in [:add_relationship, :modify_relationship] do
     options = if kind == :add_relationship, do: op.opts, else: op.changes
 
     with %{term: {:create, _pairs}} <- options[:backfill],
@@ -1541,7 +1541,7 @@ defmodule Hologram.Entity.Model do
       raise Hologram.CompileError,
         message:
           "enum values change through add_enum_value, rename_enum_value, " <>
-            "delete_enum_value, or reorder_enum_values - change_attribute never " <>
+            "delete_enum_value, or reorder_enum_values - modify_attribute never " <>
             "carries values:"
     end
   end

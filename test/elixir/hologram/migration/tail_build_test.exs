@@ -123,7 +123,7 @@ defmodule Hologram.Migration.TailBuildTest do
     unique =
       migration("20260813142237", [
         %{
-          op: :change_attribute,
+          op: :modify_attribute,
           entity: MyApp.Task,
           name: :slug,
           changes: [unique: true],
@@ -163,7 +163,7 @@ defmodule Hologram.Migration.TailBuildTest do
       unique =
         migration("20260813142237", [
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :slug,
             changes: [unique: true],
@@ -211,7 +211,7 @@ defmodule Hologram.Migration.TailBuildTest do
       unique =
         migration("20260813142237", [
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :slug,
             changes: [unique: true],

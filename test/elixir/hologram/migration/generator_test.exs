@@ -154,7 +154,7 @@ defmodule Hologram.Migration.GeneratorTest do
       """
 
       rename_body = """
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         rename_attribute :name, :title
       end
       """
@@ -242,7 +242,7 @@ defmodule Hologram.Migration.GeneratorTest do
     # edits answering the draft.
     fill = "resolve! :fill, attributes: [:place_id]"
     delete = "delete_relationship :place"
-    to_many = "change_relationship :place, type: [MyApp.Place]"
+    to_many = "modify_relationship :place, type: [MyApp.Place]"
 
     for {label, current_extra, freeing_lines, edits} <- [
           {"a deleted to-one, answered from a value", %{}, [delete],
@@ -265,7 +265,7 @@ defmodule Hologram.Migration.GeneratorTest do
               "rename_relationship :place, :old_place\n    # RESOLVE"},
              {fill,
               "add_attribute :place_id, :id, backfill: old_place.id\n" <>
-                "    change_relationship :old_place, type: [MyApp.Place]\n" <>
+                "    modify_relationship :old_place, type: [MyApp.Place]\n" <>
                 "    rename_relationship :old_place, :place"}
            ]},
           {"a to-one an answer deletes, answered from a value",
@@ -363,11 +363,11 @@ defmodule Hologram.Migration.GeneratorTest do
            create_entity MyApp.Beta
            create_entity MyApp.Place
 
-           change_entity MyApp.Alpha do
+           modify_entity MyApp.Alpha do
              add_relationship :b, MyApp.Beta, optional: true
            end
 
-           change_entity MyApp.Beta do
+           modify_entity MyApp.Beta do
              add_relationship :a, MyApp.Alpha
              add_relationship :place, MyApp.Place, optional: true
            end
@@ -391,7 +391,7 @@ defmodule Hologram.Migration.GeneratorTest do
         |> File.read!()
         |> String.replace(
           ~r/^( *)resolve! :fill, attributes: \[:b\]$/m,
-          "\\1change_relationship :b, optional: false"
+          "\\1modify_relationship :b, optional: false"
         )
 
       refute answered =~ ~r/^ *resolve!/m
@@ -419,11 +419,11 @@ defmodule Hologram.Migration.GeneratorTest do
            create_entity MyApp.Beta
            create_entity MyApp.Place
 
-           change_entity MyApp.Alpha do
+           modify_entity MyApp.Alpha do
              add_relationship :b, MyApp.Beta, optional: true
            end
 
-           change_entity MyApp.Beta do
+           modify_entity MyApp.Beta do
              add_relationship :a, MyApp.Alpha
              add_relationship :place, MyApp.Place, optional: true
            end
@@ -447,7 +447,7 @@ defmodule Hologram.Migration.GeneratorTest do
         |> File.read!()
         |> String.replace(
           ~r/^( *)resolve! :fill, attributes: \[:b\]$/m,
-          "\\1change_relationship :b, optional: false, backfill: ^\"02wndAAHBC95f4Al8rNFlA\""
+          "\\1modify_relationship :b, optional: false, backfill: ^\"02wndAAHBC95f4Al8rNFlA\""
         )
 
       refute answered =~ ~r/^ *resolve!/m
@@ -480,11 +480,11 @@ defmodule Hologram.Migration.GeneratorTest do
              create_entity MyApp.Beta
              create_entity MyApp.Place
 
-             change_entity MyApp.Alpha do
+             modify_entity MyApp.Alpha do
                add_relationship :b, MyApp.Beta, optional: true
              end
 
-             change_entity MyApp.Beta do
+             modify_entity MyApp.Beta do
                add_relationship :a, MyApp.Alpha
                add_relationship :place, MyApp.Place, optional: true
              end
@@ -503,15 +503,15 @@ defmodule Hologram.Migration.GeneratorTest do
         assert {:ok, path, 2} = generate(migrations, current, @timestamp, opts)
 
         assert File.read!(path) =~
-                 "change_entity MyApp.Beta do\n    change_relationship :a, #{unquote(text)}\n  end\n\n" <>
-                   "  change_entity MyApp.Alpha do"
+                 "modify_entity MyApp.Beta do\n    modify_relationship :a, #{unquote(text)}\n  end\n\n" <>
+                   "  modify_entity MyApp.Alpha do"
 
         answered =
           path
           |> File.read!()
           |> String.replace(
             ~r/^( *)resolve! :fill, attributes: \[:(b|place)\]$/m,
-            "\\1change_relationship :\\2, optional: false, backfill: ^\"02wndAAHBC95f4Al8rNFlA\""
+            "\\1modify_relationship :\\2, optional: false, backfill: ^\"02wndAAHBC95f4Al8rNFlA\""
           )
 
         refute answered =~ ~r/^ *resolve!/m
@@ -540,11 +540,11 @@ defmodule Hologram.Migration.GeneratorTest do
            create_entity MyApp.Beta
            create_entity MyApp.Place
 
-           change_entity MyApp.Alpha do
+           modify_entity MyApp.Alpha do
              add_relationship :b, MyApp.Beta, optional: true
            end
 
-           change_entity MyApp.Beta do
+           modify_entity MyApp.Beta do
              add_relationship :a, MyApp.Alpha
              add_relationship :place, MyApp.Place, optional: true
            end
@@ -564,7 +564,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert written =~
                "    # If one of these ends a cycle of required to-ones that a line above closes, " <>
-                 "write it in a change_entity block of its own above that line, with the " <>
+                 "write it in a modify_entity block of its own above that line, with the " <>
                  "delete_unique lines naming it - unless this block's backfill reads what it " <>
                  "takes away:\n" <>
                  "    #   delete_relationship :a\n"
@@ -574,12 +574,12 @@ defmodule Hologram.Migration.GeneratorTest do
         written
         |> String.replace(~r/^    delete_relationship :a\n/m, "")
         |> String.replace(
-          "  change_entity MyApp.Alpha do",
-          "  change_entity MyApp.Beta do\n    delete_relationship :a\n  end\n\n  change_entity MyApp.Alpha do"
+          "  modify_entity MyApp.Alpha do",
+          "  modify_entity MyApp.Beta do\n    delete_relationship :a\n  end\n\n  modify_entity MyApp.Alpha do"
         )
         |> String.replace(
           ~r/^( *)resolve! :fill, attributes: \[:(b|place)\]$/m,
-          "\\1change_relationship :\\2, optional: false, backfill: ^\"02wndAAHBC95f4Al8rNFlA\""
+          "\\1modify_relationship :\\2, optional: false, backfill: ^\"02wndAAHBC95f4Al8rNFlA\""
         )
 
       refute answered =~ ~r/^ *resolve!/m
@@ -607,12 +607,12 @@ defmodule Hologram.Migration.GeneratorTest do
            create_entity MyApp.Gamma
            create_entity MyApp.Other
 
-           change_entity MyApp.Alpha do
+           modify_entity MyApp.Alpha do
              add_attribute :title, :string, optional: true
              add_relationship :e, MyApp.Gamma
            end
 
-           change_entity MyApp.Gamma do
+           modify_entity MyApp.Gamma do
              add_relationship :g, MyApp.Other
            end
            """}
@@ -630,11 +630,11 @@ defmodule Hologram.Migration.GeneratorTest do
       written = File.read!(path)
 
       assert written =~
-               "change_entity MyApp.Gamma do\n    change_relationship :g, type: MyApp.Alpha\n  end"
+               "modify_entity MyApp.Gamma do\n    modify_relationship :g, type: MyApp.Alpha\n  end"
 
       assert written =~
                "    # If one of these ends a cycle of required to-ones that a line above closes, " <>
-                 "write it in a change_entity block of its own above that line, with the " <>
+                 "write it in a modify_entity block of its own above that line, with the " <>
                  "delete_unique lines naming it - unless this block's backfill reads what it " <>
                  "takes away:\n" <>
                  "    #   delete_relationship :e\n"
@@ -644,12 +644,12 @@ defmodule Hologram.Migration.GeneratorTest do
         written
         |> String.replace(~r/^    delete_relationship :e\n/m, "")
         |> String.replace(
-          "  change_entity MyApp.Gamma do",
-          "  change_entity MyApp.Alpha do\n    delete_relationship :e\n  end\n\n  change_entity MyApp.Gamma do"
+          "  modify_entity MyApp.Gamma do",
+          "  modify_entity MyApp.Alpha do\n    delete_relationship :e\n  end\n\n  modify_entity MyApp.Gamma do"
         )
         |> String.replace(
           ~r/^( *)resolve! :fill, attributes: \[:title\]$/m,
-          "\\1change_attribute :title, optional: false, backfill: \"untitled\""
+          "\\1modify_attribute :title, optional: false, backfill: \"untitled\""
         )
 
       refute answered =~ ~r/^ *resolve!/m
@@ -677,12 +677,12 @@ defmodule Hologram.Migration.GeneratorTest do
            create_entity MyApp.Gamma
            create_entity MyApp.Other
 
-           change_entity MyApp.Zeta do
+           modify_entity MyApp.Zeta do
              add_attribute :title, :string, optional: true
              add_relationship :e, MyApp.Gamma
            end
 
-           change_entity MyApp.Gamma do
+           modify_entity MyApp.Gamma do
              add_relationship :g, MyApp.Other
            end
            """}
@@ -703,18 +703,18 @@ defmodule Hologram.Migration.GeneratorTest do
       written = File.read!(path)
 
       assert written =~
-               "  change_entity MyApp.Zeta do\n" <>
-                 "    change_relationship :e, optional: true\n" <>
+               "  modify_entity MyApp.Zeta do\n" <>
+                 "    modify_relationship :e, optional: true\n" <>
                  "  end\n\n" <>
-                 "  change_entity MyApp.Gamma do\n" <>
-                 "    change_relationship :g, type: MyApp.Zeta\n" <>
+                 "  modify_entity MyApp.Gamma do\n" <>
+                 "    modify_relationship :g, type: MyApp.Zeta\n" <>
                  "  end\n"
 
       answered =
         String.replace(
           written,
           ~r/^( *)resolve! :fill, attributes: \[:title\]$/m,
-          "\\1change_attribute :title, optional: false, backfill: \"untitled\""
+          "\\1modify_attribute :title, optional: false, backfill: \"untitled\""
         )
 
       refute answered =~ ~r/^ *resolve!/m
@@ -962,7 +962,7 @@ defmodule Hologram.Migration.GeneratorTest do
                add_unique [:code, :order]
              end
 
-             change_entity MyApp.Order do
+             modify_entity MyApp.Order do
                add_relationship :place, MyApp.Address, optional: true
              end
              """,
@@ -979,8 +979,8 @@ defmodule Hologram.Migration.GeneratorTest do
              MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
            },
            [
-             "  change_entity MyApp.Address do\n    delete_unique [:code, :order]\n" <>
-               "    delete_relationship :order\n  end\n\n  change_entity MyApp.Order do\n"
+             "  modify_entity MyApp.Address do\n    delete_unique [:code, :order]\n" <>
+               "    delete_relationship :order\n  end\n\n  modify_entity MyApp.Order do\n"
            ],
            [
              {"resolve! :fill, attributes: [:address]",
@@ -1065,7 +1065,7 @@ defmodule Hologram.Migration.GeneratorTest do
              MyApp.Zone => %{}
            },
            [
-             "create_entity MyApp.Zone do\n  end\n\n  change_entity MyApp.Address do\n    change_relationship"
+             "create_entity MyApp.Zone do\n  end\n\n  modify_entity MyApp.Address do\n    modify_relationship"
            ], [merged_street]},
           {"a merge from a target whose change of target would close a cycle above",
            "merge_retarget_late",
@@ -1093,10 +1093,10 @@ defmodule Hologram.Migration.GeneratorTest do
            },
            [
              "# If one of these, in a block below, ends a cycle of required to-ones that this " <>
-               "block's backfill or a line above closes, write it in a change_entity block of " <>
+               "block's backfill or a line above closes, write it in a modify_entity block of " <>
                "its own above that line, with the delete_unique lines naming it - unless a " <>
                "backfill reads what it takes away:\n" <>
-               "    #   change_relationship :order, type: MyApp.Trip  - on MyApp.Address\n"
+               "    #   modify_relationship :order, type: MyApp.Trip  - on MyApp.Address\n"
            ], [merged_street]},
           {"a merge from a target whose change of target, moved up, ends a cycle",
            "merge_retarget_moved",
@@ -1111,7 +1111,7 @@ defmodule Hologram.Migration.GeneratorTest do
                add_relationship :order, MyApp.Order
              end
 
-             change_entity MyApp.Order do
+             modify_entity MyApp.Order do
                add_relationship :place, MyApp.Address, optional: true
              end
              """,
@@ -1130,14 +1130,14 @@ defmodule Hologram.Migration.GeneratorTest do
                ]
              },
              MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
-           }, ["#   change_relationship :order, type: MyApp.Depot  - on MyApp.Address\n"],
+           }, ["#   modify_relationship :order, type: MyApp.Depot  - on MyApp.Address\n"],
            [
-             {"\n\n  change_entity MyApp.Address do\n" <>
-                "    change_relationship :order, type: MyApp.Depot\n  end", ""},
-             {"  change_entity MyApp.Order do\n",
-              "  change_entity MyApp.Address do\n" <>
-                "    change_relationship :order, type: MyApp.Depot\n  end\n\n" <>
-                "  change_entity MyApp.Order do\n"},
+             {"\n\n  modify_entity MyApp.Address do\n" <>
+                "    modify_relationship :order, type: MyApp.Depot\n  end", ""},
+             {"  modify_entity MyApp.Order do\n",
+              "  modify_entity MyApp.Address do\n" <>
+                "    modify_relationship :order, type: MyApp.Depot\n  end\n\n" <>
+                "  modify_entity MyApp.Order do\n"},
              {"resolve! :fill, attributes: [:address]",
               "add_relationship :address, MyApp.Address, backfill: place.id"},
              merged_street
@@ -1170,7 +1170,7 @@ defmodule Hologram.Migration.GeneratorTest do
            [create_address, link_trip],
            %{MyApp.Address => %{}, MyApp.Trip => %{attributes: trip_fields}},
            [
-             "\n\n  change_entity MyApp.Address do\n    delete_attribute :city\n" <>
+             "\n\n  modify_entity MyApp.Address do\n    delete_attribute :city\n" <>
                "    delete_attribute :street\n  end\nend\n"
            ],
            [
@@ -1368,7 +1368,7 @@ defmodule Hologram.Migration.GeneratorTest do
         history([
           {"20260813091522",
            """
-           change_entity MyApp.Task do
+           modify_entity MyApp.Task do
              resolve! :attributes, deleted: [:name], added: [:title]
            end
            """}
@@ -1396,8 +1396,8 @@ defmodule Hologram.Migration.GeneratorTest do
       """
 
       narrow_body = """
-      change_entity MyApp.Task do
-        change_relationship :tags, type: MyApp.Tag
+      modify_entity MyApp.Task do
+        modify_relationship :tags, type: MyApp.Tag
       end
       """
 
@@ -1495,7 +1495,7 @@ defmodule Hologram.Migration.GeneratorTest do
         add_attribute :body, :string
       end
 
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         rename_attribute :name, :title
         add_attribute :priority, :integer, optional: true
       end
@@ -1615,7 +1615,7 @@ defmodule Hologram.Migration.GeneratorTest do
             kind: :fill,
             entity: MyApp.Task,
             attributes: [:title],
-            members: [{:change_attribute, :title, [optional: false]}],
+            members: [{:modify_attribute, :title, [optional: false]}],
             withheld_ops: [],
             freeing_ops: []
           }
@@ -1623,13 +1623,13 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       expected = """
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         # RESOLVE: :title is required, and MyApp.Task already holds rows - they need a value.
         # Write the op with one of these, then delete the resolve! line. API:
-        #   change_attribute :title, optional: false, backfill: <value or expression>  - the rows holding nil receive it, once, computed from each row when it names the row's fields
-        #   change_attribute :title, optional: false, backfill: fn field -> <query words> end  - the same, in one update
-        #   change_attribute :title, optional: false, backfill: fn field -> <Elixir> end  - the same, run row by row
-        #   change_attribute :title, optional: false  - every row already holds a value - the apply refuses otherwise
+        #   modify_attribute :title, optional: false, backfill: <value or expression>  - the rows holding nil receive it, once, computed from each row when it names the row's fields
+        #   modify_attribute :title, optional: false, backfill: fn field -> <query words> end  - the same, in one update
+        #   modify_attribute :title, optional: false, backfill: fn field -> <Elixir> end  - the same, run row by row
+        #   modify_attribute :title, optional: false  - every row already holds a value - the apply refuses otherwise
         #   keep optional: true on :title in the entity type  - no op, the nils stay
         resolve! :fill, attributes: [:title]
       end
@@ -1644,7 +1644,7 @@ defmodule Hologram.Migration.GeneratorTest do
           kind: :fill,
           entity: entity,
           attributes: [name],
-          members: [{:change_attribute, name, [optional: false]}],
+          members: [{:modify_attribute, name, [optional: false]}],
           withheld_ops: [],
           freeing_ops: []
         }
@@ -1653,7 +1653,7 @@ defmodule Hologram.Migration.GeneratorTest do
       plan = %{
         ops: [
           %{op: :add_attribute, entity: MyApp.Beta, name: :note, type: :string, opts: []},
-          %{op: :change_relationship, entity: MyApp.Beta, name: :a, changes: [optional: true]}
+          %{op: :modify_relationship, entity: MyApp.Beta, name: :a, changes: [optional: true]}
         ],
         questions: [fill.(MyApp.Alpha, :title), fill.(MyApp.Beta, :rank)]
       }
@@ -1664,12 +1664,12 @@ defmodule Hologram.Migration.GeneratorTest do
         |> String.split("# RESOLVE:")
 
       assert before_questions =~
-               "change_entity MyApp.Beta do\n    change_relationship :a, optional: true\n  end\n\n" <>
-                 "  change_entity MyApp.Alpha do"
+               "modify_entity MyApp.Beta do\n    modify_relationship :a, optional: true\n  end\n\n" <>
+                 "  modify_entity MyApp.Alpha do"
 
-      refute alpha_question =~ "change_relationship :a"
+      refute alpha_question =~ "modify_relationship :a"
       assert beta_question =~ "add_attribute :note, :string"
-      refute beta_question =~ "change_relationship :a"
+      refute beta_question =~ "modify_relationship :a"
     end
 
     test "writes the changes making a to-one optional above the blocks asking for a fill" do
@@ -1678,23 +1678,23 @@ defmodule Hologram.Migration.GeneratorTest do
           kind: :fill,
           entity: entity,
           attributes: [name],
-          members: [{:change_attribute, name, [optional: false]}],
+          members: [{:modify_attribute, name, [optional: false]}],
           withheld_ops: [],
           freeing_ops: []
         }
       end
 
-      change = fn name, changes ->
-        %{op: :change_relationship, entity: MyApp.Beta, name: name, changes: changes}
+      modify = fn name, changes ->
+        %{op: :modify_relationship, entity: MyApp.Beta, name: name, changes: changes}
       end
 
       plan = %{
         ops: [
-          change.(:a, optional: true, unique: true),
-          change.(:c, optional: true, type: MyApp.Gamma),
-          change.(:g, type: MyApp.Gamma),
-          change.(:d, type: [MyApp.Alpha]),
-          change.(:e, unique: true),
+          modify.(:a, optional: true, unique: true),
+          modify.(:c, optional: true, type: MyApp.Gamma),
+          modify.(:g, type: MyApp.Gamma),
+          modify.(:d, type: [MyApp.Alpha]),
+          modify.(:e, unique: true),
           %{op: :delete_relationship, entity: MyApp.Beta, name: :f}
         ],
         questions: [fill.(MyApp.Alpha, :title), fill.(MyApp.Beta, :rank)]
@@ -1706,20 +1706,20 @@ defmodule Hologram.Migration.GeneratorTest do
         |> String.split("# RESOLVE:")
 
       assert before_questions =~
-               "change_entity MyApp.Beta do\n" <>
-                 "    change_relationship :a, optional: true, unique: true\n" <>
+               "modify_entity MyApp.Beta do\n" <>
+                 "    modify_relationship :a, optional: true, unique: true\n" <>
                  "  end\n\n" <>
-                 "  change_entity MyApp.Alpha do"
+                 "  modify_entity MyApp.Alpha do"
 
       # A retarget can add a required edge, and it, optional or not, a to-many and a delete change
       # what Beta's own backfill can still read. The cycle note lists them too, as comments.
       beta_lines = String.split(beta_question, "\n")
 
       for line <- [
-            "change_relationship :c, optional: true, type: MyApp.Gamma",
-            "change_relationship :d, type: [MyApp.Alpha]",
-            "change_relationship :g, type: MyApp.Gamma",
-            "change_relationship :e, unique: true",
+            "modify_relationship :c, optional: true, type: MyApp.Gamma",
+            "modify_relationship :d, type: [MyApp.Alpha]",
+            "modify_relationship :g, type: MyApp.Gamma",
+            "modify_relationship :e, unique: true",
             "delete_relationship :f"
           ] do
         assert ("    " <> line) in beta_lines
@@ -1732,7 +1732,7 @@ defmodule Hologram.Migration.GeneratorTest do
           kind: :fill,
           entity: entity,
           attributes: [name],
-          members: [{:change_attribute, name, [optional: false]}],
+          members: [{:modify_attribute, name, [optional: false]}],
           withheld_ops: [],
           freeing_ops: []
         }
@@ -1743,13 +1743,13 @@ defmodule Hologram.Migration.GeneratorTest do
           %{op: :delete_relationship, entity: MyApp.Alpha, name: :z},
           %{op: :delete_relationship, entity: MyApp.Beta, name: :a},
           %{
-            op: :change_relationship,
+            op: :modify_relationship,
             entity: MyApp.Beta,
             name: :d,
             changes: [type: [MyApp.Alpha]]
           },
-          %{op: :change_relationship, entity: MyApp.Beta, name: :e, changes: [unique: true]},
-          %{op: :change_relationship, entity: MyApp.Beta, name: :g, changes: [type: MyApp.Gamma]},
+          %{op: :modify_relationship, entity: MyApp.Beta, name: :e, changes: [unique: true]},
+          %{op: :modify_relationship, entity: MyApp.Beta, name: :g, changes: [type: MyApp.Gamma]},
           %{op: :delete_attribute, entity: MyApp.Beta, name: :note}
         ],
         questions: [
@@ -1775,19 +1775,19 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert beta_question =~
                "    # If one of these ends a cycle of required to-ones that a line above closes, " <>
-                 "write it in a change_entity block of its own above that line, with the " <>
+                 "write it in a modify_entity block of its own above that line, with the " <>
                  "delete_unique lines naming it - unless this block's backfill reads what it " <>
                  "takes away:\n" <>
                  "    #   delete_relationship :a\n" <>
-                 "    #   change_relationship :d, type: [MyApp.Alpha]\n" <>
-                 "    #   change_relationship :g, type: MyApp.Gamma\n" <>
+                 "    #   modify_relationship :d, type: [MyApp.Alpha]\n" <>
+                 "    #   modify_relationship :g, type: MyApp.Gamma\n" <>
                  "    #   your answer to the relationships question\n" <>
                  "    resolve! :fill, attributes: [:rank]\n"
     end
 
     # Gamma's block asks no fill, so it's written above Alpha's, the first block asking one.
     for {label, gamma_ops, gamma_questions, noted?} <- [
-          {"a retarget", [%{op: :change_relationship, name: :g, changes: [type: MyApp.Alpha]}],
+          {"a retarget", [%{op: :modify_relationship, name: :g, changes: [type: MyApp.Alpha]}],
            [], true},
           {"a relationships question adding a required to-one", [],
            [
@@ -1803,7 +1803,7 @@ defmodule Hologram.Migration.GeneratorTest do
              }
            ], true},
           {"an optional retarget",
-           [%{op: :change_relationship, name: :g, changes: [optional: true, type: MyApp.Alpha]}],
+           [%{op: :modify_relationship, name: :g, changes: [optional: true, type: MyApp.Alpha]}],
            [], false},
           {"an optional to-one",
            [%{op: :add_relationship, name: :g, type: MyApp.Alpha, opts: [optional: true]}], [],
@@ -1835,7 +1835,7 @@ defmodule Hologram.Migration.GeneratorTest do
               kind: :fill,
               entity: MyApp.Alpha,
               attributes: [:title],
-              members: [{:change_attribute, :title, [optional: false]}],
+              members: [{:modify_attribute, :title, [optional: false]}],
               withheld_ops: [],
               freeing_ops: []
             }
@@ -1850,7 +1850,7 @@ defmodule Hologram.Migration.GeneratorTest do
     # An answer can take away a member whose column a fill takes, so the fills come below it.
     test "writes the fills last, with the ops freeing a column one takes above them" do
       to_many = %{
-        op: :change_relationship,
+        op: :modify_relationship,
         entity: MyApp.Beta,
         name: :place,
         changes: [type: [MyApp.Alpha]]
@@ -1864,7 +1864,7 @@ defmodule Hologram.Migration.GeneratorTest do
           Map.merge(fill, %{
             entity: MyApp.Alpha,
             attributes: [:title],
-            members: [{:change_attribute, :title, [optional: false]}]
+            members: [{:modify_attribute, :title, [optional: false]}]
           }),
           Map.merge(fill, %{
             entity: MyApp.Beta,
@@ -1883,7 +1883,7 @@ defmodule Hologram.Migration.GeneratorTest do
           Map.merge(fill, %{
             entity: MyApp.Beta,
             attributes: [:rank],
-            members: [{:change_attribute, :rank, [optional: false]}],
+            members: [{:modify_attribute, :rank, [optional: false]}],
             freeing_ops: [to_many]
           })
         ]
@@ -1892,7 +1892,7 @@ defmodule Hologram.Migration.GeneratorTest do
       [_alpha_block, beta_block] =
         plan
         |> render(@module)
-        |> String.split("change_entity MyApp.Beta do\n")
+        |> String.split("modify_entity MyApp.Beta do\n")
 
       [_header, rename_question, place_question, rank_question] =
         String.split(beta_block, "# RESOLVE:")
@@ -1900,7 +1900,7 @@ defmodule Hologram.Migration.GeneratorTest do
       # The to-many change still takes :place from under the key the answer can respell.
       assert rename_question =~ "the ops below take :place from it"
 
-      assert [_question, "\n    change_relationship :place, type: [MyApp.Alpha]\n    "] =
+      assert [_question, "\n    modify_relationship :place, type: [MyApp.Alpha]\n    "] =
                String.split(rename_question, ~r/resolve! :relationships, .*/)
 
       notes =
@@ -1908,7 +1908,7 @@ defmodule Hologram.Migration.GeneratorTest do
           "of them takes away, rename that member there instead, fill from the new name, then " <>
           "write the line below for the new name, renaming the member back after it if it " <>
           "stays:\n" <>
-          "    #   change_relationship :place, type: [MyApp.Alpha]\n" <>
+          "    #   modify_relationship :place, type: [MyApp.Alpha]\n" <>
           "    # The answers above come first, since one can free a column a fill takes - one " <>
           "taking away what a backfill reads renames the member there and takes it away below, " <>
           "or goes below the fills when it frees no column a fill takes.\n"
@@ -1918,7 +1918,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       # Above the fills it can still end a cycle a line in an earlier block closes.
       assert place_question =~
-               ~r/ends a cycle of required to-ones.*\n    #   change_relationship :place, type: /
+               ~r/ends a cycle of required to-ones.*\n    #   modify_relationship :place, type: /
 
       assert rank_question =~
                "resolve! :fill, attributes: [:rank]\n    delete_attribute :note\n  end\nend"
@@ -1944,7 +1944,7 @@ defmodule Hologram.Migration.GeneratorTest do
           kind: :fill,
           entity: MyApp.Task,
           attributes: [:rank],
-          members: [{:change_attribute, :rank, [optional: false]}],
+          members: [{:modify_attribute, :rank, [optional: false]}],
           withheld_ops: [],
           freeing_ops: []
         }
@@ -1963,7 +1963,7 @@ defmodule Hologram.Migration.GeneratorTest do
             kind: :fill,
             entity: MyApp.Task,
             attributes: [:rank],
-            members: [{:change_attribute, :rank, [optional: false, type: :string]}],
+            members: [{:modify_attribute, :rank, [optional: false, type: :string]}],
             withheld_ops: [],
             freeing_ops: []
           }
@@ -1973,12 +1973,12 @@ defmodule Hologram.Migration.GeneratorTest do
       rendered = render(plan, @module)
 
       assert rendered =~
-               "#   change_attribute :rank, type: :string  - first, as an op of its own"
+               "#   modify_attribute :rank, type: :string  - first, as an op of its own"
 
-      assert rendered =~ "#   change_attribute :rank, optional: false, backfill: <value or"
+      assert rendered =~ "#   modify_attribute :rank, optional: false, backfill: <value or"
 
       assert rendered =~
-               "#   change_attribute :rank, optional: false, type: :string  - every row already"
+               "#   modify_attribute :rank, optional: false, type: :string  - every row already"
     end
 
     test "keeps the other changes in the answer leaving the member optional" do
@@ -1989,7 +1989,7 @@ defmodule Hologram.Migration.GeneratorTest do
             kind: :fill,
             entity: MyApp.Task,
             attributes: [:rank],
-            members: [{:change_attribute, :rank, [max: 10, optional: false]}],
+            members: [{:modify_attribute, :rank, [max: 10, optional: false]}],
             withheld_ops: [],
             freeing_ops: []
           }
@@ -1997,7 +1997,7 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       assert render(plan, @module) =~
-               "#   change_attribute :rank, max: 10  - keep optional: true on :rank in the " <>
+               "#   modify_attribute :rank, max: 10  - keep optional: true on :rank in the " <>
                  "entity type, the nils stay"
     end
 
@@ -2019,9 +2019,9 @@ defmodule Hologram.Migration.GeneratorTest do
       rendered = render(plan, @module)
 
       {create_at, _length} = :binary.match(rendered, "create_entity MyApp.Zed")
-      {change_at, _length} = :binary.match(rendered, "change_entity MyApp.Alpha")
+      {modify_at, _length} = :binary.match(rendered, "modify_entity MyApp.Alpha")
 
-      assert create_at < change_at
+      assert create_at < modify_at
     end
 
     test "renders a fill question with its answers" do
@@ -2040,7 +2040,7 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       expected = """
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         # RESOLVE: :title is required, and MyApp.Task already holds rows - they need a value.
         # Write the op with one of these, then delete the resolve! line. API:
         #   add_attribute :title, :string, backfill: <value or expression>  - existing rows receive it, once, computed from each row when it names the row's fields
@@ -2071,7 +2071,7 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       expected = """
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         # RESOLVE: :slug is required, and MyApp.Task already holds rows - they need a value.
         # Write the op with one of these, then delete the resolve! line. API:
         #   add_attribute :slug, :string, unique: true, backfill: <value or expression>  - existing rows receive it, once, computed from each row when it names the row's fields
@@ -2119,7 +2119,7 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       expected = """
-      change_entity MyApp.Trip do
+      modify_entity MyApp.Trip do
         # RESOLVE: :street disappeared from MyApp.Trip as :address to MyApp.Address appeared, which declares the same.
         # To move their values, write this in place of the :address line below, then delete the resolve! line. To drop them, delete the resolve! line alone. API:
         #   add_relationship :address, MyApp.Address, optional: true, backfill: create(street: street)  - each row holding a value gets a MyApp.Address of its own, with what it reads deleted below
@@ -2210,7 +2210,7 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       expected = """
-      change_entity MyApp.Trip do
+      modify_entity MyApp.Trip do
         # RESOLVE: :street disappeared from MyApp.Trip as :trip to it appeared on MyApp.Address, which declares the same.
         # To move their values, write both ops here, then delete the resolve! line. To drop them, delete the resolve! line alone. API:
         #   add_relationship :tmp_address, MyApp.Address, optional: true, backfill: create(street: street, trip: id)  - each row gets a MyApp.Address of its own, with what it reads deleted below
@@ -2379,10 +2379,10 @@ defmodule Hologram.Migration.GeneratorTest do
         |> Diff.diff(current)
         |> render(@module)
 
-      assert [_before, trip, address, zone] = String.split(rendered, ~r/(?=change_entity )/)
-      assert trip =~ "change_entity MyApp.Trip do"
-      assert address =~ "change_entity MyApp.Address do"
-      assert zone =~ "change_entity MyApp.Zone do"
+      assert [_before, trip, address, zone] = String.split(rendered, ~r/(?=modify_entity )/)
+      assert trip =~ "modify_entity MyApp.Trip do"
+      assert address =~ "modify_entity MyApp.Address do"
+      assert zone =~ "modify_entity MyApp.Zone do"
 
       assert trip =~ "# Write what the create needs of MyApp.Zone above it.\n"
       refute rendered =~ "Write what takes away what it reads"
@@ -2428,7 +2428,7 @@ defmodule Hologram.Migration.GeneratorTest do
         ]
       }
 
-      blocks = Regex.scan(~r/change_entity (\S+) do/, render(plan, @module))
+      blocks = Regex.scan(~r/modify_entity (\S+) do/, render(plan, @module))
 
       assert Enum.map(blocks, &List.last/1) == ["MyApp.C", "MyApp.D", "MyApp.A", "MyApp.B"]
     end
@@ -2485,7 +2485,7 @@ defmodule Hologram.Migration.GeneratorTest do
       rendered = render(plan, @module)
 
       assert [_before, _order, trip, address] =
-               String.split(rendered, ~r/(?=change_entity MyApp)/)
+               String.split(rendered, ~r/(?=modify_entity MyApp)/)
 
       # The key waits for the answer, so the delete of what it names does too.
       assert address =~ "#   delete_relationship :boss\n    #   your answer to this question\n"
@@ -2597,7 +2597,7 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       expected = """
-      change_entity MyApp.Trip do
+      modify_entity MyApp.Trip do
         # RESOLVE: :address is required, and MyApp.Trip already holds rows - they need a value.
         # MyApp.Address, which :address points at, declares the :street disappearing here - the create line moves their values, any other leaves them, and a deleted attribute takes its values with it.
         # Write the op with one of these, then delete the resolve! line. API:
@@ -2614,7 +2614,7 @@ defmodule Hologram.Migration.GeneratorTest do
     end
 
     test "opens a tightening question with the create moving values into the rows holding nil" do
-      op = %{op: :change_relationship, name: :address, changes: [optional: false]}
+      op = %{op: :modify_relationship, name: :address, changes: [optional: false]}
 
       plan = %{
         ops: [],
@@ -2623,7 +2623,7 @@ defmodule Hologram.Migration.GeneratorTest do
             kind: :fill,
             entity: MyApp.Trip,
             attributes: [:address],
-            members: [{:change_relationship, :address, [optional: false]}],
+            members: [{:modify_relationship, :address, [optional: false]}],
             moves: [
               %{
                 op: op,
@@ -2641,7 +2641,7 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       assert render(plan, @module) =~
-               "API:\n    #   change_relationship :address, optional: false, backfill: " <>
+               "API:\n    #   modify_relationship :address, optional: false, backfill: " <>
                  "create(street: street)  - each row holding nil gets a MyApp.Address of its own"
     end
 
@@ -2676,7 +2676,7 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       expected = """
-      change_entity MyApp.Trip do
+      modify_entity MyApp.Trip do
         # RESOLVE: :city, :zip appeared on MyApp.Trip as :address disappeared.
         # MyApp.Address, which the disappearing :address points at, declares :city, :zip too - a line reading through :address moves the values, any other leaves them out.
         # Write one op for each member, with one of its lines here, then delete the resolve! line. API:
@@ -2768,7 +2768,7 @@ defmodule Hologram.Migration.GeneratorTest do
       plan = %{
         ops: [
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :estimate,
             changes: [default: nil, type: :float]
@@ -2782,7 +2782,7 @@ defmodule Hologram.Migration.GeneratorTest do
             opts: [optional: true]
           },
           %{
-            op: :change_relationship,
+            op: :modify_relationship,
             entity: MyApp.Task,
             name: :author,
             changes: [type: MyApp.Account]
@@ -2790,7 +2790,7 @@ defmodule Hologram.Migration.GeneratorTest do
           %{op: :rename_relationship, entity: MyApp.Task, from: :author, to: :creator},
           %{op: :delete_relationship, entity: MyApp.Task, name: :project},
           %{op: :add_role, entity: MyApp.Task, name: :owner, opts: [extends: :editor]},
-          %{op: :change_role, entity: MyApp.Task, name: :editor, changes: [granted_to: :creator]},
+          %{op: :modify_role, entity: MyApp.Task, name: :editor, changes: [granted_to: :creator]},
           %{op: :rename_role, entity: MyApp.Task, from: :moderator, to: :maintainer},
           %{op: :delete_role, entity: MyApp.Task, name: :viewer},
           %{op: :add_unique, entity: MyApp.Task, fields: [:workspace, :slug]},
@@ -2821,16 +2821,16 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       expected = """
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         delete_unique [:kind, :slug]
-        change_attribute :estimate, default: nil, type: :float
+        modify_attribute :estimate, default: nil, type: :float
         delete_attribute :legacy
         add_relationship :tags, [MyApp.Tag], optional: true
-        change_relationship :author, type: MyApp.Account
+        modify_relationship :author, type: MyApp.Account
         rename_relationship :author, :creator
         delete_relationship :project
         add_role :owner, extends: :editor
-        change_role :editor, granted_to: :creator
+        modify_role :editor, granted_to: :creator
         rename_role :moderator, :maintainer
         delete_role :viewer
         add_unique [:workspace, :slug]
@@ -2862,7 +2862,7 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       expected = """
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         # The declared order of :priority changed - queries ordering by it sort rows differently now.
         # No value changes: every row keeps what it holds, and the column is rebuilt to apply the order.
         reorder_enum_values :priority, [:high, :low, :medium]
@@ -2876,7 +2876,7 @@ defmodule Hologram.Migration.GeneratorTest do
       plan = %{
         ops: [
           %{op: :add_role, role: MyApp.Roles.Support, opts: [extends: [MyApp.Roles.Admin]]},
-          %{op: :change_role, role: MyApp.Roles.Owner, changes: [extends: nil]},
+          %{op: :modify_role, role: MyApp.Roles.Owner, changes: [extends: nil]},
           %{op: :rename_role, from: MyApp.Roles.Admin, to: MyApp.Roles.Manager},
           %{op: :delete_role, role: MyApp.Roles.Legacy}
         ],
@@ -2886,7 +2886,7 @@ defmodule Hologram.Migration.GeneratorTest do
       expected = """
       add_role MyApp.Roles.Support, extends: [MyApp.Roles.Admin]
 
-      change_role MyApp.Roles.Owner, extends: nil
+      modify_role MyApp.Roles.Owner, extends: nil
 
       rename_role MyApp.Roles.Admin, MyApp.Roles.Manager
 
@@ -2920,7 +2920,7 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       expected = """
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         # RESOLVE: :desc, :name disappeared from the attributes - :body, :title appeared.
         # Write the ops that express what happened, then delete the resolve! line. API:
         #   rename_attribute :old, :new             - the column is renamed, its data kept
@@ -2956,7 +2956,7 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       expected = """
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         # RESOLVE: :name disappeared from the attributes - :title appeared.
         # Write the ops that express what happened, then delete the resolve! line. API:
         #   rename_attribute :old, :new             - the column is renamed, its data kept
@@ -2978,13 +2978,13 @@ defmodule Hologram.Migration.GeneratorTest do
         ops: [
           %{op: :delete_relationship, entity: MyApp.Task, name: :workspace},
           %{
-            op: :change_relationship,
+            op: :modify_relationship,
             entity: MyApp.Task,
             name: :owner,
             changes: [type: [MyApp.User]]
           },
           %{
-            op: :change_relationship,
+            op: :modify_relationship,
             entity: MyApp.Task,
             name: :team,
             changes: [type: MyApp.Group]
@@ -3045,10 +3045,10 @@ defmodule Hologram.Migration.GeneratorTest do
         |> Enum.map(&String.trim/1)
         |> Enum.reject(&(&1 == ""))
 
-      block_start = Enum.find_index(lines, &(&1 == "change_entity MyApp.Task do"))
+      block_start = Enum.find_index(lines, &(&1 == "modify_entity MyApp.Task do"))
 
       assert [
-               "change_entity MyApp.Task do",
+               "modify_entity MyApp.Task do",
                "delete_unique [:owner, :slug]",
                "# RESOLVE: :owner is required" <> _rest | _lines
              ] = Enum.drop(lines, block_start)
@@ -3133,7 +3133,7 @@ defmodule Hologram.Migration.GeneratorTest do
       }
 
       expected = """
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         # RESOLVE: :done disappeared from the values of :status - :completed appeared.
         # Write the ops that express what happened, then delete the resolve! line. API:
         #   rename_enum_value :attr, :old, :new     - the rows holding it follow the label
@@ -3191,7 +3191,7 @@ defmodule Hologram.Migration.GeneratorTest do
           opts: [after: :todo]
         },
         %{op: :add_role, role: MyApp.Roles.Support, opts: []},
-        %{op: :change_role, role: MyApp.Roles.Support, changes: [extends: [MyApp.Roles.Staff]]},
+        %{op: :modify_role, role: MyApp.Roles.Support, changes: [extends: [MyApp.Roles.Staff]]},
         %{op: :delete_role_grants},
         %{op: :designate_user_entity, entity: MyApp.Comment}
       ]

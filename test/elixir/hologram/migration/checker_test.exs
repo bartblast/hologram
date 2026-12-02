@@ -46,7 +46,7 @@ defmodule Hologram.Migration.CheckerTest do
 
     test "refuses a draft still holding resolve! ops" do
       contents = """
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         resolve! :attributes, deleted: [:name], added: [:title]
       end
       """
@@ -92,8 +92,8 @@ defmodule Hologram.Migration.CheckerTest do
       """
 
       narrow_contents = """
-      change_entity MyApp.Task do
-        change_relationship :tags, type: MyApp.Tag
+      modify_entity MyApp.Task do
+        modify_relationship :tags, type: MyApp.Tag
       end
       """
 

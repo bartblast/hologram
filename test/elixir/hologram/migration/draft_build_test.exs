@@ -46,7 +46,7 @@ defmodule Hologram.Migration.DraftBuildTest do
     Mix.env(:staging)
 
     body = """
-    change_entity MyApp.Task do
+    modify_entity MyApp.Task do
       resolve! :fill, attributes: [:title]
     end
     """
