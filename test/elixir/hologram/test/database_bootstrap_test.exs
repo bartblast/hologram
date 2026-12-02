@@ -496,6 +496,7 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
       run = %{database: database, run_database: run_database, run_id: run_id}
 
       copies = for suffix <- ["sb", "s1", "s12", "t"], do: run_database <> "_" <> suffix
+      [sandbox_database | _slots_and_template] = copies
 
       others = [
         run_database,
@@ -509,7 +510,7 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
       end
 
       session =
-        start_supervised!({Postgrex, Keyword.put(scratch_opts, :database, hd(copies))},
+        start_supervised!({Postgrex, Keyword.put(scratch_opts, :database, sandbox_database)},
           id: :session
         )
 
