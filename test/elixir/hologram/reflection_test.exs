@@ -545,6 +545,10 @@ defmodule Hologram.ReflectionTest do
     end
   end
 
+  test "esbuild_dir/0" do
+    assert esbuild_dir() == "#{File.cwd!()}/_build/test/lib/hologram/esbuild"
+  end
+
   describe "exception?/1" do
     test "module which is an exception" do
       assert exception?(ArgumentError)

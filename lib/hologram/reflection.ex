@@ -447,6 +447,17 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
+  Returns the path of the dir the compiler installs the esbuild binary in. Each build env has one of
+  its own. It sits beside the build dir and not in it, because `mix release` copies the build dir.
+  """
+  @spec esbuild_dir() :: String.t()
+  def esbuild_dir do
+    build_dir()
+    |> Path.dirname()
+    |> Path.join("esbuild")
+  end
+
+  @doc """
   Returns true if the given term is an exception module, or false otherwise.
   """
   @spec exception?(any) :: boolean
