@@ -11,6 +11,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompileInputs
   alias Hologram.Compiler.Digraph
+  alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.Tracer
   alias Hologram.Reflection
@@ -26,7 +27,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # lib_tests matrix in .github/workflows/ci.yml).
   @moduletag :compile_task
 
-  @lib_assets_dir Path.join(Reflection.root_dir(), "assets")
+  @lib_js_dir Path.join([Reflection.root_dir(), "assets", "js"])
 
   @test_dir Path.join([
               Reflection.tmp_dir(),
@@ -37,7 +38,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
               "run_1"
             ])
 
-  @assets_dir Path.join(@test_dir, "assets")
   @build_dir Path.join(@test_dir, "build")
   @build_lib_dir Path.join(@test_dir, "build_lib")
   @legacy_bundles_dir Path.join([@test_dir, "app_static", "hologram"])
@@ -49,7 +49,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @compile_inputs_path Path.join(@build_dir, Reflection.compile_inputs_dump_file_name())
   @compiler_lock_file_name Reflection.compiler_lock_file_name()
   @lock_path Path.join(@build_dir, @compiler_lock_file_name)
-  @install_lock_path Path.join(@assets_dir, Reflection.js_deps_install_lock_file_name())
 
   # The Elixir compile manifest of the :hologram app, the one app with a manifest in the test
   # build lib dir.
@@ -613,22 +612,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end)
   end
 
-  # An assets dir and a build dir with nothing compiled, the lib's JavaScript deps linked so that
-  # a compile into them installs nothing.
-  defp setup_empty_assets_and_build_dirs(opts) do
-    assets_dir = Path.join(@test_dir, "assets_empty")
-    clean_dir(assets_dir)
-    link_lib_js_deps(assets_dir)
-
-    build_dir = setup_empty_build_dir()
-
-    opts
-    |> Keyword.put(:assets_dir, assets_dir)
-    |> Keyword.put(:build_dir, build_dir)
-  end
-
-  # A build dir with nothing compiled. A compile into it installs nothing: the record of the JS deps
-  # install is the assets dir's, which every build dir shares.
+  # A build dir with nothing compiled.
   defp setup_empty_build_dir do
     build_dir = Path.join(@test_dir, "build_empty")
     clean_dir(build_dir)
@@ -675,7 +659,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test_chunk_bundles(opts)
     test_chunk_registry_plt(opts)
     test_dirs(opts)
-    test_js_deps(opts)
     test_module_info_plt(opts)
     test_page_bundles(opts)
     test_page_digest_plt(opts)
@@ -793,13 +776,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert File.exists?(opts[:build_dir])
     assert File.exists?(opts[:static_dir])
     assert File.exists?(opts[:tmp_dir])
-  end
-
-  # The bin dir only a real npm install creates, which link_lib_js_deps/1 doesn't.
-  defp test_js_deps(opts) do
-    assert opts[:assets_dir]
-           |> Path.join("node_modules/.bin")
-           |> File.exists?()
   end
 
   defp test_module_info_plt(opts) do
@@ -940,22 +916,17 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end)
 
     clean_dir(@test_dir)
-    File.mkdir!(@assets_dir)
     File.mkdir!(@build_dir)
 
     File.mkdir_p!(@manifest_dir)
     File.write!(@manifest_path, "manifest 1")
 
-    node_modules_path = link_lib_js_deps(@assets_dir)
-
     opts = [
-      assets_dir: @assets_dir,
       build_dir: @build_dir,
       build_lib_dir: @build_lib_dir,
-      esbuild_bin_path: Compiler.esbuild_bin_path(node_modules_path),
-      js_dir: Path.join(@lib_assets_dir, "js"),
+      esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
+      js_dir: @lib_js_dir,
       legacy_bundles_dir: @legacy_bundles_dir,
-      node_modules_path: node_modules_path,
       static_dir: @static_dir,
       tmp_dir: @tmp_dir
     ]
@@ -969,9 +940,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   setup do
     File.rm(@lock_path)
-
-    # A test that dies holding the install lock would leave every later compile waiting on it.
-    File.rm(@install_lock_path)
 
     clean_dir(@tmp_dir)
 
@@ -1007,26 +975,42 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
   end
 
-  describe "esbuild path" do
-    test "resolves the esbuild binary when the opt is not given", %{opts: opts} do
-      opts_without_path = Keyword.delete(opts, :esbuild_bin_path)
+  describe "esbuild binary" do
+    setup %{opts: opts} do
+      esbuild_dir = Path.join(@test_dir, "esbuild")
+      File.rm_rf!(esbuild_dir)
 
-      assert count_calls({Compiler, :esbuild_bin_path, 1}, fn -> run(opts_without_path) end) == 1
+      # Into a build dir with nothing compiled, so that the compile bundles.
+      opts =
+        opts
+        |> Keyword.put(:build_dir, setup_empty_build_dir())
+        |> Keyword.put(:esbuild_dir, esbuild_dir)
+
+      [esbuild_dir: esbuild_dir, opts: opts]
     end
 
-    test "starts esbuild with the given path when the opt is given", %{opts: opts} do
-      assert count_calls({Compiler, :esbuild_bin_path, 1}, fn -> run(opts) end) == 0
+    @tag timeout: 600_000
+    test "is installed when no path is given", %{esbuild_dir: esbuild_dir, opts: opts} do
+      opts
+      |> Keyword.delete(:esbuild_bin_path)
+      |> run()
+
+      assert esbuild_dir
+             |> Esbuild.bin_path()
+             |> File.regular?()
+
+      test_build_artifacts(opts)
+    end
+
+    test "isn't installed when a path is given", %{esbuild_dir: esbuild_dir, opts: opts} do
+      run(opts)
+
+      refute File.exists?(esbuild_dir)
     end
   end
 
   test "compilation artifacts", %{opts: initial_opts} do
-    opts = setup_empty_assets_and_build_dirs(initial_opts)
-
-    # A compile with no record of an install installs the JavaScript deps too (see test_js_deps/1).
-    package_json_digest_path =
-      Path.join([opts[:assets_dir], "node_modules", ".package_json_digest.bin"])
-
-    File.rm!(package_json_digest_path)
+    opts = Keyword.put(initial_opts, :build_dir, setup_empty_build_dir())
 
     # Test case 1: when there are no previous build artifacts
     run(opts)
@@ -3862,7 +3846,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     test "a page bundle registers the source file of its page", %{opts: initial_opts} do
       Application.put_env(:hologram, :client_stacktraces, true)
-      opts = setup_empty_assets_and_build_dirs(initial_opts)
+      opts = Keyword.put(initial_opts, :build_dir, setup_empty_build_dir())
 
       run(opts)
 
@@ -3888,7 +3872,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     test "is built only when client stack traces are on", %{opts: initial_opts} do
-      opts = setup_empty_assets_and_build_dirs(initial_opts)
+      opts = Keyword.put(initial_opts, :build_dir, setup_empty_build_dir())
       mfa = {Compiler, :build_module_metadata, 1}
 
       count_builds = fn stacktraces? ->
@@ -4018,7 +4002,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   test "stops the processes it spawns once compilation finishes", %{opts: initial_opts} do
-    opts = setup_empty_assets_and_build_dirs(initial_opts)
+    opts = Keyword.put(initial_opts, :build_dir, setup_empty_build_dir())
 
     # The cache's own PLT lives on after the run, so it is started before the count.
     cache_state()
@@ -4028,55 +4012,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
     after_count = count_plt_processes()
 
     assert after_count == before_count
-  end
-
-  describe "JS deps install" do
-    @tag timeout: 300_000
-    test "a compile into another build dir doesn't install the deps again", %{
-      opts: initial_opts
-    } do
-      opts = setup_empty_assets_and_build_dirs(initial_opts)
-      run(opts)
-
-      other_build_dir = Path.join(@test_dir, "build_other_env")
-      clean_dir(other_build_dir)
-      run(Keyword.put(opts, :build_dir, other_build_dir))
-
-      # The assets dir holds only the record the lib's deps were linked with, and a real npm install
-      # would have filled its node_modules dir.
-      refute opts[:assets_dir]
-             |> Path.join("node_modules/.bin")
-             |> File.exists?()
-    end
-
-    test "a compile waits for an install another process is running", %{opts: opts} do
-      FileUtils.write_p!(@install_lock_path, "#{start_os_process()}")
-
-      task =
-        Task.async(fn ->
-          start_time = System.system_time(:millisecond)
-          run(opts)
-          end_time = System.system_time(:millisecond)
-          end_time - start_time
-        end)
-
-      # Removed after a while, as the other process would once its install is done.
-      Process.sleep(2_000)
-      File.rm!(@install_lock_path)
-
-      assert Task.await(task, :infinity) >= 2_000
-      refute File.exists?(@install_lock_path)
-    end
-
-    test "an install lock with this VM's OS-level PID is removed", %{opts: opts} do
-      # No process of this VM holds it: its holder was killed, or an earlier VM with the same OS-level
-      # PID left it.
-      FileUtils.write_p!(@install_lock_path, System.pid())
-
-      run(opts)
-
-      refute File.exists?(@install_lock_path)
-    end
   end
 
   describe "compiler locking" do
@@ -4115,30 +4050,33 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute File.exists?(@lock_path)
     end
 
-    test "lock file is cleaned up after compilation error", %{opts: initial_opts} do
-      opts = setup_empty_assets_and_build_dirs(initial_opts)
+    test "lock file is cleaned up after esbuild can't be installed", %{opts: initial_opts} do
+      proxy_env_vars = ["HTTPS_PROXY", "NO_PROXY", "https_proxy", "no_proxy"]
+      original_env = Map.new(proxy_env_vars, &{&1, System.get_env(&1)})
+      on_exit(fn -> System.put_env(original_env) end)
 
-      # Create an invalid package.json that will cause npm install to fail
-      package_json_path = Path.join(opts[:assets_dir], "package.json")
-      File.write!(package_json_path, "{ invalid json content")
+      # A proxy that isn't supported fails the install before anything is sent.
+      Enum.each(proxy_env_vars, &System.delete_env/1)
+      System.put_env("HTTPS_PROXY", "socks5://127.0.0.1:1080")
+
+      esbuild_dir = Path.join(@test_dir, "esbuild_failed")
+
+      opts =
+        initial_opts
+        |> Keyword.delete(:esbuild_bin_path)
+        |> Keyword.put(:esbuild_dir, esbuild_dir)
 
       refute File.exists?(@lock_path)
 
-      assert_raise RuntimeError, "npm install command failed", fn ->
+      assert_raise RuntimeError, ~r/^Hologram can't download esbuild: .+socks5/, fn ->
         run(opts)
       end
 
-      refute opts[:build_dir]
-             |> Path.join(@compiler_lock_file_name)
-             |> File.exists?()
-
-      refute opts[:assets_dir]
-             |> Path.join(Reflection.js_deps_install_lock_file_name())
-             |> File.exists?()
+      refute File.exists?(@lock_path)
     end
 
     test "lock dir (which is the build dir) is created if it doesn't exist", %{opts: initial_opts} do
-      opts = setup_empty_assets_and_build_dirs(initial_opts)
+      opts = Keyword.put(initial_opts, :build_dir, setup_empty_build_dir())
 
       build_dir = opts[:build_dir]
       lock_path = Path.join(build_dir, @compiler_lock_file_name)

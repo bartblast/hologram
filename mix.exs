@@ -103,7 +103,6 @@ defmodule Hologram.MixProject do
       # (see Hologram.Reflection.bundles_dir/0), so every env would share them again.
       files: [
         "assets/js",
-        "assets/package.json",
         "config",
         "lib",
         ".formatter.exs",

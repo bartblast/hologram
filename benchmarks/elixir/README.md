@@ -278,19 +278,6 @@ Comparison:
 ```
 
 
-### ✅ compiler » maybe_install_js_deps_1
-
-```
-Name                 ips        average  deviation         median         99th %
-no install        7.03 K      0.00014 s    ±12.24%      0.00014 s      0.00020 s
-do install     0.00018 K         5.65 s     ±7.05%         5.65 s         5.94 s
-
-Comparison: 
-no install        7.03 K
-do install     0.00018 K - 39751.25x slower +5.65 s
-```
-
-
 ### ✅ compiler » maybe_load_module_info_plt_1
 
 ```

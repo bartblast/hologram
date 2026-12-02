@@ -69,6 +69,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   alias Hologram.Compiler.Cache
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompileInputs
+  alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.Tracer
   alias Hologram.Reflection
 
@@ -146,20 +147,17 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   defp build_default_opts do
-    assets_dir = Path.join(Reflection.hologram_dep_dir(), "assets")
     build_dir = Reflection.build_dir()
-    node_modules_path = Path.join(assets_dir, "node_modules")
 
     [
-      assets_dir: assets_dir,
       build_dir: build_dir,
       build_lib_dir: Path.join(Mix.Project.build_path(), "lib"),
       bundles_built: fn _built -> :ok end,
-      js_dir: Path.join(assets_dir, "js"),
+      esbuild_dir: Reflection.esbuild_dir(),
+      js_dir: Path.join([Reflection.hologram_dep_dir(), "assets", "js"]),
       # TODO: Remove together with the removal in compile/1.
       legacy_bundles_dir: Path.join(Reflection.otp_app_static_dir(), "hologram"),
       next_batch: fn remaining_pages, _links -> MapSet.to_list(remaining_pages) end,
-      node_modules_path: node_modules_path,
       static_dir: Reflection.bundles_dir(),
       tmp_dir: Path.join(build_dir, "tmp")
     ]
@@ -174,7 +172,6 @@ defmodule Mix.Tasks.Compile.Hologram do
     try do
       Logger.info("Hologram: compiler started")
 
-      assets_dir = opts[:assets_dir]
       build_dir = opts[:build_dir]
 
       File.mkdir_p!(build_dir)
@@ -187,20 +184,11 @@ defmodule Mix.Tasks.Compile.Hologram do
       # TODO: Remove once apps have had a release to upgrade through.
       File.rm_rf(opts[:legacy_bundles_dir])
 
-      # Every build env shares the JS deps, like Mix's deps, so their install takes a lock of the
-      # assets dir as well, which a compile in another env waits on. Taken under the compiler lock,
-      # and nothing that holds it waits on a compiler lock, so the two can't deadlock.
-      install_lock_path = Path.join(assets_dir, Reflection.js_deps_install_lock_file_name())
-
-      with_lock(install_lock_path, "JS deps install", fn ->
-        Compiler.maybe_install_js_deps(assets_dir)
-      end)
-
-      # Resolved once the deps are installed: on the first compile in a fresh checkout there is no
-      # node_modules before the install, and the binary of esbuild's platform package is in it.
+      # Under the compiler lock, because two installs must not run at once. Each build env has an
+      # esbuild dir of its own, like the lock.
       opts =
         Keyword.put_new_lazy(opts, :esbuild_bin_path, fn ->
-          Compiler.esbuild_bin_path(opts[:node_modules_path])
+          Esbuild.install!(opts[:esbuild_dir])
         end)
 
       module_info_plt_dump_path =
@@ -987,7 +975,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp compile_with_lock(opts) do
     lock_path = Path.join(opts[:build_dir], Reflection.compiler_lock_file_name())
 
-    with_lock(lock_path, "compiler", fn ->
+    with_lock(lock_path, fn ->
       compile(opts)
     end)
   end
@@ -1788,7 +1776,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   # and by the time File.rm/1 runs, the file at this path may no longer be the one
   # that was diagnosed. Two invocations in different OS processes reading the same lock
   # left behind by a killed process both diagnose it dead (two in one VM can't, since
-  # they take the stale check in turns, see with_lock/3); the first removes it, acquires
+  # they take the stale check in turns, see with_lock/2); the first removes it, acquires
   # its own lock and starts compiling; the second's removal then deletes that live
   # lock, and both compile at once.
   #
@@ -1801,7 +1789,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   # is atomic and fails when the directory exists, with the OS-level PID in a file
   # inside it - which restructures acquisition, release and stale detection alike.
   # Worth doing only if this is ever actually observed: unlike the empty-lock race it
-  # needs a lock orphaned by a killed process, which the cleanup in with_file_lock/3
+  # needs a lock orphaned by a killed process, which the cleanup in with_file_lock/2
   # prevents on every normal exit, plus two invocations landing in the liveness check
   # within the same few milliseconds.
   defp remove_lock_for_dead_process(lock_path, os_pid) do
@@ -1812,7 +1800,7 @@ defmodule Mix.Tasks.Compile.Hologram do
     File.rm(lock_path)
   end
 
-  # Can't race an acquire in this VM, since the VM lock orders them (see with_lock/3), and another
+  # Can't race an acquire in this VM, since the VM lock orders them (see with_lock/2), and another
   # OS process never removes a lock naming a live process. Two containers that share the build dir
   # and whose VMs got the same OS-level PID would take each other's live locks for their own, which
   # isn't supported: the liveness check can't see into another container's processes anyway.
@@ -1927,9 +1915,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # An empty lock file is a lock in the middle of being acquired, not an invalid one:
-  # with_file_lock/3 creates the file with File.open/2 and only then writes the owner's PID
+  # with_file_lock/2 creates the file with File.open/2 and only then writes the owner's PID
   # into it, so an invocation in another OS process can read it in between and must leave
-  # it alone (one in this VM can't, see with_lock/3).
+  # it alone (one in this VM can't, see with_lock/2).
   # Treating it as invalid would delete a lock that was just legitimately acquired and
   # let both compilations run at once.
   #
@@ -1948,8 +1936,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # A lock naming this VM's OS-level PID is held by no process of this VM, since each holder in it
-  # holds the VM lock as well, and so does the caller (see with_lock/3). Its holder was killed,
-  # which skips the removal in with_file_lock/3, or an earlier VM with the same OS-level PID left
+  # holds the VM lock as well, and so does the caller (see with_lock/2). Its holder was killed,
+  # which skips the removal in with_file_lock/2, or an earlier VM with the same OS-level PID left
   # it, as after a container restart. The OS-level liveness check would always find this VM alive.
   defp validate_lock_file_and_proceed_accordingly(lock_path, os_pid_str) do
     case Integer.parse(os_pid_str) do
@@ -2021,9 +2009,9 @@ defmodule Mix.Tasks.Compile.Hologram do
     {template_modules, template_refs, ref_names_by_page}
   end
 
-  # Retries within itself, not with_lock/3: the VM lock is granted to its holder again, and the
+  # Retries within itself, not with_lock/2: the VM lock is granted to its holder again, and the
   # inner release would free the outer one.
-  defp with_file_lock(lock_path, lock_name, fun) do
+  defp with_file_lock(lock_path, fun) do
     lock_path
     |> Path.dirname()
     |> File.mkdir_p!()
@@ -2047,39 +2035,38 @@ defmodule Mix.Tasks.Compile.Hologram do
         end
 
       {:error, :eexist} ->
-        Logger.info("Hologram: #{lock_name} already running, waiting...")
+        Logger.info("Hologram: compiler already running, waiting...")
         :timer.sleep(1_000)
-        with_file_lock(lock_path, lock_name, fun)
+        with_file_lock(lock_path, fun)
 
       {:error, reason} ->
-        raise "Hologram: failed to acquire #{lock_name} lock: #{inspect(reason)}"
+        raise "Hologram: failed to acquire compiler lock: #{inspect(reason)}"
     end
   end
 
-  # Runs the given function while it holds the lock at the given path, which the given name names in
-  # the log line of a wait and in the error of a failed acquire.
+  # Runs the given function while it holds the compiler lock, whose file is at the given path.
   #
   # The lock file keeps out compiles in other OS processes. Within this VM a VM lock keeps them out,
   # a :global lock on this node alone, taken before the file is touched and held until it is
   # removed, so a process reading the file holds it too, and a lock file naming this VM's OS-level
   # PID is then known to be stale (see validate_lock_file_and_proceed_accordingly/2). It is released
-  # when its holder dies, killed included, which the file isn't. Keyed by the name, not the path, so
-  # that two spellings of one path can't get two VM locks. Released on node() read again, since
-  # distribution may have started or stopped meanwhile, which would make a release on the old node
-  # name a no-op. Not re-entrant: the function must not take the same lock again.
-  defp with_lock(lock_path, lock_name, fun) do
-    vm_lock_id = {{__MODULE__, lock_name}, self()}
+  # when its holder dies, killed included, which the file isn't. Not keyed by the path, so that two
+  # spellings of one path can't get two VM locks. Released on node() read again, since distribution
+  # may have started or stopped meanwhile, which would make a release on the old node name a no-op.
+  # Not re-entrant: the function must not take the same lock again.
+  defp with_lock(lock_path, fun) do
+    vm_lock_id = {{__MODULE__, :compiler}, self()}
 
     if :global.set_lock(vm_lock_id, [node()], 0) do
       try do
-        with_file_lock(lock_path, lock_name, fun)
+        with_file_lock(lock_path, fun)
       after
         :global.del_lock(vm_lock_id, [node()])
       end
     else
-      Logger.info("Hologram: #{lock_name} already running, waiting...")
+      Logger.info("Hologram: compiler already running, waiting...")
       :timer.sleep(1_000)
-      with_lock(lock_path, lock_name, fun)
+      with_lock(lock_path, fun)
     end
   end
 end

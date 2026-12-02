@@ -1,7 +1,4 @@
 {
-  "dependencies": {
-    "esbuild": "^0.28"
-  },
   "devDependencies": {
     "chai": "^6",
     "eslint": "^9",
