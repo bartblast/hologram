@@ -840,16 +840,20 @@ defmodule Hologram.DB.IntrospectionTest do
                  "queued",
                  "running",
                  "done",
-                 "failed"
+                 "failed",
+                 "cancelled"
                ],
                "test_fixtures_job_module2_actor_kind_$enum" => ["user", "visitor", "server"],
                "test_fixtures_job_module2_status_$enum" => [
                  "queued",
                  "running",
                  "done",
-                 "failed"
+                 "failed",
+                 "cancelled"
                ],
                "test_fixtures_job_module3_outcome_$enum" => [
+                 "cancelled_error",
+                 "cancelled_ok",
                  "create_allowed_row",
                  "create_next",
                  "create_row",
@@ -876,28 +880,32 @@ defmodule Hologram.DB.IntrospectionTest do
                  "queued",
                  "running",
                  "done",
-                 "failed"
+                 "failed",
+                 "cancelled"
                ],
                "test_fixtures_job_module4_actor_kind_$enum" => ["user", "visitor", "server"],
                "test_fixtures_job_module4_status_$enum" => [
                  "queued",
                  "running",
                  "done",
-                 "failed"
+                 "failed",
+                 "cancelled"
                ],
                "test_fixtures_job_module5_actor_kind_$enum" => ["user", "visitor", "server"],
                "test_fixtures_job_module5_status_$enum" => [
                  "queued",
                  "running",
                  "done",
-                 "failed"
+                 "failed",
+                 "cancelled"
                ],
                "test_fixtures_job_module6_actor_kind_$enum" => ["user", "visitor", "server"],
                "test_fixtures_job_module6_status_$enum" => [
                  "queued",
                  "running",
                  "done",
-                 "failed"
+                 "failed",
+                 "cancelled"
                ],
                "test_fixtures_entity_module4_c_$enum" => ["x", "y"],
                "test_fixtures_entity_module53_kind_$enum" => ["x", "y"]

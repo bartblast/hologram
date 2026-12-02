@@ -177,7 +177,10 @@ defmodule Hologram.Job do
       attribute :attempt, :integer, default: 0
       attribute :error, :string, optional: true, server_only: true
       attribute :scheduled_at, :datetime, optional: true
-      attribute :status, :enum, values: [:queued, :running, :done, :failed], default: :queued
+
+      attribute :status, :enum,
+        values: [:queued, :running, :done, :failed, :cancelled],
+        default: :queued
 
       @doc """
       Returns true to indicate that the callee module is a job type module (has "use Hologram.Job" directive).

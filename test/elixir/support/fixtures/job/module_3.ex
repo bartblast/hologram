@@ -18,6 +18,8 @@ defmodule Hologram.Test.Fixtures.Job.Module3 do
 
   attribute :outcome, :enum,
     values: [
+      :cancelled_error,
+      :cancelled_ok,
       :create_allowed_row,
       :create_next,
       :create_row,
@@ -42,8 +44,22 @@ defmodule Hologram.Test.Fixtures.Job.Module3 do
 
   allow :read
 
-  # Creates a row any user may create, so a run as its user lands it under the rules.
+  # Cancels its own row and then fails, standing for a job cancelled while it runs.
   @impl Hologram.Job
+  def run(%{outcome: :cancelled_error} = job) do
+    :ok = EntityOperations.update(__MODULE__, job.id, %{status: :cancelled})
+
+    {:error, :too_late}
+  end
+
+  # Cancels its own row and then ends well, like the one above.
+  def run(%{outcome: :cancelled_ok} = job) do
+    :ok = EntityOperations.update(__MODULE__, job.id, %{status: :cancelled})
+
+    :ok
+  end
+
+  # Creates a row any user may create, so a run as its user lands it under the rules.
   def run(%{outcome: :create_allowed_row}) do
     Hologram.DB.create!(PolicyModule9.new())
 

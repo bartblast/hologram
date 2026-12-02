@@ -74,7 +74,7 @@ describe("Job actors", () => {
     },
     enumValues: {
       actor_kind: ["user", "visitor", "server"],
-      status: ["queued", "running", "done", "failed"],
+      status: ["queued", "running", "done", "failed", "cancelled"],
     },
     expandedRoles: {},
     frameworkFields: [

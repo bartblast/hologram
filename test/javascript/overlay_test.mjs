@@ -107,7 +107,7 @@ describe("Overlay", () => {
       },
       enumValues: {
         actor_kind: ["user", "visitor", "server"],
-        status: ["queued", "running", "done", "failed"],
+        status: ["queued", "running", "done", "failed", "cancelled"],
       },
       frameworkFields: [
         "actor",

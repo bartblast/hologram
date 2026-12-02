@@ -108,7 +108,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
       defaults: {},
       enumValues: {
         actor_kind: ["user", "visitor", "server"],
-        status: ["queued", "running", "done", "failed"],
+        status: ["queued", "running", "done", "failed", "cancelled"],
       },
       frameworkFields: [
         "actor",

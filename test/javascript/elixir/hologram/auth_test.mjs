@@ -6144,7 +6144,7 @@ describe("Elixir_Hologram_Auth", () => {
           attributes: {actor_kind: "enum", id: "id", status: "enum"},
           enumValues: {
             actor_kind: ["user", "visitor", "server"],
-            status: ["queued", "running", "done", "failed"],
+            status: ["queued", "running", "done", "failed", "cancelled"],
           },
           expandedRoles: {},
           frameworkFields: ["actor", "actor_id", "actor_kind", "status"],

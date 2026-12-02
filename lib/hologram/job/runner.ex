@@ -61,9 +61,9 @@ defmodule Hologram.Job.Runner do
   transaction, counting the attempt.
 
   Returns `{:claimed, job}` with the row as this worker claimed it, `:taken` when the row is not
-  queued and due any more - another worker claimed it first, it has already run, it is gone, or it
-  was put back to wait for a later time - or `:locked` when the row is queued but another session
-  holds its run lock, so it stays queued for a later try.
+  queued and due any more - another worker claimed it first, it has already run, it was cancelled,
+  it is gone, or it was put back to wait for a later time - or `:locked` when the row is queued but
+  another session holds its run lock, so it stays queued for a later try.
 
   The lock is taken before the claim commits, so whoever reads the row as running finds it held.
   A claim that raises or exits after taking it gives it back, and raises or exits as it was going
@@ -132,8 +132,9 @@ defmodule Hologram.Job.Runner do
 
   The outcome is recorded only on a row still running this attempt. One a sweep on another node
   has already judged keeps that verdict - its lock was lost mid-run, so this run looked abandoned -
-  even when another worker has since claimed the job's next attempt, and a row that is gone has
-  nothing to record it on. The answer is what run/1 did either way.
+  even when another worker has since claimed the job's next attempt. One cancelled while the job
+  ran stays cancelled, so a failure isn't recorded on it and no retry follows, and a row that is
+  gone has nothing to record it on. The answer is what run/1 did either way.
   """
   @spec process(module, String.t(), GenServer.server() | nil) ::
           :done | :failed | :taken | :locked
@@ -238,7 +239,8 @@ defmodule Hologram.Job.Runner do
   Records a failed attempt for each running job of the given job types whose run lock no session
   holds - a run cut short, by a node that stopped, a run that crashed or was killed, a lost lock
   connection, or an outcome write that failed - with an error saying so, and returns :ok. Such a job
-  goes back in the queue to wait for its next attempt, or is left failed when it was its last.
+  goes back in the queue to wait for its next attempt, or is left failed when it was its last. A
+  cancelled job is not running, so it is never put back, whether or not its run ended.
 
   Leaves out the jobs whose ids are in the given set: the ones the caller is running itself, whose
   locks its own session holds.
@@ -262,8 +264,8 @@ defmodule Hologram.Job.Runner do
   for passing the given time limit in milliseconds, and returns :ok.
 
   Called once the run is dead and its lock given up, and judged like a sweep's row: a run that
-  recorded its outcome before the kill landed keeps it, and so does a row already swept, or one
-  another worker has claimed again, whose lock it holds.
+  recorded its outcome before the kill landed keeps it, and so does a row already swept or
+  cancelled, or one another worker has claimed again, whose lock it holds.
   """
   @spec time_out(module, String.t(), pos_integer) :: :ok
   def time_out(job_type, id, timeout) do
@@ -383,8 +385,8 @@ defmodule Hologram.Job.Runner do
   # is not the creating user's to authorize. Reached only after invoke/1 has put the actor back, so
   # nothing of the run is still in scope.
   #
-  # Read locked, so a sweep judging the row at the same moment either commits first - and its
-  # verdict stands - or waits and finds the row recorded.
+  # Read locked, so a sweep or a cancel of the row at the same moment either commits first - and
+  # what it wrote stands - or waits and finds the row recorded.
   #
   # Only for the attempt this run claimed: running alone doesn't say whose run it is, since a run
   # that lost its lock can be swept back into the queue and claimed again while it is still going.
@@ -401,7 +403,7 @@ defmodule Hologram.Job.Runner do
           %{status: :running, attempt: ^attempt, server_created_at: ^created_at} ->
             :ok = EntityOperations.update(job_type, id, outcome_changes(job, outcome))
 
-          _swept_or_gone ->
+          _swept_cancelled_or_gone ->
             :ok
         end
       end)

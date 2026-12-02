@@ -24,7 +24,11 @@ defmodule Hologram.JobTest do
                {:attempt, :integer, [default: 0]},
                {:error, :string, [optional: true, server_only: true]},
                {:scheduled_at, :datetime, [optional: true]},
-               {:status, :enum, [values: [:queued, :running, :done, :failed], default: :queued]}
+               {:status, :enum,
+                [
+                  values: [:queued, :running, :done, :failed, :cancelled],
+                  default: :queued
+                ]}
              ]
     end
 

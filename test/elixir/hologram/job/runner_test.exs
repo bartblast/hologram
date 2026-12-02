@@ -172,6 +172,20 @@ defmodule Hologram.Job.RunnerTest do
       assert EntityOperations.get(Module1, job.id).status == :done
     end
 
+    test "skips a cancelled job", %{run_lock: run_lock} do
+      job = Job.create!(Module1)
+
+      :ok = EntityOperations.update(Module1, job.id, %{status: :cancelled})
+
+      assert claim(Module1, job.id, run_lock) == :taken
+
+      row = EntityOperations.get(Module1, job.id)
+
+      assert row.status == :cancelled
+      assert row.attempt == 0
+      assert lock_free?(job)
+    end
+
     test "skips a job that is not there", %{run_lock: run_lock} do
       assert claim(Module1, Entity.generate_id(), run_lock) == :taken
     end
@@ -588,6 +602,27 @@ defmodule Hologram.Job.RunnerTest do
       assert lock_free?(job)
     end
 
+    # With attempts left, so a failure recorded on the row would put it back in the queue.
+    for {outcome, answer} <- [cancelled_error: :failed, cancelled_ok: :done] do
+      test "leaves a job cancelled while it ran cancelled when the run ends #{answer}", %{
+        run_lock: run_lock
+      } do
+        job = fresh_job(unquote(outcome))
+
+        :ok = EntityOperations.update(Module3, job.id, %{error: "earlier"})
+
+        assert process(Module3, job.id, run_lock) == unquote(answer)
+
+        row = EntityOperations.get(Module3, job.id)
+
+        assert row.status == :cancelled
+        assert row.attempt == 1
+        assert row.error == "earlier"
+        assert row.scheduled_at == job.scheduled_at
+        assert lock_free?(job)
+      end
+    end
+
     test "records nothing for a job whose row is gone", %{run_lock: run_lock} do
       job = job(:delete_self)
 
@@ -718,10 +753,11 @@ defmodule Hologram.Job.RunnerTest do
     end
 
     test "leaves out jobs that are not queued" do
-      [running, done, queued] = jobs_oldest_first(3)
+      [running, done, cancelled, queued] = jobs_oldest_first(4)
 
       :ok = EntityOperations.update(Module3, running, %{status: :running})
       :ok = EntityOperations.update(Module3, done, %{status: :done})
+      :ok = EntityOperations.update(Module3, cancelled, %{status: :cancelled})
 
       assert queued_ids([], 5) == [queued]
     end
@@ -812,6 +848,19 @@ defmodule Hologram.Job.RunnerTest do
       row = EntityOperations.get(Module1, job.id)
 
       assert row.status == :done
+      assert row.error == nil
+    end
+
+    test "leaves a job cancelled before the kill landed" do
+      job = abandoned_job()
+
+      :ok = EntityOperations.update(Module1, job.id, %{status: :cancelled})
+
+      assert time_out(Module1, job.id, 5_000) == :ok
+
+      row = EntityOperations.get(Module1, job.id)
+
+      assert row.status == :cancelled
       assert row.error == nil
     end
 
@@ -932,6 +981,19 @@ defmodule Hologram.Job.RunnerTest do
       assert sweep([Module1], MapSet.new()) == :ok
 
       assert EntityOperations.get(Module1, job.id).status == :queued
+    end
+
+    test "leaves cancelled jobs" do
+      job = abandoned_job()
+
+      :ok = EntityOperations.update(Module1, job.id, %{status: :cancelled})
+
+      assert sweep([Module1], MapSet.new()) == :ok
+
+      row = EntityOperations.get(Module1, job.id)
+
+      assert row.status == :cancelled
+      assert row.error == nil
     end
 
     test "sweeps every type it is given" do
