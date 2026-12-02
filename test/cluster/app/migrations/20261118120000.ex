@@ -3,7 +3,7 @@ defmodule HologramClusterTests.Migrations.V20261118120000 do
 
   use Hologram.Migration
 
-  change_entity HologramClusterTests.Entities.Item do
+  modify_entity HologramClusterTests.Entities.Item do
     rename_relationship :parent, :container
   end
 end
