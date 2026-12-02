@@ -1015,7 +1015,7 @@ defmodule Hologram.DB.IndexBuilderTest do
       to_float =
         migration("20260815091522", [
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :amount,
             changes: [type: :float],
@@ -1026,7 +1026,7 @@ defmodule Hologram.DB.IndexBuilderTest do
       to_string =
         migration("20260816091522", [
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :amount,
             changes: [type: :string],

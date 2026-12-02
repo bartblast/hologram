@@ -389,7 +389,7 @@ defmodule Hologram.Migration.DriftTest do
       not_unique =
         migration("20260815091522", [
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :code,
             changes: [unique: false],

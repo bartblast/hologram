@@ -167,7 +167,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
 
     defp tighten_title(changes) do
       %{
-        op: :change_attribute,
+        op: :modify_attribute,
         entity: MyApp.Trip,
         name: :title,
         changes: [{:optional, false} | changes],
@@ -203,8 +203,8 @@ defmodule Hologram.Migration.BackfillContentionTest do
     test "fills it with an Elixir function", %{scratch: scratch} = context do
       module =
         compile_migration("20260813091599", """
-        change_entity MyApp.Trip do
-          change_attribute :title, optional: false, backfill: fn kind -> kind <> "?" end
+        modify_entity MyApp.Trip do
+          modify_attribute :title, optional: false, backfill: fn kind -> kind <> "?" end
         end
         """)
 
@@ -289,7 +289,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
 
     defp tighten_owner do
       %{
-        op: :change_relationship,
+        op: :modify_relationship,
         entity: MyApp.Trip,
         name: :owner,
         changes: [
@@ -426,7 +426,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
       ops = [
         add_attribute(MyApp.Trip, :serial, :integer, optional: true, unique: true),
         %{
-          op: :change_attribute,
+          op: :modify_attribute,
           entity: MyApp.Trip,
           name: :serial,
           changes: [optional: false],
@@ -445,7 +445,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
     test "refuses a type change its value can't take", %{scratch: scratch} = context do
       ops = [
         %{
-          op: :change_attribute,
+          op: :modify_attribute,
           entity: MyApp.Trip,
           name: :cost,
           changes: [type: :integer],
@@ -761,7 +761,7 @@ defmodule Hologram.Migration.BackfillContentionTest do
         tighten_title(default: "x"),
         tighten_owner(),
         %{
-          op: :change_attribute,
+          op: :modify_attribute,
           entity: MyApp.Trip,
           name: :cost,
           changes: [type: :integer],

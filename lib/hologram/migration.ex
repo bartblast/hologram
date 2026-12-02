@@ -10,7 +10,7 @@ defmodule Hologram.Migration do
 
         use Hologram.Migration
 
-        change_entity MyApp.Trip do
+        modify_entity MyApp.Trip do
           add_attribute :city, :string
         end
       end
@@ -66,7 +66,7 @@ defmodule Hologram.Migration do
 
   An op's options are the ones its declaration takes, with one addition: `backfill:`, what
   the rows that predate the change receive. `add_attribute` and `add_relationship` (to-one)
-  take it, and so do `change_attribute` and `change_relationship` (to-one) turning an
+  take it, and so do `modify_attribute` and `modify_relationship` (to-one) turning an
   optional member required with no type change, which fill only the rows holding nil. It is
   a one-time transition value rather than a declaration, so it never enters the model and
   never needs repeating in a later file - once applied, the column reads as though it had
@@ -169,7 +169,7 @@ defmodule Hologram.Migration do
         add_attribute :city, :string, optional: true
       end
 
-      change_entity Offgrid.Trip do
+      modify_entity Offgrid.Trip do
         add_relationship :address, Offgrid.Address, backfill: create(street: street, city: city)
 
         delete_attribute :street
@@ -182,7 +182,7 @@ defmodule Hologram.Migration do
 
     * `create` is the whole backfill, written bare. It can't be part of another value, sit in a
       `fn`, or take a `Type |> filter(...)` query, which needs a `fn`
-    * it goes on a to-one `add_relationship`, or on a `change_relationship` turning a to-one
+    * it goes on a to-one `add_relationship`, or on a `modify_relationship` turning a to-one
       required, where it makes rows only for the rows pointing at none
     * the target is another entity type, standing at the op. It can hold rows already
     * every required to-one of the target is given, and so is every required attribute without
@@ -221,7 +221,7 @@ defmodule Hologram.Migration do
         add_relationship :trip, Offgrid.Trip
       end
 
-      change_entity Offgrid.Trip do
+      modify_entity Offgrid.Trip do
         add_relationship :tmp_address, Offgrid.Address,
           optional: true,
           backfill: create(street: street, city: city, trip: id)
@@ -233,7 +233,7 @@ defmodule Hologram.Migration do
 
   Moving the attributes back reads them through the to-one, above the deletes:
 
-      change_entity Offgrid.Trip do
+      modify_entity Offgrid.Trip do
         add_attribute :street, :string, backfill: address.street
         add_attribute :city, :string, optional: true, backfill: address.city
 
@@ -247,7 +247,7 @@ defmodule Hologram.Migration do
 
   When Address has the `trip`, they're read from the rows pointing at this one:
 
-      change_entity Offgrid.Trip do
+      modify_entity Offgrid.Trip do
         add_attribute :street, :string,
           backfill: fn id ->
             Offgrid.Address |> filter(trip_id == ^id) |> most_common(street)
@@ -297,11 +297,11 @@ defmodule Hologram.Migration do
     add_attribute: [0],
     add_enum_value: [0],
     add_relationship: [0],
-    change_attribute: [0],
-    change_relationship: [0],
     delete_attribute: [0],
     delete_enum_value: [0],
     delete_relationship: [0],
+    modify_attribute: [0],
+    modify_relationship: [0],
     rename_attribute: [0, 1],
     rename_enum_value: [0],
     rename_relationship: [0, 1],
@@ -335,9 +335,6 @@ defmodule Hologram.Migration do
     add_role: 1,
     add_role: 2,
     add_unique: 1,
-    change_attribute: 2,
-    change_relationship: 2,
-    change_role: 2,
     create_entity: 1,
     delete_attribute: 1,
     delete_entity: 1,
@@ -346,6 +343,9 @@ defmodule Hologram.Migration do
     delete_role: 1,
     delete_unique: 1,
     designate_user_entity: 1,
+    modify_attribute: 2,
+    modify_relationship: 2,
+    modify_role: 2,
     rename_attribute: 2,
     rename_entity: 2,
     rename_enum_value: 3,
@@ -390,14 +390,14 @@ defmodule Hologram.Migration do
         only: [
           add_role: 1,
           add_role: 2,
-          change_entity: 2,
-          change_role: 2,
           create_entity: 1,
           create_entity: 2,
           delete_entity: 1,
           delete_role: 1,
           delete_role_grants: 0,
           designate_user_entity: 1,
+          modify_entity: 2,
+          modify_role: 2,
           rename_entity: 2,
           rename_role: 2,
           resolve!: 1,
@@ -521,44 +521,6 @@ defmodule Hologram.Migration do
   end
 
   @doc """
-  Records the member ops of the given do-block, each op recording a change scoped to
-  the given existing entity type.
-
-  Member ops are legal only inside entity blocks - the block injects its entity type
-  into each of them.
-  """
-  defmacro change_entity(entity_type, do: block) do
-    validate_placement!(__CALLER__)
-
-    block
-    |> block_statements()
-    |> Enum.map(
-      &(&1
-        |> refuse_bare_field_names!(__CALLER__)
-        |> member_op(entity_type, __CALLER__))
-    )
-    |> register(__CALLER__)
-  end
-
-  @doc """
-  Records that the given global role module's options changed, the changes as deltas.
-
-  Entity roles change inside entity blocks - this flat form takes a role module.
-  """
-  defmacro change_role(role, changes) do
-    validate_placement!(__CALLER__)
-    validate_global_role_args!([role], :change_role, __CALLER__)
-    line = __CALLER__.line
-
-    op =
-      quote do
-        %{op: :change_role, role: unquote(role), changes: unquote(changes), line: unquote(line)}
-      end
-
-    register(op, __CALLER__)
-  end
-
-  @doc """
   Records that the given entity type came into existence.
   """
   defmacro create_entity(entity_type) do
@@ -665,6 +627,44 @@ defmodule Hologram.Migration do
     op =
       quote do
         %{op: :designate_user_entity, entity: unquote(entity_type), line: unquote(line)}
+      end
+
+    register(op, __CALLER__)
+  end
+
+  @doc """
+  Records the member ops of the given do-block, each op recording a change scoped to
+  the given existing entity type.
+
+  Member ops are legal only inside entity blocks - the block injects its entity type
+  into each of them.
+  """
+  defmacro modify_entity(entity_type, do: block) do
+    validate_placement!(__CALLER__)
+
+    block
+    |> block_statements()
+    |> Enum.map(
+      &(&1
+        |> refuse_bare_field_names!(__CALLER__)
+        |> member_op(entity_type, __CALLER__))
+    )
+    |> register(__CALLER__)
+  end
+
+  @doc """
+  Records that the given global role module's options changed, the changes as deltas.
+
+  Entity roles change inside entity blocks - this flat form takes a role module.
+  """
+  defmacro modify_role(role, changes) do
+    validate_placement!(__CALLER__)
+    validate_global_role_args!([role], :modify_role, __CALLER__)
+    line = __CALLER__.line
+
+    op =
+      quote do
+        %{op: :modify_role, role: unquote(role), changes: unquote(changes), line: unquote(line)}
       end
 
     register(op, __CALLER__)
@@ -938,7 +938,7 @@ defmodule Hologram.Migration do
          _entity_type,
          caller
        )
-       when name in [:add_role, :change_role, :delete_role, :rename_role] do
+       when name in [:add_role, :delete_role, :modify_role, :rename_role] do
     raise Hologram.CompileError,
       message:
         "#{name} with a role module is a flat top-level statement - " <>
@@ -1033,48 +1033,6 @@ defmodule Hologram.Migration do
     end
   end
 
-  defp member_op({:change_attribute, meta, [name, changes]}, entity_type, caller) do
-    line = statement_line(meta, caller)
-
-    quote do
-      %{
-        op: :change_attribute,
-        entity: unquote(entity_type),
-        name: unquote(name),
-        changes: unquote(lower_backfill(changes, %{caller | line: line})),
-        line: unquote(line)
-      }
-    end
-  end
-
-  defp member_op({:change_relationship, meta, [name, changes]}, entity_type, caller) do
-    line = statement_line(meta, caller)
-
-    quote do
-      %{
-        op: :change_relationship,
-        entity: unquote(entity_type),
-        name: unquote(name),
-        changes: unquote(lower_backfill(changes, %{caller | line: line})),
-        line: unquote(line)
-      }
-    end
-  end
-
-  defp member_op({:change_role, meta, [name, changes]}, entity_type, caller) do
-    line = statement_line(meta, caller)
-
-    quote do
-      %{
-        op: :change_role,
-        entity: unquote(entity_type),
-        name: unquote(name),
-        changes: unquote(changes),
-        line: unquote(line)
-      }
-    end
-  end
-
   defp member_op({:delete_attribute, meta, [name]}, entity_type, caller) do
     line = statement_line(meta, caller)
 
@@ -1136,6 +1094,48 @@ defmodule Hologram.Migration do
         op: :delete_unique,
         entity: unquote(entity_type),
         fields: unquote(fields),
+        line: unquote(line)
+      }
+    end
+  end
+
+  defp member_op({:modify_attribute, meta, [name, changes]}, entity_type, caller) do
+    line = statement_line(meta, caller)
+
+    quote do
+      %{
+        op: :modify_attribute,
+        entity: unquote(entity_type),
+        name: unquote(name),
+        changes: unquote(lower_backfill(changes, %{caller | line: line})),
+        line: unquote(line)
+      }
+    end
+  end
+
+  defp member_op({:modify_relationship, meta, [name, changes]}, entity_type, caller) do
+    line = statement_line(meta, caller)
+
+    quote do
+      %{
+        op: :modify_relationship,
+        entity: unquote(entity_type),
+        name: unquote(name),
+        changes: unquote(lower_backfill(changes, %{caller | line: line})),
+        line: unquote(line)
+      }
+    end
+  end
+
+  defp member_op({:modify_role, meta, [name, changes]}, entity_type, caller) do
+    line = statement_line(meta, caller)
+
+    quote do
+      %{
+        op: :modify_role,
+        entity: unquote(entity_type),
+        name: unquote(name),
+        changes: unquote(changes),
         line: unquote(line)
       }
     end
@@ -1533,7 +1533,7 @@ defmodule Hologram.Migration do
         raise Hologram.CompileError,
           message:
             "#{op_name} #{inspect(arg)} is an entity-role op - " <>
-              "it lives inside a change_entity or create_entity block (line #{caller.line})"
+              "it lives inside a modify_entity or create_entity block (line #{caller.line})"
       end
     end)
   end

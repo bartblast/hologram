@@ -3,7 +3,7 @@ defmodule HologramClusterTests.Migrations.V20260814090003 do
 
   use Hologram.Migration
 
-  change_entity HologramClusterTests.Entities.Item do
+  modify_entity HologramClusterTests.Entities.Item do
     add_relationship :parent, HologramClusterTests.Entities.Item, optional: true
   end
 end

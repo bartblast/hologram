@@ -225,7 +225,7 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp computed?(%{op: kind, changes: changes})
-       when kind in [:change_attribute, :change_relationship] do
+       when kind in [:modify_attribute, :modify_relationship] do
     match?(%Value{}, changes[:backfill])
   end
 
@@ -235,7 +235,7 @@ defmodule Hologram.Migration.Renderer do
   # reach.
   defp deleted_later?(%{entity: entity, name: name, op: kind}, later_ops) do
     delete =
-      if kind in [:add_attribute, :change_attribute],
+      if kind in [:add_attribute, :modify_attribute],
         do: :delete_attribute,
         else: :delete_relationship
 
@@ -245,7 +245,7 @@ defmodule Hologram.Migration.Renderer do
   # A tightening's backfill, even a constant, fills the rows as the ops above it left them, so it
   # never merges with a type change of the same attribute in the op next to it.
   defp fills_apart?(%{op: kind, changes: changes})
-       when kind in [:change_attribute, :change_relationship] do
+       when kind in [:modify_attribute, :modify_relationship] do
     carries_backfill?(changes)
   end
 
@@ -253,7 +253,7 @@ defmodule Hologram.Migration.Renderer do
 
   # The type a to-one's id must exist in, nil for an attribute.
   defp fill_target(%{op: kind} = op, next_model)
-       when kind in [:add_relationship, :change_relationship] do
+       when kind in [:add_relationship, :modify_relationship] do
     {:relationship, {_name, target, _opts}} = Value.fill_member(op, next_model)
 
     target
@@ -274,7 +274,7 @@ defmodule Hologram.Migration.Renderer do
   defp filled_type(%{op: :add_attribute, type: type}, _next_model), do: type
 
   defp filled_type(%{op: kind}, _next_model)
-       when kind in [:add_relationship, :change_relationship] do
+       when kind in [:add_relationship, :modify_relationship] do
     :id
   end
 
@@ -286,7 +286,7 @@ defmodule Hologram.Migration.Renderer do
 
   defp member_column(entry, %{op: kind, name: name}) do
     source_kind =
-      if kind in [:add_attribute, :change_attribute], do: :attribute, else: :relationship
+      if kind in [:add_attribute, :modify_attribute], do: :attribute, else: :relationship
 
     Enum.find(entry.columns, &(&1.source == {source_kind, name}))
   end
@@ -660,7 +660,7 @@ defmodule Hologram.Migration.Renderer do
   # restating the add's type casts nothing, so it merges. The add is the one of the attribute as it
   # stands, the latest op above that adds or deletes it - an add deleted since fills nothing the
   # change meets.
-  defp retypes_filled_add?(%{op: :change_attribute, changes: changes} = op, ops) do
+  defp retypes_filled_add?(%{op: :modify_attribute, changes: changes} = op, ops) do
     Keyword.has_key?(changes, :type) and
       case Enum.find(ops, &adds_or_deletes?(&1, op.entity, op.name)) do
         %{op: :add_attribute} = add ->
@@ -731,7 +731,7 @@ defmodule Hologram.Migration.Renderer do
     end
   end
 
-  defp render_chunk([%{op: :change_relationship} = first | _rest] = chunk, model) do
+  defp render_chunk([%{op: :modify_relationship} = first | _rest] = chunk, model) do
     cond do
       # An op can state the target a relationship has, which retargets nothing. A backfill sits in
       # a chunk of its own, so it fills even when its op states one. A chunk of other changes can
@@ -764,7 +764,7 @@ defmodule Hologram.Migration.Renderer do
     end)
   end
 
-  defp render_chunk([%{op: :change_attribute} = op] = chunk, model) do
+  defp render_chunk([%{op: :modify_attribute} = op] = chunk, model) do
     if computed?(op),
       do: render_computed_tightening(op, model),
       else: render_plain_chunk(chunk, model)
@@ -833,7 +833,7 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp changes_type?(%{op: kind, changes: changes} = op, model, next_model)
-       when kind in [:change_attribute, :change_relationship] do
+       when kind in [:modify_attribute, :modify_relationship] do
     Keyword.has_key?(changes, :type) and
       member_type(model, op) != member_type(next_model, op)
   end
@@ -841,7 +841,7 @@ defmodule Hologram.Migration.Renderer do
   defp changes_type?(_op, _model, _next_model), do: false
 
   defp member_type(model, %{op: kind, entity: entity_type, name: name}) do
-    list_key = if kind == :change_attribute, do: :attributes, else: :relationships
+    list_key = if kind == :modify_attribute, do: :attributes, else: :relationships
 
     case List.keyfind(model.entities[entity_type][list_key], name, 0) do
       {^name, type, _opts} -> type
@@ -1166,7 +1166,7 @@ defmodule Hologram.Migration.Renderer do
     end
   end
 
-  defp retarget?(%{op: :change_relationship} = op), do: Keyword.has_key?(op.changes, :type)
+  defp retarget?(%{op: :modify_relationship} = op), do: Keyword.has_key?(op.changes, :type)
 
   defp retarget?(_op), do: false
 

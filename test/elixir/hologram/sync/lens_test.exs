@@ -265,16 +265,16 @@ defmodule Hologram.Sync.LensTest do
         %{op: :add_unique, entity: @trip, fields: [:slug]},
         %{op: :delete_unique, entity: @trip, fields: [:code]},
         %{op: :reorder_enum_values, entity: @trip, attribute: :status, values: [:done, :draft]},
-        %{op: :change_role, entity: @trip, name: :editor, changes: [extends: [:viewer]]},
-        %{op: :change_role, entity: @trip, name: :owner, changes: [granted_to: :creator]},
-        %{op: :change_role, role: @admin, changes: [extends: [@staff]]},
-        %{op: :change_relationship, entity: @trip, name: :owner, changes: [optional: false]},
-        %{op: :change_relationship, entity: @trip, name: :owner, changes: [unique: true]},
-        %{op: :change_relationship, entity: @trip, name: :stops, changes: [sort: :position]},
-        %{op: :change_relationship, entity: @trip, name: :owner, changes: [optional: nil]},
-        %{op: :change_attribute, entity: @trip, name: :notes, changes: [optional: nil]},
+        %{op: :modify_role, entity: @trip, name: :editor, changes: [extends: [:viewer]]},
+        %{op: :modify_role, entity: @trip, name: :owner, changes: [granted_to: :creator]},
+        %{op: :modify_role, role: @admin, changes: [extends: [@staff]]},
+        %{op: :modify_relationship, entity: @trip, name: :owner, changes: [optional: false]},
+        %{op: :modify_relationship, entity: @trip, name: :owner, changes: [unique: true]},
+        %{op: :modify_relationship, entity: @trip, name: :stops, changes: [sort: :position]},
+        %{op: :modify_relationship, entity: @trip, name: :owner, changes: [optional: nil]},
+        %{op: :modify_attribute, entity: @trip, name: :notes, changes: [optional: nil]},
         %{
-          op: :change_attribute,
+          op: :modify_attribute,
           entity: @trip,
           name: :title,
           changes: [
@@ -303,7 +303,7 @@ defmodule Hologram.Sync.LensTest do
           lens!(
             [
               %{
-                op: :change_attribute,
+                op: :modify_attribute,
                 entity: @trip,
                 name: :budget,
                 changes: [default: 0, server_only: flag]
@@ -324,7 +324,7 @@ defmodule Hologram.Sync.LensTest do
           [
             %{op: :rename_entity, from: @trip, to: @journey},
             %{op: :rename_attribute, entity: @journey, from: :budget, to: :cost},
-            %{op: :change_attribute, entity: @journey, name: :cost, changes: [server_only: false]}
+            %{op: :modify_attribute, entity: @journey, name: :cost, changes: [server_only: false]}
           ],
           model
         )
@@ -336,7 +336,7 @@ defmodule Hologram.Sync.LensTest do
       model = %{@model | entities: %{@trip => trip_entry([])}}
 
       ops = [
-        %{op: :change_attribute, entity: @trip, name: :budget, changes: [server_only: false]}
+        %{op: :modify_attribute, entity: @trip, name: :budget, changes: [server_only: false]}
       ]
 
       assert build(model, ops) == {:ok, %Lens{}}
@@ -407,16 +407,16 @@ defmodule Hologram.Sync.LensTest do
 
     test "a change no renaming can give back makes the chain unservable" do
       changes = [
-        {:change_attribute, [type: :float]},
-        {:change_attribute, [values: [:a, :b]]},
-        {:change_attribute, [optional: true]},
-        {:change_attribute, [server_only: true]},
-        {:change_attribute, [default: 0, optional: true]},
-        {:change_attribute, [server_only: false, type: :float]},
-        {:change_attribute, [some_future_option: 1]},
-        {:change_relationship, [type: @stop]},
-        {:change_relationship, [optional: true]},
-        {:change_relationship, [some_future_option: 1]}
+        {:modify_attribute, [type: :float]},
+        {:modify_attribute, [values: [:a, :b]]},
+        {:modify_attribute, [optional: true]},
+        {:modify_attribute, [server_only: true]},
+        {:modify_attribute, [default: 0, optional: true]},
+        {:modify_attribute, [server_only: false, type: :float]},
+        {:modify_attribute, [some_future_option: 1]},
+        {:modify_relationship, [type: @stop]},
+        {:modify_relationship, [optional: true]},
+        {:modify_relationship, [some_future_option: 1]}
       ]
 
       for {op, change} <- changes do
@@ -424,10 +424,10 @@ defmodule Hologram.Sync.LensTest do
                inspect({op, change})
       end
 
-      assert build(@model, [%{op: :change_role, entity: @trip, name: :x, changes: [other: 1]}]) ==
+      assert build(@model, [%{op: :modify_role, entity: @trip, name: :x, changes: [other: 1]}]) ==
                :unservable
 
-      assert build(@model, [%{op: :change_role, role: @admin, changes: [other: 1]}]) ==
+      assert build(@model, [%{op: :modify_role, role: @admin, changes: [other: 1]}]) ==
                :unservable
     end
 
@@ -455,7 +455,7 @@ defmodule Hologram.Sync.LensTest do
         ],
         [
           %{
-            op: :change_relationship,
+            op: :modify_relationship,
             entity: @trip,
             name: :stop,
             changes: [optional: false, backfill: create]
