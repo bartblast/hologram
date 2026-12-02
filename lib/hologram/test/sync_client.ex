@@ -11,16 +11,38 @@ defmodule Hologram.Test.SyncClient do
 
   alias Hologram.DB.Codec
   alias Hologram.Entity.Model
+  alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Frame
 
-  defstruct buffer: "", frames: [], request_id: nil
+  @post_timeout_ms 5_000
 
-  @type t :: %__MODULE__{buffer: String.t(), frames: list(map), request_id: reference | nil}
+  defstruct base_url: nil,
+            buffer: "",
+            cookie: "",
+            csrf_token: nil,
+            frames: [],
+            instance_id: nil,
+            request_id: nil,
+            request_number: 1,
+            session_token: nil
+
+  @type t :: %__MODULE__{
+          base_url: String.t() | nil,
+          buffer: String.t(),
+          cookie: String.t(),
+          csrf_token: String.t() | nil,
+          frames: list(map),
+          instance_id: String.t() | nil,
+          request_id: reference | nil,
+          request_number: pos_integer,
+          session_token: String.t() | nil
+        }
 
   @doc """
   Returns the next frame of the given SSE event kind, with the client to keep reading from.
 
-  Frames of other kinds arriving first are passed over and dropped. Raises when the stream ends,
+  Frames of other kinds arriving first are passed over and dropped, but for the token a
+  `sync_session` one names, which the client keeps (see `subscribe/5`). Raises when the stream ends,
   or when nothing of the kind arrives within `timeout_ms` - a test waiting on a frame that never
   comes should say so rather than time the suite out.
   """
@@ -47,25 +69,21 @@ defmodule Hologram.Test.SyncClient do
   Opens a syncing SSE connection to the given base URL and returns the client to read frames
   from.
 
-  What the browser does, done directly: GET `:cookie_path` for the session cookie, POST the
-  handshake, then GET the SSE stream carrying the sync greeting. The greeting's `:model_hash`
-  and `:protocol_version` default to this build's own - a test speaking as a stale client
-  overrides them - and `:page` names the page the client claims to be on. `:cursor` is the place
-  a returning client hands back, absent for a first visit, and `:policy_hash` the rules a bundle was
-  built with, absent for a client the server is to take as current. `:synced_types` are the entity
-  types the bundle names, as a list of modules or labels, absent for a bundle naming none, and
-  `:lazy_types` those of them it syncs lazily, absent for a client the server is to take as
-  current.
+  What the browser does, done directly: GET `:cookie_path` for the session cookie, and the CSRF
+  token when it is a Hologram page, POST the handshake, then GET the SSE stream carrying the sync
+  greeting. The greeting's `:model_hash` and `:protocol_version` default to this build's own - a
+  test speaking as a stale client overrides them - and `:page` names the page the client claims to
+  be on. `:cursor` is the place a returning client hands back, absent for a first visit, and
+  `:policy_hash` the rules a bundle was built with, absent for a client the server is to take as
+  current. `:synced_types` are the entity types the bundle names, as a list of modules or labels,
+  absent for a bundle naming none, and `:lazy_types` those of them it syncs lazily, absent for a
+  client the server is to take as current.
   """
   @spec connect(String.t(), keyword) :: t
   def connect(base_url, opts) do
     {:ok, _apps} = Application.ensure_all_started(:inets)
 
-    cookie =
-      base_url
-      |> fetch_session_cookie(Keyword.get(opts, :cookie_path, "/"))
-      |> List.wrap()
-      |> Enum.join("; ")
+    {cookie, csrf_token} = load_page(base_url, Keyword.get(opts, :cookie_path, "/"))
 
     instance_id = "sync-client-#{System.unique_integer([:positive])}"
     handshake_id = redeem_handshake(base_url, cookie, instance_id)
@@ -76,12 +94,21 @@ defmodule Hologram.Test.SyncClient do
       )
 
     stream_url = ~c"#{base_url}/hologram/sse?#{params}"
-    headers = [{~c"cookie", ~c"#{cookie}"}]
+
+    # :httpc queues a request on a connection still busy with another one, where it would wait for
+    # the stream to end. It queues none on a connection that is to close.
+    headers = [{~c"connection", ~c"close"}, {~c"cookie", ~c"#{cookie}"}]
 
     {:ok, request_id} =
       :httpc.request(:get, {stream_url, headers}, [], sync: false, stream: :self)
 
-    %__MODULE__{request_id: request_id}
+    %__MODULE__{
+      base_url: base_url,
+      cookie: cookie,
+      csrf_token: csrf_token,
+      instance_id: instance_id,
+      request_id: request_id
+    }
   end
 
   @doc """
@@ -162,16 +189,103 @@ defmodule Hologram.Test.SyncClient do
     {frames, rest}
   end
 
-  defp fetch_session_cookie(base_url, cookie_path) do
-    {:ok, {{_version, 200, _reason}, headers, _body}} =
-      :httpc.request(:get, {~c"#{base_url}#{cookie_path}", []}, [], [])
+  @doc """
+  Asks the client's sync session to answer the lazy query with the given key, as the browser does,
+  and returns the client to read the answer from: the rows as `sync_deltas` frames, then a
+  `sync_query` one.
 
-    for {~c"set-cookie", value} <- headers do
-      value
-      |> List.to_string()
-      |> String.split(";")
-      |> hd()
+  The query is named the way the browser names it (see `subscribe_body/5`). A client that has not
+  read its session's token yet reads up to it first. Raises when the client was connected with a
+  `:cookie_path` that is no Hologram page, which gives it no CSRF token, and when the server refuses
+  the request.
+  """
+  @spec subscribe(t, String.t(), module | String.t(), atom | String.t(), list(any)) :: t
+  def subscribe(%{csrf_token: nil}, _key, _module, _field, _args) do
+    raise "the client has no CSRF token, since its :cookie_path is no Hologram page"
+  end
+
+  def subscribe(%{session_token: nil} = client, key, module, field, args) do
+    {_frame, client} = await_frame(client, "sync_session")
+
+    subscribe(client, key, module, field, args)
+  end
+
+  def subscribe(client, key, module, field, args) do
+    body =
+      client
+      |> subscribe_body(key, module, field, args)
+      |> Jason.encode!()
+
+    request = {
+      ~c"#{client.base_url}/hologram/sync",
+      [{~c"cookie", ~c"#{client.cookie}"}, {~c"x-csrf-token", ~c"#{client.csrf_token}"}],
+      ~c"application/json",
+      body
+    }
+
+    {:ok, {{_version, 204, _reason}, _headers, _body}} =
+      :httpc.request(:post, request, [timeout: @post_timeout_ms], [])
+
+    %{client | request_number: client.request_number + 1}
+  end
+
+  @doc """
+  Returns the body of the client's next request to its sync session, asking it to answer the lazy
+  query with the given key (see `Hologram.Sync.Carry.spell_query/1`).
+
+  The query is named by the component or page module and the derived field that ran it, with the
+  values of the field's arguments. A module is spelled as the browser spells it, so a test may give
+  it as it is or by its label.
+  """
+  @spec subscribe_body(t, String.t(), module | String.t(), atom | String.t(), list(any)) :: map
+  def subscribe_body(client, key, module, field, args) do
+    spelled_args =
+      args
+      |> Serializer.serialize!()
+      |> Jason.decode!()
+
+    %{
+      instance_id: client.instance_id,
+      number: client.request_number,
+      ops: [["subscribe", key, label(module), to_string(field), spelled_args]],
+      replaces: [],
+      token: client.session_token
+    }
+  end
+
+  defp csrf_token(html) do
+    case Regex.run(~r'<script[^>]* id="hologram-boot-data"[^>]*>(.*?)</script>'s, html) do
+      [_element, boot_data_json] ->
+        boot_data_json
+        |> Jason.decode!()
+        |> Map.fetch!("csrfToken")
+
+      nil ->
+        nil
     end
+  end
+
+  # The session's token is in its first frame, which a test waiting for another kind passes over.
+  defp keep_session_token(client, %{"event" => "sync_session", "data" => data}) do
+    %{client | session_token: Jason.decode!(data)["token"]}
+  end
+
+  defp keep_session_token(client, _frame), do: client
+
+  # The session's cookie and the CSRF token, nil when the path is no Hologram page.
+  defp load_page(base_url, path) do
+    {:ok, {{_version, 200, _reason}, headers, html}} =
+      :httpc.request(:get, {~c"#{base_url}#{path}", []}, [], body_format: :binary)
+
+    cookies =
+      for {~c"set-cookie", value} <- headers do
+        value
+        |> List.to_string()
+        |> String.split(";")
+        |> hd()
+      end
+
+    {Enum.join(cookies, "; "), csrf_token(html)}
   end
 
   defp parse_frame(frame) do
@@ -218,10 +332,12 @@ defmodule Hologram.Test.SyncClient do
   end
 
   defp take_frame(%{frames: [frame | rest]} = client, event_name, deadline) do
+    next_client = keep_session_token(%{client | frames: rest}, frame)
+
     if frame["event"] == event_name do
-      {:ok, frame, %{client | frames: rest}}
+      {:ok, frame, next_client}
     else
-      take_frame(%{client | frames: rest}, event_name, deadline)
+      take_frame(next_client, event_name, deadline)
     end
   end
 
