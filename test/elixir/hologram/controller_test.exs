@@ -4386,8 +4386,7 @@ defmodule Hologram.ControllerTest do
     end
 
     test "carries no exception's text when the client shows no errors in the page" do
-      on_exit(fn -> Application.delete_env(:hologram, :client_error_overlay) end)
-      Application.put_env(:hologram, :client_error_overlay, false)
+      put_hologram_config(:client_error_overlay, false)
 
       assert_raise WrapperError, fn ->
         request_page(Module72, "/hologram-test-fixtures-controller-module72")
@@ -4401,8 +4400,7 @@ defmodule Hologram.ControllerTest do
     end
 
     test "carries no exception's text in production, even when the client shows errors in the page" do
-      on_exit(fn -> Application.delete_env(:hologram, :client_error_overlay) end)
-      Application.put_env(:hologram, :client_error_overlay, true)
+      put_hologram_config(:client_error_overlay, true)
       put_hologram_env("prod")
 
       assert_raise WrapperError, fn ->
@@ -6631,8 +6629,7 @@ defmodule Hologram.ControllerTest do
     end
 
     test "carries no exception's text when the client shows no errors in the page" do
-      on_exit(fn -> Application.delete_env(:hologram, :client_error_overlay) end)
-      Application.put_env(:hologram, :client_error_overlay, false)
+      put_hologram_config(:client_error_overlay, false)
 
       assert_raise WrapperError, fn ->
         request_page_data(Module72, "/hologram/page/Hologram.Test.Fixtures.Controller.Module72")
@@ -6646,8 +6643,7 @@ defmodule Hologram.ControllerTest do
     end
 
     test "carries no exception's text in production, even when the client shows errors in the page" do
-      on_exit(fn -> Application.delete_env(:hologram, :client_error_overlay) end)
-      Application.put_env(:hologram, :client_error_overlay, true)
+      put_hologram_config(:client_error_overlay, true)
       put_hologram_env("prod")
 
       assert_raise WrapperError, fn ->
