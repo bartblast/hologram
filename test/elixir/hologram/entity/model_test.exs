@@ -2463,6 +2463,63 @@ defmodule Hologram.Entity.ModelTest do
     end
   end
 
+  describe "fold/2, old_clients_get" do
+    test "gives the model the ops give without it" do
+      task_model =
+        task_model(%{
+          attributes: [
+            {:notes, :string, []},
+            {:status, :enum, [values: [:done, :todo]]},
+            {:title, :string, []}
+          ],
+          relationships: [{:creator, MyApp.Task, []}, {:owner, MyApp.Task, []}]
+        })
+
+      pre_model =
+        put_in(task_model.entities[MyApp.Comment], task_model.entities[MyApp.Task])
+
+      ops = fn options ->
+        deletes = [
+          %{op: :delete_attribute, entity: MyApp.Task, name: :title, line: 6},
+          %{op: :delete_relationship, entity: MyApp.Task, name: :owner, line: 7},
+          %{op: :delete_entity, entity: MyApp.Comment, line: 8}
+        ]
+
+        [
+          %{
+            op: :add_enum_value,
+            entity: MyApp.Task,
+            attribute: :status,
+            value: :in_review,
+            opts: [before: :todo] ++ options,
+            line: 3
+          },
+          %{
+            op: :modify_attribute,
+            entity: MyApp.Task,
+            name: :notes,
+            changes: [optional: true] ++ options,
+            line: 4
+          },
+          %{
+            op: :modify_relationship,
+            entity: MyApp.Task,
+            name: :creator,
+            changes: [optional: true] ++ options,
+            line: 5
+          }
+          | if(options == [], do: deletes, else: Enum.map(deletes, &Map.put(&1, :opts, options)))
+        ]
+      end
+
+      bare = fold(pre_model, ops.([]))
+
+      assert bare != pre_model
+      assert fold(pre_model, ops.(old_clients_get: nil)) == bare
+      assert fold(pre_model, ops.(old_clients_get: %Value{term: {:name, [:id]}})) == bare
+    end
+  end
+
   describe "fold_op/2" do
     test "applies the op" do
       model = fold(empty(), [%{op: :create_entity, entity: MyApp.Task, line: 1}])

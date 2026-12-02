@@ -1312,6 +1312,28 @@ defmodule Hologram.MigrationTest do
     end
   end
 
+  describe "delete_entity/2" do
+    test "records the op with what old clients get" do
+      [result] = ops("delete_entity MyApp.Task, old_clients_get: []")
+
+      assert result == %{
+               op: :delete_entity,
+               entity: MyApp.Task,
+               opts: [old_clients_get: []],
+               line: 4
+             }
+    end
+
+    test "rejects another option" do
+      expected_msg =
+        "app/migrations/20260813091522.ex:4: delete_entity takes one option, old_clients_get:"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522", "delete_entity MyApp.Task, backfill: []")
+      end
+    end
+  end
+
   describe "delete_role/1" do
     test "records the op with the role module and the call line" do
       [result] = ops("delete_role MyApp.Roles.Admin")
@@ -1450,6 +1472,296 @@ defmodule Hologram.MigrationTest do
         end
 
       assert error.line == 7
+    end
+  end
+
+  describe "modify_entity/2, old_clients_get" do
+    for {label, code, expected} <- [
+          {"a constant", ~s("none"), "none"},
+          {"nil", "nil", nil},
+          {"an empty list", "[]", []},
+          {"a pinned value", "^String.upcase(\"none\")", "NONE"},
+          {"an expression", ~s(area <> ": " <> name),
+           %Value{term: {:concat, [{:name, [:area]}, {:value, ": "}, {:name, [:name]}]}}},
+          {"a fn with a query body", "fn address -> address.city end",
+           %Value{args: [:address], term: {:name, [:address, :city]}}}
+        ] do
+      test "each op carries #{label}" do
+        code = unquote(code)
+        expected = unquote(Macro.escape(expected))
+
+        assert ops("""
+               modify_entity MyApp.Task do
+                 add_enum_value :status, :in_review, after: :todo, old_clients_get: #{code}
+                 delete_attribute :title, old_clients_get: #{code}
+                 delete_relationship :owner, old_clients_get: #{code}
+                 modify_attribute :notes, optional: true, old_clients_get: #{code}
+                 modify_relationship :creator, optional: true, old_clients_get: #{code}
+               end
+               """) == [
+                 %{
+                   op: :add_enum_value,
+                   entity: MyApp.Task,
+                   attribute: :status,
+                   value: :in_review,
+                   opts: [after: :todo, old_clients_get: expected],
+                   line: 5
+                 },
+                 %{
+                   op: :delete_attribute,
+                   entity: MyApp.Task,
+                   name: :title,
+                   opts: [old_clients_get: expected],
+                   line: 6
+                 },
+                 %{
+                   op: :delete_relationship,
+                   entity: MyApp.Task,
+                   name: :owner,
+                   opts: [old_clients_get: expected],
+                   line: 7
+                 },
+                 %{
+                   op: :modify_attribute,
+                   entity: MyApp.Task,
+                   name: :notes,
+                   changes: [optional: true, old_clients_get: expected],
+                   line: 8
+                 },
+                 %{
+                   op: :modify_relationship,
+                   entity: MyApp.Task,
+                   name: :creator,
+                   changes: [optional: true, old_clients_get: expected],
+                   line: 9
+                 }
+               ]
+      end
+    end
+
+    test "each op carries a fn with an Elixir body as a function of the migration" do
+      module =
+        compile_migration("20260813091522", """
+        modify_entity MyApp.Task do
+          add_attribute :slug, :string, backfill: fn title -> String.downcase(title) end
+          add_enum_value :status, :in_review, old_clients_get: fn title -> pick(title) end
+          delete_attribute :notes, old_clients_get: fn title -> String.upcase(title) end
+          delete_relationship :owner, old_clients_get: fn title -> String.trim(title) end
+          modify_attribute :a, optional: true, old_clients_get: fn title -> String.reverse(title) end
+          modify_relationship :b, optional: true, old_clients_get: fn title -> title <> "!" end
+        end
+
+        defp pick("a"), do: :todo
+        defp pick(_title), do: :done
+        """)
+
+      assert [backfilled | ops] = module.__hologram_migration__().ops
+
+      assert backfilled.opts == [
+               backfill: %Value{
+                 args: [:title],
+                 term: {:function, module, :__backfill_0__, [:title]}
+               }
+             ]
+
+      results =
+        for op <- ops do
+          assert {:ok, %Value{args: [:title], term: {:function, ^module, name, [:title]}}} =
+                   Value.fetch_old_clients_get(op)
+
+          {name, apply(module, name, ["a "])}
+        end
+
+      assert results == [
+               {:__old_clients_get_1__, :done},
+               {:__old_clients_get_2__, "A "},
+               {:__old_clients_get_3__, "a"},
+               {:__old_clients_get_4__, " a"},
+               {:__old_clients_get_5__, "a !"}
+             ]
+    end
+
+    test "a bare delete carries no options" do
+      assert ops("""
+             modify_entity MyApp.Task do
+               delete_attribute :title
+               delete_relationship :owner
+             end
+             """) == [
+               %{op: :delete_attribute, entity: MyApp.Task, name: :title, line: 5},
+               %{op: :delete_relationship, entity: MyApp.Task, name: :owner, line: 6}
+             ]
+    end
+
+    test "a modify op carries it beside a backfill" do
+      assert [op] =
+               ops("""
+               modify_entity MyApp.Task do
+                 modify_attribute :notes, optional: false, backfill: title, old_clients_get: name
+               end
+               """)
+
+      assert op.changes == [
+               optional: false,
+               backfill: %Value{term: {:name, [:title]}},
+               old_clients_get: %Value{term: {:name, [:name]}}
+             ]
+    end
+
+    test "a delete takes options from a call" do
+      assert [op] =
+               ops("""
+               modify_entity MyApp.Task do
+                 delete_attribute :title, opts()
+               end
+
+               defp opts, do: [old_clients_get: "none"]
+               """)
+
+      assert op.opts == [old_clients_get: "none"]
+    end
+
+    for {label, opts} <- [
+          {"another option", "optional: true"},
+          {"another option beside it", ~s(old_clients_get: "a", optional: true)},
+          {"it twice", ~s(old_clients_get: "a", old_clients_get: "b")},
+          {"an empty list", "[]"}
+        ],
+        op <- [:delete_attribute, :delete_relationship] do
+      test "rejects a #{op} with #{label}" do
+        body = """
+        modify_entity MyApp.Task do
+          #{unquote(op)} :title, #{unquote(opts)}
+        end
+        """
+
+        expected_msg =
+          "app/migrations/20260813091522.ex:5: #{unquote(op)} takes one option, old_clients_get:"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          compile_migration("20260813091522", body)
+        end
+      end
+    end
+
+    test "rejects a delete with another option from a call" do
+      body = """
+      modify_entity MyApp.Task do
+        delete_attribute :title, opts()
+      end
+
+      defp opts, do: [optional: true]
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522.ex:5: delete_attribute takes one option, old_clients_get:"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522", body)
+      end
+    end
+
+    for {op, code} <- [
+          add_attribute: "add_attribute :a, :string, optional: true, old_clients_get: name",
+          add_relationship: "add_relationship :a, MyApp.User, old_clients_get: name",
+          add_role: "add_role :a, old_clients_get: name",
+          modify_role: "modify_role :a, old_clients_get: name"
+        ] do
+      test "rejects it on #{op}" do
+        body = """
+        modify_entity MyApp.Task do
+          #{unquote(code)}
+        end
+        """
+
+        expected_msg =
+          "app/migrations/20260813091522.ex:5: #{unquote(op)} takes no old_clients_get: - it goes on " <>
+            "delete_attribute, delete_relationship, delete_entity, modify_attribute, " <>
+            "modify_relationship and add_enum_value"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          compile_migration("20260813091522", body)
+        end
+      end
+    end
+
+    for op <- [:add_role, :modify_role] do
+      test "rejects it on a global #{op}" do
+        body = "#{unquote(op)} MyApp.Roles.Admin, old_clients_get: name"
+
+        error =
+          assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522", body) end
+
+        assert error.line == 4
+        assert error.message =~ "#{unquote(op)} takes no old_clients_get: - "
+      end
+    end
+
+    test "rejects it on another op, from a call" do
+      body = """
+      modify_entity MyApp.Task do
+        add_attribute :title, :string, opts()
+      end
+
+      defp opts, do: [optional: true, old_clients_get: "none"]
+      """
+
+      error =
+        assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522", body) end
+
+      assert error.line == 5
+      assert error.message =~ "add_attribute takes no old_clients_get: - "
+    end
+
+    test "rejects it on a member of a create_entity" do
+      body = """
+      create_entity MyApp.Task do
+        add_attribute :title, :string, old_clients_get: "none"
+      end
+      """
+
+      error =
+        assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522", body) end
+
+      assert error.line == 5
+      assert error.message =~ "add_attribute takes no old_clients_get: - "
+    end
+
+    test "rejects it on an op of a type the file creates" do
+      body = """
+      create_entity MyApp.Task do
+        add_attribute :status, :enum, values: [:todo]
+      end
+
+      modify_entity MyApp.Task do
+        add_enum_value :status, :done, old_clients_get: :todo
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522.ex:9: add_enum_value says what old clients get of " <>
+          "the MyApp.Task this file creates, which no old client has - remove old_clients_get:"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522", body)
+      end
+    end
+
+    test "rejects a function of the module named as its fn's" do
+      body = """
+      def __old_clients_get_0__(title), do: title
+
+      modify_entity MyApp.Task do
+        delete_attribute :notes, old_clients_get: fn title -> String.upcase(title) end
+      end
+      """
+
+      error =
+        assert_raise Hologram.CompileError, fn -> compile_migration("20260813091522", body) end
+
+      assert error.message =~
+               "__old_clients_get_0__/1 is the name an old_clients_get fn runs under - rename " <>
+                 "the function"
     end
   end
 

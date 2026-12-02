@@ -2190,6 +2190,57 @@ defmodule Hologram.Migration.RendererTest do
     end
   end
 
+  describe "render/2, old_clients_get" do
+    test "gives the statements each op gives without it" do
+      pre_model =
+        model(%{
+          MyApp.Comment => %{attributes: [{:text, :string, []}]},
+          MyApp.Task => %{
+            attributes: [
+              {:notes, :string, []},
+              {:status, :enum, [values: [:done, :todo]]},
+              {:title, :string, []}
+            ],
+            relationships: [
+              {:creator, MyApp.Comment, []},
+              {:owner, MyApp.Comment, []},
+              {:tags, [MyApp.Comment], []}
+            ]
+          }
+        })
+
+      task_op = fn kind, fields -> Map.merge(%{op: kind, entity: MyApp.Task, line: 3}, fields) end
+
+      for {op, key, value} <- [
+            {task_op.(:add_enum_value, %{attribute: :status, value: :in_review, opts: []}), :opts,
+             :todo},
+            {task_op.(:delete_attribute, %{name: :title}), :opts,
+             %Value{term: {:name, [:notes]}}},
+            {task_op.(:delete_relationship, %{name: :owner}), :opts,
+             %Value{term: {:name, [:creator_id]}}},
+            {task_op.(:delete_relationship, %{name: :tags}), :opts, []},
+            {task_op.(:modify_attribute, %{name: :notes, changes: [optional: true]}), :changes,
+             %Value{term: {:name, [:title]}}},
+            {task_op.(:modify_relationship, %{name: :creator, changes: [optional: true]}),
+             :changes, %Value{term: {:name, [:owner_id]}}},
+            {%{op: :delete_entity, entity: MyApp.Comment, line: 3}, :opts, []}
+          ] do
+        pre_model =
+          if op.op == :delete_entity,
+            do: put_in(pre_model.entities[MyApp.Task].relationships, []),
+            else: pre_model
+
+        with_option =
+          Map.update(op, key, [old_clients_get: value], &[{:old_clients_get, value} | &1])
+
+        bare = render([op], pre_model)
+
+        assert bare != render([], pre_model)
+        assert render([with_option], pre_model) == bare
+      end
+    end
+  end
+
   describe "render/2" do
     test "renders an entity creation as its table with columns and constraints" do
       ops = [

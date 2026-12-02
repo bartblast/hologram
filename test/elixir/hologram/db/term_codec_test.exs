@@ -5,6 +5,7 @@ defmodule Hologram.DB.TermCodecTest do
 
   alias Hologram.DB.Connection
   alias Hologram.Entity.Model
+  alias Hologram.Migration.Value
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module13
   alias Hologram.Test.Fixtures.Entity.Module14
@@ -146,6 +147,25 @@ defmodule Hologram.DB.TermCodecTest do
 
     test "maps holding an integer key and the float it equals" do
       assert round_trip(%{1 => :integer, 1.0 => :float}) === %{1 => :integer, 1.0 => :float}
+    end
+
+    test "an op saying what old clients get" do
+      value = %Value{
+        args: [:title],
+        term: {:coalesce, [{:name, [:address, :city]}, {:value, "none"}]}
+      }
+
+      for option <- [value, nil, [], :in_progress] do
+        op = %{
+          op: :delete_attribute,
+          entity: Module1,
+          name: :city,
+          opts: [old_clients_get: option],
+          line: 3
+        }
+
+        assert round_trip(op) === op
+      end
     end
 
     test "dates" do
