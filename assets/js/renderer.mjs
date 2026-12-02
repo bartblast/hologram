@@ -71,7 +71,9 @@ const REF_EXPECTATION =
 //   $    would open an expression inside a template literal
 //   \n   and \r are not allowed inside a literal at all
 //   NUL  is rewritten to U+FFFD by the HTML parser inside script data
-//   <    so that "</script" can never form in a page's inline script
+//   <    so that no value can hold "</script", "<script" or "<!--"
+//
+// A value can also go on with a "<" of the template's own text - see #writeCodeChildren.
 //
 // WARNING: must match @script_text_escapes in Hologram.Template.Renderer. The text the two sides
 // put inside a script element has to be identical, or the boot patch rebuilds the element
@@ -101,7 +103,9 @@ const SCRIPT_TEXT_ESCAPABLE_CHARS = /[\\"'`$\n\r\0<]/g;
 //   \n   \r and \f are not allowed inside a literal at all - CSS preprocessing folds CR
 //        and FF into LF before tokenizing, so a form feed breaks a string as a newline does
 //   NUL  is rewritten to U+FFFD by the CSS tokenizer, so it cannot travel as itself
-//   <    so that "</style" can never form in a page's inline stylesheet
+//   <    so that no value can hold "</style"
+//
+// A value can also go on with a "<" of the template's own text - see #writeCodeChildren.
 //
 // ">" and "&" are absent on purpose: neither can end a raw text element, and writing ">" as an
 // escape would break a child combinator in an interpolated selector.
@@ -126,6 +130,28 @@ const STYLE_TEXT_ESCAPES = {
 
 // One character class over the keys above, so the replace is a single pass.
 const STYLE_TEXT_ESCAPABLE_CHARS = /[\\"'\n\r\f\0<]/g;
+
+// The characters that end a tag's name in the HTML parser.
+//
+// WARNING: must match @tag_name_terminators in Hologram.Template.Renderer.
+const TAG_NAME_TERMINATORS = ["\t", "\n", "\f", "\r", " ", "/", ">"];
+
+// What no value may complete inside a script or a style element, in lowercase: what ends the element
+// and, in a script, what makes the HTML parser take the script's end tag for a part of its text. A
+// tag's name is whole only once one of TAG_NAME_TERMINATORS follows it, so "</script" alone ends
+// nothing yet, and a value can go on with it.
+//
+// WARNING: must match @guarded_sequences in Hologram.Template.Renderer.
+const GUARDED_SEQUENCES = {
+  script: [
+    "<!--",
+    ...TAG_NAME_TERMINATORS.flatMap((char) => [
+      `</script${char}`,
+      `<script${char}`,
+    ]),
+  ],
+  style: TAG_NAME_TERMINATORS.map((char) => `</style${char}`),
+};
 
 // What the render functions are given as the parent tag name inside a script element that holds JSON.
 // No tag can have this name.
@@ -414,7 +440,7 @@ export default class Renderer {
         const value = dom.data[1].data[0];
 
         // WARNING: must match render_tree/3's trusted HTML and safe tuple clauses on the server,
-        // which come before the script and style ones, as these checks come before the value is
+        // which come before the script and style one, as these checks come before the value is
         // stringified. Trusted HTML inside an element whose content is text is refused by
         // #renderElement.
         if ($.#isTrustedHtml(value)) {
@@ -428,20 +454,17 @@ export default class Renderer {
         // HTML escaping is done by Snabbdom.
         const text = $.toText(value);
 
-        // WARNING: must match render_tree/3's script and style clauses on the server: inside a
-        // raw text element both sides write the value as the text of a string literal of the
-        // language that element holds, escaped the same way - see SCRIPT_TEXT_ESCAPES and
-        // STYLE_TEXT_ESCAPES. In a JSON script how it is written depends on the text before it, so
-        // there it renders to a marker #renderElement replaces.
+        // Inside a script or a style element the value is written as the text of a string literal of
+        // the language that element holds, and how depends on the text before it too. So there it
+        // renders to a marker #renderElement or #renderPublicComment replaces - see
+        // #writeCodeChildren and #writeJsonScriptChildren.
+        //
+        // WARNING: must match render_tree/3's script and style clause on the server.
         switch (parentTagName) {
           case JSON_SCRIPT:
-            return {jsonScriptValue: text};
-
           case "script":
-            return $.#escapeScriptText(text);
-
           case "style":
-            return $.#escapeStyleText(text);
+            return {interpolatedValue: text};
 
           default:
             return text;
@@ -1371,6 +1394,20 @@ export default class Renderer {
     }
   }
 
+  // Based on completes_sequence?/2
+  //
+  // Whether the given text starts with a whole guarded sequence of the given element. Lowercasing a
+  // non-ASCII letter never makes a text match one.
+  //
+  // WARNING: must match completes_sequence?/2 on the server.
+  static #completesSequence(text, tagName) {
+    const lowercaseText = text.toLowerCase();
+
+    return GUARDED_SEQUENCES[tagName].some((sequence) =>
+      lowercaseText.startsWith(sequence),
+    );
+  }
+
   // Based on compose_attribute_name/2
   // HTML attribute names are dash-separated, while Elixir identifiers can't contain dashes, so each
   // name segment converts to the convention of the namespace it lands in. Nesting composes the
@@ -1577,6 +1614,25 @@ export default class Renderer {
     );
   }
 
+  // Based on escape_first_char/2
+  //
+  // Writes the first character, which has to be an ASCII one, as an escape. Both escapes read back as the
+  // character inside a string literal, and a letter's does in an identifier too. The script one has four
+  // digits, since a regular expression without the u flag doesn't read the form in braces. The space the
+  // CSS one ends with is a part of it - see STYLE_TEXT_ESCAPES.
+  //
+  // WARNING: must match escape_first_char/2 on the server.
+  static #escapeFirstChar(text, tagName) {
+    const hex = text.charCodeAt(0).toString(16).toUpperCase();
+
+    const escape =
+      tagName === "script"
+        ? `\\u${hex.padStart(4, "0")}`
+        : `\\${hex.padStart(6, "0")} `;
+
+    return escape + text.slice(1);
+  }
+
   // Based on escape_key_text/1
   //
   // Backslash-escapes the characters key parts are delimited by. The slot key holds no "#", its
@@ -1637,6 +1693,40 @@ export default class Renderer {
     return text.replace(/\r\n?/g, "\n").replaceAll("<", "\\u003C");
   }
 
+  // Based on escape_literal_continuation/4
+  //
+  // Writes the first character of a literal text as an escape when the text completes a guarded
+  // sequence the text before it starts. Neighbouring literal texts are merged and a value that goes on
+  // with such a start has its first character escaped, so only an empty value can stand between the two.
+  //
+  // WARNING: must match escape_literal_continuation/4 on the server.
+  static #escapeLiteralContinuation(text, sequenceStart, tagName) {
+    if (
+      sequenceStart !== "" &&
+      $.#completesSequence(sequenceStart + text, tagName)
+    ) {
+      return $.#escapeFirstChar(text, tagName);
+    }
+
+    return text;
+  }
+
+  // Based on escape_literal_script_tags/2
+  //
+  // Writes the first character after the "<" of every script tag in a script's literal text as an escape.
+  //
+  // WARNING: must match escape_literal_script_tags/2 on the server.
+  static #escapeLiteralScriptTags(childrenVdom) {
+    return childrenVdom.map((child) =>
+      typeof child === "string"
+        ? child.replace(
+            /<(\/?script[\t\n\f\r />])/gi,
+            (_match, tag) => `<${$.#escapeFirstChar(tag, "script")}`,
+          )
+        : child,
+    );
+  }
+
   // Based on stringify_for_script_interpolation/1
   static #escapeScriptText(text) {
     return text.replace(
@@ -1651,6 +1741,30 @@ export default class Renderer {
       STYLE_TEXT_ESCAPABLE_CHARS,
       (char) => STYLE_TEXT_ESCAPES[char],
     );
+  }
+
+  // Based on escape_value_continuation/4
+  //
+  // Writes the first character of an escaped value as an escape when the value completes a guarded
+  // sequence the text before it starts, or goes on with it to its end, so that what follows could
+  // complete it.
+  //
+  // WARNING: must match escape_value_continuation/4 on the server.
+  static #escapeValueContinuation(text, sequenceStart, tagName) {
+    if (text === "" || sequenceStart === "") {
+      return text;
+    }
+
+    const candidate = sequenceStart + text;
+
+    if (
+      $.#completesSequence(candidate, tagName) ||
+      $.#isSequenceStart(candidate, tagName)
+    ) {
+      return $.#escapeFirstChar(text, tagName);
+    }
+
+    return text;
   }
 
   // A spread entry is {:spread, {value}} - its name slot holds the :spread atom rather than a
@@ -2172,6 +2286,26 @@ export default class Renderer {
     return "atom(cid)" in props.data;
   }
 
+  // Based on holds_comment_start?/1
+  //
+  // Whether the literal text among the given nodes holds a "<!--".
+  //
+  // WARNING: must match holds_comment_start?/1 on the server.
+  static #holdsCommentStart(childrenVdom) {
+    return childrenVdom.some(
+      (child) => typeof child === "string" && child.includes("<!--"),
+    );
+  }
+
+  // Based on holds_value?/1
+  //
+  // Whether a value not written yet is among the given nodes.
+  //
+  // WARNING: must match holds_value?/1 on the server.
+  static #holdsValue(childrenVdom) {
+    return childrenVdom.some((child) => child.interpolatedValue !== undefined);
+  }
+
   // Based on inject_default_prop_values/2
   // Deps: [:lists.keyfind/3, :lists.keymember/3, :maps.is_key/2]
   static #injectDefaultPropValues(props, moduleProxy) {
@@ -2318,6 +2452,22 @@ export default class Renderer {
       Type.isTuple(value) &&
       value.data.length === 2 &&
       Interpreter.isStrictlyEqual(value.data[0], Type.atom("safe"))
+    );
+  }
+
+  // Based on sequence_start?/2
+  //
+  // Whether the given text is the start of a guarded sequence of the given element, but not the whole of
+  // it. The HTML parser matches them without regard to ASCII case, and lowercasing a non-ASCII letter
+  // never makes a text match one.
+  //
+  // WARNING: must match sequence_start?/2 on the server.
+  static #isSequenceStart(text, tagName) {
+    const lowercaseText = text.toLowerCase();
+
+    return GUARDED_SEQUENCES[tagName].some(
+      (sequence) =>
+        sequence !== lowercaseText && sequence.startsWith(lowercaseText),
     );
   }
 
@@ -3413,6 +3563,8 @@ export default class Renderer {
 
     if (isJsonScript) {
       childrenVdom = $.#writeJsonScriptChildren(childrenVdom);
+    } else if (currentTagName === "script" || currentTagName === "style") {
+      childrenVdom = $.#writeCodeChildren(childrenVdom, currentTagName);
     }
 
     // The element's children are complete here, whatever nesting of blocks, loops and components
@@ -3794,13 +3946,18 @@ export default class Renderer {
 
     // Rendered without a key scope, as render_tree/3's public comment clause renders them: the
     // comment is one node, and its children are markup inside it. They are not the script's own text
-    // either, so in a JSON script its values get the JavaScript escaping, as they do there.
+    // either, so in a JSON script its values get the JavaScript escaping, as they do there. They are
+    // also guarded as a script's are, which the server has no need for, but nothing sees it: a script
+    // holds only text here.
+    const contentTagName =
+      parentTagName === JSON_SCRIPT ? "script" : parentTagName;
+
     let childrenVdom = Renderer.renderDom(
       childrenDom,
       context,
       slots,
       defaultTarget,
-      parentTagName === JSON_SCRIPT ? "script" : parentTagName,
+      contentTagName,
       parentModule,
       slotsParentModule,
       null,
@@ -3811,6 +3968,10 @@ export default class Renderer {
       Interpreter.raiseArgumentError(
         "trusted HTML can't be interpolated inside an HTML comment, only as an element's content",
       );
+    }
+
+    if (contentTagName === "script" || contentTagName === "style") {
+      childrenVdom = $.#writeCodeChildren(childrenVdom, contentTagName);
     }
 
     const commentContent = childrenVdom
@@ -3992,6 +4153,26 @@ export default class Renderer {
       parentModule,
       keyScope,
     );
+  }
+
+  // Based on sequence_start_after/3
+  //
+  // The start of a guarded sequence a script or a style ends in after the given text, or "" when it
+  // ends in none, going by the one it ended in before. Every sequence has its only "<" at the start,
+  // so it can only start at the last one.
+  //
+  // WARNING: must match sequence_start_after/3 on the server.
+  static #sequenceStartAfter(text, sequenceStartBefore, tagName) {
+    const lastIndex = text.lastIndexOf("<");
+    let candidate = "";
+
+    if (lastIndex !== -1) {
+      candidate = text.slice(lastIndex);
+    } else if (sequenceStartBefore !== "") {
+      candidate = sequenceStartBefore + text;
+    }
+
+    return $.#isSequenceStart(candidate, tagName) ? candidate : "";
   }
 
   // Enum.min/1 over the keys, in term order. Equal keys of different types, like 1 and 1.0, give
@@ -4361,6 +4542,62 @@ export default class Renderer {
     );
   }
 
+  // Based on write_code_children/3
+  //
+  // Turns the children of a script or a style element, or of a comment in one, into their final text. A
+  // marker becomes the text of a string literal of the language the element holds.
+  //
+  // An escaped value holds no "<", but it can go on with one of the literal text, as "/script>" does in
+  // "<{@value}", and end the element. So the walk keeps the start of a guarded sequence the text so far
+  // ends in, and a value that completes it, or that could be completed by what follows, has its first
+  // character escaped. An empty value leaves the start for what comes next, so literal text that completes
+  // it there, as "script>" does in "</{@value}script>", has its first character escaped too.
+  //
+  // After a "<!--" the HTML parser pairs the script tags in a script's text, so whether the literal text's
+  // own "</script>" ends the element would depend on the value before it, as in
+  // "<!--<script{@value}></script>-->". So in a script that holds both a "<!--" and a value, the tags of
+  // the literal text are escaped as well.
+  //
+  // The server also guards what the elements around this one must not hold. Here those hold it as a
+  // node, not as text.
+  //
+  // WARNING: must match write_code_children/3 on the server.
+  static #writeCodeChildren(childrenVdom, tagName) {
+    const guardedChildren =
+      tagName === "script" &&
+      $.#holdsCommentStart(childrenVdom) &&
+      $.#holdsValue(childrenVdom)
+        ? $.#escapeLiteralScriptTags(childrenVdom)
+        : childrenVdom;
+
+    let sequenceStart = "";
+
+    const writtenChildren = guardedChildren.map((child) => {
+      let text;
+
+      if (child.interpolatedValue !== undefined) {
+        const escapedText =
+          tagName === "script"
+            ? $.#escapeScriptText(child.interpolatedValue)
+            : $.#escapeStyleText(child.interpolatedValue);
+
+        text = $.#escapeValueContinuation(escapedText, sequenceStart, tagName);
+      } else if (typeof child !== "string") {
+        // The server prints a nested element or comment with a "<" at its start and a ">" at its end.
+        sequenceStart = "";
+        return child;
+      } else {
+        text = $.#escapeLiteralContinuation(child, sequenceStart, tagName);
+      }
+
+      sequenceStart = $.#sequenceStartAfter(text, sequenceStart, tagName);
+
+      return text;
+    });
+
+    return $.#mergeNeighbouringTextNodes(writtenChildren);
+  }
+
   // Based on write_json_script_children/1
   //
   // Turns a JSON script's children into its final text. A marker becomes the text of a JSON string inside
@@ -4391,15 +4628,15 @@ export default class Renderer {
         position = "string";
       }
 
-      if (child.jsonScriptValue === undefined) {
+      if (child.interpolatedValue === undefined) {
         return child;
       }
 
       if (position === "outside") {
-        return $.#escapeJsonText(child.jsonScriptValue);
+        return $.#escapeJsonText(child.interpolatedValue);
       }
 
-      const text = $.#escapeJsonStringText(child.jsonScriptValue);
+      const text = $.#escapeJsonStringText(child.interpolatedValue);
 
       return isAfterBackslash ? `\\${text}` : text;
     });

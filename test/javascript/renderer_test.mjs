@@ -13205,6 +13205,703 @@ describe("Renderer", () => {
   });
 
   // IMPORTANT!
+  // Keep client-side Renderer "value completing a sequence" and server-side Renderer "value completing
+  // a sequence" unit tests consistent.
+  //
+  // The server also tests a comment and a style element nested in a script. The client drops both.
+  describe("value completing a sequence", () => {
+    const textNode = (text) =>
+      Type.tuple([Type.atom("text"), Type.bitstring(text)]);
+
+    const expressionNode = (value) =>
+      Type.tuple([Type.atom("expression"), Type.tuple([value])]);
+
+    // <Module68>{text}</Module68>
+    const slotComponentNode = (text) =>
+      Type.tuple([
+        Type.atom("component"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module68"),
+        Type.list(),
+        Type.list([expressionNode(Type.bitstring(text))]),
+      ]);
+
+    const renderElement = (tagName, childrenDom) =>
+      Renderer.renderDom(
+        Type.tuple([
+          Type.atom("element"),
+          Type.bitstring(tagName),
+          Type.list(),
+          Type.list(childrenDom),
+        ]),
+        Type.map(),
+        Type.keywordList(),
+        Type.bitstring("my_target"),
+        "div",
+      );
+
+    // The code of a script element, which its key has to hold whole.
+    const scriptText = (childrenDom) => {
+      const {hologramScript, key} = renderElement("script", childrenDom).data;
+      assert.equal(key, `__hologramScript__:${hologramScript.code}`);
+
+      return hologramScript.code;
+    };
+
+    // The text of a style element, which has to be its only child.
+    const styleText = (childrenDom) => {
+      const {children} = renderElement("style", childrenDom);
+      assert.equal(children.length, 1);
+
+      return children[0].text;
+    };
+
+    describe("script elements", () => {
+      it("closing script tag, after its less-than char", () => {
+        // <script>"<{"/script>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("/script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("closing script tag, after its slash", () => {
+        // <script>"</{"script>"}"</script>
+        const text = scriptText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</\\u0073cript>"');
+      });
+
+      it("closing script tag, at its last char", () => {
+        // <script>"</scrip{"t>"}"</script>
+        const text = scriptText([
+          textNode('"</scrip'),
+          expressionNode(Type.bitstring("t>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</scrip\\u0074>"');
+      });
+
+      it("closing script tag, in uppercase", () => {
+        // <script>"</SC{"RIPT>"}"</script>
+        const text = scriptText([
+          textNode('"</SC'),
+          expressionNode(Type.bitstring("RIPT>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</SC\\u0052IPT>"');
+      });
+
+      for (const [name, char, escape] of [
+        ["greater-than char", ">", "\\u003E"],
+        ["slash", "/", "\\u002F"],
+        ["space", " ", "\\u0020"],
+        ["tab", "\t", "\\u0009"],
+        ["form feed", "\f", "\\u000C"],
+        ["line feed", "\n", "\\n"],
+        ["carriage return", "\r", "\\r"],
+      ]) {
+        it(`closing script tag, after its name, ${name}`, () => {
+          // <script>"</script{char <> "a"}"</script>
+          const text = scriptText([
+            textNode('"</script'),
+            expressionNode(Type.bitstring(`${char}a`)),
+            textNode('"'),
+          ]);
+
+          assert.equal(text, `"</script${escape}a"`);
+        });
+      }
+
+      it("opening script tag, after its name", () => {
+        // <script>"<!--<script{">"}"</script>
+        const text = scriptText([
+          textNode('"<!--<script'),
+          expressionNode(Type.bitstring(">")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!--<script\\u003E"');
+      });
+
+      it("opening script tag", () => {
+        // <script>"<{"script>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u0073cript>"');
+      });
+
+      it("comment start", () => {
+        // <script>"<{"!--"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("!--")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u0021--"');
+      });
+
+      it("comment start, at its last char", () => {
+        // <script>"<!-{"-"}"</script>
+        const text = scriptText([
+          textNode('"<!-'),
+          expressionNode(Type.bitstring("-")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!-\\u002D"');
+      });
+
+      it("split across two values", () => {
+        // <script>"<{"/scr"}{"ipt>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("/scr")),
+          expressionNode(Type.bitstring("ipt>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("split across a value and the literal text after it", () => {
+        // <script>"<{"/"}script>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("/")),
+          textNode('script>"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("after empty values", () => {
+        // <script>"<{""}{nil}{"/script>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          expressionNode(Type.nil()),
+          expressionNode(Type.bitstring("/script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("after an empty value and more literal text", () => {
+        // <script>"<{""}/scr{"ipt>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode("/scr"),
+          expressionNode(Type.bitstring("ipt>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</scr\\u0069pt>"');
+      });
+
+      it("after an earlier less-than char in the literal text", () => {
+        // <script>"<b><{"/script>"}"</script>
+        const text = scriptText([
+          textNode('"<b><'),
+          expressionNode(Type.bitstring("/script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<b><\\u002Fscript>"');
+      });
+
+      it("inside an if block", () => {
+        // <script>"<{%if true}{"/script>"}{/if}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          Type.list([expressionNode(Type.bitstring("/script>"))]),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("in the slot content of a component", () => {
+        // <script>"<<Module68>{"/script>"}</Module68>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          slotComponentNode("/script>"),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("value not going on with the sequence", () => {
+        // <script>"<{"b>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("b>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<b>"');
+      });
+
+      it("value going on with a sequence only a style element guards", () => {
+        // <script>"</s{"tyle>"}"</script>
+        const text = scriptText([
+          textNode('"</s'),
+          expressionNode(Type.bitstring("tyle>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</style>"');
+      });
+
+      it("value after a less-than char followed by other text", () => {
+        // <script>"< {"/script>"}"</script>
+        const text = scriptText([
+          textNode('"< '),
+          expressionNode(Type.bitstring("/script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"< /script>"');
+      });
+
+      it("value making the tag's name a different one", () => {
+        // <script>"</script{"s>"}"</script>
+        const text = scriptText([
+          textNode('"</script'),
+          expressionNode(Type.bitstring("s>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</scripts>"');
+      });
+
+      it("value after a whole sequence", () => {
+        // <script>"<!--{"-"}"</script>
+        const text = scriptText([
+          textNode('"<!--'),
+          expressionNode(Type.bitstring("-")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!---"');
+      });
+
+      it("value with a non-ASCII first char", () => {
+        // <script>"<{"图"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("图")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<图"');
+      });
+
+      it("value sharing only its first char with the sequence", () => {
+        // <script>"<{"span"}>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("span")),
+          textNode('>"'),
+        ]);
+
+        assert.equal(text, '"<span>"');
+      });
+
+      it("value sharing only its first chars with the sequence", () => {
+        // <script>"</{"screen"}>"</script>
+        const text = scriptText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("screen")),
+          textNode('>"'),
+        ]);
+
+        assert.equal(text, '"</screen>"');
+      });
+
+      it("value what follows could complete, but does not", () => {
+        // <script>"<{"s"}pan>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("s")),
+          textNode('pan>"'),
+        ]);
+
+        assert.equal(text, '"<\\u0073pan>"');
+      });
+
+      it("literal text completing the closing script tag after an empty value", () => {
+        // <script>"</{""}script>"</script>
+        const text = scriptText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("")),
+          textNode('script>"'),
+        ]);
+
+        assert.equal(text, '"</\\u0073cript>"');
+      });
+
+      it("literal text completing the closing script tag after its name and an empty value", () => {
+        // <script>"</script{""}>"</script>
+        const text = scriptText([
+          textNode('"</script'),
+          expressionNode(Type.bitstring("")),
+          textNode('>"'),
+        ]);
+
+        assert.equal(text, '"</script\\u003E"');
+      });
+
+      it("literal text completing the opening script tag after an empty value", () => {
+        // <script>"<{""}script>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode('script>"'),
+        ]);
+
+        assert.equal(text, '"<\\u0073cript>"');
+      });
+
+      it("literal text completing the comment start after an empty value", () => {
+        // <script>"<{""}!--"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode('!--"'),
+        ]);
+
+        assert.equal(text, '"<\\u0021--"');
+      });
+
+      it("literal text completing the sequence after several empty values", () => {
+        // <script>"<{""}/scr{""}ipt>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode("/scr"),
+          expressionNode(Type.bitstring("")),
+          textNode('ipt>"'),
+        ]);
+
+        assert.equal(text, '"</scr\\u0069pt>"');
+      });
+
+      it("literal text not completing the sequence after an empty value", () => {
+        // <script>"<{""}span>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode('span>"'),
+        ]);
+
+        assert.equal(text, '"<span>"');
+      });
+
+      it("literal text after a value not going on with the sequence", () => {
+        // <script>"</{"my-"}script>"</script>
+        const text = scriptText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("my-")),
+          textNode('script>"'),
+        ]);
+
+        assert.equal(text, '"</my-script>"');
+      });
+
+      it("script tags in the literal text after a comment start, value between them", () => {
+        // <script>"<!--<script>{"-->"}</script>-->"</script>
+        const text = scriptText([
+          textNode('"<!--<script>'),
+          expressionNode(Type.bitstring("-->")),
+          textNode('</script>-->"'),
+        ]);
+
+        assert.equal(text, '"<!--<\\u0073cript>--><\\u002Fscript>-->"');
+      });
+
+      it("script tags in the literal text after a comment start, value in the opening one", () => {
+        // <script>"<!--<script{" defer"}>a</script>-->"</script>
+        const text = scriptText([
+          textNode('"<!--<script'),
+          expressionNode(Type.bitstring(" defer")),
+          textNode('>a</script>-->"'),
+        ]);
+
+        assert.equal(text, '"<!--<script\\u0020defer>a<\\u002Fscript>-->"');
+      });
+
+      it("script tags in the literal text after a comment start, empty value in the opening one", () => {
+        // <script>"<!--<script{""}>a</script>-->"</script>
+        const text = scriptText([
+          textNode('"<!--<script'),
+          expressionNode(Type.bitstring("")),
+          textNode('>a</script>-->"'),
+        ]);
+
+        assert.equal(text, '"<!--<script\\u003Ea<\\u002Fscript>-->"');
+      });
+
+      it("script tags in the literal text after a comment start, value making the opening one's name a different one", () => {
+        // <script>"<!--<script{"s"}>a</script>-->"</script>
+        const text = scriptText([
+          textNode('"<!--<script'),
+          expressionNode(Type.bitstring("s")),
+          textNode('>a</script>-->"'),
+        ]);
+
+        assert.equal(text, '"<!--<scripts>a<\\u002Fscript>-->"');
+      });
+
+      it("script tags in the literal text after a comment start, in uppercase", () => {
+        // <script>"<!--<SCRIPT>{"a"}</SCRIPT>-->"</script>
+        const text = scriptText([
+          textNode('"<!--<SCRIPT>'),
+          expressionNode(Type.bitstring("a")),
+          textNode('</SCRIPT>-->"'),
+        ]);
+
+        assert.equal(text, '"<!--<\\u0053CRIPT>a<\\u002FSCRIPT>-->"');
+      });
+
+      it("script tags in the literal text after a comment start, no value", () => {
+        // <script>"<!--<script>a</script>-->"</script>
+        const text = scriptText([textNode('"<!--<script>a</script>-->"')]);
+
+        assert.equal(text, '"<!--<script>a</script>-->"');
+      });
+
+      it("script tag in the literal text, no comment start", () => {
+        // <script>"<script>{"a"}"</script>
+        const text = scriptText([
+          textNode('"<script>'),
+          expressionNode(Type.bitstring("a")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<script>a"');
+      });
+
+      it("bare number", () => {
+        // <script>a <{123}</script>
+        const text = scriptText([
+          textNode("a <"),
+          expressionNode(Type.integer(123)),
+        ]);
+
+        assert.equal(text, "a <123");
+      });
+    });
+
+    describe("style elements", () => {
+      it("closing style tag, after its less-than char", () => {
+        // <style>"<{"/style>"}"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("/style>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\00002F style>"');
+      });
+
+      it("closing style tag, at its last char", () => {
+        // <style>"</styl{"e>"}"</style>
+        const text = styleText([
+          textNode('"</styl'),
+          expressionNode(Type.bitstring("e>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</styl\\000065 >"');
+      });
+
+      for (const [name, char, escape] of [
+        ["greater-than char", ">", "\\00003E "],
+        ["slash", "/", "\\00002F "],
+        ["space", " ", "\\000020 "],
+        ["tab", "\t", "\\000009 "],
+        ["form feed", "\f", "\\00000C "],
+        ["line feed", "\n", "\\00000A "],
+        ["carriage return", "\r", "\\00000D "],
+      ]) {
+        it(`closing style tag, after its name, ${name}`, () => {
+          // <style>"</style{char <> "a"}"</style>
+          const text = styleText([
+            textNode('"</style'),
+            expressionNode(Type.bitstring(`${char}a`)),
+            textNode('"'),
+          ]);
+
+          assert.equal(text, `"</style${escape}a"`);
+        });
+      }
+
+      it("closing style tag, in uppercase", () => {
+        // <style>"</{"STYLE>"}"</style>
+        const text = styleText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("STYLE>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</\\000053 TYLE>"');
+      });
+
+      it("split across two values", () => {
+        // <style>"<{"/st"}{"yle>"}"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("/st")),
+          expressionNode(Type.bitstring("yle>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\00002F style>"');
+      });
+
+      it("after an empty value", () => {
+        // <style>"<{""}{"/style>"}"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          expressionNode(Type.bitstring("/style>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\00002F style>"');
+      });
+
+      it("in the slot content of a component", () => {
+        // <style>"<<Module68>{"/style>"}</Module68>"</style>
+        const text = styleText([
+          textNode('"<'),
+          slotComponentNode("/style>"),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\00002F style>"');
+      });
+
+      it("inside a public comment", () => {
+        // <{"style"}><!--<{"/style>"}--></{"style"}>
+        const commentNode = Type.tuple([
+          Type.atom("public_comment"),
+          Type.list([textNode("<"), expressionNode(Type.bitstring("/style>"))]),
+        ]);
+
+        assert.deepStrictEqual(renderElement("style", [commentNode]).children, [
+          vnode("!", "<\\00002F style>"),
+        ]);
+      });
+
+      it("value not going on with the sequence", () => {
+        // <style>"<{"b>"}"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("b>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<b>"');
+      });
+
+      it("script tags in the literal text after a comment start", () => {
+        // <style>"<!--<script>{"a"}</script>"</style>
+        const text = styleText([
+          textNode('"<!--<script>'),
+          expressionNode(Type.bitstring("a")),
+          textNode('</script>"'),
+        ]);
+
+        assert.equal(text, '"<!--<script>a</script>"');
+      });
+
+      it("value going on with a sequence only a script element guards", () => {
+        // <style>"<{"!--"}"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("!--")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!--"');
+      });
+
+      it("value sharing only its first chars with the sequence", () => {
+        // <style>"</{"strong"}>"</style>
+        const text = styleText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("strong")),
+          textNode('>"'),
+        ]);
+
+        assert.equal(text, '"</strong>"');
+      });
+
+      it("literal text completing the closing style tag after an empty value", () => {
+        // <style>"</{""}style>"</style>
+        const text = styleText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("")),
+          textNode('style>"'),
+        ]);
+
+        assert.equal(text, '"</\\000073 tyle>"');
+      });
+
+      it("literal text completing the closing style tag after its name and an empty value", () => {
+        // <style>"</style{""}>"</style>
+        const text = styleText([
+          textNode('"</style'),
+          expressionNode(Type.bitstring("")),
+          textNode('>"'),
+        ]);
+
+        assert.equal(text, '"</style\\00003E "');
+      });
+
+      it("literal text not completing the sequence after an empty value", () => {
+        // <style>"<{""}span>"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode('span>"'),
+        ]);
+
+        assert.equal(text, '"<span>"');
+      });
+
+      it("bare number", () => {
+        // <style>@media (width <{600}px)</style>
+        const text = styleText([
+          textNode("@media (width <"),
+          expressionNode(Type.integer(600)),
+          textNode("px)"),
+        ]);
+
+        assert.equal(text, "@media (width <600px)");
+      });
+    });
+  });
+
+  // IMPORTANT!
   // Keep client-side Renderer "JSON script elements" and server-side Renderer "JSON script elements"
   // unit tests consistent.
   describe("JSON script elements", () => {

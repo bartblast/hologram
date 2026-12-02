@@ -3426,6 +3426,483 @@ defmodule Hologram.Template.RendererTest do
   end
 
   # IMPORTANT!
+  # Keep client-side Renderer "value completing a sequence" and server-side Renderer "value completing
+  # a sequence" unit tests consistent.
+  describe "value completing a sequence, script elements" do
+    test "closing script tag, after its less-than char" do
+      # <script>"<{"/script>"}"</script>
+      assert script_text([], text: ~s'"<', expression: {"/script>"}, text: ~s'"') ==
+               ~S'"<\u002Fscript>"'
+    end
+
+    test "closing script tag, after its slash" do
+      # <script>"</{"script>"}"</script>
+      assert script_text([], text: ~s'"</', expression: {"script>"}, text: ~s'"') ==
+               ~S'"</\u0073cript>"'
+    end
+
+    test "closing script tag, at its last char" do
+      # <script>"</scrip{"t>"}"</script>
+      assert script_text([], text: ~s'"</scrip', expression: {"t>"}, text: ~s'"') ==
+               ~S'"</scrip\u0074>"'
+    end
+
+    test "closing script tag, in uppercase" do
+      # <script>"</SC{"RIPT>"}"</script>
+      assert script_text([], text: ~s'"</SC', expression: {"RIPT>"}, text: ~s'"') ==
+               ~S'"</SC\u0052IPT>"'
+    end
+
+    for {name, char, escape} <- [
+          {"greater-than char", ">", ~S"\u003E"},
+          {"slash", "/", ~S"\u002F"},
+          {"space", " ", ~S"\u0020"},
+          {"tab", "\t", ~S"\u0009"},
+          {"form feed", "\f", ~S"\u000C"},
+          {"line feed", "\n", ~S"\n"},
+          {"carriage return", "\r", ~S"\r"}
+        ] do
+      test "closing script tag, after its name, #{name}" do
+        # <script>"</script{char <> "a"}"</script>
+        children_dom = [text: ~s'"</script', expression: {unquote(char) <> "a"}, text: ~s'"']
+
+        assert script_text([], children_dom) == ~s'"</script' <> unquote(escape) <> ~s'a"'
+      end
+    end
+
+    test "opening script tag, after its name" do
+      # <script>"<!--<script{">"}"</script>
+      assert script_text([], text: ~s'"<!--<script', expression: {">"}, text: ~s'"') ==
+               ~S'"<!--<script\u003E"'
+    end
+
+    test "opening script tag" do
+      # <script>"<{"script>"}"</script>
+      assert script_text([], text: ~s'"<', expression: {"script>"}, text: ~s'"') ==
+               ~S'"<\u0073cript>"'
+    end
+
+    test "comment start" do
+      # <script>"<{"!--"}"</script>
+      assert script_text([], text: ~s'"<', expression: {"!--"}, text: ~s'"') == ~S'"<\u0021--"'
+    end
+
+    test "comment start, at its last char" do
+      # <script>"<!-{"-"}"</script>
+      assert script_text([], text: ~s'"<!-', expression: {"-"}, text: ~s'"') == ~S'"<!-\u002D"'
+    end
+
+    test "split across two values" do
+      # <script>"<{"/scr"}{"ipt>"}"</script>
+      children_dom = [text: ~s'"<', expression: {"/scr"}, expression: {"ipt>"}, text: ~s'"']
+
+      assert script_text([], children_dom) == ~S'"<\u002Fscript>"'
+    end
+
+    test "split across a value and the literal text after it" do
+      # <script>"<{"/"}script>"</script>
+      assert script_text([], text: ~s'"<', expression: {"/"}, text: ~s'script>"') ==
+               ~S'"<\u002Fscript>"'
+    end
+
+    test "after empty values" do
+      # <script>"<{""}{nil}{"/script>"}"</script>
+      children_dom = [
+        text: ~s'"<',
+        expression: {""},
+        expression: {nil},
+        expression: {"/script>"},
+        text: ~s'"'
+      ]
+
+      assert script_text([], children_dom) == ~S'"<\u002Fscript>"'
+    end
+
+    test "after an empty value and more literal text" do
+      # <script>"<{""}/scr{"ipt>"}"</script>
+      children_dom = [
+        text: ~s'"<',
+        expression: {""},
+        text: "/scr",
+        expression: {"ipt>"},
+        text: ~s'"'
+      ]
+
+      assert script_text([], children_dom) == ~S'"</scr\u0069pt>"'
+    end
+
+    test "after an earlier less-than char in the literal text" do
+      # <script>"<b><{"/script>"}"</script>
+      assert script_text([], text: ~s'"<b><', expression: {"/script>"}, text: ~s'"') ==
+               ~S'"<b><\u002Fscript>"'
+    end
+
+    test "inside an if block" do
+      # <script>"<{%if true}{"/script>"}{/if}"</script>
+      children_dom = [{:text, ~s'"<'}, [expression: {"/script>"}], {:text, ~s'"'}]
+
+      assert script_text([], children_dom) == ~S'"<\u002Fscript>"'
+    end
+
+    test "in the slot content of a component" do
+      # <{"script"}>"<<Module68>{"/script>"}</Module68>"</{"script"}>
+      component_node = {:component, Module68, [], [expression: {"/script>"}]}
+      children_dom = [{:text, ~s'"<'}, component_node, {:text, ~s'"'}]
+      node = {:dynamic_tag, {"script"}, [], children_dom}
+
+      assert render_dom(node, @env, @server) ==
+               {~S'<script>"<\u002Fscript>"</script>', %{}, @server}
+    end
+
+    test "inside a public comment" do
+      # <{"script"}><!--<{"/script>"}--></{"script"}>
+      node =
+        {:dynamic_tag, {"script"}, [], [{:public_comment, [text: "<", expression: {"/script>"}]}]}
+
+      assert render_dom(node, @env, @server) ==
+               {~S"<script><!--<\u002Fscript>--></script>", %{}, @server}
+    end
+
+    test "script tags in the literal text of a public comment, value between them" do
+      # <{"script"}><!--<script>{"-->"}</script>--></{"script"}>
+      comment_node = {:public_comment, [text: "<script>", expression: {"-->"}, text: "</script>"]}
+      node = {:dynamic_tag, {"script"}, [], [comment_node]}
+
+      assert render_dom(node, @env, @server) ==
+               {~S"<script><!--<\u0073cript>--><\u002Fscript>--></script>", %{}, @server}
+    end
+
+    test "script tags in the literal text of a public comment, no value" do
+      # <{"script"}><!--<script>a</script>--></{"script"}>
+      node = {:dynamic_tag, {"script"}, [], [{:public_comment, [text: "<script>a</script>"]}]}
+
+      assert render_dom(node, @env, @server) ==
+               {"<script><!--<script>a</script>--></script>", %{}, @server}
+    end
+
+    test "script tags in the literal text of a nested style element, value between them" do
+      # <{"script"}><{"style"}>"<!--<script>{"-->"}</script>"</{"style"}></{"script"}>
+      style_children = [text: ~s'"<!--<script>', expression: {"-->"}, text: ~s'</script>"']
+      node = {:dynamic_tag, {"script"}, [], [{:element, "style", [], style_children}]}
+
+      assert render_dom(node, @env, @server) ==
+               {~S'<script><style>"<!--<\000073 cript>--><\00002F script>"</style></script>', %{},
+                @server}
+    end
+
+    test "inside a nested style element" do
+      # <{"script"}><{"style"}>"<{"/script>"}</{"style"}></{"script"}>
+      style_node = {:element, "style", [], [text: ~s'"<', expression: {"/script>"}]}
+      node = {:dynamic_tag, {"script"}, [], [style_node]}
+
+      assert render_dom(node, @env, @server) ==
+               {~S'<script><style>"<\00002F script></style></script>', %{}, @server}
+    end
+
+    test "inside a nested style element, after the closing script tag's name" do
+      # <{"script"}><{"style"}>"</script{">"}</{"style"}></{"script"}>
+      style_node = {:element, "style", [], [text: ~s'"</script', expression: {">"}]}
+      node = {:dynamic_tag, {"script"}, [], [style_node]}
+
+      assert render_dom(node, @env, @server) ==
+               {~S'<script><style>"</script\00003E </style></script>', %{}, @server}
+    end
+
+    test "inside a style element nested in a JSON script element" do
+      # <{"script"} type="application/json"><{"style"}>"<{"/script>"}</{"style"}></{"script"}>
+      style_node = {:element, "style", [], [text: ~s'"<', expression: {"/script>"}]}
+      node = {:dynamic_tag, {"script"}, [{"type", [text: "application/json"]}], [style_node]}
+
+      assert render_dom(node, @env, @server) ==
+               {~S'<script type="application/json"><style>"<\00002F script></style></script>',
+                %{}, @server}
+    end
+
+    test "value not going on with the sequence" do
+      # <script>"<{"b>"}"</script>
+      assert script_text([], text: ~s'"<', expression: {"b>"}, text: ~s'"') == ~s'"<b>"'
+    end
+
+    test "value going on with a sequence only a style element guards" do
+      # <script>"</s{"tyle>"}"</script>
+      assert script_text([], text: ~s'"</s', expression: {"tyle>"}, text: ~s'"') == ~s'"</style>"'
+    end
+
+    test "value after a less-than char followed by other text" do
+      # <script>"< {"/script>"}"</script>
+      assert script_text([], text: ~s'"< ', expression: {"/script>"}, text: ~s'"') ==
+               ~s'"< /script>"'
+    end
+
+    test "value making the tag's name a different one" do
+      # <script>"</script{"s>"}"</script>
+      assert script_text([], text: ~s'"</script', expression: {"s>"}, text: ~s'"') ==
+               ~s'"</scripts>"'
+    end
+
+    test "value after a whole sequence" do
+      # <script>"<!--{"-"}"</script>
+      assert script_text([], text: ~s'"<!--', expression: {"-"}, text: ~s'"') == ~s'"<!---"'
+    end
+
+    test "value with a non-ASCII first char" do
+      # <script>"<{"图"}"</script>
+      assert script_text([], text: ~s'"<', expression: {"图"}, text: ~s'"') == ~s'"<图"'
+    end
+
+    test "value sharing only its first char with the sequence" do
+      # <script>"<{"span"}>"</script>
+      children_dom = [text: ~s'"<', expression: {"span"}, text: ~s'>"']
+
+      assert script_text([], children_dom) == ~S'"<span>"'
+    end
+
+    test "value sharing only its first chars with the sequence" do
+      # <script>"</{"screen"}>"</script>
+      children_dom = [text: ~s'"</', expression: {"screen"}, text: ~s'>"']
+
+      assert script_text([], children_dom) == ~S'"</screen>"'
+    end
+
+    test "value what follows could complete, but does not" do
+      # <script>"<{"s"}pan>"</script>
+      children_dom = [text: ~s'"<', expression: {"s"}, text: ~s'pan>"']
+
+      assert script_text([], children_dom) == ~S'"<\u0073pan>"'
+    end
+
+    test "literal text completing the closing script tag after an empty value" do
+      # <script>"</{""}script>"</script>
+      children_dom = [text: ~s'"</', expression: {""}, text: ~s'script>"']
+
+      assert script_text([], children_dom) == ~S'"</\u0073cript>"'
+    end
+
+    test "literal text completing the closing script tag after its name and an empty value" do
+      # <script>"</script{""}>"</script>
+      children_dom = [text: ~s'"</script', expression: {""}, text: ~s'>"']
+
+      assert script_text([], children_dom) == ~S'"</script\u003E"'
+    end
+
+    test "literal text completing the opening script tag after an empty value" do
+      # <script>"<{""}script>"</script>
+      children_dom = [text: ~s'"<', expression: {""}, text: ~s'script>"']
+
+      assert script_text([], children_dom) == ~S'"<\u0073cript>"'
+    end
+
+    test "literal text completing the comment start after an empty value" do
+      # <script>"<{""}!--"</script>
+      children_dom = [text: ~s'"<', expression: {""}, text: ~s'!--"']
+
+      assert script_text([], children_dom) == ~S'"<\u0021--"'
+    end
+
+    test "literal text completing the sequence after several empty values" do
+      # <script>"<{""}/scr{""}ipt>"</script>
+      children_dom = [
+        text: ~s'"<',
+        expression: {""},
+        text: ~s'/scr',
+        expression: {""},
+        text: ~s'ipt>"'
+      ]
+
+      assert script_text([], children_dom) == ~S'"</scr\u0069pt>"'
+    end
+
+    test "literal text not completing the sequence after an empty value" do
+      # <script>"<{""}span>"</script>
+      children_dom = [text: ~s'"<', expression: {""}, text: ~s'span>"']
+
+      assert script_text([], children_dom) == ~S'"<span>"'
+    end
+
+    test "literal text after a value not going on with the sequence" do
+      # <script>"</{"my-"}script>"</script>
+      children_dom = [text: ~s'"</', expression: {"my-"}, text: ~s'script>"']
+
+      assert script_text([], children_dom) == ~S'"</my-script>"'
+    end
+
+    test "script tags in the literal text after a comment start, value between them" do
+      # <script>"<!--<script>{"-->"}</script>-->"</script>
+      children_dom = [text: ~s'"<!--<script>', expression: {"-->"}, text: ~s'</script>-->"']
+
+      assert script_text([], children_dom) == ~S'"<!--<\u0073cript>--><\u002Fscript>-->"'
+    end
+
+    test "script tags in the literal text after a comment start, value in the opening one" do
+      # <script>"<!--<script{" defer"}>a</script>-->"</script>
+      children_dom = [text: ~s'"<!--<script', expression: {" defer"}, text: ~s'>a</script>-->"']
+
+      assert script_text([], children_dom) == ~S'"<!--<script\u0020defer>a<\u002Fscript>-->"'
+    end
+
+    test "script tags in the literal text after a comment start, empty value in the opening one" do
+      # <script>"<!--<script{""}>a</script>-->"</script>
+      children_dom = [text: ~s'"<!--<script', expression: {""}, text: ~s'>a</script>-->"']
+
+      assert script_text([], children_dom) == ~S'"<!--<script\u003Ea<\u002Fscript>-->"'
+    end
+
+    test "script tags in the literal text after a comment start, value making the opening one's name a different one" do
+      # <script>"<!--<script{"s"}>a</script>-->"</script>
+      children_dom = [text: ~s'"<!--<script', expression: {"s"}, text: ~s'>a</script>-->"']
+
+      assert script_text([], children_dom) == ~S'"<!--<scripts>a<\u002Fscript>-->"'
+    end
+
+    test "script tags in the literal text after a comment start, in uppercase" do
+      # <script>"<!--<SCRIPT>{"a"}</SCRIPT>-->"</script>
+      children_dom = [text: ~s'"<!--<SCRIPT>', expression: {"a"}, text: ~s'</SCRIPT>-->"']
+
+      assert script_text([], children_dom) == ~S'"<!--<\u0053CRIPT>a<\u002FSCRIPT>-->"'
+    end
+
+    test "script tags in the literal text after a comment start, no value" do
+      # <script>"<!--<script>a</script>-->"</script>
+      children_dom = [text: ~s'"<!--<script>a</script>-->"']
+
+      assert script_text([], children_dom) == ~S'"<!--<script>a</script>-->"'
+    end
+
+    test "script tag in the literal text, no comment start" do
+      # <script>"<script>{"a"}"</script>
+      children_dom = [text: ~s'"<script>', expression: {"a"}, text: ~s'"']
+
+      assert script_text([], children_dom) == ~S'"<script>a"'
+    end
+
+    test "bare number" do
+      # <script>a <{123}</script>
+      assert script_text([], text: "a <", expression: {123}) == "a <123"
+    end
+  end
+
+  describe "value completing a sequence, style elements" do
+    test "closing style tag, after its less-than char" do
+      # <style>"<{"/style>"}"</style>
+      assert style_text(text: ~s'"<', expression: {"/style>"}, text: ~s'"') ==
+               ~S'"<\00002F style>"'
+    end
+
+    test "closing style tag, at its last char" do
+      # <style>"</styl{"e>"}"</style>
+      assert style_text(text: ~s'"</styl', expression: {"e>"}, text: ~s'"') ==
+               ~S'"</styl\000065 >"'
+    end
+
+    for {name, char, escape} <- [
+          {"greater-than char", ">", ~S"\00003E "},
+          {"slash", "/", ~S"\00002F "},
+          {"space", " ", ~S"\000020 "},
+          {"tab", "\t", ~S"\000009 "},
+          {"form feed", "\f", ~S"\00000C "},
+          {"line feed", "\n", ~S"\00000A "},
+          {"carriage return", "\r", ~S"\00000D "}
+        ] do
+      test "closing style tag, after its name, #{name}" do
+        # <style>"</style{char <> "a"}"</style>
+        children_dom = [text: ~s'"</style', expression: {unquote(char) <> "a"}, text: ~s'"']
+
+        assert style_text(children_dom) == ~s'"</style' <> unquote(escape) <> ~s'a"'
+      end
+    end
+
+    test "closing style tag, in uppercase" do
+      # <style>"</{"STYLE>"}"</style>
+      assert style_text(text: ~s'"</', expression: {"STYLE>"}, text: ~s'"') ==
+               ~S'"</\000053 TYLE>"'
+    end
+
+    test "split across two values" do
+      # <style>"<{"/st"}{"yle>"}"</style>
+      children_dom = [text: ~s'"<', expression: {"/st"}, expression: {"yle>"}, text: ~s'"']
+
+      assert style_text(children_dom) == ~S'"<\00002F style>"'
+    end
+
+    test "after an empty value" do
+      # <style>"<{""}{"/style>"}"</style>
+      children_dom = [text: ~s'"<', expression: {""}, expression: {"/style>"}, text: ~s'"']
+
+      assert style_text(children_dom) == ~S'"<\00002F style>"'
+    end
+
+    test "in the slot content of a component" do
+      # <{"style"}>"<<Module68>{"/style>"}</Module68>"</{"style"}>
+      component_node = {:component, Module68, [], [expression: {"/style>"}]}
+      children_dom = [{:text, ~s'"<'}, component_node, {:text, ~s'"'}]
+      node = {:dynamic_tag, {"style"}, [], children_dom}
+
+      assert render_dom(node, @env, @server) ==
+               {~S'<style>"<\00002F style>"</style>', %{}, @server}
+    end
+
+    test "inside a public comment" do
+      # <{"style"}><!--<{"/style>"}--></{"style"}>
+      node =
+        {:dynamic_tag, {"style"}, [], [{:public_comment, [text: "<", expression: {"/style>"}]}]}
+
+      assert render_dom(node, @env, @server) ==
+               {~S"<style><!--<\00002F style>--></style>", %{}, @server}
+    end
+
+    test "value not going on with the sequence" do
+      # <style>"<{"b>"}"</style>
+      assert style_text(text: ~s'"<', expression: {"b>"}, text: ~s'"') == ~s'"<b>"'
+    end
+
+    test "script tags in the literal text after a comment start" do
+      # <style>"<!--<script>{"a"}</script>"</style>
+      children_dom = [text: ~s'"<!--<script>', expression: {"a"}, text: ~s'</script>"']
+
+      assert style_text(children_dom) == ~s'"<!--<script>a</script>"'
+    end
+
+    test "value going on with a sequence only a script element guards" do
+      # <style>"<{"!--"}"</style>
+      assert style_text(text: ~s'"<', expression: {"!--"}, text: ~s'"') == ~s'"<!--"'
+    end
+
+    test "value sharing only its first chars with the sequence" do
+      # <style>"</{"strong"}>"</style>
+      children_dom = [text: ~s'"</', expression: {"strong"}, text: ~s'>"']
+
+      assert style_text(children_dom) == ~S'"</strong>"'
+    end
+
+    test "literal text completing the closing style tag after an empty value" do
+      # <style>"</{""}style>"</style>
+      children_dom = [text: ~s'"</', expression: {""}, text: ~s'style>"']
+
+      assert style_text(children_dom) == ~S'"</\000073 tyle>"'
+    end
+
+    test "literal text completing the closing style tag after its name and an empty value" do
+      # <style>"</style{""}>"</style>
+      children_dom = [text: ~s'"</style', expression: {""}, text: ~s'>"']
+
+      assert style_text(children_dom) == ~S'"</style\00003E "'
+    end
+
+    test "literal text not completing the sequence after an empty value" do
+      # <style>"<{""}span>"</style>
+      children_dom = [text: ~s'"<', expression: {""}, text: ~s'span>"']
+
+      assert style_text(children_dom) == ~S'"<span>"'
+    end
+
+    test "bare number" do
+      # <style>@media (width <{600}px)</style>
+      assert style_text(text: "@media (width <", expression: {600}, text: "px)") ==
+               "@media (width <600px)"
+    end
+  end
+
+  # IMPORTANT!
   # Keep client-side Renderer "JSON script elements" and server-side Renderer "JSON script elements"
   # unit tests consistent.
   describe "JSON script elements, quoted value" do
@@ -6256,6 +6733,16 @@ defmodule Hologram.Template.RendererTest do
     node = {:element, "script", attrs_dom, children_dom}
 
     assert {{:element, "script", _attributes, [text: text]}, %{}, @server} =
+             render_tree(node, @env, @server)
+
+    text
+  end
+
+  # The text of a style element.
+  defp style_text(children_dom) do
+    node = {:element, "style", [], children_dom}
+
+    assert {{:element, "style", [], [text: text]}, %{}, @server} =
              render_tree(node, @env, @server)
 
     text
