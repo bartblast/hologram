@@ -111,6 +111,12 @@ defmodule Hologram.Job do
   Leave the status out of that rule. With `status == :queued` in it, cancelling a job that has just
   ended is refused instead of changing nothing.
 
+  Cancelling works in server code and in an action, like enqueuing. An action can cancel only a job
+  the browser has, and the page shows it as `:cancelled` at once, with `ended_at` empty until the
+  server answers. The rules are checked on the server, and a refusal takes back all the action's
+  writes. A cancel made offline is sent once the browser is back online, so it can arrive after the
+  job has ended. The job is then left as it is, and the page goes back to showing how it ended.
+
   Cancelling a running job also kills its run, on whichever node it runs. That takes a moment, or up
   to 5 seconds when the database's notifications don't reach the node, as behind some connection
   poolers. A run in native code goes on until the call returns, as with a time limit. The outcome of
@@ -289,6 +295,9 @@ defmodule Hologram.Job do
 
   Inside a transaction the cancel takes effect when the transaction commits. Until then the job's row
   is locked, so a worker about to start the job, or to record how its run ended, waits.
+
+  In an action the cancel is sent with the action's other writes, and the server evaluates it. An id
+  naming no row the browser has raises Hologram.MisuseError there, and so does a trust/1 claim.
 
   Raises Hologram.MisuseError for a struct that is not a job.
   """

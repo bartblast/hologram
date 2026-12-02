@@ -1,11 +1,16 @@
 "use strict";
 
 import {
+  appendWrites,
   createEntity,
+  currentBatch,
+  heldRow,
   raiseWriteError,
+  structField,
   structValues,
   writeRefusal,
 } from "./db.mjs";
+import Bitstring from "../../bitstring.mjs";
 import Elixir_Hologram_Entity from "./entity.mjs";
 import Elixir_Hologram_Query_Stage from "./query/stage.mjs";
 import Interpreter from "../../interpreter.mjs";
@@ -13,13 +18,16 @@ import LocalDatabase from "../../local_database.mjs";
 import Model from "../../model.mjs";
 import Type from "../../type.mjs";
 
-// Enqueuing a job, hand-written for the client the way the data verbs are.
+// Enqueuing and cancelling a job, hand-written for the client the way the data verbs are.
 //
 // On the wire a job is an ORDINARY CREATE of one of its rows - there is no enqueue op and no
 // job-shaped branch in the batch path - so this is Entity.new written through the same create
 // every other verb goes through, and the server judges it by its :create rules like any other. What makes it its own
 // verb is that a job's create schedules work to run after the batch commits, which is why
 // DB.create refuses a job type and points here.
+//
+// A cancel has an op of its own, since no client can write a job's status: it asks the server to
+// cancel the job if it hasn't ended, and the server judges it by the :cancel rules.
 //
 // Not ported: validate_creatable!/2, the server's early refusal of a job type declaring no allow
 // lines under an acting user. The server's AccessDeniedError arrives as the batch's rejection
@@ -41,7 +49,7 @@ function applyClaim(job, claim) {
 // Built here rather than in each verb so the bang has the job in hand and can name the values a
 // refusal objected to.
 function build(jobType, values, opts) {
-  const type = validateJobType(jobType);
+  const type = validateJobType(jobType, "create");
 
   const job = applyClaim(
     Elixir_Hologram_Entity["new/2"](jobType, values),
@@ -49,6 +57,19 @@ function build(jobType, values, opts) {
   );
 
   return stampActor(job, type);
+}
+
+// The write names the job and nothing else: the server sets the status under its own clock, so there
+// is no stamp and nothing it was based on. It's sent whatever status the held row shows, since that
+// can be out of date and the server's is the one that counts.
+function cancelJob(type, id) {
+  const jobId = Bitstring.toText(id);
+
+  heldRow(type, jobId, "cancel");
+
+  appendWrites(currentBatch("cancel"), {id: jobId, op: "cancel", type});
+
+  return Type.atom("ok");
 }
 
 // null for no claim, or "trust".
@@ -93,20 +114,20 @@ function stampActor(job, type) {
 
 // A job type is one the build baked framework fields for - the ones only the framework sets.
 // Nothing else carries them, which is the client's whole notion of Reflection.job?/1.
-function validateJobType(jobType) {
+function validateJobType(jobType, verb) {
   const type = Type.isAlias(jobType)
     ? jobType.value.replace(/^Elixir\./, "")
     : null;
 
   if (type === null || !Model.isEntityType(type)) {
     Interpreter.raiseMisuseError(
-      `${Interpreter.inspect(jobType)} is not a job type - Job.create takes a module defined with use Hologram.Job`,
+      `${Interpreter.inspect(jobType)} is not a job type - Job.${verb} takes a module defined with use Hologram.Job`,
     );
   }
 
   if (Model.entry(type).frameworkFields.length === 0) {
     Interpreter.raiseMisuseError(
-      `${type} is not a job type - Job.create takes a module defined with use Hologram.Job`,
+      `${type} is not a job type - Job.${verb} takes a module defined with use Hologram.Job`,
     );
   }
 
@@ -114,6 +135,23 @@ function validateJobType(jobType) {
 }
 
 const Elixir_Hologram_Job = {
+  // The server has no clause for anything but a struct. Here the refusal names what was expected,
+  // as the data verbs do.
+  "cancel/1": (job) => {
+    if (Model.structTypeName(job) === null) {
+      Interpreter.raiseMisuseError(
+        `cancel takes a job struct, got: ${Interpreter.inspect(job)}`,
+      );
+    }
+
+    const type = validateJobType(structField(job, "__struct__"), "cancel");
+
+    return cancelJob(type, structField(job, "id"));
+  },
+
+  "cancel/2": (jobType, id) =>
+    cancelJob(validateJobType(jobType, "cancel"), id),
+
   "create!/1": (jobType) =>
     Elixir_Hologram_Job["create!/3"](jobType, Type.map([]), Type.list([])),
 
@@ -121,7 +159,7 @@ const Elixir_Hologram_Job = {
     Elixir_Hologram_Job["create!/3"](jobType, values, Type.list([])),
 
   "create!/3": (jobType, values, opts) => {
-    const type = validateJobType(jobType);
+    const type = validateJobType(jobType, "create");
     const job = build(jobType, values, opts);
     const result = createEntity(job, type);
 
@@ -143,7 +181,10 @@ const Elixir_Hologram_Job = {
     Elixir_Hologram_Job["create/3"](jobType, values, Type.list([])),
 
   "create/3": (jobType, values, opts) =>
-    createEntity(build(jobType, values, opts), validateJobType(jobType)),
+    createEntity(
+      build(jobType, values, opts),
+      validateJobType(jobType, "create"),
+    ),
 
   // Sorted, the way every job type's are - the acting user at the enqueue and the reference to that
   // user, who the job runs as, how many runs have started, when the job ended, the failure record,

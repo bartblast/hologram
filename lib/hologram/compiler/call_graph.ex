@@ -462,7 +462,10 @@ defmodule Hologram.Compiler.CallGraph do
     # transpiled originals out of the bundle is what makes that possible. trust/1 is here to be
     # REFUSED: the server's authority is not a client's to claim, on a write or on a read.
     # A job is an entity type, so enqueuing one is an ordinary create of its row - what this port
-    # carries past that is the option parsing and the refusals.
+    # carries past that is the option parsing and the refusals. Cancelling one appends a write of
+    # its own kind, which the server applies if the job hasn't ended.
+    {Hologram.Job, :cancel, 1},
+    {Hologram.Job, :cancel, 2},
     {Hologram.Job, :create, 1},
     {Hologram.Job, :create, 2},
     {Hologram.Job, :create, 3},

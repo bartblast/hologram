@@ -10,25 +10,33 @@ import {
 
 import Batches from "../../../../assets/js/batches.mjs";
 import Bitstring from "../../../../assets/js/bitstring.mjs";
+import Clock from "../../../../assets/js/clock.mjs";
+import Elixir_Hologram_DB from "../../../../assets/js/elixir/hologram/db.mjs";
 import Elixir_Hologram_Job from "../../../../assets/js/elixir/hologram/job.mjs";
+import Elixir_Hologram_Query_Stage from "../../../../assets/js/elixir/hologram/query/stage.mjs";
 import LocalDatabase from "../../../../assets/js/local_database.mjs";
 import Model from "../../../../assets/js/model.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// Mirrors the create describes of test/elixir/hologram/job_test.exs, as far as this tier goes:
-// there is no worker here, so what a job DOES is not among them - only that enqueuing one is an
-// ordinary create of its row.
+// Mirrors the create describes of test/elixir/hologram/job_create_test.exs and the cancel ones of
+// job_cancel_test.exs, as far as this tier goes: there is no worker here, so what a job DOES is not
+// among them - only that enqueuing one is an ordinary create of its row, and that cancelling one is
+// a write asking the server to.
 describe("Elixir_Hologram_Job", () => {
   const NOTIFY = "MyApp.Jobs.Notify";
   const TASK = "MyApp.Task";
   const USER = "MyApp.User";
   const USER_ID = "0aGJ5mNcXSwoOBqfO8DkYM";
+  const JOB_ID = "02wLIRxqmq3AUo6vl2OW3F";
+  const ABSENT_ID = "02wLIRxqmq3AUo6vl2OW3G";
 
   const notify = Type.alias(NOTIFY);
   const task = Type.alias(TASK);
 
+  const cancel = Elixir_Hologram_Job["cancel/1"];
+  const cancelById = Elixir_Hologram_Job["cancel/2"];
   const create = Elixir_Hologram_Job["create/2"];
   const createBang = Elixir_Hologram_Job["create!/2"];
   const createWithOpts = Elixir_Hologram_Job["create/3"];
@@ -125,6 +133,7 @@ describe("Elixir_Hologram_Job", () => {
     };
 
     Batches.reset();
+    Clock.reset();
     LocalDatabase.reset();
     LocalDatabase.actorEntityId = null;
     Model.reset();
@@ -137,6 +146,173 @@ describe("Elixir_Hologram_Job", () => {
     timers.restore();
     Batches.reset();
     LocalDatabase.actorEntityId = null;
+  });
+
+  // Both forms go through the same steps once the job is named, so each case runs over both.
+  describe("cancel/1 and cancel/2", () => {
+    const putJob = (status) =>
+      LocalDatabase.putRow(NOTIFY, {
+        actor_id: null,
+        actor_kind: "visitor",
+        attempt: 1,
+        ended_at: null,
+        id: JOB_ID,
+        reason: "x",
+        scheduled_at: null,
+        started_at: null,
+        status,
+        $revisions: {reason: 10, status: 11},
+      });
+
+    const jobStruct = (id) => Model.box(NOTIFY, {id, reason: "x"});
+
+    const forms = [
+      ["cancel/1", (id) => cancel(jobStruct(id))],
+      ["cancel/2", (id) => cancelById(notify, Type.bitstring(id))],
+    ];
+
+    const write = {id: JOB_ID, op: "cancel", type: NOTIFY};
+
+    for (const [name, cancelling] of forms) {
+      describe(name, () => {
+        it("appends a write naming the job and nothing else, and answers :ok", () => {
+          putJob("running");
+
+          assert.deepStrictEqual(cancelling(JOB_ID), Type.atom("ok"));
+          assert.deepStrictEqual(Batches.current().writes, [write]);
+        });
+
+        it("shows the job as cancelled from then on", () => {
+          putJob("running");
+          cancelling(JOB_ID);
+
+          const row = LocalDatabase.getRow(NOTIFY, JOB_ID);
+
+          assert.equal(row.status, "cancelled");
+          assert.isNull(row.ended_at);
+        });
+
+        // The server's status is the one that counts, and the held one can be out of date.
+        for (const status of ["done", "failed", "cancelled"]) {
+          it(`sends the cancel of a job held as ${status}, which is left as it is`, () => {
+            putJob(status);
+
+            assert.deepStrictEqual(cancelling(JOB_ID), Type.atom("ok"));
+            assert.deepStrictEqual(Batches.current().writes, [write]);
+
+            assert.equal(LocalDatabase.getRow(NOTIFY, JOB_ID).status, status);
+          });
+        }
+
+        it("raises for a job this client does not hold, and appends nothing", () => {
+          putJob("running");
+
+          assertBoxedError(
+            () => cancelling(ABSENT_ID),
+            "Hologram.MisuseError",
+            `cannot cancel MyApp.Jobs.Notify - no entity with id "${ABSENT_ID}"`,
+          );
+
+          assert.deepStrictEqual(Batches.current().writes, []);
+        });
+
+        it("raises for a job deleted earlier in the action", () => {
+          putJob("running");
+          Elixir_Hologram_DB["delete/2"](notify, Type.bitstring(JOB_ID));
+
+          assertBoxedError(
+            () => cancelling(JOB_ID),
+            "Hologram.MisuseError",
+            `cannot cancel MyApp.Jobs.Notify - no entity with id "${JOB_ID}"`,
+          );
+
+          assert.equal(Batches.current().writes.length, 1);
+        });
+
+        it("raises when no action is open", () => {
+          putJob("running");
+          Batches.reset();
+
+          assertBoxedError(
+            () => cancelling(JOB_ID),
+            "Hologram.MisuseError",
+            "cancel was called outside an action - a client write happens inside an action, whose writes ship together when it returns",
+          );
+        });
+
+        it("raises when the write takes the batch over its size limit", () => {
+          putJob("running");
+
+          assertBatchLimit(() => cancelling(JOB_ID));
+        });
+      });
+    }
+
+    it("cancels a job enqueued earlier in the action", () => {
+      const job = create(notify, values([["reason", Type.bitstring("x")]]))
+        .data[1];
+
+      const id = Bitstring.toText(field(job, "id"));
+
+      assert.deepStrictEqual(cancel(job), Type.atom("ok"));
+
+      assert.deepStrictEqual(Batches.current().writes[1], {
+        id,
+        op: "cancel",
+        type: NOTIFY,
+      });
+
+      assert.equal(LocalDatabase.getRow(NOTIFY, id).status, "cancelled");
+    });
+
+    it("raises for a struct that is not a job", () => {
+      assertBoxedError(
+        () => cancel(Model.box(TASK, {done: false, id: JOB_ID, title: "x"})),
+        "Hologram.MisuseError",
+        "MyApp.Task is not a job type - Job.cancel takes a module defined with use Hologram.Job",
+      );
+    });
+
+    it("raises for a struct that is not an entity", () => {
+      assertBoxedError(
+        () => cancel(Type.struct("MyApp.Point", [])),
+        "Hologram.MisuseError",
+        "MyApp.Point is not a job type - Job.cancel takes a module defined with use Hologram.Job",
+      );
+    });
+
+    it("raises for a value that is not a struct", () => {
+      assertBoxedError(
+        () => cancel(Type.bitstring("x")),
+        "Hologram.MisuseError",
+        'cancel takes a job struct, got: "x"',
+      );
+    });
+
+    it("raises for a module that is not a job type", () => {
+      assertBoxedError(
+        () => cancelById(task, Type.bitstring(JOB_ID)),
+        "Hologram.MisuseError",
+        "MyApp.Task is not a job type - Job.cancel takes a module defined with use Hologram.Job",
+      );
+    });
+
+    it("raises for a value that is not a module at all", () => {
+      assertBoxedError(
+        () => cancelById(Type.bitstring("x"), Type.bitstring(JOB_ID)),
+        "Hologram.MisuseError",
+        '"x" is not a job type - Job.cancel takes a module defined with use Hologram.Job',
+      );
+    });
+
+    // trust is the server's authority, so a trusted cancel belongs in server code.
+    it("never gets a trusted job, since trust/1 raises", () => {
+      assertBoxedError(
+        () => cancel(Elixir_Hologram_Query_Stage["trust/1"](jobStruct(JOB_ID))),
+        "Hologram.MisuseError",
+        "trust is the server's authority - a client cannot claim it",
+      );
+    });
   });
 
   describe("create/2 and create/3", () => {

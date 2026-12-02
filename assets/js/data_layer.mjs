@@ -700,6 +700,20 @@ export default class DataLayer {
 
     Interpreter.defineManuallyPortedFunction(
       "Hologram.Job",
+      "cancel/1",
+      "public",
+      ManuallyPortedElixirHologramJob["cancel/1"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
+      "Hologram.Job",
+      "cancel/2",
+      "public",
+      ManuallyPortedElixirHologramJob["cancel/2"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
+      "Hologram.Job",
       "create!/1",
       "public",
       ManuallyPortedElixirHologramJob["create!/1"],
