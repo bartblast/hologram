@@ -8,6 +8,7 @@ defmodule Hologram.Controller do
   alias Hologram.Assets.PageDigestRegistry
   alias Hologram.Component.Action
   alias Hologram.LiveReload
+  alias Hologram.LiveReload.Diagnostic
   alias Hologram.Page
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
@@ -161,12 +162,15 @@ defmodule Hologram.Controller do
   `Hologram.Assets.ChunkRegistry`), which the client loads unless it has them.
 
   An error page's payload also carries the page that was asked for, its module and params, so the
-  client can ask for that page again rather than for the error page.
+  client can ask for that page again rather than for the error page. One shown for an exception
+  carries the exception's text too, in dev and test, when the client shows errors in the page (see
+  `Hologram.client_error_overlay?/0`): the lines `Hologram.LiveReload.Diagnostic` reads it into.
 
-  Every value but the tree travels in Hologram's term format, as a nested JSON value the client's
-  reader walks once the response is parsed, so nothing in the payload is evaluated as code. The
-  tree holds only elements, text, comments and the doctype, which is a closed vocabulary with no
-  Elixir semantics in it, so it rides as plain JSON the client reads as it is.
+  Every value but the tree and the exception's text travels in Hologram's term format, as a nested
+  JSON value the client's reader walks once the response is parsed, so nothing in the payload is
+  evaluated as code. The tree holds only elements, text, comments and the doctype, which is a closed
+  vocabulary with no Elixir semantics in it, so it rides as plain JSON the client reads as it is. So
+  does the exception's text, which is only strings.
 
   A redirect is a payload of its own, since a client-side navigation cannot be answered with a real
   one: a `fetch` following redirects consumes the 302 invisibly, and one set to leave it alone gets
@@ -674,12 +678,17 @@ defmodule Hologram.Controller do
           :error | :exit | :throw,
           term,
           Exception.stacktrace(),
-          (module, Server.t() -> Plug.Conn.t())
+          (module, Server.t(), [[Diagnostic.segment()]] | nil -> Plug.Conn.t())
         ) :: no_return
   defp answer_exception(server_struct, kind, reason, stacktrace, build_error_page_response) do
     terminal_server_struct = %{server_struct | status: 500}
 
-    if built_conn = build_exception_response(terminal_server_struct, build_error_page_response) do
+    build_response = fn error_page ->
+      server_error = server_error_lines(kind, reason, stacktrace)
+      build_error_page_response.(error_page, terminal_server_struct, server_error)
+    end
+
+    if built_conn = build_exception_response(terminal_server_struct, build_response) do
       sent_conn = send_built_response(built_conn)
 
       maybe_log_exception(kind, reason, stacktrace)
@@ -729,17 +738,24 @@ defmodule Hologram.Controller do
         kind, reason -> {:exception, kind, reason, __STACKTRACE__}
       end
 
-    build_error_page_response = fn error_page, terminal_server_struct ->
-      conn
-      |> run_error_page_lifecycle(
-        error_page,
-        page_module,
+    build_error_page_response = fn error_page, terminal_server_struct, server_error ->
+      {:rendered, rendered_conn, result} =
+        run_error_page_lifecycle(
+          conn,
+          error_page,
+          page_module,
+          server_struct,
+          terminal_server_struct,
+          client_claimed_sub_keys,
+          renderer_opts
+        )
+
+      # Put on the result once the error page has run, so its run never gets the exception.
+      build_and_publish(
+        {:rendered, rendered_conn, %{result | server_error: server_error}},
         server_struct,
-        terminal_server_struct,
-        client_claimed_sub_keys,
-        renderer_opts
+        build_response
       )
-      |> build_and_publish(server_struct, build_response)
     end
 
     case outcome do
@@ -748,7 +764,7 @@ defmodule Hologram.Controller do
 
       {:error_page, error_page, terminal_server_struct} ->
         error_page
-        |> build_error_page_response.(terminal_server_struct)
+        |> build_error_page_response.(terminal_server_struct, nil)
         |> send_built_response()
 
       {:exception, kind, reason, stacktrace} ->
@@ -828,10 +844,10 @@ defmodule Hologram.Controller do
   # The response with the error page shown for an exception, nil when there is no such error page or
   # when it can't be built. What goes wrong here is logged rather than raised, so it doesn't take the
   # place of the exception the error page is shown for.
-  defp build_exception_response(terminal_server_struct, build_error_page_response) do
+  defp build_exception_response(terminal_server_struct, build_response) do
     if error_page = await_error_page(terminal_server_struct) do
       try do
-        build_error_page_response.(error_page, terminal_server_struct)
+        build_response.(error_page)
       catch
         kind, reason ->
           log_error_page_exception(
@@ -868,6 +884,7 @@ defmodule Hologram.Controller do
         page_digest: PageDigestRegistry.lookup(result.page_module),
         requested_page: result.requested_page,
         self_echoes: result.self_echoes,
+        server_error: result.server_error,
         sub_receipt_adds: result.sub_receipt_adds,
         sub_receipt_drops: result.sub_receipt_drops
       })
@@ -917,6 +934,7 @@ defmodule Hologram.Controller do
         page_digest: PageDigestRegistry.lookup(result.page_module),
         requested_page: result.requested_page,
         self_echoes: result.self_echoes,
+        server_error: result.server_error,
         sub_receipt_adds: result.sub_receipt_adds,
         sub_receipt_drops: result.sub_receipt_drops,
         tree: result.tree
@@ -980,6 +998,7 @@ defmodule Hologram.Controller do
       page_module: page_module,
       requested_page: nil,
       self_echoes: self_echoes,
+      server_error: nil,
       server_struct: rendered_server_struct,
       sub_receipt_adds: sub_receipt_adds,
       sub_receipt_drops: sub_receipt_drops,
@@ -1093,6 +1112,30 @@ defmodule Hologram.Controller do
     {instance_id, client_claimed_sub_keys}
   end
 
+  # The text an exception is logged with. Reading it runs the app's code, the exception's message/1 and
+  # the Inspect implementations of the values in it, and what that throws must not take the place of the
+  # exception. The stacktrace is then printed without the arguments its frames can hold, since printing
+  # one can be what failed.
+  defp format_exception(kind, reason, stacktrace) do
+    Exception.format(kind, reason, stacktrace)
+  catch
+    _kind, _reason ->
+      stacktrace_without_args =
+        Enum.map(stacktrace, fn
+          {module, fun, args, location} when is_list(args) ->
+            {module, fun, length(args), location}
+
+          {fun, args, location} when is_list(args) ->
+            {fun, length(args), location}
+
+          frame ->
+            frame
+        end)
+
+      "** (#{kind}) the message can't be read\n" <>
+        Exception.format_stacktrace(stacktrace_without_args)
+  end
+
   defp get_csrf_token_from_header(conn) do
     case Plug.Conn.get_req_header(conn, "x-csrf-token") do
       [token] when is_binary(token) and token != "" -> {:ok, token}
@@ -1137,7 +1180,7 @@ defmodule Hologram.Controller do
       end
 
     Logger.error(
-      "#{message}:\n\n" <> Exception.format(kind, normalized_reason, stacktrace),
+      "#{message}:\n\n" <> format_exception(kind, normalized_reason, stacktrace),
       crash_reason: crash_reason
     )
   end
@@ -1180,7 +1223,7 @@ defmodule Hologram.Controller do
 
     if !server_error_exception?(exception) do
       :error
-      |> Exception.format(exception, stacktrace)
+      |> format_exception(exception, stacktrace)
       |> Logger.error(crash_reason: {exception, stacktrace})
     end
   end
@@ -1246,13 +1289,15 @@ defmodule Hologram.Controller do
   end
 
   # The fields describing a page that the first page's boot data and a navigation's payload share.
-  # Only an error page's carry the requested page.
+  # Only an error page's carry the requested page, and only those of one shown for an exception carry
+  # the server error.
   defp page_fields(%{
          chunk_digests: chunk_digests,
          mount_data: mount_data,
          page_digest: page_digest,
          requested_page: requested_page,
          self_echoes: self_echoes,
+         server_error: server_error,
          sub_receipt_adds: sub_receipt_adds,
          sub_receipt_drops: sub_receipt_drops
        }) do
@@ -1267,7 +1312,9 @@ defmodule Hologram.Controller do
       subReceiptDrops: serialize_to_fragment(sub_receipt_drops)
     }
 
-    put_requested_page(fields, requested_page)
+    fields
+    |> put_requested_page(requested_page)
+    |> put_server_error(server_error)
   end
 
   defp process_command_result(command_result, server_struct, default_target) do
@@ -1335,6 +1382,11 @@ defmodule Hologram.Controller do
   defp put_response(conn, server) do
     Plug.Conn.resp(conn, server.status, server.response_body || "")
   end
+
+  # The text of the exception an error page was rendered for.
+  defp put_server_error(fields, nil), do: fields
+
+  defp put_server_error(fields, lines), do: Map.put(fields, :serverError, lines)
 
   # What a page's middleware or init/3 answered, in the form the client can act on.
   #
@@ -1505,6 +1557,27 @@ defmodule Hologram.Controller do
     Plug.Exception.status(exception) in 500..599
   rescue
     _error -> false
+  end
+
+  # The exception's text, as the lines the client shows over the error page. Nil when the client shows
+  # no errors in the page, and always in production, whatever the settings say: an app can have the
+  # client's own errors shown there, and its visitors must not get the server's along with them. Nil
+  # also when the text can't be read, as when the exception's message/1 throws, since the error page is
+  # worth sending without it.
+  defp server_error_lines(
+         :error,
+         %WrapperError{kind: kind, reason: reason, stack: stacktrace},
+         _stacktrace
+       ) do
+    server_error_lines(kind, reason, stacktrace)
+  end
+
+  defp server_error_lines(kind, reason, stacktrace) do
+    if Hologram.env() in [:dev, :test] and Hologram.client_error_overlay?() do
+      Diagnostic.exception_to_lines(kind, reason, stacktrace)
+    end
+  catch
+    _kind, _reason -> nil
   end
 
   # A term travels as a nested JSON value rather than as a JSON string holding one: the client then

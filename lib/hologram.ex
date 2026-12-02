@@ -15,13 +15,18 @@ defmodule Hologram do
   browser console. Uncaught errors reach the console in every environment - this
   setting only decides whether they are also shown in the page.
 
+  In the `:dev` and `:test` environments it also decides whether an exception
+  raised on the server shows over the error page for the status 500, with its
+  message and stacktrace. Production never shows one, whatever this setting or
+  `:client_stacktraces` says.
+
   Setting it to `false` alongside enabled stacktraces leaves the report in the
   console without putting an error screen in front of the app's users. The two
   reach different people: console output is read by whoever opens the devtools,
   whereas the overlay is shown to everyone who hits the error.
 
-  The value is read at compile time, so changing it requires recompiling the
-  bundles.
+  The bundles get the value at compile time, so changing it requires recompiling
+  them. The server reads it whenever it shows an error page for an exception.
   """
   @spec client_error_overlay?() :: boolean
   def client_error_overlay? do

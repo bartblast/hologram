@@ -11,6 +11,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Commons.ETS
   alias Hologram.Component
   alias Hologram.LiveReload
+  alias Hologram.LiveReload.Diagnostic
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
   alias Hologram.Realtime.Receipt
@@ -108,6 +109,13 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module89
   alias Hologram.Test.Fixtures.Controller.Module9
   alias Hologram.Test.Fixtures.Controller.Module90
+  alias Hologram.Test.Fixtures.Controller.Module91
+  alias Hologram.Test.Fixtures.Controller.Module92
+  alias Hologram.Test.Fixtures.Controller.Module93
+  alias Hologram.Test.Fixtures.Controller.Module94
+  alias Hologram.Test.Fixtures.Controller.Module95
+  alias Hologram.Test.Fixtures.Controller.Module96
+  alias Hologram.Test.Fixtures.Controller.Module97
   alias Plug.Conn.WrapperError
 
   @page_modules Reflection.list_pages()
@@ -399,6 +407,44 @@ defmodule Hologram.ControllerTest do
     @impl Page
     def template do
       ~HOLO"ErrorPage12"
+    end
+  end
+
+  # Raises an exception whose message can't be read.
+  defmodule ErrorPage13 do
+    use Hologram.ErrorPage
+
+    status :any
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def init(_params, _component, _server) do
+      raise %Module93{}
+    end
+
+    @impl Page
+    def template do
+      ~HOLO"ErrorPage13"
+    end
+  end
+
+  # Raises through a stack frame holding an argument that can't be inspected.
+  defmodule ErrorPage14 do
+    use Hologram.ErrorPage
+
+    status :any
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def init(_params, _component, _server) do
+      :erlang.raise(:error, :function_clause, [{Module97, :my_fun, [%Module97{}], []}])
+    end
+
+    @impl Page
+    def template do
+      ~HOLO"ErrorPage14"
     end
   end
 
@@ -702,6 +748,14 @@ defmodule Hologram.ControllerTest do
     Jason.decode!(serialized)
   end
 
+  # The exception's text the way it reads in a decoded response.
+  defp server_error(kind, reason, stacktrace) do
+    kind
+    |> Diagnostic.exception_to_lines(reason, stacktrace)
+    |> Jason.encode!()
+    |> Jason.decode!()
+  end
+
   # Registers the pages whose renders raise, and error pages for the statuses 404 and 500.
   defp setup_exception_pages(_context) do
     error_pages = [
@@ -712,7 +766,9 @@ defmodule Hologram.ControllerTest do
       ErrorPage9,
       ErrorPage10,
       ErrorPage11,
-      ErrorPage12
+      ErrorPage12,
+      ErrorPage13,
+      ErrorPage14
     ]
 
     Enum.each(error_pages, fn error_page ->
@@ -982,6 +1038,7 @@ defmodule Hologram.ControllerTest do
         page_digest: "abcdef1234567890",
         requested_page: nil,
         self_echoes: [%Component.Action{name: :refresh, params: %{}, target: "page"}],
+        server_error: nil,
         sub_receipt_adds: [{:room, "page", "token"}],
         sub_receipt_drops: [{:lobby, "page"}]
       }
@@ -1027,6 +1084,16 @@ defmodule Hologram.ControllerTest do
       assert Jason.encode!(boot_data.requestedPage) == Jason.encode!(payload.requestedPage)
     end
 
+    test "carries the text of the exception an error page is shown for as a navigation's payload does",
+         %{fields: fields} do
+      lines = [[%{tone: :banner, text: "** (RuntimeError) my message"}]]
+      error_page_fields = %{fields | server_error: lines}
+
+      assert build_boot_data(error_page_fields).serverError == lines
+
+      assert build_page_data_payload(Map.put(error_page_fields, :tree, [])).serverError == lines
+    end
+
     test "builds the page fields as a navigation's payload does", %{fields: fields} do
       boot_data = build_boot_data(fields)
       payload = build_page_data_payload(Map.put(fields, :tree, []))
@@ -1067,6 +1134,7 @@ defmodule Hologram.ControllerTest do
         page_digest: "abcdef1234567890",
         requested_page: nil,
         self_echoes: [%Component.Action{name: :refresh, params: %{}, target: "page"}],
+        server_error: nil,
         sub_receipt_adds: [{:room, "page", "token"}],
         sub_receipt_drops: [{:lobby, "page"}],
         tree: [{:element, "div", [{"$key", [text: "a1b2c3:0"]}], [{:text, "abc"}]}]
@@ -3798,6 +3866,22 @@ defmodule Hologram.ControllerTest do
       refute Map.has_key?(boot_data, "requestedPage")
     end
 
+    test "carries no exception's text in the boot data of an error page shown for a response" do
+      conn = request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
+
+      assert %{"requestedPage" => _requested_page} = boot_data = boot_data(conn.resp_body)
+      refute Map.has_key?(boot_data, "serverError")
+    end
+
+    test "carries no exception's text in the boot data of a page that is not an error page" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module5, :dummy_module_5_digest)
+
+      conn = request_page(Module5, "/hologram-test-fixtures-controller-module5")
+
+      assert %{"pageModule" => _page_module} = boot_data = boot_data(conn.resp_body)
+      refute Map.has_key?(boot_data, "serverError")
+    end
+
     test "in dev, tells live reload the tab rendered the error page" do
       put_hologram_env("dev")
       start_live_reload()
@@ -4187,6 +4271,161 @@ defmodule Hologram.ControllerTest do
              }
     end
 
+    test "carries the exception's text in the boot data" do
+      %WrapperError{reason: reason, stack: stacktrace} =
+        assert_raise WrapperError, fn ->
+          request_page(Module72, "/hologram-test-fixtures-controller-module72")
+        end
+
+      assert_received {_ref, {500, _headers, body}}
+      server_error = boot_data(body)["serverError"]
+
+      assert hd(server_error) == [
+               %{"tone" => "banner", "text" => "** (RuntimeError) expected template error"}
+             ]
+
+      assert server_error == server_error(:error, reason, stacktrace)
+    end
+
+    test "carries the text of the original exception when the one raised wraps it already" do
+      {_log, %WrapperError{reason: reason, stack: stacktrace}} =
+        capture_exception_log(fn ->
+          request_page(Module84, "/hologram-test-fixtures-controller-module84")
+        end)
+
+      assert_received {_ref, {500, _headers, body}}
+      server_error = boot_data(body)["serverError"]
+
+      assert hd(server_error) == [
+               %{
+                 "tone" => "banner",
+                 "text" =>
+                   "** (Hologram.Test.Fixtures.Controller.Module79) expected not found error"
+               }
+             ]
+
+      assert server_error == server_error(:error, reason, stacktrace)
+    end
+
+    test "carries the text of a throw in the boot data" do
+      catch_throw(request_page(Module77, "/hologram-test-fixtures-controller-module77"))
+
+      assert_received {_ref, {500, _headers, body}}
+
+      assert [[banner], [_frame_segment | _frame_segments] | _frames] =
+               boot_data(body)["serverError"]
+
+      assert banner == %{"tone" => "banner", "text" => "** (throw) :expected_throw"}
+    end
+
+    test "carries the text of an exit in the boot data" do
+      catch_exit(request_page(Module78, "/hologram-test-fixtures-controller-module78"))
+
+      assert_received {_ref, {500, _headers, body}}
+
+      assert [[banner], [_frame_segment | _frame_segments] | _frames] =
+               boot_data(body)["serverError"]
+
+      assert banner == %{"tone" => "banner", "text" => "** (exit) :expected_exit"}
+    end
+
+    test "carries the text of an exception whose message holds a closing script tag" do
+      assert_raise WrapperError, fn ->
+        request_page(Module91, "/hologram-test-fixtures-controller-module91")
+      end
+
+      assert_received {_ref, {500, _headers, body}}
+
+      assert [first_line | _frames] = boot_data(body)["serverError"]
+
+      assert first_line == [
+               %{
+                 "tone" => "banner",
+                 "text" => "** (RuntimeError) expected </script><script>alert(1)</script> error"
+               }
+             ]
+    end
+
+    test "carries the text of an exception whose message isn't valid UTF-8" do
+      assert_raise WrapperError, fn ->
+        request_page(Module92, "/hologram-test-fixtures-controller-module92")
+      end
+
+      assert_received {_ref, {500, _headers, body}}
+
+      assert [first_line | _frames] = boot_data(body)["serverError"]
+
+      assert first_line == [
+               %{"tone" => "banner", "text" => "** (RuntimeError) expected invalid � error"}
+             ]
+    end
+
+    test "shows the error page without the exception's text when the text can't be read" do
+      # Not assert_raise, which reads the message itself.
+      error = catch_error(request_page(Module94, "/hologram-test-fixtures-controller-module94"))
+
+      assert %WrapperError{reason: %Module93{}} = error
+
+      assert_received {_ref, {500, _headers, body}}
+      page_data = boot_data(body)
+
+      assert page_data["pageModule"] == serialized_term(ErrorPage7)
+      refute Map.has_key?(page_data, "serverError")
+    end
+
+    test "carries no exception's text when the client shows no errors in the page" do
+      on_exit(fn -> Application.delete_env(:hologram, :client_error_overlay) end)
+      Application.put_env(:hologram, :client_error_overlay, false)
+
+      assert_raise WrapperError, fn ->
+        request_page(Module72, "/hologram-test-fixtures-controller-module72")
+      end
+
+      assert_received {_ref, {500, _headers, body}}
+      page_data = boot_data(body)
+
+      refute Map.has_key?(page_data, "serverError")
+      refute body =~ "expected template error"
+    end
+
+    test "carries no exception's text in production, even when the client shows errors in the page" do
+      on_exit(fn -> Application.delete_env(:hologram, :client_error_overlay) end)
+      Application.put_env(:hologram, :client_error_overlay, true)
+      put_hologram_env("prod")
+
+      assert_raise WrapperError, fn ->
+        request_page(Module72, "/hologram-test-fixtures-controller-module72")
+      end
+
+      assert_received {_ref, {500, _headers, body}}
+      page_data = boot_data(body)
+
+      refute Map.has_key?(page_data, "serverError")
+      refute body =~ "expected template error"
+    end
+
+    test "keeps the exception's text out of the error page's params, state and markup" do
+      assert_raise WrapperError, fn ->
+        request_page(Module72, "/hologram-test-fixtures-controller-module72")
+      end
+
+      assert_received {_ref, {500, _headers, body}}
+      page_data = boot_data(body)
+
+      assert page_data["pageParams"] == serialized_term(%{status: 500})
+
+      component_registry =
+        page_data["componentRegistry"]
+        |> Jason.encode!()
+        |> Deserializer.deserialize()
+
+      assert component_registry["page"].struct.state == %{}
+      refute inspect(component_registry) =~ "expected template error"
+
+      [_head, markup] = String.split(body, "<body>")
+      refute markup =~ "expected template error"
+    end
+
     test "gives the error page's run nothing the failed run put on the server struct" do
       assert_raise WrapperError, fn ->
         request_page(Module81, "/hologram-test-fixtures-controller-module81", %{
@@ -4397,6 +4636,62 @@ defmodule Hologram.ControllerTest do
              )
 
       assert log =~ "\n{%RuntimeError{message: \"expected lookup error\"}, [{"
+      refute_received {:plug_conn, :sent}
+    end
+
+    test "logs an exception whose message can't be read, then raises it again" do
+      # Not assert_raise, which reads the message itself.
+      {error, log} =
+        with_log(@exception_log_opts, fn ->
+          catch_error(request_page(Module96, "/hologram-test-fixtures-controller-module96"))
+        end)
+
+      assert %WrapperError{reason: %Module95{} = reason, stack: stacktrace} = error
+
+      assert log ==
+               "error: ** (error) the message can't be read\n" <>
+                 Exception.format_stacktrace(stacktrace) <>
+                 "\n#{inspect({reason, stacktrace})}\n"
+
+      assert_received {_ref, {500, _headers, _body}}
+    end
+
+    test "logs an error page's exception whose message can't be read, and raises the original one" do
+      stub_page_module_resolver([], %{500 => ErrorPage13})
+
+      log =
+        capture_log(@exception_log_opts, fn ->
+          assert_error RuntimeError, "expected template error", fn ->
+            request_page(Module72, "/hologram-test-fixtures-controller-module72")
+          end
+        end)
+
+      assert String.starts_with?(
+               log,
+               "error: Hologram.ControllerTest.ErrorPage13 raised while rendering the error page for an exception:\n\n** (error) the message can't be read\n"
+             )
+
+      refute log =~ "Looking up the error page"
+      refute_received {:plug_conn, :sent}
+    end
+
+    test "logs an error page's exception whose stack frame holds an argument that can't be inspected" do
+      stub_page_module_resolver([], %{500 => ErrorPage14})
+
+      # Without the crash reason, since format_log/4 would inspect the argument.
+      log =
+        capture_log([colors: [enabled: false], format: "$message"], fn ->
+          assert_error RuntimeError, "expected template error", fn ->
+            request_page(Module72, "/hologram-test-fixtures-controller-module72")
+          end
+        end)
+
+      assert String.starts_with?(
+               log,
+               "Hologram.ControllerTest.ErrorPage14 raised while rendering the error page for an exception:\n\n** (error) the message can't be read\n"
+             )
+
+      assert log =~ "Hologram.Test.Fixtures.Controller.Module97.my_fun/1"
       refute_received {:plug_conn, :sent}
     end
 
@@ -5944,6 +6239,27 @@ defmodule Hologram.ControllerTest do
       refute Map.has_key?(response, "requestedPage")
     end
 
+    test "carries no exception's text for an error page shown for a response" do
+      conn =
+        request_page_data(
+          Module63,
+          "/hologram/page/Hologram.Test.Fixtures.Controller.Module63?status=404"
+        )
+
+      assert %{"requestedPage" => _requested_page} = response = Jason.decode!(conn.resp_body)
+      refute Map.has_key?(response, "serverError")
+    end
+
+    test "carries no exception's text for a page that is not an error page" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      conn =
+        request_page_data(Module4, "/hologram/page/Hologram.Test.Fixtures.Controller.Module4")
+
+      assert %{"type" => "page"} = response = Jason.decode!(conn.resp_body)
+      refute Map.has_key?(response, "serverError")
+    end
+
     test "describes the error page for an error status set along with a redirect's location" do
       conn =
         "/hologram/page/Hologram.Test.Fixtures.Controller.Module66"
@@ -6170,6 +6486,166 @@ defmodule Hologram.ControllerTest do
              }
     end
 
+    test "carries the exception's text in the payload" do
+      %WrapperError{reason: reason, stack: stacktrace} =
+        assert_raise WrapperError, fn ->
+          request_page_data(Module72, "/hologram/page/Hologram.Test.Fixtures.Controller.Module72")
+        end
+
+      assert_received {_ref, {500, _headers, body}}
+      server_error = Jason.decode!(body)["serverError"]
+
+      assert hd(server_error) == [
+               %{"tone" => "banner", "text" => "** (RuntimeError) expected template error"}
+             ]
+
+      assert server_error == server_error(:error, reason, stacktrace)
+    end
+
+    test "carries the text of the original exception when the one raised wraps it already" do
+      {_log, %WrapperError{reason: reason, stack: stacktrace}} =
+        capture_exception_log(fn ->
+          request_page_data(Module84, "/hologram/page/Hologram.Test.Fixtures.Controller.Module84")
+        end)
+
+      assert_received {_ref, {500, _headers, body}}
+      server_error = Jason.decode!(body)["serverError"]
+
+      assert hd(server_error) == [
+               %{
+                 "tone" => "banner",
+                 "text" =>
+                   "** (Hologram.Test.Fixtures.Controller.Module79) expected not found error"
+               }
+             ]
+
+      assert server_error == server_error(:error, reason, stacktrace)
+    end
+
+    test "carries the text of a throw in the payload" do
+      catch_throw(
+        request_page_data(Module77, "/hologram/page/Hologram.Test.Fixtures.Controller.Module77")
+      )
+
+      assert_received {_ref, {500, _headers, body}}
+
+      assert [[banner], [_frame_segment | _frame_segments] | _frames] =
+               Jason.decode!(body)["serverError"]
+
+      assert banner == %{"tone" => "banner", "text" => "** (throw) :expected_throw"}
+    end
+
+    test "carries the text of an exit in the payload" do
+      catch_exit(
+        request_page_data(Module78, "/hologram/page/Hologram.Test.Fixtures.Controller.Module78")
+      )
+
+      assert_received {_ref, {500, _headers, body}}
+
+      assert [[banner], [_frame_segment | _frame_segments] | _frames] =
+               Jason.decode!(body)["serverError"]
+
+      assert banner == %{"tone" => "banner", "text" => "** (exit) :expected_exit"}
+    end
+
+    test "carries the text of an exception whose message holds a closing script tag" do
+      assert_raise WrapperError, fn ->
+        request_page_data(Module91, "/hologram/page/Hologram.Test.Fixtures.Controller.Module91")
+      end
+
+      assert_received {_ref, {500, _headers, body}}
+
+      assert [first_line | _frames] = Jason.decode!(body)["serverError"]
+
+      assert first_line == [
+               %{
+                 "tone" => "banner",
+                 "text" => "** (RuntimeError) expected </script><script>alert(1)</script> error"
+               }
+             ]
+    end
+
+    test "carries the text of an exception whose message isn't valid UTF-8" do
+      assert_raise WrapperError, fn ->
+        request_page_data(Module92, "/hologram/page/Hologram.Test.Fixtures.Controller.Module92")
+      end
+
+      assert_received {_ref, {500, _headers, body}}
+
+      assert [first_line | _frames] = Jason.decode!(body)["serverError"]
+
+      assert first_line == [
+               %{"tone" => "banner", "text" => "** (RuntimeError) expected invalid � error"}
+             ]
+    end
+
+    test "shows the error page without the exception's text when the text can't be read" do
+      # Not assert_raise, which reads the message itself.
+      error =
+        catch_error(
+          request_page_data(Module94, "/hologram/page/Hologram.Test.Fixtures.Controller.Module94")
+        )
+
+      assert %WrapperError{reason: %Module93{}} = error
+
+      assert_received {_ref, {500, _headers, body}}
+      page_data = Jason.decode!(body)
+
+      assert page_data["pageModule"] == serialized_term(ErrorPage7)
+      refute Map.has_key?(page_data, "serverError")
+    end
+
+    test "carries no exception's text when the client shows no errors in the page" do
+      on_exit(fn -> Application.delete_env(:hologram, :client_error_overlay) end)
+      Application.put_env(:hologram, :client_error_overlay, false)
+
+      assert_raise WrapperError, fn ->
+        request_page_data(Module72, "/hologram/page/Hologram.Test.Fixtures.Controller.Module72")
+      end
+
+      assert_received {_ref, {500, _headers, body}}
+      page_data = Jason.decode!(body)
+
+      refute Map.has_key?(page_data, "serverError")
+      refute body =~ "expected template error"
+    end
+
+    test "carries no exception's text in production, even when the client shows errors in the page" do
+      on_exit(fn -> Application.delete_env(:hologram, :client_error_overlay) end)
+      Application.put_env(:hologram, :client_error_overlay, true)
+      put_hologram_env("prod")
+
+      assert_raise WrapperError, fn ->
+        request_page_data(Module72, "/hologram/page/Hologram.Test.Fixtures.Controller.Module72")
+      end
+
+      assert_received {_ref, {500, _headers, body}}
+      page_data = Jason.decode!(body)
+
+      refute Map.has_key?(page_data, "serverError")
+      refute body =~ "expected template error"
+    end
+
+    test "keeps the exception's text out of the error page's params, state and markup" do
+      assert_raise WrapperError, fn ->
+        request_page_data(Module72, "/hologram/page/Hologram.Test.Fixtures.Controller.Module72")
+      end
+
+      assert_received {_ref, {500, _headers, body}}
+      page_data = Jason.decode!(body)
+
+      assert page_data["pageParams"] == serialized_term(%{status: 500})
+
+      component_registry =
+        page_data["componentRegistry"]
+        |> Jason.encode!()
+        |> Deserializer.deserialize()
+
+      assert component_registry["page"].struct.state == %{}
+      refute inspect(component_registry) =~ "expected template error"
+      refute inspect(page_data["tree"]) =~ "expected template error"
+    end
+
     test "gives the error page's run nothing the failed run put on the server struct" do
       assert_raise WrapperError, fn ->
         request_page_data(
@@ -6375,6 +6851,50 @@ defmodule Hologram.ControllerTest do
       assert log =~
                "\n{%ArgumentError{message: \"term contains a function that is not a named function capture\"}, [{"
 
+      refute_received {:plug_conn, :sent}
+    end
+
+    test "logs an exception whose message can't be read, then raises it again" do
+      # Not assert_raise, which reads the message itself.
+      {error, log} =
+        with_log(@exception_log_opts, fn ->
+          catch_error(
+            request_page_data(
+              Module96,
+              "/hologram/page/Hologram.Test.Fixtures.Controller.Module96"
+            )
+          )
+        end)
+
+      assert %WrapperError{reason: %Module95{} = reason, stack: stacktrace} = error
+
+      assert log ==
+               "error: ** (error) the message can't be read\n" <>
+                 Exception.format_stacktrace(stacktrace) <>
+                 "\n#{inspect({reason, stacktrace})}\n"
+
+      assert_received {_ref, {500, _headers, _body}}
+    end
+
+    test "logs an error page's exception whose message can't be read, and raises the original one" do
+      stub_page_module_resolver([], %{500 => ErrorPage13})
+
+      log =
+        capture_log(@exception_log_opts, fn ->
+          assert_error RuntimeError, "expected template error", fn ->
+            request_page_data(
+              Module72,
+              "/hologram/page/Hologram.Test.Fixtures.Controller.Module72"
+            )
+          end
+        end)
+
+      assert String.starts_with?(
+               log,
+               "error: Hologram.ControllerTest.ErrorPage13 raised while rendering the error page for an exception:\n\n** (error) the message can't be read\n"
+             )
+
+      refute log =~ "Looking up the error page"
       refute_received {:plug_conn, :sent}
     end
 
