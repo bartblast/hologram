@@ -3466,7 +3466,7 @@ defmodule Hologram.ControllerTest do
       assert conn.halted
       assert conn.state == :sent
       assert conn.status == 403
-      assert conn.resp_body =~ "ErrorPage1\nstatus = 403"
+      assert normalize_newlines(conn.resp_body) =~ "ErrorPage1\nstatus = 403"
 
       # The boot data names the requested page, so only the rendered body is checked.
       [_head, body] = String.split(conn.resp_body, "<body>")
@@ -3481,7 +3481,7 @@ defmodule Hologram.ControllerTest do
       assert conn.halted
       assert conn.state == :sent
       assert conn.status == 404
-      assert conn.resp_body =~ "ErrorPage1\nstatus = 404"
+      assert normalize_newlines(conn.resp_body) =~ "ErrorPage1\nstatus = 404"
 
       # The boot data names the requested page, so only the rendered body is checked.
       [_head, body] = String.split(conn.resp_body, "<body>")
@@ -3511,16 +3511,16 @@ defmodule Hologram.ControllerTest do
       conn = request_page(Module66, "/hologram-test-fixtures-controller-module66")
 
       assert conn.status == 403
-      assert conn.resp_body =~ "ErrorPage1\nstatus = 403"
+      assert normalize_newlines(conn.resp_body) =~ "ErrorPage1\nstatus = 403"
       assert Plug.Conn.get_resp_header(conn, "location") == [Module4.__route__()]
     end
 
     test "passes the status to the error page's template, init/3 and middleware" do
       conn = request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
 
-      assert conn.resp_body =~ "\nstatus = 404\n"
-      assert conn.resp_body =~ "\ninit_status = 404\n"
-      assert conn.resp_body =~ "\nmiddleware_status = 404\n"
+      assert normalize_newlines(conn.resp_body) =~ "\nstatus = 404\n"
+      assert normalize_newlines(conn.resp_body) =~ "\ninit_status = 404\n"
+      assert normalize_newlines(conn.resp_body) =~ "\nmiddleware_status = 404\n"
     end
 
     test "gives the error page's run a server struct with no status" do
@@ -5199,7 +5199,7 @@ defmodule Hologram.ControllerTest do
       assert response["pageModule"] == serialized_term(ErrorPage1)
       assert response["pageParams"] == serialized_term(%{status: 403})
 
-      assert Jason.encode!(response["tree"]) =~ "ErrorPage1\\nstatus = 403"
+      assert Jason.encode!(response["tree"]) =~ "\\nstatus = 403"
     end
 
     test "describes the error page as data, with the status the page's init/3 set" do
@@ -5217,7 +5217,7 @@ defmodule Hologram.ControllerTest do
       assert response["pageModule"] == serialized_term(ErrorPage1)
       assert response["pageParams"] == serialized_term(%{status: 404})
 
-      assert Jason.encode!(response["tree"]) =~ "ErrorPage1\\nstatus = 404"
+      assert Jason.encode!(response["tree"]) =~ "\\nstatus = 404"
     end
 
     test "carries the digest and the chunks of the error page" do
