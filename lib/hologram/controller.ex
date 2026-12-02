@@ -521,7 +521,6 @@ defmodule Hologram.Controller do
   # Public for tests so they can drive a page render with a known instance_id
   # without going through the auto-generating `handle_initial_page_request/2`.
   @doc false
-  # sobelow_skip ["XSS.HTML"]
   @spec handle_page_request(Plug.Conn.t(), module, map, [{any, String.t()}], keyword) ::
           Plug.Conn.t()
   def handle_page_request(
@@ -531,55 +530,14 @@ defmodule Hologram.Controller do
         client_claimed_sub_keys,
         renderer_opts
       ) do
-    case run_page_lifecycle(
-           initial_conn,
-           page_module,
-           params,
-           client_claimed_sub_keys,
-           renderer_opts
-         ) do
-      {:terminal, conn, server_struct} ->
-        conn
-        |> send_response(server_struct)
-        |> Plug.Conn.halt()
-
-      {:rendered, conn, result} ->
-        boot_data =
-          build_boot_data(%{
-            chunk_digests: result.chunk_digests,
-            csrf_token: renderer_opts[:csrf_token],
-            identity_tag: Session.identity_tag(conn),
-            instance_id: renderer_opts[:instance_id],
-            mount_data: result.mount_data,
-            page_digest: PageDigestRegistry.lookup(result.page_module),
-            requested_page: result.requested_page,
-            self_echoes: result.self_echoes,
-            sub_receipt_adds: result.sub_receipt_adds,
-            sub_receipt_drops: result.sub_receipt_drops
-          })
-
-        csp_nonce = renderer_opts[:csp_nonce]
-
-        fills = %{
-          "boot_data" => Renderer.boot_data_element(boot_data, csp_nonce),
-          "chunk_script_tags" =>
-            Renderer.chunk_script_tags(result.chunk_digests, chunk_csp_nonce(renderer_opts))
-        }
-
-        # Printed here rather than by the renderer, since only now is every value the markers are
-        # filled with known.
-        final_html =
-          Renderer.print_dom(result.tree,
-            csp_nonce: csp_nonce,
-            csp_nonced_elements: renderer_opts[:csp_nonced_elements],
-            fills: fills
-          )
-
-        conn
-        |> maybe_put_content_security_policy(renderer_opts[:csp_directives], csp_nonce)
-        |> Controller.html(final_html)
-        |> Plug.Conn.halt()
-    end
+    answer_page_request(
+      initial_conn,
+      page_module,
+      params,
+      client_claimed_sub_keys,
+      renderer_opts,
+      &build_initial_page_response(&1, renderer_opts)
+    )
   end
 
   @doc """
@@ -661,38 +619,14 @@ defmodule Hologram.Controller do
 
     renderer_opts = [initial_page?: false, instance_id: instance_id]
 
-    case run_page_lifecycle(
-           conn,
-           page_module,
-           params,
-           client_claimed_sub_keys,
-           renderer_opts
-         ) do
-      {:terminal, lifecycle_conn, server_struct} ->
-        lifecycle_conn
-        |> send_terminal_page_data(server_struct)
-        |> Plug.Conn.halt()
-
-      {:rendered, lifecycle_conn, result} ->
-        # The values a first page carries in its boot data block travel as payload fields here.
-        # Nothing is interpolated into the tree: this path renders no block to interpolate, and the
-        # client reads the state from the payload before it patches.
-        payload =
-          build_page_data_payload(%{
-            chunk_digests: result.chunk_digests,
-            mount_data: result.mount_data,
-            page_digest: PageDigestRegistry.lookup(result.page_module),
-            requested_page: result.requested_page,
-            self_echoes: result.self_echoes,
-            sub_receipt_adds: result.sub_receipt_adds,
-            sub_receipt_drops: result.sub_receipt_drops,
-            tree: result.tree
-          })
-
-        lifecycle_conn
-        |> send_page_data(payload)
-        |> Plug.Conn.halt()
-    end
+    answer_page_request(
+      conn,
+      page_module,
+      params,
+      client_claimed_sub_keys,
+      renderer_opts,
+      &build_subsequent_page_response/1
+    )
   end
 
   @doc """
@@ -701,11 +635,11 @@ defmodule Hologram.Controller do
 
   Leaves the connection's headers as they are.
   """
-  # Body comes from put_response_body/2 (developer-set) - content safety is the caller's.
-  # sobelow_skip ["XSS.SendResp"]
   @spec send_response(Plug.Conn.t(), Server.t()) :: Plug.Conn.t()
   def send_response(conn, server) do
-    Plug.Conn.send_resp(conn, server.status, server.response_body || "")
+    conn
+    |> put_response(server)
+    |> Plug.Conn.send_resp()
   end
 
   @doc false
@@ -724,6 +658,61 @@ defmodule Hologram.Controller do
       end
     end)
     |> Enum.unzip()
+  end
+
+  # Answers a page request, whichever form the page is asked for in, markup or data: build_response
+  # turns what the run ended with, a rendered page or a terminal response, into the response of that
+  # form. The response is built first and sent last, in one place.
+  defp answer_page_request(
+         initial_conn,
+         page_module,
+         params,
+         client_claimed_sub_keys,
+         renderer_opts,
+         build_response
+       ) do
+    maybe_await_page_bundle(page_module)
+
+    conn = Session.init(initial_conn)
+
+    server_struct = %{
+      Server.from(conn)
+      | cid: "page",
+        instance_id: renderer_opts[:instance_id],
+        params: params
+    }
+
+    outcome =
+      run_page_lifecycle(
+        conn,
+        page_module,
+        server_struct,
+        client_claimed_sub_keys,
+        renderer_opts,
+        build_response
+      )
+
+    built_conn =
+      case outcome do
+        {:built, built_conn} ->
+          built_conn
+
+        {:error_page, error_page, terminal_server_struct} ->
+          conn
+          |> run_error_page_lifecycle(
+            error_page,
+            page_module,
+            server_struct,
+            terminal_server_struct,
+            client_claimed_sub_keys,
+            renderer_opts
+          )
+          |> build_response.()
+      end
+
+    built_conn
+    |> Plug.Conn.send_resp()
+    |> Plug.Conn.halt()
   end
 
   defp apply_subscription_deltas(%Server{__meta__: %{subscription_ops: ops}}) when ops == %{},
@@ -774,10 +763,77 @@ defmodule Hologram.Controller do
     Enum.filter(opts, fn {_key, value} -> value != nil end)
   end
 
+  # The response to a first page load: the page's markup, or the terminal response as it stands.
+  defp build_initial_page_response({:rendered, conn, result}, renderer_opts) do
+    boot_data =
+      build_boot_data(%{
+        chunk_digests: result.chunk_digests,
+        csrf_token: renderer_opts[:csrf_token],
+        identity_tag: Session.identity_tag(conn),
+        instance_id: renderer_opts[:instance_id],
+        mount_data: result.mount_data,
+        page_digest: PageDigestRegistry.lookup(result.page_module),
+        requested_page: result.requested_page,
+        self_echoes: result.self_echoes,
+        sub_receipt_adds: result.sub_receipt_adds,
+        sub_receipt_drops: result.sub_receipt_drops
+      })
+
+    csp_nonce = renderer_opts[:csp_nonce]
+
+    fills = %{
+      "boot_data" => Renderer.boot_data_element(boot_data, csp_nonce),
+      "chunk_script_tags" =>
+        Renderer.chunk_script_tags(result.chunk_digests, chunk_csp_nonce(renderer_opts))
+    }
+
+    # Printed here rather than by the renderer, since only now is every value the markers are
+    # filled with known.
+    final_html =
+      Renderer.print_dom(result.tree,
+        csp_nonce: csp_nonce,
+        csp_nonced_elements: renderer_opts[:csp_nonced_elements],
+        fills: fills
+      )
+
+    conn
+    |> maybe_put_content_security_policy(renderer_opts[:csp_directives], csp_nonce)
+    |> put_html(final_html)
+  end
+
+  defp build_initial_page_response({:terminal, conn, server_struct}, _renderer_opts) do
+    put_response(conn, server_struct)
+  end
+
   defp build_receipts(add_keys, server) do
     Enum.map(add_keys, fn {channel, cid} ->
       {channel, cid, Receipt.issue(channel, cid, server.instance_id, server.user_id)}
     end)
+  end
+
+  # The response to a navigation: the page described as data, or what the terminal response comes to
+  # for the client.
+  defp build_subsequent_page_response({:rendered, conn, result}) do
+    # The values a first page carries in its boot data block travel as payload fields here.
+    # Nothing is interpolated into the tree: this path renders no block to interpolate, and the
+    # client reads the state from the payload before it patches.
+    payload =
+      build_page_data_payload(%{
+        chunk_digests: result.chunk_digests,
+        mount_data: result.mount_data,
+        page_digest: PageDigestRegistry.lookup(result.page_module),
+        requested_page: result.requested_page,
+        self_echoes: result.self_echoes,
+        sub_receipt_adds: result.sub_receipt_adds,
+        sub_receipt_drops: result.sub_receipt_drops,
+        tree: result.tree
+      })
+
+    put_page_data(conn, payload)
+  end
+
+  defp build_subsequent_page_response({:terminal, conn, server_struct}) do
+    put_terminal_page_data(conn, server_struct)
   end
 
   # The chunk tags are script elements, so they carry the nonce only when scripts are stamped.
@@ -845,35 +901,20 @@ defmodule Hologram.Controller do
   end
 
   # A page request answered by its middleware or by the page's init/3 before anything was rendered.
-  # An error response without a body gets the error page for its status, when the app has one. Any
-  # other response is sent as it stands: the broadcasts queued up to then are still sent and the
-  # decorations accumulated up to then are still applied, while the subscriptions queued by then are
-  # dropped, since the page never mounts.
-  defp end_page_lifecycle(
-         conn,
-         page_module,
-         server_struct,
-         terminal_server_struct,
-         client_claimed_sub_keys,
-         renderer_opts
-       ) do
+  # An error response without a body gets the error page for its status, when the app has one, which
+  # is left to the caller to run. Any other response is built as it stands: the broadcasts queued up
+  # to then are still sent and the decorations accumulated up to then are still applied, while the
+  # subscriptions queued by then are dropped, since the page never mounts.
+  defp end_page_lifecycle(conn, server_struct, terminal_server_struct, build_response) do
     if error_page = await_error_page(terminal_server_struct) do
-      run_error_page_lifecycle(
-        conn,
-        error_page,
-        page_module,
-        server_struct,
-        terminal_server_struct,
-        client_claimed_sub_keys,
-        renderer_opts
-      )
+      {:error_page, error_page, terminal_server_struct}
     else
       Realtime.maybe_announce_identity_change(server_struct, terminal_server_struct)
 
       flushed_server_struct = Realtime.flush_terminal_broadcasts(terminal_server_struct)
+      decorated_conn = decorate_conn(conn, server_struct, flushed_server_struct)
 
-      {:terminal, decorate_conn(conn, server_struct, flushed_server_struct),
-       flushed_server_struct}
+      {:built, build_response.({:terminal, decorated_conn, flushed_server_struct})}
     end
   end
 
@@ -1113,12 +1154,42 @@ defmodule Hologram.Controller do
     end
   end
 
+  # Keeps a content type a plug ahead of Hologram left on the connection.
+  defp put_html(conn, html) do
+    typed_conn =
+      case Plug.Conn.get_resp_header(conn, "content-type") do
+        [] -> Plug.Conn.put_resp_content_type(conn, "text/html")
+        _content_type -> conn
+      end
+
+    Plug.Conn.resp(typed_conn, conn.status || 200, html)
+  end
+
   # Tells the client which identity this response leaves behind (see Session.identity_tag/1), so it
   # can tell when the user changed and stop restoring the pages it saved for the previous one.
   # Read after the session ops and the user id are applied, so it names the identity the browser
   # holds once it has the response.
   defp put_identity_tag_header(conn) do
     Plug.Conn.put_resp_header(conn, "hologram-identity-tag", Session.identity_tag(conn))
+  end
+
+  # Sets the payload as the JSON body through Jason, whatever JSON library the app's Phoenix is
+  # configured with: the serialized terms the payload nests are fragments only Jason can write.
+  defp put_json(conn, payload) do
+    body = Jason.encode_to_iodata!(payload)
+
+    conn
+    |> Plug.Conn.put_resp_content_type("application/json")
+    |> Plug.Conn.resp(conn.status || 200, body)
+  end
+
+  # Marks a response as carrying page data, so the client can tell one from a response a page's
+  # middleware or init/3 wrote itself. Status alone cannot: either is free to answer 200 with a body
+  # of its own, which is a page's answer rather than a page.
+  defp put_page_data(conn, payload) do
+    conn
+    |> Plug.Conn.put_resp_header("hologram-page-data", "true")
+    |> put_json(payload)
   end
 
   # The page that was asked for when an error page was rendered in its place.
@@ -1129,6 +1200,42 @@ defmodule Hologram.Controller do
       pageModule: serialize_to_fragment(module),
       pageParams: serialize_to_fragment(params)
     })
+  end
+
+  # The body comes from put_response_body/2 (developer-set) - content safety is the caller's.
+  defp put_response(conn, server) do
+    Plug.Conn.resp(conn, server.status, server.response_body || "")
+  end
+
+  # What a page's middleware or init/3 answered, in the form the client can act on.
+  #
+  # A redirect is data, because a redirect cannot survive the trip: the fetch this answers either
+  # follows it out of sight or is refused its Location. Everything else is sent as it stands, status
+  # and all, since those are dead ends rather than navigations - the client hands the path to the
+  # browser, which shows exactly what a typed-in URL would have shown. Keeping the real status is
+  # also what keeps a denial legible to logs and proxies rather than reading as success.
+  defp put_terminal_page_data(conn, %Server{status: status} = server)
+       when status >= 300 and status < 400 do
+    case server.response_headers["location"] do
+      nil ->
+        put_response(conn, server)
+
+      to ->
+        # The headers travel even though the redirect itself does not: they were applied with the
+        # run's other decorations, and whatever sets one alongside a redirect means it for the
+        # response. Location is left behind, since the payload carries the target and a
+        # location on the 200 this sends would name somewhere the client is not going. The content
+        # type is left behind with it, since it labeled a body that does not travel and this sends
+        # JSON.
+        conn
+        |> Plug.Conn.delete_resp_header("location")
+        |> Plug.Conn.delete_resp_header("content-type")
+        |> put_page_data(build_page_data_payload(resolve_redirect_target(to)))
+    end
+  end
+
+  defp put_terminal_page_data(conn, %Server{} = server) do
+    put_response(conn, server)
   end
 
   # An error page is rendered for a response whose status is set already. Raising is what tells the
@@ -1186,64 +1293,48 @@ defmodule Hologram.Controller do
     end
   end
 
-  # Everything a page response does before it is a response: session, middleware, render,
-  # subscription transition, broadcasts. Returns the connection with every decoration the run
-  # accumulated already applied - headers, session and cookie operations, the user id - so the
-  # caller only chooses what to send.
+  # Everything a page response does before it is sent: middleware, render, subscription transition,
+  # broadcasts and the build of the response, which gets the connection with every decoration the run
+  # accumulated already applied - headers, session and cookie operations, the user id. Returns the
+  # connection with the response set, or the error page to show in its place, which is yet to run.
   #
   # A page must behave the same whichever form it is asked for, markup or data, which it only does
   # while there is one of these to run.
   defp run_page_lifecycle(
-         initial_conn,
+         conn,
          page_module,
-         params,
+         server_struct,
          client_claimed_sub_keys,
-         renderer_opts
+         renderer_opts,
+         build_response
        ) do
-    maybe_await_page_bundle(page_module)
-
-    conn = Session.init(initial_conn)
-
-    server_struct = %{
-      Server.from(conn)
-      | cid: "page",
-        instance_id: renderer_opts[:instance_id],
-        params: params
-    }
-
     middleware_server_struct =
       Middleware.run(server_struct, page_module.__middleware__())
 
     if middleware_server_struct.status do
-      end_page_lifecycle(
-        conn,
-        page_module,
-        server_struct,
-        middleware_server_struct,
-        client_claimed_sub_keys,
-        renderer_opts
-      )
+      end_page_lifecycle(conn, server_struct, middleware_server_struct, build_response)
     else
-      case Renderer.render_page(page_module, params, middleware_server_struct, renderer_opts) do
+      case Renderer.render_page(
+             page_module,
+             server_struct.params,
+             middleware_server_struct,
+             renderer_opts
+           ) do
         {:terminal, init_server_struct} ->
-          end_page_lifecycle(
-            conn,
-            page_module,
-            server_struct,
-            init_server_struct,
-            client_claimed_sub_keys,
-            renderer_opts
-          )
+          end_page_lifecycle(conn, server_struct, init_server_struct, build_response)
 
         rendered_page ->
-          complete_page_lifecycle(
-            conn,
-            page_module,
-            server_struct,
-            rendered_page,
-            client_claimed_sub_keys,
-            renderer_opts
-          )
+          rendered =
+            complete_page_lifecycle(
+              conn,
+              page_module,
+              server_struct,
+              rendered_page,
+              client_claimed_sub_keys,
+              renderer_opts
+            )
+
+          {:built, build_response.(rendered)}
       end
     end
   end
@@ -1252,7 +1343,7 @@ defmodule Hologram.Controller do
   # merge by key, so one the run set replaces a default the connection came with, like the
   # cache-control Plug puts on every response. A content type or a content security policy never
   # reaches here from a render or a command, which raise on either. The page data marker is put
-  # after this by the send that owns it, so it wins. The identity tag goes last, so it is of the
+  # after this by the build that owns it, so it wins. The identity tag goes last, so it is of the
   # identity the decorations leave.
   defp decorate_conn(conn, server_struct, final_server_struct) do
     conn
@@ -1264,54 +1355,10 @@ defmodule Hologram.Controller do
     |> put_identity_tag_header()
   end
 
-  # Marks a response as carrying page data, so the client can tell one from a response a page's
-  # middleware or init/3 wrote itself. Status alone cannot: either is free to answer 200 with a body
-  # of its own, which is a page's answer rather than a page.
-  defp send_page_data(conn, payload) do
-    conn
-    |> Plug.Conn.put_resp_header("hologram-page-data", "true")
-    |> send_json(payload)
-  end
-
-  # Sends the payload as JSON through Jason, whatever JSON library the app's Phoenix is configured
-  # with: the serialized terms the payload nests are fragments only Jason can write.
   defp send_json(conn, payload) do
-    body = Jason.encode_to_iodata!(payload)
-
     conn
-    |> Plug.Conn.put_resp_content_type("application/json")
-    |> Plug.Conn.send_resp(conn.status || 200, body)
-  end
-
-  # What a page's middleware or init/3 answered, in the form the client can act on.
-  #
-  # A redirect is data, because a redirect cannot survive the trip: the fetch this answers either
-  # follows it out of sight or is refused its Location. Everything else is sent as it stands, status
-  # and all, since those are dead ends rather than navigations - the client hands the path to the
-  # browser, which shows exactly what a typed-in URL would have shown. Keeping the real status is
-  # also what keeps a denial legible to logs and proxies rather than reading as success.
-  defp send_terminal_page_data(conn, %Server{status: status} = server)
-       when status >= 300 and status < 400 do
-    case server.response_headers["location"] do
-      nil ->
-        send_response(conn, server)
-
-      to ->
-        # The headers travel even though the redirect itself does not: they were applied with the
-        # run's other decorations, and whatever sets one alongside a redirect means it for the
-        # response. Location is left behind, since the payload carries the target and a
-        # location on the 200 this sends would name somewhere the client is not going. The content
-        # type is left behind with it, since it labeled a body that does not travel and this sends
-        # JSON.
-        conn
-        |> Plug.Conn.delete_resp_header("location")
-        |> Plug.Conn.delete_resp_header("content-type")
-        |> send_page_data(build_page_data_payload(resolve_redirect_target(to)))
-    end
-  end
-
-  defp send_terminal_page_data(conn, %Server{} = server) do
-    send_response(conn, server)
+    |> put_json(payload)
+    |> Plug.Conn.send_resp()
   end
 
   # A term travels as a nested JSON value rather than as a JSON string holding one: the client then

@@ -3389,6 +3389,19 @@ defmodule Hologram.ControllerTest do
                       [{:instance, _instance_id}]}
     end
 
+    test "keeps a content type a plug ahead of Hologram set" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-runtime-controller-module4")
+        |> Plug.Test.init_test_session(%{})
+        |> Plug.Conn.put_resp_header("content-type", "application/xhtml+xml")
+        |> handle_initial_page_request(Module4)
+
+      assert Plug.Conn.get_resp_header(conn, "content-type") == ["application/xhtml+xml"]
+    end
+
     test "raises when init/3 set a content type without a status" do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module42, :dummy_module_42_digest)
 
