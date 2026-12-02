@@ -1,0 +1,788 @@
+defmodule Hologram.Sync.Lens.TermTest do
+  use Hologram.Test.BasicCase, async: true
+  use Hologram.DB
+
+  import Hologram.Sync.Lens.Term
+
+  alias Hologram.Auth.RoleGrant
+  alias Hologram.Entity.Model
+  alias Hologram.Query
+  alias Hologram.Query.Stage
+  alias Hologram.Sync.Carry
+  alias Hologram.Sync.Lens
+  alias Hologram.Sync.Lens.TermTest.Label
+  alias Hologram.Sync.Lens.TermTest.Member
+  alias Hologram.Sync.Lens.TermTest.Project
+  alias Hologram.Sync.Lens.TermTest.Subtask
+  alias Hologram.Sync.Lens.TermTest.Task
+  alias Hologram.Test.Fixtures.Entity.Module11
+  alias Hologram.Test.Fixtures.Entity.Module12
+  alias Hologram.Test.Fixtures.Entity.Module39
+  alias Hologram.Test.Fixtures.Role.Module1, as: GlobalRole
+
+  defmodule Label do
+    use Hologram.Entity
+
+    attribute :color, :string
+    attribute :text, :string
+
+    relationship :tasks, [Task], inverse: labels
+
+    allow :read
+  end
+
+  defmodule Member do
+    use Hologram.Entity
+
+    attribute :level, :enum, values: [:editor, :owner]
+
+    relationship :grants, [RoleGrant], inverse: user
+
+    derived :offered, :enum, [values: [:editor, :owner]], fn level -> level end
+
+    allow :read
+  end
+
+  defmodule Project do
+    use Hologram.Entity
+
+    attribute :title, :string
+
+    relationship :tasks, [Task], inverse: project
+
+    derived :done_tasks, [Task], fn tasks -> filter(tasks, status == :done) end
+
+    allow :read
+  end
+
+  defmodule Subtask do
+    use Hologram.Entity
+
+    attribute :size, :enum, values: [:big, :small]
+
+    relationship :task, Task
+
+    allow :read
+  end
+
+  defmodule Task do
+    use Hologram.Entity
+
+    attribute :notes, :string, optional: true
+    attribute :position, :integer
+    attribute :previous_status, :enum, values: [:done, :open], optional: true
+    attribute :status, :enum, values: [:done, :open], optional: true
+    attribute :title, :string
+
+    relationship :labels, [Label]
+    relationship :project, Project
+    relationship :subtask, Subtask, inverse: task
+
+    derived :heading, :string, fn title -> title <> "!" end
+    derived :stage, :enum, [values: [:done, :open]], fn status -> status end
+
+    allow :read
+  end
+
+  # What the tab calls things the tests rename. Only names are read, so the modules need not exist.
+  @board MyApp.Board
+  @card MyApp.Card
+
+  @rename_label_text %{op: :rename_attribute, entity: Label, from: :name, to: :text}
+  @rename_labels %{op: :rename_relationship, entity: Task, from: :tags, to: :labels}
+  @rename_position %{op: :rename_attribute, entity: Task, from: :rank, to: :position}
+  @rename_project %{op: :rename_relationship, entity: Task, from: :board, to: :project}
+  @rename_project_title %{op: :rename_attribute, entity: Project, from: :name, to: :title}
+  @rename_status %{op: :rename_attribute, entity: Task, from: :state, to: :status}
+  @rename_title %{op: :rename_attribute, entity: Task, from: :name, to: :title}
+
+  @rename_done %{
+    op: :rename_enum_value,
+    entity: Task,
+    attribute: :status,
+    from: :closed,
+    to: :done
+  }
+
+  @reorder_status %{
+    op: :reorder_enum_values,
+    entity: Task,
+    attribute: :status,
+    values: [:done, :open]
+  }
+
+  defp lens!(ops) do
+    {:ok, lens} = Lens.build(Model.empty(), ops)
+
+    lens
+  end
+
+  # The entity types of the compiled model declaring the given role.
+  defp role_owners(role) do
+    Enum.filter(Model.entity_types(), &List.keymember?(&1.__roles__(), role, 0))
+  end
+
+  # Renames the given role on every entity type declaring it.
+  defp rename_role(from, to) do
+    for owner <- role_owners(to), do: %{op: :rename_role, entity: owner, from: from, to: to}
+  end
+
+  defp old!(query, ops) do
+    {:ok, old_term} =
+      ops
+      |> lens!()
+      |> to_old(Stage.normalize(query))
+
+    old_term
+  end
+
+  defp refused?(query, ops) do
+    ops
+    |> lens!()
+    |> to_old(Stage.normalize(query)) == :error
+  end
+
+  describe "to_old/2 - old names" do
+    test "returns a term reading nothing the lens changes as it is" do
+      term =
+        Task
+        |> filter(status == :open and project.title == "Home" and any(labels))
+        |> include([labels, project])
+        |> sort(position: :desc)
+        |> take(5)
+        |> Stage.normalize()
+
+      assert to_old(lens!([]), term) == {:ok, term}
+    end
+
+    test "names a renamed entity type" do
+      ops = [%{op: :rename_entity, from: @card, to: Task}]
+
+      assert old!(Task, ops) == %Query{entity: @card, sort: [id: :asc]}
+    end
+
+    test "names a renamed attribute" do
+      query = filter(Task, title == "Buy milk")
+
+      assert old!(query, [@rename_title]).filter == [{:name, :==, "Buy milk"}]
+    end
+
+    test "names the reference field of a renamed relationship" do
+      query = filter(Task, project_id == "02wLIRxqmq3AUo6vl2OW37")
+
+      assert old!(query, [@rename_project]).filter ==
+               [{:board_id, :==, "02wLIRxqmq3AUo6vl2OW37"}]
+    end
+
+    test "names every hop of a path and the attribute it ends at" do
+      query = filter(Task, project.title == "Home")
+
+      assert old!(query, [@rename_project, @rename_project_title]).filter ==
+               [{[:board, :name], :==, "Home"}]
+    end
+
+    test "names an attribute compared with" do
+      query = filter(Task, title == project.title)
+
+      assert old!(query, [@rename_project, @rename_project_title, @rename_title]).filter ==
+               [{:name, :==, {:attribute, [:board, :name]}}]
+    end
+
+    test "names a renamed enum value" do
+      query = filter(Task, status == :done)
+
+      assert old!(query, [@rename_status, @rename_done]).filter == [{:state, :==, :closed}]
+    end
+
+    test "names the renamed values of a list in place and keeps nil" do
+      query = filter(Task, status in [:open, nil, :done])
+
+      assert old!(query, [@rename_done]).filter == [{:status, :in, [:open, nil, :closed]}]
+    end
+
+    test "names a renamed enum value an attribute a path ends at is compared with" do
+      term = %Query{
+        entity: Subtask,
+        filter: [{[:task, :status], :==, :done}]
+      }
+
+      assert to_old(lens!([@rename_status, @rename_done]), term) ==
+               {:ok, %{term | filter: [{[:task, :state], :==, :closed}]}}
+    end
+
+    test "names a renamed enum value of a row above" do
+      query = filter(Label, any(task <- tasks, any(label <- task.labels, task.status == :done)))
+
+      assert old!(query, [@rename_labels, @rename_status, @rename_done]).filter == [
+               {:any, {[:tasks], [{:any, {[:tags], [{{:outer, 1, :state}, :==, :closed}]}}]}}
+             ]
+    end
+
+    test "names what every alternative of a disjunction reads" do
+      query = filter(Task, title == "a" or (position > 1 and status == :done))
+
+      assert %Query{filter: [{:or, alternatives}]} =
+               old!(query, [@rename_done, @rename_position, @rename_title])
+
+      sorted_alternatives =
+        alternatives
+        |> Enum.map(&Enum.sort/1)
+        |> Enum.sort()
+
+      assert sorted_alternatives == [
+               [{:name, :==, "a"}],
+               [{:rank, :>, 1}, {:status, :==, :closed}]
+             ]
+    end
+
+    test "names a quantifier's source and what its condition reads on the related row" do
+      ops = [@rename_label_text, @rename_labels]
+
+      for {query, quantifier} <- [
+            {filter(Task, all(label <- labels, label.text == "x")), :all},
+            {filter(Task, any(label <- labels, label.text == "x")), :any},
+            {filter(Task, none(label <- labels, label.text == "x")), :none}
+          ] do
+        assert old!(query, ops).filter == [{quantifier, {[:tags], [{:name, :==, "x"}]}}]
+      end
+    end
+
+    test "names what a nested quantifier reads on the rows above it, each by its own type" do
+      query =
+        filter(
+          Project,
+          any(task <- tasks, any(label <- task.labels, label.text == task.title))
+        )
+
+      ops = [@rename_label_text, @rename_labels, @rename_position, @rename_title]
+
+      assert old!(query, ops).filter == [
+               {:any,
+                {[:tasks], [{:any, {[:tags], [{:name, :==, {:attribute, {:outer, 1, :name}}}]}}]}}
+             ]
+    end
+
+    test "names a quantifier's source starting at a row above" do
+      term = %Query{
+        entity: Task,
+        filter: [
+          {:any, {[:project, :tasks], [{:any, {{:outer, 1, [:labels]}, [{:text, :==, "x"}]}}]}}
+        ]
+      }
+
+      ops = [@rename_label_text, @rename_labels, @rename_project]
+
+      assert to_old(lens!(ops), term) ==
+               {:ok,
+                %Query{
+                  entity: Task,
+                  filter: [
+                    {:any,
+                     {[:board, :tasks], [{:any, {{:outer, 1, [:tags]}, [{:name, :==, "x"}]}}]}}
+                  ]
+                }}
+    end
+
+    test "names the attributes a query is sorted by" do
+      query = sort(Task, position: :desc, title: :asc)
+
+      assert old!(query, [@rename_position, @rename_title]).sort ==
+               [rank: :desc, name: :asc, id: :asc]
+    end
+
+    test "names an include with everything in its own term" do
+      query = include(Task, project.tasks)
+
+      ops = [@rename_project, %{op: :rename_entity, from: @board, to: Project}]
+
+      assert old!(query, ops).include == %{
+               board: %Query{
+                 entity: @board,
+                 include: %{tasks: %Query{entity: Task, sort: [id: :asc]}}
+               }
+             }
+    end
+
+    test "keeps the names of system attributes, derived fields and inverses" do
+      query =
+        Task
+        |> filter(created_at != nil and heading == "a!")
+        |> include(heading)
+        |> sort(updated_at)
+
+      ops = [@rename_position, @rename_title]
+
+      assert old!(query, ops) == Stage.normalize(query)
+
+      rows_query =
+        Project
+        |> filter(any(task <- done_tasks, task.title == "a"))
+        |> include([done_tasks, tasks])
+
+      assert %Query{
+               filter: [{:any, {[:done_tasks], [{:name, :==, "a"}]}}],
+               include: %{done_tasks: %Query{entity: Task}, tasks: %Query{entity: Task}}
+             } = old!(rows_query, ops)
+    end
+
+    test "gives the term the key the tab spells its own with" do
+      query =
+        Task
+        |> filter(
+          title == "a" and status == :done and project.title == "Home" and
+            (position > 1 or any(label <- labels, label.text == "x"))
+        )
+        |> include(project)
+        |> sort(position)
+        |> take(10)
+
+      ops = [
+        %{op: :rename_entity, from: @board, to: Project},
+        %{op: :rename_entity, from: @card, to: Task},
+        @rename_label_text,
+        @rename_labels,
+        @rename_position,
+        @rename_project,
+        @rename_project_title,
+        @rename_status,
+        @rename_title,
+        @rename_done
+      ]
+
+      tab_term = %Query{
+        entity: @card,
+        filter: [
+          {:name, :==, "a"},
+          {:or, [[{:any, {[:tags], [{:name, :==, "x"}]}}], [{:rank, :>, 1}]]},
+          {:state, :==, :closed},
+          {[:board, :name], :==, "Home"}
+        ],
+        include: %{board: %Query{entity: @board}},
+        sort: [rank: :asc, id: :asc],
+        take: 10
+      }
+
+      old_term = old!(query, ops)
+
+      assert Carry.spell_query(old_term) == Carry.spell_query(tab_term)
+    end
+  end
+
+  describe "to_old/2 - names new since" do
+    test "refuses an entity type" do
+      ops = [%{op: :create_entity, entity: Label}]
+
+      assert refused?(Label, ops)
+      refute refused?(Task, ops)
+    end
+
+    test "refuses an attribute wherever the term reads it" do
+      ops = [%{op: :add_attribute, entity: Task, name: :notes, type: :string, opts: []}]
+
+      assert refused?(filter(Task, notes == "a"), ops)
+      assert refused?(filter(Task, title == notes), ops)
+      assert refused?(filter(Task, title == "a" or notes == "a"), ops)
+      assert refused?(filter(Project, any(task <- tasks, task.notes == "a")), ops)
+      assert refused?(sort(Task, notes), ops)
+      refute refused?(filter(Task, title == "a"), ops)
+    end
+
+    test "refuses a to-one relationship wherever the term reads it" do
+      ops = [%{op: :add_relationship, entity: Task, name: :project, type: Project, opts: []}]
+
+      assert refused?(filter(Task, project_id == "02wLIRxqmq3AUo6vl2OW37"), ops)
+      assert refused?(filter(Task, project.title == "a"), ops)
+      assert refused?(include(Task, project), ops)
+      refute refused?(include(Task, labels), ops)
+    end
+
+    test "refuses a to-many relationship a quantifier reads" do
+      ops = [%{op: :add_relationship, entity: Task, name: :labels, type: [Label], opts: []}]
+
+      assert refused?(filter(Task, any(labels)), ops)
+    end
+
+    test "refuses an inverse of a relationship or of an entity type" do
+      for op <- [
+            %{op: :add_relationship, entity: Task, name: :project, type: Project, opts: []},
+            %{op: :create_entity, entity: Task}
+          ] do
+        assert refused?(include(Project, tasks), [op])
+        assert refused?(filter(Project, any(tasks)), [op])
+        refute refused?(Project, [op])
+      end
+    end
+
+    test "refuses an enum value, alone and in a list" do
+      ops = [%{op: :add_enum_value, entity: Task, attribute: :status, value: :done}]
+
+      assert refused?(filter(Task, status == :done), ops)
+      assert refused?(filter(Task, status in [:open, :done]), ops)
+      refute refused?(filter(Task, status == :open), ops)
+    end
+
+    test "refuses a derived field holding rows of an entity type new since" do
+      ops = [%{op: :create_entity, entity: Task}]
+
+      assert refused?(include(Project, done_tasks), ops)
+      assert refused?(filter(Project, any(done_tasks)), ops)
+    end
+
+    test "refuses a derived field compared with a value name the tab has for another value" do
+      ops = [
+        %{op: :rename_enum_value, entity: Task, attribute: :status, from: :open, to: :done},
+        %{op: :add_enum_value, entity: Task, attribute: :status, value: :open}
+      ]
+
+      assert refused?(filter(Task, stage == :open), ops)
+      assert refused?(filter(Task, stage in [nil, :open]), ops)
+      assert refused?(filter(Project, any(task <- tasks, task.stage == :open)), ops)
+      assert refused?(filter(Task, stage == :open), Enum.take(ops, 1))
+      refute refused?(filter(Task, stage == :open), [@rename_done])
+      refute refused?(filter(Task, stage == nil), ops)
+    end
+
+    test "refuses two enum attributes compared when a value has another old name on each side" do
+      ops = [
+        %{op: :rename_enum_value, entity: Task, attribute: :status, from: :open, to: :done},
+        %{op: :add_enum_value, entity: Task, attribute: :status, value: :open}
+      ]
+
+      same_ops = Enum.map(ops, &%{&1 | attribute: :previous_status})
+
+      same_row = filter(Task, status == previous_status)
+
+      two_rows =
+        filter(Task, any(other <- project.tasks, other.status == previous_status))
+
+      for query <- [same_row, two_rows] do
+        assert refused?(query, ops)
+        assert refused?(query, same_ops)
+        refute refused?(query, ops ++ same_ops)
+        refute refused?(query, [])
+      end
+    end
+
+    test "refuses a derived enum field compared with another field when an enum changed a value" do
+      renames = [@rename_done, %{@rename_done | attribute: :previous_status}]
+      unrelated = %{op: :add_enum_value, entity: Label, attribute: :kind, value: :bug}
+
+      for query <- [
+            filter(Task, stage == previous_status),
+            filter(Task, previous_status == stage)
+          ] do
+        assert refused?(query, renames)
+        refute refused?(query, [unrelated])
+      end
+    end
+
+    test "refuses a derived field or an inverse under a name the tab has for something else" do
+      assert refused?(filter(Task, heading == "a!"), [
+               %{op: :rename_attribute, entity: Task, from: :heading, to: :title}
+             ])
+
+      assert refused?(include(Label, tasks), [
+               %{op: :rename_relationship, entity: Label, from: :tasks, to: :entries}
+             ])
+    end
+  end
+
+  describe "to_old/2 - reordered enums" do
+    test "refuses a query sorted by a reordered enum" do
+      assert refused?(sort(Task, status), [@reorder_status])
+      assert refused?(sort(Task, position: :asc, status: :desc), [@reorder_status])
+      refute refused?(sort(Task, previous_status), [@reorder_status])
+      refute refused?(sort(Task, position), [@reorder_status])
+    end
+
+    test "refuses a range comparison of a reordered enum" do
+      for query <- [
+            filter(Task, status < :open),
+            filter(Task, status <= :open),
+            filter(Task, status > :done),
+            filter(Task, status >= :done),
+            filter(Task, title == "a" or status > :done)
+          ] do
+        assert refused?(query, [@reorder_status])
+        refute refused?(query, [])
+      end
+    end
+
+    test "refuses a range comparison with a reordered enum on either side" do
+      query = filter(Task, previous_status < status)
+
+      assert refused?(query, [@reorder_status])
+      assert refused?(query, [%{@reorder_status | attribute: :previous_status}])
+      refute refused?(query, [%{@reorder_status | entity: Project}])
+    end
+
+    test "refuses one inside an include, a quantifier and a path" do
+      terms = [
+        %Query{
+          entity: Project,
+          include: %{tasks: %Query{entity: Task, sort: [status: :asc, id: :asc]}}
+        },
+        %Query{entity: Project, filter: [{:any, {[:tasks], [{:status, :>, :done}]}}]},
+        %Query{entity: Subtask, filter: [{[:task, :status], :>, :done}]}
+      ]
+
+      for term <- terms do
+        assert to_old(lens!([@reorder_status]), term) == :error
+        assert to_old(lens!([]), term) == {:ok, term}
+      end
+    end
+
+    test "refuses one renamed since the reorder" do
+      ops = [%{@reorder_status | attribute: :state}, @rename_status]
+
+      assert refused?(sort(Task, status), ops)
+    end
+
+    test "names a reordered enum a query only tests for equality" do
+      for query <- [
+            filter(Task, status == :done),
+            filter(Task, status != :done),
+            filter(Task, status in [:done, nil]),
+            filter(Task, status == previous_status)
+          ] do
+        assert old!(query, [@reorder_status]) == Stage.normalize(query)
+      end
+    end
+
+    test "names an enum with a value added among the others" do
+      ops = [
+        %{
+          op: :add_enum_value,
+          entity: Task,
+          attribute: :status,
+          value: :paused,
+          opts: [after: :done]
+        }
+      ]
+
+      for query <- [sort(Task, status), filter(Task, status > :done)] do
+        assert old!(query, ops) == Stage.normalize(query)
+      end
+    end
+  end
+
+  describe "to_old/2 - role grants" do
+    test "names a renamed entity type, alone and in a list" do
+      ops = [%{op: :rename_entity, from: @card, to: Module39}]
+
+      assert old!(filter(RoleGrant, entity_type == Module39), ops).filter ==
+               [{:entity_type, :==, @card}]
+
+      assert %Query{filter: [{:entity_type, :in, values}]} =
+               old!(filter(RoleGrant, entity_type in [nil, Module11, Module39]), ops)
+
+      assert Enum.sort(values) == Enum.sort([nil, Module11, @card])
+    end
+
+    test "names a role every entity type declaring it has under one old name" do
+      ops = rename_role(:keeper, :maintainer)
+
+      assert old!(filter(RoleGrant, role == :maintainer), ops).filter == [{:role, :==, :keeper}]
+      assert old!(filter(RoleGrant, role != :maintainer), ops).filter == [{:role, :!=, :keeper}]
+    end
+
+    test "keeps a role no entity type has renamed" do
+      ops = rename_role(:keeper, :maintainer)
+
+      assert old!(filter(RoleGrant, role == :owner), ops).filter == [{:role, :==, :owner}]
+    end
+
+    test "names a renamed global role" do
+      ops = [%{op: :rename_role, from: MyApp.Roles.Admin, to: GlobalRole}]
+
+      assert old!(filter(RoleGrant, role == GlobalRole), ops).filter ==
+               [{:role, :==, MyApp.Roles.Admin}]
+    end
+
+    test "refuses a role with another old name on some entity type" do
+      ops = [%{op: :rename_role, entity: Module12, from: :boss, to: :owner}]
+
+      assert refused?(filter(RoleGrant, role == :owner), ops)
+      assert refused?(filter(RoleGrant, role in [:editor, :owner]), ops)
+      refute refused?(filter(RoleGrant, role == :editor), ops)
+    end
+
+    test "refuses a role an entity type has had added since, though others had it" do
+      for op <- [
+            %{op: :create_entity, entity: Module11},
+            %{op: :add_role, entity: Module11, name: :owner, opts: []}
+          ] do
+        assert refused?(filter(RoleGrant, role == :owner), [op])
+        refute refused?(filter(RoleGrant, role == :viewer), [op])
+      end
+    end
+
+    test "refuses a role whose old name some entity type has renamed to another" do
+      ops = [%{op: :rename_role, entity: Module12, from: :owner, to: :admin}]
+
+      assert refused?(filter(RoleGrant, role == :owner), ops)
+      refute refused?(filter(RoleGrant, role == :editor), ops)
+    end
+
+    test "refuses an entity type and a role new since" do
+      added =
+        for owner <- role_owners(:maintainer),
+            do: %{op: :add_role, entity: owner, name: :maintainer, opts: []}
+
+      assert refused?(filter(RoleGrant, entity_type == Module39), [
+               %{op: :create_entity, entity: Module39}
+             ])
+
+      assert refused?(filter(RoleGrant, role == :maintainer), added)
+
+      assert refused?(filter(RoleGrant, role == GlobalRole), [
+               %{op: :add_role, role: GlobalRole, opts: []}
+             ])
+    end
+
+    test "refuses a role compared with another field when the role has changed on some entity type" do
+      ops = [%{op: :rename_role, entity: Module12, from: :owner, to: :editor}]
+
+      for name <- [:level, :offered] do
+        term = %Query{
+          entity: Member,
+          filter: [{:any, {[:grants], [{{:outer, 1, name}, :==, {:attribute, :role}}]}}]
+        }
+
+        assert to_old(lens!(ops), term) == :error
+        assert to_old(lens!([]), term) == {:ok, term}
+      end
+    end
+
+    test "refuses a query ordered by a role a rename has moved among the others" do
+      moved = rename_role(:zookeeper, :maintainer)
+      in_place = rename_role(:keeper, :maintainer)
+
+      for query <- [sort(RoleGrant, role), filter(RoleGrant, role > :editor)] do
+        assert refused?(query, moved)
+        refute refused?(query, in_place)
+      end
+
+      refute refused?(filter(RoleGrant, role == :maintainer), moved)
+    end
+
+    test "refuses a query ordered by an entity type a rename has moved among the others" do
+      query = sort(RoleGrant, entity_type)
+
+      assert refused?(query, [%{op: :rename_entity, from: AAA, to: Module39}])
+
+      refute refused?(query, [
+               %{
+                 op: :rename_entity,
+                 from: Hologram.Test.Fixtures.Entity.Module39Old,
+                 to: Module39
+               }
+             ])
+
+      refute refused?(query, [%{op: :create_entity, entity: Module39}])
+    end
+  end
+
+  describe "withhold/2" do
+    @add_done %{op: :add_enum_value, entity: Task, attribute: :status, value: :done, opts: []}
+
+    defp withheld(query, ops) do
+      ops
+      |> lens!()
+      |> withhold(Stage.normalize(query))
+    end
+
+    test "returns a term whose rows the tab is never kept from as it is" do
+      query =
+        Task
+        |> filter(title == "a")
+        |> include([project, labels.tasks])
+        |> sort(position)
+
+      assert withheld(query, [@rename_done, @rename_title]) == Stage.normalize(query)
+    end
+
+    test "leaves out the values new since beside the term's own clauses" do
+      add_previous = %{@add_done | attribute: :previous_status, value: :open}
+
+      query =
+        Task
+        |> filter(title == "a")
+        |> sort(position)
+        |> take(2)
+
+      expected =
+        Stage.filter(query, previous_status: {:not_in, [:open]}, status: {:not_in, [:done]})
+
+      assert withheld(query, [@add_done, add_previous]) == Stage.normalize(expected)
+    end
+
+    test "leaves them out of a count" do
+      query = count(Task)
+      expected = Stage.filter(query, status: {:not_in, [:done]})
+
+      assert withheld(query, [@add_done]) == Stage.normalize(expected)
+    end
+
+    test "leaves them out of an included set at any level, an inverse one among them" do
+      term = withheld(include(Project, tasks.labels.tasks), [@add_done])
+
+      assert term.filter == []
+      assert term.include.tasks.filter == [{:status, :not_in, [:done]}]
+
+      labels = term.include.tasks.include.labels
+
+      assert labels.filter == []
+      assert labels.include.tasks.filter == [{:status, :not_in, [:done]}]
+    end
+
+    test "leaves the grants new since out of an included set" do
+      ops = [%{op: :add_role, entity: Module12, name: :viewer, opts: []}]
+      term = withheld(include(Member, grants), ops)
+
+      assert term.filter == []
+      assert term.include.grants == withheld(RoleGrant, ops)
+    end
+
+    test "gives an inverse to one row no clause" do
+      ops = [%{op: :add_enum_value, entity: Subtask, attribute: :size, value: :big, opts: []}]
+
+      assert withheld(include(Task, subtask), ops).include.subtask.filter == []
+      assert withheld(Subtask, ops).filter == [{:size, :not_in, [:big]}]
+    end
+
+    test "gives a to-one include no clause, and still the sets under it" do
+      term = withheld(include(Subtask, task.project.tasks), [@add_done])
+
+      assert term.include.task.filter == []
+
+      assert term.include.task.include.project.include.tasks.filter == [
+               {:status, :not_in, [:done]}
+             ]
+    end
+
+    test "leaves a derived field's rows and a derived value as they are" do
+      query = include(Project, done_tasks.labels.tasks)
+
+      assert withheld(query, [@add_done]) == Stage.normalize(query)
+      assert withheld(include(Task, heading), [@add_done]).include == %{heading: nil}
+    end
+
+    test "leaves out the grants of an entity type and of a role new since" do
+      ops = [
+        %{op: :create_entity, entity: Module39},
+        %{op: :add_role, entity: Module12, name: :viewer, opts: []},
+        %{op: :add_role, role: GlobalRole, opts: []}
+      ]
+
+      expected =
+        Stage.filter(RoleGrant,
+          entity_type: {:not_in, [Module39]},
+          or: [[entity_type: {:!=, nil}], [role: {:not_in, [GlobalRole]}]],
+          or: [[entity_type: {:!=, Module12}], [role: {:not_in, [:viewer]}]]
+        )
+
+      assert withheld(RoleGrant, ops) == Stage.normalize(expected)
+    end
+  end
+end
