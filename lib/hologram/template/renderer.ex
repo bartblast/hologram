@@ -87,6 +87,46 @@ defmodule Hologram.Template.Renderer do
 
   @script_text_escapable_chars Map.keys(@script_text_escapes)
 
+  # The types of the script elements that hold JSON, next to every type ending with "+json". Other
+  # types the browser doesn't run are left out on purpose: what they hold can be code another
+  # program runs, such as text/babel.
+  #
+  # WARNING: must match JSON_SCRIPT_TYPES in the client renderer (renderer.mjs).
+  @json_script_types ~w(application/json importmap speculationrules text/json)
+
+  # The characters a value cannot carry into a JSON script element as the text of a JSON string, each
+  # with the escape sequence it is written as instead. Every sequence is valid JSON and reads back
+  # as the character it stands for.
+  #
+  #   \\   would eat the character after it
+  #   "    would close the string
+  #   <    so that neither "</script" nor "<!--" can form in the element
+  #
+  # The rest are the control characters, none of which JSON allows inside a string.
+  #
+  # WARNING: must match JSON_STRING_TEXT_ESCAPES in the client renderer (renderer.mjs). The text the
+  # two sides put inside a script element has to be identical, or the boot patch rebuilds the
+  # element instead of adopting it.
+  @json_string_text_escapes 0x00..0x1F
+                            |> Map.new(fn code ->
+                              hex =
+                                code
+                                |> Integer.to_string(16)
+                                |> String.pad_leading(4, "0")
+
+                              {<<code>>, "\\u" <> hex}
+                            end)
+                            |> Map.merge(%{
+                              "\\" => "\\\\",
+                              "\"" => "\\\"",
+                              "\n" => "\\n",
+                              "\r" => "\\r",
+                              "\t" => "\\t",
+                              "<" => "\\u003C"
+                            })
+
+  @json_string_text_escapable_chars Map.keys(@json_string_text_escapes)
+
   # The characters a value cannot carry into a style element as the text of a CSS string literal,
   # each with the escape sequence it is written as instead. Every sequence is valid inside both
   # kinds of literal - double-quoted and single-quoted - and reads back as the character it stands
@@ -162,7 +202,11 @@ defmodule Hologram.Template.Renderer do
     # or a comment inside one. Where one does, level is the item's own key part (nil when the item
     # has no key) and outer holds the parts of the enclosing loop items whose iteration this node
     # also belongs to the top level of.
+    #
+    # json_script? tells whether the nodes are the content of a script element holding JSON, where an
+    # expression renders to a marker the element clause of render_tree/3 replaces.
     defstruct context: %{},
+              json_script?: false,
               key_scope: nil,
               parent_module: nil,
               slots: [],
@@ -171,6 +215,7 @@ defmodule Hologram.Template.Renderer do
 
     @type t :: %__MODULE__{
             context: %{(atom | {any, atom}) => any},
+            json_script?: boolean,
             key_scope: %{level: String.t() | nil, outer: String.t()} | nil,
             parent_module: module | nil,
             slots: keyword(Hologram.Template.Renderer.expanded_dom()),
@@ -462,10 +507,8 @@ defmodule Hologram.Template.Renderer do
         module,
         props,
         expanded_children_dom,
-        env.context,
+        env,
         server_struct,
-        env.tag_name,
-        env.parent_module,
         key_scope
       )
     else
@@ -473,10 +516,8 @@ defmodule Hologram.Template.Renderer do
         module,
         props,
         expanded_children_dom,
-        env.context,
+        env,
         server_struct,
-        env.tag_name,
-        env.parent_module,
         key_scope
       )
     end
@@ -565,7 +606,14 @@ defmodule Hologram.Template.Renderer do
 
     validate_data_transfer(attrs_dom, nil)
 
-    children_env = %Env{env | key_scope: nil, tag_name: tag_name}
+    json_script? = json_script?(tag_name, attributes)
+
+    children_env = %Env{
+      env
+      | json_script?: json_script?,
+        key_scope: nil,
+        tag_name: tag_name
+    }
 
     {children, component_registry, mutated_server_struct} =
       render_tree(children_dom, children_env, server_struct)
@@ -579,7 +627,9 @@ defmodule Hologram.Template.Renderer do
           "trusted HTML can't be interpolated inside a <#{tag_name}> element, whose content the browser reads as text"
     end
 
-    {{:element, tag_name, attributes, children}, component_registry, mutated_server_struct}
+    final_children = if json_script?, do: write_json_script_children(children), else: children
+
+    {{:element, tag_name, attributes, final_children}, component_registry, mutated_server_struct}
   end
 
   # Trusted HTML stays a node of its own in the tree, holding the string it was given: normalizing
@@ -594,6 +644,15 @@ defmodule Hologram.Template.Renderer do
 
   def render_tree({:expression, {{:safe, _iodata}}}, _env, _server_struct) do
     raise_phoenix_safe_tuple()
+  end
+
+  # How a value is written into a JSON script element depends on whether it sits inside a JSON string,
+  # which only the whole text before it tells. So it renders to a marker holding the value's
+  # unescaped text, which the element clause replaces once all the children are rendered.
+  #
+  # WARNING: must match the client renderer's expression case (renderer.mjs).
+  def render_tree({:expression, {value}}, %Env{json_script?: true}, server_struct) do
+    {{:json_script_value, to_string(value)}, %{}, server_struct}
   end
 
   # An expression evaluated inside a script element is escaped at evaluation, unlike every other
@@ -635,11 +694,16 @@ defmodule Hologram.Template.Renderer do
   end
 
   def render_tree({:public_comment, children_dom}, %Env{} = env, server_struct) do
-    {children, component_registry, mutated_server_struct} =
-      render_tree(children_dom, %Env{env | key_scope: nil}, server_struct)
-
-    # WARNING: the key scope is cleared as the client renderer's #renderPublicComment clears it.
+    # A comment's children are not the script's own text, so in a JSON script its values get the
+    # JavaScript escaping.
     #
+    # WARNING: the JSON script flag and the key scope are cleared as the client renderer's
+    # #renderPublicComment clears them.
+    children_env = %Env{env | json_script?: false, key_scope: nil}
+
+    {children, component_registry, mutated_server_struct} =
+      render_tree(children_dom, children_env, server_struct)
+
     # A comment keeps the tag name of the element it sits in, so the env can't tell trusted HTML
     # inside one apart from trusted HTML next to it - the rendered children can.
     if contains_trusted_html?(children) do
@@ -926,6 +990,43 @@ defmodule Hologram.Template.Renderer do
   # WARNING: must match the client renderer's #escapeKeyText (renderer.mjs).
   defp escape_key_text(text) do
     String.replace(text, ["\\", "#", ":", ","], &("\\" <> &1))
+  end
+
+  # A comment in a JSON script opens no comment, so the browser reads its text as the script's, and the "<"
+  # of its literal text is escaped for the same reason - see write_json_script_children/1. Its values,
+  # already among that text, hold none. The client needs no counterpart, since it keeps only the text
+  # of a script.
+  defp escape_json_script_comment({:public_comment, children}) do
+    escaped_children =
+      Enum.map(children, fn
+        {:text, text} -> {:text, escape_json_script_literal_text(text)}
+        node -> escape_json_script_comment(node)
+      end)
+
+    {:public_comment, escaped_children}
+  end
+
+  defp escape_json_script_comment(node), do: node
+
+  # Writes every "<" as an escape. An unpaired backslash before one gets a second backslash, since it would
+  # otherwise pair with the escape's own.
+  #
+  # WARNING: must match the client renderer's #escapeJsonScriptLiteralText (renderer.mjs).
+  defp escape_json_script_literal_text(text) do
+    Regex.replace(~r/\\.|</s, text, fn
+      "<" -> "\\u003C"
+      "\\<" -> "\\\\\\u003C"
+      escape -> escape
+    end)
+  end
+
+  # WARNING: must match the client renderer's #escapeJsonStringText (renderer.mjs).
+  defp escape_json_string_text(text) do
+    String.replace(
+      text,
+      @json_string_text_escapable_chars,
+      &Map.fetch!(@json_string_text_escapes, &1)
+    )
   end
 
   defp evaluate_prop_value({name, [expression: expression]}) do
@@ -1240,6 +1341,61 @@ defmodule Hologram.Template.Renderer do
   end
 
   defp item_key_part(_source), do: nil
+
+  # Where the given literal text leaves a JSON script, going by where the text before it left it: outside
+  # a string, inside one, or inside one right after a backslash that escapes whatever comes next. A
+  # byte at a time is enough: no byte of a multi-byte character equals a quote or a backslash.
+  #
+  # WARNING: must match the client renderer's #jsonPositionAfter (renderer.mjs).
+  defp json_position_after("", position), do: position
+
+  defp json_position_after(<<_escaped, rest::binary>>, :string_escape) do
+    json_position_after(rest, :string)
+  end
+
+  defp json_position_after(<<"\\", rest::binary>>, :string) do
+    json_position_after(rest, :string_escape)
+  end
+
+  defp json_position_after(<<"\"", rest::binary>>, :string) do
+    json_position_after(rest, :outside)
+  end
+
+  defp json_position_after(<<"\"", rest::binary>>, :outside) do
+    json_position_after(rest, :string)
+  end
+
+  defp json_position_after(<<_byte, rest::binary>>, position) do
+    json_position_after(rest, position)
+  end
+
+  # Whether a script element holds JSON rather than code: it has a type, and every type on it is a JSON
+  # one. Every type, since an element can carry two, of which the browser takes the first. The
+  # rendered attributes are what is checked, so it doesn't matter how the template wrote the type.
+  #
+  # WARNING: must match the client renderer's #isJsonScript (renderer.mjs).
+  defp json_script?("script", attributes) do
+    types = for {name, value} <- attributes, String.downcase(name, :ascii) == "type", do: value
+
+    types != [] and Enum.all?(types, &json_script_type?/1)
+  end
+
+  defp json_script?(_tag_name, _attributes), do: false
+
+  defp json_script_type?([]), do: false
+
+  # What follows the first ";" is the type's parameters. Only ASCII whitespace around the type is
+  # dropped, as the browser drops it.
+  defp json_script_type?(text: value) do
+    essence =
+      value
+      |> String.split(";", parts: 2)
+      |> hd()
+      |> String.replace(~r/\A[\t\n\f\r ]+|[\t\n\f\r ]+\z/, "")
+      |> String.downcase(:ascii)
+
+    essence in @json_script_types or String.ends_with?(essence, "+json")
+  end
 
   # A key value as text, tagged by its type so that 1, "1" and :"1" stay apart, or nil for a value
   # that can't be a key. Only an integer, a valid UTF-8 string or an identifier can be one, so nil,
@@ -1624,10 +1780,8 @@ defmodule Hologram.Template.Renderer do
          module,
          props,
          children_dom,
-         context,
+         %Env{} = env,
          server_struct,
-         tag_name,
-         parent_module,
          key_scope
        ) do
     server_struct = %{server_struct | cid: props.cid}
@@ -1636,17 +1790,15 @@ defmodule Hologram.Template.Renderer do
     validate_no_status(mutated_server_struct.status, module)
 
     vars = Map.merge(props, component_struct.state)
-    merged_context = Map.merge(context, component_struct.emitted_context)
+    merged_context = Map.merge(env.context, component_struct.emitted_context)
 
     {tree, children_component_registry, final_server_struct} =
       render_template(
         module,
         vars,
         children_dom,
-        merged_context,
+        %Env{env | context: merged_context},
         mutated_server_struct,
-        tag_name,
-        parent_module,
         key_scope
       )
 
@@ -1656,38 +1808,36 @@ defmodule Hologram.Template.Renderer do
     {tree, component_registry, final_server_struct}
   end
 
-  # parent_module is the module whose template holds this usage - it owns the slot content passed in,
-  # except the parts it passed on from its own slot, which keep their writer (see expand_slots/3),
-  # while the template about to be rendered owns everything written inside it.
+  # The env is the one this usage sits in. Its parent module is the module whose template holds the
+  # usage - it owns the slot content passed in, except the parts it passed on from its own slot, which
+  # keep their writer (see expand_slots/3), while the template about to be rendered owns everything
+  # written inside it.
   #
   # A component has no node of its own: the nodes its template renders are what sits in the
   # children list the component is placed in, so they take the key scope the component was given.
-  # They also sit in the element the component is placed in, so they take its tag name, which
-  # decides how an expression among them is escaped.
+  # They also sit in the element the component is placed in, so they keep the tag name and the JSON
+  # script flag of the env, which decide how an expression among them is escaped.
   #
-  # WARNING: must match the client renderer's #renderTemplate, which passes both on too.
+  # WARNING: must match the client renderer's #renderTemplate, which passes them on too.
   defp render_template(
          module,
          vars,
          children_dom,
-         context,
+         %Env{} = env,
          server_struct,
-         tag_name,
-         parent_module,
          key_scope
        ) do
-    env = %Env{
-      context: context,
-      key_scope: key_scope,
-      parent_module: module,
-      slots: [default: children_dom],
-      slots_parent_module: parent_module,
-      tag_name: tag_name
+    template_env = %Env{
+      env
+      | key_scope: key_scope,
+        parent_module: module,
+        slots: [default: children_dom],
+        slots_parent_module: env.parent_module
     }
 
     module
     |> evaluate_template(vars)
-    |> render_tree(env, server_struct)
+    |> render_tree(template_env, server_struct)
   end
 
   # `$focused` is what the client reads, and `autofocus` is its markup counterpart: the browser
@@ -2022,5 +2172,42 @@ defmodule Hologram.Template.Renderer do
         Process.delete(@rendered_refs_key)
       end
     end
+  end
+
+  # Turns a JSON script's children into its final text. A marker becomes the text of a JSON string inside
+  # one, and otherwise what any other script gets. Only literal text opens or closes a string, so no
+  # value changes how the next one is written.
+  #
+  # A "<" in the literal text is written as an escape, since a value could otherwise go on with it and
+  # form "</script". Valid JSON has one only inside a string, where the escape reads back as it.
+  #
+  # A backslash the literal text leaves unpaired before a value would pair with the value's first
+  # escape, and the value could end the string. A second backslash makes it a literal one.
+  #
+  # WARNING: must match the client renderer's #writeJsonScriptChildren (renderer.mjs).
+  defp write_json_script_children(nodes) do
+    {written_nodes, _position} =
+      Enum.map_reduce(nodes, :outside, fn
+        {:json_script_value, text}, :outside ->
+          {{:text, stringify_for_script_interpolation(text)}, :outside}
+
+        {:json_script_value, text}, :string ->
+          {{:text, escape_json_string_text(text)}, :string}
+
+        {:json_script_value, text}, :string_escape ->
+          {{:text, "\\" <> escape_json_string_text(text)}, :string}
+
+        {:text, text}, position ->
+          {{:text, escape_json_script_literal_text(text)}, json_position_after(text, position)}
+
+        # The "<" a nested element or comment starts with is what the backslash escapes.
+        node, :string_escape ->
+          {escape_json_script_comment(node), :string}
+
+        node, position ->
+          {escape_json_script_comment(node), position}
+      end)
+
+    merge_neighbouring_text_nodes(written_nodes)
   end
 end

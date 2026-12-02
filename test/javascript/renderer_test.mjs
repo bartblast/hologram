@@ -13204,6 +13204,613 @@ describe("Renderer", () => {
     });
   });
 
+  // IMPORTANT!
+  // Keep client-side Renderer "JSON script elements" and server-side Renderer "JSON script elements"
+  // unit tests consistent.
+  describe("JSON script elements", () => {
+    const context = Type.map();
+    const defaultTarget = Type.bitstring("my_target");
+    const parentTagName = "div";
+    const slots = Type.keywordList();
+
+    const textNode = (text) =>
+      Type.tuple([Type.atom("text"), Type.bitstring(text)]);
+
+    const expressionNode = (value) =>
+      Type.tuple([Type.atom("expression"), Type.tuple([value])]);
+
+    const attribute = (name, valueDom) =>
+      Type.tuple([Type.bitstring(name), Type.list(valueDom)]);
+
+    const jsonTypeAttribute = attribute("type", [textNode("application/json")]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    // The code of a script element, which its key has to hold whole.
+    const scriptText = (attrsDom, childrenDom) => {
+      const result = render(
+        Type.tuple([
+          Type.atom("element"),
+          Type.bitstring("script"),
+          Type.list(attrsDom),
+          Type.list(childrenDom),
+        ]),
+      );
+
+      const code = result.data.hologramScript.code;
+      assert.equal(result.data.key, `__hologramScript__:${code}`);
+
+      return code;
+    };
+
+    const jsonScriptText = (childrenDom) =>
+      scriptText([jsonTypeAttribute], childrenDom);
+
+    // The text a value contributes to a JSON script element between double quotes.
+    const quotedValueText = (value) =>
+      jsonScriptText([
+        textNode('"'),
+        expressionNode(value),
+        textNode('"'),
+      ]).slice(1, -1);
+
+    describe("quoted value", () => {
+      it("backslash char", () => {
+        assert.equal(quotedValueText(Type.bitstring("\\")), "\\\\");
+      });
+
+      it("double quote char", () => {
+        assert.equal(quotedValueText(Type.bitstring('"')), '\\"');
+      });
+
+      it("line feed char", () => {
+        assert.equal(quotedValueText(Type.bitstring("\n")), "\\n");
+      });
+
+      it("carriage return char", () => {
+        assert.equal(quotedValueText(Type.bitstring("\r")), "\\r");
+      });
+
+      it("tab char", () => {
+        assert.equal(quotedValueText(Type.bitstring("\t")), "\\t");
+      });
+
+      it("null char", () => {
+        assert.equal(quotedValueText(Type.bitstring("\0")), "\\u0000");
+      });
+
+      it("other control chars", () => {
+        assert.equal(
+          quotedValueText(Type.bitstring("\b\f\v\x1F")),
+          "\\u0008\\u000C\\u000B\\u001F",
+        );
+      });
+
+      it("less-than char", () => {
+        assert.equal(quotedValueText(Type.bitstring("<")), "\\u003C");
+      });
+
+      it("closing script tag", () => {
+        assert.equal(
+          quotedValueText(Type.bitstring("</script>")),
+          "\\u003C/script>",
+        );
+      });
+
+      it("chars JSON strings can hold travel as themselves", () => {
+        assert.equal(
+          quotedValueText(Type.bitstring("' ` $ & > / \x7F")),
+          "' ` $ & > / \x7F",
+        );
+      });
+
+      it("non-ASCII text travels as itself", () => {
+        assert.equal(quotedValueText(Type.bitstring("全息图")), "全息图");
+      });
+
+      it("nil", () => {
+        assert.equal(quotedValueText(Type.nil()), "");
+      });
+
+      it("integer", () => {
+        assert.equal(quotedValueText(Type.integer(123)), "123");
+      });
+
+      it("reads back as the value", () => {
+        const allAsciiChars = String.fromCharCode(...Array(128).keys());
+
+        // <script type="application/ld+json">\{"a": "{all_ascii_chars}"\}</script>
+        const text = scriptText(
+          [attribute("type", [textNode("application/ld+json")])],
+          [
+            textNode('{"a": "'),
+            expressionNode(Type.bitstring(allAsciiChars)),
+            textNode('"}'),
+          ],
+        );
+
+        assert.deepStrictEqual(JSON.parse(text), {a: allAsciiChars});
+      });
+    });
+
+    describe("position of a value", () => {
+      const componentNode = (moduleName, propsDom, childrenDom = []) =>
+        Type.tuple([
+          Type.atom("component"),
+          Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${moduleName}`),
+          Type.list(propsDom),
+          Type.list(childrenDom),
+        ]);
+
+      // a={%{b: text}}
+      const propA = (text) =>
+        attribute("a", [
+          expressionNode(Type.map([[Type.atom("b"), Type.bitstring(text)]])),
+        ]);
+
+      // The code of <{"script"} type="application/json">"..."</{"script"}>, holding the given node
+      // between the double quotes.
+      const dynamicTagText = (node) =>
+        render(
+          Type.tuple([
+            Type.atom("dynamic_tag"),
+            Type.tuple([Type.bitstring("script")]),
+            Type.list([jsonTypeAttribute]),
+            Type.list([textNode('"'), node, textNode('"')]),
+          ]),
+        ).data.hologramScript.code;
+
+      it("after a value holding a double quote", () => {
+        // <script type="application/json">["{"a\"b"}", "{"c\"d"}"]</script>
+        const text = jsonScriptText([
+          textNode('["'),
+          expressionNode(Type.bitstring('a"b')),
+          textNode('", "'),
+          expressionNode(Type.bitstring('c"d')),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\\"b", "c\\"d"]');
+      });
+
+      it("after an escaped double quote in the literal text", () => {
+        // <script type="application/json">"a\"{"b'\"c"}"</script>
+        const text = jsonScriptText([
+          textNode('"a\\"'),
+          expressionNode(Type.bitstring("b'\"c")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"a\\"b\'\\"c"');
+      });
+
+      it("after an escaped backslash and a closing double quote in the literal text", () => {
+        // <script type="application/json">["a\\", "{"b'c"}"]</script>
+        const text = jsonScriptText([
+          textNode('["a\\\\", "'),
+          expressionNode(Type.bitstring("b'c")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\\\\", "b\'c"]');
+      });
+
+      it("after non-ASCII literal text", () => {
+        // <script type="application/json">["全\"息", "图{"a'b"}"]</script>
+        const text = jsonScriptText([
+          textNode('["全\\"息", "图'),
+          expressionNode(Type.bitstring("a'b")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["全\\"息", "图a\'b"]');
+      });
+
+      it("after a less-than char in the literal text", () => {
+        // <script type="application/json">["<{"/script>"}", "</{"script>"}", "<{"!--"}"]</script>
+        const text = jsonScriptText([
+          textNode('["<'),
+          expressionNode(Type.bitstring("/script>")),
+          textNode('", "</'),
+          expressionNode(Type.bitstring("script>")),
+          textNode('", "<'),
+          expressionNode(Type.bitstring("!--")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(
+          text,
+          '["\\u003C/script>", "\\u003C/script>", "\\u003C!--"]',
+        );
+      });
+
+      it("after an unpaired backslash in the literal text", () => {
+        // The backslash ends the text before a component: "a\<MyComponent />", "{"b'c"}"
+        const text = jsonScriptText([
+          textNode('["a\\'),
+          expressionNode(Type.bitstring('", 1, "')),
+          textNode('", "'),
+          expressionNode(Type.bitstring("b'c")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\\\\\\", 1, \\"", "b\'c"]');
+        assert.deepStrictEqual(JSON.parse(text), ['a\\", 1, "', "b'c"]);
+      });
+
+      it("empty, after an unpaired backslash in the literal text", () => {
+        const text = jsonScriptText([
+          textNode('["a\\'),
+          expressionNode(Type.bitstring("")),
+          textNode('", "'),
+          expressionNode(Type.bitstring("b'c")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\\\\", "b\'c"]');
+      });
+
+      it("after a value that follows an unpaired backslash", () => {
+        const text = jsonScriptText([
+          textNode('"a\\'),
+          expressionNode(Type.bitstring("b")),
+          expressionNode(Type.bitstring('"')),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"a\\\\b\\""');
+      });
+
+      it("after a paired backslash in the literal text", () => {
+        const text = jsonScriptText([
+          textNode('"a\\\\'),
+          expressionNode(Type.bitstring('"')),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"a\\\\\\""');
+      });
+
+      it("no value, less-than char in the literal text", () => {
+        // <script type="application/json">"<b>"</script>
+        assert.equal(jsonScriptText([textNode('"<b>"')]), '"\\u003Cb>"');
+      });
+
+      it("no value, less-than char after a backslash in the literal text", () => {
+        assert.equal(jsonScriptText([textNode('"a\\<b"')]), '"a\\\\\\u003Cb"');
+      });
+
+      it("no value, less-than char after a paired backslash in the literal text", () => {
+        assert.equal(
+          jsonScriptText([textNode('"a\\\\<b"')]),
+          '"a\\\\\\u003Cb"',
+        );
+      });
+
+      it("inside an if block", () => {
+        // <script type="application/json">["{%if true}{"a'b"}", "{/if}{"c'd"}"]</script>
+        const text = jsonScriptText([
+          textNode('["'),
+          Type.list([expressionNode(Type.bitstring("a'b")), textNode('", "')]),
+          expressionNode(Type.bitstring("c'd")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\'b", "c\'d"]');
+      });
+
+      it("inside loop items", () => {
+        const loopItem = (value) =>
+          Type.tuple([
+            Type.atom("loop_item"),
+            Type.tuple([Type.bitstring(value)]),
+            Type.list([
+              textNode(', "'),
+              expressionNode(Type.bitstring(value)),
+              textNode('"'),
+            ]),
+          ]);
+
+        // <script type="application/json">[0{%for x <- ["a'\"", "b'"]}, "{x}"{/for}]</script>
+        const text = jsonScriptText([
+          textNode("[0"),
+          Type.list([loopItem("a'\""), loopItem("b'")]),
+          textNode("]"),
+        ]);
+
+        assert.equal(text, '[0, "a\'\\"", "b\'"]');
+      });
+
+      it("in the template of a component", () => {
+        // <{"script"} type="application/json">"<Module123 a={%{b: "'</script>"}} />"</{"script"}>
+        const node = componentNode("Module123", [propA("'</script>")]);
+
+        assert.equal(dynamicTagText(node), '"a_b = \'\\u003C/script>"');
+      });
+
+      it("in the template of a stateful component", () => {
+        // <{"script"} type="application/json">"<Module123 cid="my_component" a={%{b: "'"}} />"</{"script"}>
+        const cid = Type.bitstring("my_component");
+
+        initComponentRegistryEntry(
+          cid,
+          Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module123"),
+        );
+
+        const node = componentNode("Module123", [
+          attribute("cid", [textNode("my_component")]),
+          propA("'"),
+        ]);
+
+        assert.equal(dynamicTagText(node), '"a_b = \'"');
+      });
+
+      it("in the slot content of a component", () => {
+        // <{"script"} type="application/json">"<Module8>{"'"}</Module8>"</{"script"}>
+        const node = componentNode(
+          "Module8",
+          [],
+          [expressionNode(Type.bitstring("'"))],
+        );
+
+        assert.equal(dynamicTagText(node), '"abc\'xyz"');
+      });
+
+      it("inside a nested element", () => {
+        // Not seen in the script's code, which holds only text, so the element is rendered alone, the
+        // way a JSON script renders its children.
+        const node = Type.tuple([
+          Type.atom("element"),
+          Type.bitstring("b"),
+          Type.list(),
+          Type.list([expressionNode(Type.bitstring("'<"))]),
+        ]);
+
+        const result = Renderer.renderDom(
+          node,
+          context,
+          slots,
+          defaultTarget,
+          "script json",
+        );
+
+        assert.deepStrictEqual(result, vnode("b", {attrs: {}, on: {}}, ["'<"]));
+        assert.equal(dynamicTagText(node), '"');
+      });
+
+      it("inside a public comment", () => {
+        // Not seen in the script's code, which holds only text, so the comment is rendered alone, the
+        // way a JSON script renders its children.
+        const result = Renderer.renderDom(
+          Type.tuple([
+            Type.atom("public_comment"),
+            Type.list([expressionNode(Type.bitstring("'<"))]),
+          ]),
+          context,
+          slots,
+          defaultTarget,
+          "script json",
+        );
+
+        assert.deepStrictEqual(result, vnode("!", "\\'\\u{3C}"));
+      });
+    });
+
+    describe("type", () => {
+      // Whether a script element with the given attributes is taken for one holding JSON. Its value is
+      // quoted, and a single quote travels as itself only in a JSON string.
+      const isJsonScript = (attrsDom) => {
+        const text = scriptText(attrsDom, [
+          textNode('"'),
+          expressionNode(Type.bitstring("'")),
+          textNode('"'),
+        ]);
+
+        assert.include(['"\'"', '"\\\'"'], text);
+
+        return text === '"\'"';
+      };
+
+      const typeAttribute = (type, name = "type") =>
+        attribute(name, [textNode(type)]);
+
+      for (const [name, type] of [
+        ["application/json", "application/json"],
+        ["application/ld+json", "application/ld+json"],
+        ["importmap", "importmap"],
+        ["speculationrules", "speculationrules"],
+        ["text/json", "text/json"],
+        ["uppercase", "APPLICATION/LD+JSON"],
+        ["with parameters", "application/json ; charset=utf-8; a=b"],
+        [
+          "with surrounding ASCII whitespace",
+          " \t\n\f\rapplication/json\r\f\n\t ",
+        ],
+      ]) {
+        it(name, () => {
+          assert.isTrue(isJsonScript([typeAttribute(type)]));
+        });
+      }
+
+      for (const [name, type] of [
+        ["with surrounding non-ASCII whitespace", "\xA0application/json\xA0"],
+        ["empty", ""],
+        ["text/javascript", "text/javascript"],
+        [
+          "text/javascript, with a parameter ending with +json",
+          "text/javascript;a=b+json",
+        ],
+        ["module", "module"],
+        ["text/plain", "text/plain"],
+        ["text/babel", "text/babel"],
+      ]) {
+        it(name, () => {
+          assert.isFalse(isJsonScript([typeAttribute(type)]));
+        });
+      }
+
+      it("from an expression", () => {
+        const attrDom = attribute("type", [
+          expressionNode(Type.bitstring("application/json")),
+        ]);
+
+        assert.isTrue(isJsonScript([attrDom]));
+      });
+
+      it("from text and an expression", () => {
+        const attrDom = attribute("type", [
+          textNode("application/"),
+          expressionNode(Type.bitstring("json")),
+        ]);
+
+        assert.isTrue(isJsonScript([attrDom]));
+      });
+
+      it("from a spread", () => {
+        const spread = Type.tuple([
+          Type.atom("spread"),
+          Type.tuple([
+            Type.map([[Type.atom("type"), Type.bitstring("application/json")]]),
+          ]),
+        ]);
+
+        assert.isTrue(isJsonScript([spread]));
+      });
+
+      it("attribute name in uppercase", () => {
+        assert.isTrue(
+          isJsonScript([typeAttribute("application/json", "TYPE")]),
+        );
+      });
+
+      it("two JSON types", () => {
+        assert.isTrue(
+          isJsonScript([
+            typeAttribute("application/json"),
+            typeAttribute("importmap"),
+          ]),
+        );
+      });
+
+      it("JavaScript type before a JSON type", () => {
+        assert.isFalse(
+          isJsonScript([
+            typeAttribute("text/javascript"),
+            typeAttribute("application/json"),
+          ]),
+        );
+      });
+
+      it("JavaScript type after a JSON type", () => {
+        assert.isFalse(
+          isJsonScript([
+            typeAttribute("application/json"),
+            typeAttribute("text/javascript"),
+          ]),
+        );
+      });
+
+      it("JavaScript type and a JSON type under names of different case", () => {
+        assert.isFalse(
+          isJsonScript([
+            typeAttribute("text/javascript", "TYPE"),
+            typeAttribute("application/json"),
+          ]),
+        );
+      });
+
+      it("nil", () => {
+        assert.isFalse(
+          isJsonScript([attribute("type", [expressionNode(Type.nil())])]),
+        );
+      });
+
+      it("false", () => {
+        assert.isFalse(
+          isJsonScript([
+            attribute("type", [expressionNode(Type.boolean(false))]),
+          ]),
+        );
+      });
+
+      it("nil next to a JSON type", () => {
+        assert.isTrue(
+          isJsonScript([
+            typeAttribute("application/json"),
+            attribute("TYPE", [expressionNode(Type.nil())]),
+          ]),
+        );
+      });
+
+      it("none", () => {
+        assert.isFalse(isJsonScript([]));
+      });
+
+      it("none, with another attribute", () => {
+        assert.isFalse(isJsonScript([typeAttribute("application/json", "id")]));
+      });
+
+      it("valueless", () => {
+        assert.isFalse(isJsonScript([attribute("type", [])]));
+      });
+
+      it("JSON type on an element other than script", () => {
+        // <style type="application/json">"{"'"}"</style>
+        const result = render(
+          Type.tuple([
+            Type.atom("element"),
+            Type.bitstring("style"),
+            Type.list([jsonTypeAttribute]),
+            Type.list([
+              textNode('"'),
+              expressionNode(Type.bitstring("'")),
+              textNode('"'),
+            ]),
+          ]),
+        );
+
+        assert.equal(result.children[0].text, '"\\\'"');
+      });
+    });
+
+    describe("values standing for markup", () => {
+      it("trusted HTML", () => {
+        // <script type="application/json">"{trust_html("x")}"</script>
+        const trustedHtml = Type.struct("Hologram.Template.TrustedHTML", [
+          [Type.atom("html"), Type.bitstring("x")],
+        ]);
+
+        assertBoxedError(
+          () =>
+            jsonScriptText([
+              textNode('"'),
+              expressionNode(trustedHtml),
+              textNode('"'),
+            ]),
+          "ArgumentError",
+          "trusted HTML can't be interpolated inside a <script> element, whose content the browser reads as text",
+        );
+      });
+
+      it("Phoenix.HTML safe tuple", () => {
+        // <script type="application/json">"{Phoenix.HTML.raw("x")}"</script>
+        const safeTuple = Type.tuple([Type.atom("safe"), Type.bitstring("x")]);
+
+        assertBoxedError(
+          () =>
+            jsonScriptText([
+              textNode('"'),
+              expressionNode(safeTuple),
+              textNode('"'),
+            ]),
+          "ArgumentError",
+          "Phoenix.HTML safe tuples aren't supported in Hologram templates, use trust_html/1 instead",
+        );
+      });
+    });
+  });
+
   describe("trusted HTML", () => {
     const trustedHtml = (html) =>
       Type.struct("Hologram.Template.TrustedHTML", [

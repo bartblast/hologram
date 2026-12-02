@@ -3425,6 +3425,465 @@ defmodule Hologram.Template.RendererTest do
     end
   end
 
+  # IMPORTANT!
+  # Keep client-side Renderer "JSON script elements" and server-side Renderer "JSON script elements"
+  # unit tests consistent.
+  describe "JSON script elements, quoted value" do
+    test "backslash char" do
+      assert quoted_json_script_value_text("\\") == ~S'\\'
+    end
+
+    test "double quote char" do
+      assert quoted_json_script_value_text("\"") == ~S'\"'
+    end
+
+    test "line feed char" do
+      assert quoted_json_script_value_text("\n") == ~S'\n'
+    end
+
+    test "carriage return char" do
+      assert quoted_json_script_value_text("\r") == ~S'\r'
+    end
+
+    test "tab char" do
+      assert quoted_json_script_value_text("\t") == ~S'\t'
+    end
+
+    test "null char" do
+      assert quoted_json_script_value_text(<<0>>) == ~S'\u0000'
+    end
+
+    test "other control chars" do
+      assert quoted_json_script_value_text("\b\f\v" <> <<0x1F>>) == ~S'\u0008\u000C\u000B\u001F'
+    end
+
+    test "less-than char" do
+      assert quoted_json_script_value_text("<") == ~S'\u003C'
+    end
+
+    test "closing script tag" do
+      assert quoted_json_script_value_text("</script>") == ~S'\u003C/script>'
+    end
+
+    test "chars JSON strings can hold travel as themselves" do
+      assert quoted_json_script_value_text("' ` $ & > / \d") == "' ` $ & > / \d"
+    end
+
+    test "non-ASCII text travels as itself" do
+      assert quoted_json_script_value_text("全息图") == "全息图"
+    end
+
+    test "nil" do
+      assert quoted_json_script_value_text(nil) == ""
+    end
+
+    test "integer" do
+      assert quoted_json_script_value_text(123) == "123"
+    end
+
+    test "reads back as the value" do
+      all_ascii_chars =
+        0..127
+        |> Enum.to_list()
+        |> List.to_string()
+
+      # <script type="application/ld+json">\{"a": "{all_ascii_chars}"\}</script>
+      text =
+        script_text([{"type", [text: "application/ld+json"]}],
+          text: ~s'{"a": "',
+          expression: {all_ascii_chars},
+          text: ~s'"}'
+        )
+
+      assert Jason.decode!(text) == %{"a" => all_ascii_chars}
+    end
+  end
+
+  describe "JSON script elements, position of a value" do
+    test "after a value holding a double quote" do
+      # <script type="application/json">["{"a\"b"}", "{"c\"d"}"]</script>
+      children_dom = [
+        text: ~s'["',
+        expression: {~s'a"b'},
+        text: ~s'", "',
+        expression: {~s'c"d'},
+        text: ~s'"]'
+      ]
+
+      assert json_script_text(children_dom) == ~S'["a\"b", "c\"d"]'
+    end
+
+    test "after an escaped double quote in the literal text" do
+      # <script type="application/json">"a\"{"b'\"c"}"</script>
+      children_dom = [text: ~S'"a\"', expression: {~s'b\'"c'}, text: ~s'"']
+
+      assert json_script_text(children_dom) == ~S|"a\"b'\"c"|
+    end
+
+    test "after an escaped backslash and a closing double quote in the literal text" do
+      # <script type="application/json">["a\\", "{"b'c"}"]</script>
+      children_dom = [text: ~S'["a\\", "', expression: {"b'c"}, text: ~s'"]']
+
+      assert json_script_text(children_dom) == ~S|["a\\", "b'c"]|
+    end
+
+    test "after non-ASCII literal text" do
+      # <script type="application/json">["全\"息", "图{"a'b"}"]</script>
+      children_dom = [text: ~S'["全\"息", "图', expression: {"a'b"}, text: ~s'"]']
+
+      assert json_script_text(children_dom) == ~S|["全\"息", "图a'b"]|
+    end
+
+    test "after a less-than char in the literal text" do
+      # <script type="application/json">["<{"/script>"}", "</{"script>"}", "<{"!--"}"]</script>
+      children_dom = [
+        text: ~s'["<',
+        expression: {"/script>"},
+        text: ~s'", "</',
+        expression: {"script>"},
+        text: ~s'", "<',
+        expression: {"!--"},
+        text: ~s'"]'
+      ]
+
+      assert json_script_text(children_dom) ==
+               ~S'["\u003C/script>", "\u003C/script>", "\u003C!--"]'
+    end
+
+    test "after an unpaired backslash in the literal text" do
+      # The backslash ends the text before a component: "a\<MyComponent />", "{"b'c"}"
+      children_dom = [
+        text: "[\"a\\",
+        expression: {~s'", 1, "'},
+        text: ~s'", "',
+        expression: {"b'c"},
+        text: ~s'"]'
+      ]
+
+      text = json_script_text(children_dom)
+
+      assert text == ~S|["a\\\", 1, \"", "b'c"]|
+      assert Jason.decode!(text) == [~S|a\", 1, "|, "b'c"]
+    end
+
+    test "empty, after an unpaired backslash in the literal text" do
+      children_dom = [
+        text: "[\"a\\",
+        expression: {""},
+        text: ~s'", "',
+        expression: {"b'c"},
+        text: ~s'"]'
+      ]
+
+      assert json_script_text(children_dom) == ~S|["a\\", "b'c"]|
+    end
+
+    test "after a value that follows an unpaired backslash" do
+      children_dom = [text: "\"a\\", expression: {"b"}, expression: {~s'"'}, text: ~s'"']
+
+      assert json_script_text(children_dom) == ~S|"a\\b\""|
+    end
+
+    test "after a paired backslash in the literal text" do
+      children_dom = [text: "\"a\\\\", expression: {~s'"'}, text: ~s'"']
+
+      assert json_script_text(children_dom) == ~S|"a\\\""|
+    end
+
+    test "no value, less-than char in the literal text" do
+      # <script type="application/json">"<b>"</script>
+      assert json_script_text(text: ~s'"<b>"') == ~S'"\u003Cb>"'
+    end
+
+    test "no value, less-than char after a backslash in the literal text" do
+      assert json_script_text(text: "\"a\\<b\"") == ~S'"a\\\u003Cb"'
+    end
+
+    test "no value, less-than char after a paired backslash in the literal text" do
+      assert json_script_text(text: "\"a\\\\<b\"") == ~S'"a\\\u003Cb"'
+    end
+
+    test "after an unpaired backslash and a nested element" do
+      children_dom = [
+        {:text, "\"a\\"},
+        {:element, "b", [], []},
+        {:expression, {~s'"'}},
+        {:text, ~s'"'}
+      ]
+
+      node = {:dynamic_tag, {"script"}, [{"type", [text: "application/json"]}], children_dom}
+
+      assert render_dom(node, @env, @server) ==
+               {~S|<script type="application/json">"a\<b></b>\""</script>|, %{}, @server}
+    end
+
+    test "inside a public comment, after a less-than char in the literal text" do
+      # <{"script"} type="application/json">"<!--<{"/script>"}-->"</{"script"}>
+      children_dom = [
+        {:text, ~s'"'},
+        {:public_comment, [text: "<", expression: {"/script>"}]},
+        {:text, ~s'"'}
+      ]
+
+      node = {:dynamic_tag, {"script"}, [{"type", [text: "application/json"]}], children_dom}
+
+      assert render_dom(node, @env, @server) ==
+               {~S|<script type="application/json">"<!--\u003C/script>-->"</script>|, %{},
+                @server}
+    end
+
+    test "inside an if block" do
+      # <script type="application/json">["{%if true}{"a'b"}", "{/if}{"c'd"}"]</script>
+      children_dom = [
+        {:text, ~s'["'},
+        [expression: {"a'b"}, text: ~s'", "'],
+        {:expression, {"c'd"}},
+        {:text, ~s'"]'}
+      ]
+
+      assert json_script_text(children_dom) == ~s'["a\'b", "c\'d"]'
+    end
+
+    test "inside loop items" do
+      # <script type="application/json">[0{%for x <- ["a'\"", "b'"]}, "{x}"{/for}]</script>
+      children_dom = [
+        {:text, "[0"},
+        [
+          {:loop_item, {~s'a\'"'}, [text: ~s', "', expression: {~s'a\'"'}, text: ~s'"']},
+          {:loop_item, {"b'"}, [text: ~s', "', expression: {"b'"}, text: ~s'"']}
+        ],
+        {:text, "]"}
+      ]
+
+      assert json_script_text(children_dom) == ~s'[0, "a\'\\"", "b\'"]'
+    end
+
+    test "in the template of a component" do
+      # <{"script"} type="application/json">"<Module123 a={%{b: "'</script>"}} />"</{"script"}>
+      component_node = {:component, Module123, [{"a", [expression: {%{b: "'</script>"}}]}], []}
+      children_dom = [{:text, ~s'"'}, component_node, {:text, ~s'"'}]
+      node = {:dynamic_tag, {"script"}, [{"type", [text: "application/json"]}], children_dom}
+
+      assert render_dom(node, @env, @server) ==
+               {~S|<script type="application/json">"a_b = '\u003C/script>"</script>|, %{},
+                @server}
+    end
+
+    test "in the template of a stateful component" do
+      # <{"script"} type="application/json">"<Module123 cid="my_component" a={%{b: "'"}} />"</{"script"}>
+      component_node =
+        {:component, Module123,
+         [{"cid", [text: "my_component"]}, {"a", [expression: {%{b: "'"}}]}], []}
+
+      children_dom = [{:text, ~s'"'}, component_node, {:text, ~s'"'}]
+      node = {:dynamic_tag, {"script"}, [{"type", [text: "application/json"]}], children_dom}
+
+      assert {~s'<script type="application/json">"a_b = \'"</script>', _component_registry,
+              @server} = render_dom(node, @env, @server)
+    end
+
+    test "in the slot content of a component" do
+      # <{"script"} type="application/json">"<Module8>{"'"}</Module8>"</{"script"}>
+      component_node = {:component, Module8, [], [expression: {"'"}]}
+      children_dom = [{:text, ~s'"'}, component_node, {:text, ~s'"'}]
+      node = {:dynamic_tag, {"script"}, [{"type", [text: "application/json"]}], children_dom}
+
+      assert render_dom(node, @env, @server) ==
+               {~s'<script type="application/json">"abc\'xyz"</script>', %{}, @server}
+    end
+
+    test "inside a nested element" do
+      # <{"script"} type="application/json">"<b>{"'<"}</b>"</{"script"}>
+      children_dom = [
+        {:text, ~s'"'},
+        {:element, "b", [], [expression: {"'<"}]},
+        {:text, ~s'"'}
+      ]
+
+      node = {:dynamic_tag, {"script"}, [{"type", [text: "application/json"]}], children_dom}
+
+      assert render_dom(node, @env, @server) ==
+               {~s'<script type="application/json">"<b>&#39;&lt;</b>"</script>', %{}, @server}
+    end
+
+    test "inside a public comment" do
+      # <{"script"} type="application/json">"<!--{"'<"}-->"</{"script"}>
+      children_dom = [
+        {:text, ~s'"'},
+        {:public_comment, [expression: {"'<"}]},
+        {:text, ~s'"'}
+      ]
+
+      node = {:dynamic_tag, {"script"}, [{"type", [text: "application/json"]}], children_dom}
+
+      assert render_dom(node, @env, @server) ==
+               {~S|<script type="application/json">"<!--\'\u{3C}-->"</script>|, %{}, @server}
+    end
+  end
+
+  describe "JSON script elements, type" do
+    test "application/json" do
+      assert json_script?([{"type", [text: "application/json"]}])
+    end
+
+    test "application/ld+json" do
+      assert json_script?([{"type", [text: "application/ld+json"]}])
+    end
+
+    test "importmap" do
+      assert json_script?([{"type", [text: "importmap"]}])
+    end
+
+    test "speculationrules" do
+      assert json_script?([{"type", [text: "speculationrules"]}])
+    end
+
+    test "text/json" do
+      assert json_script?([{"type", [text: "text/json"]}])
+    end
+
+    test "uppercase" do
+      assert json_script?([{"type", [text: "APPLICATION/LD+JSON"]}])
+    end
+
+    test "with parameters" do
+      assert json_script?([{"type", [text: "application/json ; charset=utf-8; a=b"]}])
+    end
+
+    test "with surrounding ASCII whitespace" do
+      assert json_script?([{"type", [text: " \t\n\f\rapplication/json\r\f\n\t "]}])
+    end
+
+    test "with surrounding non-ASCII whitespace" do
+      refute json_script?([{"type", [text: " application/json "]}])
+    end
+
+    test "from an expression" do
+      assert json_script?([{"type", [expression: {"application/json"}]}])
+    end
+
+    test "from text and an expression" do
+      assert json_script?([{"type", [text: "application/", expression: {"json"}]}])
+    end
+
+    test "from a spread" do
+      assert json_script?([{:spread, {%{type: "application/json"}}}])
+    end
+
+    test "attribute name in uppercase" do
+      assert json_script?([{"TYPE", [text: "application/json"]}])
+    end
+
+    test "two JSON types" do
+      assert json_script?([
+               {"type", [text: "application/json"]},
+               {"type", [text: "importmap"]}
+             ])
+    end
+
+    test "JavaScript type before a JSON type" do
+      refute json_script?([
+               {"type", [text: "text/javascript"]},
+               {"type", [text: "application/json"]}
+             ])
+    end
+
+    test "JavaScript type after a JSON type" do
+      refute json_script?([
+               {"type", [text: "application/json"]},
+               {"type", [text: "text/javascript"]}
+             ])
+    end
+
+    test "JavaScript type and a JSON type under names of different case" do
+      refute json_script?([
+               {"TYPE", [text: "text/javascript"]},
+               {"type", [text: "application/json"]}
+             ])
+    end
+
+    test "nil" do
+      refute json_script?([{"type", [expression: {nil}]}])
+    end
+
+    test "false" do
+      refute json_script?([{"type", [expression: {false}]}])
+    end
+
+    test "nil next to a JSON type" do
+      assert json_script?([
+               {"type", [text: "application/json"]},
+               {"TYPE", [expression: {nil}]}
+             ])
+    end
+
+    test "none" do
+      refute json_script?([])
+    end
+
+    test "none, with another attribute" do
+      refute json_script?([{"id", [text: "application/json"]}])
+    end
+
+    test "valueless" do
+      refute json_script?([{"type", []}])
+    end
+
+    test "empty" do
+      refute json_script?([{"type", [text: ""]}])
+    end
+
+    test "text/javascript" do
+      refute json_script?([{"type", [text: "text/javascript"]}])
+    end
+
+    test "text/javascript, with a parameter ending with +json" do
+      refute json_script?([{"type", [text: "text/javascript;a=b+json"]}])
+    end
+
+    test "module" do
+      refute json_script?([{"type", [text: "module"]}])
+    end
+
+    test "text/plain" do
+      refute json_script?([{"type", [text: "text/plain"]}])
+    end
+
+    test "text/babel" do
+      refute json_script?([{"type", [text: "text/babel"]}])
+    end
+
+    test "JSON type on an element other than script" do
+      # <style type="application/json">"{"'"}"</style>
+      node =
+        {:element, "style", [{"type", [text: "application/json"]}],
+         [text: ~s'"', expression: {"'"}, text: ~s'"']}
+
+      assert render_dom(node, @env, @server) ==
+               {~S|<style type="application/json">"\'"</style>|, %{}, @server}
+    end
+  end
+
+  describe "JSON script elements, values standing for markup" do
+    test "trusted HTML" do
+      # <script type="application/json">"{trust_html("x")}"</script>
+      children_dom = [text: ~s'"', expression: {%TrustedHTML{html: "x"}}, text: ~s'"']
+
+      assert_raise ArgumentError,
+                   "trusted HTML can't be interpolated inside a <script> element, whose content the browser reads as text",
+                   fn -> json_script_text(children_dom) end
+    end
+
+    test "Phoenix.HTML safe tuple" do
+      # <script type="application/json">"{Phoenix.HTML.raw("x")}"</script>
+      children_dom = [text: ~s'"', expression: {{:safe, "x"}}, text: ~s'"']
+
+      assert_raise ArgumentError,
+                   "Phoenix.HTML safe tuples aren't supported in Hologram templates, use trust_html/1 instead",
+                   fn -> json_script_text(children_dom) end
+    end
+  end
+
   describe "trusted HTML" do
     test "is markup between the range comments" do
       # <div>{trust_html("<b>bold</b>")}</div>
@@ -5646,6 +6105,27 @@ defmodule Hologram.Template.RendererTest do
      []}
   end
 
+  # Whether a script element with the given attributes is taken for one holding JSON. Its value is
+  # quoted, and a single quote travels as itself only in a JSON string.
+  defp json_script?(attrs_dom) do
+    case script_text(attrs_dom, text: ~s'"', expression: {"'"}, text: ~s'"') do
+      ~S|"'"| -> true
+      ~S|"\'"| -> false
+    end
+  end
+
+  # The text of a script element holding JSON.
+  defp json_script_text(children_dom) do
+    script_text([{"type", [text: "application/json"]}], children_dom)
+  end
+
+  # The text a value contributes to a JSON script element between double quotes.
+  defp quoted_json_script_value_text(value) do
+    [text: ~s'"', expression: {value}, text: ~s'"']
+    |> json_script_text()
+    |> String.slice(1..-2//1)
+  end
+
   # <div $ref={ref}></div>
   defp ref_element(ref, children \\ []) do
     {:element, "div", [{"$ref", [expression: {ref}]}], children}
@@ -5664,5 +6144,15 @@ defmodule Hologram.Template.RendererTest do
       )
 
     {html, component_registry, mutated_server_struct}
+  end
+
+  # The text of a script element, which has to be its only child.
+  defp script_text(attrs_dom, children_dom) do
+    node = {:element, "script", attrs_dom, children_dom}
+
+    assert {{:element, "script", _attributes, [text: text]}, %{}, @server} =
+             render_tree(node, @env, @server)
+
+    text
   end
 end
