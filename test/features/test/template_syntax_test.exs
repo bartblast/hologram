@@ -19,6 +19,7 @@ defmodule HologramFeatureTests.TemplateSyntaxTest do
   alias HologramFeatureTests.TemplateSyntax.ScriptInterpolationPage
   alias HologramFeatureTests.TemplateSyntax.ScriptTextPage
   alias HologramFeatureTests.TemplateSyntax.StyleInterpolationPage
+  alias HologramFeatureTests.TemplateSyntax.SVGScriptTextPage
   alias HologramFeatureTests.TemplateSyntax.TextAndElementPage
 
   @broadcast_channel :template_syntax_dynamic_component
@@ -120,6 +121,33 @@ defmodule HologramFeatureTests.TemplateSyntaxTest do
       session
       |> visit(ScriptTextPage)
       |> assert_script_result("return window.__scriptTextTag;", ["</script>"])
+    end
+
+    # The browser decodes entities there, so the string arriving as the page has it means the entity in it
+    # did not end the string, and one entry means hydration adopted the element.
+    feature "in script element inside SVG", %{session: session} do
+      session
+      |> visit(SVGScriptTextPage)
+      |> assert_script_result("return window.__svgScriptText;", ["&quot;);window.__svgXss=true//"])
+      |> assert_script_result("return window.__svgXss;", nil)
+    end
+
+    # The color is there before and after hydration, so the entity the template wrote in the selector
+    # reads as the character on both sides. The value started no tag, or the marker it carries would be
+    # set.
+    feature "in style element inside SVG", %{session: session} do
+      session
+      |> visit(SVGScriptTextPage)
+      |> assert_script_result("return window.__svgStyleText.fill;", "rgb(1, 2, 3)")
+      |> assert_script_result(
+        "return getComputedStyle(document.getElementById('svg_style_text_path')).fill;",
+        "rgb(1, 2, 3)"
+      )
+      |> assert_script_result("return window.__svgXss;", nil)
+      |> assert_script_result(
+        "return window.__svgStyleText.text === document.getElementById('svg_style_text_sheet').textContent;",
+        true
+      )
     end
 
     # The values are the page's, repeated here rather than read from it. The elements kept at parse

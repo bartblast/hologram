@@ -3829,6 +3829,54 @@ defmodule Hologram.Template.RendererTest do
     end
   end
 
+  describe "script and style elements inside SVG" do
+    test "a value can't start a tag after a literal tag start" do
+      # <svg><style>a::before\{content:"<{@x}"\}</style></svg>
+      node =
+        {:element, "svg", [],
+         [
+           {:element, "style", [],
+            [
+              text: ~s(a::before{content:"<),
+              expression: {"img src=x onerror=alert(1) "},
+              text: ~s("})
+            ]}
+         ]}
+
+      assert render_dom(node, @env, @server) ==
+               {~s(<svg><style>a::before{content:"&lt;img src=x onerror=alert(1\) "}</style></svg>),
+                %{}, @server}
+    end
+
+    test "a value can't end a string with an HTML entity" do
+      # <svg><script>var a = "{@x}";</script></svg>
+      node =
+        {:element, "svg", [],
+         [
+           {:element, "script", [],
+            [text: ~s(var a = "), expression: {"&quot;;alert(1)//"}, text: ~s(";)]}
+         ]}
+
+      assert render_dom(node, @env, @server) ==
+               {~s(<svg><script>var a = "&amp;quot;;alert(1\)//";</script></svg>), %{}, @server}
+    end
+
+    # The <svg> is in another template, so the component's template was built without decoding the
+    # entity, and the page has to carry the text the client renders.
+    test "text with an HTML entity left as written" do
+      # <svg><style>g &gt; path</style></svg>
+      node = {:element, "svg", [], [{:element, "style", [], [text: "g &gt; path"]}]}
+
+      {html, _component_registry, _server_struct} = render_dom(node, @env, @server)
+
+      assert html == "<svg><style>g &amp;gt; path</style></svg>"
+
+      assert html
+             |> LazyHTML.from_fragment()
+             |> LazyHTML.text() == "g &gt; path"
+    end
+  end
+
   # IMPORTANT!
   # Keep client-side Renderer "JSON script elements" and server-side Renderer "JSON script elements"
   # unit tests consistent.
@@ -5379,6 +5427,63 @@ defmodule Hologram.Template.RendererTest do
       dom = {:element, "style", [], [{:text, "a > b & c"}]}
 
       assert print_dom(dom) == "<style>a > b & c</style>"
+    end
+
+    for tag_name <- ["script", "style"] do
+      test "text node, inside #{tag_name} element in SVG" do
+        # <svg><g><style>a < b > c & "d" 'e'</style></g></svg>
+        dom =
+          {:element, "svg", [],
+           [
+             {:element, "g", [],
+              [{:element, unquote(tag_name), [], [{:text, ~s(a < b > c & "d" 'e')}]}]}
+           ]}
+
+        assert print_dom(dom) ==
+                 ~s(<svg><g><#{unquote(tag_name)}>a &lt; b > c &amp; "d" 'e'</#{unquote(tag_name)}></g></svg>)
+      end
+
+      test "text node with a carriage return, inside #{tag_name} element in SVG" do
+        # <svg><style>a&#13;b</style></svg>
+        dom = {:element, "svg", [], [{:element, unquote(tag_name), [], [{:text, "a\rb"}]}]}
+
+        assert print_dom(dom) ==
+                 "<svg><#{unquote(tag_name)}>a&#13;b</#{unquote(tag_name)}></svg>"
+      end
+
+      test "text node, inside #{tag_name} element in MathML" do
+        # <math><style>a < b & c</style></math>
+        dom =
+          {:element, "math", [], [{:element, unquote(tag_name), [], [{:text, "a < b & c"}]}]}
+
+        assert print_dom(dom) ==
+                 "<math><#{unquote(tag_name)}>a &lt; b &amp; c</#{unquote(tag_name)}></math>"
+      end
+
+      test "text node, inside #{tag_name} element in foreignObject" do
+        # <svg><foreignObject><style>a < b & c</style></foreignObject></svg>
+        dom =
+          {:element, "svg", [],
+           [
+             {:element, "foreignObject", [],
+              [{:element, unquote(tag_name), [], [{:text, "a < b & c"}]}]}
+           ]}
+
+        assert print_dom(dom) ==
+                 "<svg><foreignObject><#{unquote(tag_name)}>a < b & c</#{unquote(tag_name)}></foreignObject></svg>"
+      end
+
+      test "text node, inside #{tag_name} element in a MathML text integration point" do
+        # <math><mi><style>a < b & c</style></mi></math>
+        dom =
+          {:element, "math", [],
+           [
+             {:element, "mi", [], [{:element, unquote(tag_name), [], [{:text, "a < b & c"}]}]}
+           ]}
+
+        assert print_dom(dom) ==
+                 "<math><mi><#{unquote(tag_name)}>a < b & c</#{unquote(tag_name)}></mi></math>"
+      end
     end
 
     test "doctype node" do

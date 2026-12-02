@@ -21,7 +21,8 @@ defmodule Hologram.Template.Renderer do
 
   # The elements the HTML parser reads as raw text: their content reaches the language they hold -
   # JavaScript, CSS - without entity decoding, so entity-encoding it on the way out would put a
-  # different program in the document than the tree holds. See print_node/3.
+  # different program in the document than the tree holds. That goes for the HTML elements only: inside
+  # <svg> and <math> the parser reads the content of both as markup. See print_node/3.
   #
   # https://html.spec.whatwg.org/multipage/syntax.html#raw-text-elements
   @raw_text_elems ~w(script style)
@@ -349,10 +350,11 @@ defmodule Hologram.Template.Renderer do
   Prints an evaluated DOM as HTML.
 
   An evaluated DOM holds text verbatim and each attribute value as a single string, both
-  unescaped, so escaping belongs here: text is entity-encoded everywhere except inside a script
-  element, whose body is code rather than markup. Trusted HTML is printed the way the browser's
-  parser reads it where it sits (see `Hologram.Template.HTMLNormalizer.normalize/3`), between the
-  comments the client finds it by.
+  unescaped, so escaping belongs here: text is entity-encoded everywhere except inside a script or a
+  style element, whose body is code rather than markup. Inside `<svg>` and `<math>` the browser's
+  parser reads that body as markup too, so there it is encoded as well. Trusted HTML is printed the
+  way the browser's parser reads it where it sits (see
+  `Hologram.Template.HTMLNormalizer.normalize/3`), between the comments the client finds it by.
 
   The `$`-prefixed attributes name what the framework reads rather than what the markup carries -
   event bindings and element keys among them - so they are left out. An attribute with an empty
@@ -1670,9 +1672,22 @@ defmodule Hologram.Template.Renderer do
     "<!--#{print_node(children, nil, print_opts)}-->"
   end
 
+  defp print_node({:text, text}, parent_tag_name, %{context: :html})
+       when parent_tag_name in @raw_text_elems do
+    text
+  end
+
+  # A script or a style in SVG or MathML, where the parser decodes entities and reads tags. A carriage
+  # return is encoded too, since the parser turns a raw one into a line feed. Quotes mean
+  # nothing to it in text, so they stay. That keeps a value inside its string literal also when the
+  # parser reads the element as an HTML one after all, as it does when an HTML tag like <div> before it
+  # ends the <svg>.
   defp print_node({:text, text}, parent_tag_name, _print_opts)
        when parent_tag_name in @raw_text_elems do
     text
+    |> String.replace("&", "&amp;")
+    |> String.replace("<", "&lt;")
+    |> String.replace("\r", "&#13;")
   end
 
   defp print_node({:text, text}, _parent_tag_name, _print_opts), do: HtmlEntities.encode(text)
@@ -1689,7 +1704,7 @@ defmodule Hologram.Template.Renderer do
   # What print_node/3 carries down the tree: the nonce stamp and the values markers are filled with.
   # The context is where the children of the element being printed sit as the HTML parser sees it
   # (see Hologram.Template.HTMLNormalizer.t:context/0), which trusted HTML among them is
-  # normalized for.
+  # normalized for, and which decides whether the text of a script or a style is raw.
   defp print_opts(opts) do
     %{context: :html, csp_stamp: csp_stamp(opts), fills: opts[:fills] || %{}}
   end
