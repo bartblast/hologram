@@ -5864,6 +5864,32 @@ describe("Hologram", () => {
         );
       });
 
+      // The snapshot doesn't hold which code of the requested page denied the request, which may
+      // have changed since.
+      it("is passed over, and the requested page asked for, where live reload runs", async () => {
+        globalThis.Hologram.config.liveReload = true;
+
+        seedSnapshot("history-error-page-9", {
+          identityPeriod: IdentityTracker.period,
+          requestedPage: requestedPage,
+        });
+
+        try {
+          await goTo("history-error-page-9");
+        } finally {
+          globalThis.Hologram.config.liveReload = false;
+        }
+
+        assert.strictEqual(App.instanceId, instanceId);
+        sinon.assert.notCalled(fetchPageDigestStub);
+        sinon.assert.calledOnce(fetchPageStub);
+
+        assert.deepStrictEqual(
+          fetchPageStub.firstCall.args[0],
+          Type.tuple([requestedPageModule, requestedPageParams]),
+        );
+      });
+
       it("is restored with no request for a page when it can be used", async () => {
         seedSnapshot("history-error-page-2", {
           identityPeriod: IdentityTracker.period,

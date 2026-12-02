@@ -2198,9 +2198,17 @@ export default class Hologram {
   // page is loaded afresh instead. Asks the server which bundle serves the page now, which is worth
   // a round trip only where live reload runs; if no answer comes, the snapshot is restored as it
   // always was.
+  //
+  // An error page's snapshot is always outdated where live reload runs. The page it stands in for
+  // decided to deny the request, and the snapshot doesn't hold which code of that page decided, so
+  // the requested page is asked for again, which also runs its middleware with its current code.
   static async #isSnapshotOutdated(pageSnapshot) {
     if (!globalThis.Hologram.config.liveReload) {
       return false;
+    }
+
+    if (pageSnapshot.requestedPage) {
+      return true;
     }
 
     let currentPageDigest;
