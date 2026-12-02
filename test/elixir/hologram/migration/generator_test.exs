@@ -1602,7 +1602,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       rendered = render(plan, @module)
 
-      assert rendered =~ "#   add_relationship :owner, MyApp.User, backfill: <id or expression>"
+      assert rendered =~ "#   add_relationship :owner, MyApp.User, backfill: <entity or id>"
       assert rendered =~ "#   add_relationship :owner, MyApp.User, optional: true"
       refute rendered =~ "default:"
     end
@@ -2602,7 +2602,7 @@ defmodule Hologram.Migration.GeneratorTest do
         # MyApp.Address, which :address points at, declares the :street disappearing here - the create line moves their values, any other leaves them, and a deleted attribute takes its values with it.
         # Write the op with one of these, then delete the resolve! line. API:
         #   add_relationship :address, MyApp.Address, backfill: create(street: street)  - each row gets a MyApp.Address of its own, with what it reads deleted below
-        #   add_relationship :address, MyApp.Address, backfill: <id or expression>  - existing rows receive it, once, computed from each row when it names the row's fields
+        #   add_relationship :address, MyApp.Address, backfill: <entity or id>  - existing rows receive it, once, computed from each row when it names the row's fields
         #   add_relationship :address, MyApp.Address, backfill: fn field -> <query words> end  - the same, in one update
         #   add_relationship :address, MyApp.Address, backfill: fn field -> <Elixir> end  - the same, run row by row
         #   add_relationship :address, MyApp.Address, optional: true  - existing rows stay empty

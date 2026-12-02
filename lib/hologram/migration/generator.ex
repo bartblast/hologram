@@ -255,7 +255,7 @@ defmodule Hologram.Migration.Generator do
   # A to-one takes no default, since a default id would point every new row at one target.
   defp fill_lines(:add_relationship, call, _opts) do
     call
-    |> backfill_lines("<id or expression>", "existing rows")
+    |> backfill_lines("<entity or id>", "existing rows")
     |> Enum.concat(["#{call}, optional: true  - existing rows stay empty"])
   end
 
@@ -1383,7 +1383,7 @@ defmodule Hologram.Migration.Generator do
   # the column has the old one, so that answer is two ops.
   defp tightening_lines(kind, name, changes, move_values) do
     value =
-      if kind == :modify_relationship, do: "<id or expression>", else: "<value or expression>"
+      if kind == :modify_relationship, do: "<entity or id>", else: "<value or expression>"
 
     plain = render_call(Atom.to_string(kind), [name], changes)
 

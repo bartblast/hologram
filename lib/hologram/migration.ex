@@ -148,14 +148,18 @@ defmodule Hologram.Migration do
   by `Type |> filter(<ref>_id == ^id)`, since a migration's history records no declared inverse,
   and it takes only the words above, with no `if` and no comparison outside that filter.
 
-  A to-one relationship takes the id of a row of its target, as a constant or an expression:
+  A to-one relationship takes an entity of its target, or the id of one:
 
+      add_relationship :owner, Offgrid.User, backfill: creator
+      add_relationship :owner, Offgrid.User, backfill: trip.owner
+      add_relationship :owner, Offgrid.User, backfill: creator_id
       add_relationship :owner, Offgrid.User, backfill: ^@admin_id
       add_relationship :owner, Offgrid.User, backfill: coalesce(creator_id, ^@admin_id)
-      add_relationship :owner, Offgrid.User, backfill: trip.owner_id
 
-  Here `creator` is a to-one relationship to `Offgrid.User`. An id is a reference to a type only
-  through a relationship to it, so a `:uuid` attribute holding one doesn't fit.
+  Here `creator` is a to-one relationship to `Offgrid.User`, and so is the `owner` of a trip. An
+  entity is always the whole backfill, as a to-one or a path ending in one. The words take and give
+  only ids, so it's `creator_id` inside `coalesce`. An id is a reference to a type only through a
+  relationship to it, so a `:uuid` attribute holding one doesn't fit.
 
   An id no row of the target holds is refused, naming the id and the type. Adding a required
   to-one to a type that already exists needs a `backfill:` or `optional: true`, since a

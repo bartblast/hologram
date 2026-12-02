@@ -1383,6 +1383,11 @@ defmodule Hologram.Migration.ValueTest do
                fn_backfill("fn trip -> trip.currency end")
     end
 
+    test "lowers query(...) around only a field to the field" do
+      assert %Value{args: [:creator], term: {:name, [:creator]}} =
+               fn_backfill("fn creator -> query(creator) end")
+    end
+
     test "lowers query(...) to its inner expression" do
       assert %Value{args: [:first, :last], term: {:concat, operands}} =
                fn_backfill(~s|fn first, last -> query(first <> " " <> last) end|)

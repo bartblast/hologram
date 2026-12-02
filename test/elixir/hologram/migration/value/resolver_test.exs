@@ -342,9 +342,11 @@ defmodule Hologram.Migration.Value.ResolverTest do
       assert error.message =~ "reads MyApp.User, which doesn't exist at this op"
     end
 
-    test "refuses a to-one read by its own name, naming its reference" do
-      assert refusal({:name, [:owner]}, relationship_target(MyApp.User)) ==
-               "reads :owner of MyApp.Trip, a to-one, as a value - its reference is owner_id"
+    test "refuses a to-one read by its own name for an attribute, naming its reference" do
+      for type <- [:id, :string] do
+        assert refusal({:name, [:owner]}, attribute_target(type)) ==
+                 "reads :owner of MyApp.Trip, a to-one, as a value - its reference is owner_id"
+      end
     end
 
     test "refuses a to-many read as a value" do
@@ -361,6 +363,104 @@ defmodule Hologram.Migration.Value.ResolverTest do
 
     test "refuses a reference through a to-many's name" do
       assert refusal({:name, [:tags_id]}, attribute_target(:uuid)) =~ "reads :tags_id"
+    end
+  end
+
+  describe "resolve!/4, an entity for a to-one" do
+    defp ambiguous_refusal(model, name) do
+      error =
+        assert_raise Hologram.CompileError, fn ->
+          resolve!(
+            %Value{term: {:name, [name]}},
+            model,
+            MyApp.Trip,
+            relationship_target(MyApp.User)
+          )
+        end
+
+      error.message
+    end
+
+    test "reads a to-one as its reference" do
+      target = relationship_target(MyApp.User)
+
+      assert resolved({:name, [:owner]}, target) == %{
+               term: {:name, [:owner_id], {:reference, MyApp.User}},
+               type: {:reference, MyApp.User}
+             }
+
+      assert resolved({:name, [:owner]}, target) == resolved({:name, [:owner_id]}, target)
+    end
+
+    test "reads a path ending in a to-one as one ending in its reference" do
+      target = relationship_target(MyApp.User)
+
+      assert resolved({:name, [:parent, :owner]}, target) == %{
+               term: {:name, [:parent, :owner_id], {:reference, MyApp.User}},
+               type: {:reference, MyApp.User}
+             }
+
+      assert resolved({:name, [:parent, :owner]}, target) ==
+               resolved({:name, [:parent, :owner_id]}, target)
+    end
+
+    test "reads one in a fn's value" do
+      value = %Value{args: [:parent], term: {:name, [:parent, :owner]}}
+
+      assert %{term: {:name, [:parent, :owner_id], {:reference, MyApp.User}}} =
+               resolve!(value, @model, MyApp.Trip, relationship_target(MyApp.User))
+    end
+
+    test "refuses an entity of another type, naming both" do
+      assert refusal({:name, [:parent]}, relationship_target(MyApp.User)) ==
+               "reads :parent of MyApp.Trip, a MyApp.Trip, where a MyApp.User goes"
+    end
+
+    test "refuses an entity of another type through a path, naming the last name's owner" do
+      assert refusal({:name, [:owner, :manager]}, relationship_target(MyApp.Trip)) ==
+               "reads :manager of MyApp.User, a MyApp.User, where a MyApp.Trip goes"
+    end
+
+    test "refuses a to-one in a coalesce, naming its reference" do
+      term = {:coalesce, [{:name, [:owner]}, {:value, @id}]}
+
+      assert refusal(term, relationship_target(MyApp.User)) ==
+               "reads :owner of MyApp.Trip, a to-one, as a value - its reference is owner_id"
+    end
+
+    test "refuses a to-one as the attribute of most_common, naming its reference" do
+      term = {:most_common, {:relationship, [:stops]}, :guide}
+
+      assert refusal(term, relationship_target(MyApp.User)) ==
+               "reads :guide of MyApp.Stop, a to-one, as a value - its reference is guide_id"
+    end
+
+    test "refuses a to-many" do
+      assert refusal({:name, [:stops]}, relationship_target(MyApp.Stop)) ==
+               "reads :stops of MyApp.Trip, a to-many, as a value - read it with count or " <>
+                 "most_common"
+    end
+
+    test "refuses a to-one sharing its name with an attribute" do
+      model =
+        update_in(
+          @model.entities[MyApp.Trip].attributes,
+          &[{:owner, :string, [optional: true]} | &1]
+        )
+
+      assert ambiguous_refusal(model, :owner) =~
+               "reads :owner of MyApp.Trip, which is both a relationship and a field at this op"
+    end
+
+    test "refuses a to-one named like another's reference" do
+      model =
+        update_in(
+          @model.entities[MyApp.Trip].relationships,
+          &[{:owner_id, MyApp.User, [optional: true]} | &1]
+        )
+
+      assert ambiguous_refusal(model, :owner_id) =~
+               "reads :owner_id of MyApp.Trip, which is both a relationship and a field at this op"
     end
   end
 
