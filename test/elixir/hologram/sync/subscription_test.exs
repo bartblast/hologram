@@ -1,6 +1,6 @@
 defmodule Hologram.Sync.SubscriptionTest do
   # async: false - each test writes the query cache's persistent term, shared by the whole node.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import Hologram.Sync.Subscription
   import Hologram.Test.Stubs

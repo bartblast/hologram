@@ -1,6 +1,6 @@
 defmodule Hologram.DB.QueryCacheTest do
   # async: false - the tests write the query cache's persistent term, shared by the whole node.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import Hologram.DB.QueryCache
   import Hologram.Test.Stubs

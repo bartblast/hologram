@@ -1,5 +1,5 @@
 defmodule Hologram.Job.RunnerTest do
-  use Hologram.Test.DatabaseCase, async: true
+  use Hologram.Test.FixtureDatabaseCase, async: true
 
   import Hologram.Job.Runner
   import Hologram.Test, only: [as_user: 2]
@@ -620,6 +620,17 @@ defmodule Hologram.Job.RunnerTest do
                {"framework", nil},
                {"framework", nil}
              ]
+    end
+  end
+
+  describe "job_types/0" do
+    test "returns the model's job types alone, in module order" do
+      job_types = job_types()
+
+      assert Module1 in job_types
+      assert Module3 in job_types
+      refute Entity2 in job_types
+      assert job_types == Enum.sort(job_types)
     end
   end
 

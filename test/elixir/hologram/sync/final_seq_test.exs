@@ -5,6 +5,8 @@ defmodule Hologram.Sync.FinalSeqTest do
   import Hologram.Sync.FinalSeq
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
   alias Hologram.Sync.FinalSeq
 
   @log_id "0123456789abcdef0123456789abcdef"
@@ -26,6 +28,16 @@ defmodule Hologram.Sync.FinalSeqTest do
     log_id_before = log_id()
 
     on_exit(fn -> publish(published_before, log_id_before) end)
+  end
+
+  # Runs the function in a process of its own running under the given instance.
+  defp under_instance(instance, fun) do
+    fn ->
+      Instance.put_current(instance)
+      fun.()
+    end
+    |> Task.async()
+    |> Task.await()
   end
 
   describe "all_final/0" do
@@ -188,6 +200,53 @@ defmodule Hologram.Sync.FinalSeqTest do
 
       assert with_pinned(17, fn -> published() end) == 4_216
       assert sandboxed(fn -> published() end) == 4_216
+    end
+  end
+
+  describe "another instance" do
+    setup do
+      start_supervised!(Store)
+
+      %{instance: Instance.new("my_db")}
+    end
+
+    test "has nothing published until it publishes", %{instance: instance} do
+      :ok = publish(4_216, @log_id)
+
+      assert under_instance(instance, fn -> {current(), log_id(), published()} end) ==
+               {0, nil, 0}
+    end
+
+    test "publishes its own pair, and leaves every other alone", %{instance: instance} do
+      :ok = publish(4_216, @log_id)
+      other = Instance.new("my_db")
+
+      :ok = under_instance(instance, fn -> publish(17, @other_log_id) end)
+      :ok = under_instance(other, fn -> publish(18) end)
+
+      assert {current(), log_id()} == {4_216, @log_id}
+      assert under_instance(instance, fn -> {current(), log_id()} end) == {17, @other_log_id}
+      assert under_instance(other, fn -> {current(), log_id()} end) == {18, nil}
+    end
+
+    test "moves its limit in the same log in the same cell", %{instance: instance} do
+      :ok = under_instance(instance, fn -> publish(17, @log_id) end)
+      {ref, @log_id} = Store.final_seq(instance.id)
+
+      :ok = under_instance(instance, fn -> publish(18, @log_id) end)
+
+      assert Store.final_seq(instance.id) == {ref, @log_id}
+      assert under_instance(instance, fn -> published() end) == 18
+    end
+
+    test "takes a new cell with another log", %{instance: instance} do
+      :ok = under_instance(instance, fn -> publish(17, @log_id) end)
+      {ref, @log_id} = Store.final_seq(instance.id)
+
+      :ok = under_instance(instance, fn -> publish(18, @other_log_id) end)
+
+      assert :atomics.get(ref, 1) == 17
+      assert under_instance(instance, fn -> {current(), log_id()} end) == {18, @other_log_id}
     end
   end
 

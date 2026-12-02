@@ -38,6 +38,7 @@ defmodule Hologram.Sync.Session do
   alias Hologram.Auth
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB.Codec
+  alias Hologram.DB.Instance
   alias Hologram.DB.Oplog
   alias Hologram.DB.QueryCache
   alias Hologram.Entity
@@ -92,7 +93,9 @@ defmodule Hologram.Sync.Session do
   @token_bytes 16
 
   @doc """
-  Starts a session for a client on the given `:page`, telling `:client` what changes for it.
+  Starts a session for a client on the given `:page`, telling `:client` what changes for it. It runs
+  under the instance of the process that starts it (see `Hologram.DB.Instance`), so what is said
+  here of the node is said of that instance.
 
   `:actor_user_id` is who the client is, or nil for an anonymous one - every row is checked
   against it before being sent, so what the client named as its page decides only the order the
@@ -227,11 +230,13 @@ defmodule Hologram.Sync.Session do
   def start_link(opts) do
     {server_opts, init_opts} = Keyword.split(opts, [:name])
 
-    GenServer.start_link(__MODULE__, init_opts, server_opts)
+    GenServer.start_link(__MODULE__, {Instance.current!(), init_opts}, server_opts)
   end
 
   @impl GenServer
-  def init(opts) do
+  def init({instance, opts}) do
+    Instance.put_current(instance)
+
     # Read once and asked about once: whether this client is resuming IS whether it arrived with a
     # gap to read, and two reads of the same option are two chances for them to say different
     # things.
@@ -1623,7 +1628,7 @@ defmodule Hologram.Sync.Session do
 
   # One that is down runs a round as it starts, so there is nothing to wake.
   defp wake_node_dispatcher do
-    case Process.whereis(Dispatcher) do
+    case GenServer.whereis(Instance.current!().dispatcher) do
       nil -> :ok
       pid -> Dispatcher.wake(pid)
     end
@@ -1926,7 +1931,7 @@ defmodule Hologram.Sync.Session do
     |> Base.url_encode64(padding: false)
   end
 
-  defp read_node_edge, do: ReadEdge.get(ReadEdge)
+  defp read_node_edge, do: ReadEdge.get(Instance.current!().read_edge)
 
   # The entity types the page's own code reads, which the fill sends first (see
   # `Hologram.Sync.PageTypes`).

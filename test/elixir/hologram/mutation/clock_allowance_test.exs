@@ -1,7 +1,7 @@
 defmodule Hologram.Mutation.ClockAllowanceTest do
   # async: false - one test sets the application environment, which is one value for the whole node,
   # to show that the allowance isn't read from it.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import Hologram.Mutation
 

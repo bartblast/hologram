@@ -1,5 +1,5 @@
 defmodule Hologram.DBReadTest do
-  use Hologram.Test.DatabaseCase, async: true
+  use Hologram.Test.FixtureDatabaseCase, async: true
 
   import Hologram.Query
   import Hologram.Test, only: [as_user: 2]

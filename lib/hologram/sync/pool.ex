@@ -19,10 +19,9 @@ defmodule Hologram.Sync.Pool do
   alias Hologram.DB
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
+  alias Hologram.DB.Instance
   alias Hologram.DB.Protocol
   alias Hologram.Sync.Gate
-
-  @name __MODULE__
 
   # DBConnection drops a checkout once checkouts have waited longer than the target for a whole
   # interval, which the app's pool keeps short so a request fails fast. A drop is an error the
@@ -39,18 +38,23 @@ defmodule Hologram.Sync.Pool do
   @timeout_ms @queue_target_ms + 2 * @queue_interval_ms + :timer.minutes(1)
 
   @doc """
-  Returns the child spec of the pool, or nil when the configured size is 0 and none is started.
+  Returns the child spec of the pool of the instance given as `:instance`, the default one unless
+  given, or nil when none is started: when the configured size is 0, and for any instance but the
+  default one, whose sync reads share its pool.
   """
   @spec child_spec(keyword) :: Supervisor.child_spec() | nil
-  def child_spec(_opts \\ []) do
-    case size() do
+  def child_spec(opts \\ []) do
+    instance = Keyword.get_lazy(opts, :instance, &Instance.default/0)
+    size = if instance.id, do: 0, else: size()
+
+    case size do
       0 ->
         nil
 
       size ->
         [
           after_connect: {DB, :apply_session_settings, []},
-          name: @name,
+          name: instance.sync_pool,
           parameters: [application_name: "hologram_sync"],
           pool_size: size,
           queue_interval: @queue_interval_ms,
@@ -58,15 +62,15 @@ defmodule Hologram.Sync.Pool do
         ]
         |> Config.connection_opts()
         |> Protocol.child_spec()
-        |> Map.put(:id, @name)
+        |> Map.put(:id, __MODULE__)
     end
   end
 
   @doc """
-  Returns the name the pool is started under.
+  Returns the name the pool of the calling process's instance is started under.
   """
-  @spec name() :: atom
-  def name, do: @name
+  @spec name() :: Instance.name()
+  def name, do: Instance.current!().sync_pool
 
   @doc """
   Runs the given function with the calling process's queries routed to the pool when it is
@@ -76,8 +80,10 @@ defmodule Hologram.Sync.Pool do
   """
   @spec run((-> result)) :: result when result: any
   def run(fun) do
-    if Process.whereis(@name) do
-      Connection.with_connection(@name, fn -> Connection.with_timeout(@timeout_ms, fun) end)
+    name = name()
+
+    if GenServer.whereis(name) do
+      Connection.with_connection(name, fn -> Connection.with_timeout(@timeout_ms, fun) end)
     else
       fun.()
     end

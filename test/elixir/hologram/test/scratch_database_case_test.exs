@@ -23,7 +23,19 @@ defmodule Hologram.Test.ScratchDatabaseCaseTest do
   alias Hologram.DB.Connection
   alias Hologram.Test.DatabaseBootstrap
 
-  # The two tests below create the same table after asserting it is absent, so whichever
+  defp database_mark(session) do
+    statement = """
+    SELECT pg_catalog.shobj_description("oid", 'pg_database')
+    FROM pg_catalog.pg_database
+    WHERE "datname" = current_database()
+    """
+
+    %{rows: [[mark]]} = Postgrex.query!(session, statement, [])
+
+    mark
+  end
+
+  # Two of the tests below create the same table after asserting it is absent, so whichever
   # of them runs second proves the databases are distinct - in either order ExUnit picks.
   defp smoke_table_exists?(session) do
     %{rows: [[regclass]]} = Postgrex.query!(session, "SELECT to_regclass('public.smoke')", [])
@@ -60,6 +72,21 @@ defmodule Hologram.Test.ScratchDatabaseCaseTest do
     assert Postgrex.query!(second_session, ~s(SELECT "id" FROM "smoke"), []).rows == [[1]]
   end
 
+  test "starts one more database of its own when asked", %{scratch: scratch} do
+    %{scratch: other, scratch_opts: other_opts} = start_scratch_database!()
+
+    Postgrex.query!(scratch, ~s{CREATE TABLE "smoke" ("id" integer)}, [])
+
+    refute smoke_table_exists?(other)
+
+    {:ok, %{rows: [[database]]}} =
+      route(other, fn -> Connection.query("SELECT current_database()") end)
+
+    assert database == other_opts[:database]
+    assert String.starts_with?(database, "hologram_scratch_")
+    assert database_mark(other) == DatabaseBootstrap.mark()
+  end
+
   test "starts every test on a database holding nothing", %{scratch: scratch} do
     refute smoke_table_exists?(scratch)
 
@@ -75,12 +102,6 @@ defmodule Hologram.Test.ScratchDatabaseCaseTest do
   test "marks its database for a later run to drop once nothing is connected", %{
     scratch: scratch
   } do
-    statement = """
-    SELECT pg_catalog.shobj_description("oid", 'pg_database')
-    FROM pg_catalog.pg_database
-    WHERE "datname" = current_database()
-    """
-
-    assert Postgrex.query!(scratch, statement, []).rows == [[DatabaseBootstrap.mark()]]
+    assert database_mark(scratch) == DatabaseBootstrap.mark()
   end
 end

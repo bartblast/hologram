@@ -1238,4 +1238,121 @@ defmodule Hologram.Test.BrowserSessionTest do
       assert hangs == "Chrome didn't end its first browser session within 50 ms\n"
     end
   end
+
+  describe "with_user_agent/3" do
+    setup do
+      opts = [
+        default_capabilities_fn: fn ->
+          %{chromeOptions: %{args: ["--default", "--user-agent=Default/1.0"]}}
+        end
+      ]
+
+      # Answers with what it's given.
+      create_fn = fn base_url, capabilities -> {:ok, {base_url, capabilities}} end
+
+      [create_session_fn: with_user_agent(create_fn, &(&1 <> " Marker"), opts)]
+    end
+
+    test "changes the user agent and nothing else", %{create_session_fn: create_session_fn} do
+      capabilities = %{
+        browserName: "chrome",
+        chromeOptions: %{
+          args: ["--headless", "--user-agent=Mozilla/5.0", "--no-sandbox"],
+          binary: "/chrome"
+        }
+      }
+
+      expected_capabilities = %{
+        browserName: "chrome",
+        chromeOptions: %{
+          args: ["--headless", "--user-agent=Mozilla/5.0 Marker", "--no-sandbox"],
+          binary: "/chrome"
+        }
+      }
+
+      assert create_session_fn.(@base_url, capabilities) ==
+               {:ok, {@base_url, expected_capabilities}}
+    end
+
+    test "changes a user agent whose switch has no dashes", %{
+      create_session_fn: create_session_fn
+    } do
+      capabilities = %{chromeOptions: %{args: ["user-agent=Mozilla/5.0"]}}
+
+      assert {:ok, {@base_url, %{chromeOptions: %{args: ["user-agent=Mozilla/5.0 Marker"]}}}} =
+               create_session_fn.(@base_url, capabilities)
+    end
+
+    test "keeps what Wallaby put into the user agent", %{create_session_fn: create_session_fn} do
+      switch = "--user-agent=Mozilla/5.0/BeamMetadata (g2gCdwJ2MXQAAAAA==)"
+      expected_switch = switch <> " Marker"
+      capabilities = %{chromeOptions: %{args: [switch]}}
+
+      assert {:ok, {@base_url, %{chromeOptions: %{args: [^expected_switch]}}}} =
+               create_session_fn.(@base_url, capabilities)
+    end
+
+    test "adds the default user agent to capabilities without one", %{
+      create_session_fn: create_session_fn
+    } do
+      capabilities = %{chromeOptions: %{args: ["--headless"]}}
+      expected_args = ["--headless", "--user-agent=Default/1.0 Marker"]
+
+      assert {:ok, {@base_url, %{chromeOptions: %{args: ^expected_args}}}} =
+               create_session_fn.(@base_url, capabilities)
+    end
+
+    test "changes the user agent of goog:chromeOptions", %{create_session_fn: create_session_fn} do
+      capabilities = %{"goog:chromeOptions": %{args: ["--user-agent=Mozilla/5.0"]}}
+
+      expected_capabilities = %{
+        "goog:chromeOptions": %{args: ["--user-agent=Mozilla/5.0 Marker"]}
+      }
+
+      assert create_session_fn.(@base_url, capabilities) ==
+               {:ok, {@base_url, expected_capabilities}}
+    end
+
+    test "changes the user agents of chromeOptions and goog:chromeOptions next to each other", %{
+      create_session_fn: create_session_fn
+    } do
+      capabilities = %{
+        chromeOptions: %{args: ["--user-agent=Mozilla/5.0"]},
+        "goog:chromeOptions": %{args: ["--headless"]}
+      }
+
+      expected_capabilities = %{
+        chromeOptions: %{args: ["--user-agent=Mozilla/5.0 Marker"]},
+        "goog:chromeOptions": %{args: ["--headless", "--user-agent=Default/1.0 Marker"]}
+      }
+
+      assert create_session_fn.(@base_url, capabilities) ==
+               {:ok, {@base_url, expected_capabilities}}
+    end
+
+    test "takes the default user agent from Wallaby" do
+      create_fn = fn _base_url, capabilities -> {:ok, capabilities} end
+      create_session_fn = with_user_agent(create_fn, &(&1 <> " Marker"))
+
+      assert {:ok, %{chromeOptions: %{args: ["--headless", "--user-agent=" <> user_agent]}}} =
+               create_session_fn.(@base_url, %{chromeOptions: %{args: ["--headless"]}})
+
+      assert user_agent =~ ~r/^Mozilla.* Marker$/
+    end
+
+    test "leaves capabilities without Chrome args as they are", %{
+      create_session_fn: create_session_fn
+    } do
+      capabilities = %{"moz:firefoxOptions": %{prefs: %{}}, browserName: "firefox"}
+
+      assert create_session_fn.(@base_url, capabilities) == {:ok, {@base_url, capabilities}}
+    end
+
+    test "returns the error the session is refused with" do
+      create_session_fn =
+        with_user_agent(fn _base_url, _capabilities -> {:error, :invalid} end, & &1)
+
+      assert create_session_fn.(@base_url, %{}) == {:error, :invalid}
+    end
+  end
 end

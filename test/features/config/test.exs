@@ -38,6 +38,10 @@ if System.get_env("HOLOGRAM_FEATURE_TESTS_HTTPS") do
     ]
 end
 
+# These tests share the run's database: a process that belongs to no test uses it instead of
+# raising. The tests that use E2ECase have databases of their own either way.
+config :hologram, :shared_test_database, true
+
 config :logger, level: :warning
 
 # Lets a feature test drive the SSE stream's test seams via cookies: hold the attach open,

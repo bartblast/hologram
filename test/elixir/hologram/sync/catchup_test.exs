@@ -1,5 +1,5 @@
 defmodule Hologram.Sync.CatchupTest do
-  use Hologram.Test.DatabaseCase, async: true
+  use Hologram.Test.FixtureDatabaseCase, async: true
 
   import Hologram.Sync.Catchup
 

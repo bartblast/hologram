@@ -7,6 +7,8 @@ defmodule Hologram.Realtime.SSETest do
   import Mox
 
   alias Hologram.Component.Action
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
   alias Hologram.Realtime
@@ -57,6 +59,16 @@ defmodule Hologram.Realtime.SSETest do
     :get
     |> Plug.Test.conn("/?instance_id=#{instance_id}")
     |> Plug.Test.init_test_session(session)
+  end
+
+  # Runs the function in a process of the given instance.
+  defp in_instance(instance, fun) do
+    fn ->
+      Instance.put_current(instance)
+      fun.()
+    end
+    |> Task.async()
+    |> Task.await()
   end
 
   defp conn_with_instance_id(session \\ %{}, extra_query \\ "") do
@@ -1438,6 +1450,73 @@ defmodule Hologram.Realtime.SSETest do
 
       refute_received {:sync_reload, _reason}
     end
+
+    test "starts no syncing in a stream that belongs to no test, with one warning" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      conn = prepared_greeting_conn()
+      send(self(), :compiled)
+
+      {result, log} =
+        with_log(fn -> process_message(conn, "session-1", 7, sync_session: {:held, true}) end)
+
+      assert {:cont, _conn, "session-1", 7, nil} = result
+      assert [_before, _after] = String.split(log, "a live stream that belongs to no test")
+      assert log =~ "Hologram.Test.DatabaseCase"
+      assert log =~ "Hologram.Test.E2ECase"
+
+      refute_received {:sync_reload, _reason}
+    end
+
+    test "starts syncing a stream of a test while those of no test are refused" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      instance = Instance.new("my_db")
+      Instance.put_current(instance)
+
+      conn = prepared_greeting_conn()
+      send(self(), :compiled)
+
+      assert {:cont, _conn, "session-1", 7, nil} =
+               process_message(conn, "session-1", 7, sync_session: {:held, true})
+
+      assert_received {:sync_reload, :model_hash}
+    end
+
+    test "starts no syncing in a stream of a sandbox, with no warning" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      sandbox = Instance.new_sandbox("my_db", :my_pool, self())
+      Instance.put_current(sandbox)
+
+      conn = prepared_greeting_conn()
+      send(self(), :compiled)
+
+      {result, log} =
+        with_log(fn -> process_message(conn, "session-1", 7, sync_session: {:held, true}) end)
+
+      assert {:cont, _conn, "session-1", 7, nil} = result
+      refute log =~ "doesn't sync"
+
+      refute_received {:sync_reload, _reason}
+    end
+
+    test "warns of nothing in a stream of no test that doesn't greet" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      conn = Plug.Conn.fetch_query_params(prepared_test_conn())
+      send(self(), :compiled)
+
+      {result, log} =
+        with_log(fn -> process_message(conn, "session-1", 7, sync_session: {:held, true}) end)
+
+      assert {:cont, _conn, "session-1", 7, nil} = result
+      refute log =~ "a live stream that belongs to no test"
+    end
   end
 
   describe "process_message/4 on :css_changed" do
@@ -2372,6 +2451,70 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
+  describe "streams of several instances" do
+    setup do
+      start_supervised!(Store)
+
+      own = Instance.new("my_db_1")
+      Instance.put_current(own)
+
+      [own: own, other: Instance.new("my_db_2")]
+    end
+
+    test "a stream hears its own instance on a channel and an announce topic", %{own: own} do
+      [
+        instance_id: "test-instance-id",
+        session_id: "test-session-id",
+        user_id: 7
+      ]
+      |> conn_with_identities()
+      |> attach_validated_subscriptions([{{:notifications, "c1"}, nil}])
+      |> subscribe_to_announce_topics()
+
+      in_instance(own, fn ->
+        Realtime.broadcast_action(:notifications, :ping)
+        Realtime.subscribe({:user, 7}, :notifications, "c2")
+      end)
+
+      assert_receive {:broadcast_action, :notifications, :ping, %{}, []}
+      assert_receive {:add_subscription, :notifications, "c2"}
+    end
+
+    test "a stream doesn't hear another instance on the same channel and user", %{other: other} do
+      [
+        instance_id: "test-instance-id",
+        session_id: "test-session-id",
+        user_id: 7
+      ]
+      |> conn_with_identities()
+      |> attach_validated_subscriptions([{{:notifications, "c1"}, nil}])
+      |> subscribe_to_announce_topics()
+
+      maybe_reconcile_identity_subs(:user, nil, 7)
+
+      in_instance(other, fn ->
+        Realtime.broadcast_action(:notifications, :ping)
+        Realtime.broadcast_action({:user, 7}, :ping)
+        Realtime.subscribe({:user, 7}, :notifications, "c2")
+      end)
+
+      refute_receive {:broadcast_action, _channel, :ping, _params, _excluded}
+      refute_receive {:add_subscription, _channel, _cid}
+    end
+
+    test "a stream unsubscribes from its own instance's channel" do
+      conn = prepared_test_conn()
+      Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.channel_topic(:notifications))
+
+      send(self(), {:unsub, :notifications})
+      process_message(conn, "session-1", nil)
+
+      Realtime.broadcast_action(:notifications, :ping)
+
+      refute_receive {:broadcast_action, _channel, :ping, _params, _excluded}
+    end
+  end
+
   describe "stream/2" do
     test "returns 4xx when no handshake matches within the wait budget" do
       conn =
@@ -2784,6 +2927,23 @@ defmodule Hologram.Realtime.SSETest do
       refute_receive :hi_instance
       refute_receive :hi_session
       refute_receive :hi_user
+    end
+
+    test "has the connection told when the lease of its database ends" do
+      start_supervised!(Store)
+      own = Instance.new("my_db_1")
+      other = Instance.new("my_db_2")
+      Instance.put_current(own)
+
+      %{hologram_session_id: "test-session-#{:erlang.unique_integer([:positive])}"}
+      |> conn_with_instance_id()
+      |> subscribe_to_announce_topics()
+
+      Phoenix.PubSub.broadcast(Hologram.PubSub, Realtime.streams_topic(own), :hi_own)
+      Phoenix.PubSub.broadcast(Hologram.PubSub, Realtime.streams_topic(other), :hi_other)
+
+      assert_receive :hi_own
+      refute_receive :hi_other
     end
   end
 end

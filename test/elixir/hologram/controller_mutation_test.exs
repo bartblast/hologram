@@ -1,7 +1,7 @@
 defmodule Hologram.ControllerMutationTest do
   # async: false - the subscription registry and the realtime processes are node-global, and the
   # instance cross-check reads the registry.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import Hologram.Controller
 

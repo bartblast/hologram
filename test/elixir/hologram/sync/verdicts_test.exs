@@ -1,5 +1,5 @@
 defmodule Hologram.Sync.VerdictsTest do
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import Hologram.Sync.Verdicts
   import Hologram.Test.Stubs

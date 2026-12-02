@@ -2,7 +2,7 @@ defmodule Hologram.JobActorTest do
   # async: false - the definitions of derived fields are persistent terms, shared by the whole node.
   # A job's actor read the ways any relationship is: in queries, rules and derived fields, and from
   # the user entity type through an inverse.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import Hologram.Query
   import Hologram.Test, only: [as_user: 2]

@@ -1,7 +1,7 @@
 defmodule Hologram.Sync.LiveTest do
   # async: false - the tests of route/4 write the query cache's persistent term, shared by the whole
   # node, and start the session registry under its registered name.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import Hologram.Sync.Live
   import Hologram.Test.Stubs

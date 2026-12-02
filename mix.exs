@@ -62,6 +62,7 @@ defmodule Hologram.MixProject do
 
   def deps do
     [
+      {:bandit, "~> 1.5", only: :test},
       {:beam_file, "0.6.4"},
       {:benchee, "~> 1.0", only: :dev, runtime: false},
       {:benchee_markdown, "~> 0.3", only: :dev, runtime: false},

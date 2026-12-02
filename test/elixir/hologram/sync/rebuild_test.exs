@@ -1,6 +1,6 @@
 defmodule Hologram.Sync.RebuildTest do
   # The boot step reads the app env and caches in a persistent term, both shared by every test.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import Hologram.Sync.Rebuild
 

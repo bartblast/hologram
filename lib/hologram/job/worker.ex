@@ -16,13 +16,12 @@ defmodule Hologram.Job.Worker do
 
   require Logger
 
-  alias Hologram.DB
+  alias Hologram.DB.Instance
   alias Hologram.DB.Listener
   alias Hologram.DB.Oplog
   alias Hologram.Job
   alias Hologram.Job.RunLock
   alias Hologram.Job.Runner
-  alias Hologram.Reflection
 
   # How long a queued job can wait when the announcements stop arriving - a listener whose
   # connection died, or a pooler that drops them - and how long a run cut short on another node
@@ -34,6 +33,10 @@ defmodule Hologram.Job.Worker do
 
   @doc """
   Starts the worker.
+
+  `:instance` is the `Hologram.DB.Instance` whose jobs this worker runs. The worker and the runs it
+  starts run under it. It is optional, and each of them finds its instance as any process does unless
+  given.
 
   `:notifications` names a Hologram.DB.Listener connection to hear writes on. It is optional,
   because the announcements are an optimization over the poll rather than the mechanism: without
@@ -78,9 +81,13 @@ defmodule Hologram.Job.Worker do
 
   @impl GenServer
   def init(opts) do
+    instance = opts[:instance]
+    if instance, do: Instance.put_current(instance)
+
     run_lock = Keyword.get(opts, :run_lock)
 
     state = %{
+      instance: instance,
       max_concurrency: Keyword.get(opts, :max_concurrency, &Job.max_concurrency/1),
       notifications: Keyword.get(opts, :notifications),
       gone_down: MapSet.new(),
@@ -126,7 +133,7 @@ defmodule Hologram.Job.Worker do
     # each is only an earlier go at what the first poll does and logs: a worker can start before
     # the job tables are there - in a test env, whose test helper converges the schema after the
     # app starts - and an error logged then would only be noise.
-    with {:ok, job_types} <- guard(&job_types/0, :quiet),
+    with {:ok, job_types} <- guard(&Runner.job_types/0, :quiet),
          :ok <- sweep_types(state, job_types, :quiet) do
       {:noreply, fill(state, job_types, :quiet)}
     else
@@ -355,17 +362,6 @@ defmodule Hologram.Job.Worker do
       :skip
   end
 
-  # The job types come off the mapping rather than from a sweep of the loaded modules: a sweep
-  # costs tens of milliseconds and this runs on every write, while the mapping is derived once at
-  # boot and re-derived exactly when the model changes. They are also the right set - a worker
-  # scans tables, and the mapping is what says which tables there are.
-  defp job_types do
-    DB.mapping()
-    |> Map.keys()
-    |> Enum.filter(&Reflection.job?/1)
-    |> Enum.sort()
-  end
-
   # Synchronous, and untrappable, since the runs are started with :brutal_kill: once this returns
   # no run of a predecessor is left. A run that ended meanwhile is not found, which is fine.
   defp kill_runs(runs_supervisor) do
@@ -414,10 +410,16 @@ defmodule Hologram.Job.Worker do
   # Killed outright when the worker kills the runs as it starts, or when the unit stops, so a run/1
   # trapping exits can't hold either up.
   defp start_run(state, job_type, id, timeout) do
-    run = state.run
+    %{instance: instance, run: run} = state
 
     task =
-      Task.Supervisor.async_nolink(state.runs_supervisor, fn -> run(run, job_type, id) end,
+      Task.Supervisor.async_nolink(
+        state.runs_supervisor,
+        fn ->
+          if instance, do: Instance.put_current(instance)
+
+          run(run, job_type, id)
+        end,
         shutdown: :brutal_kill
       )
 
@@ -472,7 +474,7 @@ defmodule Hologram.Job.Worker do
 
     # A sweep that fails for a reason of one type's own still lets the look run (see
     # sweep_types/3).
-    with {:ok, job_types} <- guard(&job_types/0),
+    with {:ok, job_types} <- guard(&Runner.job_types/0),
          :ok <- sweep_if(state, job_types, look_or_sweep) do
       fill(state, job_types)
     else

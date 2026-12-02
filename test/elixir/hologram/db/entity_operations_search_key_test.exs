@@ -1,5 +1,5 @@
 defmodule Hologram.DB.EntityOperationsSearchKeyTest do
-  use Hologram.Test.DatabaseCase, async: true
+  use Hologram.Test.FixtureDatabaseCase, async: true
 
   import Hologram.DB.EntityOperations, only: [create: 1, get: 2, update: 3]
 

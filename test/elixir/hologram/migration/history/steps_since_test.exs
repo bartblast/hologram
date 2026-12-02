@@ -1,6 +1,6 @@
 defmodule Hologram.Migration.History.StepsSinceTest do
   # async: false - the history is kept in persistent terms, shared by the whole node.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   alias Hologram.Entity.Model
   alias Hologram.Migration.History

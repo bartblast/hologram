@@ -3,19 +3,21 @@ defmodule Hologram.Test.ScratchDatabaseCase do
 
   # Case template for tests that need a real database: writes that commit, sessions that
   # see each other's work, and statements that refuse to run inside a transaction. The
-  # sandboxed DatabaseCase wraps each test in one never-committed transaction, which puts
+  # sandboxed FixtureDatabaseCase wraps each test in one never-committed transaction, which puts
   # all three structurally out of its reach. Every test here gets a database of its own,
-  # created from template0 before it runs and dropped after it, so "virgin" and "absent"
-  # are literally true and nothing a test leaves behind - a session lock held by a dead
-  # actor, a half-built index, a straggler session - reaches the next test. The database is
-  # UTF8, or has the encoding a @tag scratch_encoding: "LATIN1" names, under the C locale of
-  # libc, which takes any encoding whatever the server's default locale and provider.
+  # created from template0 before it runs and dropped after it - and another one each time it
+  # calls start_scratch_database!/0 - so "virgin" and "absent" are literally true and nothing
+  # a test leaves behind - a session lock held by a dead actor, a half-built index, a
+  # straggler session - reaches the next test. The database is UTF8, or has the encoding a
+  # @tag scratch_encoding: "LATIN1" names, under the C locale of libc, which takes any
+  # encoding whatever the server's default locale and provider.
   #
   # The gateway is pointed at the scratch database with route/2: the migrator and the
   # gateway keep calling Connection.query/transaction and follow the routing. Nothing
-  # here checks out a pool connection, so a gateway call made outside route/2 reaches the
-  # suite-wide ownership pool without an owner and fails. Further sessions are raw
-  # Postgrex connections started from :scratch_opts.
+  # here checks out a connection of the suite-wide ownership pool, so a gateway call made
+  # outside route/2 reaches that pool without an owner and fails, unless a Hologram.DB.Instance
+  # is put. Further sessions are raw Postgrex connections started from :scratch_opts, or a whole
+  # unit started on the database (see Hologram.DB.Instance.Supervisor).
   #
   # The maintenance connection lives only as long as the statement it carries: one is
   # opened for the CREATE DATABASE and another for the DROP DATABASE, which runs in the
@@ -57,38 +59,20 @@ defmodule Hologram.Test.ScratchDatabaseCase do
   end
 
   setup context do
-    database = "hologram_scratch_#{System.pid()}_#{System.unique_integer([:positive])}"
-    quoted_database = Mapper.quote_identifier(database)
-
-    with_maintenance_connection(fn connection ->
-      Postgrex.query!(
-        connection,
-        "CREATE DATABASE #{quoted_database} TEMPLATE template0 #{encoding_clause(context)}",
-        []
-      )
-    end)
-
-    on_exit(fn ->
-      with_maintenance_connection(fn connection ->
-        Postgrex.query!(
-          connection,
-          "DROP DATABASE IF EXISTS #{quoted_database} WITH (FORCE)",
-          []
-        )
-      end)
-    end)
-
-    scratch_opts = Config.connection_opts(database: database)
-    scratch = start_supervised!({Postgrex, scratch_opts})
-
-    Postgrex.query!(
-      scratch,
-      "COMMENT ON DATABASE #{quoted_database} IS '#{DatabaseBootstrap.mark()}'",
-      []
-    )
+    # The scratch connection is a child under the id Postgrex gives it, so a test can stop it by that.
+    %{scratch: scratch, scratch_opts: scratch_opts} =
+      start_scratch_database!(encoding_clause(context), DBConnection.ConnectionPool)
 
     [scratch: scratch, scratch_opts: scratch_opts]
   end
+
+  @doc """
+  Creates one more scratch database for the running test, dropped after it like the one the case
+  gives, and returns its connection and connection options under the same keys. It's always UTF8,
+  whatever the test's encoding tag names.
+  """
+  @spec start_scratch_database!() :: %{scratch: pid, scratch_opts: keyword}
+  def start_scratch_database!, do: start_scratch_database!(encoding_clause(%{}), make_ref())
 
   @doc """
   Returns :ok once exactly the given number of sessions of the database the given
@@ -133,6 +117,42 @@ defmodule Hologram.Test.ScratchDatabaseCase do
   end
 
   defp encoding_clause(_context), do: "ENCODING 'UTF8'"
+
+  defp start_scratch_database!(encoding_clause, connection_id) do
+    database = "hologram_scratch_#{System.pid()}_#{System.unique_integer([:positive])}"
+    quoted_database = Mapper.quote_identifier(database)
+
+    with_maintenance_connection(fn connection ->
+      Postgrex.query!(
+        connection,
+        "CREATE DATABASE #{quoted_database} TEMPLATE template0 #{encoding_clause}",
+        []
+      )
+    end)
+
+    on_exit(fn ->
+      with_maintenance_connection(fn connection ->
+        Postgrex.query!(
+          connection,
+          "DROP DATABASE IF EXISTS #{quoted_database} WITH (FORCE)",
+          []
+        )
+      end)
+    end)
+
+    scratch_opts = Config.connection_opts(database: database)
+
+    scratch =
+      start_supervised!(Supervisor.child_spec({Postgrex, scratch_opts}, id: connection_id))
+
+    Postgrex.query!(
+      scratch,
+      "COMMENT ON DATABASE #{quoted_database} IS '#{DatabaseBootstrap.mark()}'",
+      []
+    )
+
+    %{scratch: scratch, scratch_opts: scratch_opts}
+  end
 
   defp with_maintenance_connection(fun) do
     connection_opts = Config.connection_opts([])

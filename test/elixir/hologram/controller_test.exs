@@ -9,6 +9,8 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Assets.PathRegistry, as: AssetPathRegistry
   alias Hologram.Commons.ETS
   alias Hologram.Component
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
   alias Hologram.DB.QueryCache
   alias Hologram.LiveReload
   alias Hologram.Realtime
@@ -1513,6 +1515,35 @@ defmodule Hologram.ControllerTest do
 
       assert [{^tombstone_key, _created_at}] =
                :ets.lookup(Tombstone.ets_table_name(), tombstone_key)
+    end
+
+    test "writes the tombstone of a dropped key for the request's instance" do
+      start_supervised!(Store)
+
+      instance = Instance.new("my_db")
+      Instance.put_current(instance)
+
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      SubscriptionRegistry.apply_deltas(
+        "my-instance-id",
+        [{:room_a, "my_target_1"}],
+        [],
+        "seed-user-id"
+      )
+
+      execute_command_request(%{
+        instance_id: "my-instance-id",
+        module: Module6,
+        name: :my_command_deleting_subscription,
+        params: %{},
+        target: "my_target_1"
+      })
+
+      tombstone_key = {instance.id, {{:instance, "my-instance-id"}, :room_a, "my_target_1"}}
+
+      assert [{^tombstone_key, _created_at}] = :ets.tab2list(Tombstone.ets_table_name())
     end
 
     test "writes no tombstones when the command handler raises before subscription_ops flushes" do
@@ -5119,6 +5150,47 @@ defmodule Hologram.ControllerTest do
 
       assert bindings == []
       assert refreshed == []
+    end
+
+    test "checks the tombstones of the request's instance only" do
+      start_supervised!(Store)
+
+      token = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
+      {:ok, %Receipt{created_at: receipt_created_at}} = Receipt.verify(token)
+
+      verify = fn ->
+        {_bindings, refreshed} =
+          verify_and_refresh_receipts(
+            [token],
+            "test-instance-id",
+            "test-session-id",
+            "test-user-id"
+          )
+
+        refreshed
+      end
+
+      own = Instance.new("my_db_1")
+      Instance.put_current(own)
+
+      [binding_key, channel_key] =
+        Enum.map(
+          [{{:user, "test-user-id"}, :room_a, "page"}, {{:user, "test-user-id"}, :room_a}],
+          &Tombstone.key/1
+        )
+
+      other = Instance.new("my_db_2")
+
+      for key <- [binding_key, channel_key] do
+        Tombstone.insert(key, receipt_created_at + 1)
+        assert verify.() == []
+
+        Instance.put_current(other)
+        assert [{:room_a, "page", _fresh_token}] = verify.()
+
+        Instance.put_current(own)
+        :ets.delete(Tombstone.ets_table_name(), key)
+      end
     end
 
     test "skips nil identity levels when checking tombstones" do

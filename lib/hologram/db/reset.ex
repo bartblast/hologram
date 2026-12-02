@@ -44,8 +44,9 @@ defmodule Hologram.DB.Reset do
 
   @typedoc """
   The databases drop_leftovers!/4 removes: the ones named, every run database of a run base (see
-  Hologram.Test.DatabaseBootstrap.run_database_name/2), and the shadow verifier's scratch database
-  of a run base or a run database.
+  Hologram.Test.DatabaseBootstrap.run_database_name/2), with the copies of its run (the
+  template, the sandbox database and the slots), and the shadow verifier's scratch database of a run
+  base or a run database.
   """
   @type leftovers :: %{
           databases: list(String.t()),
@@ -54,7 +55,7 @@ defmodule Hologram.DB.Reset do
 
   @typedoc """
   What drop_leftovers!/4 did: the databases it dropped, and the ones it left, with why - a session
-  connected to it, a role the configured one can't drop the databases of owns it, or its shadow
+  connected to it or its run's database, a role the configured one can't drop the databases of owns it, or its shadow
   was left, which a later sweep finds only through it.
   """
   @type sweep :: %{
@@ -68,9 +69,10 @@ defmodule Hologram.DB.Reset do
 
   Goes by name, marked or not, so it reaches the databases of runs killed before they marked
   them, and those of runs from before the mark. A database with a session is skipped, never
-  ended, and so is one a role the configured one can't act as owns. The databases are listed
-  twice, the interval apart, and only those both listings show are dropped, so a database a run
-  has just created and not yet connected to is left alone. A shadow goes before the database it
+  ended, and so are the copies of a run whose own database has one, a template never having one,
+  and so is one a role the configured one can't act as owns. The databases are listed twice, the
+  interval apart, and only those both listings show are dropped, so a database a run has just
+  created and not yet connected to is left alone. A shadow goes before the database it
   was named after, and a database whose shadow is left stays too, as in the test runs' own
   sweep, and so does one whose shadow is new or gone since the first listing, and the shadow of
   a database new since then. The configured database is never dropped, whatever it's named.
@@ -451,7 +453,10 @@ defmodule Hologram.DB.Reset do
   # Every database the spec names that's on the server but the configured one (see
   # list_databases/2). Matched here rather than in SQL, by the functions that name the databases.
   defp list_leftovers(pid, leftovers, configured_database) do
-    databases = list_databases(pid, ~s("d"."datname" <> #{literal(configured_database)}))
+    databases =
+      pid
+      |> list_databases(~s("d"."datname" <> #{literal(configured_database)}))
+      |> mark_run_copies_in_use(leftovers.run_bases)
 
     run_databases =
       databases
@@ -476,6 +481,21 @@ defmodule Hologram.DB.Reset do
       |> String.replace("'", "''")
 
     "E'" <> escaped <> "'"
+  end
+
+  # A run's template has no session of its own, and its other copies get theirs a moment after
+  # they're created, so while the run's database has one, they are the run's. The listings alone tell
+  # it: the run's database has its session before they are created, and a run that ended never comes
+  # back.
+  defp mark_run_copies_in_use(databases, run_bases) do
+    Map.new(databases, fn {name, listed} ->
+      run_in_use? =
+        Enum.any?(run_databases_of(name, run_bases), fn run_database ->
+          match?(%{^run_database => %{in_use?: true}}, databases)
+        end)
+
+      {name, %{listed | in_use?: listed.in_use? or run_in_use?}}
+    end)
   end
 
   # The shadow of a run database that's gone, which a sweep stopped between the two drops leaves.
@@ -561,17 +581,40 @@ defmodule Hologram.DB.Reset do
     raise "the leftover sweep runs in the test env only - the current env is #{inspect(env)}"
   end
 
-  # A run database's name is a function of its base and its run id, so a name counts when the
-  # function gives it back from the run id it ends with. A name that only looks like one, or one
-  # whose base was cut differently, doesn't.
-  defp run_database?(name, run_bases) do
-    case Regex.run(~r/_run_([0-9a-f]{8})$/, name) do
-      [_suffix, run_id] ->
-        Enum.any?(run_bases, &(DatabaseBootstrap.run_database_name(&1, run_id) == name))
+  # The name of a run's database is a function of its base, its run id and what it is to the run, so a
+  # name counts when the function gives it back from the rest of it. A name that only looks like one,
+  # or one whose base was cut differently, doesn't.
+  defp run_database?(name, run_bases), do: run_databases_of(name, run_bases) != []
+
+  # The run databases the given name can be the one or a copy of, one for each of the given bases
+  # that gives the name.
+  defp run_databases_of(name, run_bases) do
+    case Regex.run(~r/_run_([0-9a-f]{8})(_t|_sb|_s[1-9][0-9]*)?$/, name) do
+      [_match, run_id | copy_suffix] ->
+        for base <- run_bases,
+            run_copy_name(base, run_id, copy_suffix) == name do
+          DatabaseBootstrap.run_database_name(base, run_id)
+        end
 
       nil ->
-        false
+        []
     end
+  end
+
+  defp run_copy_name(base, run_id, []) do
+    DatabaseBootstrap.run_database_name(base, run_id)
+  end
+
+  defp run_copy_name(base, run_id, ["_t"]) do
+    DatabaseBootstrap.template_database_name(base, run_id)
+  end
+
+  defp run_copy_name(base, run_id, ["_sb"]) do
+    DatabaseBootstrap.sandbox_database_name(base, run_id)
+  end
+
+  defp run_copy_name(base, run_id, ["_s" <> n]) do
+    DatabaseBootstrap.slot_database_name(base, run_id, String.to_integer(n))
   end
 
   defp sessions("1"), do: "1 other session is"

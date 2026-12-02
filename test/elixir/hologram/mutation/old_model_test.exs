@@ -1,6 +1,6 @@
 defmodule Hologram.Mutation.OldModelTest do
   # async: false - the migration history is kept in persistent terms, shared by the whole node.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import ExUnit.CaptureLog
   import Hologram.Mutation

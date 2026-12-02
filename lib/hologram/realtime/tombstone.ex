@@ -3,6 +3,7 @@ defmodule Hologram.Realtime.Tombstone do
 
   use GenServer
 
+  alias Hologram.DB.Instance
   alias Hologram.Realtime.Gossip
 
   @gossip_topic "hologram:gossip:tombstones"
@@ -45,7 +46,7 @@ defmodule Hologram.Realtime.Tombstone do
   Inserts a tombstone for the given `key` with the given `created_at`
   timestamp (in milliseconds).
 
-  Accepts both key shapes:
+  The key is one made by `key/1`. Accepts both of its key shapes:
 
     * Binding-level - `{identity, channel, cid}`
     * Channel-wide - `{identity, channel}`
@@ -57,6 +58,23 @@ defmodule Hologram.Realtime.Tombstone do
   @spec insert(tuple, integer) :: :ok
   def insert(key, created_at) do
     GenServer.call(__MODULE__, {:insert, key, created_at})
+  end
+
+  @doc """
+  Returns the key the tombstone with the given key is stored, purged and looked
+  up by. That's the given key itself for the default database instance. For any
+  other one it also names the instance, so that tests running at the same time
+  don't revoke each other's subscriptions.
+
+  Takes the calling process's instance, so it's called by what asks for the
+  tombstone rather than by the store's process, which is shared by all instances.
+  """
+  @spec key(tuple) :: tuple
+  def key(tombstone_key) do
+    case Instance.current() do
+      %Instance{id: nil} -> tombstone_key
+      %Instance{id: id} -> {id, tombstone_key}
+    end
   end
 
   @doc """

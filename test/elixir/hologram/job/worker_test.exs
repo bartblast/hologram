@@ -4,6 +4,7 @@ defmodule Hologram.Job.WorkerTest do
   import ExUnit.CaptureLog
   import Hologram.Job.Worker
 
+  alias Hologram.DB.Instance
   alias Hologram.Job.Worker
   alias Hologram.Test.Fixtures.Job.Module1
   alias Hologram.Test.Fixtures.Job.Module2
@@ -301,6 +302,32 @@ defmodule Hologram.Job.WorkerTest do
         end)
 
       refute log =~ "the job worker"
+    end
+  end
+
+  describe "start_link/1, with an instance" do
+    # It carries the default instance's names, as a store another module runs meanwhile would have
+    # what runs here read through it.
+    test "runs the worker and its runs under it" do
+      instance = %{Instance.default() | database: "my_db"}
+      test_pid = self()
+      queues = start_queues(%{Module1 => ["a"]})
+
+      run = fn job_type, id ->
+        take_off(queues, job_type, id)
+        {:dictionary, dictionary} = Process.info(self(), :dictionary)
+        send(test_pid, {:run_dictionary, dictionary})
+
+        :done
+      end
+
+      worker = start_worker_on!(queues, instance: instance, run: run)
+
+      assert_receive {:run_dictionary, run_dictionary}, @timeout_ms
+      assert Enum.any?(run_dictionary, &match?({_key, ^instance}, &1))
+
+      {:dictionary, worker_dictionary} = Process.info(worker, :dictionary)
+      assert Enum.any?(worker_dictionary, &match?({_key, ^instance}, &1))
     end
   end
 

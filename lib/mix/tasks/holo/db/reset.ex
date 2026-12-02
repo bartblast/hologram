@@ -21,10 +21,11 @@ defmodule Mix.Tasks.Holo.Db.Reset do
   schema, so run the reset again after a model change, before the next such session.
 
   The test env reset also drops what earlier test runs left behind on the server, by name: the
-  run databases of the configured database, the shadow databases the migration checks named
-  after them, and the shared databases test runs used before each run got its own. It skips any
-  database a session is connected to, or that a role the configured one can't act as owns, and a
-  database whose shadow it skips, and says so.
+  run databases of the configured database with the copies their runs made for their tests, the
+  shadow databases the migration checks named after them, and the shared databases test runs used
+  before each run got its own. It skips any database a session is connected to, a copy of a run
+  that's still going, a database that a role the configured one can't act as owns, and a database
+  whose shadow it skips, and says so.
 
   The task refuses, changing nothing:
 
@@ -214,7 +215,10 @@ defmodule Mix.Tasks.Holo.Db.Reset do
 
     Enum.each(skipped, fn
       {database, :in_use} ->
-        print(~s(Skipped leftover test database "#{database}" - a session is connected to it))
+        print(
+          ~s(Skipped leftover test database "#{database}" - a session is connected to it or to ) <>
+            "the database of its test run"
+        )
 
       {database, :not_owner} ->
         print(

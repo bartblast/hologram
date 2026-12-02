@@ -271,7 +271,7 @@ jobs:
     name: Lib Database Tests on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
-      # The database tests (tagged :database: the modules of DatabaseCase and
+      # The database tests (tagged :database: the modules of FixtureDatabaseCase and
       # ScratchDatabaseCase, and the files tagged by hand) are the only lib tests that need a
       # Postgres server, so they run in a job of their own and only this job starts one.
       #

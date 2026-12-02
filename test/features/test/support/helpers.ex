@@ -197,6 +197,25 @@ defmodule HologramFeatureTests.Helpers do
     end
   end
 
+  @doc """
+  Asserts that the calling process's database is one nothing was written to: no todo, no user, an
+  empty log and no mutation recorded.
+  """
+  @spec assert_nothing_written() :: :ok
+  def assert_nothing_written do
+    assert DB.read(Todo) == [], "Expected no todo in the database"
+    assert DB.read(User) == [], "Expected no user in the database"
+
+    for table <- ["mutation", "oplog"] do
+      {:ok, %Postgrex.Result{rows: [[count]]}} =
+        Connection.query(~s|SELECT count(*) FROM "hologram_system"."#{table}"|, [])
+
+      assert count == 0, "Expected no row in the #{table} table, but it has #{count}"
+    end
+
+    :ok
+  end
+
   def assert_public_comment(session, comment) do
     script = "return document.documentElement.outerHTML;"
 

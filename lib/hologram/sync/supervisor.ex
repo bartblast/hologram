@@ -19,6 +19,7 @@ defmodule Hologram.Sync.Supervisor do
 
   use Supervisor
 
+  alias Hologram.DB.Instance
   alias Hologram.DB.Listener
   alias Hologram.Sync.Dispatcher
   alias Hologram.Sync.FinalSeq
@@ -28,34 +29,35 @@ defmodule Hologram.Sync.Supervisor do
   alias Hologram.Sync.ReadEdge
   alias Hologram.Sync.Sessions
 
-  @notifications Hologram.Sync.Notifications
-
   @doc """
-  Returns the name of the connection appends are heard on.
+  Returns the name of the connection the default instance hears appends on.
   """
   @spec notifications() :: atom
-  def notifications, do: @notifications
+  def notifications, do: Instance.default().sync_notifications
 
   @doc """
-  Starts the sync supervision unit.
+  Starts the sync supervision unit of the instance given as `:instance`, the default one unless
+  given (see `Hologram.DB.Instance`).
   """
   @spec start_link(keyword) :: Supervisor.on_start()
   def start_link(opts \\ []) do
-    Supervisor.start_link(__MODULE__, opts, name: __MODULE__)
+    Supervisor.start_link(__MODULE__, opts, name: instance(opts).sync_supervisor)
   end
 
   @impl Supervisor
-  def init(_opts) do
+  def init(opts) do
+    instance = instance(opts)
+
     # Sync's own pool only when it opens any connection (see `Hologram.Sync.Pool`).
     children =
       Enum.reject(
         [
-          ReadEdge,
-          Pool.child_spec(),
-          Gate,
-          Sessions,
-          {Listener, name: @notifications},
-          dispatcher_child()
+          {ReadEdge, name: instance.read_edge},
+          Pool.child_spec(instance: instance),
+          {Gate, name: instance.gate},
+          {Sessions, name: instance.sessions},
+          {Listener, [name: instance.sync_notifications] ++ Instance.database_opts(instance)},
+          dispatcher_child(instance)
         ],
         &is_nil/1
       )
@@ -85,7 +87,8 @@ defmodule Hologram.Sync.Supervisor do
 
   # A server that lost commits the dispatcher read stops every session: each was dated past them,
   # and its client, back through the doors, is told to let go of what it holds when its place is
-  # gone (see `Hologram.Sync.Catchup.check/4`).
+  # gone (see `Hologram.Sync.Catchup.check/4`). Run by the dispatcher, whose instance's sessions
+  # these are.
   defp cut_sessions_on_loss, do: Sessions.cut_all({:shutdown, :commits_lost})
 
   # The dispatcher comes after what it hands work to: it starts reading straight away, and what it
@@ -99,14 +102,17 @@ defmodule Hologram.Sync.Supervisor do
   # reading if it resumed anywhere but where it left off.
   #
   # Named, so a session that finds the log replaced can wake it (see `Hologram.Sync.Session`).
-  defp dispatcher_child do
+  defp dispatcher_child(instance) do
     {Dispatcher,
      handler: &Live.route/4,
-     name: Dispatcher,
-     notifications: @notifications,
+     instance: instance,
+     name: instance.dispatcher,
+     notifications: instance.sync_notifications,
      on_loss: &cut_sessions_on_loss/0,
      publish: &FinalSeq.publish/2,
      published: &FinalSeq.published/0,
-     read_edge: ReadEdge}
+     read_edge: instance.read_edge}
   end
+
+  defp instance(opts), do: Keyword.get_lazy(opts, :instance, &Instance.default/0)
 end

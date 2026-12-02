@@ -1,7 +1,7 @@
 defmodule Hologram.Migration.ShadowVerifierTest do
   # async: false - the scratch database is a per-suite singleton (the configured name
   # + "_shadow"), so concurrent verifications would tread on each other.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import Hologram.Migration.ShadowVerifier
 

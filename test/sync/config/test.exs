@@ -9,4 +9,8 @@ config :hologram_sync_tests, HologramSyncTestsWeb.Endpoint,
   secret_key_base: "aa602d960c615cd84814af51fbbcddd7ff7c8bccc77bcb8f0a1e792f254d5e79",
   server: true
 
+# These tests share the run's database: a process that belongs to no test uses it instead of
+# raising.
+config :hologram, :shared_test_database, true
+
 config :logger, level: :warning

@@ -1,6 +1,6 @@
 defmodule Hologram.Sync.Lens.ForHashTest do
   # async: false - the lens keeps what it read in persistent terms, shared by the whole node.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   alias Hologram.DB.Connection
   alias Hologram.Entity.Model

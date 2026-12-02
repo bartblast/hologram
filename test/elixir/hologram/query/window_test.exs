@@ -1,5 +1,5 @@
 defmodule Hologram.Query.WindowTest do
-  use Hologram.Test.DatabaseCase, async: true
+  use Hologram.Test.FixtureDatabaseCase, async: true
   use Hologram.DB
 
   import Hologram.Query.Window

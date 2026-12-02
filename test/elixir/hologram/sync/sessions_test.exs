@@ -5,6 +5,10 @@ defmodule Hologram.Sync.SessionsTest do
 
   import Hologram.Sync.Sessions
 
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
+  alias Hologram.MisuseError
+
   @user_id "02y1zRviSAYGVwSyzxs4q7"
 
   setup do
@@ -77,6 +81,63 @@ defmodule Hologram.Sync.SessionsTest do
       assert_receive {:DOWN, ^ref, :process, ^session, _reason}
 
       wait_until(fn -> list() == [] end)
+    end
+  end
+
+  describe "another instance" do
+    setup do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+      start_supervised!({Hologram.Sync.Sessions, name: instance.sessions})
+
+      %{instance: instance}
+    end
+
+    defp start_session_of(instance) do
+      test_pid = self()
+
+      pid =
+        spawn_link(fn ->
+          Instance.put_current(instance)
+          register(@user_id)
+          send(test_pid, :registered)
+
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      assert_receive :registered
+
+      pid
+    end
+
+    test "lists its own sessions only, and is in no other's list", %{instance: instance} do
+      of_default = start_session(nil)
+      of_instance = start_session_of(instance)
+
+      assert list() == [{of_default, nil}]
+
+      Instance.put_current(instance)
+
+      assert list() == [{of_instance, @user_id}]
+    end
+
+    test "cuts its own sessions only", %{instance: instance} do
+      of_default = start_session(nil)
+      of_instance = start_session_of(instance)
+      Instance.put_current(instance)
+
+      assert cut_all(:why) == :ok
+
+      assert {:messages, [{:cut, :why}]} = Process.info(of_instance, :messages)
+      assert {:messages, []} = Process.info(of_default, :messages)
+    end
+
+    test "raises in a process of no test while such processes are refused" do
+      Store.refuse_unowned()
+
+      assert_raise MisuseError, ~r/belongs to no test/, fn -> list() end
     end
   end
 

@@ -30,6 +30,7 @@
 - [Session](https://hologram.page/docs/session): Secure server-side storage persisting across page visits
 - [Cookies](https://hologram.page/docs/cookies): Client-side persistent storage managed through server-side functions
 - [Realtime](https://hologram.page/docs/realtime): Live server-pushed updates, subscribing to channels, broadcasting actions, delivery semantics
+- [Testing](https://hologram.page/docs/data-layer/testing): Database tests with DatabaseCase and E2ECase, running jobs, acting as a user, Wallaby and other browsers, processes outside the test, use beside Ecto's sandbox
 - [JavaScript Interop](https://hologram.page/docs/javascript-interop): Calling JavaScript from Elixir, importing JS modules, async support
 - [Configuration](https://hologram.page/docs/configuration): Client diagnostics settings, bundle size limit, content security policy, environment variables
 - [Security](https://hologram.page/docs/security): What Hologram protects against by default, escaping, CSRF protection, the strict Content Security Policy and how to configure it, Trusted Types, what the client can fake

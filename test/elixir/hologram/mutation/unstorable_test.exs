@@ -1,7 +1,7 @@
 defmodule Hologram.Mutation.UnstorableTest do
   # async: false - each test puts a trigger on a table, and the lock that takes would hold up
   # anything else writing to it.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import ExUnit.CaptureLog
   import Hologram.Mutation

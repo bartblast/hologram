@@ -1,7 +1,7 @@
 defmodule Hologram.JobWithoutUserEntityTest do
   # async: false - the model's facts and the mapping are persistent terms, shared by the whole node.
   # Jobs in an app that designates no user entity type, so a job's actor has nothing to point at.
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import Hologram.Job.Runner, only: [invoke: 1]
   import Hologram.Query, only: [filter: 2, include: 2]

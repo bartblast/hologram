@@ -8,9 +8,12 @@ defmodule Hologram.RouterTest do
 
   alias Hologram.Assets.PathRegistry, as: AssetPathRegistry
   alias Hologram.Commons.ETS
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
   alias Hologram.LiveReload
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
+  alias Hologram.Realtime.SSE
   alias Hologram.Reflection
   alias Hologram.Runtime.CSRFProtection
   alias Hologram.Test.Fixtures.Router.Module1
@@ -531,6 +534,286 @@ defmodule Hologram.RouterTest do
         end)
 
       assert count == 0
+    end
+  end
+
+  describe "test of a request" do
+    # The process that answers a request belongs to no test: its starter has ended, and it prints
+    # through the node's own group leader.
+    defp ping(headers) do
+      test_pid = self()
+
+      starter =
+        spawn(fn ->
+          Process.group_leader(self(), Process.whereis(:user))
+
+          answerer =
+            spawn(fn ->
+              receive do
+                :go ->
+                  conn =
+                    :get
+                    |> Plug.Test.conn("/hologram/ping")
+                    |> Map.put(:req_headers, headers)
+                    |> call([])
+
+                  send(test_pid, {:answer, conn, Instance.current()})
+              end
+            end)
+
+          send(test_pid, {:answerer, answerer})
+        end)
+
+      ref = Process.monitor(starter)
+      assert_receive {:DOWN, ^ref, :process, ^starter, _reason}
+      assert_receive {:answerer, answerer}
+      send(answerer, :go)
+      assert_receive {:answer, conn, instance}
+
+      {conn, instance}
+    end
+
+    setup do
+      start_supervised!(Store)
+
+      instance = Instance.new("my_db")
+      Store.put_owner(self(), instance)
+
+      [headers: [{"user-agent", "Chrome HologramTest (#{instance.id})"}], instance: instance]
+    end
+
+    test "answers under the instance of the test", %{headers: headers, instance: instance} do
+      assert {%{resp_body: "pong"}, ^instance} = ping(headers)
+    end
+
+    test "answers a request of no test under the default instance" do
+      assert {%{resp_body: "pong"}, %Instance{id: nil}} = ping([])
+    end
+
+    test "refuses a request of a test that has ended", %{headers: headers, instance: instance} do
+      Store.end_lease(instance)
+
+      assert {conn, %Instance{id: nil}} = ping(headers)
+
+      assert conn.halted == true
+      assert conn.status == 503
+      assert conn.resp_body == "The test this request was made for has ended"
+    end
+
+    test "looks at no token while no store runs", %{headers: headers} do
+      stop_supervised!(Store)
+
+      assert {%{resp_body: "pong"}, %Instance{id: nil}} = ping(headers)
+    end
+  end
+
+  describe "connection of a request in a test run" do
+    # Serves an app's endpoint with Hologram's router on Bandit, and returns its port.
+    defp start_server! do
+      test_pid = self()
+      tasks = start_supervised!({Task.Supervisor, []})
+
+      plug = fn conn, _opts ->
+        conn = call(conn, [])
+
+        if conn.halted, do: conn, else: answer(conn, conn.request_path, test_pid, tasks)
+      end
+
+      server = start_supervised!({Bandit, ip: :loopback, plug: plug, port: 0, startup_log: false})
+      {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
+
+      port
+    end
+
+    # As the routes of an app do, after Hologram's router.
+    defp answer(conn, "/stream", _test_pid, _tasks) do
+      conn
+      |> Plug.Test.init_test_session(%{hologram_session_id: "test-session"})
+      |> SSE.stream()
+    end
+
+    defp answer(conn, "/task", test_pid, tasks) do
+      {:ok, task} =
+        Task.Supervisor.start_child(tasks, fn ->
+          receive do
+            :go -> send(test_pid, {:found, Instance.current()})
+          end
+        end)
+
+      send(test_pid, {:task, task, self()})
+      Plug.Conn.send_resp(conn, 200, "")
+    end
+
+    defp answer(conn, "/raise", _test_pid, _tasks), do: raise(conn.request_path)
+
+    defp answer(conn, _path, _test_pid, _tasks) do
+      Plug.Conn.send_resp(conn, 200, inspect({self(), Instance.current().id}))
+    end
+
+    defp connect!(port) do
+      {:ok, socket} = :gen_tcp.connect(~c"localhost", port, [:binary, active: false])
+
+      socket
+    end
+
+    defp request(socket, path, headers) do
+      lines = for {name, value} <- [{"host", "localhost"} | headers], do: "#{name}: #{value}\r\n"
+      :ok = :gen_tcp.send(socket, ["GET #{path} HTTP/1.1\r\n", lines, "\r\n"])
+    end
+
+    # Reads what the server sends until it closes the connection, or sends nothing for a while.
+    defp read_until_closed(socket, read \\ "") do
+      case :gen_tcp.recv(socket, 0, 2_000) do
+        {:ok, data} -> read_until_closed(socket, read <> data)
+        {:error, :closed} -> {:closed, read}
+        {:error, :timeout} -> {:open, read}
+      end
+    end
+
+    # Sends a request through a client that keeps its connections, and returns what answered it.
+    defp request_pooled(profile, port, headers) do
+      headers = for {name, value} <- headers, do: {to_charlist(name), to_charlist(value)}
+      request = {~c"http://localhost:#{port}/", headers}
+      opts = [body_format: :binary]
+
+      {:ok, {{_version, 200, _reason}, _headers, body}} =
+        :httpc.request(:get, request, [], opts, profile)
+
+      body
+    end
+
+    defp start_client! do
+      {:ok, _apps} = Application.ensure_all_started(:inets)
+      {:ok, profile} = :inets.start(:httpc, profile: :router_test)
+      on_exit(fn -> :inets.stop(:httpc, :router_test) end)
+
+      profile
+    end
+
+    defp lease! do
+      instance = Instance.new("my_db")
+      owner = spawn(fn -> :ok end)
+      Store.put_owner(owner, instance)
+      Store.start_relay(instance)
+
+      {instance, [{"user-agent", "Chrome HologramTest (#{instance.id})"}]}
+    end
+
+    setup context do
+      if context[:store] != false, do: start_supervised!(Store)
+
+      :ok
+    end
+
+    test "is closed after the response" do
+      {_instance, headers} = lease!()
+      socket = connect!(start_server!())
+      request(socket, "/", headers)
+
+      assert {:closed, response} = read_until_closed(socket)
+      assert response =~ "200 OK"
+      assert response =~ "connection: close"
+    end
+
+    test "is closed after the response to a request of no test" do
+      socket = connect!(start_server!())
+      request(socket, "/hologram/ping", [])
+
+      assert {:closed, response} = read_until_closed(socket)
+      assert response =~ "pong"
+    end
+
+    test "is closed after a request the app failed on" do
+      {_instance, headers} = lease!()
+      socket = connect!(start_server!())
+
+      capture_log(fn ->
+        request(socket, "/raise", headers)
+
+        assert {:closed, response} = read_until_closed(socket)
+        assert response =~ "500 Internal Server Error"
+      end)
+    end
+
+    test "is closed after a stream" do
+      {instance, headers} = lease!()
+      expires_at = System.system_time(:millisecond) + Handshake.stash_ttl_ms()
+      Handshake.insert("h1", [], {"i1", "test-session", nil}, expires_at)
+
+      socket = connect!(start_server!())
+      request(socket, "/stream?instance_id=i1&handshake_id=h1", headers)
+
+      wait_until(fn ->
+        Registry.lookup(Hologram.PubSub, Realtime.streams_topic(instance)) != []
+      end)
+
+      Realtime.close_streams(instance)
+
+      assert {:closed, response} = read_until_closed(socket)
+      assert response =~ "text/event-stream"
+    end
+
+    test "gives two requests of a client that keeps its connections processes of their own" do
+      {instance_1, headers_1} = lease!()
+      {instance_2, headers_2} = lease!()
+      port = start_server!()
+      client = start_client!()
+
+      answered_1 = request_pooled(client, port, headers_1)
+      answered_2 = request_pooled(client, port, headers_2)
+
+      assert answered_1 =~ instance_1.id
+      assert answered_2 =~ instance_2.id
+
+      [pid_1, pid_2] =
+        for answered <- [answered_1, answered_2], do: hd(Regex.run(~r/<[0-9.]+>/, answered))
+
+      assert pid_1 != pid_2
+    end
+
+    test "leaves a task of the request to its own test once its process is gone" do
+      {instance_1, headers_1} = lease!()
+      {_instance_2, headers_2} = lease!()
+      port = start_server!()
+
+      socket_1 = connect!(port)
+      request(socket_1, "/task", headers_1)
+      assert_receive {:task, task, server_process}
+      ref = Process.monitor(server_process)
+      assert_receive {:DOWN, ^ref, :process, ^server_process, _reason}
+
+      socket_2 = connect!(port)
+      request(socket_2, "/", headers_2)
+      assert {:closed, _response} = read_until_closed(socket_2)
+
+      send(task, :go)
+      assert_receive {:found, ^instance_1}
+    end
+
+    test "stays open when it's upgraded to a WebSocket" do
+      {_instance, headers} = lease!()
+      socket = connect!(start_server!())
+
+      upgrade_headers = [
+        {"connection", "Upgrade"},
+        {"sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="},
+        {"sec-websocket-version", "13"},
+        {"upgrade", "websocket"}
+      ]
+
+      request(socket, "/hologram/websocket", headers ++ upgrade_headers)
+
+      assert {:open, response} = read_until_closed(socket)
+      assert response =~ "101 Switching Protocols"
+      refute response =~ "connection: close"
+    end
+
+    @tag store: false
+    test "stays open while no store runs" do
+      port = start_server!()
+      client = start_client!()
+
+      assert request_pooled(client, port, []) == request_pooled(client, port, [])
     end
   end
 

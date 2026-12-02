@@ -1,11 +1,18 @@
 defmodule Hologram.DB.ConnectionTest do
-  use Hologram.Test.BasicCase, async: true
+  # async: false - the store is one for the whole VM, and a process of another test using the data
+  # layer just as it stops would find its table gone.
+  use Hologram.Test.BasicCase, async: false
 
+  import ExUnit.CaptureLog
   import Hologram.DB.Connection
 
+  alias DBConnection.Ownership
   alias Ecto.Adapters.SQL.Sandbox
   alias Hologram.DB
   alias Hologram.DB.Config
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
+  alias Hologram.DB.Protocol
   alias Hologram.MisuseError
   alias Hologram.Test.EctoRepo
   alias Hologram.Test.TCPProxy
@@ -323,6 +330,13 @@ defmodule Hologram.DB.ConnectionTest do
       assert_refused(fn -> retry_on_deadlock(fn -> flunk("the function ran") end) end)
     end
 
+    test "retry_on_deadlock/1 is refused for the nesting in a process refused data too" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      assert_refused(fn -> retry_on_deadlock(fn -> flunk("the function ran") end) end)
+    end
+
     test "snapshot/1 is refused without running the function" do
       assert_refused(fn -> snapshot(fn -> flunk("the function ran") end) end)
     end
@@ -346,13 +360,9 @@ defmodule Hologram.DB.ConnectionTest do
     end
 
     test "a call under Hologram's sandbox with no transaction of its own isn't refused" do
-      task =
-        Task.async(fn ->
-          enter_sandbox()
-          query("SELECT 1")
-        end)
-
-      assert {:ok, %Postgrex.Result{rows: [[1]]}} = Task.await(task)
+      in_sandbox(fn ->
+        assert {:ok, %Postgrex.Result{rows: [[1]]}} = query("SELECT 1")
+      end)
     end
 
     test "a call under Ecto's SQL sandbox with no transaction of its own isn't refused", %{
@@ -383,6 +393,588 @@ defmodule Hologram.DB.ConnectionTest do
       assert_raise DBConnection.ConnectionError, fn ->
         run_on_refusing_pool(fn -> query!("SELECT 1") end)
       end
+    end
+  end
+
+  describe "another instance" do
+    defp application_name do
+      {:ok, %Postgrex.Result{rows: [[name]]}} =
+        query("SELECT current_setting('application_name')")
+
+      name
+    end
+
+    setup do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+
+      [name: instance.pool, parameters: [application_name: "my_instance"], pool_size: 1]
+      |> Config.connection_opts()
+      |> Protocol.child_spec()
+      |> Supervisor.child_spec(id: :instance_pool)
+      |> start_supervised!()
+
+      Instance.put_current(instance)
+
+      :ok
+    end
+
+    test "runs a statement on its pool" do
+      assert application_name() == "my_instance"
+    end
+
+    test "runs a prepared statement on its pool" do
+      {:ok, prepared} = prepare("SELECT current_setting('application_name')")
+
+      assert {:ok, _query, %Postgrex.Result{rows: [["my_instance"]]}} = execute(prepared, [])
+    end
+
+    test "runs a transaction on its pool, savepoints included" do
+      assert transaction(fn ->
+               {:ok, nested} = transaction(&application_name/0)
+
+               {application_name(), nested}
+             end) == {:ok, {"my_instance", "my_instance"}}
+    end
+
+    test "runs a snapshot on its pool" do
+      assert snapshot(&application_name/0) == {:ok, "my_instance"}
+    end
+
+    test "gives way to a connection the process is routed to" do
+      routed =
+        [parameters: [application_name: "routed"]]
+        |> Config.connection_opts()
+        |> Postgrex.child_spec()
+        |> start_supervised!()
+
+      assert with_connection(routed, &application_name/0) == "routed"
+      assert application_name() == "my_instance"
+    end
+
+    test "doesn't take the place of a nil connection the process is routed to" do
+      result =
+        with_connection(nil, fn ->
+          try do
+            application_name()
+          catch
+            :exit, _reason -> :exited
+          end
+        end)
+
+      assert result == :exited
+    end
+
+    test "runs a statement of a process it starts on its pool" do
+      name =
+        fn -> application_name() end
+        |> Task.async()
+        |> Task.await()
+
+      assert name == "my_instance"
+    end
+
+    # What started it has ended, so nothing leads from it to the test.
+    test "leaves a process that has no instance on the default pool" do
+      test_pid = self()
+
+      {starter, ref} =
+        spawn_monitor(fn ->
+          orphan =
+            spawn(fn ->
+              receive do
+                :go -> send(test_pid, {:name, application_name()})
+              end
+            end)
+
+          send(test_pid, {:orphan, orphan})
+        end)
+
+      assert_receive {:DOWN, ^ref, :process, ^starter, :normal}
+      assert_receive {:orphan, orphan}
+      send(orphan, :go)
+
+      assert_receive {:name, name}, 5_000
+      refute name == "my_instance"
+    end
+  end
+
+  describe "a sandbox instance" do
+    defp assert_connection_lost(fun) do
+      assert_raise MisuseError, ~r/^the test's database connection was lost/, fun
+    end
+
+    # Runs the function in a process that uses the default instance, so on a connection that doesn't
+    # see what the sandbox's transaction wrote.
+    defp in_default_instance(fun) do
+      in_task(fn ->
+        Instance.put_current(Instance.default())
+        fun.()
+      end)
+    end
+
+    defp in_task(fun) do
+      fun
+      |> Task.async()
+      |> Task.await()
+    end
+
+    defp start_sandbox_pool! do
+      [
+        name: :connection_test_sandbox,
+        ownership_mode: :manual,
+        pool: Ownership,
+        pool_size: 1
+      ]
+      |> Config.connection_opts()
+      |> Protocol.child_spec()
+      |> Supervisor.child_spec(id: :sandbox_pool)
+      |> start_supervised!()
+
+      :connection_test_sandbox
+    end
+
+    # Waits until the sandbox's connection is in use, with the given number of processes waiting for it.
+    defp wait_until_in_use(waiting_count) do
+      wait_until(
+        fn ->
+          :connection_test_sandbox
+          |> DBConnection.get_connection_metrics(pool: Ownership)
+          |> Enum.any?(
+            &match?(
+              %{
+                source: {:proxy, _pid},
+                ready_conn_count: 0,
+                checkout_queue_length: ^waiting_count
+              },
+              &1
+            )
+          )
+        end,
+        5_000
+      )
+    end
+
+    # Starts a process that is in a transaction until it's told to go on, and then ends it the given
+    # way. Returns once the transaction has inserted a row, with the process and the row's id.
+    defp start_transaction(ending) do
+      test_pid = self()
+
+      task =
+        Task.async(fn ->
+          transaction(fn ->
+            send(test_pid, {:inserted, self(), insert_row()})
+
+            receive do
+              :go_on -> ending.()
+            end
+          end)
+        end)
+
+      task_pid = task.pid
+      assert_receive {:inserted, ^task_pid, id}, 5_000
+
+      {task, id}
+    end
+
+    setup do
+      start_supervised!(Store)
+      pool = start_sandbox_pool!()
+
+      owner = start_supervised!({Agent, fn -> nil end})
+
+      Agent.get(owner, fn _state ->
+        # A process waits for another's transaction as long as it takes.
+        :ok = Ownership.ownership_checkout(pool, queue_interval: 60_000, queue_target: 60_000)
+        Postgrex.query!(pool, "BEGIN", [])
+      end)
+
+      instance = Instance.new_sandbox("my_db", pool, owner)
+      Store.put_owner(self(), instance)
+
+      [instance: instance]
+    end
+
+    test "has the processes of its test share its transaction" do
+      id = insert_row()
+
+      assert in_task(fn -> count_by_id(id) end) == 1
+      assert in_task(fn -> transaction(fn -> count_by_id(id) end) end) == {:ok, 1}
+      assert in_default_instance(fn -> count_by_id(id) end) == 0
+    end
+
+    test "shares its transaction with a process that isn't a task" do
+      id = insert_row()
+      test_pid = self()
+
+      spawn(fn -> send(test_pid, {:count, count_by_id(id)}) end)
+
+      assert_receive {:count, 1}, 5_000
+    end
+
+    test "never commits a transaction" do
+      {:ok, id} = transaction(&insert_row/0)
+
+      assert count_by_id(id) == 1
+      assert in_default_instance(fn -> count_by_id(id) end) == 0
+    end
+
+    test "rolls a transaction back alone" do
+      kept_id = insert_row()
+      test_pid = self()
+
+      result =
+        transaction(fn ->
+          send(test_pid, {:id, insert_row()})
+          rollback(:some_reason)
+        end)
+
+      assert result == {:error, :some_reason}
+      assert_received {:id, id}
+      assert count_by_id(id) == 0
+      assert count_by_id(kept_id) == 1
+    end
+
+    test "rolls each nesting level back on its own" do
+      test_pid = self()
+
+      {:ok, kept_id} =
+        transaction(fn ->
+          kept_id = insert_row()
+
+          transaction(fn ->
+            send(test_pid, {:id, insert_row()})
+            rollback(:some_reason)
+          end)
+
+          kept_id
+        end)
+
+      assert_received {:id, id}
+      assert count_by_id(id) == 0
+      assert count_by_id(kept_id) == 1
+    end
+
+    test "has the transactions of two processes take turns" do
+      test_pid = self()
+      {first, first_id} = start_transaction(fn -> rollback(:some_reason) end)
+
+      second =
+        Task.async(fn ->
+          transaction(fn ->
+            id = insert_row()
+            send(test_pid, :second_inserted)
+
+            id
+          end)
+        end)
+
+      refute_receive :second_inserted, 200
+      send(first.pid, :go_on)
+
+      assert Task.await(first) == {:error, :some_reason}
+      assert {:ok, second_id} = Task.await(second)
+      assert count_by_id(first_id) == 0
+      assert count_by_id(second_id) == 1
+    end
+
+    test "has a statement of another process wait for the transaction" do
+      test_pid = self()
+      {transaction, _id} = start_transaction(fn -> rollback(:some_reason) end)
+
+      statement =
+        Task.async(fn ->
+          id = insert_row()
+          send(test_pid, :inserted)
+
+          id
+        end)
+
+      refute_receive :inserted, 200
+      send(transaction.pid, :go_on)
+
+      assert Task.await(transaction) == {:error, :some_reason}
+
+      id = Task.await(statement)
+      assert count_by_id(id) == 1
+    end
+
+    test "gives the connection back after a transaction that raises" do
+      assert_error RuntimeError, "boom", fn ->
+        transaction(fn -> raise RuntimeError, "boom" end)
+      end
+
+      refute in_transaction?()
+      assert in_task(fn -> transaction(fn -> :ok end) end) == {:ok, :ok}
+    end
+
+    test "rolls a transaction that exits back" do
+      test_pid = self()
+
+      assert catch_exit(
+               transaction(fn ->
+                 send(test_pid, {:id, insert_row()})
+                 {:error, %Postgrex.Error{}} = query("SELECT * FROM nonexistent_table")
+                 exit(:boom)
+               end)
+             ) == :boom
+
+      assert_received {:id, id}
+      assert count_by_id(id) == 0
+      refute in_transaction?()
+    end
+
+    test "rolls a transaction that throws back" do
+      test_pid = self()
+
+      assert catch_throw(
+               transaction(fn ->
+                 transaction(fn ->
+                   send(test_pid, {:id, insert_row()})
+                   throw(:boom)
+                 end)
+               end)
+             ) == :boom
+
+      assert_received {:id, id}
+      assert count_by_id(id) == 0
+      refute in_transaction?()
+    end
+
+    test "stays usable after a query whose param can't be encoded" do
+      id = insert_row()
+
+      assert_raise DBConnection.EncodeError, fn -> query(@insert_given_id_sql, [:not_an_id]) end
+      assert count_by_id(id) == 1
+    end
+
+    test "stays usable after a query that fails" do
+      id = insert_row()
+
+      assert {:error, %Postgrex.Error{}} = query(@insert_given_id_sql, [id])
+      assert count_by_id(id) == 1
+    end
+
+    test "stays usable after a transaction whose statement failed" do
+      id = insert_row()
+
+      assert transaction(fn ->
+               {:error, %Postgrex.Error{}} = query(@insert_given_id_sql, [id])
+               rollback(:refused)
+             end) == {:error, :refused}
+
+      assert count_by_id(id) == 1
+    end
+
+    test "stays usable after a statement that can't be prepared" do
+      id = insert_row()
+
+      assert {:error, %Postgrex.Error{}} = prepare("SELECT * FROM nonexistent_table")
+      assert count_by_id(id) == 1
+    end
+
+    test "runs a prepared statement" do
+      id = insert_row()
+
+      {:ok, prepared} =
+        prepare(
+          ~s|SELECT count(*) FROM "hologram_data"."test_fixtures_entity_module1" WHERE "id" = $1|
+        )
+
+      assert {:ok, _query, %Postgrex.Result{rows: [[1]]}} = execute(prepared, [id])
+      assert {:ok, _query, %Postgrex.Result{rows: [[1]]}} = execute(prepared, [id])
+    end
+
+    test "stays usable after a prepared statement that fails" do
+      id = insert_row()
+      {:ok, prepared} = prepare(@insert_given_id_sql)
+
+      assert {:error, %Postgrex.Error{}} = execute(prepared, [id])
+      assert count_by_id(id) == 1
+    end
+
+    test "drops the timeout of a transaction" do
+      {:ok, id} =
+        transaction(
+          fn ->
+            query!("SELECT pg_sleep(0.3)")
+            insert_row()
+          end,
+          timeout: 50
+        )
+
+      assert count_by_id(id) == 1
+    end
+
+    test "drops the timeout of a with_timeout/2 around a transaction" do
+      {:ok, id} =
+        with_timeout(50, fn ->
+          transaction(fn ->
+            query!("SELECT pg_sleep(0.3)")
+            insert_row()
+          end)
+        end)
+
+      assert count_by_id(id) == 1
+    end
+
+    test "is no transaction of the process's own" do
+      refute in_transaction?()
+      assert transaction(&in_transaction?/0) == {:ok, true}
+      refute in_transaction?()
+    end
+
+    test "makes every process of its test sandboxed" do
+      assert sandboxed?()
+      assert transaction(&sandboxed?/0) == {:ok, true}
+      assert in_task(&sandboxed?/0)
+    end
+
+    test "gives way to a connection the process is routed to" do
+      routed = start_supervised!(Postgrex.child_spec(Config.connection_opts()))
+      id = insert_row()
+
+      assert with_connection(routed, fn -> {sandboxed?(), count_by_id(id)} end) == {false, 0}
+      assert {sandboxed?(), count_by_id(id)} == {true, 1}
+    end
+
+    test "doesn't rerun a child process's transaction aborted by a deadlock" do
+      {:ok, runs} = Agent.start_link(fn -> 0 end)
+
+      in_task(fn ->
+        assert_error Postgrex.Error, "ERROR 40P01 (deadlock_detected) deadlock detected", fn ->
+          retry_on_deadlock(fn ->
+            count_run(runs)
+            raise @deadlock_error
+          end)
+        end
+      end)
+
+      assert Agent.get(runs, & &1) == 1
+    end
+
+    test "runs a child process's snapshot as a savepoint" do
+      id = insert_row()
+
+      assert in_task(fn ->
+               snapshot(fn -> {setting("transaction_isolation"), count_by_id(id)} end)
+             end) == {:ok, {"read committed", 1}}
+    end
+
+    test "drops a record of an Ecto call with the transaction" do
+      assert_error MisuseError, ~r/^SomeRepo ran "INSERT INTO audit" inside/, fn ->
+        transaction(fn -> record_ecto_call(SomeRepo, "INSERT INTO audit") end)
+      end
+
+      assert transaction(fn -> :ok end) == {:ok, :ok}
+    end
+
+    @tag :capture_log
+    test "says that the connection was lost once a process was killed in a query" do
+      pid = spawn(fn -> query("SELECT pg_sleep(30)") end)
+
+      wait_until_in_use(0)
+      Process.exit(pid, :kill)
+
+      assert_connection_lost(&insert_row/0)
+      assert_connection_lost(fn -> transaction(&insert_row/0) end)
+    end
+
+    @tag :capture_log
+    test "says that the connection was lost once a transaction's process was killed" do
+      test_pid = self()
+
+      pid =
+        spawn(fn ->
+          transaction(fn ->
+            send(test_pid, :started)
+            Process.sleep(:infinity)
+          end)
+        end)
+
+      assert_receive :started, 5_000
+      Process.exit(pid, :kill)
+
+      assert_connection_lost(fn -> transaction(&insert_row/0) end)
+    end
+
+    test "says that the connection was lost once a query timed out" do
+      capture_log(fn ->
+        assert {:error, _error} = query("SELECT pg_sleep(30)", [], timeout: 50)
+      end)
+
+      assert_connection_lost(fn -> query("SELECT 1") end)
+      assert_connection_lost(fn -> prepare("SELECT 1") end)
+      assert_connection_lost(fn -> transaction(&insert_row/0) end)
+    end
+
+    @tag :capture_log
+    test "says that the connection was lost to a process that waited for it" do
+      {transaction, _id} = start_transaction(fn -> Process.sleep(:infinity) end)
+      Process.unlink(transaction.pid)
+
+      waiting = Task.async(fn -> assert_connection_lost(&insert_row/0) end)
+      wait_until_in_use(1)
+      Process.exit(transaction.pid, :kill)
+
+      Task.await(waiting)
+    end
+
+    @tag :capture_log
+    test "says that the lease has ended when the connection was lost with it", %{
+      instance: instance
+    } do
+      {transaction, _id} = start_transaction(fn -> Process.sleep(:infinity) end)
+      Process.unlink(transaction.pid)
+
+      waiting =
+        Task.async(fn ->
+          assert_raise MisuseError, ~r/has ended/, fn -> insert_row() end
+        end)
+
+      wait_until_in_use(1)
+      Store.end_lease(instance)
+      Process.exit(transaction.pid, :kill)
+
+      Task.await(waiting)
+    end
+
+    @tag :capture_log
+    test "says that the test has ended to a process that only worked for it", %{
+      instance: instance
+    } do
+      {transaction, _id} = start_transaction(fn -> Process.sleep(:infinity) end)
+      Process.unlink(transaction.pid)
+
+      test_pid = self()
+
+      # Started by the timer server, so it belongs to no test.
+      :timer.apply_after(1, fn ->
+        :ok = Store.claim(self(), instance)
+        send(test_pid, {:result, catch_error(insert_row())})
+      end)
+
+      wait_until_in_use(1)
+      Store.end_lease(instance)
+      Process.exit(transaction.pid, :kill)
+
+      assert_receive {:result, %MisuseError{message: message}}, 5_000
+      assert message =~ "the test this process worked for has ended"
+    end
+
+    test "leaves another pool's errors inside a transaction as they are", %{instance: instance} do
+      assert_raise DBConnection.OwnershipError, fn ->
+        transaction(fn -> raise DBConnection.OwnershipError, message: "boom" end)
+      end
+
+      reason = {:noproc, {DBConnection.Holder, :checkout, [instance.owner, []]}}
+
+      assert catch_exit(transaction(fn -> exit(reason) end)) == reason
+
+      error = %DBConnection.OwnershipError{message: "boom"}
+
+      assert transaction(fn -> rollback(error) end) == {:error, error}
+      assert query!("SELECT 1").rows == [[1]]
     end
   end
 
@@ -825,6 +1417,27 @@ defmodule Hologram.DB.ConnectionTest do
       assert_error MisuseError, "cannot rollback - not inside a transaction", fn ->
         rollback(:some_reason)
       end
+    end
+  end
+
+  describe "sandboxed?/0" do
+    test "is false in a process of no test" do
+      refute sandboxed?()
+    end
+
+    test "is false in a process of no test that is refused data" do
+      start_supervised!(Store)
+      Store.refuse_unowned()
+
+      refute sandboxed?()
+    end
+
+    test "is false on another instance's own database" do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+      Instance.put_current(instance)
+
+      refute sandboxed?()
     end
   end
 

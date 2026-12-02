@@ -1,5 +1,5 @@
 defmodule Hologram.Realtime.SSE.IdentityUserRowTest do
-  use Hologram.Test.DatabaseCase, async: false
+  use Hologram.Test.FixtureDatabaseCase, async: false
 
   import Hologram.Realtime.SSE
   import Hologram.Test.Stubs

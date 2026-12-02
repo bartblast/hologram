@@ -94,8 +94,13 @@ defmodule Hologram.Job.RunLock do
   sends it, with the lock possibly taken, since the connection ends itself then - like release/2
   and release_all/1, and like every call waiting behind it. Raises when the connection has no
   session yet (see await_connected/1), like them too.
+
+  With nil as the connection, as in a test's sandbox, the lock is always granted and nothing is
+  taken: no other session sees the sandbox's jobs, so none can run one.
   """
-  @spec acquire(GenServer.server(), String.t()) :: boolean
+  @spec acquire(GenServer.server() | nil, String.t()) :: boolean
+  def acquire(nil, _name), do: true
+
   def acquire(connection, name) do
     [%Postgrex.Result{rows: [[taken]]}] =
       query!(connection, "SELECT pg_try_advisory_lock(#{key(name)})")
@@ -147,8 +152,12 @@ defmodule Hologram.Job.RunLock do
   A lock the session does not hold is left as it is - PostgreSQL answers with a warning, which is
   ignored. Raises when the connection has no session yet (see await_connected/1), and exits when
   the server leaves the statement unanswered for 5 seconds, which ends the connection.
+
+  With nil as the connection there is nothing to give up (see acquire/2).
   """
-  @spec release(GenServer.server(), String.t()) :: :ok
+  @spec release(GenServer.server() | nil, String.t()) :: :ok
+  def release(nil, _name), do: :ok
+
   def release(connection, name) do
     query!(connection, "SELECT pg_advisory_unlock(#{key(name)})")
 

@@ -1,5 +1,5 @@
 defmodule Hologram.Sync.RecheckTest do
-  use Hologram.Test.DatabaseCase, async: true
+  use Hologram.Test.FixtureDatabaseCase, async: true
 
   import Hologram.DB.EntityOperations, only: [add_relationship: 4]
   import Hologram.Sync.Recheck
