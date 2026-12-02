@@ -1,3 +1,4 @@
+# credo:disable-for-this-file Credo.Check.Consistency.ExceptionNames
 # credo:disable-for-this-file Credo.Check.Readability.Specs
 defmodule Hologram.Test.Fixtures.Controller.Module93 do
   defexception []
