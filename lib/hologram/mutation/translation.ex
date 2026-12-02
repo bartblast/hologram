@@ -32,7 +32,7 @@ defmodule Hologram.Mutation.Translation do
 
   @edge_ops ["add_relationship", "delete_relationship"]
 
-  # The ops besides change_attribute and change_relationship whose backfill or declared default can
+  # The ops besides modify_attribute and modify_relationship whose backfill or declared default can
   # fill a member.
   @fill_ops [:add_attribute, :add_relationship]
 
@@ -466,7 +466,7 @@ defmodule Hologram.Mutation.Translation do
   # the only type one moves - unless a later op takes the field from the write, which then has
   # nothing wrong to write. A nil the op makes required is filled after the cast, as the column was
   # cast before its nulls were filled.
-  defp step({%{op: :change_attribute} = op, pre_model, post_model, chunk_model} = step, walked) do
+  defp step({%{op: :modify_attribute} = op, pre_model, post_model, chunk_model} = step, walked) do
     {from_type, from_opts} = attribute_member(pre_model, op.entity, op.name)
     {op_type, _op_opts} = attribute_member(post_model, op.entity, op.name)
 
@@ -487,7 +487,7 @@ defmodule Hologram.Mutation.Translation do
   # A to-one turned to-many is named by its edges from here on, which the write spelled by the
   # reference field the relationship had.
   defp step(
-         {%{op: :change_relationship} = op, pre_model, post_model, _chunk_model} = step,
+         {%{op: :modify_relationship} = op, pre_model, post_model, _chunk_model} = step,
          walked
        ) do
     if to_many?(post_model, op.entity, op.name) and not to_many?(pre_model, op.entity, op.name) do

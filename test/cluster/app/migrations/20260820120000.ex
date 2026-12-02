@@ -3,7 +3,7 @@ defmodule HologramClusterTests.Migrations.V20260820120000 do
 
   use Hologram.Migration
 
-  change_entity HologramClusterTests.Entities.Item do
+  modify_entity HologramClusterTests.Entities.Item do
     add_attribute :memo, :string, optional: true
   end
 end

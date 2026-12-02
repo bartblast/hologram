@@ -10,7 +10,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
   @version "20260813091522"
 
   @fn_body """
-  change_entity MyApp.Task do
+  modify_entity MyApp.Task do
     add_attribute :slug, :string, backfill: fn title -> slug(title) end
   end
 
@@ -23,7 +23,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
   create_entity MyApp.Task
   create_entity MyApp.Tag
 
-  change_entity MyApp.Task do
+  modify_entity MyApp.Task do
     add_attribute :title, :string
     add_attribute :rank, :integer, backfill: 7
   end
@@ -184,7 +184,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     test "reports nothing for the same regex, dates, floats and query backfill" do
       body = """
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         add_attribute :code, :string, optional: true, format: ~r/^[A-Z]+$/i
         add_attribute :due_on, :date, default: ~D[2026-08-13]
         add_attribute :ratio, :float, default: 1.0
@@ -200,7 +200,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
       create_entity MyApp.Tag
       create_entity MyApp.Task
 
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         add_attribute :title, :string
         add_attribute :rank, :integer, backfill: 7
       end
@@ -226,14 +226,14 @@ defmodule Hologram.Migration.HistoryCheckTest do
     end
 
     test "reports a float that lost its sign" do
-      body = "change_entity MyApp.Task do\n  add_attribute :ratio, :float, default: -0.0\nend"
+      body = "modify_entity MyApp.Task do\n  add_attribute :ratio, :float, default: -0.0\nend"
 
       assert report(body, edit(body, "-0.0", "0.0")) == [{:edited, @version, @path}]
     end
 
     test "reports an edited regex, its options included" do
       body = """
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         add_attribute :code, :string, optional: true, format: ~r/^[A-Z]+$/i
       end
       """
@@ -244,7 +244,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     test "reports an edited query backfill" do
       body = """
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         add_attribute :label, :string, backfill: coalesce(title, "none")
       end
       """
@@ -264,13 +264,13 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     test "reports a rename rewritten as a delete and an add" do
       recorded_body = """
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         rename_attribute :name, :title
       end
       """
 
       body = """
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         delete_attribute :name
         add_attribute :title, :string
       end
@@ -304,7 +304,7 @@ defmodule Hologram.Migration.HistoryCheckTest do
     test "reports nothing for a comment or formatting edit" do
       body = """
       # The tasks.
-      change_entity(MyApp.Task) do
+      modify_entity(MyApp.Task) do
         add_attribute(:slug, :string,
           backfill: fn(title) -> (slug(title)) end
         )
@@ -442,14 +442,14 @@ defmodule Hologram.Migration.HistoryCheckTest do
 
     test "reports two fns that swapped" do
       body = """
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         add_attribute :slug, :string, backfill: fn title -> String.downcase(title) end
         add_attribute :code, :string, backfill: fn title -> String.upcase(title) end
       end
       """
 
       swapped_body = """
-      change_entity MyApp.Task do
+      modify_entity MyApp.Task do
         add_attribute :slug, :string, backfill: fn title -> String.upcase(title) end
         add_attribute :code, :string, backfill: fn title -> String.downcase(title) end
       end

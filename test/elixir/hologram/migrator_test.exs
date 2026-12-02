@@ -627,10 +627,10 @@ defmodule Hologram.MigratorTest do
 
       insert_task_rows([~s('todo')], "status")
 
-      change =
+      modify =
         migration("20260813142237", [
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :status,
             changes: [type: :string],
@@ -638,7 +638,7 @@ defmodule Hologram.MigratorTest do
           }
         ])
 
-      post_model = apply_pending([change], model, @context)
+      post_model = apply_pending([modify], model, @context)
 
       assert task_rows(~s("status", "status_$sort")) == [["todo", SortKey.compute("todo")]]
       assert check_drift!(Mapper.derive_from_model!(post_model)) == :ok
@@ -665,7 +665,7 @@ defmodule Hologram.MigratorTest do
         insert_task_rows([~s('a')], "item_status")
 
         converter = %{
-          op: :change_attribute,
+          op: :modify_attribute,
           entity: MyApp.Task,
           name: :item_status,
           changes: [type: :string],
@@ -724,7 +724,7 @@ defmodule Hologram.MigratorTest do
       refused =
         migration("20260813142237", [
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :title,
             changes: [optional: false],
@@ -910,7 +910,7 @@ defmodule Hologram.MigratorTest do
       refused =
         migration("20260813091523", [
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :slug,
             changes: [unique: true],
@@ -952,7 +952,7 @@ defmodule Hologram.MigratorTest do
       unique =
         migration("20260813091523", [
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :slug,
             changes: [unique: true],

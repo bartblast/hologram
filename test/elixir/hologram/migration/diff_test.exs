@@ -164,7 +164,7 @@ defmodule Hologram.Migration.DiffTest do
       assert %{
                ops: [
                  %{
-                   op: :change_relationship,
+                   op: :modify_relationship,
                    entity: MyApp.Job,
                    name: :actor,
                    changes: [type: MyApp.Member]
@@ -425,19 +425,19 @@ defmodule Hologram.Migration.DiffTest do
       assert diff(replayed, current) == %{
                ops: [
                  %{
-                   op: :change_attribute,
+                   op: :modify_attribute,
                    entity: MyApp.Task,
                    name: :estimate,
                    changes: [default: nil, max: 10, type: :float]
                  },
                  %{
-                   op: :change_relationship,
+                   op: :modify_relationship,
                    entity: MyApp.Task,
                    name: :tags,
                    changes: [optional: true, type: [MyApp.Label]]
                  },
                  %{
-                   op: :change_role,
+                   op: :modify_role,
                    entity: MyApp.Task,
                    name: :owner,
                    changes: [extends: [:editor], granted_to: nil]
@@ -447,13 +447,13 @@ defmodule Hologram.Migration.DiffTest do
              }
     end
 
-    test "emits change_attribute when an attribute changes from :uuid to :id" do
+    test "emits modify_attribute when an attribute changes from :uuid to :id" do
       replayed = model(%{MyApp.Task => %{attributes: [{:ref, :uuid, []}]}})
       current = model(%{MyApp.Task => %{attributes: [{:ref, :id, []}]}})
 
       assert diff(replayed, current) == %{
                ops: [
-                 %{op: :change_attribute, entity: MyApp.Task, name: :ref, changes: [type: :id]}
+                 %{op: :modify_attribute, entity: MyApp.Task, name: :ref, changes: [type: :id]}
                ],
                questions: []
              }
@@ -468,7 +468,7 @@ defmodule Hologram.Migration.DiffTest do
       assert diff(replayed, current) == %{
                ops: [
                  %{
-                   op: :change_attribute,
+                   op: :modify_attribute,
                    entity: MyApp.Task,
                    name: :status,
                    changes: [type: :enum, values: [:todo, :done]]
@@ -492,7 +492,7 @@ defmodule Hologram.Migration.DiffTest do
       assert diff(replayed, current) == %{
                ops: [
                  %{
-                   op: :change_attribute,
+                   op: :modify_attribute,
                    entity: MyApp.Task,
                    name: :status,
                    changes: [optional: true]
@@ -658,7 +658,7 @@ defmodule Hologram.Migration.DiffTest do
 
       assert %{questions: [%{kind: :fill, moves: [move]}]} = diff(replayed, current)
 
-      assert %{op: %{op: :change_relationship}, value: {:create, [street: :street]}} = move
+      assert %{op: %{op: :modify_relationship}, value: {:create, [street: :street]}} = move
     end
 
     test "asks about the values in the question about a to-one that could be a rename" do
@@ -798,7 +798,7 @@ defmodule Hologram.Migration.DiffTest do
       assert move.value == {:create, [street: :street, trip: :id]}
 
       assert %{
-               op: :change_relationship,
+               op: :modify_relationship,
                entity: MyApp.Address,
                name: :trip,
                changes: [type: MyApp.Trip]
@@ -1341,7 +1341,7 @@ defmodule Hologram.Migration.DiffTest do
       assert %{ops: ops, questions: questions} = diff(replayed, current)
 
       to_many = %{
-        op: :change_relationship,
+        op: :modify_relationship,
         entity: MyApp.Item,
         name: :place,
         changes: [type: [MyApp.Place]]
@@ -1376,7 +1376,7 @@ defmodule Hologram.Migration.DiffTest do
       replayed = model(%{MyApp.Task => %{attributes: [{:title, :string, [optional: true]}]}})
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
-      op = %{op: :change_attribute, entity: MyApp.Task, name: :title, changes: [optional: false]}
+      op = %{op: :modify_attribute, entity: MyApp.Task, name: :title, changes: [optional: false]}
 
       assert diff(replayed, current) == %{
                ops: [],
@@ -1385,7 +1385,7 @@ defmodule Hologram.Migration.DiffTest do
                    kind: :fill,
                    entity: MyApp.Task,
                    attributes: [:title],
-                   members: [{:change_attribute, :title, [optional: false]}],
+                   members: [{:modify_attribute, :title, [optional: false]}],
                    withheld_ops: [op],
                    freeing_ops: []
                  }
@@ -1399,7 +1399,7 @@ defmodule Hologram.Migration.DiffTest do
 
       current = model(%{MyApp.Task => %{attributes: [{:title, :string, [default: "a"]}]}})
 
-      assert %{ops: [%{op: :change_attribute}], questions: []} = diff(replayed, current)
+      assert %{ops: [%{op: :modify_attribute}], questions: []} = diff(replayed, current)
     end
 
     test "withholds a type change turning required, which its default can't fill" do
@@ -1412,7 +1412,7 @@ defmodule Hologram.Migration.DiffTest do
                  %{
                    kind: :fill,
                    members: [
-                     {:change_attribute, :rank, [default: "x", optional: false, type: :string]}
+                     {:modify_attribute, :rank, [default: "x", optional: false, type: :string]}
                    ]
                  }
                ]
@@ -1429,7 +1429,7 @@ defmodule Hologram.Migration.DiffTest do
       current =
         model(%{MyApp.Tag => %{}, MyApp.Task => %{relationships: [{:tags, [MyApp.Tag], []}]}})
 
-      assert %{ops: [%{op: :change_relationship}], questions: []} = diff(replayed, current)
+      assert %{ops: [%{op: :modify_relationship}], questions: []} = diff(replayed, current)
     end
 
     test "asks nothing of a to-many narrowing to a required to-one, which is refused" do
@@ -1443,7 +1443,7 @@ defmodule Hologram.Migration.DiffTest do
         model(%{MyApp.Tag => %{}, MyApp.Task => %{relationships: [{:tags, MyApp.Tag, []}]}})
 
       assert %{
-               ops: [%{op: :change_relationship, changes: [optional: false, type: MyApp.Tag]}],
+               ops: [%{op: :modify_relationship, changes: [optional: false, type: MyApp.Tag]}],
                questions: []
              } = diff(replayed, current)
     end
@@ -1464,7 +1464,7 @@ defmodule Hologram.Migration.DiffTest do
                  %{
                    kind: :fill,
                    attributes: [:owner],
-                   members: [{:change_relationship, :owner, [optional: false]}]
+                   members: [{:modify_relationship, :owner, [optional: false]}]
                  }
                ]
              } = diff(replayed, current)
@@ -1495,7 +1495,7 @@ defmodule Hologram.Migration.DiffTest do
       assert diff(replayed, current) === %{
                ops: [
                  %{
-                   op: :change_attribute,
+                   op: :modify_attribute,
                    entity: MyApp.Task,
                    name: :ratio,
                    changes: [default: 1.0, type: :float]
@@ -1512,7 +1512,7 @@ defmodule Hologram.Migration.DiffTest do
       assert diff(replayed, current) === %{
                ops: [
                  %{
-                   op: :change_attribute,
+                   op: :modify_attribute,
                    entity: MyApp.Task,
                    name: :ratio,
                    changes: [default: 1, type: :integer]
@@ -1531,7 +1531,7 @@ defmodule Hologram.Migration.DiffTest do
       assert diff(replayed, current) == %{
                ops: [
                  %{
-                   op: :change_attribute,
+                   op: :modify_attribute,
                    entity: MyApp.Task,
                    name: :status,
                    changes: [type: :string]
@@ -1541,14 +1541,14 @@ defmodule Hologram.Migration.DiffTest do
              }
     end
 
-    test "emits change_attribute when an attribute becomes unique" do
+    test "emits modify_attribute when an attribute becomes unique" do
       replayed = model(%{MyApp.Task => %{attributes: [{:slug, :string, []}]}})
       current = model(%{MyApp.Task => %{attributes: [{:slug, :string, [unique: true]}]}})
 
       assert diff(replayed, current) == %{
                ops: [
                  %{
-                   op: :change_attribute,
+                   op: :modify_attribute,
                    entity: MyApp.Task,
                    name: :slug,
                    changes: [unique: true]
@@ -1560,14 +1560,14 @@ defmodule Hologram.Migration.DiffTest do
 
     # The delta spells the removal as the option's neutral value rather than as nil, which is
     # what makes the replayed model equal the current one - a nil would leave the option set.
-    test "emits change_attribute when an attribute stops being unique" do
+    test "emits modify_attribute when an attribute stops being unique" do
       replayed = model(%{MyApp.Task => %{attributes: [{:slug, :string, [unique: true]}]}})
       current = model(%{MyApp.Task => %{attributes: [{:slug, :string, []}]}})
 
       assert diff(replayed, current) == %{
                ops: [
                  %{
-                   op: :change_attribute,
+                   op: :modify_attribute,
                    entity: MyApp.Task,
                    name: :slug,
                    changes: [unique: false]
@@ -1577,14 +1577,14 @@ defmodule Hologram.Migration.DiffTest do
              }
     end
 
-    test "emits change_relationship when a to-one relationship becomes unique" do
+    test "emits modify_relationship when a to-one relationship becomes unique" do
       replayed = model(%{MyApp.Task => %{relationships: [{:owner, MyApp.User, []}]}})
       current = model(%{MyApp.Task => %{relationships: [{:owner, MyApp.User, [unique: true]}]}})
 
       assert diff(replayed, current) == %{
                ops: [
                  %{
-                   op: :change_relationship,
+                   op: :modify_relationship,
                    entity: MyApp.Task,
                    name: :owner,
                    changes: [unique: true]
@@ -1594,14 +1594,14 @@ defmodule Hologram.Migration.DiffTest do
              }
     end
 
-    test "emits change_relationship when a to-one relationship stops being unique" do
+    test "emits modify_relationship when a to-one relationship stops being unique" do
       replayed = model(%{MyApp.Task => %{relationships: [{:owner, MyApp.User, [unique: true]}]}})
       current = model(%{MyApp.Task => %{relationships: [{:owner, MyApp.User, []}]}})
 
       assert diff(replayed, current) == %{
                ops: [
                  %{
-                   op: :change_relationship,
+                   op: :modify_relationship,
                    entity: MyApp.Task,
                    name: :owner,
                    changes: [unique: false]
@@ -1670,7 +1670,7 @@ defmodule Hologram.Migration.DiffTest do
 
       assert %{ops: ops, questions: []} = diff(replayed, current)
 
-      assert Enum.map(ops, & &1.op) == [:delete_unique, :change_relationship]
+      assert Enum.map(ops, & &1.op) == [:delete_unique, :modify_relationship]
       assert Model.fold(replayed, ops) == current
     end
 
@@ -1946,7 +1946,7 @@ defmodule Hologram.Migration.DiffTest do
       assert diff(replayed, current) == %{
                ops: [
                  %{
-                   op: :change_attribute,
+                   op: :modify_attribute,
                    entity: MyApp.Task,
                    name: :estimate,
                    changes: [type: :float]
@@ -2253,7 +2253,7 @@ defmodule Hologram.Migration.DiffTest do
                    opts: [extends: [MyApp.Roles.Admin]]
                  },
                  %{
-                   op: :change_role,
+                   op: :modify_role,
                    role: MyApp.Roles.Owner,
                    changes: [extends: [MyApp.Roles.Admin]]
                  }
@@ -2267,7 +2267,7 @@ defmodule Hologram.Migration.DiffTest do
       current = model(%{}, %{MyApp.Roles.Owner => %{extends: []}})
 
       assert diff(replayed, current) == %{
-               ops: [%{op: :change_role, role: MyApp.Roles.Owner, changes: [extends: nil]}],
+               ops: [%{op: :modify_role, role: MyApp.Roles.Owner, changes: [extends: nil]}],
                questions: []
              }
     end
@@ -2288,7 +2288,7 @@ defmodule Hologram.Migration.DiffTest do
       assert diff(replayed, current) == %{
                ops: [
                  %{
-                   op: :change_role,
+                   op: :modify_role,
                    role: MyApp.Roles.Owner,
                    changes: [extends: [MyApp.Roles.Maintainer]]
                  }

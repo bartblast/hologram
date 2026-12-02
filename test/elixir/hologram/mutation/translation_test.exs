@@ -524,7 +524,7 @@ defmodule Hologram.Mutation.TranslationTest do
   test "leaves out a value of an attribute made server-only since, as the write spelled it" do
     ops = [
       @rename_stage,
-      %{op: :change_attribute, entity: Task, name: :phase, changes: [server_only: true]}
+      %{op: :modify_attribute, entity: Task, name: :phase, changes: [server_only: true]}
     ]
 
     writes = [update(%{"stage" => "x", "signed_by" => "ann"}), update(%{"stage" => "y"})]
@@ -539,7 +539,7 @@ defmodule Hologram.Mutation.TranslationTest do
   test "takes the revision of an attribute made server-only since out of a delete" do
     ops = [
       @rename_stage,
-      %{op: :change_attribute, entity: Task, name: :phase, changes: [server_only: true]}
+      %{op: :modify_attribute, entity: Task, name: :phase, changes: [server_only: true]}
     ]
 
     delete = row_delete(%{"stage" => 3, "signed_by" => 4})
@@ -553,7 +553,7 @@ defmodule Hologram.Mutation.TranslationTest do
   end
 
   test "takes the revision of an attribute made server-only since, all a write names of it, out of it" do
-    ops = [%{op: :change_attribute, entity: Task, name: :stage, changes: [server_only: true]}]
+    ops = [%{op: :modify_attribute, entity: Task, name: :stage, changes: [server_only: true]}]
 
     update = update(%{"signed_by" => "ann"}, based_on: %{"stage" => 3, "signed_by" => 4})
     create = %{update | "op" => "create"}
@@ -572,7 +572,7 @@ defmodule Hologram.Mutation.TranslationTest do
   test "leaves the revision of an attribute server-only already at the batch's point for the parse" do
     [_made_server_only | later] =
       steps([
-        %{op: :change_attribute, entity: Task, name: :stage, changes: [server_only: true]},
+        %{op: :modify_attribute, entity: Task, name: :stage, changes: [server_only: true]},
         %{op: :rename_attribute, entity: Task, from: :signed_by, to: :signer}
       ])
 
@@ -588,7 +588,7 @@ defmodule Hologram.Mutation.TranslationTest do
   test "leaves a value of an attribute server-only already at the batch's point for the parse" do
     [_made_server_only | later] =
       steps([
-        %{op: :change_attribute, entity: Task, name: :stage, changes: [server_only: true]},
+        %{op: :modify_attribute, entity: Task, name: :stage, changes: [server_only: true]},
         %{op: :rename_attribute, entity: Task, from: :signed_by, to: :signer}
       ])
 
@@ -770,7 +770,7 @@ defmodule Hologram.Mutation.TranslationTest do
   end
 
   defp retype(name, type, entity \\ Task),
-    do: %{op: :change_attribute, entity: entity, name: name, changes: [type: type]}
+    do: %{op: :modify_attribute, entity: entity, name: name, changes: [type: type]}
 
   test "casts a value of a retyped attribute at its step, so the steps after it read the cast" do
     ops = [retype(:stage, :integer), @rename_stage, %{retype(:phase, :float) | name: :phase}]
@@ -938,14 +938,14 @@ defmodule Hologram.Mutation.TranslationTest do
     size = add(:size, :integer, backfill: computed({:function, String, :to_integer, [:stage]}))
     rename = %{op: :rename_attribute, entity: Task, from: :size, to: :weight}
 
-    change = fn name, changes ->
-      %{op: :change_attribute, entity: Task, line: 1, name: name, changes: changes}
+    modify = fn name, changes ->
+      %{op: :modify_attribute, entity: Task, line: 1, name: name, changes: changes}
     end
 
     required_again = fn name ->
       [
-        change.(name, optional: true),
-        change.(name, optional: false, backfill: 7)
+        modify.(name, optional: true),
+        modify.(name, optional: false, backfill: 7)
       ]
     end
 
@@ -961,8 +961,8 @@ defmodule Hologram.Mutation.TranslationTest do
     end
 
     # Filled again for nothing, it still lacks the field.
-    failed = change.(:size, optional: false, backfill: size.opts[:backfill])
-    ops = [size, change.(:size, optional: true), failed]
+    failed = modify.(:size, optional: false, backfill: size.opts[:backfill])
+    ops = [size, modify.(:size, optional: true), failed]
 
     assert translate(batch([write]), steps(ops)) == {:rejected, 0, :unfillable}
   end
@@ -999,7 +999,7 @@ defmodule Hologram.Mutation.TranslationTest do
     model = Model.fold_op(@old_model, add(:memo, :string, optional: true))
 
     tighten = %{
-      op: :change_attribute,
+      op: :modify_attribute,
       entity: Task,
       line: 1,
       name: :memo,
@@ -1173,7 +1173,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
   test "fills no old create from an amount no cast took, until the batch sets the field" do
     ops = [
-      %{op: :change_attribute, entity: Label, name: :size, changes: [type: :string]},
+      %{op: :modify_attribute, entity: Label, name: :size, changes: [type: :string]},
       add(:copy, :string, backfill: computed({:name, [:board, :size]})),
       %{delete(:size) | entity: Label}
     ]
@@ -1243,7 +1243,7 @@ defmodule Hologram.Mutation.TranslationTest do
   test "fills an old create from a row the batch creates under names and types it had at the fill" do
     before = [
       %{op: :rename_attribute, entity: Label, from: :title, to: :heading},
-      %{op: :change_attribute, entity: Label, name: :size, changes: [type: :string]}
+      %{op: :modify_attribute, entity: Label, name: :size, changes: [type: :string]}
     ]
 
     ops = [
@@ -1251,7 +1251,7 @@ defmodule Hologram.Mutation.TranslationTest do
         optional: true,
         backfill: computed({:concat, [name: [:board, :heading], name: [:board, :size]]})
       ),
-      %{op: :change_attribute, entity: Label, name: :size, changes: [type: :integer]},
+      %{op: :modify_attribute, entity: Label, name: :size, changes: [type: :integer]},
       %{op: :rename_attribute, entity: Label, from: :heading, to: :caption}
     ]
 
@@ -1282,7 +1282,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
   test "fills an old create as a row of the batch was before the op, which retypes it" do
     tighten = %{
-      op: :change_attribute,
+      op: :modify_attribute,
       entity: Task,
       line: 1,
       name: :memo,
@@ -1342,7 +1342,7 @@ defmodule Hologram.Mutation.TranslationTest do
     model = titled_model()
 
     ops = [
-      %{op: :change_attribute, entity: Label, name: :title, changes: [type: :integer]},
+      %{op: :modify_attribute, entity: Label, name: :title, changes: [type: :integer]},
       add(:copy, :integer, optional: true, backfill: computed({:name, [:board, :title]})),
       %{delete(:title) | entity: Label}
     ]
@@ -1476,7 +1476,7 @@ defmodule Hologram.Mutation.TranslationTest do
     model = Model.fold_op(@old_model, add(:memo, :string, optional: true))
 
     tighten = %{
-      op: :change_attribute,
+      op: :modify_attribute,
       entity: Task,
       line: 1,
       name: :memo,
@@ -1557,11 +1557,11 @@ defmodule Hologram.Mutation.TranslationTest do
     Enum.map(steps, &put_elem(&1, 3, chunk_model))
   end
 
-  defp change_level(changes),
-    do: %{op: :change_attribute, entity: Task, name: :level, changes: changes}
+  defp modify_level(changes),
+    do: %{op: :modify_attribute, entity: Task, name: :level, changes: changes}
 
   test "fills an old create with the default an attribute's chunk of its file leaves it" do
-    ops = [add(:level, :integer, default: 3), change_level(default: 7)]
+    ops = [add(:level, :integer, default: 3), modify_level(default: 7)]
 
     assert {:ok, %{"writes" => [created]}, _info} =
              translate(batch([create(%{})]), one_chunk(steps(ops)))
@@ -1571,7 +1571,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
   test "fills no default of an attribute its chunk of the file leaves optional or unique" do
     for changes <- [[optional: true], [unique: true]] do
-      ops = [add(:level, :integer, default: 3), change_level(changes)]
+      ops = [add(:level, :integer, default: 3), modify_level(changes)]
 
       assert {:ok, %{"writes" => [created]}, _info} =
                translate(batch([create(%{})]), one_chunk(steps(ops)))
@@ -1584,7 +1584,7 @@ defmodule Hologram.Mutation.TranslationTest do
     chunk =
       steps([
         add(:level, :integer, default: 3),
-        change_level(type: :string, default: "8")
+        modify_level(type: :string, default: "8")
       ])
 
     assert {:ok, %{"writes" => [created]}, _info} =
@@ -1595,7 +1595,7 @@ defmodule Hologram.Mutation.TranslationTest do
     # A chunk after it casts the value.
     {_op, _pre_model, retyped, _chunk_model} = List.last(chunk)
 
-    steps = one_chunk(chunk) ++ steps([change_level(type: :integer, default: 1)], retyped)
+    steps = one_chunk(chunk) ++ steps([modify_level(type: :integer, default: 1)], retyped)
 
     assert {:ok, %{"writes" => [cast]}, _info} = translate(batch([create(%{})]), steps)
     assert cast["data"] == %{"level" => 8}
@@ -1629,9 +1629,9 @@ defmodule Hologram.Mutation.TranslationTest do
   test "casts a nil filled between two type changes of its chunk to the type the chunk leaves" do
     chunk = [
       retype(:stage, :integer),
-      %{op: :change_attribute, entity: Task, line: 1, name: :stage, changes: [optional: true]},
+      %{op: :modify_attribute, entity: Task, line: 1, name: :stage, changes: [optional: true]},
       %{
-        op: :change_attribute,
+        op: :modify_attribute,
         entity: Task,
         line: 1,
         name: :stage,
@@ -1657,16 +1657,16 @@ defmodule Hologram.Mutation.TranslationTest do
   end
 
   test "casts a value of an attribute deleted and added again under its name after a cast in the chunk" do
-    change = fn changes ->
-      %{op: :change_attribute, entity: Task, line: 1, name: :stage, changes: changes}
+    modify = fn changes ->
+      %{op: :modify_attribute, entity: Task, line: 1, name: :stage, changes: changes}
     end
 
     chunk = [
       retype(:stage, :integer),
       delete(:stage),
       add(:stage, :integer, optional: true),
-      change.(optional: false, default: 5),
-      change.(type: :string, optional: true, default: nil)
+      modify.(optional: false, default: 5),
+      modify.(type: :string, optional: true, default: nil)
     ]
 
     assert {:ok, %{"writes" => [created]}, _info} =
@@ -1678,8 +1678,8 @@ defmodule Hologram.Mutation.TranslationTest do
   test "casts no default filled in the type its chunk leaves, retyped away from and back in the chunk" do
     ops = [
       add(:level, :string, default: "low"),
-      change_level(type: :integer, default: 1),
-      change_level(type: :string, default: "low")
+      modify_level(type: :integer, default: 1),
+      modify_level(type: :string, default: "low")
     ]
 
     assert {:ok, %{"writes" => [created]}, _info} =
@@ -1748,15 +1748,15 @@ defmodule Hologram.Mutation.TranslationTest do
       ])
     end
 
-    change = fn name, changes ->
-      %{op: :change_attribute, entity: Task, name: name, changes: changes}
+    modify = fn name, changes ->
+      %{op: :modify_attribute, entity: Task, name: name, changes: changes}
     end
 
     rename = %{op: :rename_attribute, entity: Task, from: :size, to: :weight}
 
     for ops <- [
-          [size.([]), rename, change.(:weight, optional: true)],
-          [size.(optional: true), change.(:size, optional: false)],
+          [size.([]), rename, modify.(:weight, optional: true)],
+          [size.(optional: true), modify.(:size, optional: false)],
           [size.([]), rename, delete(:weight)]
         ] do
       assert {:ok, %{"writes" => [created]}, _info} =
@@ -1921,7 +1921,7 @@ defmodule Hologram.Mutation.TranslationTest do
     ops = [
       add(:code, :string, backfill: "x"),
       %{op: :rename_attribute, entity: Task, from: :code, to: :key},
-      %{op: :change_attribute, entity: Task, name: :key, changes: [server_only: true]}
+      %{op: :modify_attribute, entity: Task, name: :key, changes: [server_only: true]}
     ]
 
     assert {:ok, %{"writes" => [created]}, info} =
@@ -1934,7 +1934,7 @@ defmodule Hologram.Mutation.TranslationTest do
   test "fills a field an old update has a value of one made server-only since for" do
     ops = [
       add(:note, :string, backfill: computed({:concat, [name: [:stage], value: "!"]})),
-      %{op: :change_attribute, entity: Task, name: :stage, changes: [server_only: true]}
+      %{op: :modify_attribute, entity: Task, name: :stage, changes: [server_only: true]}
     ]
 
     assert {:ok, %{"writes" => [updated]}, info} =
@@ -2142,7 +2142,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
   test "fills from a field once a fill couldn't give it and a later step does, or another takes its name" do
     tighten = %{
-      op: :change_attribute,
+      op: :modify_attribute,
       entity: Task,
       name: :size,
       changes: [optional: false, default: 3]
@@ -2249,7 +2249,7 @@ defmodule Hologram.Mutation.TranslationTest do
       widen(:board),
       add(:code, :string, backfill: "x"),
       %{op: :rename_attribute, entity: Task, from: :code, to: :key},
-      %{op: :change_attribute, entity: Task, name: :key, changes: [server_only: true]}
+      %{op: :modify_attribute, entity: Task, name: :key, changes: [server_only: true]}
     ]
 
     write = create(%{"board_id" => "9", "key" => "mine"})
@@ -2353,10 +2353,10 @@ defmodule Hologram.Mutation.TranslationTest do
     assert created["data"] == %{"board_id" => "9", "phase" => "a"}
   end
 
-  defp widen(name, target \\ Label), do: change_relationship(name, type: [target])
+  defp widen(name, target \\ Label), do: modify_relationship(name, type: [target])
 
-  defp change_relationship(name, changes),
-    do: %{op: :change_relationship, entity: Task, name: name, changes: changes}
+  defp modify_relationship(name, changes),
+    do: %{op: :modify_relationship, entity: Task, name: name, changes: changes}
 
   test "turns an old create setting a to-one widened since into the create and a link" do
     writes = [create(%{"board_id" => "7", "stage" => "a"}), update(%{"stage" => "b"})]
@@ -2471,7 +2471,7 @@ defmodule Hologram.Mutation.TranslationTest do
       @rename_stage,
       delete(:phase),
       %{
-        op: :change_attribute,
+        op: :modify_attribute,
         entity: Task,
         name: :signed_by,
         changes: [server_only: true]
@@ -2499,7 +2499,7 @@ defmodule Hologram.Mutation.TranslationTest do
   test "judges the nil an old create sent by the value it sent, not by what a fill made of it" do
     ops = [
       %{
-        op: :change_attribute,
+        op: :modify_attribute,
         entity: Task,
         name: :stage,
         changes: [optional: false, backfill: "filled"],
@@ -2510,7 +2510,7 @@ defmodule Hologram.Mutation.TranslationTest do
 
     model =
       Model.fold_op(@old_model, %{
-        op: :change_attribute,
+        op: :modify_attribute,
         entity: Task,
         name: :stage,
         changes: [optional: true]
@@ -2766,11 +2766,11 @@ defmodule Hologram.Mutation.TranslationTest do
   end
 
   test "links an old update's nil filled since to what it was filled with, off its previous target" do
-    model = Model.fold_op(@old_model, change_relationship(:board, optional: true))
+    model = Model.fold_op(@old_model, modify_relationship(:board, optional: true))
 
     tighten =
       :board
-      |> change_relationship(optional: false, backfill: "9")
+      |> modify_relationship(optional: false, backfill: "9")
       |> Map.put(:line, 1)
 
     write = update(%{"board_id" => nil}, was: %{"board_id" => "7"})
@@ -2967,8 +2967,8 @@ defmodule Hologram.Mutation.TranslationTest do
     writes = [update(%{"board_id" => "7"})]
 
     ops = [
-      change_relationship(:board, type: Task),
-      change_relationship(:board, optional: true)
+      modify_relationship(:board, type: Task),
+      modify_relationship(:board, optional: true)
     ]
 
     assert {:ok, %{"writes" => ^writes}, %{positions: [0]}} =

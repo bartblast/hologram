@@ -84,7 +84,7 @@ defmodule Hologram.Migration.HistoryTest do
     test "returns with each op the model its chunk of the file leaves" do
       file = [
         @add_note,
-        %{op: :change_attribute, entity: Module39, name: :note, changes: [default: "none"]},
+        %{op: :modify_attribute, entity: Module39, name: :note, changes: [default: "none"]},
         @to_score
       ]
 

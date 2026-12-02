@@ -52,7 +52,7 @@ defmodule Hologram.Entity.ModelTest do
     ]
   end
 
-  defp creating_ops(:change_relationship) do
+  defp creating_ops(:modify_relationship) do
     [
       %{op: :create_entity, entity: MyApp.Job, line: 3},
       %{
@@ -64,7 +64,7 @@ defmodule Hologram.Entity.ModelTest do
         line: 5
       },
       %{
-        op: :change_relationship,
+        op: :modify_relationship,
         entity: MyApp.Task,
         name: :job,
         changes: [optional: false, backfill: %Value{term: {:create, []}}],
@@ -496,7 +496,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :change_attribute,
+          op: :modify_attribute,
           entity: MyApp.Task,
           name: :estimate,
           changes: [type: :float, max: 10],
@@ -516,7 +516,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :change_attribute,
+          op: :modify_attribute,
           entity: MyApp.Task,
           name: :priority,
           changes: [default: nil, optional: false, unique: false],
@@ -532,7 +532,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :change_attribute,
+          op: :modify_attribute,
           entity: MyApp.Task,
           name: :status,
           changes: [type: :enum, values: [:todo, :done]],
@@ -549,7 +549,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :change_attribute,
+          op: :modify_attribute,
           entity: MyApp.Task,
           name: :status,
           changes: [type: :string],
@@ -565,7 +565,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :change_relationship,
+          op: :modify_relationship,
           entity: MyApp.Task,
           name: :tags,
           changes: [type: [MyApp.Label], optional: true],
@@ -583,7 +583,7 @@ defmodule Hologram.Entity.ModelTest do
       unique_model =
         fold(model, [
           %{
-            op: :change_relationship,
+            op: :modify_relationship,
             entity: MyApp.Task,
             name: :owner,
             changes: [unique: true],
@@ -595,7 +595,7 @@ defmodule Hologram.Entity.ModelTest do
 
       assert fold(unique_model, [
                %{
-                 op: :change_relationship,
+                 op: :modify_relationship,
                  entity: MyApp.Task,
                  name: :owner,
                  changes: [unique: false],
@@ -611,9 +611,9 @@ defmodule Hologram.Entity.ModelTest do
           %{op: :add_role, role: MyApp.Roles.Owner, opts: [], line: 4}
         ])
 
-      change_ops = [
+      modify_ops = [
         %{
-          op: :change_role,
+          op: :modify_role,
           role: MyApp.Roles.Owner,
           changes: [extends: MyApp.Roles.Admin],
           line: 5
@@ -621,10 +621,10 @@ defmodule Hologram.Entity.ModelTest do
       ]
 
       removal_ops = [
-        %{op: :change_role, role: MyApp.Roles.Owner, changes: [extends: nil], line: 6}
+        %{op: :modify_role, role: MyApp.Roles.Owner, changes: [extends: nil], line: 6}
       ]
 
-      changed = fold(model, change_ops)
+      changed = fold(model, modify_ops)
 
       assert changed.roles == %{
                MyApp.Roles.Admin => %{extends: []},
@@ -639,7 +639,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :change_role,
+          op: :modify_role,
           entity: MyApp.Task,
           name: :owner,
           changes: [granted_to: :creator],
@@ -664,7 +664,7 @@ defmodule Hologram.Entity.ModelTest do
           line: 4
         },
         %{
-          op: :change_role,
+          op: :modify_role,
           entity: MyApp.Task,
           name: :owner,
           changes: [extends: :viewer],
@@ -1147,7 +1147,7 @@ defmodule Hologram.Entity.ModelTest do
       moved =
         fold(arrived, [
           %{
-            op: :change_relationship,
+            op: :modify_relationship,
             entity: MyApp.Job,
             name: :actor,
             changes: [type: MyApp.Account],
@@ -1284,7 +1284,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :change_relationship,
+          op: :modify_relationship,
           entity: MyApp.Task,
           name: :owner,
           changes: [type: [MyApp.User]],
@@ -1593,7 +1593,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :change_relationship,
+          op: :modify_relationship,
           entity: MyApp.Task,
           name: :owner,
           changes: [type: [MyApp.User]],
@@ -1617,7 +1617,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :change_relationship,
+          op: :modify_relationship,
           entity: MyApp.Task,
           name: :owner,
           changes: [type: MyApp.Account],
@@ -1654,7 +1654,7 @@ defmodule Hologram.Entity.ModelTest do
     test "raises when changing a member that does not exist" do
       ops = [
         %{
-          op: :change_attribute,
+          op: :modify_attribute,
           entity: MyApp.Task,
           name: :title,
           changes: [type: :string],
@@ -1859,7 +1859,7 @@ defmodule Hologram.Entity.ModelTest do
       assert_error Hologram.CompileError, expected_msg, fn -> fold(task_model(%{}), ops) end
     end
 
-    for {kind, label} <- [add_relationship: "added", change_relationship: "changed"] do
+    for {kind, label} <- [add_relationship: "added", modify_relationship: "changed"] do
       test "raises when a required attribute is added below a create backfill on an #{label} to-one into a type the same ops created" do
         add_op = %{
           op: :add_attribute,
@@ -2100,7 +2100,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :change_attribute,
+          op: :modify_attribute,
           entity: MyApp.Task,
           name: :status,
           changes: [type: :enum],
@@ -2118,7 +2118,7 @@ defmodule Hologram.Entity.ModelTest do
 
       ops = [
         %{
-          op: :change_attribute,
+          op: :modify_attribute,
           entity: MyApp.Task,
           name: :status,
           changes: [values: [:todo, :completed]],
@@ -2128,7 +2128,7 @@ defmodule Hologram.Entity.ModelTest do
 
       expected_msg =
         "enum values change through add_enum_value, rename_enum_value, " <>
-          "delete_enum_value, or reorder_enum_values - change_attribute never " <>
+          "delete_enum_value, or reorder_enum_values - modify_attribute never " <>
           "carries values:"
 
       assert_error Hologram.CompileError, expected_msg, fn -> fold(model, ops) end

@@ -819,7 +819,7 @@ defmodule Hologram.Sync.Lens do
   end
 
   defp apply_op(
-         %{op: :change_attribute, entity: entity_type, name: name, changes: changes},
+         %{op: :modify_attribute, entity: entity_type, name: name, changes: changes},
          lens,
          old_model
        ) do
@@ -832,14 +832,14 @@ defmodule Hologram.Sync.Lens do
     end
   end
 
-  defp apply_op(%{op: :change_relationship, changes: changes}, lens, _old_model) do
+  defp apply_op(%{op: :modify_relationship, changes: changes}, lens, _old_model) do
     case worst(Enum.map(changes, &relationship_change/1)) do
       :unservable -> :unservable
       :kept -> lens
     end
   end
 
-  defp apply_op(%{op: :change_role, changes: changes}, lens, _old_model) do
+  defp apply_op(%{op: :modify_role, changes: changes}, lens, _old_model) do
     if Enum.all?(changes, fn {key, _value} -> key in @role_keys_kept end) do
       lens
     else

@@ -229,7 +229,7 @@ defmodule Hologram.Migration.LockContentionTest do
     tighten =
       migration("20260813142237", [
         %{
-          op: :change_attribute,
+          op: :modify_attribute,
           entity: MyApp.Task,
           name: :title,
           changes: [optional: false],

@@ -199,9 +199,9 @@ defmodule Hologram.Migration.Generator do
   # required edge away, so it can't close a cycle wherever it goes. A retarget stays below, an
   # optional one too: it can add an edge, and the block's own backfill can read through the old
   # target - as it can read what the deletes and the changes to a to-many take away.
-  defp ends_required_edge?(%{op: :change_attribute, changes: [optional: true]}), do: true
+  defp ends_required_edge?(%{op: :modify_attribute, changes: [optional: true]}), do: true
 
-  defp ends_required_edge?(%{op: :change_relationship, changes: changes}) do
+  defp ends_required_edge?(%{op: :modify_relationship, changes: changes}) do
     Keyword.get(changes, :optional) == true and not Keyword.has_key?(changes, :type)
   end
 
@@ -360,7 +360,7 @@ defmodule Hologram.Migration.Generator do
     widening_blocks = for {_edge, block, _late} <- splits, not empty_block?(block), do: block
     fill_blocks = for {_edge, _widening, block} <- splits, not empty_block?(block), do: block
 
-    {created_blocks, changed_blocks} =
+    {created_blocks, modified_blocks} =
       Enum.split_with(plain_blocks, fn {:block, _entity_type, ops, _questions} ->
         created?(ops)
       end)
@@ -368,7 +368,7 @@ defmodule Hologram.Migration.Generator do
     # A created entity type's own to-ones can't close a cycle: the edge into it would have to be a
     # retarget, or another created type's, which the current model would hold too.
     edge_added_above? =
-      Enum.any?(changed_blocks, fn {:block, _entity_type, ops, questions} ->
+      Enum.any?(modified_blocks, fn {:block, _entity_type, ops, questions} ->
         Enum.any?(ops ++ Enum.flat_map(questions, & &1.withheld_ops), &may_add_required_edge?/1)
       end)
 
@@ -391,7 +391,7 @@ defmodule Hologram.Migration.Generator do
       edge_blocks ++
       created_blocks ++
       widening_blocks ++
-      changed_blocks ++ answered_blocks ++ Enum.map(other_flat_ops, &{:flat, &1})
+      modified_blocks ++ answered_blocks ++ Enum.map(other_flat_ops, &{:flat, &1})
   end
 
   # A create backfill gives its target's members, so the target's block comes above. One reading
@@ -484,13 +484,13 @@ defmodule Hologram.Migration.Generator do
     end)
   end
 
-  defp retargets?(%{op: :change_relationship, changes: changes}) do
+  defp retargets?(%{op: :modify_relationship, changes: changes}) do
     Keyword.has_key?(changes, :type) and not is_list(changes[:type])
   end
 
   defp retargets?(_op), do: false
 
-  defp widens?(%{op: :change_relationship, changes: changes}), do: is_list(changes[:type])
+  defp widens?(%{op: :modify_relationship, changes: changes}), do: is_list(changes[:type])
 
   defp widens?(_op), do: false
 
@@ -616,7 +616,7 @@ defmodule Hologram.Migration.Generator do
 
   defp may_end_required_edge?(%{op: :delete_relationship}), do: true
 
-  defp may_end_required_edge?(%{op: :change_relationship, changes: changes}),
+  defp may_end_required_edge?(%{op: :modify_relationship, changes: changes}),
     do: Keyword.has_key?(changes, :type)
 
   defp may_end_required_edge?(_op), do: false
@@ -625,7 +625,7 @@ defmodule Hologram.Migration.Generator do
     do: not is_list(type) and Keyword.get(opts, :optional) != true
 
   # A tightening of a to-one always asks a fill, so outside the fill blocks only a retarget adds one.
-  defp may_add_required_edge?(%{op: :change_relationship, changes: changes}) do
+  defp may_add_required_edge?(%{op: :modify_relationship, changes: changes}) do
     type = Keyword.get(changes, :type)
 
     type != nil and not is_list(type) and Keyword.get(changes, :optional) != true
@@ -679,7 +679,7 @@ defmodule Hologram.Migration.Generator do
     |> Enum.map(fn
       {{:create, link, target}, [move | _moves]} ->
         rows =
-          if move.op.op == :change_relationship,
+          if move.op.op == :modify_relationship,
             do: " of the rows holding no #{inspect(link)}",
             else: ""
 
@@ -733,7 +733,7 @@ defmodule Hologram.Migration.Generator do
   defp move_outcome(%{value: {:create, pairs}, op: op} = move) do
     rows =
       cond do
-        op.op == :change_relationship ->
+        op.op == :modify_relationship ->
           "each row holding nil"
 
         op.opts[:optional] == true and not List.keymember?(pairs, :id, 1) ->
@@ -938,22 +938,6 @@ defmodule Hologram.Migration.Generator do
     render_call("add_unique", [op.fields], [])
   end
 
-  defp render_op(%{op: :change_attribute} = op) do
-    render_call("change_attribute", [op.name], op.changes)
-  end
-
-  defp render_op(%{op: :change_relationship} = op) do
-    render_call("change_relationship", [op.name], op.changes)
-  end
-
-  defp render_op(%{op: :change_role, entity: _entity} = op) do
-    render_call("change_role", [op.name], op.changes)
-  end
-
-  defp render_op(%{op: :change_role, role: role} = op) do
-    render_call("change_role", [role], op.changes)
-  end
-
   defp render_op(%{op: :create_entity} = op) do
     render_call("create_entity", [op.entity], [])
   end
@@ -992,6 +976,22 @@ defmodule Hologram.Migration.Generator do
 
   defp render_op(%{op: :designate_user_entity} = op) do
     render_call("designate_user_entity", [op.entity], [])
+  end
+
+  defp render_op(%{op: :modify_attribute} = op) do
+    render_call("modify_attribute", [op.name], op.changes)
+  end
+
+  defp render_op(%{op: :modify_relationship} = op) do
+    render_call("modify_relationship", [op.name], op.changes)
+  end
+
+  defp render_op(%{op: :modify_role, entity: _entity} = op) do
+    render_call("modify_role", [op.name], op.changes)
+  end
+
+  defp render_op(%{op: :modify_role, role: role} = op) do
+    render_call("modify_role", [role], op.changes)
   end
 
   defp render_op(%{op: :rename_attribute} = op) do
@@ -1155,7 +1155,7 @@ defmodule Hologram.Migration.Generator do
   defp cycle_note(%{cycle_lines: [_line | _lines] = lines}) do
     [
       "If one of these ends a cycle of required to-ones that a line above closes, write it " <>
-        "in a change_entity block of its own above that line, with the delete_unique lines " <>
+        "in a modify_entity block of its own above that line, with the delete_unique lines " <>
         "naming it - unless this block's backfill reads what it takes away:"
       | Enum.map(lines, &"  #{&1}")
     ]
@@ -1166,7 +1166,7 @@ defmodule Hologram.Migration.Generator do
   defp retarget_note(%{retarget_lines: lines}) do
     [
       "If one of these, in a block below, ends a cycle of required to-ones that this block's " <>
-        "backfill or a line above closes, write it in a change_entity block of its own above " <>
+        "backfill or a line above closes, write it in a modify_entity block of its own above " <>
         "that line, with the delete_unique lines naming it - unless a backfill reads what it " <>
         "takes away:"
       | Enum.map(lines, &"  #{&1}")
@@ -1299,7 +1299,7 @@ defmodule Hologram.Migration.Generator do
     later_ops = moved_ops ++ rest
     {fills, other_questions} = Enum.split_with(questions, &(&1.kind in [:fill, :move]))
     answers_above? = Enum.any?(other_questions, &(&1.kind in [:attributes, :relationships]))
-    verb = if creations == [], do: "change_entity", else: "create_entity"
+    verb = if creations == [], do: "modify_entity", else: "create_entity"
 
     body =
       [
@@ -1374,7 +1374,7 @@ defmodule Hologram.Migration.Generator do
 
   defp takes_key_field?(%{op: op}) when op in [:delete_attribute, :delete_relationship], do: true
 
-  defp takes_key_field?(%{op: :change_relationship, changes: changes}),
+  defp takes_key_field?(%{op: :modify_relationship, changes: changes}),
     do: is_list(Keyword.get(changes, :type))
 
   defp takes_key_field?(_op), do: false
@@ -1383,7 +1383,7 @@ defmodule Hologram.Migration.Generator do
   # the column has the old one, so that answer is two ops.
   defp tightening_lines(kind, name, changes, move_values) do
     value =
-      if kind == :change_relationship, do: "<id or expression>", else: "<value or expression>"
+      if kind == :modify_relationship, do: "<id or expression>", else: "<value or expression>"
 
     plain = render_call(Atom.to_string(kind), [name], changes)
 

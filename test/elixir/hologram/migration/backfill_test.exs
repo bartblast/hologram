@@ -150,7 +150,7 @@ defmodule Hologram.Migration.BackfillTest do
           line: 3
         },
         %{
-          op: :change_attribute,
+          op: :modify_attribute,
           entity: MyApp.Task,
           name: :status,
           changes: [optional: false, default: :unknown],
@@ -348,7 +348,7 @@ defmodule Hologram.Migration.BackfillTest do
       tighten =
         migration("20260813150000", [
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :amount,
             changes: [optional: false, default: @note],
@@ -399,7 +399,7 @@ defmodule Hologram.Migration.BackfillTest do
           },
           %{op: :rename_attribute, entity: MyApp.Task, from: :code, to: :num, line: 4},
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :num,
             changes: [optional: false],
@@ -469,7 +469,7 @@ defmodule Hologram.Migration.BackfillTest do
       tighten =
         migration("20260813150000", [
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :status,
             changes: [optional: false, default: :todo],
@@ -512,7 +512,7 @@ defmodule Hologram.Migration.BackfillTest do
       tighten =
         migration("20260813150000", [
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :amount,
             changes: [optional: false, default: "0"],
@@ -1007,7 +1007,7 @@ defmodule Hologram.Migration.BackfillTest do
     test "reads an attribute whose type an earlier op changed", %{scratch: scratch} = context do
       ops = [
         %{
-          op: :change_attribute,
+          op: :modify_attribute,
           entity: MyApp.Task,
           name: :rank,
           changes: [type: :string],
@@ -1099,7 +1099,7 @@ defmodule Hologram.Migration.BackfillTest do
 
     defp tighten(name, backfill, changes \\ []) do
       %{
-        op: :change_attribute,
+        op: :modify_attribute,
         entity: MyApp.Task,
         name: name,
         changes: [optional: false, backfill: backfill] ++ changes,
@@ -1374,7 +1374,7 @@ defmodule Hologram.Migration.BackfillTest do
       scratch: scratch
     } do
       op = %{
-        op: :change_attribute,
+        op: :modify_attribute,
         entity: MyApp.Task,
         name: :slug,
         changes: [optional: false],
@@ -1400,7 +1400,7 @@ defmodule Hologram.Migration.BackfillTest do
       scratch: scratch
     } do
       op = %{
-        op: :change_attribute,
+        op: :modify_attribute,
         entity: MyApp.Task,
         name: :title,
         changes: [type: :string, optional: false],
@@ -1427,7 +1427,7 @@ defmodule Hologram.Migration.BackfillTest do
       scratch: scratch
     } do
       op = %{
-        op: :change_attribute,
+        op: :modify_attribute,
         entity: MyApp.Task,
         name: :rank,
         changes: [optional: false, type: :string],
@@ -1452,7 +1452,7 @@ defmodule Hologram.Migration.BackfillTest do
          %{scratch: scratch} = context do
       ops = [
         %{
-          op: :change_attribute,
+          op: :modify_attribute,
           entity: MyApp.Task,
           name: :rank,
           changes: [type: :string],
@@ -1558,7 +1558,7 @@ defmodule Hologram.Migration.BackfillTest do
 
     defp tighten_reviewer(backfill) do
       %{
-        op: :change_relationship,
+        op: :modify_relationship,
         entity: MyApp.Task,
         name: :reviewer,
         changes: [optional: false, backfill: backfill],
@@ -1721,7 +1721,7 @@ defmodule Hologram.Migration.BackfillTest do
         unique =
           migration("20260813120000", [
             %{
-              op: :change_relationship,
+              op: :modify_relationship,
               entity: MyApp.Task,
               name: :reviewer,
               changes: [unique: true],
@@ -1940,7 +1940,7 @@ defmodule Hologram.Migration.BackfillTest do
       scratch: scratch
     } do
       op = %{
-        op: :change_relationship,
+        op: :modify_relationship,
         entity: MyApp.Task,
         name: :reviewer,
         changes: [optional: false],
@@ -1966,7 +1966,7 @@ defmodule Hologram.Migration.BackfillTest do
       scratch: scratch
     } do
       op = %{
-        op: :change_relationship,
+        op: :modify_relationship,
         entity: MyApp.Task,
         name: :reviewer,
         changes: [type: MyApp.Tag, optional: false],
@@ -2120,7 +2120,7 @@ defmodule Hologram.Migration.BackfillTest do
       tighten =
         migration("20260813142237", [
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :stop_count,
             changes: [
@@ -2192,7 +2192,7 @@ defmodule Hologram.Migration.BackfillTest do
     defp elixir_fn(body) do
       module =
         compile_migration("20260813091599", """
-        change_entity MyApp.Trip do
+        modify_entity MyApp.Trip do
           add_attribute :value, :string, backfill: #{body}
         end
         """)
@@ -2215,7 +2215,7 @@ defmodule Hologram.Migration.BackfillTest do
 
     defp tighten_title(value) do
       %{
-        op: :change_attribute,
+        op: :modify_attribute,
         entity: MyApp.Task,
         name: :title,
         changes: [optional: false, backfill: value],
@@ -2489,7 +2489,7 @@ defmodule Hologram.Migration.BackfillTest do
       end
 
       op = %{
-        op: :change_attribute,
+        op: :modify_attribute,
         entity: MyApp.Task,
         name: :slug,
         changes: [optional: false, backfill: value],
@@ -2513,7 +2513,7 @@ defmodule Hologram.Migration.BackfillTest do
       end
 
       op = %{
-        op: :change_attribute,
+        op: :modify_attribute,
         entity: MyApp.Task,
         name: :slug,
         changes: [optional: false, backfill: value],
@@ -2544,7 +2544,7 @@ defmodule Hologram.Migration.BackfillTest do
       tighten =
         migration("20260813142237", [
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :title,
             changes: [optional: false, backfill: value],
@@ -2576,7 +2576,7 @@ defmodule Hologram.Migration.BackfillTest do
       value = elixir_fn("fn code -> String.upcase(String.first(code)) end")
 
       op = %{
-        op: :change_attribute,
+        op: :modify_attribute,
         entity: MyApp.Task,
         name: :title,
         changes: [optional: false, backfill: value],

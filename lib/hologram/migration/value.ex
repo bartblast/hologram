@@ -103,7 +103,7 @@ defmodule Hologram.Migration.Value do
   @words Map.keys(@word_arguments)
 
   # The ops a backfill rides, in their options or changes.
-  @backfill_ops [:add_attribute, :add_relationship, :change_attribute, :change_relationship]
+  @backfill_ops [:add_attribute, :add_relationship, :modify_attribute, :modify_relationship]
 
   # The query stages a query from an entity type is built with.
   @stages [:filter, :include, :one, :paginate, :skip, :sort, :take]
@@ -152,7 +152,7 @@ defmodule Hologram.Migration.Value do
   @spec fill_member(%{atom => any}, %{atom => any}) :: {:attribute | :relationship, tuple}
   def fill_member(%{entity: entity, name: name, op: op}, next_model) do
     {kind, list_key} =
-      if op in [:add_attribute, :change_attribute],
+      if op in [:add_attribute, :modify_attribute],
         do: {:attribute, :attributes},
         else: {:relationship, :relationships}
 
@@ -557,7 +557,7 @@ defmodule Hologram.Migration.Value do
         kind: kind,
         line: op.line,
         member: op.name,
-        nulls_only: op.op in [:change_attribute, :change_relationship]
+        nulls_only: op.op in [:modify_attribute, :modify_relationship]
       },
       backfill,
       op,

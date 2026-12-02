@@ -138,7 +138,7 @@ defmodule Hologram.Migration.AtomicityTest do
         migration("20260813142237", [
           %{op: :rename_attribute, entity: MyApp.Task, from: :amount, to: :total, line: 3},
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :title,
             changes: [unique: true],
@@ -202,7 +202,7 @@ defmodule Hologram.Migration.AtomicityTest do
             line: 3
           },
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :title,
             changes: [optional: false],
@@ -263,7 +263,7 @@ defmodule Hologram.Migration.AtomicityTest do
             line: 3
           },
           %{
-            op: :change_attribute,
+            op: :modify_attribute,
             entity: MyApp.Task,
             name: :title,
             changes: [optional: false],
