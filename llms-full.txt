@@ -135,13 +135,7 @@ In the `dev` and `test` environments, Hologram does not start with a plain `mix 
 
 Hologram bundles the client-side JavaScript with esbuild. The first time Hologram compiles your app, it downloads the esbuild binary for your machine from `registry.npmjs.org` and verifies its checksum. Hologram keeps the binary in `_build`, with one copy per build environment, so later compiles don't need the network. Updating Hologram can download it again.
 
-If your machine connects through an HTTP proxy, set the `HTTPS_PROXY` environment variable for the compile:
-
-```
-$ HTTPS_PROXY=http://user:password@proxy.example.com:3128 mix holo
-```
-
-Leave out `user:password@` if the proxy needs no credentials, and percent-encode special characters in them. Only `http://` proxies work, any other scheme raises an error. To skip the proxy for this download, list `registry.npmjs.org` in `NO_PROXY`. Both variables also work in lowercase.
+Some company networks let programs reach the internet only through a proxy server. If yours does, the `HTTPS_PROXY` environment variable is usually already set on your machine, and Hologram uses it for this download, the same way Hex does for packages.
 
 The download doesn't read npm settings such as `.npmrc`, so a registry mirror set there isn't used.
 
