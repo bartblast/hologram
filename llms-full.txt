@@ -3886,6 +3886,8 @@ Design with this in mind: treat broadcasts as live nudges to update already-load
 
 Hologram gives every test that uses the data layer a real PostgreSQL database with nothing in it. There are two case templates: `Hologram.Test.DatabaseCase` for tests without a browser, and `Hologram.Test.E2ECase` for tests that drive the running app from its UI. Tests of both can be `async: true`.
 
+Both import `Hologram.Test` and bring in everything `use Hologram.DB` does: the `DB`, `Entity` and `Job` aliases, and the functions that build queries and writes, like `filter`, `sort`, `put_attribute` and `trust`. A test needs no extra line for them. A test module that defines and calls its own function with the name and arity of one of these doesn't compile.
+
 #### Setup
 
 Call `Hologram.Test.setup/0` in `test_helper.exs`, after `ExUnit.start()`:
@@ -3911,7 +3913,6 @@ In an app without entities both cases raise a `RuntimeError`, because there's no
 defmodule MyApp.TodoTest do
   use Hologram.Test.DatabaseCase, async: true
 
-  alias Hologram.DB
   alias MyApp.Todo
 
   setup do
@@ -3989,7 +3990,6 @@ defmodule MyApp.TodoFeature do
 
   import Wallaby.Query
 
-  alias Hologram.DB
   alias MyApp.Todo
 
   feature "shows a todo", %{session: session} do
@@ -4005,6 +4005,8 @@ end
 In the other order Wallaby starts its browsers before the case can add the test's marker to their user agent, and their requests belong to no test. Hologram adds the marker only to the Chrome `args` of `chromeOptions` or `goog:chromeOptions`. With `mobileEmulation` the browser sends the emulated user agent, which has no marker, so the test has to set it itself with `user_agent/1`.
 
 Firefox and Selenium sessions, and sessions the test starts itself, need `user_agent/1` too.
+
+`Wallaby.Query` has a `count/1` too, so a module that calls `count/1` on a Hologram query needs `import Wallaby.Query, except: [count: 1]`.
 
 ##### Other Browsers and Clients
 

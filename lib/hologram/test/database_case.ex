@@ -5,8 +5,6 @@ defmodule Hologram.Test.DatabaseCase do
       defmodule MyApp.PostTest do
         use Hologram.Test.DatabaseCase, async: true
 
-        alias Hologram.DB
-
         test "publishes a post" do
           post = DB.create!(Post.new(title: "My post"))
 
@@ -16,6 +14,9 @@ defmodule Hologram.Test.DatabaseCase do
 
   It imports `Hologram.Test` and takes the options of `ExUnit.Case`. The test helper has to call
   `Hologram.Test.setup/0`.
+
+  It also brings in what `use Hologram.DB` does: the `DB`, `Entity` and `Job` aliases, and the functions
+  that build queries and writes, like `filter/2`, `sort/2`, `put_attribute/3` and `trust/1`.
 
   An app without entities has no database to give a test, so there the case raises RuntimeError. Use the
   app's own test setup, like Ecto's sandbox.
@@ -44,6 +45,8 @@ defmodule Hologram.Test.DatabaseCase do
 
   using do
     quote do
+      use Hologram.DB
+
       import Hologram.Test
     end
   end
