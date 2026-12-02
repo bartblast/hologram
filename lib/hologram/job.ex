@@ -111,9 +111,14 @@ defmodule Hologram.Job do
   Leave the status out of that rule. With `status == :queued` in it, cancelling a job that has just
   ended is refused instead of changing nothing.
 
-  Cancelling doesn't stop a run in progress, but its outcome isn't recorded and no retry follows. So
-  a cancelled job may have done all, part or none of its work, and its run can still write after the
-  cancel: cleaning up right after a cancel can race with it.
+  Cancelling a running job also kills its run, on whichever node it runs. That takes a moment, or up
+  to 5 seconds when the database's notifications don't reach the node, as behind some connection
+  poolers. A run in native code goes on until the call returns, as with a time limit. The outcome of
+  a cancelled job's run isn't recorded and no retry follows.
+
+  So `:cancelled` means the job won't run again, not that its run has stopped. The job may have done
+  all, part or none of its work, and its run can still write for a moment after the cancel: cleaning
+  up right after a cancel can race with it.
 
   Deleting a job removes its row and doesn't stop a run in progress, though no retry follows.
 
@@ -271,6 +276,9 @@ defmodule Hologram.Job do
   A job that is queued, for its first run or for a retry, or running becomes cancelled, with the time
   in its ended_at. Its other fields stay as they are, the attempt count and the last error included.
   A job that has already ended is left alone, and so is an id naming no row, both with :ok.
+
+  The run of a running job is killed shortly after the cancel commits, on whichever node it runs. This
+  doesn't wait for it.
 
   In a session, the cancel is evaluated against the session user's policies for :cancel, an anonymous
   session's for a signed-out visitor, against the row as it stands, and raises

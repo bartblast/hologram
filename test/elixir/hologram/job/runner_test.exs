@@ -18,6 +18,7 @@ defmodule Hologram.Job.RunnerTest do
   alias Hologram.Test.Fixtures.Entity.Module2, as: Entity2
   alias Hologram.Test.Fixtures.Job.Module1
   alias Hologram.Test.Fixtures.Job.Module3
+  alias Hologram.Test.Fixtures.Job.Module5
   alias Hologram.Test.Fixtures.Policy.Module9, as: PolicyModule9
 
   # The worker's lock connection, a session of its own beside the sandboxed one: advisory locks are
@@ -97,6 +98,48 @@ defmodule Hologram.Job.RunnerTest do
       Connection.query(statement, [Codec.encode(entity_id, :id)])
 
     List.flatten(rows)
+  end
+
+  describe "cancel_channel/0" do
+    test "returns the channel's name" do
+      assert cancel_channel() == "hologram_job_cancel"
+    end
+  end
+
+  describe "cancelled_ids/2" do
+    defp job_with_status(status) do
+      job = job(:ok)
+      :ok = EntityOperations.update(Module3, job.id, %{status: status})
+
+      job.id
+    end
+
+    test "returns the given ids whose jobs are cancelled" do
+      first = job_with_status(:cancelled)
+      second = job_with_status(:cancelled)
+      _not_asked = job_with_status(:cancelled)
+
+      others = Enum.map([:queued, :running, :done, :failed], &job_with_status/1)
+      ids = MapSet.new([first, second, Entity.generate_id() | others])
+
+      assert cancelled_ids(Module3, ids) == MapSet.new([first, second])
+    end
+
+    test "returns only jobs of the given type" do
+      id = job_with_status(:cancelled)
+
+      assert cancelled_ids(Module1, MapSet.new([id])) == MapSet.new()
+    end
+
+    test "returns the jobs under an acting user who may not read them" do
+      job = Job.create!(Module5)
+      :ok = EntityOperations.update(Module5, job.id, %{status: :cancelled})
+      user = create_user("cancelled-ids@example.com")
+      ids = MapSet.new([job.id])
+
+      assert as_user(user, fn -> DB.read(Module5) end) == []
+      assert as_user(user, fn -> cancelled_ids(Module5, ids) end) == ids
+    end
   end
 
   describe "claim/3" do

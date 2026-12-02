@@ -5,6 +5,7 @@ defmodule Hologram.Job.WorkerTest do
   import Hologram.Job.Worker
 
   alias Hologram.DB.Instance
+  alias Hologram.Job.Runner
   alias Hologram.Job.Worker
   alias Hologram.Test.Fixtures.Job.Module1
   alias Hologram.Test.Fixtures.Job.Module2
@@ -163,6 +164,7 @@ defmodule Hologram.Job.WorkerTest do
   defp start_worker!(opts) do
     opts =
       opts
+      |> Keyword.put_new(:cancelled, fn _job_type, _ids -> MapSet.new() end)
       |> Keyword.put_new(:max_concurrency, fn _job_type -> 10 end)
       |> Keyword.put_new(:queued, fn _job_type, _skip_ids, _count -> [] end)
       |> Keyword.put_new(:release, fn _job_type, _id -> :ok end)
@@ -191,6 +193,14 @@ defmodule Hologram.Job.WorkerTest do
       start_worker!(notifications: notifications)
 
       assert_receive {:listening, "hologram_oplog"}, @timeout_ms
+    end
+
+    test "listens for cancels on a channel of their own" do
+      notifications = start_supervised!({NotificationsStub, reply_to: self()})
+
+      start_worker!(notifications: notifications)
+
+      assert_receive {:listening, "hologram_job_cancel"}, @timeout_ms
     end
 
     test "listens for nothing when given no notifications process" do
@@ -1334,7 +1344,322 @@ defmodule Hologram.Job.WorkerTest do
     end
   end
 
+  describe "handle :notification, of a cancel" do
+    # Answers the ids cancelled so far among the given ones, the way Runner.cancelled_ids/2 does, and
+    # reports each check to the test.
+    defp cancelled_stub(test_pid, cancelled) do
+      fn job_type, ids ->
+        send(test_pid, {:checked, job_type, ids})
+
+        cancelled
+        |> Agent.get(& &1)
+        |> Enum.filter(fn {cancelled_type, id} -> cancelled_type == job_type and id in ids end)
+        |> MapSet.new(fn {_job_type, id} -> id end)
+      end
+    end
+
+    defp start_cancelled(jobs \\ []) do
+      {:ok, agent} = Agent.start_link(fn -> jobs end)
+
+      agent
+    end
+
+    defp announce_cancel(worker, job_type, id) do
+      payload = Runner.lock_name(job_type, id)
+
+      send(worker, {:notification, self(), make_ref(), "hologram_job_cancel", payload})
+    end
+
+    defp start_cancel_worker!(queues, cancelled, opts \\ []) do
+      test_pid = self()
+
+      opts =
+        opts
+        |> Keyword.put_new(:cancelled, cancelled_stub(test_pid, cancelled))
+        |> Keyword.put_new(:run, blocking_run_stub(test_pid, queues))
+
+      start_worker_on!(queues, opts)
+    end
+
+    test "kills the run it names and gives up its lock" do
+      queues = start_queues(%{Module1 => ["a"]})
+
+      worker =
+        start_cancel_worker!(queues, start_cancelled([{Module1, "a"}]),
+          release: release_stub(self())
+        )
+
+      assert_receive {:running, Module1, "a", run_pid}, @timeout_ms
+      monitor_ref = Process.monitor(run_pid)
+
+      announce_cancel(worker, Module1, "a")
+
+      assert_receive {:DOWN, ^monitor_ref, :process, ^run_pid, :killed}, @timeout_ms
+      assert_receive {:released, "a"}, @timeout_ms
+      assert Process.alive?(worker)
+    end
+
+    test "kills a run that traps exits" do
+      test_pid = self()
+      queues = start_queues(%{Module1 => ["a"]})
+
+      run = fn job_type, id ->
+        Process.flag(:trap_exit, true)
+        take_off(queues, job_type, id)
+        send(test_pid, {:running, job_type, id, self()})
+
+        Process.sleep(:infinity)
+      end
+
+      worker = start_cancel_worker!(queues, start_cancelled([{Module1, "a"}]), run: run)
+
+      assert_receive {:running, Module1, "a", run_pid}, @timeout_ms
+      monitor_ref = Process.monitor(run_pid)
+
+      announce_cancel(worker, Module1, "a")
+
+      assert_receive {:DOWN, ^monitor_ref, :process, ^run_pid, :killed}, @timeout_ms
+    end
+
+    # Every node hears every cancel, so one of a run elsewhere must cost it no read.
+    test "reads nothing for a run the node doesn't have" do
+      queues = start_queues(%{Module1 => ["a"]})
+      worker = start_cancel_worker!(queues, start_cancelled([{Module1, "a"}]))
+
+      assert_receive {:running, Module1, "a", run_pid}, @timeout_ms
+
+      announce_cancel(worker, Module1, "b")
+      announce_cancel(worker, Module2, "a")
+      :sys.get_state(worker)
+
+      refute_received {:checked, _job_type, _ids}
+      assert Process.alive?(run_pid)
+    end
+
+    # An old announcement, of a job deleted and created again under the same id.
+    test "leaves a run whose job isn't cancelled" do
+      queues = start_queues(%{Module1 => ["a"]})
+      worker = start_cancel_worker!(queues, start_cancelled())
+
+      assert_receive {:running, Module1, "a", run_pid}, @timeout_ms
+
+      announce_cancel(worker, Module1, "a")
+
+      ids = MapSet.new(["a"])
+
+      assert_receive {:checked, Module1, ^ids}, @timeout_ms
+      :sys.get_state(worker)
+      assert Process.alive?(run_pid)
+    end
+
+    # The other type's job holds the same id, since a browser picks the id of a row it creates.
+    test "keeps the node's other runs going" do
+      queues = start_queues(%{Module1 => ["a", "b"], Module2 => ["a"]})
+      worker = start_cancel_worker!(queues, start_cancelled([{Module1, "a"}]))
+
+      assert_receive {:running, Module1, "a", run_pid}, @timeout_ms
+      assert_receive {:running, Module1, "b", same_type_pid}, @timeout_ms
+      assert_receive {:running, Module2, "a", other_type_pid}, @timeout_ms
+      monitor_ref = Process.monitor(run_pid)
+
+      announce_cancel(worker, Module1, "a")
+
+      assert_receive {:DOWN, ^monitor_ref, :process, ^run_pid, :killed}, @timeout_ms
+      :sys.get_state(worker)
+      assert Process.alive?(same_type_pid)
+      assert Process.alive?(other_type_pid)
+    end
+
+    test "frees the run's slot and starts the next job" do
+      queues = start_queues(%{Module1 => ["a", "b"]})
+
+      worker =
+        start_cancel_worker!(queues, start_cancelled([{Module1, "a"}]),
+          max_concurrency: fn _job_type -> 1 end
+        )
+
+      assert_receive {:running, Module1, "a", _run_pid}, @timeout_ms
+      :sys.get_state(worker)
+      refute_received {:running, Module1, "b", _run_pid}
+
+      announce_cancel(worker, Module1, "a")
+
+      assert_receive {:running, Module1, "b", _run_pid}, @timeout_ms
+    end
+
+    test "doesn't record the run as past its time limit" do
+      queues = start_queues(%{Module1 => ["a"]})
+      test_pid = self()
+
+      worker =
+        start_cancel_worker!(queues, start_cancelled([{Module1, "a"}]),
+          time_out: time_out_stub(test_pid)
+        )
+
+      assert_receive {:running, Module1, "a", _run_pid}, @timeout_ms
+
+      announce_cancel(worker, Module1, "a")
+
+      wait_until(fn -> :sys.get_state(worker).runs == %{} end)
+
+      refute_received {:timed_out, _job_type, _id, _timeout}
+    end
+
+    # The look a wake gets drops the announcements of writes waiting behind it. The cancel waits there
+    # too, and no look answers it.
+    test "survives the look that drops the wakes waiting with it" do
+      queues = start_queues(%{Module1 => ["a"]})
+      worker = start_cancel_worker!(queues, start_cancelled([{Module1, "a"}]))
+
+      assert_receive {:running, Module1, "a", run_pid}, @timeout_ms
+      monitor_ref = Process.monitor(run_pid)
+
+      :sys.suspend(worker)
+      wake(worker)
+      announce_cancel(worker, Module1, "a")
+      wake(worker)
+      :sys.resume(worker)
+
+      assert_receive {:DOWN, ^monitor_ref, :process, ^run_pid, :killed}, @timeout_ms
+    end
+
+    test "leaves the run to the next poll when the check fails" do
+      queues = start_queues(%{Module1 => ["a"]})
+      test_pid = self()
+      stub = cancelled_stub(test_pid, start_cancelled([{Module1, "a"}]))
+      {:ok, refusing} = Agent.start_link(fn -> true end)
+
+      cancelled = fn job_type, ids ->
+        if Agent.get_and_update(refusing, &{&1, false}), do: raise("refused")
+
+        stub.(job_type, ids)
+      end
+
+      worker = start_cancel_worker!(queues, start_cancelled(), cancelled: cancelled)
+
+      assert_receive {:running, Module1, "a", run_pid}, @timeout_ms
+      monitor_ref = Process.monitor(run_pid)
+
+      log =
+        capture_log(fn ->
+          announce_cancel(worker, Module1, "a")
+          :sys.get_state(worker)
+        end)
+
+      assert log =~ "to stop the runs of cancelled jobs"
+      assert log =~ "refused"
+      assert Process.alive?(run_pid)
+
+      send(worker, :poll)
+
+      assert_receive {:DOWN, ^monitor_ref, :process, ^run_pid, :killed}, @timeout_ms
+      assert Process.alive?(worker)
+    end
+  end
+
   describe "handle :poll" do
+    # A pooler can drop the announcements.
+    test "kills the runs of cancelled jobs, with no announcement" do
+      queues = start_queues(%{Module1 => ["a", "b"], Module2 => ["c"]})
+      cancelled = start_cancelled([{Module1, "a"}, {Module2, "c"}])
+      worker = start_cancel_worker!(queues, cancelled)
+
+      assert_receive {:running, Module1, "a", first_pid}, @timeout_ms
+      assert_receive {:running, Module1, "b", other_pid}, @timeout_ms
+      assert_receive {:running, Module2, "c", second_pid}, @timeout_ms
+      first_ref = Process.monitor(first_pid)
+      second_ref = Process.monitor(second_pid)
+
+      send(worker, :poll)
+
+      assert_receive {:DOWN, ^first_ref, :process, ^first_pid, :killed}, @timeout_ms
+      assert_receive {:DOWN, ^second_ref, :process, ^second_pid, :killed}, @timeout_ms
+
+      # One read per type with runs, however many it has.
+      ids = MapSet.new(["a", "b"])
+
+      assert_received {:checked, Module1, ^ids}
+      assert_received {:checked, Module2, _ids}
+      refute_received {:checked, _job_type, _ids}
+      assert Process.alive?(other_pid)
+    end
+
+    # Deleted in dev while its run is in flight. Reading its table would fail at every poll.
+    test "asks nothing about a run whose job type is gone" do
+      queues = start_queues(%{Module1 => ["a"], Module2 => ["b"]})
+      worker = start_cancel_worker!(queues, start_cancelled())
+
+      assert_receive {:running, Module1, "a", _run_pid}, @timeout_ms
+      assert_receive {:running, Module2, "b", _run_pid}, @timeout_ms
+
+      :sys.replace_state(worker, fn state ->
+        runs =
+          Map.new(state.runs, fn
+            {ref, {Module1, id}} -> {ref, {__MODULE__.DeletedJob, id}}
+            run -> run
+          end)
+
+        %{state | runs: runs}
+      end)
+
+      send(worker, :poll)
+
+      assert_receive {:checked, Module2, _ids}, @timeout_ms
+      :sys.get_state(worker)
+      refute_received {:checked, _job_type, _ids}
+    end
+
+    test "kills the runs of cancelled jobs when the sweep is stopped" do
+      queues = start_queues(%{Module1 => ["a"]})
+
+      {:ok, refusing} = Agent.start_link(fn -> false end)
+
+      sweep = fn _job_types, _skip_ids ->
+        if Agent.get(refusing, & &1) do
+          raise DBConnection.ConnectionError, "connection not available"
+        end
+
+        :ok
+      end
+
+      worker = start_cancel_worker!(queues, start_cancelled([{Module1, "a"}]), sweep: sweep)
+
+      assert_receive {:running, Module1, "a", run_pid}, @timeout_ms
+      monitor_ref = Process.monitor(run_pid)
+
+      Agent.update(refusing, fn _refusing -> true end)
+
+      capture_log(fn ->
+        send(worker, :poll)
+
+        assert_receive {:DOWN, ^monitor_ref, :process, ^run_pid, :killed}, @timeout_ms
+        :sys.get_state(worker)
+      end)
+    end
+
+    test "checks the runs of the types after one whose check fails for a reason of its own" do
+      queues = start_queues(%{Module1 => ["a"], Module2 => ["b"]})
+      stub = cancelled_stub(self(), start_cancelled([{Module2, "b"}]))
+
+      cancelled = fn
+        Module1, _ids -> raise "no such table"
+        job_type, ids -> stub.(job_type, ids)
+      end
+
+      worker = start_cancel_worker!(queues, start_cancelled(), cancelled: cancelled)
+
+      assert_receive {:running, Module1, "a", _run_pid}, @timeout_ms
+      assert_receive {:running, Module2, "b", run_pid}, @timeout_ms
+      monitor_ref = Process.monitor(run_pid)
+
+      capture_log(fn ->
+        send(worker, :poll)
+
+        assert_receive {:DOWN, ^monitor_ref, :process, ^run_pid, :killed}, @timeout_ms
+        :sys.get_state(worker)
+      end)
+    end
+
     test "runs the queued jobs on its own, without being told to" do
       queues = start_queues(%{})
       start_worker_on!(queues, poll_interval_ms: @poll_interval_ms)
@@ -1427,7 +1752,7 @@ defmodule Hologram.Job.WorkerTest do
         end)
 
       # Logged at the poll, which a sweep failing as the worker starts is left to.
-      assert log =~ "the job worker failed to look for jobs or to fail the runs cut short"
+      assert log =~ "the job worker failed to look for jobs, to fail the runs cut short or to"
       assert log =~ "no such table"
     end
 

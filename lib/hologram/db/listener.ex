@@ -60,11 +60,11 @@ defmodule Hologram.DB.Listener do
   # than giving up first. A rest_for_one supervisor then gets this process's exit before the
   # caller's and restarts both once, rather than the caller on its own and then both again. This
   # bound starts once the call is picked up, a moment after the caller's, which keeps the order
-  # while calls come one at a time - each process listening through it makes one as it starts - and
-  # this process is free when one comes. A call made while the session is being set up waits
-  # behind it. When setup outlasts the call's 5 seconds, as the first statement can behind a
-  # pooler, the caller exits alone, about once per 5 seconds for as long as it lasts, still within
-  # the limit.
+  # while calls come one at a time - each process listening through it makes its calls one after
+  # another as it starts - and this process is free when one comes. A call made while the session is
+  # being set up waits behind it. When setup outlasts the call's 5 seconds, as the first statement
+  # can behind a pooler, the caller exits alone, about once per 5 seconds for as long as it lasts,
+  # still within the limit.
   @query_timeout_ms @listen_timeout_ms - :timer.seconds(1)
 
   @doc """

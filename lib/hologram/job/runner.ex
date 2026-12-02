@@ -21,6 +21,10 @@ defmodule Hologram.Job.Runner do
   alias Hologram.Reflection
   alias Hologram.Sync.FinalSeq
 
+  # The channel a cancel of a running job is announced on. One of its own, because the oplog's
+  # carries no payload and every write wakes every worker on it.
+  @cancel_channel "hologram_job_cancel"
+
   # What the row of a run cut short says. Nothing recorded how far run/1 got, so it claims nothing
   # either way - and the run that knew is gone.
   @cut_short_error "the run was cut short before its outcome was recorded - the node stopped, the run crashed or was killed, its lock connection was lost, or the outcome write failed - so run/1 may have done all, part or none of its work"
@@ -59,15 +63,44 @@ defmodule Hologram.Job.Runner do
   Cancels the given job, read locked in the transaction the caller is in, and returns :ok. A queued
   or running job becomes cancelled, and one that has ended is left alone.
 
+  The cancel of a running job is announced on cancel_channel/0 with the job's run lock name, so the
+  worker running it stops the run. PostgreSQL delivers the announcement once the transaction commits.
+
   Whether the job may be cancelled is for the caller to judge (see Hologram.DB.Writer.cancel/1).
   """
   @spec cancel(struct) :: :ok
   def cancel(%job_type{id: id, status: status}) when status in [:queued, :running] do
     :ok =
       EntityOperations.update(job_type, id, %{ended_at: DateTime.utc_now(), status: :cancelled})
+
+    if status == :running, do: announce_cancel(job_type, id)
+
+    :ok
   end
 
   def cancel(_ended_job), do: :ok
+
+  @doc """
+  Returns the channel the cancel of a running job is announced on, with the job's run lock name (see
+  lock_name/2) as the payload.
+  """
+  @spec cancel_channel() :: String.t()
+  def cancel_channel, do: @cancel_channel
+
+  @doc """
+  Returns the ids among the given ones whose jobs of the given type are cancelled.
+  """
+  @spec cancelled_ids(module, MapSet.t(String.t())) :: MapSet.t(String.t())
+  def cancelled_ids(job_type, ids) do
+    id_list = MapSet.to_list(ids)
+
+    # Read raw and with a trust claim, like queued/3.
+    job_type
+    |> filter(id in ^id_list and status == :cancelled)
+    |> trust()
+    |> DB.read()
+    |> MapSet.new(& &1.id)
+  end
 
   @doc """
   Claims the job of the given type with the given id for this worker: reads its row locked, takes
@@ -288,6 +321,13 @@ defmodule Hologram.Job.Runner do
       id,
       "the run passed its time limit of #{timeout} ms and was killed, so run/1 may have done all, part or none of its work"
     )
+  end
+
+  defp announce_cancel(job_type, id) do
+    {:ok, _result} =
+      Connection.query("SELECT pg_notify($1, $2)", [@cancel_channel, lock_name(job_type, id)])
+
+    :ok
   end
 
   # Whatever run/1 does, the run goes on to record it: a job that raises is a failed job rather than
