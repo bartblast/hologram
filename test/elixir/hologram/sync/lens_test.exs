@@ -533,6 +533,69 @@ defmodule Hologram.Sync.LensTest do
 
   defp label(module), do: Codec.encode_enum_value(module)
 
+  describe "changed_enum_value?/2" do
+    test "tells a value renamed to or added since, whatever attribute has it" do
+      lens =
+        lens!([
+          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :open, to: :active},
+          %{op: :add_enum_value, entity: @stop, attribute: :kind, value: :bus}
+        ])
+
+      assert changed_enum_value?(lens, :active)
+      assert changed_enum_value?(lens, :bus)
+      refute changed_enum_value?(lens, :open)
+      refute changed_enum_value?(lens, :draft)
+    end
+
+    test "tells no value renamed and back" do
+      lens =
+        lens!([
+          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :open, to: :active},
+          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :active, to: :open}
+        ])
+
+      refute changed_enum_value?(lens, :open)
+    end
+  end
+
+  describe "old_name?/3" do
+    test "tells the old names of what was renamed, a to-one's reference field included" do
+      lens =
+        lens!([
+          %{op: :rename_attribute, entity: @trip, from: :destination, to: :place},
+          %{op: :rename_relationship, entity: @trip, from: :owner, to: :organizer}
+        ])
+
+      assert old_name?(lens, @trip, :destination)
+      assert old_name?(lens, @trip, :owner)
+      assert old_name?(lens, @trip, :owner_id)
+      refute old_name?(lens, @trip, :place)
+      refute old_name?(lens, @trip, :organizer_id)
+      refute old_name?(lens, @stop, :destination)
+    end
+
+    test "tells no name of what is new" do
+      lens =
+        lens!([%{op: :add_attribute, entity: @trip, name: :notes, type: :string, opts: []}])
+
+      refute old_name?(lens, @trip, :notes)
+    end
+  end
+
+  describe "old_reference/3" do
+    test "names the reference field by the relationship's old name, or tells it is new" do
+      lens =
+        lens!([
+          %{op: :rename_relationship, entity: @trip, from: :owner, to: :organizer},
+          %{op: :add_relationship, entity: @trip, name: :guide, type: @stop, opts: []}
+        ])
+
+      assert old_reference(lens, @trip, :organizer) == :owner_id
+      assert old_reference(lens, @trip, :guide) == new_since()
+      assert old_reference(lens, @trip, :start) == :start_id
+    end
+  end
+
   describe "message/2" do
     test "a put takes the old keys and revisions, without what is new since" do
       lens =

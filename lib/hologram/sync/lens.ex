@@ -203,6 +203,20 @@ defmodule Hologram.Sync.Lens do
   end
 
   @doc """
+  Returns whether some enum attribute has the given value under another name for the tab, or has had
+  it added since - so the value, met without the attribute it comes from, may not mean what it means
+  to the tab.
+  """
+  @spec changed_enum_value?(t, atom) :: boolean
+  def changed_enum_value?(lens, value) do
+    Enum.any?(lens.types, fn {_entity_type, entry} ->
+      Enum.any?(entry.enums, fn {_attribute, values} ->
+        Map.get(values, value, value) != value
+      end)
+    end)
+  end
+
+  @doc """
   Returns the current entity type of the given type label as the tab spells it - a type it names
   by its name at its point of the history - or nil for a label naming no type of the current model.
   Asked of a resolved lens (see `resolve/2`).
@@ -431,6 +445,33 @@ defmodule Hologram.Sync.Lens do
   """
   @spec old_global_role(t, module) :: old(module)
   def old_global_role(lens, role), do: Map.get(lens.global_roles, role, role)
+
+  @doc """
+  Returns whether the tab calls an attribute, a relationship or a to-one's reference field of the
+  given entity type, renamed since, by the given name. A derived field or an inverse of that name
+  is then another thing than the tab's: code declares those, so the history doesn't say that the
+  name is new.
+  """
+  @spec old_name?(t, module, atom) :: boolean
+  def old_name?(lens, entity_type, name) do
+    entry = type_entry(lens, entity_type)
+    old_relationships = Map.values(entry.relationships)
+
+    name in Map.values(entry.attributes) or name in old_relationships or
+      Enum.any?(old_relationships, &("#{&1}_id" == Atom.to_string(name)))
+  end
+
+  @doc """
+  Returns what the tab calls the reference field of the given to-one relationship of the given
+  entity type, or the new-since marker.
+  """
+  @spec old_reference(t, module, atom) :: old(atom)
+  def old_reference(lens, entity_type, relationship_name) do
+    case old_relationship(lens, entity_type, relationship_name) do
+      @new -> @new
+      old -> reference_key(old)
+    end
+  end
 
   @doc """
   Returns what the tab calls the given relationship of the given entity type, or the new-since
