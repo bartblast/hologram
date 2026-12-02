@@ -7,8 +7,6 @@ defmodule Hologram.JobCancelTest do
 
   alias Hologram.AccessDeniedError
   alias Hologram.DB
-  alias Hologram.DB.Codec
-  alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
   alias Hologram.Entity
   alias Hologram.Job
@@ -49,22 +47,9 @@ defmodule Hologram.JobCancelTest do
     job
   end
 
-  defp oplog_entries(entity_id) do
-    statement =
-      ~s|SELECT "op", "authority", "actor_id" FROM "hologram_system"."oplog" | <>
-        ~s|WHERE "entity_id" = $1 ORDER BY "seq"|
-
-    {:ok, %Postgrex.Result{rows: rows}} =
-      Connection.query(statement, [Codec.encode(entity_id, :id)])
-
-    Enum.map(rows, fn [op, authority, actor_id] ->
-      {op, authority, Codec.decode(actor_id, :id)}
-    end)
-  end
-
   defp last_oplog_entry(entity_id) do
     entity_id
-    |> oplog_entries()
+    |> entity_oplog_authorities()
     |> List.last()
   end
 
@@ -129,12 +114,12 @@ defmodule Hologram.JobCancelTest do
       test "leaves a #{status} job as it is" do
         job = job_with(%{ended_at: ~U[2025-01-02 03:04:05.000000Z], status: unquote(status)})
         row = reload(job)
-        entries = oplog_entries(job.id)
+        entries = entity_oplog_authorities(job.id)
 
         assert cancel(job) == :ok
 
         assert reload(job) == row
-        assert oplog_entries(job.id) == entries
+        assert entity_oplog_authorities(job.id) == entries
       end
     end
 
