@@ -135,10 +135,6 @@ In the `dev` and `test` environments, Hologram does not start with a plain `mix 
 
 Hologram bundles the client-side JavaScript with esbuild. The first time Hologram compiles your app, it downloads the esbuild binary for your machine from `registry.npmjs.org` and verifies its checksum. Hologram keeps the binary in `_build`, with one copy per build environment, so later compiles don't need the network. Updating Hologram can download it again.
 
-Some company networks let programs reach the internet only through a proxy server. If yours does, the `HTTPS_PROXY` environment variable is usually already set on your machine, and Hologram uses it for this download, the same way Hex does for packages.
-
-The download doesn't read npm settings such as `.npmrc`, so a registry mirror set there isn't used.
-
 #### Editor Support
 
 The official Hologram extension adds syntax highlighting for `.holo` templates and `~HOLO` sigils. Install it from the Visual Studio Marketplace (https://marketplace.visualstudio.com/items?itemName=bartblast.hologram) for VS Code, or the Open VSX Registry (https://open-vsx.org/extension/bartblast/hologram) for Cursor, VSCodium and other compatible editors.
