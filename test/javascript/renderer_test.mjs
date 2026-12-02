@@ -13705,6 +13705,53 @@ describe("Renderer", () => {
         assert.equal(text, '"<!--<script>a</script>-->"');
       });
 
+      it("script tags in the literal text inside a closed comment, value after it", () => {
+        // <script>"<!--<script>a</script>-->"; "{"b"}"</script>
+        const text = scriptText([
+          textNode('"<!--<script>a</script>-->"; "'),
+          expressionNode(Type.bitstring("b")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!--<script>a</script>-->"; "b"');
+      });
+
+      it("script tags in the literal text inside a closed comment, value before it", () => {
+        // <script>"{"b"}"; "<!--<script>a</script>-->"</script>
+        const text = scriptText([
+          textNode('"'),
+          expressionNode(Type.bitstring("b")),
+          textNode('"; "<!--<script>a</script>-->"'),
+        ]);
+
+        assert.equal(text, '"b"; "<!--<script>a</script>-->"');
+      });
+
+      it("script tags in the literal text inside a comment that closes with the dashes it starts with, value after it", () => {
+        // <script>"<!--><script>"; "{"b"}"</script>
+        const text = scriptText([
+          textNode('"<!--><script>"; "'),
+          expressionNode(Type.bitstring("b")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!--><script>"; "b"');
+      });
+
+      it("script tags in the literal text inside a closed comment, value in the next one", () => {
+        // <script>"<!--<script>a</script>-->"; "<!--{"b"}-->"</script>
+        const text = scriptText([
+          textNode('"<!--<script>a</script>-->"; "<!--'),
+          expressionNode(Type.bitstring("b")),
+          textNode('-->"'),
+        ]);
+
+        assert.equal(
+          text,
+          '"<!--<\\u0073cript>a<\\u002Fscript>-->"; "<!--b-->"',
+        );
+      });
+
       it("script tag in the literal text, no comment start", () => {
         // <script>"<script>{"a"}"</script>
         const text = scriptText([

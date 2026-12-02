@@ -1615,6 +1615,18 @@ export default class Renderer {
     );
   }
 
+  // Based on ends_in_comment?/1
+  //
+  // Whether the last "<!--" of a script's literal text is still open at its end. The two dashes of a "<!--"
+  // can be those of the "-->" too, as in "<!-->".
+  //
+  // WARNING: must match ends_in_comment?/1 on the server.
+  static #endsInComment(text) {
+    const start = text.lastIndexOf("<!--");
+
+    return start !== -1 && !text.includes("-->", start + 2);
+  }
+
   // Based on escape_first_char/2
   //
   // Writes the first character, which has to be an ASCII one, as an escape. Both escapes read back as the
@@ -2287,24 +2299,20 @@ export default class Renderer {
     return "atom(cid)" in props.data;
   }
 
-  // Based on holds_comment_start?/1
+  // Based on holds_value_in_comment?/1
   //
-  // Whether the literal text among the given nodes holds a "<!--".
+  // Whether a value not written yet stands after a "<!--" of the literal text that no "-->" closes before
+  // it. Neighbouring literal texts are merged and the first such value settles it, so only the text right
+  // before a value has to be checked.
   //
-  // WARNING: must match holds_comment_start?/1 on the server.
-  static #holdsCommentStart(childrenVdom) {
+  // WARNING: must match holds_value_in_comment?/1 on the server.
+  static #holdsValueInComment(childrenVdom) {
     return childrenVdom.some(
-      (child) => typeof child === "string" && child.includes("<!--"),
+      (child, index) =>
+        typeof child === "string" &&
+        childrenVdom[index + 1]?.interpolatedValue !== undefined &&
+        $.#endsInComment(child),
     );
-  }
-
-  // Based on holds_value?/1
-  //
-  // Whether a value not written yet is among the given nodes.
-  //
-  // WARNING: must match holds_value?/1 on the server.
-  static #holdsValue(childrenVdom) {
-    return childrenVdom.some((child) => child.interpolatedValue !== undefined);
   }
 
   // Based on inject_default_prop_values/2
@@ -4582,17 +4590,15 @@ export default class Renderer {
   // character escaped. An empty value leaves the start for what comes next, so literal text that completes
   // it there, as "script>" does in "</{@value}script>", has its first character escaped too.
   //
-  // After a "<!--" the HTML parser pairs the script tags in a script's text, so whether the literal text's
-  // own "</script>" ends the element would depend on the value before it, as in
-  // "<!--<script{@value}></script>-->". So in a script that holds both a "<!--" and a value, the tags of
-  // the literal text are escaped as well.
+  // Between a "<!--" and a "-->" the HTML parser pairs the script tags in a script's text, so whether the
+  // literal text's own "</script>" ends the element would depend on a value there, as in
+  // "<!--<script{@value}></script>-->". So in a script that holds such a value, the tags of the literal
+  // text are escaped as well.
   //
   // WARNING: must match write_code_children/2 on the server.
   static #writeCodeChildren(childrenVdom, tagName) {
     const guardedChildren =
-      tagName === "script" &&
-      $.#holdsCommentStart(childrenVdom) &&
-      $.#holdsValue(childrenVdom)
+      tagName === "script" && $.#holdsValueInComment(childrenVdom)
         ? $.#escapeLiteralScriptTags(childrenVdom)
         : childrenVdom;
 

@@ -908,6 +908,17 @@ defmodule Hologram.Template.Renderer do
 
   defp encode_node({:trusted_html, html}), do: ["h", html]
 
+  # Whether the last "<!--" of a script's literal text is still open at its end. The two dashes of a "<!--"
+  # can be those of the "-->" too, as in "<!-->".
+  #
+  # WARNING: must match the client renderer's #endsInComment (renderer.mjs).
+  defp ends_in_comment?(text) do
+    case String.split(text, "<!--") do
+      [_text] -> false
+      parts -> not String.contains?("--" <> List.last(parts), "-->")
+    end
+  end
+
   # Whether the given text starts with a whole guarded sequence of the given element.
   #
   # WARNING: must match the client renderer's #completesSequence (renderer.mjs).
@@ -1354,21 +1365,18 @@ defmodule Hologram.Template.Renderer do
     Enum.any?(props, fn {name, _value} -> name == :cid end)
   end
 
-  # Whether the literal text among the given nodes holds a "<!--".
+  # Whether a value not written yet stands after a "<!--" of the literal text that no "-->" closes before
+  # it. Neighbouring literal texts are merged and the first such value settles it, so only the text right
+  # before a value has to be checked.
   #
-  # WARNING: must match the client renderer's #holdsCommentStart (renderer.mjs).
-  defp holds_comment_start?(nodes) do
-    Enum.any?(nodes, fn
-      {:text, text} -> String.contains?(text, "<!--")
-      _node -> false
+  # WARNING: must match the client renderer's #holdsValueInComment (renderer.mjs).
+  defp holds_value_in_comment?(nodes) do
+    nodes
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.any?(fn
+      [{:text, text}, {:interpolated_value, _value}] -> ends_in_comment?(text)
+      _nodes -> false
     end)
-  end
-
-  # Whether a value not written yet is among the given nodes.
-  #
-  # WARNING: must match the client renderer's #holdsValue (renderer.mjs).
-  defp holds_value?(nodes) do
-    Enum.any?(nodes, &match?({:interpolated_value, _value}, &1))
   end
 
   # The client works every struct's props out again during its first render, so sending them would
@@ -2366,15 +2374,15 @@ defmodule Hologram.Template.Renderer do
   # character escaped. An empty value leaves the start for what comes next, so literal text that completes
   # it there, as "script>" does in "</{@value}script>", has its first character escaped too.
   #
-  # After a "<!--" the HTML parser pairs the script tags in a script's text, so whether the literal text's
-  # own "</script>" ends the element would depend on the value before it, as in
-  # "<!--<script{@value}></script>-->". So in a script that holds both a "<!--" and a value, the tags of
-  # the literal text are escaped as well.
+  # Between a "<!--" and a "-->" the HTML parser pairs the script tags in a script's text, so whether the
+  # literal text's own "</script>" ends the element would depend on a value there, as in
+  # "<!--<script{@value}></script>-->". So in a script that holds such a value, the tags of the literal
+  # text are escaped as well.
   #
   # WARNING: must match the client renderer's #writeCodeChildren (renderer.mjs).
   defp write_code_children(nodes, tag_name) do
     guarded_nodes =
-      if tag_name == "script" and holds_comment_start?(nodes) and holds_value?(nodes) do
+      if tag_name == "script" and holds_value_in_comment?(nodes) do
         escape_literal_script_tags(nodes)
       else
         nodes

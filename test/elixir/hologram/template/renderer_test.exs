@@ -3704,6 +3704,39 @@ defmodule Hologram.Template.RendererTest do
       assert script_text([], children_dom) == ~S'"<!--<script>a</script>-->"'
     end
 
+    test "script tags in the literal text inside a closed comment, value after it" do
+      # <script>"<!--<script>a</script>-->"; "{"b"}"</script>
+      children_dom = [text: ~s'"<!--<script>a</script>-->"; "', expression: {"b"}, text: ~s'"']
+
+      assert script_text([], children_dom) == ~s'"<!--<script>a</script>-->"; "b"'
+    end
+
+    test "script tags in the literal text inside a closed comment, value before it" do
+      # <script>"{"b"}"; "<!--<script>a</script>-->"</script>
+      children_dom = [text: ~s'"', expression: {"b"}, text: ~s'"; "<!--<script>a</script>-->"']
+
+      assert script_text([], children_dom) == ~s'"b"; "<!--<script>a</script>-->"'
+    end
+
+    test "script tags in the literal text inside a comment that closes with the dashes it starts with, value after it" do
+      # <script>"<!--><script>"; "{"b"}"</script>
+      children_dom = [text: ~s'"<!--><script>"; "', expression: {"b"}, text: ~s'"']
+
+      assert script_text([], children_dom) == ~s'"<!--><script>"; "b"'
+    end
+
+    test "script tags in the literal text inside a closed comment, value in the next one" do
+      # <script>"<!--<script>a</script>-->"; "<!--{"b"}-->"</script>
+      children_dom = [
+        text: ~s'"<!--<script>a</script>-->"; "<!--',
+        expression: {"b"},
+        text: ~s'-->"'
+      ]
+
+      assert script_text([], children_dom) ==
+               ~S'"<!--<\u0073cript>a<\u002Fscript>-->"; "<!--b-->"'
+    end
+
     test "script tag in the literal text, no comment start" do
       # <script>"<script>{"a"}"</script>
       children_dom = [text: ~s'"<script>', expression: {"a"}, text: ~s'"']
