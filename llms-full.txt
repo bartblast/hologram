@@ -3960,7 +3960,7 @@ test "notifies the members", %{project: project} do
 end
 ```
 
-It returns `{job_type, id, :done}` or `{job_type, id, :failed}` for each run, in order. A failed job with attempts left stays queued for its retry time, and the same call doesn't run it again. Time limits don't apply. `run_jobs/0` raises `Hologram.MisuseError` inside a transaction, and in any test that doesn't use `DatabaseCase`.
+It returns `{job_type, id, :done}` or `{job_type, id, :failed}` for each run, in order. A failed job with attempts left stays queued for its retry time, and the same call doesn't run it again. Time limits don't apply. `run_jobs/0` raises `Hologram.MisuseError` inside a `DB.transaction/1` block, and in any test that doesn't use `DatabaseCase`.
 
 ##### Unique Values in Async Tests
 
