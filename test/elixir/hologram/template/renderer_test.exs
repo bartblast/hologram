@@ -4509,6 +4509,69 @@ defmodule Hologram.Template.RendererTest do
                ~s(<script src="/app.js"></script>)
     end
 
+    test "script element inside a public comment, not stamped while the ones around it are" do
+      # <script>a()</script><!--<script>b()</script>--><script>c()</script>
+      dom = [
+        {:element, "script", [], [{:text, "a()"}]},
+        {:public_comment, [{:element, "script", [], [{:text, "b()"}]}]},
+        {:element, "script", [], [{:text, "c()"}]}
+      ]
+
+      assert print_dom(dom, csp_nonce: @csp_nonce, csp_nonced_elements: @csp_nonced_elements) ==
+               ~s'<script nonce="#{@csp_nonce}">a()</script>' <>
+                 "<!--<script>b()</script>-->" <>
+                 ~s'<script nonce="#{@csp_nonce}">c()</script>'
+    end
+
+    test "style element inside a public comment, not stamped while the ones around it are" do
+      # <style>a{}</style><!--<style>b{}</style>--><style>c{}</style>
+      dom = [
+        {:element, "style", [], [{:text, "a{}"}]},
+        {:public_comment, [{:element, "style", [], [{:text, "b{}"}]}]},
+        {:element, "style", [], [{:text, "c{}"}]}
+      ]
+
+      assert print_dom(dom, csp_nonce: @csp_nonce, csp_nonced_elements: @csp_nonced_elements) ==
+               ~s(<style nonce="#{@csp_nonce}">a{}</style>) <>
+                 "<!--<style>b{}</style>-->" <>
+                 ~s(<style nonce="#{@csp_nonce}">c{}</style>)
+    end
+
+    test "link element inside a public comment, not stamped while the ones around it are" do
+      # <link href="/a.css" /><!--<link href="/b.css" />--><link href="/c.css" />
+      dom = [
+        {:element, "link", [{"href", [text: "/a.css"]}], []},
+        {:public_comment, [{:element, "link", [{"href", [text: "/b.css"]}], []}]},
+        {:element, "link", [{"href", [text: "/c.css"]}], []}
+      ]
+
+      assert print_dom(dom, csp_nonce: @csp_nonce, csp_nonced_elements: @csp_nonced_elements) ==
+               ~s(<link nonce="#{@csp_nonce}" href="/a.css" />) <>
+                 ~s(<!--<link href="/b.css" />-->) <>
+                 ~s(<link nonce="#{@csp_nonce}" href="/c.css" />)
+    end
+
+    test "script element nested in another element inside a public comment, not stamped" do
+      # <!--<div><script>run()</script></div>-->
+      dom =
+        {:public_comment, [{:element, "div", [], [{:element, "script", [], [{:text, "run()"}]}]}]}
+
+      assert print_dom(dom, csp_nonce: @csp_nonce, csp_nonced_elements: @csp_nonced_elements) ==
+               "<!--<div><script>run()</script></div>-->"
+    end
+
+    test "script element inside a public comment, with a nonce the template wrote, which is dropped" do
+      # <!--<script nonce="written" src="/app.js"></script>-->
+      dom =
+        {:public_comment,
+         [
+           {:element, "script", [{"nonce", [text: "written"]}, {"src", [text: "/app.js"]}], []}
+         ]}
+
+      assert print_dom(dom, csp_nonce: @csp_nonce, csp_nonced_elements: @csp_nonced_elements) ==
+               ~s(<!--<script src="/app.js"></script>-->)
+    end
+
     test "marker, printed as the fill filed under its name" do
       # <div><hologram-fill name="boot_data" /></div>
       dom =

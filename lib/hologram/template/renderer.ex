@@ -298,7 +298,9 @@ defmodule Hologram.Template.Renderer do
   names the nonce for, among the elements HTML gives a nonce attribute to: link, script and style.
   A nonce the template wrote on a link, script or style element is dropped whatever kinds are
   stamped, since only the generated one is in the policy. Without the options, with a `nil` nonce
-  or with no element kinds, nothing is stamped.
+  or with no element kinds, nothing is stamped. Nothing is stamped inside a public comment either:
+  what's commented out neither loads nor runs, and the browser hides the nonce of an element but not
+  the text of a comment.
 
   Given a `fills:` map from a name to HTML, a `<hologram-fill name="...">` marker element is printed
   as the HTML filed under its name, and a marker the map names nothing for prints nothing, its
@@ -1400,8 +1402,11 @@ defmodule Hologram.Template.Renderer do
     end
   end
 
+  # Nothing inside a comment is stamped with the nonce. See print_dom/2.
   defp print_node({:public_comment, children}, parent_tag_name, print_opts) do
-    "<!--#{print_node(children, parent_tag_name, print_opts)}-->"
+    children_print_opts = %{print_opts | csp_stamp: nil}
+
+    "<!--#{print_node(children, parent_tag_name, children_print_opts)}-->"
   end
 
   defp print_node({:text, text}, parent_tag_name, _print_opts)
