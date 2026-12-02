@@ -569,6 +569,24 @@ defmodule Hologram.Migration.Value.CheckTest do
                  "it takes: city, keeper, keeper_id, label, listed, street"
     end
 
+    test "leaves the keys naming more than one thing out of the members it names" do
+      for {list_key, member, names} <- [
+            {:attributes, {:keeper_id, :string, []}, "city, keeper, label, listed, street"},
+            {:relationships, {:keeper_id, MyApp.User, []},
+             "city, keeper, keeper_id_id, label, listed, street"},
+            {:attributes, {:keeper, :string, []}, "city, label, listed, street"}
+          ] do
+        model = update_in(@create_model.entities[MyApp.Address][list_key], &[member | &1])
+
+        op = create_op(nope: {:value, 1})
+
+        assert create_refusal(op, model) ==
+                 @prefix <>
+                   "gives nope: in its create, which MyApp.Address can't be given at this op - " <>
+                   "it takes: #{names}"
+      end
+    end
+
     test "takes a required to-one by its own name" do
       pairs = [street: {:name, [:title]}, keeper: {:name, [:reviewer]}]
 

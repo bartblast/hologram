@@ -561,6 +561,21 @@ describe("Elixir_Hologram_Query_Stage", () => {
       assert.deepStrictEqual(edgeOps(result), edge("tasks", "t1", "add"));
     });
 
+    it("records the id of an entity whose type the model leaves out", () => {
+      const target = entity(TASK);
+
+      delete globalThis.Hologram.sync.model[TASK];
+      Model.reset();
+
+      const result = addRelationship(
+        entity(PROJECT),
+        Type.atom("tasks"),
+        target,
+      );
+
+      assert.deepStrictEqual(edgeOps(result), edge("tasks", "t1", "add"));
+    });
+
     it("records one operation for an entity and its id", () => {
       const result = addRelationship(
         deleteRelationship(entity(PROJECT), Type.atom("tasks"), entity(TASK)),
@@ -707,6 +722,19 @@ describe("Elixir_Hologram_Query_Stage", () => {
       );
     });
 
+    it("raises on an entity of another type that the model leaves out", () => {
+      const target = entity(USER);
+
+      delete globalThis.Hologram.sync.model[USER];
+      Model.reset();
+
+      assertBoxedError(
+        () => addRelationship(entity(PROJECT), Type.atom("tasks"), target),
+        "Hologram.MisuseError",
+        "add_relationship takes a MyApp.Task for :tasks of MyApp.Project, got a MyApp.User",
+      );
+    });
+
     it("raises on an entity without an id", () => {
       assertBoxedError(
         () =>
@@ -737,6 +765,16 @@ describe("Elixir_Hologram_Query_Stage", () => {
         [Type.atom("month"), Type.integer(1)],
         [Type.atom("year"), Type.integer(2026)],
       ]);
+
+      assertBoxedError(
+        () => addRelationship(entity(PROJECT), Type.atom("tasks"), target),
+        "Hologram.MisuseError",
+        `add_relationship takes an entity or an id, got: ${Interpreter.inspect(target)}`,
+      );
+    });
+
+    it("raises on a relationship that was not included", () => {
+      const target = field(entity(PROJECT), "owner");
 
       assertBoxedError(
         () => addRelationship(entity(PROJECT), Type.atom("tasks"), target),
@@ -796,6 +834,21 @@ describe("Elixir_Hologram_Query_Stage", () => {
         entity(PROJECT),
         Type.atom("tasks"),
         entity(TASK),
+      );
+
+      assert.deepStrictEqual(edgeOps(result), edge("tasks", "t1", "delete"));
+    });
+
+    it("records the id of an entity whose type the model leaves out", () => {
+      const target = entity(TASK);
+
+      delete globalThis.Hologram.sync.model[TASK];
+      Model.reset();
+
+      const result = deleteRelationship(
+        entity(PROJECT),
+        Type.atom("tasks"),
+        target,
       );
 
       assert.deepStrictEqual(edgeOps(result), edge("tasks", "t1", "delete"));
@@ -895,6 +948,19 @@ describe("Elixir_Hologram_Query_Stage", () => {
       );
     });
 
+    it("raises on an entity of another type that the model leaves out", () => {
+      const target = entity(USER);
+
+      delete globalThis.Hologram.sync.model[USER];
+      Model.reset();
+
+      assertBoxedError(
+        () => deleteRelationship(entity(PROJECT), Type.atom("tasks"), target),
+        "Hologram.MisuseError",
+        "delete_relationship takes a MyApp.Task for :tasks of MyApp.Project, got a MyApp.User",
+      );
+    });
+
     it("raises on an entity without an id", () => {
       assertBoxedError(
         () =>
@@ -925,6 +991,16 @@ describe("Elixir_Hologram_Query_Stage", () => {
         [Type.atom("month"), Type.integer(1)],
         [Type.atom("year"), Type.integer(2026)],
       ]);
+
+      assertBoxedError(
+        () => deleteRelationship(entity(PROJECT), Type.atom("tasks"), target),
+        "Hologram.MisuseError",
+        `delete_relationship takes an entity or an id, got: ${Interpreter.inspect(target)}`,
+      );
+    });
+
+    it("raises on a relationship that was not included", () => {
+      const target = field(entity(PROJECT), "owner");
 
       assertBoxedError(
         () => deleteRelationship(entity(PROJECT), Type.atom("tasks"), target),

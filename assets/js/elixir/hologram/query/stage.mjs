@@ -258,23 +258,17 @@ function disjunctionClause(alternatives, scope, hints) {
 
 // The id of the entity an edge stage was handed, which is given as the entity or as its id. An id
 // doesn't tell the type of what it names, but an entity does, so one of another type is refused.
+// The build can leave the relationship's type out of the model, so a match doesn't ask for it there.
 function edgeTargetId(target, relationshipName, entityType, stage) {
   if (Type.isBinary(target)) {
     return target;
   }
 
   const givenType = Model.structTypeName(target);
+  const targetType =
+    Model.relationships(entityType)[relationshipName.value].type;
 
-  if (givenType !== null && Model.isEntityType(givenType)) {
-    const targetType =
-      Model.relationships(entityType)[relationshipName.value].type;
-
-    if (givenType !== targetType) {
-      Interpreter.raiseMisuseError(
-        `${stage} takes a ${targetType} for ${Interpreter.inspect(relationshipName)} of ${entityType}, got a ${givenType}`,
-      );
-    }
-
+  if (givenType === targetType) {
     const id = field(target, "id");
 
     if (Type.isNil(id)) {
@@ -286,6 +280,10 @@ function edgeTargetId(target, relationshipName, entityType, stage) {
     if (Type.isBinary(id)) {
       return id;
     }
+  } else if (isEntityStruct(target)) {
+    Interpreter.raiseMisuseError(
+      `${stage} takes a ${targetType} for ${Interpreter.inspect(relationshipName)} of ${entityType}, got a ${givenType}`,
+    );
   }
 
   Interpreter.raiseMisuseError(
@@ -293,8 +291,8 @@ function edgeTargetId(target, relationshipName, entityType, stage) {
   );
 }
 
-// The entity type of a struct a stage was handed, or a raise in the server's words. What the
-// client can check is that the build carries the type, which is its whole notion of "is an entity".
+// The entity type of the struct a stage changes, or a raise in the server's words. The stage needs
+// the fields the type declares, so here only a type the model has counts as an entity's.
 function entityTypeOf(entity, stage) {
   const type = Model.structTypeName(entity);
 
@@ -639,6 +637,23 @@ function isDerivedString(entityType, name) {
   const derived = Model.derivedField(declared.entityType, declared.name);
 
   return derived?.kind === "scalar" && derived.type === "string";
+}
+
+// Whether a value is an entity struct, of a type the model has or one the build left out of it,
+// which its metadata tells.
+function isEntityStruct(value) {
+  const type = Model.structTypeName(value);
+
+  if (type === null) {
+    return false;
+  }
+
+  const metadata = value.data[Type.encodeMapKey(Type.atom("__meta__"))]?.[1];
+
+  return (
+    Model.isEntityType(type) ||
+    (metadata !== undefined && isStruct(metadata, "Hologram.Entity.Metadata"))
+  );
 }
 
 // A hint the query macros left: a position, a depth, a name, a fix and the spellings - see the

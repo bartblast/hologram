@@ -166,6 +166,17 @@ defmodule Hologram.Migration.Value.Resolver do
   def exact_float(integer) when is_integer(integer), do: nil
 
   @doc """
+  Returns the name of the reference of the to-one with the given name.
+  """
+  # The name comes from the migration's own source, so it's bounded by the file.
+  # sobelow_skip ["DOS.BinToAtom"]
+  @spec reference_key(atom) :: atom
+  def reference_key(name) do
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+    :"#{name}_id"
+  end
+
+  @doc """
   Returns whether PostgreSQL can store the given value, which `of_type?/2` accepted, in a column of
   its type.
   """
@@ -258,6 +269,18 @@ defmodule Hologram.Migration.Value.Resolver do
   defp all_literal?({:coalesce, operands}), do: Enum.all?(operands, &all_literal?/1)
 
   defp all_literal?(_term), do: false
+
+  # Why a create can't be given the given to-one by the given key, its other one, or nil when it can.
+  defp ambiguous_key_hint(key, member, context) do
+    case create_key(context.model.entities[context.created], key) do
+      {_kind, ^member} ->
+        nil
+
+      {:ambiguous, ^key} ->
+        ", but #{key}: is both a relationship and a field of #{inspect(context.created)} at " <>
+          "this op - rename one of them in an op above the backfill"
+    end
+  end
 
   defp attribute(entry, name), do: List.keyfind(entry.attributes, name, 0)
 
@@ -479,13 +502,6 @@ defmodule Hologram.Migration.Value.Resolver do
 
   defp ranks(_type), do: nil
 
-  # The name comes from the migration's own source, so it's bounded by the file.
-  # sobelow_skip ["DOS.BinToAtom"]
-  defp reference_key(name) do
-    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-    :"#{name}_id"
-  end
-
   defp reference_key_member(entry, {name, _target, _opts} = to_one) do
     if attribute(entry, name), do: {:ambiguous, name}, else: {:reference, to_one}
   end
@@ -527,18 +543,19 @@ defmodule Hologram.Migration.Value.Resolver do
     )
   end
 
-  # A field given under a to-one's own name. The other spelling is shown only when it would take
-  # the field.
+  # A field given under a to-one's own name. The other spelling is shown only when the field is a
+  # reference to the to-one's type and the create can be given the other key.
   @spec refuse_field_entity!(list(atom), type, tuple, %{atom => any}) :: no_return
-  defp refuse_field_entity!(path, type, {key, target, _opts}, context) do
+  defp refuse_field_entity!(path, type, {name, target, _opts} = member, context) do
     owner = path_owner!(context.entity, path, context)
     reading = "reads #{inspect(List.last(path))} of #{inspect(owner)}"
 
     if type == {:reference, target} do
-      refuse!(
-        context,
-        "#{reading}, an id, where an entity goes - write #{spell_pair(reference_key(key), path)}"
-      )
+      key = reference_key(name)
+
+      hint = ambiguous_key_hint(key, member, context) || " - write #{spell_pair(key, path)}"
+
+      refuse!(context, "#{reading}, an id, where an entity goes#{hint}")
     else
       refuse!(context, "#{reading}, #{spell_field_type(type)}, where a #{inspect(target)} goes")
     end
@@ -627,24 +644,30 @@ defmodule Hologram.Migration.Value.Resolver do
   end
 
   # A pinned id is a constant by now, so how it was written is gone.
-  defp resolve_created(:entity, _term, {name, _target, _opts}, _expected, context) do
+  defp resolve_created(:entity, _term, {name, _target, _opts} = member, _expected, context) do
+    key = reference_key(name)
+
     refuse!(
       context,
       "takes an entity, which is a to-one or a path ending in one - an id goes under " <>
-        "#{reference_key(name)}:"
+        "#{key}:#{ambiguous_key_hint(key, member, context)}"
     )
   end
 
-  defp resolve_created(:reference, {:name, path} = term, {name, target, _opts}, expected, context) do
+  defp resolve_created(:reference, {:name, path} = term, member, expected, context) do
+    {name, target, _opts} = member
+
     case path_to_one!(path, context) do
       nil ->
         resolve_term(term, expected, context)
 
       {owner, ^target} ->
+        hint = ambiguous_key_hint(name, member, context) || " - write #{spell_pair(name, path)}"
+
         refuse!(
           context,
-          "reads #{inspect(List.last(path))} of #{inspect(owner)}, an entity, where an id goes - " <>
-            "write #{spell_pair(name, path)}"
+          "reads #{inspect(List.last(path))} of #{inspect(owner)}, an entity, where an id goes" <>
+            hint
         )
 
       to_one ->
@@ -717,7 +740,8 @@ defmodule Hologram.Migration.Value.Resolver do
   defp resolve_term({:create, pairs}, {:reference, target_type} = expected, context) do
     resolved =
       Enum.map(pairs, fn {key, term} ->
-        member_context = Map.put(context, :part, ", in #{key}: of its create,")
+        member_context =
+          Map.merge(context, %{created: target_type, part: ", in #{key}: of its create,"})
 
         {kind, member} =
           context.model.entities

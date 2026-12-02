@@ -1090,6 +1090,10 @@ defmodule Hologram.Migration.Value.ResolverTest do
     end
   end
 
+  test "reference_key/1" do
+    assert reference_key(:owner) == :owner_id
+  end
+
   describe "create_defaults!/4" do
     setup do
       model =
@@ -1145,10 +1149,16 @@ defmodule Hologram.Migration.Value.ResolverTest do
   end
 
   describe "resolve!/4, create" do
-    defp create_refusal(pairs, target_type) do
+    # What ends a refusal whose other key is ambiguous on the target.
+    @ambiguous_guide_id ", but guide_id: is both a relationship and a field of MyApp.Stop at " <>
+                          "this op - rename one of them in an op above the backfill"
+
+    defp create_refusal(pairs, target_type, model \\ @model) do
+      value = %Value{term: {:create, pairs}}
+
       error =
         assert_raise Hologram.CompileError, fn ->
-          resolved({:create, pairs}, relationship_target(target_type))
+          resolve!(value, model, MyApp.Trip, relationship_target(target_type))
         end
 
       prefix = "the backfill of :value on MyApp.Trip (line 9), in "
@@ -1307,6 +1317,38 @@ defmodule Hologram.Migration.Value.ResolverTest do
       assert create_refusal([guide_id: {:name, [:parent, :owner]}], MyApp.Stop) ==
                "guide_id: of its create, reads :owner of MyApp.Trip, an entity, where an id " <>
                  "goes - write guide: parent.owner"
+    end
+
+    test "doesn't show another key that is ambiguous for an id under a to-one's name" do
+      for {list_key, member} <- [
+            {:attributes, {:guide_id, :string, []}},
+            {:relationships, {:guide_id, MyApp.User, []}},
+            {:relationships, {:guide_id, [MyApp.User], []}}
+          ] do
+        model = update_in(@model.entities[MyApp.Stop][list_key], &[member | &1])
+
+        assert create_refusal([guide: {:name, [:owner_id]}], MyApp.Stop, model) ==
+                 "guide: of its create, reads :owner_id of MyApp.Trip, an id, where an entity " <>
+                   "goes" <> @ambiguous_guide_id
+      end
+    end
+
+    test "tells that the other key is ambiguous for any value but a path under a to-one's name" do
+      model =
+        update_in(@model.entities[MyApp.Stop].relationships, &[{:guide_id, MyApp.User, []} | &1])
+
+      assert create_refusal([guide: {:value, @id}], MyApp.Stop, model) ==
+               "guide: of its create, takes an entity, which is a to-one or a path ending in " <>
+                 "one - an id goes under guide_id:" <> @ambiguous_guide_id
+    end
+
+    test "doesn't show another key that is ambiguous for an entity under a to-one's reference" do
+      model =
+        update_in(@model.entities[MyApp.Stop].relationships, &[{:guide_id, MyApp.User, []} | &1])
+
+      assert create_refusal([guide_id_id: {:name, [:owner]}], MyApp.Stop, model) ==
+               "guide_id_id: of its create, reads :owner of MyApp.Trip, an entity, where an id " <>
+                 "goes" <> @ambiguous_guide_id
     end
 
     test "refuses an entity of another type under either key, naming both types" do

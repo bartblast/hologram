@@ -288,17 +288,19 @@ defmodule Hologram.Migration.Value.Check do
         do: {name, bound}
   end
 
+  # The keys a create can be given, so none naming more than one thing.
   defp created_names(entry) do
-    attribute_names = for {name, _type, _opts} <- entry.attributes, do: Atom.to_string(name)
+    attribute_names = for {name, _type, _opts} <- entry.attributes, do: name
 
     to_one_names =
       for {name, type, _opts} <- entry.relationships,
           not is_list(type),
-          key <- ["#{name}", "#{name}_id"],
+          key <- [name, Resolver.reference_key(name)],
           do: key
 
     attribute_names
     |> Enum.concat(to_one_names)
+    |> Enum.reject(&match?({:ambiguous, _name}, Resolver.create_key(entry, &1)))
     |> Enum.sort()
     |> Enum.join(", ")
   end
