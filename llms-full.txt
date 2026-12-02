@@ -131,10 +131,6 @@ $ mix holo
 
 In the `dev` and `test` environments, Hologram does not start with a plain `mix phx.server` - set the `HOLOGRAM_START=1` environment variable to enable it (which is exactly what `mix holo` does). This keeps the Hologram compiler out of your workflow until you need it, so unrelated tasks and tests stay fast. Production builds always compile Hologram, so this applies only to dev and test.
 
-#### esbuild Download
-
-Hologram bundles the client-side JavaScript with esbuild. The first time Hologram compiles your app, it downloads the esbuild binary for your machine from `registry.npmjs.org` and verifies its checksum. Hologram keeps the binary in `_build`, with one copy per build environment, so later compiles don't need the network. Updating Hologram can download it again.
-
 #### Editor Support
 
 The official Hologram extension adds syntax highlighting for `.holo` templates and `~HOLO` sigils. Install it from the Visual Studio Marketplace (https://marketplace.visualstudio.com/items?itemName=bartblast.hologram) for VS Code, or the Open VSX Registry (https://open-vsx.org/extension/bartblast/hologram) for Cursor, VSCodium and other compatible editors.
