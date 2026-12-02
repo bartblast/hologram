@@ -277,7 +277,7 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - Add `use Hologram.JS` to any module that needs JS interop. **Not** Phoenix hooks or `phx-hook`.
 - Import JS modules: `js_import from: "decimal.js", as: :Decimal` (default export) or `js_import :multiply, from: "./helpers.mjs"` (named export).
 - Relative paths (`./`, `../`) resolve relative to the Elixir source file. Bare specifiers resolve as npm packages.
-- Add every npm package you import to `assets/package.json` and install it with `npm install --prefix assets`. Hologram doesn't install the app's npm packages. Node.js and npm are needed only for this, **never** add them to an app that imports no npm packages.
+- Add every npm package you import to `assets/package.json` and install it with `npm install --prefix assets`. Hologram doesn't install the app's npm packages. Nothing else in Hologram needs Node.js or npm, so **never** add them just for Hologram when the app imports no npm packages.
 - Call a function: `JS.call(:multiply, [4, 6])`. Call a method: `JS.call(:Math, :round, [3.7])`.
 - Instantiate a class: `JS.new(:Calculator, [10])`. Chain with `|>`: `:Calculator |> JS.new([10]) |> JS.call(:add, [5])`.
 - Get/set/delete properties: `JS.get(obj, :value)`, `JS.set(obj, :value, 20)`, `JS.delete(obj, :value)`. Inspect values: `JS.typeof(obj)`, `JS.instanceof(obj, :Class)`.
