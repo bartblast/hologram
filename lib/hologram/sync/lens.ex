@@ -203,17 +203,19 @@ defmodule Hologram.Sync.Lens do
   end
 
   @doc """
-  Returns whether some enum attribute has the given value under another name for the tab, or has had
-  it added since - so the value, met without the attribute it comes from, may not mean what it means
-  to the tab.
+  Returns whether some enum attribute has the given value under another name for the tab, has had it
+  added since, or has another value now that the tab calls by it - so the value, met without the
+  attribute it comes from, may not mean what it means to the tab.
   """
   @spec changed_enum_value?(t, atom) :: boolean
   def changed_enum_value?(lens, value) do
-    Enum.any?(lens.types, fn {_entity_type, entry} ->
-      Enum.any?(entry.enums, fn {_attribute, values} ->
-        Map.get(values, value, value) != value
-      end)
-    end)
+    names =
+      for {_entity_type, entry} <- lens.types,
+          {_attribute, values} <- entry.enums,
+          {current, old} when current != old <- values,
+          do: [current, old]
+
+    Enum.any?(names, &(value in &1))
   end
 
   @doc """

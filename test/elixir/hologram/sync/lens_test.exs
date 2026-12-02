@@ -534,7 +534,7 @@ defmodule Hologram.Sync.LensTest do
   defp label(module), do: Codec.encode_enum_value(module)
 
   describe "changed_enum_value?/2" do
-    test "tells a value renamed to or added since, whatever attribute has it" do
+    test "tells a value renamed to, renamed from or added since, whatever attribute has it" do
       lens =
         lens!([
           %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :open, to: :active},
@@ -543,7 +543,7 @@ defmodule Hologram.Sync.LensTest do
 
       assert changed_enum_value?(lens, :active)
       assert changed_enum_value?(lens, :bus)
-      refute changed_enum_value?(lens, :open)
+      assert changed_enum_value?(lens, :open)
       refute changed_enum_value?(lens, :draft)
     end
 

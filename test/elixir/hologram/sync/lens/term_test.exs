@@ -4,15 +4,21 @@ defmodule Hologram.Sync.Lens.TermTest do
 
   import Hologram.Sync.Lens.Term
 
+  alias Hologram.Auth.RoleGrant
   alias Hologram.Entity.Model
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Sync.Carry
   alias Hologram.Sync.Lens
   alias Hologram.Sync.Lens.TermTest.Label
+  alias Hologram.Sync.Lens.TermTest.Member
   alias Hologram.Sync.Lens.TermTest.Project
   alias Hologram.Sync.Lens.TermTest.Subtask
   alias Hologram.Sync.Lens.TermTest.Task
+  alias Hologram.Test.Fixtures.Entity.Module11
+  alias Hologram.Test.Fixtures.Entity.Module12
+  alias Hologram.Test.Fixtures.Entity.Module39
+  alias Hologram.Test.Fixtures.Role.Module1, as: GlobalRole
 
   defmodule Label do
     use Hologram.Entity
@@ -21,6 +27,18 @@ defmodule Hologram.Sync.Lens.TermTest do
     attribute :text, :string
 
     relationship :tasks, [Task], inverse: labels
+
+    allow :read
+  end
+
+  defmodule Member do
+    use Hologram.Entity
+
+    attribute :level, :enum, values: [:editor, :owner]
+
+    relationship :grants, [RoleGrant], inverse: user
+
+    derived :offered, :enum, [values: [:editor, :owner]], fn level -> level end
 
     allow :read
   end
@@ -87,6 +105,16 @@ defmodule Hologram.Sync.Lens.TermTest do
     {:ok, lens} = Lens.build(Model.empty(), ops)
 
     lens
+  end
+
+  # The entity types of the compiled model declaring the given role.
+  defp role_owners(role) do
+    Enum.filter(Model.entity_types(), &List.keymember?(&1.__roles__(), role, 0))
+  end
+
+  # Renames the given role on every entity type declaring it.
+  defp rename_role(from, to) do
+    for owner <- role_owners(to), do: %{op: :rename_role, entity: owner, from: from, to: to}
   end
 
   defp old!(query, ops) do
@@ -399,6 +427,7 @@ defmodule Hologram.Sync.Lens.TermTest do
       assert refused?(filter(Task, stage == :open), ops)
       assert refused?(filter(Task, stage in [nil, :open]), ops)
       assert refused?(filter(Project, any(task <- tasks, task.stage == :open)), ops)
+      assert refused?(filter(Task, stage == :open), Enum.take(ops, 1))
       refute refused?(filter(Task, stage == :open), [@rename_done])
       refute refused?(filter(Task, stage == nil), ops)
     end
@@ -445,6 +474,123 @@ defmodule Hologram.Sync.Lens.TermTest do
       assert refused?(include(Label, tasks), [
                %{op: :rename_relationship, entity: Label, from: :tasks, to: :entries}
              ])
+    end
+  end
+
+  describe "to_old/2 - role grants" do
+    test "names a renamed entity type, alone and in a list" do
+      ops = [%{op: :rename_entity, from: @card, to: Module39}]
+
+      assert old!(filter(RoleGrant, entity_type == Module39), ops).filter ==
+               [{:entity_type, :==, @card}]
+
+      assert %Query{filter: [{:entity_type, :in, values}]} =
+               old!(filter(RoleGrant, entity_type in [nil, Module11, Module39]), ops)
+
+      assert Enum.sort(values) == Enum.sort([nil, Module11, @card])
+    end
+
+    test "names a role every entity type declaring it has under one old name" do
+      ops = rename_role(:keeper, :maintainer)
+
+      assert old!(filter(RoleGrant, role == :maintainer), ops).filter == [{:role, :==, :keeper}]
+      assert old!(filter(RoleGrant, role != :maintainer), ops).filter == [{:role, :!=, :keeper}]
+    end
+
+    test "keeps a role no entity type has renamed" do
+      ops = rename_role(:keeper, :maintainer)
+
+      assert old!(filter(RoleGrant, role == :owner), ops).filter == [{:role, :==, :owner}]
+    end
+
+    test "names a renamed global role" do
+      ops = [%{op: :rename_role, from: MyApp.Roles.Admin, to: GlobalRole}]
+
+      assert old!(filter(RoleGrant, role == GlobalRole), ops).filter ==
+               [{:role, :==, MyApp.Roles.Admin}]
+    end
+
+    test "refuses a role with another old name on some entity type" do
+      ops = [%{op: :rename_role, entity: Module12, from: :boss, to: :owner}]
+
+      assert refused?(filter(RoleGrant, role == :owner), ops)
+      assert refused?(filter(RoleGrant, role in [:editor, :owner]), ops)
+      refute refused?(filter(RoleGrant, role == :editor), ops)
+    end
+
+    test "refuses a role an entity type has had added since, though others had it" do
+      for op <- [
+            %{op: :create_entity, entity: Module11},
+            %{op: :add_role, entity: Module11, name: :owner, opts: []}
+          ] do
+        assert refused?(filter(RoleGrant, role == :owner), [op])
+        refute refused?(filter(RoleGrant, role == :viewer), [op])
+      end
+    end
+
+    test "refuses a role whose old name some entity type has renamed to another" do
+      ops = [%{op: :rename_role, entity: Module12, from: :owner, to: :admin}]
+
+      assert refused?(filter(RoleGrant, role == :owner), ops)
+      refute refused?(filter(RoleGrant, role == :editor), ops)
+    end
+
+    test "refuses an entity type and a role new since" do
+      added =
+        for owner <- role_owners(:maintainer),
+            do: %{op: :add_role, entity: owner, name: :maintainer, opts: []}
+
+      assert refused?(filter(RoleGrant, entity_type == Module39), [
+               %{op: :create_entity, entity: Module39}
+             ])
+
+      assert refused?(filter(RoleGrant, role == :maintainer), added)
+
+      assert refused?(filter(RoleGrant, role == GlobalRole), [
+               %{op: :add_role, role: GlobalRole, opts: []}
+             ])
+    end
+
+    test "refuses a role compared with another field when the role has changed on some entity type" do
+      ops = [%{op: :rename_role, entity: Module12, from: :owner, to: :editor}]
+
+      for name <- [:level, :offered] do
+        term = %Query{
+          entity: Member,
+          filter: [{:any, {[:grants], [{{:outer, 1, name}, :==, {:attribute, :role}}]}}]
+        }
+
+        assert to_old(lens!(ops), term) == :error
+        assert to_old(lens!([]), term) == {:ok, term}
+      end
+    end
+
+    test "refuses a query ordered by a role a rename has moved among the others" do
+      moved = rename_role(:zookeeper, :maintainer)
+      in_place = rename_role(:keeper, :maintainer)
+
+      for query <- [sort(RoleGrant, role), filter(RoleGrant, role > :editor)] do
+        assert refused?(query, moved)
+        refute refused?(query, in_place)
+      end
+
+      refute refused?(filter(RoleGrant, role == :maintainer), moved)
+    end
+
+    test "refuses a query ordered by an entity type a rename has moved among the others" do
+      query = sort(RoleGrant, entity_type)
+
+      assert refused?(query, [%{op: :rename_entity, from: AAA, to: Module39}])
+
+      refute refused?(query, [
+               %{
+                 op: :rename_entity,
+                 from: Hologram.Test.Fixtures.Entity.Module39Old,
+                 to: Module39
+               }
+             ])
+
+      refute refused?(query, [%{op: :create_entity, entity: Module39}])
     end
   end
 end

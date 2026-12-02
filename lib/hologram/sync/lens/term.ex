@@ -8,12 +8,17 @@ defmodule Hologram.Sync.Lens.Term do
   # A name is resolved against the entity type of the row it's read on, so the walk carries the types
   # of the rows in scope, nearest first: the row the clauses are about, then each row above it.
 
+  alias Hologram.Auth.RoleGrant
+  alias Hologram.DB.Codec
   alias Hologram.Entity
   alias Hologram.Entity.Derived
+  alias Hologram.Entity.Model
   alias Hologram.Query
   alias Hologram.Sync.Lens
 
   @new Lens.new_since()
+
+  @order_operators [:<, :<=, :>, :>=]
 
   @quantifiers [:all, :any, :none]
 
@@ -25,9 +30,17 @@ defmodule Hologram.Sync.Lens.Term do
   An inverse of a relationship new since is new too, and so is a derived field or an inverse under a
   name the tab has for something renamed since. What a derived field is computed from isn't looked
   into: the tab computes it by its own code. It can pass on a value of any enum it reads though, so
-  comparing one with a value that some enum has under another name for the tab, or has had added
-  since, is refused too. So is comparing two enum fields when they don't share the tab's name of each
-  value, or when one of them is derived and some enum has had a value of theirs renamed or added.
+  comparing one with a value that some enum has under another name for the tab, has had added since,
+  or has renamed to another, is refused too. So is comparing two enum fields when they don't share
+  the tab's name of each value, or when one of them is derived and some enum has had a value of theirs
+  renamed or added.
+
+  A role grant's entity type and role are values the model supplies. A role takes its old name only
+  when every entity type and global role declaring it has it under that name for the tab, and nothing
+  else the tab calls by it has another name now. So a role renamed on one entity type alone is refused
+  when others share its name, and so is one that an entity type has had added since: a quantifier
+  over grants counts the new ones too. Both values are ordered by their names, so a query ordered by
+  one is refused once a rename has moved it among the others, or when a role's old name is refused.
 
   Known limits, where a query keeps its key and is answered with other rows than the tab means:
 
@@ -51,9 +64,24 @@ defmodule Hologram.Sync.Lens.Term do
     if Lens.old_name?(lens, entity_type, name), do: throw(:new_since), else: name
   end
 
+  # The values of a role grant's enums are in the order of their labels, so a rename can move one,
+  # and the tab then means another order. Any other enum is in the order it's declared in.
+  defp ensure_same_order(lens, {RoleGrant, name} = field) when name in [:entity_type, :role] do
+    old_labels =
+      for value <- enum_values(field),
+          old = old_enum_value(lens, RoleGrant, name, value),
+          old != @new,
+          do: Codec.encode_enum_value(old)
+
+    if old_labels != Enum.sort(old_labels), do: throw(:new_since)
+  end
+
+  defp ensure_same_order(_lens, _field), do: :ok
+
   # Two enum fields compare by the names of their values, so the tab means the same comparison only
   # when each value has one old name on both sides. What a derived field passes on can come from any
-  # enum, so with one on either side no enum may have changed a value.
+  # enum, so with one on either side no enum may have changed a value. A derived field's own values
+  # keep their names here, so a role compared with one has to have kept its name too.
   defp ensure_same_values(lens, {entity_type, name} = field, {other_type, other_name}) do
     derived? = Derived.declared?(entity_type, name) or Derived.declared?(other_type, other_name)
 
@@ -61,12 +89,9 @@ defmodule Hologram.Sync.Lens.Term do
       field
       |> enum_values()
       |> Enum.all?(fn value ->
-        if derived? do
-          not Lens.changed_enum_value?(lens, value)
-        else
-          Lens.old_enum_value(lens, entity_type, name, value) ==
-            Lens.old_enum_value(lens, other_type, other_name, value)
-        end
+        old_enum_value(lens, entity_type, name, value) ==
+          old_enum_value(lens, other_type, other_name, value) and
+          not (derived? and Lens.changed_enum_value?(lens, value))
       end)
 
     if not same?, do: throw(:new_since)
@@ -113,10 +138,25 @@ defmodule Hologram.Sync.Lens.Term do
   end
 
   defp old_clause(lens, {name, operator, operand}, scope) do
+    if operator in @order_operators do
+      for compared <- [name | operand_names(operand)] do
+        ensure_same_order(lens, field_read(compared, scope))
+      end
+    end
+
     {old_name(lens, name, scope), operator, old_operand(lens, name, operand, scope)}
   end
 
   defp old_clauses(lens, clauses, scope), do: Enum.map(clauses, &old_clause(lens, &1, scope))
+
+  # What the tab calls a value of an enum attribute, or the new-since marker.
+  defp old_enum_value(lens, RoleGrant, :entity_type, value), do: Lens.old_type(lens, value)
+
+  defp old_enum_value(lens, RoleGrant, :role, value), do: old_grant_role(lens, value)
+
+  defp old_enum_value(lens, entity_type, name, value) do
+    Lens.old_enum_value(lens, entity_type, name, value)
+  end
 
   # An attribute, a to-one's reference field or a derived field holding a value.
   defp old_field(lens, entity_type, name) do
@@ -129,6 +169,26 @@ defmodule Hologram.Sync.Lens.Term do
 
       true ->
         known(Lens.old_attribute(lens, entity_type, name))
+    end
+  end
+
+  # A grant's role is a bare name, which several entity types can declare and each rename on its own.
+  # The name means the same grants to the tab only when it pairs with one old name both ways.
+  defp old_grant_role(lens, role) do
+    roles = roles(lens)
+    old_names = for {^role, old} <- roles, do: old
+
+    case old_names do
+      [@new] ->
+        @new
+
+      [old] ->
+        shared? = Enum.any?(roles, fn {name, other} -> other == old and name != role end)
+
+        if shared?, do: throw(:new_since), else: old
+
+      _old_names_differ ->
+        throw(:new_since)
     end
   end
 
@@ -204,6 +264,8 @@ defmodule Hologram.Sync.Lens.Term do
 
   defp old_sort(lens, term) do
     Enum.map(term.sort, fn {name, direction} ->
+      ensure_same_order(lens, {term.entity, name})
+
       {old_field(lens, term.entity, name), direction}
     end)
   end
@@ -224,7 +286,7 @@ defmodule Hologram.Sync.Lens.Term do
   defp old_value(lens, entity_type, name, value) when is_atom(value) and value != nil do
     cond do
       not Derived.declared?(entity_type, name) ->
-        known(Lens.old_enum_value(lens, entity_type, name, value))
+        known(old_enum_value(lens, entity_type, name, value))
 
       Lens.changed_enum_value?(lens, value) ->
         throw(:new_since)
@@ -235,6 +297,10 @@ defmodule Hologram.Sync.Lens.Term do
   end
 
   defp old_value(_lens, _entity_type, _name, value), do: value
+
+  defp operand_names({:attribute, name}), do: [name]
+
+  defp operand_names(_value), do: []
 
   # The type of the row a name or a quantifier's source is read on, with the name as that row reads
   # it.
@@ -249,6 +315,19 @@ defmodule Hologram.Sync.Lens.Term do
     Enum.find_value(entity_type.__relationships__(), fn {relationship_name, type, _opts} ->
       if not is_list(type) and "#{relationship_name}_id" == field, do: relationship_name
     end)
+  end
+
+  # Every role the current model declares, on an entity type or globally, with the tab's name for it,
+  # each pair of names once.
+  defp roles(lens) do
+    entity_roles =
+      for entity_type <- Model.entity_types(), {name, _opts} <- entity_type.__roles__() do
+        {name, Lens.old_role(lens, entity_type, name)}
+      end
+
+    global_roles = Enum.map(Model.roles(), &{&1, Lens.old_global_role(lens, &1)})
+
+    Enum.uniq(entity_roles ++ global_roles)
   end
 
   defp with_name({:outer, levels, _name}, old_name), do: {:outer, levels, old_name}
