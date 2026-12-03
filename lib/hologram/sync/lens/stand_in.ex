@@ -100,6 +100,13 @@ defmodule Hologram.Sync.Lens.StandIn do
   end
 
   @doc """
+  Returns true if the given stand-in gives nil for every row, as it reads none of a row's fields.
+  One that runs a fn is taken as able to give another value.
+  """
+  @spec always_nil?(t) :: boolean
+  def always_nil?(stand_in), do: fixed_value(stand_in) == {:ok, nil}
+
+  @doc """
   Returns the stand-in giving what the given op says old clients get, or `:unservable` when the op
   says nothing or its value reads rows other than the one it's computed for. The models are the
   one right before the op and the one right after it.
@@ -112,6 +119,22 @@ defmodule Hologram.Sync.Lens.StandIn do
       :error -> :unservable
     end
   end
+
+  @doc """
+  Returns the labels of every enum the given stand-in reads or is of, each current to older as they
+  were at the point they were noted.
+  """
+  @spec labels(t) :: list(%{atom => Lens.old(atom)})
+  def labels({:labels, labels, inner}), do: [labels | labels(inner)]
+
+  def labels({:cast, _from_type, _to_type, inner}), do: labels(inner)
+
+  def labels({:when_nil, inner, other}), do: labels(inner) ++ labels(other)
+
+  def labels({:term, _resolved, reads, _origin}),
+    do: Enum.flat_map(reads, fn {_name, read} -> labels(read) end)
+
+  def labels(_leaf_or_constant), do: []
 
   @doc """
   Returns true if the given stand-in may have no value to give for a row of the model it was last
@@ -147,6 +170,18 @@ defmodule Hologram.Sync.Lens.StandIn do
   end
 
   def may_give_none?({:constant, _value}), do: false
+
+  @doc """
+  Returns true if the given stand-in has no value to give for any row, whatever the row holds: it
+  needs a constant the older model has no value for. A fn is taken as able to give one.
+  """
+  @spec never_gives?(t) :: boolean
+  def never_gives?(stand_in) do
+    fixed_value(stand_in) == :none or
+      stand_in
+      |> needed()
+      |> Enum.any?(&never_gives?/1)
+  end
 
   @doc """
   Returns true if the given stand-in can give nil for a row of the given entity type in the given
@@ -278,6 +313,14 @@ defmodule Hologram.Sync.Lens.StandIn do
     end
   end
 
+  # One the older model has keeps its label, since rows no longer hold it.
+  defp change(%{op: :delete_enum_value} = op, _models) do
+    {:relabel,
+     fn labels ->
+       if labels[op.value] == Lens.new_since(), do: Map.delete(labels, op.value), else: labels
+     end}
+  end
+
   defp change(%{op: :rename_enum_value} = op, _models) do
     {:relabel,
      fn labels ->
@@ -323,7 +366,7 @@ defmodule Hologram.Sync.Lens.StandIn do
   # The field of the given entity type the given op changes, as a leaf naming it as it is before the
   # op, or nil.
   defp changed_leaf(%{op: kind, entity: entity_type} = op, entity_type, _model)
-       when kind in [:add_enum_value, :rename_enum_value],
+       when kind in [:add_enum_value, :delete_enum_value, :rename_enum_value],
        do: {:field, op.attribute}
 
   defp changed_leaf(%{op: kind, entity: entity_type} = op, entity_type, _model)
@@ -392,6 +435,14 @@ defmodule Hologram.Sync.Lens.StandIn do
 
   defp fits?(_resolved, _value, _type), do: true
 
+  # What the given stand-in gives for every row, or `:varies` when it reads a field or runs a fn. No
+  # fn is run to find out: a lens is built once for many tabs, and one failure would count for all.
+  defp fixed_value(stand_in) do
+    if leaves(stand_in) == [] and not runs_function?(stand_in),
+      do: value(stand_in, %{}),
+      else: :varies
+  end
+
   defp leaves({kind, _name} = leaf) when kind in [:field, :reference], do: [leaf]
 
   defp leaves({:labels, _labels, inner}), do: leaves(inner)
@@ -408,6 +459,17 @@ defmodule Hologram.Sync.Lens.StandIn do
   defp member_leaf(:attribute, name), do: {:field, name}
 
   defp member_leaf(:relationship, name), do: {:reference, reference_field(name)}
+
+  # The stand-ins the given one has no value without.
+  defp needed({:labels, _labels, inner}), do: [inner]
+
+  defp needed({:cast, _from_type, _to_type, inner}), do: [inner]
+
+  defp needed({:when_nil, inner, _other}), do: [inner]
+
+  defp needed({:term, _resolved, reads, _origin}), do: Map.values(reads)
+
+  defp needed(_leaf_or_constant), do: []
 
   # Whether the given term can give nil, where the given function tells it of each field it names.
   defp nilable_term?({:function, _module, _function, _args, _type}, _nilable_field?), do: true
@@ -443,9 +505,9 @@ defmodule Hologram.Sync.Lens.StandIn do
 
   # The labels right around a field are the field's own, so a later op on its enum goes into them.
   defp put_change({:labels, labels, leaf}, leaf, {:relabel, relabel}),
-    do: {:labels, relabel.(labels), leaf}
+    do: put_labels(relabel.(labels), leaf)
 
-  defp put_change(leaf, leaf, {:relabel, relabel}), do: {:labels, relabel.(%{}), leaf}
+  defp put_change(leaf, leaf, {:relabel, relabel}), do: put_labels(relabel.(%{}), leaf)
 
   # Both are cast back, so that the cast of the field stays right around it, where a later type
   # change looks for it. A nil casts to itself, so it gives what casting the whole would.
@@ -490,6 +552,10 @@ defmodule Hologram.Sync.Lens.StandIn do
   end
 
   defp put_change({:constant, _value} = constant, _leaf, _change), do: constant
+
+  defp put_labels(labels, leaf) when labels == %{}, do: leaf
+
+  defp put_labels(labels, leaf), do: {:labels, labels, leaf}
 
   # An attribute's name goes first where a to-one's reference has the same one, as it does where the
   # resolver reads it.
@@ -551,6 +617,21 @@ defmodule Hologram.Sync.Lens.StandIn do
   defp rewrite_leaf(_stand_in, _leaf, :unservable), do: :unservable
 
   defp rewrite_leaf(stand_in, leaf, change), do: {:ok, put_change(stand_in, leaf, change)}
+
+  defp runs_function?({:labels, _labels, inner}), do: runs_function?(inner)
+
+  defp runs_function?({:cast, _from_type, _to_type, inner}), do: runs_function?(inner)
+
+  defp runs_function?({:when_nil, inner, other}),
+    do: runs_function?(inner) or runs_function?(other)
+
+  defp runs_function?({:term, {:function, _module, _function, _args, _type}, _reads, _origin}),
+    do: true
+
+  defp runs_function?({:term, _resolved, reads, _origin}),
+    do: Enum.any?(reads, fn {_name, read} -> runs_function?(read) end)
+
+  defp runs_function?(_leaf_or_constant), do: false
 
   # The fields of the row itself the given term names, of one that reads no other row.
   defp term_fields({:function, _module, _function, args, _type}), do: args

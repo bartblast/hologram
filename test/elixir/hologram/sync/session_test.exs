@@ -21,6 +21,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.DB.QueryCache
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Migration.Value
   alias Hologram.MisuseError
   alias Hologram.Mutation.Record
   alias Hologram.Policy
@@ -30,6 +31,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Realtime.SSE
   alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Carry
+  alias Hologram.Sync.Catchup
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Dispatcher
   alias Hologram.Sync.Fill
@@ -5489,6 +5491,93 @@ defmodule Hologram.Sync.SessionTest do
       for key <- [:"$given", :b, :c], do: refute(is_map_key(data, key))
     end
 
+    # The tab's Module2 had `heading`, which `c` replaced, and `tags`, deleted with nothing in its
+    # place.
+    defp deleting_lens do
+      entry = %{
+        attributes: [{:a, :boolean, [default: false]}, {:heading, :string, []}],
+        relationships: [{:tags, [Module39], []}],
+        roles: [],
+        uniques: []
+      }
+
+      model = %{Model.empty() | entities: %{Module2 => entry}}
+
+      ops = [
+        %{
+          op: :add_attribute,
+          entity: Module2,
+          line: 3,
+          name: :c,
+          opts: [backfill: %Value{term: {:name, [:heading]}}],
+          type: :string
+        },
+        %{
+          op: :delete_attribute,
+          entity: Module2,
+          line: 4,
+          name: :heading,
+          opts: [old_clients_get: %Value{term: {:name, [:c]}}]
+        },
+        %{
+          op: :delete_relationship,
+          entity: Module2,
+          line: 5,
+          name: :tags,
+          opts: [old_clients_get: []]
+        }
+      ]
+
+      {:ok, lens} = Lens.build(model, ops)
+
+      %{Lens.resolve(lens, [Module2, Module39]) | model_hash: Model.hash()}
+    end
+
+    test "fills and patches with what the migrations say for the members they deleted" do
+      task = create("before")
+
+      start_session!(lens: deleting_lens(), synced_types: [Module2])
+
+      assert [%{data: data, op: :put_entity}] = await_fill()
+      assert %{heading: "before", tags: []} = data
+      refute is_map_key(data, :c)
+
+      route_update(task, c: "after")
+
+      assert_receive {:sync_deltas, _cursor, [%{data: data, op: :patch_entity}], nil, _final_seq}
+      assert data.heading == "after"
+      refute is_map_key(data, :c)
+    end
+
+    # The place a tab was given before the deploy names the model it was filled under, so the rows it
+    # holds, sent before their members were deleted, are all sent again.
+    test "fills a client returning after a model change again, with the values computed for it" do
+      task = create("first")
+
+      before_deploy = Cursor.types_hash([Module2], [], true, "the hash before the deploy")
+      types_hash = Cursor.types_hash([Module2], [], true, Model.hash())
+      place = at_seq(100)
+      cursor = Cursor.encode(place, @log_id, @policy_hash, before_deploy, 0)
+
+      assert Catchup.check(cursor, @policy_hash, types_hash, 0) == {:full_resync, :synced_types}
+
+      returning =
+        start_session!(
+          lens: deleting_lens(),
+          read_gap: fn -> Catchup.gap(cursor, nil, @policy_hash, types_hash, 0) end,
+          synced_types: [Module2],
+          types_hash: types_hash
+        )
+
+      assert_receive {:sync_refill, ^returning, :synced_types}, 1_000
+      send(returning, :sync_stop)
+
+      start_session!(lens: deleting_lens(), synced_types: [Module2], types_hash: types_hash)
+
+      assert [%{data: %{heading: "first"}, id: id, op: :put_entity}] = await_fill()
+      assert id == task.id
+    end
+
     test "patches a row with the values computed from what changed" do
       task = create_ranked("before", 3)
       lens = giving_lens(%{heading: heading(), rank: rank()})
@@ -6315,6 +6404,49 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_query, {:refused, ^key, :stale}}, 1_000
       refute_received {:read_query, _read_term}
       assert :sys.get_state(session).queries == %{}
+    end
+
+    # The tab's `title` was deleted and another added in its place, so the tab reads its own one by
+    # the name.
+    test "refuses a query naming a member added in a deleted one's place" do
+      entry = %{
+        attributes: [{:title, :string, []}],
+        relationships: [],
+        roles: [],
+        uniques: []
+      }
+
+      model = %{Model.empty() | entities: %{LazyOrder => entry}}
+
+      ops = [
+        %{
+          op: :delete_attribute,
+          entity: LazyOrder,
+          line: 3,
+          name: :title,
+          opts: [old_clients_get: "none"]
+        },
+        %{op: :add_attribute, entity: LazyOrder, name: :title, type: :string, opts: []}
+      ]
+
+      key = old_key(entity: LazyOrder, filter: [{:title, :==, "a"}])
+
+      start = fn ops ->
+        {:ok, lens} = Lens.build(model, ops)
+        resolved = %{Lens.resolve(lens, [LazyOrder]) | model_hash: Model.hash()}
+
+        start_lazy_session!(lens: resolved, read_query: spied_read(), synced_types: [LazyOrder])
+      end
+
+      # A tab whose `title` is the current one.
+      ask_old(start.([]), key, "titled", ["a"])
+      assert_receive {:read_query, _read_term}, 1_000
+      flush_messages()
+
+      ask_old(start.(ops), key, "titled", ["a"])
+
+      assert_receive {:sync_query, {:refused, ^key, :stale}}, 1_000
+      refute_received {:read_query, _read_term}
     end
 
     test "refuses a key in the current names" do

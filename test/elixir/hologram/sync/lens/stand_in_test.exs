@@ -17,6 +17,13 @@ defmodule Hologram.Sync.Lens.StandInTest do
     @spec fail(any) :: no_return
     def fail(_value), do: raise("boom")
 
+    @spec report(any) :: no_return
+    def report(value) do
+      send(self(), {:called, value})
+
+      raise "boom"
+    end
+
     @spec shout(any) :: String.t()
     def shout(nil), do: "NONE"
 
@@ -62,6 +69,16 @@ defmodule Hologram.Sync.Lens.StandInTest do
   defp function(function, args),
     do: %Value{args: args, term: {:function, Functions, function, args}}
 
+  # A fn reading a constant alone, as after a delete of the field it read.
+  defp constant_report do
+    model = model([{:name, :string, []}, {:title, :string, []}])
+
+    :title
+    |> delete(function(:report, [:name]))
+    |> option!(model)
+    |> after_ops!([delete(:name, "none")], model([{:name, :string, []}]))
+  end
+
   # The stand-in the first op gives, or the given one, rewritten by the ops in order.
   defp after_ops(stand_in, ops, model) do
     ops
@@ -91,6 +108,35 @@ defmodule Hologram.Sync.Lens.StandInTest do
   end
 
   defp status(values, opts \\ []), do: {:status, :enum, [{:values, values} | opts]}
+
+  describe "always_nil?/1" do
+    test "is true for what reads no field and comes out as nil" do
+      second = expression({:at, {:split, {:name, [:name]}, {:value, " - "}}, {:value, 1}})
+
+      split =
+        :title
+        |> delete(second)
+        |> option!(model([{:name, :string, []}, {:title, :string, []}]))
+
+      assert always_nil?({:constant, nil})
+      assert always_nil?({:labels, %{done: :closed}, {:constant, nil}})
+
+      assert split
+             |> after_ops!([delete(:name, "none")], model([{:name, :string, []}]))
+             |> always_nil?()
+    end
+
+    test "is false for another constant, one with no value and a field" do
+      refute always_nil?({:constant, "none"})
+      refute always_nil?({:labels, %{stuck: Lens.new_since()}, {:constant, :stuck}})
+      refute always_nil?({:field, :title})
+    end
+
+    test "is false for a fn, without calling it" do
+      refute always_nil?(constant_report())
+      refute_received {:called, _value}
+    end
+  end
 
   describe "cast_back/2" do
     test "tells the pairs whose values all cast back" do
@@ -227,6 +273,24 @@ defmodule Hologram.Sync.Lens.StandInTest do
     end
   end
 
+  describe "labels/1" do
+    test "gives the labels at every depth" do
+      inner = {:labels, %{done: :closed}, {:field, :state}}
+      other = {:labels, %{stuck: Lens.new_since()}, {:constant, :stuck}}
+      term = {:term, {:name, [:state], :string}, %{state: inner}, %{}}
+
+      assert labels({:labels, %{fin: :done}, term}) == [%{fin: :done}, %{done: :closed}]
+      assert labels({:when_nil, inner, other}) == [%{done: :closed}, %{stuck: :"$new"}]
+      assert labels({:cast, :integer, :string, inner}) == [%{done: :closed}]
+    end
+
+    test "gives none for a field and a constant" do
+      assert labels({:field, :state}) == []
+      assert labels({:reference, :owner_id}) == []
+      assert labels({:constant, :open}) == []
+    end
+  end
+
   describe "may_give_none?/1" do
     test "judges labels and casts around a constant by its value" do
       labels = %{stuck: Lens.new_since()}
@@ -270,6 +334,46 @@ defmodule Hologram.Sync.Lens.StandInTest do
       assert may_give_none?({:when_nil, none, {:constant, 1}})
       assert may_give_none?({:when_nil, {:field, :count}, none})
       assert may_give_none?({:term, {:name, [:count], :integer}, %{count: none}, %{}})
+    end
+  end
+
+  describe "never_gives?/1" do
+    setup do
+      [none: {:labels, %{stuck: Lens.new_since()}, {:constant, :stuck}}]
+    end
+
+    test "is true for a constant the older model has no value for", %{none: none} do
+      assert never_gives?(none)
+      assert never_gives?({:cast, :float, :integer, {:constant, 7.5}})
+    end
+
+    test "is true for what needs one, whatever else it reads", %{none: none} do
+      coalesce = {:coalesce, [{:name, [:state], :string}, {:name, [:title], :string}]}
+
+      assert never_gives?({:labels, %{}, none})
+      assert never_gives?({:cast, :integer, :string, none})
+      assert never_gives?({:when_nil, none, {:constant, :open}})
+      assert never_gives?({:term, coalesce, %{state: none, title: {:field, :title}}, %{}})
+    end
+
+    test "is false for a fn, without calling it" do
+      stand_in = constant_report()
+
+      refute never_gives?(stand_in)
+      refute never_gives?({:labels, %{}, stand_in})
+      refute never_gives?({:when_nil, stand_in, {:constant, "none"}})
+      refute_received {:called, _value}
+
+      capture_log(fn -> assert value(stand_in, %{}) == :none end)
+      assert_received {:called, "none"}
+    end
+
+    test "is false for what some row may have a value for", %{none: none} do
+      refute never_gives?({:constant, nil})
+      refute never_gives?({:field, :status})
+      refute never_gives?({:labels, %{stuck: :"$new"}, {:field, :status}})
+      refute never_gives?({:labels, %{stuck: :"$new"}, {:constant, :open}})
+      refute never_gives?({:when_nil, {:field, :status}, none})
     end
   end
 
@@ -598,6 +702,19 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
       assert after_ops({:field, :status}, ops, model) ==
                {:ok, {:labels, %{doing: :open, stuck: :"$new", todo: :open}, {:field, :status}}}
+    end
+
+    test "forgets a deleted enum value new since" do
+      model = model([status([:open])])
+      delete_stuck = op(:delete_enum_value, attribute: :status, value: :stuck)
+
+      assert after_ops({:field, :status}, [add_value(:stuck), delete_stuck], model) ==
+               {:ok, {:field, :status}}
+
+      ops = [rename_value(:open, :todo), add_value(:stuck), delete_stuck]
+
+      assert after_ops({:field, :status}, ops, model) ==
+               {:ok, {:labels, %{todo: :open}, {:field, :status}}}
     end
 
     test "maps a value added for one new since to no value" do

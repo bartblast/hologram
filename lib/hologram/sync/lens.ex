@@ -7,22 +7,24 @@ defmodule Hologram.Sync.Lens do
   # ops of every migration file after that point, walked forward in order, so a chain of several
   # deploys reads as one.
   #
-  # Only additions, renames and changes that leave a row's shape as it was can be served: an old
-  # tab is then sent the current rows under its own names, with what is new left out. Anything a
-  # tab's code could miss - a delete, a type change, an attribute turned server-only or optional,
-  # values moved to another entity type by a create backfill - makes the chain unservable, and the
-  # tab is told to reload as before.
+  # Additions, renames and changes that leave a row's shape as it was are served by the current rows
+  # under the tab's own names, with what is new left out. A deleted attribute or relationship is
+  # served when its op says what old clients get, and a delete of something added since needs
+  # nothing, since the tab never had it. Anything else a tab's code could miss - another delete, a
+  # type change, an attribute turned server-only or optional, values moved to another entity type by
+  # a create backfill - makes the chain unservable, and the tab is told to reload as before.
   #
   # The state is keyed by the names the model has at each step of the walk, and maps each to its
   # name at the tab's point, or a marker saying it is new since (see `new_since/0`). A name the
   # walk never touched is absent and means itself, so a chain renaming one attribute costs one
-  # entry, whatever the size of the model. The model term at the tab's point answers the two things
-  # the ops can't: whether an attribute turned server-only off was server-only for the tab, and
-  # which entity type the tab took as its user.
+  # entry, whatever the size of the model. The model term at the tab's point answers what the
+  # ops can't: whether an attribute was server-only for the tab, what the tab takes a deleted member
+  # to hold, and which entity type the tab took as its user.
   #
   # A member the tab has that no current one goes out as is given: a stand-in computes its value
   # from the current row (see `Hologram.Sync.Lens.StandIn`), and it's sent under the member's old
-  # name. A row a stand-in has no value for is kept from the tab. `build/2` makes none yet.
+  # name. A row a stand-in has no value for is kept from the tab. The op deleting the member makes
+  # the stand-in, and each op after it rewrites it, so it always reads fields of the current row.
 
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB.Codec
@@ -134,6 +136,8 @@ defmodule Hologram.Sync.Lens do
     :unique
   ]
 
+  @member_deletes [:delete_attribute, :delete_relationship]
+
   @relationship_keys_kept [:sort, :unique]
 
   @role_keys_kept [:extends, :granted_to]
@@ -142,23 +146,34 @@ defmodule Hologram.Sync.Lens do
   Returns the lens a tab built at a point of the migration history is served through, given the
   model term at that point (see `Hologram.Entity.Model.fold/3`) and the ops of every migration file
   after it, in order - or `:unservable` when one of them changes something the tab's code reads in
-  a way no renaming can give back.
+  a way that neither a renaming nor what the op says old clients get can give back.
 
-  No ops give the lens that changes nothing.
+  No ops give the lens that changes nothing. Ops deleting an attribute or a relationship have to be
+  ones the model term folds by, since what old clients get is read by the models around the op.
   """
   @spec build(%{atom => any}, list(map)) :: {:ok, t} | :unservable
   def build(old_model, ops) do
-    walked =
-      Enum.reduce_while(ops, {%__MODULE__{}, old_model.user_entity}, fn op, {lens, user_entity} ->
-        case step(op, lens, user_entity, old_model) do
-          {:unservable, _user_entity} -> {:halt, :unservable}
-          stepped -> {:cont, stepped}
-        end
-      end)
+    # Only what old clients get for a deleted member needs the models between the ops.
+    model = if Enum.any?(ops, &(&1.op in @member_deletes)), do: old_model
 
-    case walked do
+    start = {%__MODULE__{}, old_model.user_entity, model}
+
+    step_fun = fn op, {lens, user_entity, model} ->
+      next_model = model && Model.fold_op(model, op)
+      models = {model, next_model}
+
+      with %__MODULE__{} = rewritten <- rewrite_given(lens, op, models),
+           {%__MODULE__{} = stepped, next_user_entity} <-
+             step(op, rewritten, user_entity, old_model, models) do
+        {:cont, {stepped, next_user_entity, next_model}}
+      else
+        _unservable -> {:halt, :unservable}
+      end
+    end
+
+    case Enum.reduce_while(ops, start, step_fun) do
       :unservable -> :unservable
-      {lens, _user_entity} -> {:ok, lens}
+      {lens, _user_entity, _model} -> if keeps_all_rows?(lens), do: :unservable, else: {:ok, lens}
     end
   end
 
@@ -166,7 +181,7 @@ defmodule Hologram.Sync.Lens do
   Returns the lens a tab built against the data model of the given hash is served through,
   resolved for the current model's entity types, or `:error` when it can't be served through one:
   the hash names no point of the release's migration history, the release's files no longer say
-  what that point held, or a change since it can't be given back by renaming (see `build/2`).
+  what that point held, or a change since it can't be given back (see `build/2`).
 
   A hash standing for several points is served from the latest when they all agree (see
   `for_hash/3`). Once a history leading to the running model is read, it is kept for that model,
@@ -246,7 +261,7 @@ defmodule Hologram.Sync.Lens do
   def changed_enum_value?(lens, value) do
     names =
       for {_entity_type, entry} <- lens.types,
-          {_attribute, values} <- entry.enums,
+          values <- Map.values(entry.enums) ++ given_labels(entry),
           {current, old} when current != old <- values,
           do: [current, old]
 
@@ -739,6 +754,12 @@ defmodule Hologram.Sync.Lens do
     end
   end
 
+  # The labels of the enums deleted since that a given member is or is computed from, as they were
+  # when they were deleted, next to those of the current ones it reads.
+  defp given_labels(entry) do
+    Enum.flat_map(entry.given, fn {_name, given} -> StandIn.labels(given.stand_in) end)
+  end
+
   # A to-one travels as its reference field, and a to-many under its own name.
   defp given_key(name, %{kind: :relationship, type: type}) when not is_list(type),
     do: reference_key(name)
@@ -1073,15 +1094,26 @@ defmodule Hologram.Sync.Lens do
   # The walk keeps the user entity type under its name at each step, beside the lens: a file
   # renaming it can also designate it under its new name, which moves nothing (see
   # `Hologram.Migration.Diff`).
-  defp step(%{op: :rename_entity, from: from, to: to} = op, lens, user_entity, old_model) do
+  defp step(%{op: :rename_entity, from: from, to: to} = op, lens, user_entity, old_model, _models) do
     {apply_op(op, lens, old_model), if(user_entity == from, do: to, else: user_entity)}
   end
 
-  defp step(%{op: :designate_user_entity, entity: user_entity}, lens, user_entity, _old_model) do
+  defp step(
+         %{op: :designate_user_entity, entity: user_entity},
+         lens,
+         user_entity,
+         _old_model,
+         _models
+       ) do
     {lens, user_entity}
   end
 
-  defp step(op, lens, user_entity, old_model) do
+  defp step(%{op: kind} = op, lens, user_entity, old_model, models)
+       when kind in @member_deletes do
+    {delete_member(lens, op, old_model, models), user_entity}
+  end
+
+  defp step(op, lens, user_entity, old_model, _models) do
     {apply_op(op, lens, old_model), user_entity}
   end
 
@@ -1138,6 +1170,14 @@ defmodule Hologram.Sync.Lens do
     update_enum(lens, op.entity, op.attribute, &Map.put(&1, op.value, @new))
   end
 
+  # A value the tab has keeps its name, since rows no longer hold it. One added since is dropped, or
+  # the tab's reads would name a value the enum doesn't have (see `new_enum_values/2`).
+  defp apply_op(%{op: :delete_enum_value} = op, lens, _old_model) do
+    if get_in(type_entry(lens, op.entity).enums, [op.attribute, op.value]) == @new,
+      do: update_enum(lens, op.entity, op.attribute, &Map.delete(&1, op.value)),
+      else: lens
+  end
+
   defp apply_op(%{op: :rename_enum_value} = op, lens, _old_model) do
     update_enum(lens, op.entity, op.attribute, fn values ->
       {old, values} = Map.pop(values, op.from, op.from)
@@ -1152,6 +1192,23 @@ defmodule Hologram.Sync.Lens do
 
   defp apply_op(%{op: :add_role, role: role}, lens, _old_model) do
     %{lens | global_roles: Map.put(lens.global_roles, role, @new)}
+  end
+
+  # The tab never had a role added since, nor the grants of it the op deletes.
+  defp apply_op(%{op: :delete_role, entity: entity_type, name: name}, lens, _old_model) do
+    if old_role(lens, entity_type, name) == @new do
+      update_type(lens, entity_type, &drop_in(&1, :roles, name))
+    else
+      :unservable
+    end
+  end
+
+  defp apply_op(%{op: :delete_role, role: role}, lens, _old_model) do
+    if old_global_role(lens, role) == @new do
+      %{lens | global_roles: Map.delete(lens.global_roles, role)}
+    else
+      :unservable
+    end
   end
 
   defp apply_op(%{op: :rename_role, entity: entity_type, from: from, to: to}, lens, _old_model) do
@@ -1207,8 +1264,8 @@ defmodule Hologram.Sync.Lens do
     end
   end
 
-  # Every delete, a type change, a user designation that moves, arrives or leaves, the grants
-  # deleted with it, a draft op, and any op this doesn't know.
+  # A deleted entity type, a user designation that moves, arrives or leaves, the grants deleted with
+  # it, a draft op, and any op this doesn't know.
   defp apply_op(_op, _lens, _old_model), do: :unservable
 
   # A flag set to nil is the flag turned off, as the model term reads it.
@@ -1223,6 +1280,57 @@ defmodule Hologram.Sync.Lens do
   end
 
   defp attribute_change(_change, _server_only?), do: :unservable
+
+  # The tab goes without what it never had, and is given what the op says old clients get for a
+  # member it has. The option's value is in the enum's labels right before the op, so it's mapped to
+  # the tab's as a value of the enum was.
+  defp delete_member(lens, op, old_model, models) do
+    kind = if op.op == :delete_attribute, do: :attributes, else: :relationships
+    dropped = drop_member(lens, op.entity, kind, op.name)
+
+    with {old_name, type, opts} <- tab_member(lens, old_model, op.entity, kind, op.name),
+         {:ok, stand_in} <- StandIn.from_option(op, models) do
+      labels =
+        lens
+        |> type_entry(op.entity)
+        |> Map.fetch!(:enums)
+        |> Map.get(op.name, %{})
+        |> changed()
+
+      given = %{
+        kind: if(kind == :attributes, do: :attribute, else: :relationship),
+        opts: opts,
+        required?: not is_list(type) and opts[:optional] != true,
+        stand_in: if(labels == %{}, do: stand_in, else: {:labels, labels, stand_in}),
+        type: type
+      }
+
+      update_type(dropped, op.entity, &put_in(&1, [:given, old_name], given))
+    else
+      nil -> dropped
+      :unservable -> :unservable
+    end
+  end
+
+  defp drop_in(entry, kind, name), do: Map.update!(entry, kind, &Map.delete(&1, name))
+
+  # Everything the walk noted of the member goes, since another one can take its name.
+  defp drop_member(lens, entity_type, :attributes, name) do
+    reordered =
+      Map.replace_lazy(lens.reordered, entity_type, fn attributes ->
+        MapSet.delete(attributes, name)
+      end)
+
+    update_type(%{lens | reordered: reordered}, entity_type, fn entry ->
+      entry
+      |> drop_in(:attributes, name)
+      |> drop_in(:enums, name)
+    end)
+  end
+
+  defp drop_member(lens, entity_type, :relationships, name) do
+    update_type(lens, entity_type, &drop_in(&1, :relationships, name))
+  end
 
   # The current names of a type's members with the tab's. The values of an attribute new since are
   # left out, since the tab knows none of them.
@@ -1252,6 +1360,38 @@ defmodule Hologram.Sync.Lens do
     members = Map.fetch!(entry, kind)
 
     if entry.old == @new, do: @new, else: Map.get(members, name, name)
+  end
+
+  # What the tab is given for the members of the type the op is on, computed from its rows as the op
+  # leaves them.
+  defp rewrite_given(lens, %{entity: entity_type} = op, models)
+       when is_map_key(lens.types, entity_type) do
+    entry = Map.fetch!(lens.types, entity_type)
+
+    Enum.reduce_while(entry.given, lens, fn {name, given}, acc ->
+      case StandIn.rewrite(given.stand_in, op, entity_type, models) do
+        {:ok, stand_in} ->
+          rewritten = %{given | stand_in: stand_in}
+          {:cont, put_in(acc.types[entity_type].given[name], rewritten)}
+
+        :unservable ->
+          {:halt, :unservable}
+      end
+    end)
+  end
+
+  defp rewrite_given(lens, _op, _models), do: lens
+
+  # Whether a member has no value the tab can take for any row, as with a constant that is an enum
+  # value new since, or a nil where it requires a value. The tab would lose all rows of the type, so
+  # it's better off reloading.
+  defp keeps_all_rows?(lens) do
+    Enum.any?(lens.types, fn {_entity_type, entry} ->
+      Enum.any?(entry.given, fn {_name, given} ->
+        StandIn.never_gives?(given.stand_in) or
+          (given.required? and StandIn.always_nil?(given.stand_in))
+      end)
+    end)
   end
 
   # The enum attributes of the given type the walk changed values of, that the tab is sent: an
@@ -1326,6 +1466,25 @@ defmodule Hologram.Sync.Lens do
   defp rename_reordered_type({from, attributes}, from, to), do: {to, attributes}
 
   defp rename_reordered_type(entry, _from, _to), do: entry
+
+  # The member's definition in the tab's model, or nil for one the tab never had: added since, or
+  # server-only for it, as `server_only_for_tab?/4` says.
+  defp tab_member(lens, old_model, entity_type, kind, name) do
+    case old_member(lens, entity_type, kind, name) do
+      @new ->
+        nil
+
+      old_name ->
+        {_name, _type, opts} =
+          member =
+          old_model.entities
+          |> Map.fetch!(old_type(lens, entity_type))
+          |> Map.fetch!(kind)
+          |> List.keyfind!(old_name, 0)
+
+        if opts[:server_only] == true, do: nil, else: member
+    end
+  end
 
   defp type_entry(lens, entity_type) do
     Map.get(lens.types, entity_type, new_entry(entity_type))

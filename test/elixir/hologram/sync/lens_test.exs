@@ -10,6 +10,7 @@ defmodule Hologram.Sync.LensTest do
   alias Hologram.Migration.Value
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Lens
+  alias Hologram.Sync.Lens.StandIn
   alias Hologram.Test.Fixtures.Entity.Module21
   alias Hologram.Test.Fixtures.Entity.Module30
   alias Hologram.Test.Fixtures.Entity.Module34
@@ -23,11 +24,12 @@ defmodule Hologram.Sync.LensTest do
   @trip MyApp.Trip
   @journey MyApp.Journey
   @stop MyApp.Stop
+  @stop_id "02y1zRviSAYGVwSyzxs4pv"
   @admin MyApp.Roles.Admin
   @staff MyApp.Roles.Staff
 
-  # The model term at the tab's point. Only server-only attributes and the user entity type are
-  # read from it.
+  # The model term at the tab's point. A chain deleting no attribute or relationship reads only
+  # server-only attributes and the user entity type from it.
   @model %{Model.empty() | entities: %{}, roles: %{}, user_entity: nil}
 
   defp trip_entry(budget_opts) do
@@ -386,12 +388,9 @@ defmodule Hologram.Sync.LensTest do
              ]) == :unservable
     end
 
-    test "an op no renaming can give back makes the chain unservable" do
+    test "an op nothing can give back makes the chain unservable" do
       unservable = [
-        %{op: :delete_attribute, entity: @trip, name: :notes},
-        %{op: :delete_relationship, entity: @trip, name: :stops},
         %{op: :delete_entity, entity: @stop},
-        %{op: :delete_enum_value, entity: @trip, attribute: :status, value: :done},
         %{op: :delete_role, entity: @trip, name: :editor},
         %{op: :delete_role, role: @admin},
         %{op: :delete_role_grants, line: 3},
@@ -462,12 +461,12 @@ defmodule Hologram.Sync.LensTest do
         ]
       ]
 
-      for extract <- extracts do
-        assert build(@model, extract) == :unservable
+      for [%{op: kind} = op] = extract <- extracts do
+        stops = if kind == :modify_relationship, do: [{:stop, @stop, [optional: true]}], else: []
+        model = trip_model([{:street, :string, []}], stops)
 
-        deletes = [%{op: :delete_attribute, entity: @trip, name: :street}]
-
-        assert build(@model, extract ++ deletes) == :unservable
+        assert build(model, extract) == :unservable
+        assert build(model, [op, delete(:street, "none")]) == :unservable
       end
     end
 
@@ -491,11 +490,440 @@ defmodule Hologram.Sync.LensTest do
     test "an unservable op anywhere in the chain makes it unservable" do
       ops = [
         %{op: :add_attribute, entity: @trip, name: :notes, type: :string, opts: []},
-        %{op: :delete_attribute, entity: @trip, name: :legacy},
+        %{op: :delete_role, entity: @trip, name: :editor},
         %{op: :rename_entity, from: @trip, to: @journey}
       ]
 
       assert build(@model, ops) == :unservable
+    end
+  end
+
+  # The model term at the tab's point, with the given members on the trip.
+  defp trip_model(attributes, relationships \\ []) do
+    entry = %{attributes: attributes, relationships: relationships, roles: [], uniques: []}
+
+    %{@model | entities: %{@trip => entry, @stop => %{entry | attributes: [], relationships: []}}}
+  end
+
+  defp trip_op(kind, fields), do: Enum.into(fields, %{op: kind, entity: @trip, line: 3})
+
+  defp add(name, type, opts \\ []),
+    do: trip_op(:add_attribute, name: name, type: type, opts: opts)
+
+  defp delete(name), do: trip_op(:delete_attribute, name: name)
+
+  defp delete(name, value),
+    do: trip_op(:delete_attribute, name: name, opts: [old_clients_get: value])
+
+  defp delete_relationship(name), do: trip_op(:delete_relationship, name: name)
+
+  defp delete_relationship(name, value),
+    do: trip_op(:delete_relationship, name: name, opts: [old_clients_get: value])
+
+  defp rename(from, to), do: trip_op(:rename_attribute, from: from, to: to)
+
+  defp expression(term), do: %Value{term: term}
+
+  defp name(name), do: expression({:name, [name]})
+
+  # `title` as "area - name".
+  defp joined_title do
+    expression({:concat, [{:name, [:area]}, {:value, " - "}, {:name, [:name]}]})
+  end
+
+  # The part of `title` at the given position.
+  defp title_part(position) do
+    expression({:at, {:split, {:name, [:title]}, {:value, " - "}}, {:value, position}})
+  end
+
+  # What the tab gets for the trip's member of the given old name, computed from the given row.
+  defp given_value(lens, old_name, row) do
+    StandIn.value(lens.types[@trip].given[old_name].stand_in, row)
+  end
+
+  describe "build/2 - deletes" do
+    test "gives a deleted attribute what its op says, as the tab's model defines it" do
+      model = trip_model([{:rank, :integer, [min: 0]}, {:title, :string, []}])
+      lens = lens!([delete(:rank, 5)], model)
+
+      assert lens.types[@trip].given == %{
+               rank: %{
+                 kind: :attribute,
+                 opts: [min: 0],
+                 required?: true,
+                 stand_in: {:constant, 5},
+                 type: :integer
+               }
+             }
+
+      assert old_attribute(lens, @trip, :title) == :title
+    end
+
+    test "a delete that doesn't say what old clients get makes the chain unservable" do
+      model = trip_model([{:title, :string, []}], [{:owner, @stop, []}, {:stops, [@stop], []}])
+
+      for op <- [delete(:title), delete_relationship(:owner), delete_relationship(:stops)] do
+        assert build(model, [op]) == :unservable, inspect(op)
+      end
+    end
+
+    test "gives nil for an optional member" do
+      model =
+        trip_model([{:notes, :string, [optional: true]}], [{:owner, @stop, [optional: true]}])
+
+      lens = lens!([delete(:notes, nil), delete_relationship(:owner, nil)], model)
+
+      assert %{notes: notes, owner: owner} = lens.types[@trip].given
+      assert %{kind: :attribute, required?: false, stand_in: {:constant, nil}} = notes
+      assert %{kind: :relationship, required?: false, stand_in: {:constant, nil}} = owner
+    end
+
+    test "gives an attribute split in two the parts put together" do
+      ops = [
+        add(:area, :string, backfill: title_part(0)),
+        add(:name, :string, backfill: title_part(1)),
+        delete(:title, joined_title())
+      ]
+
+      lens = lens!(ops, trip_model([{:title, :string, []}]))
+
+      assert given_value(lens, :title, %{area: "Garage", name: "Paint"}) ==
+               {:ok, "Garage - Paint"}
+
+      assert old_attribute(lens, @trip, :area) == new_since()
+      assert old_attribute(lens, @trip, :name) == new_since()
+    end
+
+    test "gives two attributes merged into one its parts" do
+      ops = [
+        add(:title, :string, backfill: joined_title()),
+        delete(:area, title_part(0)),
+        delete(:name, title_part(1))
+      ]
+
+      lens = lens!(ops, trip_model([{:area, :string, []}, {:name, :string, []}]))
+      row = %{title: "Garage - Paint"}
+
+      assert given_value(lens, :area, row) == {:ok, "Garage"}
+      assert given_value(lens, :name, row) == {:ok, "Paint"}
+    end
+
+    test "follows what a given member is computed from through later files" do
+      ops = [
+        add(:area, :string, backfill: title_part(0)),
+        add(:name, :string, backfill: title_part(1)),
+        delete(:title, joined_title()),
+        rename(:name, :label),
+        add(:zone, :string, backfill: name(:area)),
+        delete(:area, name(:zone)),
+        %{op: :rename_entity, from: @trip, to: @journey},
+        %{rename(:zone, :region) | entity: @journey}
+      ]
+
+      lens = lens!(ops, trip_model([{:title, :string, []}]))
+
+      assert %{given: %{title: title} = given, old: @trip} = lens.types[@journey]
+      assert map_size(given) == 1
+
+      assert StandIn.value(title.stand_in, %{label: "Paint", region: "Garage"}) ==
+               {:ok, "Garage - Paint"}
+    end
+
+    test "a later delete taking what a given member is computed from makes the chain unservable" do
+      ops = [
+        add(:name, :string, backfill: name(:title)),
+        delete(:title, name(:name)),
+        delete(:name)
+      ]
+
+      assert build(trip_model([{:title, :string, []}]), ops) == :unservable
+    end
+
+    test "a given member computed from an attribute turned server-only makes the chain unservable" do
+      hide = trip_op(:modify_attribute, name: :name, changes: [server_only: true])
+      ops = [add(:name, :string, backfill: name(:title)), delete(:title, name(:name)), hide]
+
+      assert build(trip_model([{:title, :string, []}]), ops) == :unservable
+    end
+
+    test "gives a deleted to-one the reference its op says" do
+      ops = [
+        trip_op(:add_relationship, name: :lead, type: @stop, opts: [backfill: name(:owner_id)]),
+        delete_relationship(:owner, name(:lead_id)),
+        trip_op(:rename_relationship, from: :lead, to: :guide)
+      ]
+
+      lens = lens!(ops, trip_model([], [{:owner, @stop, []}]))
+
+      assert %{owner: owner} = lens.types[@trip].given
+      assert %{kind: :relationship, required?: true, type: @stop} = owner
+      assert StandIn.value(owner.stand_in, %{guide_id: @stop_id}) == {:ok, @stop_id}
+      assert StandIn.fields(owner.stand_in) == [:guide_id]
+      assert old_relationship(lens, @trip, :guide) == new_since()
+    end
+
+    test "gives a deleted to-many as an empty set" do
+      lens = lens!([delete_relationship(:stops, [])], trip_model([], [{:stops, [@stop], []}]))
+
+      assert lens.types[@trip].given == %{
+               stops: %{
+                 kind: :relationship,
+                 opts: [],
+                 required?: false,
+                 stand_in: {:constant, []},
+                 type: [@stop]
+               }
+             }
+    end
+
+    test "gives a member renamed before its delete under the tab's name" do
+      ops = [rename(:title, :name), delete(:name, "none")]
+      lens = lens!(ops, trip_model([{:title, :string, []}]))
+
+      assert Map.keys(lens.types[@trip].given) == [:title]
+    end
+
+    test "gives a deleted enum attribute in the tab's values" do
+      status = {:status, :enum, values: [:open, :closed]}
+
+      rename_value =
+        trip_op(:rename_enum_value, attribute: :status, from: :closed, to: :done)
+
+      add_value = trip_op(:add_enum_value, attribute: :status, value: :stuck, opts: [])
+
+      copy =
+        add(:state, :enum, backfill: name(:status), values: [:open, :done, :stuck])
+
+      ops = [rename_value, add_value, copy, delete(:status, name(:state))]
+      lens = lens!(ops, trip_model([status]))
+
+      assert lens.types[@trip].given.status.opts == [values: [:open, :closed]]
+      assert given_value(lens, :status, %{state: :open}) == {:ok, :open}
+      assert given_value(lens, :status, %{state: :done}) == {:ok, :closed}
+      assert given_value(lens, :status, %{state: :stuck}) == :none
+    end
+
+    test "a constant the tab has no value for makes the chain unservable" do
+      model = trip_model([{:status, :enum, values: [:open, :closed]}])
+      add_value = trip_op(:add_enum_value, attribute: :status, value: :stuck, opts: [])
+
+      assert build(model, [add_value, delete(:status, :stuck)]) == :unservable
+      assert {:ok, _lens} = build(model, [add_value, delete(:status, :open)])
+
+      copied = fn value ->
+        [
+          add(:state, :enum, backfill: name(:status), values: [:open, :closed]),
+          delete(:status, name(:state)),
+          %{add_value | attribute: :state},
+          delete(:state, value)
+        ]
+      end
+
+      assert build(model, copied.(:stuck)) == :unservable
+      assert {:ok, _lens} = build(model, copied.(:open))
+    end
+
+    test "a required member given nil for every row makes the chain unservable" do
+      add_notes = add(:notes, :string, backfill: name(:title), optional: true)
+      ops = [add_notes, delete(:title, name(:notes)), delete(:notes, nil)]
+
+      split = [
+        add(:name, :string, backfill: name(:title)),
+        delete(
+          :title,
+          expression({:at, {:split, {:name, [:name]}, {:value, " - "}}, {:value, 1}})
+        ),
+        delete(:name, "none")
+      ]
+
+      required = trip_model([{:title, :string, []}])
+      optional = trip_model([{:title, :string, [optional: true]}])
+
+      for chain <- [ops, split] do
+        assert build(required, chain) == :unservable
+        assert {:ok, _lens} = build(optional, chain)
+      end
+    end
+
+    test "a deleted enum value added since to what a given member is computed from isn't new" do
+      ops = [
+        add(:state, :enum, backfill: name(:status), values: [:open, :closed]),
+        delete(:status, name(:state)),
+        trip_op(:add_enum_value, attribute: :state, value: :stuck, opts: []),
+        trip_op(:delete_enum_value, attribute: :state, value: :stuck)
+      ]
+
+      lens = lens!(ops, trip_model([{:status, :enum, values: [:open, :closed]}]))
+
+      refute changed_enum_value?(lens, :stuck)
+      refute StandIn.may_give_none?(lens.types[@trip].given.status.stand_in)
+    end
+
+    # The values of `stage` keep their names for the tab beside the ones given from them.
+    test "keeps the renamed values of an enum a given member is computed from" do
+      stage = {:stage, :enum, values: [:open, :closed]}
+      status = {:status, :enum, values: [:open, :closed]}
+
+      rename_value = trip_op(:rename_enum_value, attribute: :stage, from: :closed, to: :done)
+
+      lens = lens!([delete(:status, name(:stage)), rename_value], trip_model([stage, status]))
+
+      assert given_value(lens, :status, %{stage: :done}) == {:ok, :closed}
+      assert old_enum_value(lens, @trip, :stage, :done) == :closed
+      assert changed_enum_value?(lens, :done)
+      assert changed_enum_value?(lens, :closed)
+    end
+
+    test "a member the tab never had is served whatever its delete says" do
+      add_stops = trip_op(:add_relationship, name: :stops, type: [@stop], opts: [])
+      add_owner = trip_op(:add_relationship, name: :owner, type: @stop, opts: [optional: true])
+
+      deletes = [
+        [add(:notes, :string), delete(:notes)],
+        [add(:notes, :string), delete(:notes, "none")],
+        [add(:notes, :string), rename(:notes, :remarks), delete(:remarks)],
+        [add_stops, delete_relationship(:stops)],
+        [add_owner, delete_relationship(:owner, nil)]
+      ]
+
+      for ops <- deletes do
+        lens = lens!(ops, trip_model([{:title, :string, []}]))
+
+        assert %{attributes: attributes, given: given, relationships: relationships} =
+                 lens.types[@trip]
+
+        assert {attributes, given, relationships} == {%{}, %{}, %{}}
+      end
+    end
+
+    test "a member of an entity type the tab never had is served" do
+      create = %{op: :create_entity, entity: @journey}
+
+      ops = [
+        create,
+        %{add(:notes, :string) | entity: @journey},
+        %{delete(:notes, "none") | entity: @journey}
+      ]
+
+      lens = lens!(ops, trip_model([]))
+
+      assert old_type(lens, @journey) == new_since()
+      assert lens.types[@journey].given == %{}
+    end
+
+    test "a member that was server-only for the tab is served whatever its delete says" do
+      model = trip_model([{:secret, :string, [server_only: true]}])
+      show = trip_op(:modify_attribute, name: :secret, changes: [server_only: false])
+
+      for ops <- [
+            [delete(:secret)],
+            [rename(:secret, :code), delete(:code)],
+            [show, delete(:secret)]
+          ] do
+        assert lens!(ops, model).types[@trip].given == %{}
+      end
+    end
+
+    test "gives a member of an entity type renamed before its delete" do
+      ops = [
+        %{op: :rename_entity, from: @trip, to: @journey},
+        %{delete(:title, "none") | entity: @journey}
+      ]
+
+      lens = lens!(ops, trip_model([{:title, :string, []}]))
+
+      assert %{given: %{title: %{stand_in: {:constant, "none"}}}, old: @trip} =
+               lens.types[@journey]
+    end
+
+    test "a relationship added under a deleted one's name is new" do
+      add_stops = trip_op(:add_relationship, name: :stops, type: [@journey], opts: [])
+      ops = [delete_relationship(:stops, []), add_stops]
+      tab_model = trip_model([], [{:stops, [@stop], []}])
+      lens = lens!(ops, put_in(tab_model.entities[@journey], tab_model.entities[@stop]))
+
+      assert old_relationship(lens, @trip, :stops) == new_since()
+      assert %{stops: %{stand_in: {:constant, []}, type: [@stop]}} = lens.types[@trip].given
+    end
+
+    test "a name used again after its delete is new, with the deleted one given under it" do
+      ops = [
+        add(:name, :string, backfill: name(:title)),
+        delete(:title, name(:name)),
+        add(:title, :integer, optional: true)
+      ]
+
+      lens = lens!(ops, trip_model([{:title, :string, []}]))
+
+      assert old_attribute(lens, @trip, :title) == new_since()
+      assert given_value(lens, :title, %{name: "Paint", title: 7}) == {:ok, "Paint"}
+    end
+
+    test "a member renamed to a deleted one's name keeps its old name" do
+      ops = [delete(:title, "none"), rename(:label, :title)]
+      lens = lens!(ops, trip_model([{:label, :string, []}, {:title, :string, []}]))
+
+      assert old_attribute(lens, @trip, :title) == :label
+      assert given_value(lens, :title, %{title: "Paint"}) == {:ok, "none"}
+    end
+
+    test "leaves nothing of a deleted enum attribute to another one of its name" do
+      status = {:status, :enum, values: [:open, :closed]}
+      label = {:label, :enum, values: [:open, :closed]}
+
+      ops = [
+        trip_op(:rename_enum_value, attribute: :status, from: :closed, to: :done),
+        trip_op(:reorder_enum_values, attribute: :status, values: [:done, :open]),
+        delete(:status, :open),
+        rename(:label, :status)
+      ]
+
+      lens = lens!(ops, trip_model([label, status]))
+
+      refute reordered?(lens, @trip, :status)
+      assert old_enum_value(lens, @trip, :status, :done) == :done
+    end
+
+    test "a deleted enum value leaves the names of the others" do
+      ops = [
+        trip_op(:rename_enum_value, attribute: :status, from: :closed, to: :done),
+        trip_op(:delete_enum_value, attribute: :status, value: :open)
+      ]
+
+      lens = lens!(ops)
+
+      assert old_enum_value(lens, @trip, :status, :done) == :closed
+      assert lens!([List.last(ops)]) == %Lens{}
+    end
+
+    test "a deleted enum value added since is no longer new" do
+      ops = [
+        %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []},
+        %{op: :delete_enum_value, entity: Module39, attribute: :kind, value: :staff}
+      ]
+
+      lens = lens!(ops)
+
+      assert new_enum_values(lens, Module39) == %{}
+      refute withholds?(lens, Module39)
+    end
+
+    test "a deleted role is served only when the tab never had it" do
+      added = [
+        %{op: :add_role, entity: @trip, name: :guide, opts: []},
+        %{op: :add_role, role: @admin, opts: []}
+      ]
+
+      deletes = [
+        %{op: :delete_role, entity: @trip, name: :guide},
+        %{op: :delete_role, role: @admin}
+      ]
+
+      lens = lens!(added ++ deletes)
+
+      assert lens.global_roles == %{}
+      assert lens.types[@trip].roles == %{}
+      for op <- deletes, do: assert(build(@model, [op]) == :unservable)
     end
   end
 
@@ -514,7 +942,7 @@ defmodule Hologram.Sync.LensTest do
   end
 
   # A lens giving the tab the given members of Module39, by their old names, and taking the current
-  # ones they come from as new since. `build/2` makes no such lens yet.
+  # ones they come from as new since, without the ops `build/2` would make it from.
   defp giving!(given, new_members, ops \\ []) do
     lens = lens!(ops)
     entry = Map.get(lens.types, Module39, %{enums: %{}, old: Module39, roles: %{}})
@@ -629,6 +1057,44 @@ defmodule Hologram.Sync.LensTest do
       assert changed_enum_value?(lens, :bus)
       assert changed_enum_value?(lens, :open)
       refute changed_enum_value?(lens, :draft)
+    end
+
+    test "tells a value an enum since deleted had renamed" do
+      model = trip_model([{:status, :enum, values: [:open, :closed]}])
+
+      lens =
+        lens!(
+          [
+            trip_op(:rename_enum_value, attribute: :status, from: :closed, to: :done),
+            delete(:status, :done)
+          ],
+          model
+        )
+
+      assert changed_enum_value?(lens, :closed)
+      assert changed_enum_value?(lens, :done)
+      refute changed_enum_value?(lens, :open)
+    end
+
+    test "tells a value renamed in an enum deleted after the one given from it" do
+      model = trip_model([{:status, :enum, values: [:open, :closed]}])
+
+      lens =
+        lens!(
+          [
+            add(:state, :enum, backfill: name(:status), values: [:open, :closed]),
+            delete(:status, name(:state)),
+            trip_op(:rename_enum_value, attribute: :state, from: :closed, to: :done),
+            add(:phase, :enum, backfill: name(:state), values: [:open, :done]),
+            delete(:state, name(:phase))
+          ],
+          model
+        )
+
+      assert given_value(lens, :status, %{phase: :done}) == {:ok, :closed}
+      assert changed_enum_value?(lens, :closed)
+      assert changed_enum_value?(lens, :done)
+      refute changed_enum_value?(lens, :open)
     end
 
     test "tells no value renamed and back" do
@@ -1842,8 +2308,6 @@ defmodule Hologram.Sync.LensTest do
       assert for_hash("h1", history(recorded, migrations), @entity_types) == :error
     end
 
-    # The attribute the second file deletes, the third adds again: the first and the third record
-    # one hash, but only the third is servable.
     # The second file reorders the values and the third puts them back, so the first and the third
     # record one hash, and only the first has reorders after it.
     test "serves a hash whose points differ only in the reorders after them" do
@@ -1885,6 +2349,8 @@ defmodule Hologram.Sync.LensTest do
       assert reordered?(reordered_lens, Module39, :status)
     end
 
+    # The attribute the second file deletes, the third adds again: the first and the third record
+    # one hash, but only the third is servable.
     test "serves nothing for a hash one of whose points is unservable" do
       readding = [
         %{
@@ -2040,7 +2506,39 @@ defmodule Hologram.Sync.LensTest do
       assert old_attribute(lens, Module39, :score) == :points
     end
 
-    test "serves nothing across a change renaming can't give back" do
+    test "serves a point before a delete saying what old clients get" do
+      %{migrations: migrations, recorded: recorded} = history()
+
+      ops = [
+        %{
+          op: :add_attribute,
+          entity: Module39,
+          name: :score,
+          type: :integer,
+          opts: [backfill: name(:points)]
+        },
+        %{
+          op: :delete_attribute,
+          entity: Module39,
+          name: :points,
+          line: 3,
+          opts: [old_clients_get: name(:score)]
+        }
+      ]
+
+      deleting = List.replace_at(migrations, 3, %{ops: ops, version: "20260104000000"})
+
+      assert {:ok, lens} = for_hash("h1", history(recorded, deleting), @entity_types)
+
+      row = member_row()
+      delta = Frame.put_entity(row, %{})
+
+      assert [%{data: data}] = sent(lens, delta, row)
+      assert %{"$revisions": %{points: 5}, points: 12} = data
+      refute is_map_key(data, :score)
+    end
+
+    test "serves nothing across a change no lens can give back" do
       %{migrations: migrations, recorded: recorded} = history()
 
       deleting =
