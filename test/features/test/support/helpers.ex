@@ -35,6 +35,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Entities.Inspection
   alias HologramFeatureTests.Entities.Item
   alias HologramFeatureTests.Entities.Jar
+  alias HologramFeatureTests.Entities.Journal
   alias HologramFeatureTests.Entities.Label
   alias HologramFeatureTests.Entities.Leg
   alias HologramFeatureTests.Entities.Lid
@@ -1982,6 +1983,7 @@ defmodule HologramFeatureTests.Helpers do
         Inspection,
         Item,
         Jar,
+        Journal,
         KillRun,
         Label,
         Leg,
