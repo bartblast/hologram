@@ -1249,6 +1249,27 @@ defmodule Hologram.DB.WriterTest do
       assert count_edges(source, target) == 1
     end
 
+    test "applies relationship ops recorded with an entity" do
+      source = DB.create!(Module16.new())
+
+      target =
+        %{token: "t"}
+        |> Module15.new()
+        |> DB.create!()
+
+      assert source
+             |> add_relationship(:secrets, target)
+             |> update() == :ok
+
+      assert count_edges(source, target) == 1
+
+      assert source
+             |> delete_relationship(:secrets, target)
+             |> update() == :ok
+
+      assert count_edges(source, target) == 0
+    end
+
     test "applies a recorded delete op" do
       source = DB.create!(Module16.new())
 
@@ -1958,6 +1979,25 @@ defmodule Hologram.DB.WriterTest do
       task = with_past_updated_at(create_changed_task())
 
       assert as_user(user, fn -> update(put_attribute(task, :mark, "ok")) end) == :ok
+    end
+
+    # The rule holds on an equal value, so it refuses a write judged by its own earlier moment.
+    test "judges a late write by the updated_at the row keeps" do
+      user = create_user("tracer@example.com")
+      task = create_changed_task()
+      stamp = DateTime.to_unix(task.updated_at, :millisecond) * 1024 - 3_600_000 * 1024
+
+      traced =
+        task
+        |> put_attribute(:trace, "x")
+        |> Map.update!(:__meta__, &%{&1 | stamp: stamp})
+
+      assert as_user(user, fn -> update(traced) end) == :ok
+
+      stored = EntityOperations.get(ChangedTask, task.id)
+
+      assert stored.trace == "x"
+      assert stored.updated_at == task.updated_at
     end
 
     test "leaves the timestamp a rule reads as stored when no value is admitted" do

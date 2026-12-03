@@ -1251,8 +1251,8 @@ defmodule Hologram.Entity.Model do
       raise Hologram.CompileError,
         message:
           "required to-one relationships added without a value for existing rows - " <>
-            "#{unfilled_names(relationships)} - declare backfill: <id> for a one-time value, " <>
-            "or optional: true to leave them empty"
+            "#{unfilled_names(relationships)} - declare backfill: <entity or id> for a " <>
+            "one-time value, or optional: true to leave them empty"
     end
   end
 

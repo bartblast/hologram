@@ -256,8 +256,43 @@ function disjunctionClause(alternatives, scope, hints) {
   };
 }
 
-// The entity type of a struct a stage was handed, or a raise in the server's words. What the
-// client can check is that the build carries the type, which is its whole notion of "is an entity".
+// The id of the entity an edge stage was handed, which is given as the entity or as its id. An id
+// doesn't tell the type of what it names, but an entity does, so one of another type is refused.
+// The build can leave the relationship's type out of the model, so a match doesn't ask for it there.
+function edgeTargetId(target, relationshipName, entityType, stage) {
+  if (Type.isBinary(target)) {
+    return target;
+  }
+
+  const givenType = Model.structTypeName(target);
+  const targetType =
+    Model.relationships(entityType)[relationshipName.value].type;
+
+  if (givenType === targetType) {
+    const id = field(target, "id");
+
+    if (Type.isNil(id)) {
+      Interpreter.raiseMisuseError(
+        `${stage} takes an entity with an id, got a ${givenType} without one`,
+      );
+    }
+
+    if (Type.isBinary(id)) {
+      return id;
+    }
+  } else if (isEntityStruct(target)) {
+    Interpreter.raiseMisuseError(
+      `${stage} takes a ${targetType} for ${Interpreter.inspect(relationshipName)} of ${entityType}, got a ${givenType}`,
+    );
+  }
+
+  Interpreter.raiseMisuseError(
+    `${stage} takes an entity or an id, got: ${Interpreter.inspect(target)}`,
+  );
+}
+
+// The entity type of the struct a stage changes, or a raise in the server's words. The stage needs
+// the fields the type declares, so here only a type the model has counts as an entity's.
 function entityTypeOf(entity, stage) {
   const type = Model.structTypeName(entity);
 
@@ -602,6 +637,23 @@ function isDerivedString(entityType, name) {
   const derived = Model.derivedField(declared.entityType, declared.name);
 
   return derived?.kind === "scalar" && derived.type === "string";
+}
+
+// Whether a value is an entity struct, of a type the model has or one the build left out of it,
+// which its metadata tells.
+function isEntityStruct(value) {
+  const type = Model.structTypeName(value);
+
+  if (type === null) {
+    return false;
+  }
+
+  const metadata = value.data[Type.encodeMapKey(Type.atom("__meta__"))]?.[1];
+
+  return (
+    Model.isEntityType(type) ||
+    (metadata !== undefined && isStruct(metadata, "Hologram.Entity.Metadata"))
+  );
 }
 
 // A hint the query macros left: a position, a depth, a name, a fix and the spellings - see the
@@ -1494,19 +1546,15 @@ function putIncluded(include, name, subTerm) {
   };
 }
 
-// The two edge stages share everything but the operation they record. The relationship's own
-// field is left alone: an edge is recorded, not applied, and what the field holds is whatever the
-// read put there.
-function putRelationshipOp(entity, relationshipName, targetId, op, stage) {
+// The two edge stages share everything but the operation they record. The op is recorded under the
+// target's id, so an entity and its id name one edge. The relationship's own field is left alone:
+// an edge is recorded, not applied, and what the field holds is whatever the read put there.
+function putRelationshipOp(entity, relationshipName, target, op, stage) {
   const entityType = entityTypeOf(entity, stage);
 
   validateEdgeRelationshipName(relationshipName, entityType, stage);
 
-  if (!Type.isBitstring(targetId)) {
-    Interpreter.raiseMisuseError(
-      `${stage} takes a target id string, got: ${Interpreter.inspect(targetId)}`,
-    );
-  }
+  const targetId = edgeTargetId(target, relationshipName, entityType, stage);
 
   const metadata = field(entity, "__meta__");
   const ops = Type.cloneMap(field(metadata, "relationship_ops"));
@@ -2241,11 +2289,11 @@ function withDeclaredOrder(subTerm, entityType, name) {
 // would otherwise come back in whatever order the rows happen to sit in. A count is order-blind,
 // and a to-one embeds a single entity, so neither takes one.
 const Elixir_Hologram_Query_Stage = {
-  "add_relationship/3": (entity, relationshipName, targetId) =>
+  "add_relationship/3": (entity, relationshipName, target) =>
     putRelationshipOp(
       entity,
       relationshipName,
-      targetId,
+      target,
       "add",
       "add_relationship",
     ),
@@ -2255,11 +2303,11 @@ const Elixir_Hologram_Query_Stage = {
   "decrement/3": (entity, name, amount) =>
     putDelta(entity, name, amount, -1, "decrement"),
 
-  "delete_relationship/3": (entity, relationshipName, targetId) =>
+  "delete_relationship/3": (entity, relationshipName, target) =>
     putRelationshipOp(
       entity,
       relationshipName,
-      targetId,
+      target,
       "delete",
       "delete_relationship",
     ),

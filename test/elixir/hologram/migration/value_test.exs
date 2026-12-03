@@ -132,7 +132,7 @@ defmodule Hologram.Migration.ValueTest do
     end
 
     defp create_op(opts) do
-      pairs = [resident: {:name, [:id]}, street: {:name, [:street]}]
+      pairs = [resident_id: {:name, [:id]}, street: {:name, [:street]}]
 
       %{
         op: :add_relationship,
@@ -961,7 +961,7 @@ defmodule Hologram.Migration.ValueTest do
     end
 
     test "passes a create term" do
-      value = %Value{term: {:create, [street: {:name, [:street]}, trip: {:name, [:id]}]}}
+      value = %Value{term: {:create, [street: {:name, [:street]}, trip_id: {:name, [:id]}]}}
       ops = [%{op: :add_relationship, opts: [backfill: value], line: 3}]
 
       assert Value.validate_ops!(ops, "app/migrations/20260813091522.ex") == :ok
@@ -1613,6 +1613,11 @@ defmodule Hologram.Migration.ValueTest do
     test "lowers a body that's only a path" do
       assert %Value{args: [:trip], term: {:name, [:trip, :currency]}} =
                fn_backfill("fn trip -> trip.currency end")
+    end
+
+    test "lowers query(...) around only a field to the field" do
+      assert %Value{args: [:creator], term: {:name, [:creator]}} =
+               fn_backfill("fn creator -> query(creator) end")
     end
 
     test "lowers query(...) to its inner expression" do

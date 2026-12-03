@@ -337,7 +337,7 @@ defmodule Hologram.Migration.RefusalTest do
       expected_msg =
         ~s(cannot add required column "author_id" to table "my_app_task" - ) <>
           "2 existing rows would have no value - " <>
-          "add backfill: <id or expression> to the op making it required, " <>
+          "add backfill: <entity or id> to the op making it required, " <>
           "keep the relationship optional: true, or clear the rows"
 
       assert_refused(scratch, create, first_model, refused, expected_msg)
@@ -531,7 +531,7 @@ defmodule Hologram.Migration.RefusalTest do
 
       expected_msg =
         "required to-one relationships added without a value for existing rows - " <>
-          ":author on MyApp.Task - declare backfill: <id> for a one-time value, or " <>
+          ":author on MyApp.Task - declare backfill: <entity or id> for a one-time value, or " <>
           "optional: true to leave them empty"
 
       route(scratch, fn ->

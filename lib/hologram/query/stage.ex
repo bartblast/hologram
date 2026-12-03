@@ -61,9 +61,9 @@ defmodule Hologram.Query.Stage do
            list(String.t())}
 
   @doc false
-  @spec add_relationship(Entity.t(), atom, Entity.id()) :: Entity.t()
-  def add_relationship(entity, relationship_name, target_id) do
-    put_relationship_op(entity, relationship_name, target_id, :add, "add_relationship")
+  @spec add_relationship(Entity.t(), atom, Entity.t() | Entity.id()) :: Entity.t()
+  def add_relationship(entity, relationship_name, target) do
+    put_relationship_op(entity, relationship_name, target, :add, "add_relationship")
   end
 
   # Returns the polarity of a quantifier's condition, given the quantifier's own: whether the
@@ -102,9 +102,9 @@ defmodule Hologram.Query.Stage do
   end
 
   @doc false
-  @spec delete_relationship(Entity.t(), atom, Entity.id()) :: Entity.t()
-  def delete_relationship(entity, relationship_name, target_id) do
-    put_relationship_op(entity, relationship_name, target_id, :delete, "delete_relationship")
+  @spec delete_relationship(Entity.t(), atom, Entity.t() | Entity.id()) :: Entity.t()
+  def delete_relationship(entity, relationship_name, target) do
+    put_relationship_op(entity, relationship_name, target, :delete, "delete_relationship")
   end
 
   # The data form a filter lowers to, and what filter(^predicates) passes as is: a list pairing
@@ -904,6 +904,39 @@ defmodule Hologram.Query.Stage do
     {:or, Enum.map(alternatives, &scoped_triples!(scope, &1, name_hints))}
   end
 
+  # The id of the entity an edge stage was handed, which is given as the entity or as its id. An id
+  # doesn't tell the type of what it names, but an entity does, so one of another type is refused.
+  defp edge_target_id!(target_id, _relationship_name, _entity_type, _stage)
+       when is_binary(target_id),
+       do: target_id
+
+  defp edge_target_id!(%{__struct__: given_type} = target, relationship_name, entity_type, stage) do
+    target_type = Entity.related_type(entity_type, relationship_name)
+
+    cond do
+      not Reflection.entity?(given_type) ->
+        raise_not_edge_target!(target, stage)
+
+      given_type != target_type ->
+        raise MisuseError,
+          message:
+            "#{stage} takes a #{inspect(target_type)} for #{inspect(relationship_name)} of #{inspect(entity_type)}, got a #{inspect(given_type)}"
+
+      target.id == nil ->
+        raise MisuseError,
+          message: "#{stage} takes an entity with an id, got a #{inspect(given_type)} without one"
+
+      is_binary(target.id) ->
+        target.id
+
+      true ->
+        raise_not_edge_target!(target, stage)
+    end
+  end
+
+  defp edge_target_id!(target, _relationship_name, _entity_type, stage),
+    do: raise_not_edge_target!(target, stage)
+
   # A stage on an entity struct: the struct's type, or a refusal naming the stage and printing what
   # it was handed - a query term passed where its rows belong prints as the term.
   defp entity_type!(%{__struct__: entity_type} = subject, stage) do
@@ -1558,16 +1591,14 @@ defmodule Hologram.Query.Stage do
     end
   end
 
-  # The two edge stages share everything but the operation they record.
-  defp put_relationship_op(entity, relationship_name, target_id, op, stage) do
+  # The two edge stages share everything but the operation they record. The op is recorded under the
+  # target's id, so an entity and its id name one edge.
+  defp put_relationship_op(entity, relationship_name, target, op, stage) do
     entity_type = entity_type!(entity, stage)
 
     validate_edge_relationship_name!(relationship_name, entity_type, stage)
 
-    if not is_binary(target_id) do
-      raise MisuseError,
-        message: "#{stage} takes a target id string, got: #{inspect(target_id)}"
-    end
+    target_id = edge_target_id!(target, relationship_name, entity_type, stage)
 
     %Metadata{relationship_ops: relationship_ops} = metadata = entity.__meta__
 
@@ -1602,6 +1633,11 @@ defmodule Hologram.Query.Stage do
   end
 
   defp quantifier_value?(_value), do: false
+
+  @spec raise_not_edge_target!(any, String.t()) :: no_return
+  defp raise_not_edge_target!(target, stage) do
+    raise MisuseError, message: "#{stage} takes an entity or an id, got: #{inspect(target)}"
+  end
 
   @spec raise_not_entity_struct!(any, String.t()) :: no_return
   defp raise_not_entity_struct!(subject, stage) do

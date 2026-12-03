@@ -690,10 +690,17 @@ export default class Overlay {
       return row;
     }
 
+    const writtenAt = Model.wireDateTime(Clock.wallClockMs(write.stamp));
+    const heldAt = row.updated_at ?? null;
+
+    // updated_at never goes back, as on the server: a later one the row holds stays.
     // server_updated_at stays as the base holds it: the server moves it when the write lands,
     // and its row says so.
     const updated = Object.assign({}, row, {
-      updated_at: Model.wireDateTime(Clock.wallClockMs(write.stamp)),
+      updated_at:
+        heldAt !== null && Model.compareTemporal(heldAt, writtenAt) > 0
+          ? heldAt
+          : writtenAt,
     });
 
     // Copied rather than shared: writing a revision into it otherwise reaches into the base's own

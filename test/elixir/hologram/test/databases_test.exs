@@ -1601,6 +1601,13 @@ defmodule Hologram.Test.DatabasesTest do
 
   describe "a sandbox whose store crashed" do
     test "has its owner end without a crash", %{run: run} do
+      # A killed store leaves its flags set, which has the next test look for an instance in a table that
+      # is gone. One that is stopped clears them.
+      on_exit(fn ->
+        {:ok, store} = Store.start_link()
+        GenServer.stop(store)
+      end)
+
       databases =
         start_supervised!(
           Supervisor.child_spec({Databases, max_cases: 1, run: run}, restart: :temporary)

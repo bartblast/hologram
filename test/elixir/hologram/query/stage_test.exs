@@ -89,6 +89,27 @@ defmodule Hologram.Query.StageTest do
              }
     end
 
+    test "records the id of an entity" do
+      entity = Module3.new()
+      target = Module2.new()
+
+      result = add_relationship(entity, :a, target)
+
+      assert result.__meta__ == %Metadata{relationship_ops: %{{:a, target.id} => :add}}
+    end
+
+    test "records one operation for an entity and its id" do
+      entity = Module3.new()
+      target = Module2.new()
+
+      result =
+        entity
+        |> delete_relationship(:a, target)
+        |> add_relationship(:a, target.id)
+
+      assert result.__meta__.relationship_ops == %{{:a, target.id} => :add}
+    end
+
     test "replaces a delete operation recorded for the same edge" do
       target_id = Entity.generate_id()
       entity = Module3.new()
@@ -187,9 +208,51 @@ defmodule Hologram.Query.StageTest do
       end
     end
 
-    test "raises when the target id is not a string" do
+    test "raises on an entity of another type" do
       entity = Module3.new()
-      expected_msg = "add_relationship takes a target id string, got: 123"
+
+      expected_msg =
+        "add_relationship takes a Hologram.Test.Fixtures.Entity.Module2 for :a of Hologram.Test.Fixtures.Entity.Module3, got a Hologram.Test.Fixtures.Entity.Module16"
+
+      assert_error MisuseError, expected_msg, fn ->
+        add_relationship(entity, :a, Module16.new())
+      end
+    end
+
+    test "raises on an entity without an id" do
+      entity = Module3.new()
+
+      expected_msg =
+        "add_relationship takes an entity with an id, got a Hologram.Test.Fixtures.Entity.Module2 without one"
+
+      assert_error MisuseError, expected_msg, fn ->
+        add_relationship(entity, :a, %Module2{})
+      end
+    end
+
+    test "raises on an entity whose id is not a string" do
+      entity = Module3.new()
+      target = %Module2{id: wrap_term(123)}
+
+      expected_msg = "add_relationship takes an entity or an id, got: #{inspect(target)}"
+
+      assert_error MisuseError, expected_msg, fn ->
+        add_relationship(entity, :a, target)
+      end
+    end
+
+    test "raises on a struct that is not an entity" do
+      entity = Module3.new()
+      expected_msg = "add_relationship takes an entity or an id, got: ~D[2026-01-02]"
+
+      assert_error MisuseError, expected_msg, fn ->
+        add_relationship(entity, :a, wrap_term(~D[2026-01-02]))
+      end
+    end
+
+    test "raises when the target is neither an entity nor an id" do
+      entity = Module3.new()
+      expected_msg = "add_relationship takes an entity or an id, got: 123"
 
       assert_error MisuseError, expected_msg, fn ->
         add_relationship(entity, :a, wrap_term(123))
@@ -352,6 +415,27 @@ defmodule Hologram.Query.StageTest do
       assert result.__meta__ == %Metadata{relationship_ops: %{{:a, target_id} => :delete}}
     end
 
+    test "records the id of an entity" do
+      entity = Module3.new()
+      target = Module2.new()
+
+      result = delete_relationship(entity, :a, target)
+
+      assert result.__meta__ == %Metadata{relationship_ops: %{{:a, target.id} => :delete}}
+    end
+
+    test "records one operation for an entity and its id" do
+      entity = Module3.new()
+      target = Module2.new()
+
+      result =
+        entity
+        |> add_relationship(:a, target)
+        |> delete_relationship(:a, target.id)
+
+      assert result.__meta__.relationship_ops == %{{:a, target.id} => :delete}
+    end
+
     test "replaces an add operation recorded for the same edge" do
       target_id = Entity.generate_id()
       entity = Module3.new()
@@ -406,9 +490,51 @@ defmodule Hologram.Query.StageTest do
       end
     end
 
-    test "raises when the target id is not a string" do
+    test "raises on an entity of another type" do
       entity = Module3.new()
-      expected_msg = "delete_relationship takes a target id string, got: 123"
+
+      expected_msg =
+        "delete_relationship takes a Hologram.Test.Fixtures.Entity.Module2 for :a of Hologram.Test.Fixtures.Entity.Module3, got a Hologram.Test.Fixtures.Entity.Module16"
+
+      assert_error MisuseError, expected_msg, fn ->
+        delete_relationship(entity, :a, Module16.new())
+      end
+    end
+
+    test "raises on an entity without an id" do
+      entity = Module3.new()
+
+      expected_msg =
+        "delete_relationship takes an entity with an id, got a Hologram.Test.Fixtures.Entity.Module2 without one"
+
+      assert_error MisuseError, expected_msg, fn ->
+        delete_relationship(entity, :a, %Module2{})
+      end
+    end
+
+    test "raises on an entity whose id is not a string" do
+      entity = Module3.new()
+      target = %Module2{id: wrap_term(123)}
+
+      expected_msg = "delete_relationship takes an entity or an id, got: #{inspect(target)}"
+
+      assert_error MisuseError, expected_msg, fn ->
+        delete_relationship(entity, :a, target)
+      end
+    end
+
+    test "raises on a struct that is not an entity" do
+      entity = Module3.new()
+      expected_msg = "delete_relationship takes an entity or an id, got: ~D[2026-01-02]"
+
+      assert_error MisuseError, expected_msg, fn ->
+        delete_relationship(entity, :a, wrap_term(~D[2026-01-02]))
+      end
+    end
+
+    test "raises when the target is neither an entity nor an id" do
+      entity = Module3.new()
+      expected_msg = "delete_relationship takes an entity or an id, got: 123"
 
       assert_error MisuseError, expected_msg, fn ->
         delete_relationship(entity, :a, wrap_term(123))

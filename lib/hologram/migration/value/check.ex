@@ -296,15 +296,53 @@ defmodule Hologram.Migration.Value.Check do
         do: {name, bound}
   end
 
+  # The keys a create can be given, so none naming more than one thing.
   defp created_names(entry) do
-    names =
-      for {name, type, _opts} <- entry.attributes ++ entry.relationships,
-          not is_list(type),
-          do: Atom.to_string(name)
+    attribute_names = for {name, _type, _opts} <- entry.attributes, do: name
 
-    names
+    to_one_names =
+      for {name, type, _opts} <- entry.relationships,
+          not is_list(type),
+          key <- [name, Resolver.reference_key(name)],
+          do: key
+
+    attribute_names
+    |> Enum.concat(to_one_names)
+    |> Enum.reject(&match?({:ambiguous, _name}, Resolver.create_key(entry, &1)))
     |> Enum.sort()
     |> Enum.join(", ")
+  end
+
+  # The declared name of the member the given key of a create gives.
+  defp created_name!(key, target, entry, op) do
+    case Resolver.create_key(entry, key) do
+      {_kind, {name, _type, _opts}} ->
+        name
+
+      {:ambiguous, name} ->
+        reference = if name != key, do: " the reference of #{name},"
+
+        refuse!(
+          op,
+          "gives #{Macro.inspect_atom(:key, key)} in its create,#{reference} which is both a " <>
+            "relationship and a field of #{inspect(target)} at this op - rename one of them in " <>
+            "an op above the backfill"
+        )
+
+      :to_many ->
+        refuse!(
+          op,
+          "gives #{Macro.inspect_atom(:key, key)} in its create, a to-many of " <>
+            "#{inspect(target)} - a create gives fields and to-ones"
+        )
+
+      :unknown ->
+        refuse!(
+          op,
+          "gives #{Macro.inspect_atom(:key, key)} in its create, which #{inspect(target)} " <>
+            "can't be given at this op - it takes: #{created_names(entry)}"
+        )
+    end
   end
 
   # An enum is asked about its values at the file's end too, since a generated file changes the
@@ -825,37 +863,10 @@ defmodule Hologram.Migration.Value.Check do
         )
 
       true ->
-        Enum.each(pairs, fn {name, _term} -> validate_created_member!(name, target, entry, op) end)
+        given = Enum.map(pairs, fn {key, _term} -> created_name!(key, target, entry, op) end)
 
-        validate_required_given!(pairs, target, entry, op)
-    end
-  end
-
-  defp validate_created_member!(name, target, entry, op) do
-    case {List.keyfind(entry.attributes, name, 0), List.keyfind(entry.relationships, name, 0)} do
-      {nil, {_name, [_related], _opts}} ->
-        refuse!(
-          op,
-          "gives #{name}: in its create, a to-many of #{inspect(target)} - a create gives fields " <>
-            "and to-ones"
-        )
-
-      {nil, nil} ->
-        refuse!(
-          op,
-          "gives #{name}: in its create, which #{inspect(target)} can't be given at this op - " <>
-            "it takes: #{created_names(entry)}"
-        )
-
-      {{_name, _type, _opts}, {_rel_name, _rel_type, _rel_opts}} ->
-        refuse!(
-          op,
-          "gives #{name}: in its create, which is both a relationship and a field of " <>
-            "#{inspect(target)} at this op - rename one of them in an op above the backfill"
-        )
-
-      _one_member ->
-        :ok
+        validate_given_once!(given, target, op)
+        validate_required_given!(given, target, entry, op)
     end
   end
 
@@ -887,6 +898,24 @@ defmodule Hologram.Migration.Value.Check do
   end
 
   defp validate_default!(_op, _next_model, _bounds), do: :ok
+
+  # A create repeats no key, so only a to-one, under its name and its reference, can be given twice.
+  defp validate_given_once!(given, target, op) do
+    case given -- Enum.uniq(given) do
+      [] ->
+        :ok
+
+      [name | _rest] ->
+        reference_key = Resolver.reference_key(name)
+
+        refuse!(
+          op,
+          "gives #{Macro.inspect_atom(:key, name)} and " <>
+            "#{Macro.inspect_atom(:key, reference_key)} in its create, which are one to-one of " <>
+            "#{inspect(target)} - give one of them"
+        )
+    end
+  end
 
   defp validate_none!([], _op, _deleted), do: :ok
 
@@ -989,15 +1018,15 @@ defmodule Hologram.Migration.Value.Check do
 
   defp validate_present!(_backfill, _op), do: :ok
 
-  defp validate_required_given!(pairs, target, entry, op) do
+  defp validate_required_given!(given, target, entry, op) do
     missing =
       for {members, defaults?} <- [{entry.attributes, true}, {entry.relationships, false}],
           {name, type, opts} <- members,
           not is_list(type),
           opts[:optional] != true,
           not (defaults? and not is_nil(opts[:default])),
-          not Keyword.has_key?(pairs, name),
-          do: "#{name}:"
+          name not in given,
+          do: Macro.inspect_atom(:key, name)
 
     if missing != [] do
       names =

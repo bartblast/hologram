@@ -918,6 +918,22 @@ defmodule Hologram.Mutation.TranslationTest do
     assert created["data"] == %{"phase" => "draft", "title" => "draft!"}
   end
 
+  test "fills an old create's to-one added since with the entity of another" do
+    add_owner = %{
+      op: :add_relationship,
+      entity: Task,
+      line: 1,
+      name: :owner,
+      type: Label,
+      opts: [backfill: computed({:name, [:board]})]
+    }
+
+    assert {:ok, %{"writes" => [created]}, _info} =
+             translate(batch([create(%{"board_id" => "7"})]), steps([add_owner]))
+
+    assert created["data"] == %{"board_id" => "7", "owner_id" => "7"}
+  end
+
   test "fills an old create with what an Elixir fn backfill returns" do
     ops = [add(:title, :string, backfill: computed({:function, String, :upcase, [:stage]}))]
 
