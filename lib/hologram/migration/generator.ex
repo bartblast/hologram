@@ -1086,7 +1086,8 @@ defmodule Hologram.Migration.Generator do
     moved_entries =
       for {name, values} <- members, value <- values, is_tuple(value) do
         {"#{inspect(name)}, old_clients_get: #{old_value(kind, value)}",
-         "and read it where its values move, once the line moving them is above"}
+         "and read it where its values move, once the line moving them is above, with the rows " <>
+           "that have none there hidden from them if it was required"}
       end
 
     values = Enum.flat_map(members, &elem(&1, 1))
@@ -1126,7 +1127,8 @@ defmodule Hologram.Migration.Generator do
   defp old_value_outcome(_kind, []), do: "and see none, and what they add to it is left out"
 
   defp old_value_outcome(_kind, _moved) do
-    "and read it where a line above moves its values, when you write that line"
+    "and read it where a line above moves its values, when you write that line, with the rows " <>
+      "that have none there hidden from them if it was required"
   end
 
   defp plural_verb([_one]), do: "is"

@@ -3761,7 +3761,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
         # RESOLVE: :title disappeared from MyApp.Task, and tabs opened before the deploy still run code that reads it.
         # Write the op with one of these, then delete the resolve! line. API:
-        #   delete_attribute :title, old_clients_get: page.title  - those tabs keep working and read it where a line above moves its values, when you write that line
+        #   delete_attribute :title, old_clients_get: page.title  - those tabs keep working and read it where a line above moves its values, when you write that line, with the rows that have none there hidden from them if it was required
         #   delete_attribute :title, old_clients_get: <value or expression>  - those tabs keep working and get this, a constant or an expression over the row's other fields, those added above this line included
         #   delete_attribute :title  - those tabs ask the user to reload
         resolve! :delete, attribute: :title
@@ -3808,7 +3808,7 @@ defmodule Hologram.Migration.GeneratorTest do
         # Write the ops that express what happened, then delete the resolve! line. API:
         #   rename_attribute :old, :new             - the column is renamed, its data kept
         #   delete_attribute :name                  - the column and its data are dropped
-        #   delete_attribute :city, old_clients_get: address.city  - the same, but tabs opened before the deploy keep working and read it where its values move, once the line moving them is above
+        #   delete_attribute :city, old_clients_get: address.city  - the same, but tabs opened before the deploy keep working and read it where its values move, once the line moving them is above, with the rows that have none there hidden from them if it was required
         #   delete_attribute :name, old_clients_get: <value or expression>  - the same, but tabs opened before the deploy keep working and get this, a constant or an expression over the row's other fields
         #   delete_attribute :name, old_clients_get: nil  - the same, but tabs opened before the deploy keep working and see it as empty, for a member that was optional
         #   add_attribute :name, :type, opts        - a new column, empty for existing rows

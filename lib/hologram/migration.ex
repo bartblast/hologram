@@ -340,7 +340,8 @@ defmodule Hologram.Migration do
   `create(...)`. A to-one takes an entity or an id, as in a backfill: `creator` or `creator_id`,
   `trip.owner` or `trip.owner_id`. Unlike a backfill it can be `nil`, written as the whole value:
   old clients see the member as empty, which only a member that was optional can be. `[]` is for a
-  deleted to-many relationship or entity type: old clients see none.
+  deleted to-many relationship or entity type: old clients see none. When an expression gives a row
+  no value for a member that was required, old clients don't get that row.
 
   The value is of the type the member had before the op, and reads what the row has after it. So an
   attribute it needs is added above the delete, and the deleted member itself can't be read. It reads
