@@ -907,13 +907,23 @@ defmodule Hologram.Policy.EdgesTest do
     end
 
     test "answers from the cache, apart for each set of paths" do
-      index = index(true, @paths_by_type)
+      index(true, @paths_by_type)
       [cached_key] = stand_ins_index_keys()
       :persistent_term.put(cached_key, :cached)
 
       assert index(true, @paths_by_type) == :cached
       assert index(false, @paths_by_type) != :cached
-      assert index(true, %{Related.Module1 => [{[:place], Related.Module2, [:open]}]}) != index
+
+      open_paths = [{[:place], Related.Module2, [:open]}]
+      open_stand_ins = derive_stand_ins(Related.Module1, open_paths)
+      city_stand_ins = derive_stand_ins(Related.Module1, @paths_by_type[Related.Module1])
+
+      assert open_stand_ins != city_stand_ins
+
+      base_index = index(true)
+
+      assert index(true, %{Related.Module1 => open_paths}) ==
+               Map.put(base_index, {Related.Module1, {:stand_ins}}, open_stand_ins)
     end
 
     test "raises when the model is under a hold, even when cached" do
