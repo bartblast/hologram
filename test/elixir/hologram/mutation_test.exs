@@ -7,7 +7,6 @@ defmodule Hologram.MutationTest do
   alias Hologram.Auth.Context
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB
-  alias Hologram.DB.Clock
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
@@ -218,6 +217,20 @@ defmodule Hologram.MutationTest do
     RoleGrant.derive_id(user_id, resource.__struct__, resource.id, role)
   end
 
+  # Revokes the given grant and makes it again, with revisions well above the first one's. The wall
+  # clock alone will not do: it may not have moved between the two grants.
+  defp grant_again(first_row, user, resource, role) do
+    Auth.revoke_role(user, role, resource)
+    Auth.grant_role(user, role, resource)
+
+    revisions =
+      Map.new(first_row.__meta__.revisions, fn {name, revision} ->
+        {to_string(name), revision + 1_000_000}
+      end)
+
+    set_revisions(RoleGrant, first_row.id, revisions)
+  end
+
   # A grant as a browser sends it: the id derived from the grant, no claim (the parser refuses
   # one), and a granter of the client's own choosing - which the server overwrites.
   defp grant_write(user_id, resource, role, opts \\ []) do
@@ -340,15 +353,14 @@ defmodule Hologram.MutationTest do
   end
 
   # A stamp from the wall clock, for a write against a row this test did NOT just create. For one
-  # that did, use stamp_above/1: this node's clock can already be ahead of raw os_time, so a
-  # wall-clock stamp can sit BELOW the revisions of a row written moments ago - and the merge
-  # compares against those whether or not the write carries a based_on.
-  defp stamp, do: System.os_time(:millisecond) * 1024
+  # that did, use stamp_above/1: the wall clock can be coarse (Windows ticks it about every 16 ms),
+  # so its stamp can equal the revisions of a row written moments ago - and the merge compares
+  # against those whether or not the write carries a based_on.
+  defp stamp, do: System.os_time(:microsecond)
 
-  # A stamp above every revision the row holds. The wall clock alone will not do: this node's
-  # clock is `max(last + 1, os_time * 1024)`, so a row written in this millisecond can already
-  # carry a revision ABOVE raw os_time - and the applier refuses a stamp that is not above the
-  # revisions its own write says it was based on.
+  # A stamp above every revision the row holds. The wall clock alone will not do: it may not have
+  # moved since the row was written, and an update raises a revision past it - and the applier
+  # refuses a stamp that is not above the revisions its own write says it was based on.
   defp stamp_above(row) do
     highest =
       row.__meta__.revisions
@@ -396,17 +408,19 @@ defmodule Hologram.MutationTest do
              }
     end
 
-    # Written offline an hour ago and arriving now: the writer's pair says when it was made, the
+    # Written offline months ago and arriving now: the writer's pair says when it was made, the
     # server's pair when it got here - which is what tells everyone else it is new.
     test "files a create written earlier under its writer's time and its arrival" do
       id = Entity.generate_id()
-      written_ms = System.os_time(:millisecond) - 3_600_000
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      writer_stamp = DateTime.to_unix(written_at, :microsecond)
 
-      run(envelope([public_write(id, stamp: written_ms * 1024)]), server())
+      run(envelope([public_write(id, stamp: writer_stamp)]), server())
 
       row = EntityOperations.get(MutationModule2, id)
 
-      assert DateTime.to_unix(row.created_at, :millisecond) == written_ms
+      assert row.created_at == written_at
+      assert row.updated_at == written_at
       assert DateTime.compare(row.server_created_at, row.created_at) == :gt
       assert row.server_updated_at == row.server_created_at
     end
@@ -511,7 +525,7 @@ defmodule Hologram.MutationTest do
       entity = %MutationModule1{id: Entity.generate_id()}
       grant_id = grant_id(user.id, entity, :maintainer)
       replica_id = Entity.generate_id()
-      a_minute_ahead = (System.os_time(:millisecond) + 60_000) * 1024
+      a_minute_ahead = (System.os_time(:millisecond) + 60_000) * 1000
 
       writes = [
         create_write(MutationModule1, entity.id, %{"author_id" => user.id}),
@@ -902,7 +916,7 @@ defmodule Hologram.MutationTest do
     end
 
     # Nothing changed on the server, so its update time says the row last changed when it did. A
-    # value planted months back, so a statement run in the same millisecond as the create could
+    # value planted months back, so a statement run before the clock has moved past the create could
     # not leave the column looking untouched.
     test "leaves server_updated_at alone when every value of an update loses" do
       user = create_user("outrun_whole@example.com")
@@ -958,9 +972,10 @@ defmodule Hologram.MutationTest do
       row = create_authored(user, priority: 5)
       seen = based_on(row)
 
-      # Both above the row's revisions and within what a clock running ahead is allowed.
-      older = Clock.stamp() + 1_000 * 1024
-      newer = older + 1_000 * 1024
+      # Both above the row's revisions and within what a clock running ahead is allowed. The last
+      # digits of the newer one aren't zeros, so the time stored has to keep all six.
+      older = stamp_above(row) + 1_000_000
+      newer = div(older, 1_000) * 1_000 + 1_000_456
 
       newer_write =
         update_write(MutationModule1, row.id, %{"priority" => 9},
@@ -983,7 +998,7 @@ defmodule Hologram.MutationTest do
 
       assert stored.priority == 9
       assert stored.public == true
-      assert DateTime.to_unix(stored.updated_at, :millisecond) == Clock.wall_clock_ms(newer)
+      assert DateTime.to_unix(stored.updated_at, :microsecond) == newer
     end
 
     test "applies a delta whatever the writer saw" do
@@ -2150,8 +2165,7 @@ defmodule Hologram.MutationTest do
 
       first_row = EntityOperations.get(RoleGrant, grant_id(user.id, resource, :member))
 
-      Auth.revoke_role(user, :member, resource)
-      Auth.grant_role(user, :member, resource)
+      grant_again(first_row, user, resource, :member)
 
       write =
         revocation_write(user.id, resource, :member,
@@ -2458,8 +2472,7 @@ defmodule Hologram.MutationTest do
       first_row = EntityOperations.get(RoleGrant, grant_id(user.id, resource, :member))
       first_stamp = first_row.__meta__.revisions.role
 
-      Auth.revoke_role(user, :member, resource)
-      Auth.grant_role(user, :member, resource)
+      grant_again(first_row, user, resource, :member)
 
       write =
         revocation_write(user.id, resource, :member,
@@ -2495,8 +2508,7 @@ defmodule Hologram.MutationTest do
       first_row = EntityOperations.get(RoleGrant, grant_id(user.id, resource, :member))
       first_stamp = first_row.__meta__.revisions.role
 
-      Auth.revoke_role(user, :member, resource)
-      Auth.grant_role(user, :member, resource)
+      grant_again(first_row, user, resource, :member)
 
       stale =
         revocation_write(user.id, resource, :member,
@@ -2532,8 +2544,7 @@ defmodule Hologram.MutationTest do
       first_row = EntityOperations.get(RoleGrant, grant_id(user.id, resource, :member))
       first_stamp = first_row.__meta__.revisions.role
 
-      Auth.revoke_role(user, :member, resource)
-      Auth.grant_role(user, :member, resource)
+      grant_again(first_row, user, resource, :member)
 
       current_row = EntityOperations.get(RoleGrant, first_row.id)
 
@@ -2666,7 +2677,7 @@ defmodule Hologram.MutationTest do
     test "makes a job due by the server's clock, whatever the writer's stamp says" do
       user = create_user("job-backdater@example.com")
       id = Entity.generate_id()
-      backdated = DateTime.to_unix(~U[2000-01-01 00:00:00Z], :millisecond) * 1024
+      backdated = DateTime.to_unix(~U[2000-01-01 00:00:00Z], :microsecond)
 
       assert run(
                envelope([create_write(JobModule1, id, %{}, stamp: backdated)]),
@@ -2884,7 +2895,7 @@ defmodule Hologram.MutationTest do
     test "creates and cancels a job in one batch" do
       user = create_user("create-canceller@example.com")
       job = %JobModule5{id: Entity.generate_id()}
-      a_minute_ahead = (System.os_time(:millisecond) + 60_000) * 1024
+      a_minute_ahead = (System.os_time(:millisecond) + 60_000) * 1000
 
       writes = [
         create_write(JobModule5, job.id, %{"label" => "x"}, stamp: a_minute_ahead),
@@ -3521,7 +3532,7 @@ defmodule Hologram.MutationTest do
     test "keeps nothing of a batch refused for its clock" do
       user = create_user("fastclock@example.com")
       replica_id = Entity.generate_id()
-      a_year_ahead = (System.os_time(:millisecond) + 365 * 86_400_000) * 1024
+      a_year_ahead = (System.os_time(:millisecond) + 365 * 86_400_000) * 1000
       write = public_write(Entity.generate_id(), stamp: a_year_ahead)
 
       assert run(envelope([write], replica_id: replica_id), server(user.id)) ==
@@ -3653,7 +3664,7 @@ defmodule Hologram.MutationTest do
 
     test "refuses a stamp running ahead of the server's clock and names the write" do
       id = Entity.generate_id()
-      a_year_ahead = (System.os_time(:millisecond) + 365 * 86_400_000) * 1024
+      a_year_ahead = (System.os_time(:millisecond) + 365 * 86_400_000) * 1000
       replica_id = Entity.generate_id()
       write = public_write(id, stamp: a_year_ahead)
 
@@ -3665,7 +3676,7 @@ defmodule Hologram.MutationTest do
 
     test "accepts a stamp within the allowance" do
       id = Entity.generate_id()
-      four_minutes_ahead = (System.os_time(:millisecond) + 4 * 60_000) * 1024
+      four_minutes_ahead = (System.os_time(:millisecond) + 4 * 60_000) * 1000
 
       assert {:ok, %{"status" => "confirmed"}} =
                run(envelope([public_write(id, stamp: four_minutes_ahead)]), server())

@@ -444,7 +444,7 @@ export default class Overlay {
   // Reached only while the base holds no such row - once one is there, it is the server's own
   // copy and stands on its own.
   static #created(type, write) {
-    const timestamp = Model.wireDateTime(Clock.wallClockMs(write.stamp));
+    const timestamp = Model.wireDateTime(write.stamp);
 
     const revisions = Object.fromEntries(
       Model.settableFields(type).map((field) => [field, write.stamp]),
@@ -690,7 +690,7 @@ export default class Overlay {
       return row;
     }
 
-    const writtenAt = Model.wireDateTime(Clock.wallClockMs(write.stamp));
+    const writtenAt = Model.wireDateTime(write.stamp);
     const heldAt = row.updated_at ?? null;
 
     // updated_at never goes back, as on the server: a later one the row holds stays.

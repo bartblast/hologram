@@ -264,7 +264,7 @@ describe("Elixir_Hologram_DB", () => {
   describe("create/1", () => {
     const ACTOR = "02wLIRxqmq3AUo6vl2OW3G";
     const NOW_MS = 1_756_100_000_123;
-    const STAMP = NOW_MS * 1024;
+    const STAMP = NOW_MS * 1000;
     const TIMESTAMP = "2025-08-25T05:33:20.123000Z";
 
     let timers;
@@ -417,6 +417,19 @@ describe("Elixir_Hologram_DB", () => {
       assert.deepStrictEqual(
         field(stored, "updated_at"),
         field(stored, "created_at"),
+      );
+    });
+
+    it("tells apart the times of two rows made within one millisecond", () => {
+      create(struct(TASK, {done: false, title: "alpha"}));
+
+      const result = create(
+        struct(TASK, {done: false, id: ID_2, title: "beta"}),
+      );
+
+      assert.deepStrictEqual(
+        field(result.data[1], "created_at"),
+        Model.boxValue("2025-08-25T05:33:20.123001Z", "datetime"),
       );
     });
 
@@ -657,7 +670,7 @@ describe("Elixir_Hologram_DB", () => {
 
   describe("update/1", () => {
     const NOW_MS = 1_756_100_000_123;
-    const STAMP = NOW_MS * 1024;
+    const STAMP = NOW_MS * 1000;
 
     let timers;
 
@@ -2264,7 +2277,7 @@ describe("Elixir_Hologram_DB", () => {
 
   describe("update/3", () => {
     const NOW_MS = 1_756_100_000_123;
-    const STAMP = NOW_MS * 1024;
+    const STAMP = NOW_MS * 1000;
 
     let timers;
 
@@ -2749,7 +2762,7 @@ describe("Elixir_Hologram_DB", () => {
 
   describe("delete/1 and delete/2", () => {
     const NOW_MS = 1_756_100_000_123;
-    const STAMP = NOW_MS * 1024;
+    const STAMP = NOW_MS * 1000;
 
     let timers;
 
@@ -3955,7 +3968,7 @@ describe("Elixir_Hologram_DB", () => {
         data: {done: false, title: "Mine, unsent"},
         id: ID_1,
         op: "create",
-        stamp: 1_798_246_400_125_952,
+        stamp: 1_756_100_000_123_000,
         type: TASK,
       });
 
@@ -4020,7 +4033,7 @@ describe("Elixir_Hologram_DB", () => {
         data: {done: false, title: "Mine, unsent"},
         id: ID_1,
         op: "create",
-        stamp: 1_798_246_400_125_952,
+        stamp: 1_756_100_000_123_000,
         type: TASK,
       });
 

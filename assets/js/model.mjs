@@ -783,11 +783,15 @@ export default class Model {
     );
   }
 
-  // A datetime as the wire spells it, from a count of milliseconds - six fractional digits, the
-  // same rule #unboxDateTime follows, so an instant this client derives is spelled the way one the
-  // server sent is. toISOString writes exactly three, which is all a millisecond has.
-  static wireDateTime(milliseconds) {
-    return `${new Date(milliseconds).toISOString().slice(0, -1)}000Z`;
+  // A datetime as the wire spells it, from a stamp, which is a count of microseconds - six
+  // fractional digits, the same rule #unboxDateTime follows, so an instant this client derives is
+  // spelled the way one the server sent is. A Date holds milliseconds and toISOString writes
+  // exactly three digits, so the last three are appended.
+  static wireDateTime(microseconds) {
+    const date = new Date(Math.floor(microseconds / 1000));
+    const lastDigits = String(microseconds % 1000).padStart(3, "0");
+
+    return `${date.toISOString().slice(0, -1)}${lastDigits}Z`;
   }
 
   // A value the client may not have is not a value it is missing: the model says the attribute

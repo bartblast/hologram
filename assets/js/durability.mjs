@@ -1033,10 +1033,7 @@ export default class Durability {
   // of the device clock. Taken up, it would have every write made here refused until real time
   // caught up, where left alone it costs at most a write waiting there winning over a later one.
   static observeOldClock(clock) {
-    if (
-      Clock.wallClockMs(clock) <=
-      Date.now() + Durability.CLOCK_ALLOWANCE_MS
-    ) {
+    if (clock <= (Date.now() + Durability.CLOCK_ALLOWANCE_MS) * 1000) {
       Clock.observe(clock);
     }
   }

@@ -755,10 +755,7 @@ function writeEntry(entity, entityType, stamp) {
 // metadata starts over, because what the struct was holding has been spent by the write. The
 // server's pair is the one difference: nil until the row reaches the server, which stamps it.
 function storedEntity(entity, entityType, stamp) {
-  const timestamp = Model.boxValue(
-    Model.wireDateTime(Clock.wallClockMs(stamp)),
-    "datetime",
-  );
+  const timestamp = Model.boxValue(Model.wireDateTime(stamp), "datetime");
 
   const revisions = Model.settableFields(entityType).map((name) => [
     Type.atom(name),
