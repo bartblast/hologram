@@ -83,9 +83,9 @@ ExUnit.start(exclude: exclude_opts)
 {:ok, _spawn_mark_pid} = Hologram.Auth.SpawnMark.start_link([])
 
 # A run that excludes the database tests (the modules of DatabaseCase and ScratchDatabaseCase,
-# and the tests tagged :database by hand) needs no server. It still needs the mapping and the
-# clock, which code that never touches a server reads. Every other run boots the database
-# here, before the first test, and the boot sets up both.
+# and the tests tagged :database by hand) needs no server. It still needs the mapping, which code
+# that never touches a server reads. Every other run boots the database here, before the first
+# test, and the boot sets up the mapping.
 if :database in excluded_tags do
   Hologram.DB.put_boot_facts()
 else
