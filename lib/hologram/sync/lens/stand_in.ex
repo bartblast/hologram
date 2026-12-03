@@ -251,6 +251,35 @@ defmodule Hologram.Sync.Lens.StandIn do
   def nilable?({:constant, value}, _model, _entity_type), do: is_nil(value)
 
   @doc """
+  Returns the related rows the given stand-in reads, for
+  `Hologram.Policy.Edges.derive_stand_ins/2`: for every step it takes to them, the chain of keys
+  `reads/1` has them under, their entity type, and the names of the current fields it reads of them.
+  Rows that are only counted or gone through have none. Empty when it reads the row itself only.
+  """
+  @spec paths(t | related) :: list({list(atom | {module, atom}), module, list(atom)})
+  def paths(stand_in) do
+    stand_in
+    |> related()
+    |> Enum.flat_map(fn {:related, link, type, reads} ->
+      key = row_key(link)
+      related_reads = Map.values(reads)
+
+      names =
+        related_reads
+        |> Enum.flat_map(&fields/1)
+        |> Enum.uniq()
+        |> Enum.sort()
+
+      further_paths =
+        for read <- related_reads,
+            {chain, further_type, further_names} <- paths(read),
+            do: {[key | chain], further_type, further_names}
+
+      [{[key], type, names} | further_paths]
+    end)
+  end
+
+  @doc """
   Returns the related data the given stand-in reads, in the shape
   `Hologram.Migration.Value.Evaluator.reads/1` gives and in current names, or an empty map when it
   reads the row itself only.

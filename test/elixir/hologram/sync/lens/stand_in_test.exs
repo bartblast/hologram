@@ -692,6 +692,71 @@ defmodule Hologram.Sync.Lens.StandInTest do
     end
   end
 
+  describe "paths/1" do
+    test "gives none for what reads the row only" do
+      assert paths({:field, :title}) == []
+      assert paths({:constant, 1}) == []
+      assert paths(title(name(:name))) == []
+    end
+
+    test "gives every step of a path, with the fields read at each" do
+      assert paths(title(path([:place, :region, :name]))) == [
+               {[:place], MyApp.Place, [:region_id]},
+               {[:place, :region], MyApp.Region, [:name]}
+             ]
+    end
+
+    test "gives each of the related rows read, with every field read of them" do
+      names = [[:place, :name], [:place, :city], [:parent, :name]]
+      term = {:concat, Enum.map(names, &{:name, &1})}
+
+      paths =
+        term
+        |> expression()
+        |> title()
+        |> paths()
+
+      assert Enum.sort(paths) == [
+               {[:parent], MyApp.Trip, [:name]},
+               {[:place], MyApp.Place, [:city, :name]}
+             ]
+    end
+
+    test "gives no field of rows that are only counted" do
+      assert paths(count({:relationship, [:tags]})) == [{[:tags], MyApp.Tag, []}]
+    end
+
+    test "gives the rows pointing at the row by their type and its to-one" do
+      assert paths(most_common_status()) == [{[{MyApp.Item, :trip}], MyApp.Item, [:status]}]
+    end
+
+    test "gives the rows pointing at a related row, which a deleted field of it is given from" do
+      name = expression({:most_common, {:referencing, MyApp.Trip, :place}, :name})
+      ops = [on(MyApp.Place, :delete_attribute, name: :city, opts: [old_clients_get: name])]
+
+      assert paths(title_after!(path([:place, :city]), ops)) == [
+               {[:place], MyApp.Place, []},
+               {[:place, {MyApp.Trip, :place}], MyApp.Trip, [:name]}
+             ]
+    end
+
+    test "gives the current names after a rename, and what a deleted related field is given from" do
+      ops = [
+        on(MyApp.Place, :rename_attribute, from: :city, to: :town),
+        op(:rename_relationship, from: :place, to: :spot),
+        on(MyApp.Place, :delete_attribute,
+          name: :town,
+          opts: [old_clients_get: path([:region, :name])]
+        )
+      ]
+
+      assert paths(title_after!(path([:place, :city]), ops)) == [
+               {[:spot], MyApp.Place, [:region_id]},
+               {[:spot, :region], MyApp.Region, [:name]}
+             ]
+    end
+  end
+
   describe "reads/1" do
     test "gives nothing for what reads the row only" do
       assert reads({:field, :title}) == %{}

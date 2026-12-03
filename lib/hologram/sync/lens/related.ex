@@ -56,7 +56,7 @@ defmodule Hologram.Sync.Lens.Related do
     Enum.reduce(reads, collected, fn {key, subtree}, acc ->
       rows
       |> Enum.flat_map(&List.wrap(Map.fetch!(&1, key)))
-      |> collect_ids(related_type(entity_type, key), subtree, acc)
+      |> collect_ids(Entity.related_type(entity_type, key), subtree, acc)
     end)
   end
 
@@ -84,7 +84,7 @@ defmodule Hologram.Sync.Lens.Related do
     case checked do
       %{^entity_type => %{^id => {struct, _readers, _verdicts}}} ->
         Enum.reduce(reads, struct, fn {key, subtree}, acc ->
-          related_type = related_type(entity_type, key)
+          related_type = Entity.related_type(entity_type, key)
           related = readable_related(Map.fetch!(row, key), related_type, subtree, checked)
 
           put_related(acc, key, related)
@@ -134,8 +134,4 @@ defmodule Hologram.Sync.Lens.Related do
     |> Enum.map(fn {_name, stand_in} -> StandIn.reads(stand_in) end)
     |> StandIn.merge_reads()
   end
-
-  defp related_type(_entity_type, {type, _name}), do: type
-
-  defp related_type(entity_type, name), do: Entity.related_type(entity_type, name)
 end

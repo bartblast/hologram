@@ -5,7 +5,8 @@ defmodule Hologram.Sync.Search do
   # verdicts the change may have moved, without those rows changing themselves. A read rule, and
   # the rules of an operation the server answers for browsers, point forward, from the row they
   # decide about to the rows they read, and `Hologram.Policy.Edges` names what they read. The
-  # search follows those edges the other way.
+  # search follows those edges the other way. What a tab of an older model is given for a member the
+  # model no longer has can be read from related rows too, and its edges are followed the same way.
   #
   # It runs after commit, against the tables as they now stand. Running it inside the write misses
   # rows: one transaction moves a milestone into a project while another adds a member to it, and
@@ -47,7 +48,7 @@ defmodule Hologram.Sync.Search do
 
   Effects come as `Hologram.DB.Oplog.read_unsent/2` reads them: data and old references keyed by
   strings, as stored. A put, a patch, a delete or a pair without its data - the shape
-  `read_after/2` returns the first three in - raises when a read edge or a verdict edge leads to
+  `read_after/2` returns the first three in - raises when a read, verdict or stand-in edge leads to
   its type, since a search without the values a write left misses rows. An effect of an entity
   type or an op this node does not know is passed over, with or without data.
 
@@ -60,9 +61,13 @@ defmodule Hologram.Sync.Search do
   followed already, so no other operation's edges are followed: a browser answers an operation
   with no verdict from the rows it holds.
 
+  Edges of stand-ins (`{type, {:stand_ins}}`, see `Hologram.Policy.Edges.derive_stand_ins/2`) are
+  followed too, for a caller that puts them in. They list the rows whose value given to a tab of an
+  older model may have moved.
+
   The rows the effects wrote are not listed - they are rows to check whatever their rules read, and
-  the caller has them. So a change to a column no read rule or verdict reads lists nothing. A
-  listed row may be gone, which reading it again answers.
+  the caller has them. So a change to a column no edge followed names lists nothing. A listed
+  row may be gone, which reading it again answers.
   """
   @spec candidates(list(map), Edges.t()) :: %{
           rows: %{module => MapSet.t(String.t())},
@@ -273,7 +278,10 @@ defmodule Hologram.Sync.Search do
 
   # What following a relationship from the given type reads, by where the fact lives: the row's own
   # reference column, the type's own join table, the other type's reference column (an inverse of a
-  # to-one, a single inverse or a set), or the other type's join table (an inverse of a to-many).
+  # to-one, a single inverse or a set), or the other type's join table (an inverse of a to-many). A
+  # type with the name of its to-one is an inverse of it no entity type has to declare.
+  defp link_kind(_owner_type, {type, name}), do: {:inverse_to_one, type, name}
+
   defp link_kind(owner_type, link) do
     case Entity.inverse_relationship(owner_type, link) do
       %{reference?: true, forward: forward, target: target_type} ->
@@ -472,13 +480,15 @@ defmodule Hologram.Sync.Search do
   end
 
   # A put says what a row became and a delete what it was, every column of it, so they touch every
-  # name. A patch touches the columns it wrote. Names are matched as the log spells them, so nothing
-  # read from it becomes an atom.
+  # name. A patch touches the columns it wrote, and server_updated_seq, which every update moves and
+  # no effect's data holds, since the effect's own place in the log is the number. No rule reads it,
+  # but a stand-in can. Names are matched as the log spells them, so nothing read from it becomes an
+  # atom.
   defp touches?(%{op: op, data: data}, _names) when op in @whole_row_ops and is_map(data),
     do: true
 
   defp touches?(%{op: :patch_entity, data: data}, names) when is_map(data) do
-    Enum.any?(names, &Map.has_key?(data, Atom.to_string(&1)))
+    :server_updated_seq in names or Enum.any?(names, &Map.has_key?(data, Atom.to_string(&1)))
   end
 
   defp touches?(%{op: op, data: data}, _names) when op in @pair_ops and is_map(data), do: false
@@ -497,14 +507,14 @@ defmodule Hologram.Sync.Search do
 
   defp trigger_type(_edge), do: nil
 
-  # The read and verdict edges, keyed by the entity type whose effects can start a walk along them.
-  # An edge can be named under both - a verdict operation's rule reading a chain a read rule reads,
-  # or a named read line's rules, which are its name's operation too - and walks are grouped by
-  # chain (see walk_entries/2), so an edge both name walks once.
+  # The read, verdict and stand-in edges, keyed by the entity type whose effects can start a walk
+  # along them. An edge can be named under several keys - a verdict operation's rule reading a chain
+  # a read rule reads, or a named read line's rules, which are its name's operation too - and walks
+  # are grouped by chain (see walk_entries/2), so it walks once.
   defp triggers(edges) do
     edges
     |> Enum.flat_map(fn
-      {{entity_type, key}, key_edges} when key in [:read, {:verdicts}] ->
+      {{entity_type, key}, key_edges} when key in [:read, {:stand_ins}, {:verdicts}] ->
         Enum.map(key_edges, &{entity_type, &1})
 
       {_pair, _edges} ->

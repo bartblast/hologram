@@ -890,15 +890,18 @@ defmodule Hologram.Entity do
   # The type a chain of relationships leads to - each followed to the type its rows are, so a chain
   # may pass through a to-many or an inverse as well as a to-one.
   @doc false
-  @spec path_target(module, list(atom)) :: module
+  @spec path_target(module, list(atom | {module, atom})) :: module
   def path_target(entity_type, relationship_names) do
     Enum.reduce(relationship_names, entity_type, &related_type(&2, &1))
   end
 
   # The type the rows of a relationship are: a stored to-one's target, a stored to-many's element
-  # type, or an inverse's target, single or set.
+  # type, or an inverse's target, single or set. A type with the name of its to-one stands for the rows
+  # of that type pointing at the entity type's, an inverse no entity type has to declare.
   @doc false
-  @spec related_type(module, atom) :: module
+  @spec related_type(module, atom | {module, atom}) :: module
+  def related_type(_entity_type, {type, _name}), do: type
+
   def related_type(entity_type, name) do
     case inverse_relationship(entity_type, name) do
       %{target: target} ->

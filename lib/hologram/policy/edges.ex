@@ -7,10 +7,11 @@ defmodule Hologram.Policy.Edges do
   alias Hologram.Policy
 
   @typedoc """
-  The edges of a data model, keyed by entity type and operation or allow line name, or by entity
-  type and `{:verdicts}` (see `derive/1`).
+  The edges of a data model, keyed by entity type and operation or allow line name, by entity type
+  and `{:verdicts}` (see `derive/1`), or by entity type and `{:stand_ins}` (see
+  `derive_stand_ins/2`).
   """
-  @type t :: %{{module, Entity.operation() | {:verdicts}} => list(tuple)}
+  @type t :: %{{module, Entity.operation() | {:stand_ins} | {:verdicts}} => list(tuple)}
 
   @index_key {__MODULE__, :index}
 
@@ -84,6 +85,33 @@ defmodule Hologram.Policy.Edges do
       end
     end)
     |> Map.new()
+  end
+
+  @doc """
+  Derives what the stand-ins of the given entity type read of related rows, which a tab built
+  against an older data model is given for a row of it (see `Hologram.Sync.Lens.StandIn`): the list
+  of edges naming the data whose changes can change what's given for some row to some user. It goes
+  under `{entity type, {:stand_ins}}`.
+
+  Takes the paths of the stand-ins, as `Hologram.Sync.Lens.StandIn.paths/1` gives them. Each names
+  the related rows a chain leads to, at every step of it, so a chain through two relationships comes
+  with the path of the first one alone.
+
+  The edges are of the kinds `derive/1` names: the links each chain is followed through, the
+  attributes read of the rows it leads to, and everything the read rules of those rows read, since
+  the tab is given nothing from a row the user may not read.
+
+  A chain can hold a type with the name of its to-one, `{type, name}`, for the rows of that type
+  pointing at the row, which is followed as an inverse of the to-one is.
+  """
+  @spec derive_stand_ins(
+          module,
+          list({list(atom | {module, atom}), module, list(atom)})
+        ) :: list(tuple)
+  def derive_stand_ins(entity_type, paths) do
+    paths
+    |> Enum.flat_map(&stand_in_edges(entity_type, &1))
+    |> merge_edges()
   end
 
   @doc """
@@ -226,6 +254,18 @@ defmodule Hologram.Policy.Edges do
     |> Enum.sort()
   end
 
+  # The edges of the given operation of the type a chain leads to, as edges of the type it starts at.
+  defp lifted_edges(target_type, operation, relationship_names) do
+    target_rules =
+      target_type
+      |> Policy.build()
+      |> Map.get(operation, [])
+
+    target_type
+    |> operation_edges(target_rules)
+    |> Enum.map(&lift_edge(&1, relationship_names, target_type))
+  end
+
   defp operation_edges(entity_type, rules) do
     rules
     |> Enum.flat_map(&rule_edges(entity_type, &1))
@@ -318,6 +358,24 @@ defmodule Hologram.Policy.Edges do
       via_edges(entity_type, via)
   end
 
+  defp set_edge({:relationship_attributes, chain, target_type, names}),
+    do: {:set_attributes, chain, target_type, names}
+
+  defp set_edge(edge), do: edge
+
+  defp stand_in_edges(entity_type, {chain, target_type, names}) do
+    {walked_edges, through_set?} = walked_edges(entity_type, chain)
+
+    own_edges =
+      if names == [], do: [], else: [lift_edge({:attributes, names}, chain, target_type)]
+
+    related_edges = own_edges ++ lifted_edges(target_type, :read, chain)
+
+    if through_set?,
+      do: walked_edges ++ Enum.map(related_edges, &set_edge/1),
+      else: walked_edges ++ related_edges
+  end
+
   # What the rules of the operations the server sends verdicts on read, each operation's as can?
   # reads them, from the given compiled policy of the type. The read verdict is true for every row a
   # client is sent, so it reads nothing: a change that would make it false takes the row away, which
@@ -339,17 +397,12 @@ defmodule Hologram.Policy.Edges do
   defp via_edges(entity_type, {delegated_operation, relationship_names}) do
     target_type = Entity.path_target(entity_type, relationship_names)
 
-    target_rules =
-      target_type
-      |> Policy.build()
-      |> Map.get(delegated_operation, [])
+    chain_edges(entity_type, relationship_names) ++
+      lifted_edges(target_type, delegated_operation, relationship_names)
+  end
 
-    lifted_edges =
-      target_type
-      |> operation_edges(target_rules)
-      |> Enum.map(&lift_edge(&1, relationship_names, target_type))
-
-    chain_edges(entity_type, relationship_names) ++ lifted_edges
+  defp walked_edge(_type, {target_type, name}, _chain, link_chain, _through_set?) do
+    {{:set_attributes, link_chain, target_type, [reference_field_name(name)]}, true}
   end
 
   defp walked_edge(type, name, chain, link_chain, through_set?) do

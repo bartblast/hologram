@@ -21,6 +21,7 @@ defmodule Hologram.Policy.EdgesTest do
   alias Hologram.Test.Fixtures.Policy.Readers.Module24, as: ReadersModule24
   alias Hologram.Test.Fixtures.Policy.Readers.Module28, as: ReadersModule28
   alias Hologram.Test.Fixtures.Role
+  alias Hologram.Test.Fixtures.Sync.Lens.Related
 
   @index_key {Hologram.Policy.Edges, :index}
 
@@ -656,6 +657,117 @@ defmodule Hologram.Policy.EdgesTest do
                {:attributes, [:task_id]},
                {:relationship_attributes, [:task], EdgeTask, [:project_id]},
                {:set_attributes, [:task, :project, :members], EdgeMember, [:project_id, :user_id]}
+             ]
+    end
+  end
+
+  describe "derive_stand_ins/2" do
+    test "derives nothing for stand-ins reading no related rows" do
+      assert derive_stand_ins(Related.Module1, []) == []
+    end
+
+    # The place's read rules read its open, and the members whose user it is.
+    test "derives the field read through a to-one, its reference, and what the related row's read rules read" do
+      paths = [{[:place], Related.Module2, [:city]}]
+
+      assert derive_stand_ins(Related.Module1, paths) == [
+               {:attributes, [:place_id]},
+               {:relationship_attributes, [:place], Related.Module2, [:city, :open]},
+               {:set_attributes, [:place, :members], Related.Module6, [:place_id, :user_id]}
+             ]
+    end
+
+    test "derives what every step of a path reads" do
+      paths = [
+        {[:place], Related.Module2, [:region_id]},
+        {[:place, :region], Related.Module4, [:name]}
+      ]
+
+      assert derive_stand_ins(Related.Module1, paths) == [
+               {:attributes, [:place_id]},
+               {:relationship_attributes, [:place], Related.Module2, [:open, :region_id]},
+               {:relationship_attributes, [:place, :region], Related.Module4, [:name, :open]},
+               {:set_attributes, [:place, :members], Related.Module6, [:place_id, :user_id]}
+             ]
+    end
+
+    test "derives the pairs of a to-many, and what the read rules of its rows read" do
+      assert derive_stand_ins(Related.Module1, [{[:tags], Related.Module3, []}]) == [
+               {:set_attributes, [:tags], Related.Module3, [:open]},
+               {:set_edges, [:tags], Related.Module1, [:tags]}
+             ]
+    end
+
+    # No relationship of the trip leads to the items, so the link names their type and its to-one.
+    test "derives the reference of the rows pointing at the row, beside the field read of them" do
+      items = [{Related.Module5, :trip}]
+
+      assert derive_stand_ins(Related.Module1, [{items, Related.Module5, [:kind]}]) == [
+               {:set_attributes, items, Related.Module5, [:kind, :open, :trip_id]}
+             ]
+    end
+
+    test "derives what's read through a to-one and a to-many from the rows pointing at the row" do
+      items = [{Related.Module5, :trip}]
+
+      paths = [
+        {items, Related.Module5, [:trip_id]},
+        {[{Related.Module5, :trip}, :trip], Related.Module1, [:name]},
+        {[{Related.Module5, :trip}, :trip, :tags], Related.Module3, []}
+      ]
+
+      assert derive_stand_ins(Related.Module1, paths) == [
+               {:set_attributes, items, Related.Module5, [:open, :trip_id]},
+               {:set_attributes, [{Related.Module5, :trip}, :trip], Related.Module1,
+                [:name, :open]},
+               {:set_attributes, [{Related.Module5, :trip}, :trip, :tags], Related.Module3,
+                [:open]},
+               {:set_edges, [{Related.Module5, :trip}, :trip, :tags], Related.Module1, [:tags]}
+             ]
+    end
+
+    test "derives the reference of the rows pointing at a related row" do
+      paths = [
+        {[:parent], Related.Module1, []},
+        {[:parent, {Related.Module5, :trip}], Related.Module5, []}
+      ]
+
+      assert derive_stand_ins(Related.Module1, paths) == [
+               {:attributes, [:parent_id]},
+               {:relationship_attributes, [:parent], Related.Module1, [:open]},
+               {:set_attributes, [:parent, {Related.Module5, :trip}], Related.Module5,
+                [:open, :trip_id]}
+             ]
+    end
+
+    test "derives the grants a related row's read rules name, through a to-one and in a set" do
+      assert derive_stand_ins(Policy.Module13, [{[:parent], Policy.Module2, [:public]}]) == [
+               {:attributes, [:parent_id]},
+               {:relationship_attributes, [:parent], Policy.Module2, [:public]},
+               {:relationship_grants, [:parent], Policy.Module2, [:member]}
+             ]
+
+      children = [{Policy.Module1, :parent}]
+
+      assert derive_stand_ins(Policy.Module2, [{children, Policy.Module1, []}]) == [
+               {:type_grants, Policy.Module2, [:admin]},
+               {:relationship_grants, children, Policy.Module1, [:viewer]},
+               {:set_attributes, children, Policy.Module1, [:parent_id, :public]}
+             ]
+    end
+
+    # Module5's read is its parent's, so the parent's rules are read one step further.
+    test "derives what a related row's read delegates to, in a set" do
+      members = [{Policy.Module12, :parent}, :parent]
+
+      assert derive_stand_ins(Policy.Module5, [{members, Policy.Module5, []}]) == [
+               {:type_grants, Policy.Module2, [:admin]},
+               {:relationship_grants, [{Policy.Module12, :parent}, :parent, :parent],
+                Policy.Module1, [:viewer]},
+               {:set_attributes, [{Policy.Module12, :parent}], Policy.Module12, [:parent_id]},
+               {:set_attributes, members, Policy.Module5, [:parent_id]},
+               {:set_attributes, [{Policy.Module12, :parent}, :parent, :parent], Policy.Module1,
+                [:public]}
              ]
     end
   end

@@ -979,8 +979,7 @@ defmodule Hologram.Policy.Validator do
   end
 
   # No rule reads a sequence number, whatever its operation. A browser and the server read one
-  # differently until it's final, so they'd answer the rule differently, and a write moving it names
-  # no attribute the search for the rows a rule depends on could follow. What a derived field reads
+  # differently until it's final, so they'd answer the rule differently. What a derived field reads
   # is left to Hologram.Entity.Derived.Validator, which sees it resolved.
   defp validate_sequence_predicates!(clauses, where) do
     clauses
