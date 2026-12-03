@@ -6164,13 +6164,34 @@ defmodule Hologram.Sync.SessionTest do
       ])
     end
 
+    # The frames of a fill, in the order they were sent, up to the marker saying it is over.
+    defp fill_frames_with_markers(acc \\ []) do
+      receive do
+        {:sync_synced, :all, _cursor, _final_seq} ->
+          Enum.reverse(acc)
+
+        {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq} = frame ->
+          fill_frames_with_markers([frame | acc])
+
+        {:sync_synced, {:types, _types, _applied_seq}, _cursor, _final_seq} = frame ->
+          fill_frames_with_markers([frame | acc])
+      after
+        1_000 -> flunk("the client was never told it holds everything")
+      end
+    end
+
     test "a fill tells first that the client has no rows of the deleted types" do
       task = create("first")
       deleted_types = [Module40, MyApp.Comment]
 
       start_session!(lens: deleted_types_lens(), synced_types: [Module2])
 
-      assert_receive {:sync_deltas, nil, keeps, nil, nil}
+      assert [
+               {:sync_deltas, nil, keeps, nil, nil},
+               {:sync_synced, {:types, ^deleted_types, _deleted_seq}, nil, _deleted_final_seq},
+               {:sync_deltas, nil, [%{id: id, op: :put_entity}], _rows_seq, nil},
+               {:sync_synced, {:types, [Module2], _types_seq}, nil, _types_final_seq}
+             ] = fill_frames_with_markers()
 
       assert [
                %{data: %{hashes: [], salt: salt}, op: :keep_hashed, type: reused_label},
@@ -6178,12 +6199,7 @@ defmodule Hologram.Sync.SessionTest do
              ] = keeps
 
       assert reused_label == Codec.encode_enum_value(Module40)
-      assert_receive {:sync_synced, {:types, ^deleted_types, _applied_seq}, nil, _final_seq}
-
-      id = task.id
-      assert_receive {:sync_deltas, nil, [%{id: ^id, op: :put_entity}], _applied_seq, nil}
-      assert_receive {:sync_synced, {:types, [Module2], _applied_seq}, nil, _final_seq}
-      assert_receive {:sync_synced, :all, _cursor, _final_seq}
+      assert id == task.id
     end
 
     test "a client served no type is told of the deleted ones and that it has everything" do
