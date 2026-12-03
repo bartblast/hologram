@@ -1030,6 +1030,10 @@ defmodule Hologram.DB.SchemaReconciler do
   # No foreign key ties a model_hash to the model table: checking one locks the model's row, the
   # same row for every write of the fleet.
   #
+  # A unique index on the constant true keeps its table at one row, since every row has the same
+  # value in it. Its name has no middle part: names follow <table>_<columns>_$uidx, and it covers no
+  # column.
+  #
   # Every environment gets the same tables, and which of them a database uses follows
   # from how it is managed: reconciliation writes the registry and never the migration
   # table, the migration applier the other way around. One schema everywhere keeps
@@ -1116,9 +1120,12 @@ defmodule Hologram.DB.SchemaReconciler do
       # standby holds it empty. Seeded here, so a first round has nothing to write.
       """
       CREATE UNLOGGED TABLE "#{system_schema}"."database_incarnation" (
-        "only_row" boolean PRIMARY KEY DEFAULT true CHECK ("only_row"),
         "id" uuid NOT NULL DEFAULT gen_random_uuid()
       )
+      """,
+      """
+      CREATE UNIQUE INDEX "database_incarnation_$uidx"
+      ON "#{system_schema}"."database_incarnation" ((true))
       """,
       """
       INSERT INTO "#{system_schema}"."database_incarnation" DEFAULT VALUES

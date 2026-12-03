@@ -44,7 +44,7 @@ defmodule Hologram.Sync.FinalLimit do
   @type t :: %{
           candidates: list({non_neg_integer, MapSet.t(String.t())}),
           counted: boolean,
-          incarnation_key_missing: boolean,
+          incarnation_index_missing: boolean,
           limit: non_neg_integer | nil,
           limit_entry: Oplog.log_entry() | nil,
           losses: non_neg_integer,
@@ -60,7 +60,7 @@ defmodule Hologram.Sync.FinalLimit do
     %{
       candidates: [],
       counted: false,
-      incarnation_key_missing: false,
+      incarnation_index_missing: false,
       limit: nil,
       limit_entry: nil,
       losses: 0,
@@ -87,9 +87,9 @@ defmodule Hologram.Sync.FinalLimit do
         put_incarnation_back(state)
 
       {high, running, run} ->
-        key_present = %{state | incarnation_key_missing: false}
+        index_present = %{state | incarnation_index_missing: false}
 
-        advance(key_present, run, high, running, &Oplog.last_entry_through/1, &Oplog.entry_at/1)
+        advance(index_present, run, high, running, &Oplog.last_entry_through/1, &Oplog.entry_at/1)
     end
   rescue
     # A schema-only restore, or one that died before its last step, leaves the view naming the copy
@@ -224,26 +224,26 @@ defmodule Hologram.Sync.FinalLimit do
     %{state | candidates: [{high, running} | state.candidates]}
   end
 
-  # A restore passes through a missing key on its way, but a crash during one leaves it missing, and
-  # the limit can't move until the restore is run again. Warns once per stretch.
+  # A restore passes through a missing index on its way, but a crash during one leaves it missing,
+  # and the limit can't move until the restore is run again. Warns once per stretch.
   defp put_incarnation_back(state) do
     state = %{state | counted: false}
 
-    case {Oplog.ensure_database_incarnation(), state.incarnation_key_missing} do
-      {:ok, _key_missing} ->
+    case {Oplog.ensure_database_incarnation(), state.incarnation_index_missing} do
+      {:ok, _index_missing} ->
         state
 
-      {:no_key, true} ->
+      {:no_index, true} ->
         state
 
-      {:no_key, false} ->
+      {:no_index, false} ->
         Logger.warning(
-          ~s(Hologram: table "database_incarnation" has no primary key, so sync can't confirm ) <>
+          ~s(Hologram: table "database_incarnation" has no unique index, so sync can't confirm ) <>
             "new changes. A database restore adds it when it finishes. If none is running, run the " <>
             "restore again."
         )
 
-        %{state | incarnation_key_missing: true}
+        %{state | incarnation_index_missing: true}
     end
   end
 

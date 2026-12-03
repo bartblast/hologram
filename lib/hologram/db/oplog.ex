@@ -169,20 +169,20 @@ defmodule Hologram.DB.Oplog do
   Puts the row naming the database's incarnation back, after a crash or a failover emptied its
   table. The row put back names a new incarnation. A row already there is left alone.
 
-  Naming the key makes PostgreSQL refuse the insert while the key is missing, as it is during a
+  Naming the index makes PostgreSQL refuse the insert while the index is missing, as it is during a
   restore. A row added then would collide with the restored one and leave the table with two, so
-  this returns `:no_key` and adds nothing.
+  this returns `:no_index` and adds nothing.
   """
-  @spec ensure_database_incarnation() :: :ok | :no_key
+  @spec ensure_database_incarnation() :: :ok | :no_index
   def ensure_database_incarnation do
     statement = """
     INSERT INTO "#{Mapper.system_schema()}"."database_incarnation" DEFAULT VALUES
-    ON CONFLICT ("only_row") DO NOTHING
+    ON CONFLICT ((true)) DO NOTHING
     """
 
     case Connection.query(statement) do
       {:ok, _result} -> :ok
-      {:error, %Postgrex.Error{postgres: %{code: :invalid_column_reference}}} -> :no_key
+      {:error, %Postgrex.Error{postgres: %{code: :invalid_column_reference}}} -> :no_index
       # Raised as it came, so the dispatcher can retry it on its next round.
       {:error, error} -> raise error
     end

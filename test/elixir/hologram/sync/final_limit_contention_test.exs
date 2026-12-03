@@ -346,32 +346,29 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
     assert limit_after(scratch, state) == serial
   end
 
-  test "adds no incarnation row while a restore has the table without its key", %{
+  test "adds no incarnation row while a restore has the table without its index", %{
     scratch: scratch
   } do
     route(scratch, fn ->
       {:ok, _result} =
-        Connection.query(
-          ~s|ALTER TABLE "hologram_system"."database_incarnation" DROP CONSTRAINT "database_incarnation_pkey"|
-        )
+        Connection.query(~s|DROP INDEX "hologram_system"."database_incarnation_$uidx"|)
 
       {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."database_incarnation"|)
 
-      assert Oplog.ensure_database_incarnation() == :no_key
+      assert Oplog.ensure_database_incarnation() == :no_index
 
       assert {:ok, %Postgrex.Result{rows: [[0]]}} =
                Connection.query(~s|SELECT count(*) FROM "hologram_system"."database_incarnation"|)
     end)
   end
 
-  test "warns once while the incarnation's key stays missing, and again after it's back", %{
+  test "warns once while the incarnation's index stays missing, and again after it's back", %{
     scratch: scratch
   } do
-    drop_key =
-      ~s|ALTER TABLE "hologram_system"."database_incarnation" DROP CONSTRAINT "database_incarnation_pkey"|
+    drop_index = ~s|DROP INDEX "hologram_system"."database_incarnation_$uidx"|
 
-    add_key =
-      ~s|ALTER TABLE "hologram_system"."database_incarnation" ADD PRIMARY KEY ("only_row")|
+    create_index =
+      ~s|CREATE UNIQUE INDEX "database_incarnation_$uidx" ON "hologram_system"."database_incarnation" ((true))|
 
     empty = ~s|DELETE FROM "hologram_system"."database_incarnation"|
 
@@ -379,9 +376,9 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
       {:ok, _result} = route(scratch, fn -> Connection.query(statement) end)
     end
 
-    warnings = fn log -> length(String.split(log, "has no primary key")) - 1 end
+    warnings = fn log -> length(String.split(log, "has no unique index")) - 1 end
 
-    run.(drop_key)
+    run.(drop_index)
     run.(empty)
 
     {state, log} =
@@ -393,9 +390,9 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
       end)
 
     assert warnings.(log) == 1
-    assert state.incarnation_key_missing
+    assert state.incarnation_index_missing
 
-    run.(add_key)
+    run.(create_index)
 
     # The first round puts the row back, and the next reads it.
     recovered =
@@ -403,14 +400,63 @@ defmodule Hologram.Sync.FinalLimitContentionTest do
       |> advance(state)
       |> then(&advance(scratch, &1))
 
-    refute recovered.incarnation_key_missing
+    refute recovered.incarnation_index_missing
 
-    run.(drop_key)
+    run.(drop_index)
     run.(empty)
 
     {_state, second_log} = with_log(fn -> advance(scratch, recovered) end)
 
     assert warnings.(second_log) == 1
+  end
+
+  # Every node finding the table empty puts the row back, and the ones after the first find it
+  # there.
+  test "puts one incarnation row back between sessions finding the table empty at once", %{
+    scratch: scratch,
+    scratch_opts: scratch_opts
+  } do
+    select_ids = ~s|SELECT "id" FROM "hologram_system"."database_incarnation"|
+    test_pid = self()
+
+    {:ok, _result} =
+      route(scratch, fn ->
+        Connection.query(~s|DELETE FROM "hologram_system"."database_incarnation"|)
+      end)
+
+    first =
+      Task.async(fn ->
+        {:ok, session} = Postgrex.start_link(scratch_opts)
+
+        Postgrex.transaction(session, fn tx ->
+          result = Connection.with_connection(tx, &Oplog.ensure_database_incarnation/0)
+          %Postgrex.Result{rows: [[id]]} = Postgrex.query!(tx, select_ids, [])
+
+          send(test_pid, {:put_back, id})
+
+          receive do
+            :commit -> result
+          end
+        end)
+      end)
+
+    assert_receive {:put_back, id}, 5_000
+
+    second =
+      Task.async(fn ->
+        {:ok, session} = Postgrex.start_link(scratch_opts)
+
+        Connection.with_connection(session, &Oplog.ensure_database_incarnation/0)
+      end)
+
+    :ok = wait_for_blocked_sessions(scratch_opts, 1)
+
+    send(first.pid, :commit)
+    assert Task.await(first) == {:ok, :ok}
+    assert Task.await(second) == :ok
+
+    assert {:ok, %Postgrex.Result{rows: [[^id]]}} =
+             route(scratch, fn -> Connection.query(select_ids) end)
   end
 
   test "keeps the incarnation's table unlogged, so a crash empties it", %{scratch: scratch} do
