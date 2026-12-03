@@ -6197,18 +6197,9 @@ defmodule Hologram.Sync.SessionTest do
     end
 
     test "a client isn't told of the deleted types once the log is another" do
-      session =
-        start_session!(
-          lens: deleted_types_lens(),
-          read_log_id: fn -> "another log" end,
-          synced_types: [Module2]
-        )
+      assert_cut(lens: deleted_types_lens(), synced_types: [Module2])
 
-      ref = Process.monitor(session)
-
-      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :log_changed}}, 1_000
-      refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
-      refute_received {:sync_synced, _scope, _cursor, _final_seq}
+      refute_told()
     end
 
     test "what is told of the deleted types encodes for the stream" do
