@@ -27,11 +27,11 @@ defmodule Hologram.Sync.Live do
   alias Hologram.Sync.Search
   alias Hologram.Sync.Sessions
 
-  @entity_ops [:del_entity, :patch_entity, :put_entity]
+  @entity_ops [:create, :delete, :update]
 
-  @pair_ops [:add_relationship, :del_relationship]
+  @pair_ops [:add_relationship, :delete_relationship]
 
-  @written_ops [:patch_entity, :put_entity]
+  @written_ops [:create, :update]
 
   # The most rows of one type one recheck statement asks about. A batch has no bound of its own - a
   # bulk write, or one change reaching many rows - and the statement can test every id it is given
@@ -45,7 +45,7 @@ defmodule Hologram.Sync.Live do
           final_seq: non_neg_integer,
           moved: %{module => binary},
           overtaking_seqs: %{String.t() => non_neg_integer},
-          own_puts: %{String.t() => %{module => binary}},
+          own_creates: %{String.t() => %{module => binary}},
           own_seqs: %{String.t() => non_neg_integer},
           pair_effects: %{{module, atom, module} => binary},
           pairs: %{{module, atom, module} => binary},
@@ -83,7 +83,7 @@ defmodule Hologram.Sync.Live do
     not read now, or one that is gone. Packed because it goes to every session: a binary that size
     is shared between the processes it is sent to, where a set of ids is copied into each of them.
   - `moved` - the checked rows whose read access the batch may have moved, per entity type, packed:
-    the rows the backwards search reached, and the batch's own rows it created, deleted, or patched
+    the rows the backwards search reached, and the batch's own rows it created, deleted, or updated
     on an attribute their type's read rule reads. The only rows a client can have lost without its
     session knowing it held them (see `Hologram.Sync.Session`): a row the batch only renamed
     reads as it did, and a pair moves only the rows whose rules read its set, which the search
@@ -94,10 +94,10 @@ defmodule Hologram.Sync.Live do
   - `pairs` - every pair as it stands now that has a checked row at either end, keyed and packed
     the same way (see `pairs_touching/2`): what a row's sets are, whether a pair the batch moved is
     there now, and the pairs filed under other rows that a row arriving or leaving changes
-  - `own_puts` - per replica, the rows its batches among the effects put, per entity type, packed:
-    the rows it created, which its client files on its own once their batch is confirmed, so a
-    session tells its client to drop the ones its user may not read, though it never told the
-    client of them (see `Hologram.Sync.Pot.decide/3`)
+  - `own_creates` - per replica, the rows its batches among the effects created, per entity type,
+    packed: its client files them on its own once their batch is confirmed, so a session tells its
+    client to drop the ones its user may not read, though it never told the client of them (see
+    `Hologram.Sync.Pot.decide/3`)
   - `own_seqs` - per replica, the highest sequence number among the batches of it the effects came
     from
   - `overtaking_seqs` - per replica, the highest sequence number among its batches with an entry
@@ -127,12 +127,12 @@ defmodule Hologram.Sync.Live do
     client, every readable checked row of such a type has them: given the verdicts' edges, the
     backwards search finds the rows whose verdicts the batch may have moved together with those
     whose read access it may have
-  - `written` - per readable row, the names of the attributes the batch's puts and patches wrote, as
-    the log spells them - all a patch needs, and only for a row a patch can go out for. The rows are
-    read after the effects, so one can already carry the number of a later batch. For such a row of
-    a lazy type (`sync_mode: :lazy`) it names every attribute: a client coming back presents the
-    number it holds of the row (see `Hologram.Sync.Pot.verify/5`), and is taken to hold the values
-    that go with it
+  - `written` - per readable row, the names of the attributes the batch's creates and updates
+    wrote, as the log spells them - all a patch needs, and only for a row a patch can go out for.
+    The rows are read after the effects, so one can already carry the number of a later batch. For
+    such a row of a lazy type (`sync_mode: :lazy`) it names every attribute: a client coming back
+    presents the number it holds of the row (see `Hologram.Sync.Pot.verify/5`), and is taken to hold
+    the values that go with it
   - `whole_types` - the entity types the batch may have moved every row of for the user, which no
     row by row list can name: a grant change does it for its holder, and one that reaches too many
     rows of a lazy type does it for every user (see `Hologram.Sync.Search.candidates/2`)
@@ -274,7 +274,7 @@ defmodule Hologram.Sync.Live do
       final_seq: final_seq || place_seq,
       moved: Map.new(moved, fn {entity_type, ids} -> {entity_type, PackedIds.pack(ids)} end),
       overtaking_seqs: overtaking_seqs,
-      own_puts: own_puts(effects, synced),
+      own_creates: own_creates(effects, synced),
       own_seqs: own_seqs(effects),
       pair_effects: pack_pair_effects(pair_effects),
       pairs: pairs,
@@ -402,7 +402,7 @@ defmodule Hologram.Sync.Live do
   end
 
   # The batch's own rows whose read access it may have moved: one it created or deleted, and one it
-  # patched on an attribute its type's read rule reads - as the log spells the attribute, so nothing
+  # updated on an attribute its type's read rule reads - as the log spells the attribute, so nothing
   # read from it becomes an atom.
   defp moved_rows(effects, edges) do
     read_names =
@@ -417,6 +417,31 @@ defmodule Hologram.Sync.Live do
     |> Map.new(fn {entity_type, ids} -> {entity_type, MapSet.new(ids)} end)
   end
 
+  # The rows each replica's batches created: the client's own creates, and the
+  # grants a create hands its creator, whose ids the client works out the same way. Only of the
+  # synced types, as every row a part names is.
+  defp own_creates(effects, synced) do
+    effects
+    |> Enum.flat_map(fn
+      %{op: :create, mutation_ref: %{"replica_id" => replica_id}, type: entity_type} = effect ->
+        if MapSet.member?(synced, entity_type),
+          do: [{replica_id, entity_type, effect.entity_id}],
+          else: []
+
+      _effect ->
+        []
+    end)
+    |> Enum.group_by(&elem(&1, 0), &{elem(&1, 1), elem(&1, 2)})
+    |> Map.new(fn {replica_id, rows} ->
+      by_type =
+        rows
+        |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+        |> Map.new(fn {entity_type, ids} -> {entity_type, PackedIds.pack(ids)} end)
+
+      {replica_id, by_type}
+    end)
+  end
+
   defp own_read_names(edges, entity_type) do
     for {:attributes, names} <- Map.get(edges, {entity_type, :read}, []),
         name <- names,
@@ -424,9 +449,9 @@ defmodule Hologram.Sync.Live do
         do: Atom.to_string(name)
   end
 
-  defp own_row_moved?(%{op: op}, _read_names) when op in [:del_entity, :put_entity], do: true
+  defp own_row_moved?(%{op: op}, _read_names) when op in [:create, :delete], do: true
 
-  defp own_row_moved?(%{data: data, op: :patch_entity, type: entity_type}, read_names)
+  defp own_row_moved?(%{data: data, op: :update, type: entity_type}, read_names)
        when is_map(data) do
     names = Map.get(read_names, entity_type, MapSet.new())
 
@@ -452,31 +477,6 @@ defmodule Hologram.Sync.Live do
     |> Enum.concat(pair_ends)
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
     |> Map.new(fn {entity_type, ids} -> {entity_type, MapSet.new(ids)} end)
-  end
-
-  # The rows each replica's batches put, which are the rows they created: the client's own creates,
-  # and the grants a create hands its creator, whose ids the client works out the same way. Only
-  # of the synced types, as every row a part names is.
-  defp own_puts(effects, synced) do
-    effects
-    |> Enum.flat_map(fn
-      %{op: :put_entity, mutation_ref: %{"replica_id" => replica_id}, type: entity_type} = effect ->
-        if MapSet.member?(synced, entity_type),
-          do: [{replica_id, entity_type, effect.entity_id}],
-          else: []
-
-      _effect ->
-        []
-    end)
-    |> Enum.group_by(&elem(&1, 0), &{elem(&1, 1), elem(&1, 2)})
-    |> Map.new(fn {replica_id, rows} ->
-      by_type =
-        rows
-        |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-        |> Map.new(fn {entity_type, ids} -> {entity_type, PackedIds.pack(ids)} end)
-
-      {replica_id, by_type}
-    end)
   end
 
   # The batches an effect came from name their replica and number. An effect with none - a
@@ -573,9 +573,9 @@ defmodule Hologram.Sync.Live do
 
   # An effect's data leaves out the row's sequence numbers, since its own place in the log is the
   # number, so the ones its op moves are named here.
-  defp sequence_names(:patch_entity), do: ["server_updated_seq"]
+  defp sequence_names(:create), do: ["server_created_seq", "server_updated_seq"]
 
-  defp sequence_names(:put_entity), do: ["server_created_seq", "server_updated_seq"]
+  defp sequence_names(:update), do: ["server_updated_seq"]
 
   # The to-many of the given type the log names by the given label, with its target type - matched
   # as the log spells it, so nothing read from it becomes an atom.

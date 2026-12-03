@@ -792,8 +792,8 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       insert = """
       INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "model_hash", "authority")
-      VALUES ('put_entity', 'MyApp.Task', '00000000-0000-4000-8000-000000000001', 'abc123', 'framework'),
-             ('del_entity', 'MyApp.Task', '00000000-0000-4000-8000-000000000002', 'abc123', 'framework')
+      VALUES ('create', 'MyApp.Task', '00000000-0000-4000-8000-000000000001', 'abc123', 'framework'),
+             ('delete', 'MyApp.Task', '00000000-0000-4000-8000-000000000002', 'abc123', 'framework')
       """
 
       {:ok, _result} = Connection.query(insert)

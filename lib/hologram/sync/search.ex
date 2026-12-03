@@ -32,11 +32,11 @@ defmodule Hologram.Sync.Search do
   # asks about (see `Hologram.Sync.Live`).
   @max_lazy_step_ids 5_000
 
-  @whole_row_ops [:del_entity, :put_entity]
+  @whole_row_ops [:create, :delete]
 
-  @pair_ops [:add_relationship, :del_relationship]
+  @pair_ops [:add_relationship, :delete_relationship]
 
-  @known_ops [:patch_entity | @whole_row_ops ++ @pair_ops]
+  @known_ops [:update | @whole_row_ops ++ @pair_ops]
 
   @grant_kinds [:global_grants, :named_grants, :own_grants, :relationship_grants, :type_grants]
 
@@ -46,7 +46,7 @@ defmodule Hologram.Sync.Search do
   included, which a lazy type has when the rows listed would be too many.
 
   Effects come as `Hologram.DB.Oplog.read_unsent/2` reads them: data and old references keyed by
-  strings, as stored. A put, a patch, a delete or a pair without its data - the shape
+  strings, as stored. A create, an update, a delete or a pair without its data - the shape
   `read_after/2` returns the first three in - raises when a read edge or a verdict edge leads to
   its type, since a search without the values a write left misses rows. An effect of an entity
   type or an op this node does not know is passed over, with or without data.
@@ -108,8 +108,8 @@ defmodule Hologram.Sync.Search do
   #
   # A row reached through an inverse of a to-one is in the set of whichever row its reference names,
   # so the step back from it reads that reference. As the table now stands it names the set the row
-  # is in, which the walk reads - and what the effect recorded names the sets it was in: the row a
-  # patch moved it away from, and the row a deleted one held, which the table no longer has. Those
+  # is in, which the walk reads - and what the effect recorded names the sets it was in: the row an
+  # update moved it away from, and the row a deleted one held, which the table no longer has. Those
   # enter the walk past that step, at the rows the reference names.
   defp entries(effect, {entity_type, {kind, chain, _target_type, names}, recorded_reference})
        when kind in [:relationship_attributes, :set_attributes] do
@@ -153,7 +153,7 @@ defmodule Hologram.Sync.Search do
     grant_entries(entity_type, edge, labels, data)
   end
 
-  # A grant is never patched (`Hologram.DB.EntityOperations.update/4` refuses it), and an op this
+  # A grant is never updated (`Hologram.DB.EntityOperations.update/4` refuses it), and an op this
   # node does not know moved nothing it can follow.
   defp entries(%{op: op}, {_entity_type, edge, _labels})
        when elem(edge, 0) in @grant_kinds and op not in @whole_row_ops,
@@ -471,13 +471,13 @@ defmodule Hologram.Sync.Search do
     ~s|SELECT #{column} FROM #{qualified_table(table)} WHERE "id" = ANY($1::uuid[])|
   end
 
-  # A put says what a row became and a delete what it was, every column of it, so they touch every
-  # name. A patch touches the columns it wrote. Names are matched as the log spells them, so nothing
-  # read from it becomes an atom.
+  # A create says what a row became and a delete what it was, every column of it, so they touch
+  # every name. An update touches the columns it wrote. Names are matched as the log spells them, so
+  # nothing read from it becomes an atom.
   defp touches?(%{op: op, data: data}, _names) when op in @whole_row_ops and is_map(data),
     do: true
 
-  defp touches?(%{op: :patch_entity, data: data}, names) when is_map(data) do
+  defp touches?(%{op: :update, data: data}, names) when is_map(data) do
     Enum.any?(names, &Map.has_key?(data, Atom.to_string(&1)))
   end
 
