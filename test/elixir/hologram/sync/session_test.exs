@@ -6711,7 +6711,7 @@ defmodule Hologram.Sync.SessionTest do
       send(session, {:live, hand_built_part(checked: checked, readable: readable)})
       await_live(session)
 
-      refute Enum.any?(flush_deltas(), &(&1.op == :put_entity))
+      refute Enum.any?(flush_deltas(), &(&1[:id] == trip.id))
 
       patch = live_effect(:patch_entity, RelatedTrip, trip.id, %{"name" => "trip"})
 
