@@ -120,6 +120,14 @@ defmodule Hologram.ReflectionTest do
     on_exit(fn -> :application.unload(app) end)
   end
 
+  defp otp_app_root_in_app(app) do
+    umbrella_dir = Path.join(@fixtures_dir, "umbrella")
+
+    Mix.Project.in_project(:umbrella_fixture, umbrella_dir, [app: app], fn _module ->
+      otp_app_root()
+    end)
+  end
+
   # Puts the key back as it was before the test, set or not.
   defp put_env_with_cleanup(app, key, value) do
     previous = Application.fetch_env(app, key)
@@ -1830,6 +1838,59 @@ defmodule Hologram.ReflectionTest do
 
   test "otp_app_priv_dir/0" do
     assert otp_app_priv_dir() == File.cwd!() <> "/_build/test/lib/hologram/priv"
+  end
+
+  describe "otp_app_root/0" do
+    test "is spelled the way the app's modules spell it" do
+      load_app_with_modules(:my_api, [LibKanban.Task, MyAPI.Project])
+
+      assert otp_app_root_in_app(:my_api) == "MyAPI"
+    end
+
+    test "is the conventional spelling when the app's modules use it" do
+      load_app_with_modules(:my_api, [LibKanban.Task, MyApi.Project])
+
+      assert otp_app_root_in_app(:my_api) == "MyApi"
+    end
+
+    test "is the conventional spelling when the app's modules use it beside another one" do
+      load_app_with_modules(:my_api, [MyAPI.Project, MyApi.Project])
+
+      assert otp_app_root_in_app(:my_api) == "MyApi"
+    end
+
+    test "is the first other spelling in sorted order when the app's modules use several" do
+      load_app_with_modules(:my_api, [MyaPI.Project, MyAPI.Project])
+
+      assert otp_app_root_in_app(:my_api) == "MyAPI"
+    end
+
+    test "is the conventional spelling when the app has no module under the root" do
+      load_app_with_modules(:my_api, [LibKanban.Task, MyAPIClient.Project])
+
+      assert otp_app_root_in_app(:my_api) == "MyApi"
+    end
+  end
+
+  describe "otp_app_root?/1" do
+    test "is the app's root module name" do
+      assert otp_app_root?("Hologram")
+    end
+
+    test "is the app's root module name in other letter case" do
+      umbrella_dir = Path.join(@fixtures_dir, "umbrella")
+
+      result =
+        Mix.Project.in_project(:umbrella_fixture, umbrella_dir, [app: :my_api], fn _module ->
+          otp_app_root?("MyAPI")
+        end)
+
+      assert result == true
+    end
+
+    test "is not the app's root module name" do
+      refute otp_app_root?("HologramClient")
+    end
   end
 
   test "otp_app_static_dir/0" do

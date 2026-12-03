@@ -536,8 +536,9 @@ defmodule Hologram.DB do
   The name is the module path snake-cased with the app's root namespace stripped
   (`MyApp.Chat.Message` is `chat_message`), a module from another root keeps its whole path,
   framework types are pinned (`hologram_role_grant`), and a name past PostgreSQL's 63-byte limit is
-  cut to a prefix and a hash. The name follows the model: renaming the entity type moves it, so
-  code that asks for it keeps working where a name written out would break.
+  cut to a prefix and a hash. Acronyms in capitals don't matter in the root namespace
+  (`MyAPI.Project` is `project` in the `:my_api` app). The name follows the model: renaming the
+  entity type moves it, so code that asks for it keeps working where a name written out would break.
 
   Raises Hologram.MisuseError when the argument is not an entity type module.
   """
