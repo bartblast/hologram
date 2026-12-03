@@ -535,8 +535,8 @@ defmodule Hologram.DB.Reset do
 
   # The guard facts only: a database from another system table layout can have other columns,
   # and it's one the reset has to be able to clear. to_regclass, so a missing table reads as no
-  # marker rather than an error. More than one row is no state Hologram writes, so the reset
-  # doesn't pick one.
+  # marker rather than an error. An index keeps the table at one row, but a database without it can
+  # still hold two, like one whose restore stopped at building it, and the reset doesn't pick one.
   defp read_marker(pid, database) do
     marker_table = literal(quote_name(Mapper.system_schema()) <> ".\"database\"")
 

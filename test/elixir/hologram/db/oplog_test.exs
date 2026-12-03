@@ -203,7 +203,7 @@ defmodule Hologram.DB.OplogTest do
   end
 
   describe "log_id/0" do
-    # The test database was claimed when the suite started, so its server run is there.
+    # The test database was claimed when the suite started, so its incarnation is there.
     test "returns the id of the log as 32 hex digits" do
       assert log_id() =~ ~r/\A[0-9a-f]{32}\z/
     end
@@ -212,13 +212,15 @@ defmodule Hologram.DB.OplogTest do
       assert log_id() == log_id()
     end
 
-    # A crash and a promoted standby leave the run's row empty, and the row put back names a new
-    # run.
-    test "returns another id once the server names a new run" do
+    # A crash and a promoted standby leave the incarnation's table empty, and the row put back names
+    # a new one.
+    test "returns another id once the database has a new incarnation" do
       log_id = log_id()
 
       {:ok, _result} =
-        Connection.query(~s|UPDATE "hologram_system"."server_run" SET "run" = gen_random_uuid()|)
+        Connection.query(
+          ~s|UPDATE "hologram_system"."database_incarnation" SET "id" = gen_random_uuid()|
+        )
 
       refute log_id() == log_id
     end
@@ -233,8 +235,8 @@ defmodule Hologram.DB.OplogTest do
       refute log_id() == log_id
     end
 
-    test "returns nil while the server names no run" do
-      {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."server_run"|)
+    test "returns nil while the database names no incarnation" do
+      {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."database_incarnation"|)
 
       assert log_id() == nil
     end
@@ -251,22 +253,22 @@ defmodule Hologram.DB.OplogTest do
     test "raises the error a failed read returns" do
       {:ok, _result} =
         Connection.query(
-          ~s|ALTER TABLE "hologram_system"."server_run" RENAME TO "server_run_away"|
+          ~s|ALTER TABLE "hologram_system"."database_incarnation" RENAME TO "database_incarnation_away"|
         )
 
       assert_raise Postgrex.Error, fn -> entry_at(1) end
     end
   end
 
-  describe "ensure_server_run/0" do
+  describe "ensure_database_incarnation/0" do
     # A restore drops the system tables for a while, and the insert fails until they're back.
     test "raises the error a failed insert returns" do
       {:ok, _result} =
         Connection.query(
-          ~s|ALTER TABLE "hologram_system"."server_run" RENAME TO "server_run_away"|
+          ~s|ALTER TABLE "hologram_system"."database_incarnation" RENAME TO "database_incarnation_away"|
         )
 
-      assert_raise Postgrex.Error, fn -> ensure_server_run() end
+      assert_raise Postgrex.Error, fn -> ensure_database_incarnation() end
     end
   end
 
@@ -331,9 +333,9 @@ defmodule Hologram.DB.OplogTest do
       assert log_id() == rotated
     end
 
-    test "leaves a server with no run as it is" do
+    test "leaves a database with no incarnation as it is" do
       log_id = log_id()
-      {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."server_run"|)
+      {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."database_incarnation"|)
 
       assert rotate_log_id(log_id) == :ok
 

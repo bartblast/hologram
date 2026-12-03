@@ -523,13 +523,59 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert rows == [
                ["database"],
+               ["database_incarnation"],
                ["migration"],
                ["model"],
                ["mutation"],
                ["oplog"],
-               ["schema_object"],
-               ["server_run"]
+               ["schema_object"]
              ]
+    end
+
+    test "gives the incarnation's table its id as the only column" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'hologram_system' AND c.relname = 'database_incarnation' AND a.attnum > 0
+      ORDER BY a.attname
+      """
+
+      assert {:ok, %{rows: [["id", "uuid", true]]}} = Connection.query(statement)
+    end
+
+    test "keeps the incarnation's table at one row" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      assert {:error, %Postgrex.Error{postgres: postgres}} =
+               Connection.query(
+                 ~s|INSERT INTO "hologram_system"."database_incarnation" DEFAULT VALUES|
+               )
+
+      assert postgres.code == :unique_violation
+      assert postgres.constraint == "database_incarnation_$uidx"
+    end
+
+    test "keeps the marker table at one row" do
+      drop_hologram_schemas()
+      assert ensure_managed!(@context) == :claimed
+
+      assert {:error, %Postgrex.Error{postgres: postgres}} =
+               Connection.query(
+                 ~s(INSERT INTO "hologram_system"."database" SELECT * FROM "hologram_system"."database")
+               )
+
+      assert postgres.code == :unique_violation
+      assert postgres.constraint == "database_$uidx"
     end
 
     test "names this copy of the database in a view a restore fills again" do

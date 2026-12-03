@@ -1112,6 +1112,9 @@ defmodule Hologram.DB.ResetTest do
     } do
       claim(scratch)
 
+      # A database can be without the index, like one whose restore stopped at building it.
+      query!(scratch, ~s(DROP INDEX "hologram_system"."database_$uidx"))
+
       query!(
         scratch,
         ~s(INSERT INTO "hologram_system"."database" SELECT * FROM "hologram_system"."database")
