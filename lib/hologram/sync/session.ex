@@ -227,7 +227,8 @@ defmodule Hologram.Sync.Session do
   is answered under the key it spelled in the older model's names, and read without the rows the
   client is kept from, so a page is filled and a count is taken past them (see
   `Hologram.Sync.Lens.Term.withhold/2` and `Hologram.Sync.Lens.Reader`). One this build doesn't answer with that key is refused as
-  stale (see `Hologram.Sync.Subscription.rebuild/5`).
+  stale (see `Hologram.Sync.Subscription.rebuild/5`). Of the entity types the lens names as deleted,
+  a fill tells it first that it has no rows.
   """
   @spec start_link(keyword) :: GenServer.on_start()
   def start_link(opts) do
@@ -571,6 +572,8 @@ defmodule Hologram.Sync.Session do
   #
   # A lazy type (`sync_mode: :lazy`) is never filled, nor declared complete: only the queries
   # reading it send its rows, bar the user's own row (see `admit_user_row/1`).
+  #
+  # A client of an older model is told first of the types deleted since (see `tell_deleted_types/1`).
   defp fill(state, {edge_seq, _tx, _at} = edge, joined_final) do
     state = %{state | final_seq: max(edge_seq, joined_final), held_below: edge_seq, place: edge}
     synced_types = state.synced_types
@@ -585,10 +588,11 @@ defmodule Hologram.Sync.Session do
 
     # With no type to read, the marker alone claims the edge, and the limit, to be the log's.
     checked = if fill_order == [], do: check_log(state), else: state
+    told = tell_deleted_types(checked)
 
     # A session cut while filling reads no further type: nothing it reads would reach the client.
     {filled, named} =
-      Enum.reduce_while(fill_order, {checked, %{}}, fn entity_type, {acc, named} ->
+      Enum.reduce_while(fill_order, {told, %{}}, fn entity_type, {acc, named} ->
         if acc.cut do
           {:halt, {acc, named}}
         else
@@ -598,6 +602,22 @@ defmodule Hologram.Sync.Session do
 
     end_fill(filled, named)
   end
+
+  # The client may hold rows of a type deleted since, and a page of it may wait for the type, so it's
+  # told to keep none and that it has them all. The messages are in the client's names already, and the
+  # current model can use one again for another type, so they go out untranslated. The marker claims
+  # the limit, so the log is checked.
+  defp tell_deleted_types(%{lens: %Lens{deleted_types: [_type | _types] = types}} = state) do
+    salt = Frame.drop_salt()
+    deltas = Enum.map(types, &Frame.keep_hashed(&1, salt, []))
+
+    state
+    |> check_log()
+    |> tell_untranslated({:sync_deltas, nil, deltas, nil, nil})
+    |> tell_untranslated({:sync_synced, {:types, types, state.applied_seq}, nil, state.final_seq})
+  end
+
+  defp tell_deleted_types(state), do: state
 
   # What's left tells the client something, which a session cut tells nothing more of.
   defp end_fill(%{cut: cut} = state, _named) when cut != nil, do: state
@@ -1675,23 +1695,30 @@ defmodule Hologram.Sync.Session do
   # again, filled or caught up, when it comes back through the doors. A client that took nothing
   # for as long as the outbox waits is cut, and a stream asking the session to stop has it end as
   # it would have between messages.
-  defp tell_client(%{cut: cut} = state, _message) when cut != nil, do: state
+  defp tell_client(state, message, translate \\ &translate/2)
+
+  defp tell_client(%{cut: cut} = state, _message, _translate) when cut != nil, do: state
 
   # A lens is of the model running when the handshake looked it up, and a live reload can change the
   # model while the session sits idle, under no hold by the time its next part is read. Through a
   # lens of the model before, the part's rows would reach the client under the wrong names - so
   # the session ends as under a hold, and the client comes back through the doors to a lens of the
   # model now running.
-  defp tell_client(%{lens: %Lens{model_hash: model_hash}} = state, message) do
+  defp tell_client(%{lens: %Lens{model_hash: model_hash}} = state, message, translate) do
     if model_hash == Model.hash(),
-      do: put_message(state, message),
+      do: put_message(state, message, translate),
       else: cut(state, {:shutdown, :model_held})
   end
 
-  defp tell_client(state, message), do: put_message(state, message)
+  defp tell_client(state, message, translate), do: put_message(state, message, translate)
 
-  defp put_message(state, message) do
-    case Outbox.put(state.outbox, translate(state.lens, message)) do
+  # A message already in the client's names.
+  defp tell_untranslated(state, message) do
+    tell_client(state, message, fn _lens, message -> message end)
+  end
+
+  defp put_message(state, message, translate \\ &translate/2) do
+    case Outbox.put(state.outbox, translate.(state.lens, message)) do
       {:ok, outbox} -> %{state | outbox: outbox}
       :stalled -> cut(state, :client_stalled)
       :stopped -> cut(state, :normal)

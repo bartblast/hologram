@@ -1068,6 +1068,18 @@ describe("Deltas", () => {
       assert.isNotNull(LocalDatabase.getRow(TASK, "t2"));
     });
 
+    it("drops every held row of a type it lists with no hashes", () => {
+      Deltas.apply(keepList(TASK, []));
+
+      assert.isNull(LocalDatabase.getRow(TASK, "t1"));
+      assert.isNull(LocalDatabase.getRow(TASK, "t2"));
+
+      assert.deepEqual(
+        LocalDatabase.getTargetIds(PROJECT, "tasks", "p1"),
+        new Set(),
+      );
+    });
+
     it("leaves the rows of other types alone", () => {
       Deltas.apply(keepList(TASK, []));
 

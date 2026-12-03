@@ -930,6 +930,71 @@ defmodule Hologram.Sync.LensTest do
     end
   end
 
+  describe "build/2 - deleted entity types" do
+    @delete_stop %{op: :delete_entity, entity: @stop, line: 3}
+    @delete_stop_served Map.put(@delete_stop, :opts, old_clients_get: [])
+
+    test "a deleted type the tab has is served when its op says what old clients get" do
+      assert build(@model, [@delete_stop]) == :unservable
+      assert build(@model, [@delete_stop_served]) == {:ok, %Lens{deleted_types: [@stop]}}
+    end
+
+    test "a deleted type the tab never had is served whatever its op says" do
+      create = %{op: :create_entity, entity: @stop}
+
+      reorder = %{
+        op: :reorder_enum_values,
+        entity: @stop,
+        attribute: :kind,
+        values: [:bus, :train]
+      }
+
+      for delete <- [@delete_stop, @delete_stop_served] do
+        assert build(@model, [create, reorder, delete]) == {:ok, %Lens{}}
+      end
+    end
+
+    test "a type deleted under a later name is kept under the tab's" do
+      ops = [
+        %{op: :rename_entity, from: @trip, to: @journey},
+        %{op: :rename_attribute, entity: @journey, from: :title, to: :name},
+        %{@delete_stop_served | entity: @journey},
+        @delete_stop_served
+      ]
+
+      assert build(@model, ops) == {:ok, %Lens{deleted_types: [@stop, @trip]}}
+    end
+
+    test "what the tab is given for a deleted type's members goes with the type" do
+      ops = [delete(:rank, 5), %{@delete_stop_served | entity: @trip}]
+
+      assert build(trip_model([{:rank, :integer, []}]), ops) ==
+               {:ok, %Lens{deleted_types: [@trip]}}
+    end
+
+    test "a type created under a deleted one's name is new, and can be deleted again" do
+      create = %{op: :create_entity, entity: @stop}
+      lens = lens!([@delete_stop_served, create])
+
+      assert lens.deleted_types == [@stop]
+      assert old_type(lens, @stop) == new_since()
+
+      assert build(@model, [@delete_stop_served, create, @delete_stop]) ==
+               {:ok, %Lens{deleted_types: [@stop]}}
+    end
+
+    test "a type renamed to a deleted one's name keeps its own old name" do
+      lens = lens!([@delete_stop_served, %{op: :rename_entity, from: @trip, to: @stop}])
+
+      assert lens.deleted_types == [@stop]
+      assert old_type(lens, @stop) == @trip
+    end
+
+    test "a deleted user entity type makes the chain unservable" do
+      assert build(%{@model | user_entity: @stop}, [@delete_stop_served]) == :unservable
+    end
+  end
+
   describe "build/2 - type changes and members turned optional" do
     test "casts a retyped attribute back, as the tab's model defines it" do
       lens = lens!([modify(:rank, type: :string)], trip_model([{:rank, :integer, [min: 0]}]))
@@ -3077,6 +3142,36 @@ defmodule Hologram.Sync.LensTest do
       assert old_enum_value(lens, Module39, :kind, :staff) == :guest
     end
 
+    # The type the second file deletes, the third creates again: the first and the third record one
+    # hash, but only a tab of the first has rows of the deleted type.
+    test "serves nothing for a hash whose points differ by a type deleted and created again" do
+      create = %{op: :create_entity, entity: Module39}
+      delete = %{op: :delete_entity, entity: Module39, opts: [old_clients_get: []]}
+
+      migrations = [
+        %{ops: [create], version: "20260101000000"},
+        %{ops: [delete], version: "20260102000000"},
+        %{ops: [create], version: "20260103000000"},
+        %{ops: [delete], version: "20260104000000"}
+      ]
+
+      recorded = %{
+        "20260101000000" => "h1",
+        "20260102000000" => "h2",
+        "20260103000000" => "h1",
+        "20260104000000" => "h2"
+      }
+
+      # Both points have the type deleted after them.
+      assert {:ok, %Lens{deleted_types: [Module39]}} =
+               for_hash("h1", history(recorded, migrations), @entity_types)
+
+      kept = Enum.take(migrations, 3)
+
+      assert for_hash("h1", history(Map.delete(recorded, "20260104000000"), kept), @entity_types) ==
+               :error
+    end
+
     # The attribute the second file deletes, the third adds again: the first and the third record
     # one hash, but only the third is servable.
     test "serves nothing for a hash one of whose points is unservable" do
@@ -3306,6 +3401,33 @@ defmodule Hologram.Sync.LensTest do
                for_hash(Model.hash(first_model), history(), @entity_types)
 
       assert old_attribute(lens, Module39, :score) == :points
+    end
+  end
+
+  describe "deleted_type?/2" do
+    test "returns whether the tab's label is of a type deleted since" do
+      lens =
+        resolved!([
+          %{op: :rename_entity, from: MyApp.Member, to: Module34},
+          %{op: :delete_entity, entity: Module34, opts: [old_clients_get: []]},
+          %{op: :create_entity, entity: Module34}
+        ])
+
+      assert deleted_type?(lens, "MyApp.Member")
+      refute deleted_type?(lens, label(Module34))
+      refute deleted_type?(lens, label(Module39))
+      refute deleted_type?(lens, "No.Such.Module.Anywhere")
+    end
+
+    test "a label used again by a new type is the deleted one's" do
+      lens =
+        resolved!([
+          %{op: :delete_entity, entity: Module34, opts: [old_clients_get: []]},
+          %{op: :create_entity, entity: Module34}
+        ])
+
+      assert deleted_type?(lens, label(Module34))
+      assert current_type(lens, label(Module34)) == nil
     end
   end
 

@@ -9,15 +9,15 @@ defmodule Hologram.Sync.Lens do
   #
   # Additions, renames and changes that leave a row's shape as it was are served by the current rows
   # under the tab's own names, with what is new left out. A deleted attribute or relationship is
-  # served when its op says what old clients get. An attribute of another type is cast back, or goes
-  # out as what its op says. A member turned optional goes out as it is, with what its op says in
-  # place of nil, or without the rows holding nil when it says nothing. An enum value added since
-  # goes out as the older one its op says old clients get, or keeps the rows holding it from the tab
-  # when it says nothing. A change of something added since needs nothing, since the tab never had it.
-  # Anything else a tab's code could miss - another delete, a type with no cast back, an attribute
-  # turned server-only, a relationship to another entity type, values moved to another one by a create
-  # backfill of a relationship added since - makes the chain unservable, and the tab is told to reload
-  # as before.
+  # served when its op says what old clients get, and so is a deleted entity type, whose rows the tab
+  # is told to drop. An attribute of another type is cast back, or goes out as what its op says. A
+  # member turned optional goes out as it is, with what its op says in place of nil, or without the
+  # rows holding nil when it says nothing. An enum value added since goes out as the older one its op
+  # says old clients get, or keeps the rows holding it from the tab when it says nothing. A change of
+  # something added since needs nothing, since the tab never had it. Anything else a tab's code could
+  # miss - a deleted role, a type with no cast back, an attribute turned server-only, a relationship to
+  # another entity type, values moved to another one by a create backfill of a relationship added
+  # since - makes the chain unservable, and the tab is told to reload as before.
   #
   # The state is keyed by the names the model has at each step of the walk, and maps each to its
   # name at the tab's point, or a marker saying it is new since (see `new_since/0`). A name the
@@ -40,6 +40,9 @@ defmodule Hologram.Sync.Lens do
   alias Hologram.Migration.Value
   alias Hologram.Sync.Lens.StandIn
 
+  # `deleted_types` are the entity types the tab has that a file has deleted since, sorted, under the
+  # tab's own names. The current model can use one of the names again for another type.
+  #
   # `model_hash` is the hash of the running model the lens translates from, set by `for_hash/1`
   # for the stream starting a session with it, and the session before everything it sends, to check
   # that model still runs.
@@ -48,11 +51,17 @@ defmodule Hologram.Sync.Lens do
   # the names the model has at each step of the walk. It stands apart from `types`, since an order
   # translates no name: points sharing a hash share the order too, so it has no say in whether they
   # agree (see `for_hash/3`).
-  defstruct global_roles: %{}, model_hash: nil, reordered: %{}, resolved: nil, types: %{}
+  defstruct deleted_types: [],
+            global_roles: %{},
+            model_hash: nil,
+            reordered: %{},
+            resolved: nil,
+            types: %{}
 
   @type old(name) :: name | :"$new"
 
   @type t :: %__MODULE__{
+          deleted_types: list(module),
           global_roles: %{module => old(module)},
           model_hash: String.t() | nil,
           reordered: %{module => MapSet.t(atom)},
@@ -375,6 +384,13 @@ defmodule Hologram.Sync.Lens do
            do: entity_type
     end
   end
+
+  @doc """
+  Returns whether the given type label, as the tab spells it, is of an entity type it has that was
+  deleted since, with its migration saying what old clients get.
+  """
+  @spec deleted_type?(t, String.t()) :: boolean
+  def deleted_type?(lens, old_label), do: Enum.any?(lens.deleted_types, &(label(&1) == old_label))
 
   @doc """
   Returns the given message of a sync session to its client - deltas, the links at held rows or a
@@ -1196,7 +1212,7 @@ defmodule Hologram.Sync.Lens do
           into: %{},
           do: {entity_type, entry}
 
-    {types, changed(lens.global_roles)}
+    {types, changed(lens.global_roles), lens.deleted_types}
   end
 
   defp changed_entry(entity_type, entry) do
@@ -1241,6 +1257,11 @@ defmodule Hologram.Sync.Lens do
     {lens, user_entity}
   end
 
+  # The designation goes with the type it's on.
+  defp step(%{op: :delete_entity, entity: user_entity}, _lens, user_entity, _old_model, _models) do
+    {:unservable, nil}
+  end
+
   defp step(%{op: kind} = op, lens, user_entity, old_model, models)
        when kind in @member_deletes do
     {delete_member(lens, op, old_model, models), user_entity}
@@ -1257,6 +1278,22 @@ defmodule Hologram.Sync.Lens do
 
   defp apply_op(%{op: :create_entity, entity: entity_type}, lens, _old_model) do
     put_type(lens, entity_type, %{new_entry(entity_type) | old: @new})
+  end
+
+  # The tab never had a type added since. One it has goes by the op's option, whose only value is none
+  # of the type's rows.
+  defp apply_op(%{op: :delete_entity, entity: entity_type} = op, lens, _old_model) do
+    case {old_type(lens, entity_type), Value.fetch_old_clients_get(op)} do
+      {@new, _option} ->
+        drop_type(lens, entity_type)
+
+      {old_type, {:ok, []}} ->
+        dropped = drop_type(lens, entity_type)
+        %{dropped | deleted_types: Enum.sort([old_type | lens.deleted_types])}
+
+      {_old_type, :error} ->
+        :unservable
+    end
   end
 
   defp apply_op(%{op: :rename_entity, from: from, to: to}, lens, _old_model) do
@@ -1406,8 +1443,8 @@ defmodule Hologram.Sync.Lens do
     end
   end
 
-  # A deleted entity type, a user designation that moves, arrives or leaves, the grants deleted with
-  # it, a draft op, and any op this doesn't know.
+  # A user designation that moves, arrives or leaves, the grants deleted with it, a draft op, and any
+  # op this doesn't know.
   defp apply_op(_op, _lens, _old_model), do: :unservable
 
   # The tab goes without what it never had, and is given what the op says old clients get for a
@@ -1428,6 +1465,15 @@ defmodule Hologram.Sync.Lens do
   end
 
   defp drop_in(entry, kind, name), do: Map.update!(entry, kind, &Map.delete(&1, name))
+
+  # What the walk noted of the type goes, as a type of the same name created later is another one.
+  defp drop_type(lens, entity_type) do
+    %{
+      lens
+      | reordered: Map.delete(lens.reordered, entity_type),
+        types: Map.delete(lens.types, entity_type)
+    }
+  end
 
   # What the walk noted of the attribute's values goes, as they are no longer of the same enum.
   defp drop_enum(lens, entity_type, name) do

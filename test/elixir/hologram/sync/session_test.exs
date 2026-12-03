@@ -6143,7 +6143,86 @@ defmodule Hologram.Sync.SessionTest do
 
       start_session!(lens: lens, outbox: [], synced_types: [Module2])
 
-      assert types_marker_chunk() =~ ~s("types":["MyApp.OldTask"])
+      assert await_chunk(~s("scope":"types")) =~ ~s("types":["MyApp.OldTask"])
+
+      # The fill is over, so the session no longer reads the database when the test ends.
+      await_chunk(~s("scope":"all"))
+    end
+
+    # The tab's MyApp.Comment and Module40 were deleted, and a new type took the second's name.
+    defp deleted_types_lens do
+      tab_lens([
+        %{op: :delete_entity, entity: MyApp.Comment, opts: [old_clients_get: []]},
+        %{op: :delete_entity, entity: Module40, opts: [old_clients_get: []]},
+        %{op: :create_entity, entity: Module40}
+      ])
+    end
+
+    test "a fill tells first that the client has no rows of the deleted types" do
+      task = create("first")
+      deleted_types = [Module40, MyApp.Comment]
+
+      start_session!(lens: deleted_types_lens(), synced_types: [Module2])
+
+      assert_receive {:sync_deltas, nil, keeps, nil, nil}
+
+      assert [
+               %{data: %{hashes: [], salt: salt}, op: :keep_hashed, type: reused_label},
+               %{data: %{hashes: [], salt: salt}, op: :keep_hashed, type: "MyApp.Comment"}
+             ] = keeps
+
+      assert reused_label == Codec.encode_enum_value(Module40)
+      assert_receive {:sync_synced, {:types, ^deleted_types, _applied_seq}, nil, _final_seq}
+
+      id = task.id
+      assert_receive {:sync_deltas, nil, [%{id: ^id, op: :put_entity}], _applied_seq, nil}
+      assert_receive {:sync_synced, {:types, [Module2], _applied_seq}, nil, _final_seq}
+      assert_receive {:sync_synced, :all, _cursor, _final_seq}
+    end
+
+    test "a client served no type is told of the deleted ones and that it has everything" do
+      deleted_types = [Module40, MyApp.Comment]
+
+      start_session!(lens: deleted_types_lens(), synced_types: [])
+
+      assert_receive {:sync_deltas, nil, [%{op: :keep_hashed}, %{op: :keep_hashed}], nil, nil}
+      assert_receive {:sync_synced, {:types, ^deleted_types, _applied_seq}, nil, _final_seq}
+      assert_receive {:sync_synced, :all, _cursor, _final_seq}
+    end
+
+    test "a client isn't told of the deleted types once the log is another" do
+      session =
+        start_session!(
+          lens: deleted_types_lens(),
+          read_log_id: fn -> "another log" end,
+          synced_types: [Module2]
+        )
+
+      ref = Process.monitor(session)
+
+      assert_receive {:DOWN, ^ref, :process, ^session, _reason}, 1_000
+      refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
+      refute_received {:sync_synced, _scope, _cursor, _final_seq}
+    end
+
+    test "what is told of the deleted types encodes for the stream" do
+      start_session!(lens: deleted_types_lens(), outbox: [], synced_types: [])
+
+      reused_label = Codec.encode_enum_value(Module40)
+      keeps = chunk_payload(await_chunk("keep_hashed"))["deltas"]["keep_hashed"]
+
+      assert %{
+               "MyApp.Comment" => [%{"hashes" => [], "salt" => _salt_1}],
+               ^reused_label => [%{"hashes" => [], "salt" => _salt_2}]
+             } = keeps
+
+      assert chunk_payload(await_chunk(~s("scope":"types")))["types"] == [
+               reused_label,
+               "MyApp.Comment"
+             ]
+
+      # The fill is over, so the session no longer reads the database when the test ends.
+      await_chunk(~s("scope":"all"))
     end
 
     # The frames a returning client is sent up to the marker saying it is caught up.
@@ -6159,15 +6238,22 @@ defmodule Hologram.Sync.SessionTest do
       end
     end
 
-    # The encoded types marker the session sends, each chunk before it acknowledged as written.
-    defp types_marker_chunk do
+    defp chunk_payload(chunk) do
+      [_event_and_id, json] = String.split(chunk, "data: ", parts: 2)
+
+      Jason.decode!(json)
+    end
+
+    # The first encoded chunk with the given text the session sends, each chunk before it
+    # acknowledged as written, as is the chunk.
+    defp await_chunk(text) do
       receive do
         {:sync_frame, session, chunk} ->
           send(session, :sync_written)
 
-          if chunk =~ ~s("scope":"types"), do: chunk, else: types_marker_chunk()
+          if chunk =~ text, do: chunk, else: await_chunk(text)
       after
-        1_000 -> flunk("the session never sent a types marker")
+        1_000 -> flunk("the session never sent a chunk with #{text}")
       end
     end
   end
@@ -6326,6 +6412,35 @@ defmodule Hologram.Sync.SessionTest do
       assert %{name: "a", status: "paid"} = data
       refute Map.has_key?(data, :title)
       assert held_orders(session) == [order.id]
+    end
+
+    # The tab's LazyOrder was deleted, and a new type took its name.
+    test "refuses a query on a deleted type and passes over its presented rows" do
+      order = create_order("a", :paid)
+
+      {:ok, built} =
+        Lens.build(Model.empty(), [
+          %{op: :delete_entity, entity: LazyOrder, opts: [old_clients_get: []]},
+          %{op: :create_entity, entity: LazyOrder}
+        ])
+
+      lens = %{Lens.resolve(built, [LazyOrder]) | model_hash: Model.hash()}
+      label = Codec.encode_enum_value(LazyOrder)
+
+      session = start_session!(lens: lens, synced_types: [])
+
+      assert_receive {:sync_deltas, nil, [%{op: :keep_hashed, type: ^label}], nil, nil}, 1_000
+      assert_receive {:sync_synced, {:types, [LazyOrder], _applied_seq}, nil, _final_seq}, 1_000
+      assert_receive {:sync_synced, :all, _cursor, _final_seq}, 1_000
+
+      key = old_key(entity: LazyOrder, filter: [{:title, :==, "a"}])
+      ask_old(session, key, "titled", ["a"])
+      assert_receive {:sync_query, {:refused, ^key, :stale}}, 1_000
+
+      ask(session, [{:hold, %{LazyOrder => [{order.id, nil}]}}], 2)
+      assert_receive {:sync_query, {:held, held, []}}, 1_000
+      assert held == %{}
+      assert held_orders(session) == []
     end
 
     test "answers a query with the values computed for the tab, and no row without them" do

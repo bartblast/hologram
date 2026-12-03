@@ -57,7 +57,10 @@ defmodule Hologram.Sync.Handshake do
   the current entity types of the ones its greeting names. Every one has
   to be a type this build syncs: one only an older build's code read has no rows coming, so a client
   naming it is told to reload, and so is one whose greeting says nothing of its types - a bundle
-  built before bundles named them, or one whose list was too long to carry.
+  built before bundles named them, or one whose list was too long to carry. A type deleted since is
+  the exception, when its migration says what old clients get: it's none of the types served, and
+  the lens names the ones the greeting does, for the client to be told it has no rows of them (see
+  `Hologram.Sync.Session`).
 
   A client whose bundle syncs lazily a type this build syncs whole, or syncs whole one of its types
   this build syncs lazily (see `Hologram.DB.QueryCache.lazy_types/0`), is told to reload with the
@@ -127,7 +130,8 @@ defmodule Hologram.Sync.Handshake do
   # `Hologram.Realtime.SSE.read_sync_start/6`).
   defp sync_old(greeting, page, model_hash) do
     with labels when is_list(labels) <- greeting[:synced_types],
-         {:ok, lens} <- Lens.for_hash(model_hash),
+         {:ok, built_lens} <- Lens.for_hash(model_hash),
+         lens = name_deleted_types(built_lens, labels),
          {:ok, types} <- served_types(lens, labels),
          :ok <- served_lazy_types(lens, greeting[:lazy_types], types) do
       serving = %{lens: lens, model_hash: lens.model_hash, types: types}
@@ -139,6 +143,15 @@ defmodule Hologram.Sync.Handshake do
     end
   end
 
+  # A client is told nothing of a deleted type its bundle doesn't name, the type's name included.
+  defp name_deleted_types(lens, labels) do
+    named = Enum.filter(lens.deleted_types, &(Codec.encode_enum_value(&1) in labels))
+
+    %{lens | deleted_types: named}
+  end
+
+  defp reject_deleted(labels, lens), do: Enum.reject(labels, &Lens.deleted_type?(lens, &1))
+
   # Only the served types, under their current names: the tab names the others nowhere.
   defp served_lazy_types(_lens, nil, _types), do: :ok
 
@@ -148,9 +161,12 @@ defmodule Hologram.Sync.Handshake do
       |> Enum.filter(&QueryCache.lazy?/1)
       |> MapSet.new()
 
-    if MapSet.new(labels, &Lens.current_type(lens, &1)) == lazy_types,
-      do: :ok,
-      else: {:reload, :sync_mode}
+    named_types =
+      labels
+      |> reject_deleted(lens)
+      |> MapSet.new(&Lens.current_type(lens, &1))
+
+    if named_types == lazy_types, do: :ok, else: {:reload, :sync_mode}
   end
 
   # Every type a client of this model names lazily is lazy here, and every type here lazy that it
@@ -170,7 +186,11 @@ defmodule Hologram.Sync.Handshake do
 
   defp served_types(lens, labels) do
     synced = MapSet.new(QueryCache.synced_types())
-    types = Enum.map(labels, &Lens.current_type(lens, &1))
+
+    types =
+      labels
+      |> reject_deleted(lens)
+      |> Enum.map(&Lens.current_type(lens, &1))
 
     if Enum.all?(types, &MapSet.member?(synced, &1)) do
       {:ok, Enum.uniq(types)}
