@@ -822,6 +822,17 @@ defmodule Hologram.Sync.RecheckTest do
       end
     end
 
+    test "answers no verdicts when asked for none", context do
+      {board, _empty} = boards(context)
+
+      rechecked = run(%{Module15 => [board.id]}, context.users, verdicts: false)
+      row_verdicts = verdicts_of(rechecked[Module15], board)
+
+      for user_id <- context.users do
+        assert verdicts(row_verdicts, user_id) == %{}
+      end
+    end
+
     test "answers no verdicts for a type the server sends none on", context do
       membership = create(Module2, %{user_id: context.alice})
 

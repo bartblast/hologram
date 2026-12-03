@@ -236,7 +236,14 @@ defmodule Hologram.DB.IntrospectionTest do
                "test_fixtures_policy_readers_module6",
                "test_fixtures_policy_readers_module7",
                "test_fixtures_policy_readers_module8",
-               "test_fixtures_policy_readers_module9"
+               "test_fixtures_policy_readers_module9",
+               "test_fixtures_sync_lens_related_module1",
+               "test_fixtures_sync_lens_related_module1_tags_$join",
+               "test_fixtures_sync_lens_related_module2",
+               "test_fixtures_sync_lens_related_module3",
+               "test_fixtures_sync_lens_related_module4",
+               "test_fixtures_sync_lens_related_module5",
+               "test_fixtures_sync_lens_related_module6"
              ]
     end
 
@@ -819,7 +826,13 @@ defmodule Hologram.DB.IntrospectionTest do
                  "Hologram.Test.Fixtures.Policy.Readers.Module6",
                  "Hologram.Test.Fixtures.Policy.Readers.Module7",
                  "Hologram.Test.Fixtures.Policy.Readers.Module8",
-                 "Hologram.Test.Fixtures.Policy.Readers.Module9"
+                 "Hologram.Test.Fixtures.Policy.Readers.Module9",
+                 "Hologram.Test.Fixtures.Sync.Lens.Related.Module1",
+                 "Hologram.Test.Fixtures.Sync.Lens.Related.Module2",
+                 "Hologram.Test.Fixtures.Sync.Lens.Related.Module3",
+                 "Hologram.Test.Fixtures.Sync.Lens.Related.Module4",
+                 "Hologram.Test.Fixtures.Sync.Lens.Related.Module5",
+                 "Hologram.Test.Fixtures.Sync.Lens.Related.Module6"
                ],
                "hologram_role_grant_role_$enum" => [
                  "Hologram.Test.Fixtures.Role.Module1",

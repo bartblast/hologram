@@ -485,6 +485,27 @@ defmodule Hologram.Sync.LensTest do
       end
     end
 
+    # Nothing sends the tab such a value again when a related row changes.
+    test "a value read from related rows makes the chain unservable" do
+      model =
+        @model
+        |> Map.put(:entities, trip_model([{:rank, :integer, []}, {:title, :string, []}]).entities)
+        |> put_in([:entities, @trip, :relationships], [{:stop, @stop, []}, {:stops, [@stop], []}])
+        |> put_in([:entities, @stop, :attributes], [{:city, :string, []}, {:rank, :integer, []}])
+
+      delete_trip = %{op: :delete_entity, entity: @trip, opts: [old_clients_get: []]}
+      title = delete(:title, expression({:name, [:stop, :city]}))
+      count = delete(:rank, expression({:count, {:relationship, [:stops]}}))
+
+      retype =
+        modify(:rank, old_clients_get: expression({:name, [:stop, :rank]}), type: :string)
+
+      for op <- [title, count, retype] do
+        assert build(model, [op]) == :unservable
+        assert build(model, [op, delete_trip]) == :unservable
+      end
+    end
+
     test "an unservable op anywhere in the chain makes it unservable" do
       ops = [
         %{op: :add_attribute, entity: @trip, name: :notes, type: :string, opts: []},
@@ -2310,6 +2331,24 @@ defmodule Hologram.Sync.LensTest do
 
       assert message(lens, {:sync_synced, :all, "c", nil}) == {:sync_synced, :all, "c", nil}
       assert message(lens, {:sync_resync, :model_hash}) == {:sync_resync, :model_hash}
+    end
+  end
+
+  describe "given_stand_ins/2" do
+    test "gives the stand-ins of the members given to the tab, by their old names" do
+      level = given_attribute({:field, :score}, :integer)
+      buddy = given_relationship({:reference, :member_id}, Module34)
+      lens = giving!(%{buddy: buddy, level: level}, [])
+
+      assert given_stand_ins(lens, Module39) ==
+               %{buddy: {:reference, :member_id}, level: {:field, :score}}
+    end
+
+    test "gives none for a type no member is given of or one new since" do
+      lens = giving!(%{level: given_attribute({:field, :score}, :integer)}, [])
+
+      assert given_stand_ins(lens, Module34) == %{}
+      assert given_stand_ins(put_in(lens.types[Module39].old, new_since()), Module39) == %{}
     end
   end
 

@@ -17,6 +17,7 @@ defmodule Hologram.Auth.RoleGrantTest do
   alias Hologram.Test.Fixtures.Mutation
   alias Hologram.Test.Fixtures.Policy
   alias Hologram.Test.Fixtures.Role
+  alias Hologram.Test.Fixtures.Sync.Lens.Related
 
   @other_user_id "02y1zRviSAYGVwSyzxs4qB"
   @entity_id "02y1zRviSAYGVwSyzxs4q8"
@@ -223,7 +224,13 @@ defmodule Hologram.Auth.RoleGrantTest do
                     Policy.Readers.Module6,
                     Policy.Readers.Module7,
                     Policy.Readers.Module8,
-                    Policy.Readers.Module9
+                    Policy.Readers.Module9,
+                    Related.Module1,
+                    Related.Module2,
+                    Related.Module3,
+                    Related.Module4,
+                    Related.Module5,
+                    Related.Module6
                   ]
                 ]},
                {:role, :enum,

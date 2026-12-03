@@ -5,6 +5,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
   import Hologram.Sync.Lens.StandIn
 
   alias Hologram.Entity.Model
+  alias Hologram.Entity.NotIncluded
   alias Hologram.Migration.Value
   alias Hologram.Sync.Lens
 
@@ -109,6 +110,85 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
   defp status(values, opts \\ []), do: {:status, :enum, [{:values, values} | opts]}
 
+  defp entry(attributes, relationships \\ []),
+    do: %{attributes: attributes, relationships: relationships, roles: [], uniques: []}
+
+  # A trip at a place in a region, with tags, and with the items that point at it.
+  defp related_model(changes \\ %{}) do
+    entities = %{
+      MyApp.Item => entry([{:name, :string, []}], [{:trip, MyApp.Trip, optional: true}]),
+      MyApp.Place =>
+        entry(
+          [
+            {:city, :string, []},
+            {:name, :string, []},
+            {:rank, :integer, []},
+            status([:done, :open])
+          ],
+          [{:guide, MyApp.User, optional: true}, {:region, MyApp.Region, []}]
+        ),
+      MyApp.Region => entry([{:code, :string, []}, {:name, :string, []}]),
+      MyApp.Tag => entry([{:name, :string, []}]),
+      MyApp.Trip =>
+        entry(
+          [{:count, :integer, []}, {:name, :string, []}, {:title, :string, []}],
+          [
+            {:owner, MyApp.User, optional: true},
+            {:parent, MyApp.Trip, optional: true},
+            {:place, MyApp.Place, []},
+            {:tags, [MyApp.Tag], []}
+          ]
+        ),
+      MyApp.User => entry([{:name, :string, []}])
+    }
+
+    %{Model.empty() | entities: Map.merge(entities, changes)}
+  end
+
+  defp path(path), do: expression({:name, path})
+
+  defp on(entity_type, kind, fields), do: op(kind, [{:entity, entity_type} | fields])
+
+  defp without_title(model), do: Model.fold_op(model, delete(:title))
+
+  # What an old title computed from the given term gives once the ops after its delete ran.
+  defp title_after(term, ops, model \\ related_model()) do
+    :title
+    |> delete(term)
+    |> option!(model)
+    |> after_ops(ops, without_title(model))
+  end
+
+  defp title_after!(term, ops, model \\ related_model()) do
+    {:ok, stand_in} = title_after(term, ops, model)
+
+    stand_in
+  end
+
+  defp title(term, model \\ related_model()), do: option!(delete(:title, term), model)
+
+  defp count(term, model \\ related_model()),
+    do: option!(delete(:count, expression({:count, term})), model)
+
+  defp items_model do
+    trip = entry([status([:bag, :box])])
+    item = entry([status([:bag, :box])], [{:trip, MyApp.Trip, []}])
+
+    related_model(%{MyApp.Item => item, MyApp.Trip => trip})
+  end
+
+  # An old status, the one most items of the trip have.
+  defp most_common_status do
+    term = {:most_common, {:referencing, MyApp.Item, :trip}, :status}
+
+    :status
+    |> delete(expression(term))
+    |> option!(items_model())
+  end
+
+  # A row as the recheck reads it, as far as a revision asks.
+  defp row(revisions, fields), do: Map.put(fields, :__meta__, %{revisions: revisions})
+
   describe "always_nil?/1" do
     test "is true for what reads no field and comes out as nil" do
       second = expression({:at, {:split, {:name, [:name]}, {:value, " - "}}, {:value, 1}})
@@ -195,6 +275,12 @@ defmodule Hologram.Sync.Lens.StandInTest do
       assert fields({:when_nil, {:field, :b}, {:field, :a}}) == [:a, :b]
       assert fields({:constant, 1}) == []
     end
+
+    test "gives the reference a related row is found by, and nothing of that row" do
+      assert fields(title(path([:place, :region, :name]))) == [:place_id]
+      assert fields(count({:relationship, [:tags]})) == []
+      assert fields(count({:referencing, MyApp.Item, :trip})) == []
+    end
   end
 
   describe "from_option/2" do
@@ -270,20 +356,92 @@ defmodule Hologram.Sync.Lens.StandInTest do
       assert option(delete(:title), model([{:title, :string, []}])) == :unservable
     end
 
-    test "is unservable for a value reading related rows" do
-      entry = %{
-        attributes: [{:title, :string, []}],
-        relationships: [{:owner, MyApp.User, []}],
-        roles: [],
-        uniques: []
-      }
+    test "reads a related row through a to-one" do
+      stand_in = title(path([:place, :city]))
 
-      user = %{attributes: [{:name, :string, []}], relationships: [], roles: [], uniques: []}
-      model = %{Model.empty() | entities: %{MyApp.Trip => entry, MyApp.User => user}}
+      assert {:term, {:name, [:place, :city], :string}, reads, _origin} = stand_in
 
-      op = delete(:title, expression({:name, [:owner, :name]}))
+      assert reads == %{
+               place: {:related, {:to_one, :place}, MyApp.Place, %{city: {:field, :city}}}
+             }
 
-      assert option(op, model) == :unservable
+      assert value(stand_in, %{place: %{city: "Rome"}}) == {:ok, "Rome"}
+    end
+
+    test "reads through two to-ones" do
+      stand_in = title(path([:place, :region, :name]))
+
+      assert value(stand_in, %{place: %{region: %{name: "Lazio"}}}) == {:ok, "Lazio"}
+    end
+
+    test "reads several fields of the same related rows" do
+      term =
+        {:concat,
+         [
+           {:name, [:place, :region, :name]},
+           {:value, ", "},
+           {:name, [:place, :city]},
+           {:value, ", "},
+           {:name, [:name]},
+           {:value, ", "},
+           {:name, [:place, :region, :code]}
+         ]}
+
+      stand_in = title(expression(term))
+      row = %{name: "Trip", place: %{city: "Rome", region: %{code: "RM", name: "Lazio"}}}
+
+      assert value(stand_in, row) == {:ok, "Lazio, Rome, Trip, RM"}
+    end
+
+    test "counts a to-many, the related rows' own one and the rows pointing at the row" do
+      trips = %{MyApp.Place => entry([], [{:tags, [MyApp.Tag], []}])}
+
+      assert value(count({:relationship, [:tags]}), %{tags: [%{}, %{}]}) == {:ok, 2}
+
+      assert {:relationship, [:place, :tags]}
+             |> count(related_model(trips))
+             |> value(%{place: %{tags: [%{}]}}) == {:ok, 1}
+
+      assert value(count({:referencing, MyApp.Item, :trip}), %{{MyApp.Item, :trip} => []}) ==
+               {:ok, 0}
+    end
+
+    test "groups the rows pointing at the row" do
+      items = Enum.map([:box, :bag, :box], &%{status: &1})
+
+      assert value(most_common_status(), %{{MyApp.Item, :trip} => items}) == {:ok, :box}
+    end
+
+    test "reads a reference of a related row, and its entity as the same" do
+      for name <- [:guide, :guide_id] do
+        op =
+          op(:delete_relationship, name: :owner, opts: [old_clients_get: path([:place, name])])
+
+        stand_in = option!(op, related_model())
+
+        assert {:term, _resolved, %{place: {:related, _link, _type, reads}}, _origin} = stand_in
+        assert reads == %{guide_id: {:reference, :guide_id}}
+        assert value(stand_in, %{place: %{guide_id: @user_id}}) == {:ok, @user_id}
+      end
+    end
+
+    # The file may give the reference's name to an attribute while it deletes the to-one below.
+    test "tells an entity of a related row from an attribute named like its reference" do
+      place = entry([{:guide_id, :string, []}], [{:guide, MyApp.User, []}])
+      model = related_model(%{MyApp.Place => place})
+
+      entity =
+        op(:delete_relationship, name: :owner, opts: [old_clients_get: path([:place, :guide])])
+
+      assert {:term, _resolved, %{place: {:related, _link, _type, reads}}, _origin} =
+               option!(entity, model)
+
+      assert reads == %{guide_id: {:reference, :guide_id}}
+
+      assert {:term, _resolved, %{place: {:related, _link, _type, attribute_reads}}, _origin} =
+               title(path([:place, :guide_id]), model)
+
+      assert attribute_reads == %{guide_id: {:field, :guide_id}}
     end
   end
 
@@ -296,6 +454,21 @@ defmodule Hologram.Sync.Lens.StandInTest do
       assert labels({:labels, %{fin: :done}, term}) == [%{fin: :done}, %{done: :closed}]
       assert labels({:when_nil, inner, other}) == [%{done: :closed}, %{stuck: :"$new"}]
       assert labels({:cast, :integer, :string, inner}) == [%{done: :closed}]
+    end
+
+    test "gives those of related rows" do
+      rename = on(MyApp.Place, :rename_enum_value, attribute: :status, from: :done, to: :closed)
+      trip = entry([status([:done, :open])], [{:place, MyApp.Place, []}])
+      model = related_model(%{MyApp.Trip => trip})
+
+      stand_in =
+        :status
+        |> delete(path([:place, :status]))
+        |> option!(model)
+        |> after_ops!([rename], Model.fold_op(model, delete(:status)))
+
+      assert labels(stand_in) == [%{closed: :done}]
+      assert value(stand_in, %{place: %{status: :closed}}) == {:ok, :done}
     end
 
     test "gives none for a field and a constant" do
@@ -349,6 +522,28 @@ defmodule Hologram.Sync.Lens.StandInTest do
       assert may_give_none?({:when_nil, {:field, :count}, none})
       assert may_give_none?({:term, {:name, [:count], :integer}, %{count: none}, %{}})
     end
+
+    # The user may not read the row a to-one points at, while one of a set is only left out of it.
+    test "is true for what's read through a to-one, and asks what's inside a set" do
+      new = on(MyApp.Item, :add_enum_value, attribute: :status, value: :sack, opts: [])
+
+      assert may_give_none?(title(path([:place, :city])))
+      refute may_give_none?(count({:relationship, [:tags]}))
+      refute may_give_none?(most_common_status())
+
+      assert most_common_status()
+             |> after_ops!([new], items_model())
+             |> may_give_none?()
+    end
+  end
+
+  describe "merge_reads/1" do
+    test "gives everything the trees hold, once" do
+      trees = [%{place: %{region: %{}}}, %{tags: %{}}, %{place: %{guide: %{}}}, %{place: %{}}]
+
+      assert merge_reads(trees) == %{place: %{guide: %{}, region: %{}}, tags: %{}}
+      assert merge_reads([]) == %{}
+    end
   end
 
   describe "never_gives?/1" do
@@ -388,6 +583,14 @@ defmodule Hologram.Sync.Lens.StandInTest do
       refute never_gives?({:labels, %{stuck: :"$new"}, {:field, :status}})
       refute never_gives?({:labels, %{stuck: :"$new"}, {:constant, :open}})
       refute never_gives?({:when_nil, {:field, :status}, none})
+    end
+
+    test "is false for what's read of related rows, which a row may have none of", %{none: none} do
+      for link <- [{:to_one, :place}, {:to_many, :tags}] do
+        reads = %{place: {:related, link, MyApp.Place, %{status: none}}}
+
+        refute never_gives?({:term, {:name, [:place, :status], :string}, reads, %{}})
+      end
     end
   end
 
@@ -465,6 +668,104 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
     test "is true for a fn", %{model: model} do
       assert term_nilable?({:function, Functions, :shout, [:title], :string}, model)
+    end
+
+    test "follows every reference on the way to a related row's field" do
+      model = related_model()
+
+      refute nilable?(title(path([:place, :region, :name])), model, MyApp.Trip)
+      assert nilable?(title(path([:place, :guide, :name])), model, MyApp.Trip)
+      assert nilable?(title(path([:parent, :name])), model, MyApp.Trip)
+    end
+
+    test "follows a related row's field" do
+      region = entry([{:code, :string, optional: true}, {:name, :string, []}])
+      model = related_model(%{MyApp.Region => region})
+
+      assert nilable?(title(path([:place, :region, :code])), model, MyApp.Trip)
+      refute nilable?(title(path([:place, :region, :name])), model, MyApp.Trip)
+    end
+
+    test "is false for a count and true for the most common value" do
+      refute nilable?(count({:relationship, [:tags]}), related_model(), MyApp.Trip)
+      assert nilable?(most_common_status(), related_model(), MyApp.Trip)
+    end
+  end
+
+  describe "reads/1" do
+    test "gives nothing for what reads the row only" do
+      assert reads({:field, :title}) == %{}
+      assert reads({:constant, 1}) == %{}
+      assert reads(title(name(:name))) == %{}
+    end
+
+    test "gives the related rows read, by the loader's keys" do
+      term = {:concat, [{:name, [:place, :region, :name]}, {:name, [:parent, :name]}]}
+
+      assert reads(title(expression(term))) == %{parent: %{}, place: %{region: %{}}}
+      assert reads(count({:relationship, [:tags]})) == %{tags: %{}}
+      assert reads(most_common_status()) == %{{MyApp.Item, :trip} => %{}}
+    end
+
+    test "gives what's read at every depth" do
+      related = {:term, {:name, [:name], :string}, %{}, %{}}
+      place = put_elem(related, 2, %{place: {:related, {:to_one, :place}, MyApp.Place, %{}}})
+      tags = put_elem(related, 2, %{tags: {:related, {:to_many, :tags}, MyApp.Tag, %{}}})
+
+      assert reads({:labels, %{}, place}) == %{place: %{}}
+      assert reads({:cast, :integer, :string, place}) == %{place: %{}}
+      assert reads({:when_nil, place, tags}) == %{place: %{}, tags: %{}}
+    end
+  end
+
+  describe "revision/2" do
+    test "gives the highest of the fields read" do
+      stand_in = title(expression({:concat, [{:name, [:name]}, {:name, [:place, :city]}]}))
+
+      place = row(%{city: 2, name: 9}, %{city: "Rome", name: "Centre"})
+      trip = row(%{count: 9, name: 1}, %{name: "Trip", place: place})
+
+      assert revision(stand_in, trip) == 2
+      assert revision(stand_in, put_in(trip.__meta__.revisions.name, 3)) == 3
+    end
+
+    test "counts the references a related row is found by" do
+      stand_in = title(path([:place, :region, :name]))
+      place = row(%{region_id: 3}, %{region: row(%{name: 1}, %{name: "Lazio"})})
+
+      assert revision(stand_in, row(%{place_id: 4}, %{place: place})) == 4
+      assert revision(stand_in, row(%{place_id: 2}, %{place: place})) == 3
+      assert revision(stand_in, row(%{place_id: 2}, %{place: nil})) == 2
+    end
+
+    test "counts the references of the rows pointing at the row, and what is read of them" do
+      item = row(%{status: 2, trip_id: 5}, %{status: :bag})
+      other_item = row(%{status: 6, trip_id: 1}, %{status: :box})
+
+      assert revision(most_common_status(), row(%{}, %{{MyApp.Item, :trip} => [item]})) == 5
+
+      assert revision(
+               most_common_status(),
+               row(%{}, %{{MyApp.Item, :trip} => [item, other_item]})
+             ) == 6
+    end
+
+    test "counts only the row's own fields when it was read without its related rows" do
+      stand_in = {:when_nil, {:field, :name}, title(path([:place, :city]))}
+      place = %NotIncluded{__meta__: %{field: :place}}
+      trip = row(%{name: 1, place_id: 2}, %{name: "Trip", place: place})
+
+      assert value(stand_in, trip) == {:ok, "Trip"}
+      assert revision(stand_in, trip) == 2
+    end
+
+    test "is nil when nothing read has one" do
+      assert revision({:constant, "none"}, row(%{title: 1}, %{})) == nil
+      assert revision({:field, :title}, row(%{}, %{title: "Trip"})) == nil
+      assert revision(count({:relationship, [:tags]}), row(%{}, %{tags: []})) == nil
+
+      tag = row(%{name: 1}, %{name: "Sea"})
+      assert revision(count({:relationship, [:tags]}), row(%{}, %{tags: [tag]})) == nil
     end
   end
 
@@ -990,6 +1291,235 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
       assert value(stand_in, %{name: "Rome"}) == {:ok, "Rome"}
     end
+
+    test "follows a rename of a to-one, a related field and a related type" do
+      term = path([:place, :region, :name])
+
+      ops = [
+        op(:rename_relationship, from: :place, to: :spot),
+        on(MyApp.Place, :rename_relationship, from: :region, to: :area),
+        on(MyApp.Region, :rename_attribute, from: :name, to: :label),
+        %{op: :rename_entity, from: MyApp.Region, to: MyApp.Area},
+        %{op: :rename_entity, from: MyApp.Place, to: MyApp.Spot},
+        on(MyApp.Area, :rename_attribute, from: :label, to: :caption),
+        on(MyApp.Spot, :rename_relationship, from: :area, to: :zone)
+      ]
+
+      stand_in = title_after!(term, ops)
+
+      assert fields(stand_in) == [:spot_id]
+      assert reads(stand_in) == %{spot: %{zone: %{}}}
+      assert value(stand_in, %{spot: %{zone: %{caption: "Lazio"}}}) == {:ok, "Lazio"}
+      assert value(stand_in, %{place: %{region: %{name: "Lazio"}}}) == :none
+    end
+
+    test "follows a rename of a to-many, and of the type and the to-one pointing at the row" do
+      tags =
+        after_ops!(
+          count({:relationship, [:tags]}),
+          [op(:rename_relationship, from: :tags, to: :labels)],
+          related_model()
+        )
+
+      assert reads(tags) == %{labels: %{}}
+
+      ops = [
+        on(MyApp.Item, :rename_relationship, from: :trip, to: :journey),
+        %{op: :rename_entity, from: MyApp.Item, to: MyApp.Thing}
+      ]
+
+      items = after_ops!(most_common_status(), ops, items_model())
+
+      assert reads(items) == %{{MyApp.Thing, :journey} => %{}}
+      assert value(items, %{{MyApp.Thing, :journey} => [%{status: :box}]}) == {:ok, :box}
+    end
+
+    test "leaves the same names on another type alone" do
+      ops = [
+        on(MyApp.Region, :rename_attribute, from: :name, to: :label),
+        on(MyApp.Tag, :delete_attribute, name: :name)
+      ]
+
+      stand_in = title(path([:parent, :name]))
+
+      assert after_ops(stand_in, ops, related_model()) == {:ok, stand_in}
+    end
+
+    test "keeps to the rows it read when their names are used again" do
+      ops = [
+        op(:rename_relationship, from: :place, to: :spot),
+        op(:add_relationship, name: :place, type: MyApp.Region, opts: []),
+        op(:delete_relationship, name: :place),
+        %{op: :rename_entity, from: MyApp.Place, to: MyApp.Spot},
+        %{op: :create_entity, entity: MyApp.Place},
+        on(MyApp.Place, :add_attribute, name: :city, type: :string, opts: []),
+        on(MyApp.Place, :delete_attribute, name: :city),
+        %{op: :delete_entity, entity: MyApp.Place, opts: [old_clients_get: []]}
+      ]
+
+      stand_in = title_after!(path([:place, :city]), ops)
+
+      assert value(stand_in, %{spot: %{city: "Rome"}}) == {:ok, "Rome"}
+    end
+
+    test "puts a related field's value in its place" do
+      ops = [
+        on(MyApp.Place, :delete_attribute, name: :city, opts: [old_clients_get: name(:name)])
+      ]
+
+      stand_in = title_after!(path([:place, :city]), ops)
+
+      assert value(stand_in, %{name: "Trip", place: %{name: "Centre"}}) == {:ok, "Centre"}
+    end
+
+    test "puts in a related field's place a value reading rows related to that one" do
+      ops = [
+        on(MyApp.Place, :delete_attribute,
+          name: :city,
+          opts: [old_clients_get: path([:region, :name])]
+        ),
+        on(MyApp.Region, :rename_attribute, from: :name, to: :label)
+      ]
+
+      stand_in = title_after!(path([:place, :city]), ops)
+
+      assert reads(stand_in) == %{place: %{region: %{}}}
+      assert value(stand_in, %{place: %{region: %{label: "Lazio"}}}) == {:ok, "Lazio"}
+    end
+
+    test "puts in a field's place a value reading related rows" do
+      delete_name = delete(:name, path([:place, :city]))
+      stand_in = title_after!(name(:name), [delete_name])
+
+      assert fields(stand_in) == [:place_id]
+      assert value(stand_in, %{place: %{city: "Rome"}}) == {:ok, "Rome"}
+    end
+
+    # The value is spelled as of the delete, so the name in it is the one right after that op.
+    test "changes a type related to itself once for the row and once for the related row" do
+      term = {:concat, [{:name, [:name]}, {:value, "/"}, {:name, [:parent, :name]}]}
+      delete_name = delete(:name, path([:parent, :place, :city]))
+      stand_in = title_after!(expression(term), [delete_name])
+
+      grandparent = %{place: %{city: "Rome"}}
+      parent = %{parent: grandparent, place: %{city: "Oslo"}}
+
+      assert reads(stand_in) == %{parent: %{parent: %{place: %{}}, place: %{}}}
+      assert value(stand_in, %{parent: parent}) == {:ok, "Oslo/Rome"}
+
+      renamed = title_after!(expression(term), [rename(:name, :label)])
+
+      assert value(renamed, %{label: "A", parent: %{label: "B"}}) == {:ok, "A/B"}
+    end
+
+    test "is unservable for a related field deleted with no value" do
+      ops = [on(MyApp.Region, :delete_attribute, name: :name)]
+
+      assert title_after(path([:place, :region, :name]), ops) == :unservable
+      assert {:ok, _stand_in} = title_after(path([:place, :region, :code]), ops)
+    end
+
+    test "is unservable for a related field turned server-only" do
+      ops = [on(MyApp.Place, :modify_attribute, name: :city, changes: [server_only: true])]
+
+      assert title_after(path([:place, :city]), ops) == :unservable
+      assert {:ok, _stand_in} = title_after(path([:place, :name]), ops)
+    end
+
+    test "is unservable for a deleted way to related rows, whatever old clients get" do
+      for opts <- [[], [old_clients_get: @user_id]] do
+        place = op(:delete_relationship, name: :place, opts: opts)
+
+        assert title_after(path([:place, :city]), [place]) == :unservable
+      end
+
+      guide = on(MyApp.Place, :delete_relationship, name: :guide, opts: [old_clients_get: nil])
+      tags = op(:delete_relationship, name: :tags, opts: [old_clients_get: []])
+      trip = on(MyApp.Item, :delete_relationship, name: :trip, opts: [old_clients_get: nil])
+
+      assert title_after(path([:place, :guide, :name]), [guide]) == :unservable
+      assert after_ops(count({:relationship, [:tags]}), [tags], related_model()) == :unservable
+
+      assert after_ops(count({:referencing, MyApp.Item, :trip}), [trip], related_model()) ==
+               :unservable
+    end
+
+    test "is unservable for a way to related rows that leads elsewhere since" do
+      retarget = op(:modify_relationship, name: :place, changes: [type: MyApp.Region])
+      widen = op(:modify_relationship, name: :place, changes: [type: [MyApp.Place]])
+      tags = op(:modify_relationship, name: :tags, changes: [type: [MyApp.Region]])
+
+      assert title_after(path([:place, :name]), [retarget]) == :unservable
+      assert title_after(path([:place, :name]), [widen]) == :unservable
+      assert after_ops(count({:relationship, [:tags]}), [tags], related_model()) == :unservable
+    end
+
+    test "is unservable for a deleted related type" do
+      region = %{op: :delete_entity, entity: MyApp.Region, opts: [old_clients_get: []]}
+      tag = %{op: :delete_entity, entity: MyApp.Tag, opts: [old_clients_get: []]}
+      item = %{op: :delete_entity, entity: MyApp.Item, opts: [old_clients_get: []]}
+
+      assert title_after(path([:place, :region, :name]), [region]) == :unservable
+      assert after_ops(count({:relationship, [:tags]}), [tag], related_model()) == :unservable
+
+      assert after_ops(count({:referencing, MyApp.Item, :trip}), [item], related_model()) ==
+               :unservable
+    end
+
+    test "leaves a stand-in alone when its own type is deleted" do
+      delete_trip = %{op: :delete_entity, entity: MyApp.Trip, opts: [old_clients_get: []]}
+      stand_in = title(path([:parent, :name]))
+
+      assert after_ops(stand_in, [delete_trip], related_model()) == {:ok, stand_in}
+    end
+
+    # The rows the given value leads to aren't the ones the relationship leads to now.
+    test "follows a way to related rows turned optional only with no value for old clients" do
+      optional = op(:modify_relationship, name: :place, changes: [optional: true])
+      with_value = put_in(optional.changes, optional: true, old_clients_get: @user_id)
+      stand_in = title(path([:place, :city]))
+
+      assert after_ops(stand_in, [optional], related_model()) == {:ok, stand_in}
+      assert after_ops(stand_in, [with_value], related_model()) == :unservable
+    end
+
+    test "gives a related enum's older values and casts a related field back" do
+      add =
+        on(MyApp.Item, :add_enum_value,
+          attribute: :status,
+          value: :sack,
+          opts: [old_clients_get: :bag]
+        )
+
+      statuses = after_ops!(most_common_status(), [add], items_model())
+      items = Enum.map([:sack, :box, :bag, :box, :sack], &%{status: &1})
+
+      assert value(statuses, %{{MyApp.Item, :trip} => items}) == {:ok, :bag}
+
+      rank = on(MyApp.Place, :modify_attribute, name: :rank, changes: [type: :float])
+
+      count =
+        :count
+        |> delete(path([:place, :rank]))
+        |> option!(related_model())
+        |> after_ops!([rank], Model.fold_op(related_model(), delete(:count)))
+
+      assert value(count, %{place: %{rank: 3.0}}) == {:ok, 3}
+      assert value(count, %{place: %{rank: 3.5}}) == :none
+    end
+
+    test "turns a nil related field into the value old clients get" do
+      optional =
+        on(MyApp.Place, :modify_attribute,
+          name: :city,
+          changes: [optional: true, old_clients_get: name(:name)]
+        )
+
+      stand_in = title_after!(path([:place, :city]), [optional])
+
+      assert value(stand_in, %{place: %{city: nil, name: "Centre"}}) == {:ok, "Centre"}
+      assert value(stand_in, %{place: %{city: "Rome", name: "Centre"}}) == {:ok, "Rome"}
+    end
   end
 
   describe "value/2" do
@@ -1200,6 +1730,47 @@ defmodule Hologram.Sync.Lens.StandInTest do
       longest = "-2.2250738585072014e-308"
 
       assert cast_back_value(longest, :string, :float) == {:ok, String.to_float(longest)}
+    end
+
+    test "gives nil through a nil reference, on any hop" do
+      stand_in = title(path([:place, :region, :name]))
+
+      assert value(stand_in, %{place: nil}) == {:ok, nil}
+      assert value(stand_in, %{place: %{region: nil}}) == {:ok, nil}
+    end
+
+    test "gives nothing through a to-one the row doesn't have, on any hop" do
+      stand_in = title(path([:place, :region, :name]))
+
+      assert value(stand_in, %{}) == :none
+      assert value(stand_in, %{place: %{}}) == :none
+    end
+
+    test "gives nothing for a row read without its related rows" do
+      place = title(path([:place, :city]))
+      tags = count({:relationship, [:tags]})
+
+      log =
+        capture_log(fn ->
+          assert value(place, %{place: %NotIncluded{}}) == :none
+          assert value(tags, %{tags: %NotIncluded{}}) == :none
+        end)
+
+      assert log == ""
+    end
+
+    test "gives nothing for a set with a row that has no value to give" do
+      new = on(MyApp.Item, :add_enum_value, attribute: :status, value: :sack, opts: [])
+      stand_in = after_ops!(most_common_status(), [new], items_model())
+
+      assert value(stand_in, %{{MyApp.Item, :trip} => [%{status: :bag}]}) == {:ok, :bag}
+
+      assert value(stand_in, %{{MyApp.Item, :trip} => [%{status: :bag}, %{status: :sack}]}) ==
+               :none
+    end
+
+    test "gives nil for the most common value of no rows" do
+      assert value(most_common_status(), %{{MyApp.Item, :trip} => []}) == {:ok, nil}
     end
 
     test "casts nil to nil" do

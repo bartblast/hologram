@@ -202,7 +202,8 @@ defmodule Hologram.Sync.Lens do
 
       with %__MODULE__{} = rewritten <- rewrite_given(lens, op, models),
            {%__MODULE__{} = stepped, next_user_entity} <-
-             step(op, rewritten, user_entity, old_model, models) do
+             step(op, rewritten, user_entity, old_model, models),
+           false <- reads_related_rows?(stepped) do
         {:cont, {stepped, next_user_entity, next_model}}
       else
         _unservable -> {:halt, :unservable}
@@ -800,6 +801,17 @@ defmodule Hologram.Sync.Lens do
     lens
     |> type_entry(entity_type)
     |> merged_values(attribute) != []
+  end
+
+  @doc """
+  Returns the stand-ins of the members given to the tab for rows of the given entity type, by the
+  members' old names.
+  """
+  @spec given_stand_ins(t, module) :: %{atom => StandIn.t()}
+  def given_stand_ins(lens, entity_type) do
+    lens
+    |> given(entity_type)
+    |> Map.new(fn {name, given} -> {name, given.stand_in} end)
   end
 
   @doc """
@@ -1676,6 +1688,15 @@ defmodule Hologram.Sync.Lens do
         |> put_given_member(op.entity, kind, member, stand_in)
         |> update_type(op.entity, &%{&1 | reshaped: [leaf | &1.reshaped]})
     end
+  end
+
+  # Whether a member is given a value read from related rows. Nothing sends the tab such a value again
+  # when a related row changes, so it's asked after each op: the walk doesn't keep one right past the
+  # op it came with either.
+  defp reads_related_rows?(lens) do
+    Enum.any?(lens.types, fn {_entity_type, entry} ->
+      Enum.any?(entry.given, fn {_name, given} -> StandIn.reads(given.stand_in) != %{} end)
+    end)
   end
 
   defp reshaped_fields(entry), do: Enum.map(entry.reshaped, fn {_kind, field} -> field end)
