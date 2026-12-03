@@ -65,6 +65,10 @@ defmodule Hologram.Mutation do
   # Kerberos put its skew tolerance for the same reason.
   @clock_allowance_ms 300_000
 
+  # How many times an older build's batch is rewritten while other saves keep changing the references it
+  # makes rows for. A second time is enough unless one is set and cleared again in between.
+  @max_translations 5
+
   @type rejection ::
           :actor_not_found
           | :stale_build
@@ -267,8 +271,25 @@ defmodule Hologram.Mutation do
       {:error, :duplicate} ->
         answer_from_race(envelope, raw, record_actor_id)
 
+      {:error, :retranslate} ->
+        :retranslate
+
       {:error, {:rejected, index, reason}} ->
         keep_refused(envelope, raw, record_actor_id, refusal(index, reason, translation))
+    end
+  end
+
+  defp apply_translated(translation, server_struct, clock_allowance_ms, translations_left) do
+    %{info: info, raw: raw, translated: translated} = translation
+
+    case parse_and_apply(translated, server_struct, translation, clock_allowance_ms) do
+      :retranslate ->
+        translate_new(raw, server_struct, clock_allowance_ms, translations_left - 1)
+
+      answer ->
+        warn_left_out(info.left_out, raw)
+
+        answer
     end
   end
 
@@ -297,10 +318,12 @@ defmodule Hologram.Mutation do
   end
 
   defp apply_write(%Write{op: :create} = write, _followers, index, _created_rows) do
+    revisions = made_revisions(write)
+
     result =
       write
       |> Write.to_entity()
-      |> Writer.create()
+      |> Writer.create(revisions)
 
     case result do
       {:ok, _entity} ->
@@ -969,7 +992,9 @@ defmodule Hologram.Mutation do
 
     case parse(raw) do
       {:ok, envelope} ->
-        apply_batch(envelope, arrived, server_struct, translation, clock_allowance_ms)
+        envelope
+        |> Map.update!(:writes, &put_made_for(&1, translation, clock_allowance_ms))
+        |> apply_batch(arrived, server_struct, translation, clock_allowance_ms)
 
       {:invalid, message} ->
         invalid(message, arrived, server_struct, translation)
@@ -1028,6 +1053,30 @@ defmodule Hologram.Mutation do
   end
 
   defp put_other_replica(answer, _record, _batch), do: Map.put(answer, "other_replica", true)
+
+  defp put_made_for(writes, %{info: %{made_for: made_for}, raw: raw}, clock_allowance_ms)
+       when made_for != %{} do
+    rewritten = List.to_tuple(writes)
+    arrived = List.to_tuple(raw["writes"])
+
+    writes
+    |> Enum.with_index()
+    |> Enum.map(fn {write, index} ->
+      case made_for do
+        %{^index => %{field: field, place: place, sent: sent}} ->
+          %{entity_type: entity_type, id: id} = elem(rewritten, place)
+          sent = sent_stamps(write, sent, arrived, clock_allowance_ms)
+          field = String.to_existing_atom(field)
+
+          %{write | made_for: %{entity_type: entity_type, field: field, id: id, sent: sent}}
+
+        _not_made ->
+          write
+      end
+    end)
+  end
+
+  defp put_made_for(writes, _translation, _clock_allowance_ms), do: writes
 
   # A reference that became links but changed none is answered as dropped. No frame follows it, and
   # the old tab can have been showing another of the links than the one it picked or cleared, so it
@@ -1290,6 +1339,7 @@ defmodule Hologram.Mutation do
           leads: %{},
           left_out: %{},
           made: %{},
+          made_for: %{},
           # An answer recorded before this one and the last two were kept has none.
           moved: Map.get(recorded, "moved", %{}),
           names: recorded["names"],
@@ -1307,6 +1357,29 @@ defmodule Hologram.Mutation do
           _not_rewritten ->
             old_answer(answer, %{info: info, raw: raw, translated: nil})
         end
+    end
+  end
+
+  # The revisions the row made for an older build's update is stored with in place of its stamp. The batch
+  # was rewritten before its transaction, so the reference is read again here, with its row locked until the
+  # commit, and the batch is rewritten again when another save set it meanwhile, as two rows can't share it.
+  # The row is the one the update changes right after, so no lock is taken that the batch wouldn't take.
+  #
+  # A field the batch sent has the update's stamp, or that of a later write that sent it. The fields it didn't
+  # send are as old as the empty reference: an older edit of one, still on its way, is no older than anything
+  # typed there.
+  defp made_revisions(%Write{made_for: nil}), do: %{}
+
+  defp made_revisions(%Write{made_for: %{field: field} = made_for} = write) do
+    with %{^field => nil} = row <-
+           EntityOperations.get(made_for.entity_type, made_for.id, lock: :update),
+         revision = Map.get(row.__meta__.revisions, field, 0),
+         true <- revision < write.stamp do
+      write.entity_type
+      |> field_types()
+      |> Map.new(fn {name, _type} -> {name, Map.get(made_for.sent, name, revision)} end)
+    else
+      _changed -> Connection.rollback(:retranslate)
     end
   end
 
@@ -1340,6 +1413,7 @@ defmodule Hologram.Mutation do
           leads: %{},
           left_out: %{},
           made: %{},
+          made_for: %{},
           moved: %{},
           names: %{},
           positions: places,
@@ -1425,6 +1499,22 @@ defmodule Hologram.Mutation do
     |> Enum.sort()
   end
 
+  # The stamp of each field the row made has of the batch, given the place of the write that sent it last.
+  # Read off the batch as it arrived, as a write whose values all went to the row is gone, and checked here,
+  # as only the rewritten writes are checked otherwise. One that doesn't pass leaves the row's own stamp, and
+  # so does one before it, as no field of the row may be older than the reference was when it was empty.
+  defp sent_stamps(write, sent, arrived, clock_allowance_ms) do
+    Map.new(sent, fn {name, position} ->
+      stamp = elem(arrived, position)["stamp"]
+
+      valid? =
+        is_integer(stamp) and stamp > write.stamp and
+          not clock_off?(%Write{stamp: stamp}, clock_allowance_ms)
+
+      {String.to_existing_atom(name), if(valid?, do: stamp, else: write.stamp)}
+    end)
+  end
+
   # The batch as a resend has it is whatever its sender chose, so the write may not be there.
   defp sent_write(%{"writes" => writes}, position) when is_list(writes) do
     Enum.at(writes, String.to_integer(position))
@@ -1484,7 +1574,20 @@ defmodule Hologram.Mutation do
     end
   end
 
-  defp translate_new(raw, server_struct, clock_allowance_ms) do
+  # A batch whose rows were made for references set meanwhile is rewritten again, from what stands now. One
+  # that never gets through answers nothing, so nothing of it is lost and its sender sends it again.
+  defp translate_new(
+         raw,
+         server_struct,
+         clock_allowance_ms,
+         translations_left \\ @max_translations
+       )
+
+  defp translate_new(raw, _server_struct, _clock_allowance_ms, 0) do
+    raise "batch #{raw["replica_id"]}/#{raw["seq"]} makes rows for references other saves kept changing"
+  end
+
+  defp translate_new(raw, server_struct, clock_allowance_ms, translations_left) do
     case History.steps_since(raw["model_hash"]) do
       {:ok, steps} ->
         actor_id = Auth.canonical_id(server_struct.user_id)
@@ -1493,9 +1596,7 @@ defmodule Hologram.Mutation do
           {:ok, translated, info} ->
             translation = %{info: info, raw: raw, translated: translated}
 
-            warn_left_out(info.left_out, raw)
-
-            parse_and_apply(translated, server_struct, translation, clock_allowance_ms)
+            apply_translated(translation, server_struct, clock_allowance_ms, translations_left)
 
           {:rejected, position, reason} ->
             refuse_untranslated(raw, server_struct, rejection(position, reason))

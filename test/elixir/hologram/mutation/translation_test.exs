@@ -136,6 +136,7 @@ defmodule Hologram.Mutation.TranslationTest do
              leads: %{},
              left_out: %{},
              made: %{},
+             made_for: %{},
              moved: %{},
              names: %{"0" => %{"phase" => "stage"}},
              positions: [0],
@@ -2396,6 +2397,7 @@ defmodule Hologram.Mutation.TranslationTest do
              leads: %{},
              left_out: %{},
              made: %{},
+             made_for: %{},
              moved: %{},
              names: %{
                "0" => %{"board" => "board_id"},
@@ -2583,6 +2585,7 @@ defmodule Hologram.Mutation.TranslationTest do
              leads: %{},
              left_out: %{},
              made: %{},
+             made_for: %{},
              moved: %{},
              names: %{"0" => %{"board" => "board_id"}, "1" => %{"board" => "board_id"}},
              positions: [0, 0, 0, 1],
@@ -4197,6 +4200,17 @@ defmodule Hologram.Mutation.TranslationTest do
     assert info.positions == [0, 1, 2]
   end
 
+  test "tells of no reference at rest for the row made for a task the batch makes itself" do
+    place = add_place([optional: true], street: {:name, [:stage]})
+    writes = [create(%{"stage" => "Main"})]
+
+    assert {:ok, %{"writes" => [made, _task]}, %{made_for: made_for}} =
+             translate(batch(writes), steps([place], place_model()))
+
+    assert %{"op" => "create", "type" => @label_type} = made
+    assert made_for == %{}
+  end
+
   test "walks an old update's moved value through the ops after the move" do
     place_id = Entity.generate_id()
 
@@ -4462,6 +4476,7 @@ defmodule Hologram.Mutation.TranslationTest do
                 leads: %{},
                 left_out: %{},
                 made: %{},
+                made_for: %{},
                 moved: %{},
                 names: %{},
                 positions: [],

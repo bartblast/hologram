@@ -74,11 +74,11 @@ defmodule Hologram.Migration.Value.RowCreate do
   @doc """
   Makes the rows of the given `create_rows` op and points their source rows at them. A source row
   already pointing at one is left alone, and so is one whose every given value is nil when the op
-  skips those. Returns how many rows it made, keeping each with its source row until
-  drop_created!/0 and for log!/3, for the current transaction at most. With none to make it keeps
-  nothing, so an empty database needs no temporary table. The caller holds the locks that keep other
-  sessions from changing the source table, the target and what the op reads, until the transaction
-  ends.
+  skips those, though the link of a to-one the op adds gets the newest time of the values there.
+  Returns how many rows it made, keeping each with its source row until drop_created!/0 and for
+  log!/3, for the current transaction at most. With none to make it keeps nothing, so an empty
+  database needs no temporary table. The caller holds the locks that keep other sessions from
+  changing the source table, the target and what the op reads, until the transaction ends.
 
   A `:before_write` function is called once the rows to make are known, before their keys are
   checked and anything is written, with a query giving the ids of their source rows, and with a query
@@ -89,6 +89,8 @@ defmodule Hologram.Migration.Value.RowCreate do
   """
   @spec run!(%{atom => any}, keyword) :: non_neg_integer
   def run!(op, opts \\ []) do
+    store_skipped_times!(op)
+
     if qualifying?(op) do
       keep_source_ids!(op)
 
@@ -211,10 +213,10 @@ defmodule Hologram.Migration.Value.RowCreate do
   # nothing else of it is written.
   #
   # The link of a to-one the op adds has no revision, since no client could have changed it yet. With the
-  # migration's, an older change of a moved value would lose to the link leading to it. One that was
-  # there before gets the migration's, or a late change of it would leave the row made with nothing
-  # pointing at it. It can hold a revision already, which a node whose clock ran ahead stored. GREATEST
-  # keeps that from going down.
+  # migration's, an older change of a moved value would lose to the link leading to it. Where no row is
+  # made it can have one, see store_skipped_times!/1. One that was there before gets the migration's, or a
+  # late change of it would leave the row made with nothing pointing at it. It can hold a revision already,
+  # which a node whose clock ran ahead stored. GREATEST keeps that from going down.
   defp link_statement(%{link_kept: false} = op, _stamp, _written_at) do
     {~s|UPDATE #{qualified(op.table)} AS "$t" SET | <>
        ~s|#{Mapper.quote_identifier(op.column)} = "$c"."id" | <>
@@ -438,13 +440,11 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   # The source rows a row is made for, as a FROM clause with its condition. A created to-one is nil
   # in all of them when the op adds it, so the condition covers both kinds of op.
-  defp qualifying(op) do
-    unset = ~s|"$r0".#{Mapper.quote_identifier(op.column)} IS NULL|
-    {values, joins, params} = op.given_sql || {[], "", []}
-    all_nil = Enum.map_join(values, " AND ", fn {_column, sql} -> "#{sql} IS NULL" end)
-    not_skipped = if values == [], do: "", else: " AND NOT (#{all_nil})"
+  defp qualifying(%{given_sql: {[_value | _values], _joins, _params}} = op),
+    do: unlinked(op, "NOT ")
 
-    {~s|FROM #{qualified(op.table)} AS "$r0" #{joins} WHERE #{unset}#{not_skipped}|, params}
+  defp qualifying(op) do
+    {~s|FROM #{qualified(op.table)} AS "$r0" WHERE #{unset(op)}|, []}
   end
 
   # sobelow_skip ["SQL.Query"]
@@ -493,9 +493,39 @@ defmodule Hologram.Migration.Value.RowCreate do
     )
   end
 
+  # A value cleared before the migration makes no row, so its time would be gone with it, and an older
+  # write of the value would then make the row after all. The link keeps the time instead. A source row
+  # keeps its updated_at and its serials, as under any fill.
+  # sobelow_skip ["SQL.Query"]
+  defp store_skipped_times!(%{link_kept: true, skipped_times: [_time | _times]} = op) do
+    {from_where, params} = unlinked(op, "")
+    revision = SQL.set_revision_sql(~s("$r0"), op.column, op.skipped_times)
+
+    Connection.query!(
+      ~s|UPDATE #{qualified(op.table)} AS "$r0" SET #{Mapper.quote_identifier(op.column)} = NULL| <>
+        ~s|#{revision} WHERE "$r0"."id" IN (SELECT "$r0"."id" #{from_where})|,
+      params
+    )
+
+    :ok
+  end
+
+  defp store_skipped_times!(_op), do: :ok
+
   defp table_entry(mapping, table) do
     Enum.find(mapping, fn {_entity_type, entry} -> entry.table == table end)
   end
+
+  # The source rows pointing at no row whose given values are all nil, or with "NOT " the others.
+  defp unlinked(op, negation) do
+    {values, joins, params} = op.given_sql
+    all_nil = Enum.map_join(values, " AND ", fn {_column, sql} -> "#{sql} IS NULL" end)
+
+    {~s|FROM #{qualified(op.table)} AS "$r0" #{joins} WHERE #{unset(op)} AND #{negation}(#{all_nil})|,
+     params}
+  end
+
+  defp unset(op), do: ~s|"$r0".#{Mapper.quote_identifier(op.column)} IS NULL|
 
   # Each as a condition over a new row, with the column and what a row meeting it breaks.
   defp value_checks(column) do

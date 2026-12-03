@@ -136,6 +136,27 @@ defmodule Hologram.Migration.Value.SQL do
   end
 
   @doc """
+  Returns the times the link gets in a row none is created for, since every given value is nil there. An
+  older write of one of the values is judged by them. They're the times of the given values, with only
+  the row's own fields and references counting, as in `render_times/3`, so they need no joins.
+  """
+  @spec render_skipped_times(Value.created_rows(), module, %{module => %{atom => any}}) ::
+          list(String.t())
+  def render_skipped_times(%{columns: columns}, entity_type, mapping) do
+    {times, ""} =
+      columns
+      |> Enum.filter(& &1.given)
+      |> Enum.map(& &1.value.term)
+      |> Enum.reject(&referencing?/1)
+      |> terms_times(entity_type, mapping, own_only: true)
+
+    times
+    |> List.flatten()
+    |> Enum.uniq()
+    |> Enum.reject(&(&1 == :migration))
+  end
+
+  @doc """
   Returns what a statement setting the given column of the row under the given quoted alias adds to its
   `SET` to store the newest of the given times as the column's revision. A column with a newer revision
   keeps it, and nothing is stored where no field read has one. Returns an empty string when there are no

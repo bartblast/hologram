@@ -1,0 +1,222 @@
+defmodule Hologram.Mutation.OldModelContentionTest do
+  # A batch of an older build is rewritten before its transaction, so two of them can both find a to-one
+  # empty and make it a row. Only the sessions of real connections show it, each batch having one of its
+  # own. Both are parked after their rewriting, on the row they both update, which a third session holds.
+  #
+  # async: false - the migration history is kept in persistent terms, shared by the whole node.
+  use Hologram.Test.ScratchDatabaseCase, async: false
+
+  import ExUnit.CaptureLog
+
+  alias Hologram.DB
+  alias Hologram.DB.Connection
+  alias Hologram.DB.EntityOperations
+  alias Hologram.DB.SchemaReconciler
+  alias Hologram.Entity
+  alias Hologram.Entity.Model
+  alias Hologram.Migration.History
+  alias Hologram.Migration.Value
+  alias Hologram.Mutation
+  alias Hologram.Server
+  alias Hologram.Test.Fixtures.Entity.Module14
+  alias Hologram.Test.Fixtures.Mutation.Module12, as: Stop
+  alias Hologram.Test.Fixtures.Mutation.Module13, as: Visit
+
+  @old_hash "0ld"
+
+  # A minute, as stamps count it.
+  @minute 60 * 1000 * 1024
+
+  defp create!(entity_type, values) do
+    values
+    |> entity_type.new()
+    |> DB.create!()
+  end
+
+  defp member(op, entity_type, name, type, opts \\ [optional: true]) do
+    %{op: op, entity: entity_type, line: 1, name: name, opts: opts, type: type}
+  end
+
+  defp moved_delete(op, name, path) do
+    %{
+      op: op,
+      entity: Visit,
+      line: 1,
+      name: name,
+      opts: [old_clients_get: %Value{term: {:name, path}}]
+    }
+  end
+
+  # The city and the keeper of a visit moved to its stop, made for the visits that had one of the two.
+  defp stand_stop_move do
+    added = [
+      %{op: :create_entity, entity: Module14},
+      member(:add_attribute, Module14, :email, :string, []),
+      %{op: :create_entity, entity: Stop},
+      member(:add_attribute, Stop, :label, :string),
+      member(:add_attribute, Stop, :open, :boolean, default: true),
+      %{op: :create_entity, entity: Visit},
+      member(:add_attribute, Visit, :city, :string),
+      member(:add_attribute, Visit, :open, :boolean, default: true),
+      member(:add_attribute, Visit, :title, :string),
+      member(:add_relationship, Visit, :keeper, Module14)
+    ]
+
+    create = {:create, [city: {:name, [:city]}, keeper: {:name, [:keeper]}]}
+
+    moved = [
+      member(:add_attribute, Stop, :city, :string),
+      member(:add_relationship, Stop, :keeper, Module14),
+      member(:add_relationship, Visit, :stop, Stop,
+        backfill: %Value{term: create},
+        optional: true
+      ),
+      moved_delete(:delete_attribute, :city, [:stop, :city]),
+      moved_delete(:delete_relationship, :keeper, [:stop, :keeper])
+    ]
+
+    history =
+      History.build(%{"20260101000000" => @old_hash, "20260201000000" => Model.hash()}, [
+        %{ops: added, version: "20260101000000"},
+        %{ops: moved, version: "20260201000000"}
+      ])
+
+    key = {History, :history, Model.hash()}
+
+    :persistent_term.put(key, {:ok, %{history | model_hash: Model.hash()}})
+    on_exit(fn -> :persistent_term.erase(key) end)
+  end
+
+  defp on_own_session(scratch_opts, fun) do
+    Task.async(fn ->
+      {:ok, session} = Postgrex.start_link(scratch_opts)
+
+      route(session, fun)
+    end)
+  end
+
+  # A batch of one old tab, updating the visit with the given data.
+  defp start_batch(scratch_opts, visit, data, stamp) do
+    write = %{
+      "based_on" => %{},
+      "data" => data,
+      "id" => visit.id,
+      "op" => "update",
+      "stamp" => stamp,
+      "type" => inspect(Visit)
+    }
+
+    batch = %{
+      "batch_id" => Entity.generate_id(),
+      "instance_id" => "i1",
+      "model_hash" => @old_hash,
+      "replica_id" => Entity.generate_id(),
+      "seq" => 1,
+      "writes" => [write]
+    }
+
+    on_own_session(scratch_opts, fn -> Mutation.run(batch, %Server{}) end)
+  end
+
+  # Holds the visit's row once the given change of it is made, until the test lets the holder commit.
+  defp start_holder(scratch_opts, visit, change) do
+    test_pid = self()
+
+    holder =
+      on_own_session(scratch_opts, fn ->
+        Connection.transaction(fn ->
+          EntityOperations.get(Visit, visit.id, lock: :update)
+          change.()
+          send(test_pid, :holding)
+
+          receive do
+            :release -> :ok
+          end
+        end)
+      end)
+
+    assert_receive :holding, 5_000
+
+    holder
+  end
+
+  defp release(holder) do
+    send(holder.pid, :release)
+
+    assert Task.await(holder) == {:ok, :ok}
+  end
+
+  setup %{scratch: scratch} do
+    route(scratch, fn -> SchemaReconciler.reconcile(DB.reconciliation_context()) end)
+    stand_stop_move()
+
+    {user, visit} =
+      route(scratch, fn ->
+        {create!(Module14, %{email: "keeper@example.com"}), create!(Visit, %{})}
+      end)
+
+    stamp = visit.__meta__.revisions.stop_id + @minute
+
+    [stamp: stamp, user: user, visit: visit]
+  end
+
+  test "makes one row for two old updates of one row saved at the same moment", %{
+    scratch: scratch,
+    scratch_opts: scratch_opts,
+    stamp: stamp,
+    user: user,
+    visit: visit
+  } do
+    holder = start_holder(scratch_opts, visit, fn -> :ok end)
+
+    older = start_batch(scratch_opts, visit, %{"city" => "Moss"}, stamp)
+    wait_for_blocked_sessions(scratch_opts, 1)
+
+    newer = start_batch(scratch_opts, visit, %{"keeper_id" => user.id}, stamp + @minute)
+    wait_for_blocked_sessions(scratch_opts, 2)
+
+    release(holder)
+
+    for batch <- [older, newer] do
+      assert {:ok, %{"dropped" => dropped, "status" => "confirmed"}} = Task.await(batch)
+      assert dropped == %{}
+    end
+
+    route(scratch, fn ->
+      assert [%Stop{city: "Moss"} = stop] = DB.read(Stop)
+      assert stop.keeper_id == user.id
+      assert %Visit{stop_id: stop_id} = EntityOperations.get(Visit, visit.id)
+      assert stop_id == stop.id
+    end)
+  end
+
+  test "makes no row for an old update whose row was pointed at another one meanwhile", %{
+    scratch: scratch,
+    scratch_opts: scratch_opts,
+    stamp: stamp,
+    visit: visit
+  } do
+    stop = route(scratch, fn -> create!(Stop, %{city: "Oslo"}) end)
+
+    holder =
+      start_holder(scratch_opts, visit, fn -> DB.update!(Visit, visit.id, stop_id: stop.id) end)
+
+    log =
+      capture_log(fn ->
+        batch = start_batch(scratch_opts, visit, %{"city" => "Moss"}, stamp - @minute + 1)
+        wait_for_blocked_sessions(scratch_opts, 1)
+        release(holder)
+
+        assert {:ok, %{"left_out" => %{"0" => %{"city" => "Moss"}}, "status" => "confirmed"}} =
+                 Task.await(batch)
+      end)
+
+    assert log =~ "left out city"
+
+    route(scratch, fn ->
+      assert [%Stop{city: "Oslo"}] = DB.read(Stop)
+      assert %Visit{stop_id: stop_id} = EntityOperations.get(Visit, visit.id)
+      assert stop_id == stop.id
+    end)
+  end
+end

@@ -1015,6 +1015,11 @@ defmodule Hologram.Migration.Renderer do
         columns
         |> Enum.flat_map(&SQL.read_tables(&1.value, op.entity, mapping))
         |> Enum.uniq(),
+      skipped_times:
+        if(created.skip_nil and op.op == :add_relationship,
+          do: SQL.render_skipped_times(created, op.entity, mapping),
+          else: []
+        ),
       sort_keys:
         columns
         |> Enum.flat_map(&SQL.sort_keys(&1.value, op.entity, mapping))

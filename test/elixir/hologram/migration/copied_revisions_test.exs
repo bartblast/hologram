@@ -22,6 +22,17 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
   end
   """
 
+  @add_optional_address """
+  modify_entity MyApp.Visit do
+    add_relationship :address, MyApp.Address,
+      optional: true,
+      backfill: create(city: city, country: country)
+
+    delete_attribute :city
+    delete_attribute :country
+  end
+  """
+
   @context %{
     otp_app: "hologram",
     env: "test",
@@ -595,6 +606,100 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
         assert stamp > stamp_before
         assert stamp < stamp_after
         refute leads?("place_id", @edited)
+      end)
+    end
+  end
+
+  describe "run/3, the revision a create leaves on the link where every given value is nil" do
+    test "is the newest of the values' times, and an older edit loses to it",
+         %{scratch: scratch} = context do
+      route(scratch, fn ->
+        cleared = ago(@edited_later)
+
+        insert("visit", [label: "x"], %{"city" => cleared, "country" => ago(@written)})
+        deploy(context, @add_optional_address)
+
+        assert value("visit", "address_id") == nil
+        assert revisions("visit") == %{"address_id" => cleared}
+        refute leads?("address_id", @edited)
+        assert leads?("address_id", 10)
+      end)
+    end
+
+    test "is left beside the rows made for others", %{scratch: scratch} = context do
+      route(scratch, fn ->
+        cleared = ago(@edited_later)
+        cleared_id = insert("visit", [], %{"city" => cleared})
+        moved_id = insert("visit", [city: "Oslo"], %{"city" => ago(@written)})
+
+        deploy(context, @add_optional_address)
+
+        {:ok, %{rows: rows}} =
+          Connection.query(~s|SELECT "id", "$revisions" FROM "hologram_data"."my_app_visit"|)
+
+        assert Map.new(rows, &List.to_tuple/1) == %{
+                 cleared_id => %{"address_id" => cleared},
+                 moved_id => %{}
+               }
+      end)
+    end
+
+    test "lets a later delete of the row and an older edit of another field through",
+         %{scratch: scratch} = context do
+      route(scratch, fn ->
+        written = ago(@written)
+
+        insert("visit", [label: "x"], %{"city" => ago(@edited), "label" => written})
+        deploy(context, @add_optional_address)
+
+        assert deletes?("visit", %{"label" => written}, @edited_later)
+        assert lands?("visit", "label", written, @edited + 10)
+      end)
+    end
+
+    test "is none when the values have no times", %{scratch: scratch} = context do
+      route(scratch, fn ->
+        insert("visit", label: "x")
+        deploy(context, @add_optional_address)
+
+        assert revisions("visit") == %{}
+      end)
+    end
+
+    test "leaves out the times of other rows", %{scratch: scratch} = context do
+      route(scratch, fn ->
+        pointed = ago(@written)
+        address_id = insert("address", [], %{"city" => ago(@edited_later)})
+        insert("visit", [place_id: address_id], %{"place_id" => pointed})
+
+        deploy(context, """
+        create_entity MyApp.Stop do
+          add_attribute :city, :string, optional: true
+        end
+
+        modify_entity MyApp.Visit do
+          add_relationship :stop, MyApp.Stop, optional: true, backfill: create(city: place.city)
+        end
+        """)
+
+        assert value("visit", "stop_id") == nil
+        assert revisions("visit") == %{"place_id" => pointed, "stop_id" => pointed}
+      end)
+    end
+
+    test "is none when the file drops the link again", %{scratch: scratch} = context do
+      route(scratch, fn ->
+        cleared = ago(@edited_later)
+        insert("visit", [label: "x"], %{"city" => cleared})
+
+        deploy(context, """
+        modify_entity MyApp.Visit do
+          add_relationship :address, MyApp.Address, optional: true, backfill: create(city: city)
+          delete_relationship :address
+        end
+        """)
+
+        assert revisions("visit") == %{"city" => cleared}
       end)
     end
   end

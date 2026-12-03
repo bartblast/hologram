@@ -217,7 +217,8 @@ defmodule Hologram.Migration do
   the row moved, other than when each value last changed, see below. They get no role grants, and no
   access rule is asked. The row that points at each keeps its `updated_at`, while its
   `server_updated_at` and its serial are new. So is the revision of a reference that was there before.
-  One the op adds has none.
+  One the op adds has none, other than where every given value is nil and no row is made. There it has
+  the newest of the values' times, counted as for any other backfill, see below.
 
   A tab open on the older code keeps working, with what `old_clients_get:` says in place of the
   attributes moved, as in the deletes of `street` and `city` above. A row it creates

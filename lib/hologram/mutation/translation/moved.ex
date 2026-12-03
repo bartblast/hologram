@@ -13,6 +13,7 @@ defmodule Hologram.Mutation.Translation.Moved do
   # every value of it.
 
   alias Hologram.Auth
+  alias Hologram.DB.Clock
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
@@ -87,7 +88,8 @@ defmodule Hologram.Mutation.Translation.Moved do
   Returns the id of the row the given route leads to from the given update's, as the batch leaves it once
   the update is made, given the batch's writes before it, the last one first. Returns `:none` when a
   to-one on the way is nil, or was changed after the update, and when the acting user may not read a row
-  on the way at rest, the update's own and the last one included.
+  on the way at rest, the update's own and the last one included. A to-one a later update set to the row
+  made for its own moved values is followed, as it had no row before.
   """
   @spec target({map, BatchRows.key()}, list({any, BatchRows.key()}), route, context) ::
           {:ok, Entity.id()} | :none
@@ -196,12 +198,58 @@ defmodule Hologram.Mutation.Translation.Moved do
   end
 
   defp reference(life, id, {_type, name} = hop, context) do
-    with {:ok, stored_id, revision} <- stored_reference(id, hop, context) do
+    with {:ok, stored_id, revision} <- stored_reference(id, hop, context),
+         true <-
+           revision <= context.stamp or made_by_setting?({stored_id, revision}, hop, context) do
       {reference_id, _revision} =
         Enum.reduce(life.changes, {stored_id, revision}, &set_reference(&1, &2, "#{name}_id"))
 
       {:ok, reference_id}
+    else
+      false -> :none
+      none -> none
     end
+  end
+
+  # One changed after the write names another row than the one the value was typed for, unless it was nil
+  # until the row it names was made for a moved value. That row has the time of the write that set the
+  # reference, and a derived id, which no row the app makes has (see `Translation`).
+  defp made_by_setting?({nil, _revision}, _hop, _context), do: false
+
+  defp made_by_setting?({id, revision}, {type, name}, context) do
+    {_name, target, _opts} =
+      List.keyfind!(context.model.entities[type].relationships, name, 0)
+
+    case stored(id, target, context) do
+      {:ok, row, current_type} ->
+        derived_id?(id) and
+          DateTime.to_unix(row.created_at, :millisecond) == Clock.wall_clock_ms(revision) and
+          set_before?(row, context.current.entities[current_type], revision, context.stamp)
+
+      _unreadable ->
+        false
+    end
+  end
+
+  # Generated ids are UUIDs of version 7, derived ones of version 5.
+  defp derived_id?(id), do: match?(<<_time::48, 5::4, _rest::76>>, Codec.encode(id, :id))
+
+  # The fields the write that made the row didn't send have the time the reference was last cleared, and a
+  # value typed before the clearing went with it. A row with every field sent doesn't tell that time.
+  defp set_before?(row, %{attributes: attributes, relationships: relationships}, made_at, stamp) do
+    references =
+      for {name, type, _opts} <- relationships,
+          not is_list(type),
+          do: Resolver.reference_key(name)
+
+    oldest =
+      attributes
+      |> Enum.map(&elem(&1, 0))
+      |> Enum.concat(references)
+      |> Enum.map(&Map.get(row.__meta__.revisions, &1, 0))
+      |> Enum.min(fn -> made_at end)
+
+    oldest <= stamp or oldest >= made_at
   end
 
   # What the change leaves of a reference at rest, when it wins its merge.
@@ -220,15 +268,12 @@ defmodule Hologram.Mutation.Translation.Moved do
     end
   end
 
-  # The reference the row holds at rest, with its revision. One changed after the write names another row
-  # than the one the value was typed for.
+  # The reference the row holds at rest, with its revision.
   defp stored_reference(id, {type, name}, context) do
     with {:ok, stored, current_type} <- stored(id, type, context),
          {:ok, {^current_type, key}} <- Fill.current_reference(type, name, context) do
-      revision = Map.get(stored.__meta__.revisions, key, 0)
-
-      if is_integer(context.stamp) and revision <= context.stamp,
-        do: {:ok, Map.fetch!(stored, key), revision},
+      if is_integer(context.stamp),
+        do: {:ok, Map.fetch!(stored, key), Map.get(stored.__meta__.revisions, key, 0)},
         else: :none
     else
       :at_rest -> :at_rest

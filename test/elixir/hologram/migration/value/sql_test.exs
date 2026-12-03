@@ -743,6 +743,32 @@ defmodule Hologram.Migration.Value.SQLTest do
     end
   end
 
+  describe "render_skipped_times/3" do
+    test "gives each time of the given values once, counting the row's own fields and references" do
+      column = %{given: true, kind: :attribute, member: {:street, :string, []}}
+
+      columns =
+        for {term, given} <- [
+              {{:name, [:title], :string}, true},
+              {{:name, [:title], :string}, true},
+              {{:name, [:parent, :title], :string}, true},
+              {{:name, [:parent, :updated_at], :datetime}, true},
+              {{:value, "a", :string}, true},
+              {{:name, [:owner_id], :uuid}, false}
+            ],
+            do: Map.merge(column, %{given: given, value: %{term: term}})
+
+      assert render_skipped_times(
+               %{columns: columns, skip_nil: true, target: MyApp.Address},
+               MyApp.Trip,
+               mapping()
+             ) == [
+               ~s|("$r0"."$revisions"->>'title')::int8|,
+               ~s|("$r0"."$revisions"->>'parent_id')::int8|
+             ]
+    end
+  end
+
   describe "render_times/3" do
     @parent_time ~s|("$r0"."$revisions"->>'parent_id')::int8|
     @title_time ~s|("$r0"."$revisions"->>'title')::int8|

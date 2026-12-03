@@ -476,6 +476,22 @@ defmodule Hologram.Migration.RendererTest do
       refute Enum.any?(transactional, &(&1.op == :alter_column))
     end
 
+    test "renders the times of the given values for the link of a row an optional to-one skips",
+         %{pre_model: pre_model} do
+      ops = address_ops([extract([street: {:name, [:street]}], optional: true)])
+      create_op = Enum.find(render(ops, pre_model).transactional, &(&1.op == :create_rows))
+
+      assert create_op.skipped_times == [~s|("$r0"."$revisions"->>'street')::int8|]
+    end
+
+    test "renders no times for the link of a required to-one, which skips no row",
+         %{pre_model: pre_model} do
+      ops = address_ops([extract(street: {:name, [:street]})])
+      create_op = Enum.find(render(ops, pre_model).transactional, &(&1.op == :create_rows))
+
+      assert create_op.skipped_times == []
+    end
+
     test "gives a to-one no rules, whatever its op declares", %{pre_model: pre_model} do
       resident = %{
         op: :add_relationship,

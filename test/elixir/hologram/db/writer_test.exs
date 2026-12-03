@@ -316,7 +316,7 @@ defmodule Hologram.DB.WriterTest do
     end
   end
 
-  describe "create/1" do
+  describe "create/2" do
     test "writes the default of a server-only attribute holding the placeholder" do
       entity = %{ReadersModule18.new() | reviewed: server_only(:reviewed)}
 
