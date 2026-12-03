@@ -89,6 +89,31 @@ defmodule Hologram.DB.IndexPlan.PlannerTest do
     :ok
   end
 
+  # Gives Module26's and Module28's tables rows, one message per channel, none of which the tests'
+  # predicates match, and the statistics that count them - see fill_module2/0 for why.
+  defp fill_module26_and_module28 do
+    {:ok, _result} =
+      Connection.query("""
+      INSERT INTO "hologram_data"."test_fixtures_entity_module26"
+        ("id", "name", "name_$sort", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
+      SELECT gen_random_uuid(), 'a' || i, 'a' || i, now(), now(), 0, now(), 0, now(), '{}'
+      FROM generate_series(1, 1000) AS i
+      """)
+
+    {:ok, _result} =
+      Connection.query("""
+      INSERT INTO "hologram_data"."test_fixtures_entity_module28"
+        ("id", "body", "body_$sort", "channel_id", "position", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
+      SELECT gen_random_uuid(), "name", "name_$sort", "id", 0, now(), now(), 0, now(), 0, now(), '{}'
+      FROM "hologram_data"."test_fixtures_entity_module26"
+      """)
+
+    {:ok, _result} = Connection.query(~s{ANALYZE "hologram_data"."test_fixtures_entity_module26"})
+    {:ok, _result} = Connection.query(~s{ANALYZE "hologram_data"."test_fixtures_entity_module28"})
+
+    :ok
+  end
+
   defp nodes(node), do: [node | Enum.flat_map(node["Plans"] || [], &nodes/1)]
 
   # The conditions the scans of the given index narrow it by - not the filters applied to the rows
@@ -185,6 +210,8 @@ defmodule Hologram.DB.IndexPlan.PlannerTest do
   end
 
   test "reads the related rows of an inverse level through the plan's index" do
+    fill_module26_and_module28()
+
     query = filter(Module26, none(m <- messages, m.body == "y" and m.position > 1))
 
     {[index_name], nodes} = explain(query)
