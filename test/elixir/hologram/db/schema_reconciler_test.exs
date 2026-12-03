@@ -523,12 +523,12 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert rows == [
                ["database"],
+               ["database_incarnation"],
                ["migration"],
                ["model"],
                ["mutation"],
                ["oplog"],
-               ["schema_object"],
-               ["server_run"]
+               ["schema_object"]
              ]
     end
 

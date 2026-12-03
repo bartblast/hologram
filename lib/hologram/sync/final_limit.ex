@@ -44,11 +44,11 @@ defmodule Hologram.Sync.FinalLimit do
   @type t :: %{
           candidates: list({non_neg_integer, MapSet.t(String.t())}),
           counted: boolean,
+          incarnation_key_missing: boolean,
           limit: non_neg_integer | nil,
           limit_entry: Oplog.log_entry() | nil,
           losses: non_neg_integer,
           run: String.t() | nil,
-          run_key_missing: boolean,
           through: non_neg_integer | nil
         }
 
@@ -60,11 +60,11 @@ defmodule Hologram.Sync.FinalLimit do
     %{
       candidates: [],
       counted: false,
+      incarnation_key_missing: false,
       limit: nil,
       limit_entry: nil,
       losses: 0,
       run: nil,
-      run_key_missing: false,
       through: nil
     }
   end
@@ -84,10 +84,10 @@ defmodule Hologram.Sync.FinalLimit do
 
     case Oplog.serials_in_flight() do
       {_high, _running, nil} ->
-        put_run_back(state)
+        put_incarnation_back(state)
 
       {high, running, run} ->
-        key_present = %{state | run_key_missing: false}
+        key_present = %{state | incarnation_key_missing: false}
 
         advance(key_present, run, high, running, &Oplog.last_entry_through/1, &Oplog.entry_at/1)
     end
@@ -226,10 +226,10 @@ defmodule Hologram.Sync.FinalLimit do
 
   # A restore passes through a missing key on its way, but a crash during one leaves it missing, and
   # the limit can't move until the restore is run again. Warns once per stretch.
-  defp put_run_back(state) do
+  defp put_incarnation_back(state) do
     state = %{state | counted: false}
 
-    case {Oplog.ensure_server_run(), state.run_key_missing} do
+    case {Oplog.ensure_database_incarnation(), state.incarnation_key_missing} do
       {:ok, _key_missing} ->
         state
 
@@ -238,11 +238,12 @@ defmodule Hologram.Sync.FinalLimit do
 
       {:no_key, false} ->
         Logger.warning(
-          ~s(Hologram: table "server_run" has no primary key, so sync can't confirm new changes. ) <>
-            "A database restore adds it when it finishes. If none is running, run the restore again."
+          ~s(Hologram: table "database_incarnation" has no primary key, so sync can't confirm ) <>
+            "new changes. A database restore adds it when it finishes. If none is running, run the " <>
+            "restore again."
         )
 
-        %{state | run_key_missing: true}
+        %{state | incarnation_key_missing: true}
     end
   end
 

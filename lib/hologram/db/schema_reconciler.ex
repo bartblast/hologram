@@ -1107,22 +1107,28 @@ defmodule Hologram.DB.SchemaReconciler do
       CREATE INDEX "oplog_inserted_at_$idx" ON "#{system_schema}"."oplog"
       USING brin ("inserted_at")
       """,
-      # One row naming this life of the server (see `Hologram.DB.Oplog.serials_in_flight/0`).
+      # One row naming this incarnation of the database, which all nodes share. A new one starts
+      # when PostgreSQL may have lost writes: after a crash, on a promoted standby, or when Hologram
+      # finds a loss itself (see `Hologram.DB.Oplog.rotate_log_id/1`). A clean restart keeps it.
+      # Which copy of the database this is, database_copy below says.
+      #
       # Unlogged for what that does to it: PostgreSQL empties it after a crash, and a promoted
-      # standby holds it empty. A loss Hologram finds itself replaces the id too (see
-      # `Hologram.DB.Oplog.rotate_log_id/1`). Seeded here, so a first round has nothing to write.
+      # standby holds it empty. Seeded here, so a first round has nothing to write.
       """
-      CREATE UNLOGGED TABLE "#{system_schema}"."server_run" (
+      CREATE UNLOGGED TABLE "#{system_schema}"."database_incarnation" (
         "only_row" boolean PRIMARY KEY DEFAULT true CHECK ("only_row"),
-        "run" uuid NOT NULL DEFAULT gen_random_uuid()
+        "id" uuid NOT NULL DEFAULT gen_random_uuid()
       )
       """,
       """
-      INSERT INTO "#{system_schema}"."server_run" DEFAULT VALUES
+      INSERT INTO "#{system_schema}"."database_incarnation" DEFAULT VALUES
       """,
-      # One row naming this copy of the database (see `Hologram.DB.Oplog.log_id/0`). A view for
-      # what a dump does with it: it carries the query and not the row, and a restore runs the
-      # query again, so every restored copy names itself anew.
+      # One row naming this copy of the database (see `Hologram.DB.Oplog.log_id/0`). A restored dump
+      # is a new copy, while a crash or a promoted standby keeps the copy and starts a new
+      # incarnation (see database_incarnation above).
+      #
+      # A view for what a dump does with it: it carries the query and not the row, and a restore
+      # runs the query again, so every restored copy names itself anew.
       """
       CREATE MATERIALIZED VIEW "#{system_schema}"."database_copy" AS SELECT gen_random_uuid() AS "id"
       """,
