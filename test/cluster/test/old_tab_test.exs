@@ -6,13 +6,21 @@ defmodule HologramClusterTests.OldTabTest do
 
   alias Hologram.DB
   alias Hologram.DB.Connection
+  alias Hologram.Query
+  alias Hologram.Sync.Carry
   alias Hologram.Test.SyncClient
+  alias HologramClusterTests.Components.FirstTickets
   alias HologramClusterTests.Entities.Item
+  alias HologramClusterTests.Entities.Ticket
 
   @page "HologramClusterTests.SyncPage"
 
-  # The point before the history's last file, which renames Item's `parent` to `container`.
+  # The point before the file that renames Item's `parent` to `container`.
   @old_version "20260901120000"
+
+  # The point before the file that renames Ticket's `subject` to `title` and adds `:archived` to its
+  # `status`.
+  @ticket_version "20261201120000"
 
   # A production peer applies the chain at boot, recording the model hash after each file - what
   # a tab built at that point greets with.
@@ -30,6 +38,12 @@ defmodule HologramClusterTests.OldTabTest do
     item.id
   end
 
+  defp create_ticket(peer, title, status) do
+    ticket = rpc(peer, DB, :create!, [Ticket.new(%{status: status, title: title})])
+
+    ticket.id
+  end
+
   # The stream is cut when the test ends, so the peer's session goes with it.
   defp connect(peer, opts) do
     client =
@@ -43,15 +57,31 @@ defmodule HologramClusterTests.OldTabTest do
     client
   end
 
-  defp put_items(client) do
+  defp put_items(client), do: put_rows(client, Item)
+
+  # The rows of the next frame that puts any of the given type.
+  defp put_rows(client, entity_type) do
     {frame, client} = SyncClient.await_frame(client, "sync_deltas")
 
     rows =
       frame["data"]
       |> Jason.decode!()
-      |> get_in(["deltas", "put_entity", "HologramClusterTests.Entities.Item"])
+      |> get_in(["deltas", "put_entity", inspect(entity_type)])
 
-    {rows, client}
+    if rows, do: {rows, client}, else: put_rows(client, entity_type)
+  end
+
+  # The next word on a lazy query.
+  defp query_answer(client) do
+    {frame, client} = SyncClient.await_frame(client, "sync_query")
+
+    {Jason.decode!(frame["data"]), client}
+  end
+
+  # The key the tab spells for FirstTickets' query. The term is written by hand, since the stages
+  # refuse a name the model no longer has.
+  defp old_tickets_key do
+    Carry.spell_query(%Query{entity: Ticket, sort: [subject: :asc, id: :asc], take: 2})
   end
 
   # Every completeness marker of the fill, up to the one saying the client holds everything.
@@ -99,6 +129,52 @@ defmodule HologramClusterTests.OldTabTest do
     filled = drain_fill(after_rows)
 
     assert {:timeout, _client} = SyncClient.next_frame(filled, "sync_reload", 200)
+  end
+
+  test "an old tab's lazy query is answered in its names, and again after a write", %{peer: peer} do
+    a_id = create_ticket(peer, "a", :open)
+    create_ticket(peer, "b", :archived)
+    c_id = create_ticket(peer, "c", :closed)
+    d_id = create_ticket(peer, "d", :open)
+
+    key = old_tickets_key()
+
+    filled =
+      peer
+      |> connect(
+        lazy_types: [Ticket],
+        model_hash: recorded_hash(@ticket_version),
+        synced_types: [Item, Ticket]
+      )
+      |> drain_fill()
+
+    # The page is full without the ticket whose status the tab doesn't know.
+    {rows, after_rows} =
+      filled
+      |> SyncClient.subscribe(key, FirstTickets, :tickets, [])
+      |> put_rows(Ticket)
+
+    assert [
+             %{"id" => ^a_id, "status" => "open", "subject" => "a"} = a_row,
+             %{"id" => ^c_id, "status" => "closed", "subject" => "c"}
+           ] = Enum.sort_by(rows, & &1["subject"])
+
+    refute Map.has_key?(a_row, "title")
+
+    {answer, answered} = query_answer(after_rows)
+
+    assert %{"ids" => [^a_id, ^c_id], "key" => ^key} = answer
+
+    # Moved past the page's end, so the next ticket takes its place.
+    rpc(peer, DB, :update!, [Ticket, a_id, [title: "e"]])
+
+    {next_rows, after_next_rows} = put_rows(answered, Ticket)
+
+    assert [%{"id" => ^d_id, "subject" => "d"}] = next_rows
+
+    {next_answer, _client} = query_answer(after_next_rows)
+
+    assert %{"ids" => [^c_id, ^d_id], "key" => ^key} = next_answer
   end
 
   # The peer's own Hologram works out the same hash for the point as the one that recorded it, so

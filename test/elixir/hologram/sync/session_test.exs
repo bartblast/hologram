@@ -25,6 +25,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Mutation.Record
   alias Hologram.Policy
   alias Hologram.Policy.Edges
+  alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Realtime.SSE
   alias Hologram.Runtime.Serializer
@@ -56,6 +57,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Test.Fixtures.Entity.Module60, as: LazyHolder
   alias Hologram.Test.Fixtures.Entity.Module61, as: LazyItem
   alias Hologram.Test.Fixtures.Entity.Module62, as: LazyModule
+  alias Hologram.Test.Fixtures.Entity.Module63, as: LazyOrder
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module17, as: PolicyProject
   alias Hologram.Test.Fixtures.Policy.Module19, as: PolicyLabel
@@ -4780,17 +4782,6 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_query, {:ready, ^key, _ids, nil}}
     end
 
-    test "refuses every query of a client served through a lens" do
-      {:ok, lens} = Lens.build(Model.empty(), [])
-      resolved = %{Lens.resolve(lens, [LazyModule, Module2]) | model_hash: Model.hash()}
-      session = start_lazy_session!(lens: resolved, read_query: spied_read())
-
-      ask(session, [subscribe(LazyModule, "all")])
-
-      assert_receive {:sync_query, {:refused, _key, :stale}}
-      refute_received {:read_query, _read_term}
-    end
-
     test "hands over no row of a type the client isn't sent" do
       unsent = create("unsent")
       read_query = fn _read_term, _actor_user_id, _replica_id -> {:ok, [unsent], nil} end
@@ -5812,6 +5803,288 @@ defmodule Hologram.Sync.SessionTest do
       after
         1_000 -> flunk("the session never sent a types marker")
       end
+    end
+  end
+
+  # A client built against an older model asks for its lazy queries by keys in that model's names.
+  describe "a session answering lazy queries through a lens" do
+    defmodule Orders do
+      use Hologram.Component
+      use Hologram.DB
+
+      prop :title, :string
+
+      derived :count, :integer, fn -> count(LazyOrder) end
+      derived :first, LazyOrder, fn -> one(sort(LazyOrder, title)) end
+      derived :page, [LazyOrder], fn -> take(sort(LazyOrder, title), 2) end
+      derived :sent, [LazyOrder], fn -> filter(LazyOrder, status == :sent) end
+      derived :titled, [LazyOrder], fn title -> filter(LazyOrder, title == ^title) end
+
+      derived :with_parent, [LazyOrder], fn title ->
+        LazyOrder
+        |> filter(title == ^title)
+        |> include(parent)
+      end
+
+      @impl Component
+      def template do
+        ~HOLO""
+      end
+    end
+
+    # What the tab calls the orders. Only the name is read, so the module need not exist.
+    @purchase MyApp.Purchase
+
+    setup do
+      :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
+        permission_checking?: false,
+        synced_types: [LazyOrder]
+      })
+
+      page_types(%{})
+
+      :ok
+    end
+
+    defp ask_old(session, key, field, args \\ []) do
+      ask(session, [{:subscribe, key, inspect(Orders), field, args}])
+    end
+
+    defp create_order(title, status, parent \\ nil) do
+      %{parent_id: parent && parent.id, status: status, title: title}
+      |> LazyOrder.new()
+      |> DB.create!()
+    end
+
+    # The ids of the orders the session takes its client to hold.
+    defp held_orders(session) do
+      Held.ids(:sys.get_state(session).pot.held, LazyOrder)
+    end
+
+    # The key a tab spells, from a term in its own names: the stages refuse ones the model doesn't
+    # have.
+    defp old_key(fields) do
+      fields
+      |> old_term()
+      |> Carry.spell_query()
+    end
+
+    defp old_term(fields) do
+      struct!(Query, Keyword.merge([entity: @purchase, sort: [id: :asc]], fields))
+    end
+
+    defp page_key, do: old_key(sort: [name: :asc, id: :asc], take: 2)
+
+    defp route_status(order, status) do
+      DB.update!(LazyOrder, order.id, status: status)
+      data = %{"status" => Atom.to_string(status)}
+
+      route([live_effect(:patch_entity, LazyOrder, order.id, data)])
+    end
+
+    # The tab's model: the orders were purchases, their `title` was `name`, and their `status` gained
+    # `:sent` since.
+    defp start_old_session!(opts \\ []) do
+      ops = [
+        %{op: :rename_entity, from: @purchase, to: LazyOrder},
+        %{op: :rename_attribute, entity: LazyOrder, from: :name, to: :title},
+        %{op: :add_enum_value, entity: LazyOrder, attribute: :status, value: :sent, opts: []}
+      ]
+
+      {:ok, lens} = Lens.build(Model.empty(), ops)
+      resolved = %{Lens.resolve(lens, [LazyOrder]) | model_hash: Model.hash()}
+
+      opts
+      |> Keyword.merge(lens: resolved, synced_types: [LazyOrder])
+      |> start_lazy_session!()
+    end
+
+    defp titled_key(title), do: old_key(filter: [{:name, :==, title}])
+
+    defp with_parent_key(title) do
+      %{include: %{parent: parent_term}} =
+        LazyOrder
+        |> Stage.include(:parent)
+        |> Stage.normalize()
+
+      old_parent_term = parent_term && %{parent_term | entity: @purchase}
+
+      old_key(filter: [{:name, :==, title}], include: %{parent: old_parent_term})
+    end
+
+    test "answers a query under the tab's key, with the rows in its names" do
+      order = create_order("a", :paid)
+      create_order("b", :paid)
+      session = start_old_session!()
+      key = titled_key("a")
+
+      ask_old(session, key, "titled", ["a"])
+
+      assert {^key, [id], [%{data: data, id: id, op: :put_entity, type: "MyApp.Purchase"}]} =
+               await_ready()
+
+      assert id == order.id
+      assert %{name: "a", status: "paid"} = data
+      refute Map.has_key?(data, :title)
+      assert held_orders(session) == [order.id]
+    end
+
+    test "answers a query of one row with the first one the tab can be told about" do
+      create_order("a", :sent)
+      order = create_order("b", :paid)
+      session = start_old_session!()
+      key = old_key(cardinality: :one, sort: [name: :asc, id: :asc])
+
+      ask_old(session, key, "first")
+
+      assert {^key, [id], [%{data: %{name: "b"}, id: id}]} = await_ready()
+      assert id == order.id
+    end
+
+    test "counts without the rows the tab is kept from, after a batch too" do
+      order = create_order("a", :paid)
+      create_order("b", :paid)
+      create_order("c", :sent)
+      session = start_old_session!()
+      key = old_key(cardinality: :count, sort: [])
+
+      ask_old(session, key, "count")
+      assert_receive {:sync_query, {:count, ^key, 2, nil}}, 1_000
+
+      route_status(order, :sent)
+      assert_receive {:sync_query, {:count, ^key, 1, nil}}, 1_000
+    end
+
+    test "fills a page past the rows the tab is kept from" do
+      first = create_order("a", :paid)
+      create_order("b", :sent)
+      third = create_order("c", :draft)
+      session = start_old_session!()
+      key = page_key()
+
+      ask_old(session, key, "page")
+
+      assert {^key, ids, _deltas} = await_ready()
+      assert ids == [first.id, third.id]
+      assert held_orders(session) == Enum.sort(ids)
+    end
+
+    test "gives the place of a row that takes a value new since to the next one" do
+      first = create_order("a", :paid)
+      second = create_order("b", :paid)
+      third = create_order("c", :paid)
+      session = start_old_session!()
+      key = page_key()
+
+      ask_old(session, key, "page")
+      assert {^key, _ids, _deltas} = await_ready()
+      flush_messages()
+
+      route_status(first, :sent)
+
+      assert_receive {:sync_deltas, _cursor, [%{id: dropped_id, op: :unsync_entity}], nil,
+                      _final_seq},
+                     1_000
+
+      assert dropped_id == first.id
+
+      third_id = third.id
+      assert {^key, ids, [%{id: ^third_id, op: :put_entity}]} = await_ready()
+      assert ids == [second.id, third.id]
+      assert held_orders(session) == Enum.sort(ids)
+    end
+
+    test "takes a row out of a set while it has a value new since" do
+      order = create_order("a", :paid)
+      session = start_old_session!()
+      key = titled_key("a")
+
+      ask_old(session, key, "titled", ["a"])
+      assert {^key, _ids, _deltas} = await_ready()
+
+      route_status(order, :sent)
+      assert_receive {:sync_query, {:ready, ^key, [], nil}}, 1_000
+      assert held_orders(session) == []
+      flush_messages()
+
+      route_status(order, :draft)
+
+      id = order.id
+      assert {^key, [^id], deltas} = await_ready()
+      assert Enum.any?(deltas, &match?(%{data: %{status: "draft"}, op: :put_entity}, &1))
+    end
+
+    test "hands over a row's target only once the tab can be told about it" do
+      parent = create_order("parent", :sent)
+      order = create_order("a", :paid, parent)
+      session = start_old_session!()
+      key = with_parent_key("a")
+
+      ask_old(session, key, "with_parent", ["a"])
+
+      id = order.id
+      assert {^key, [^id], [%{id: ^id}]} = await_ready()
+      assert held_orders(session) == [id]
+      flush_messages()
+
+      route_status(parent, :paid)
+
+      parent_id = parent.id
+
+      assert_receive {:sync_deltas, nil, [%{id: ^parent_id, op: :put_entity}], nil, _final_seq},
+                     1_000
+
+      assert held_orders(session) == Enum.sort([id, parent_id])
+    end
+
+    test "takes no target it is kept from as held when a batch has the query read again" do
+      parent = create_order("parent", :sent)
+      session = start_old_session!()
+      key = with_parent_key("a")
+
+      ask_old(session, key, "with_parent", ["a"])
+      assert {^key, [], []} = await_ready()
+      flush_messages()
+
+      order = create_order("a", :paid, parent)
+      route([live_effect(:put_entity, LazyOrder, order.id, %{"title" => "a"})])
+
+      id = order.id
+      assert {^key, [^id], [%{id: ^id}]} = await_ready()
+      assert held_orders(session) == [id]
+    end
+
+    test "refuses a query past the number it keeps open" do
+      session = start_old_session!(read_query: spied_read())
+
+      for n <- 1..256, do: ask_old(session, titled_key("#{n}"), "titled", ["#{n}"])
+      assert map_size(:sys.get_state(session).queries) == 256
+
+      key = page_key()
+      ask_old(session, key, "page")
+      assert_receive {:sync_query, {:refused, ^key, :limit}}, 1_000
+    end
+
+    test "refuses a query naming something new since" do
+      session = start_old_session!(read_query: spied_read())
+      key = old_key(filter: [{:status, :==, :sent}])
+
+      ask_old(session, key, "sent")
+
+      assert_receive {:sync_query, {:refused, ^key, :stale}}, 1_000
+      refute_received {:read_query, _read_term}
+      assert :sys.get_state(session).queries == %{}
+    end
+
+    test "refuses a key in the current names" do
+      session = start_old_session!(read_query: spied_read())
+      query = Stage.filter(LazyOrder, title: "a")
+      key = key(query)
+
+      ask_old(session, key, "titled", ["a"])
+
+      assert_receive {:sync_query, {:refused, ^key, :stale}}, 1_000
+      refute_received {:read_query, _read_term}
     end
   end
 

@@ -9,11 +9,16 @@ defmodule Hologram.Sync.SubscriptionTest do
   alias Hologram.DB
   alias Hologram.DB.Connection
   alias Hologram.Entity
+  alias Hologram.Entity.Model
   alias Hologram.Mutation.Record
+  alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Query.Window
   alias Hologram.Sync.Carry
+  alias Hologram.Sync.Lens
   alias Hologram.Sync.SubscriptionTest.Catalog
+  alias Hologram.Sync.SubscriptionTest.Order
+  alias Hologram.Sync.SubscriptionTest.Orders
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module62, as: LazyModule
   alias Hologram.Test.Fixtures.Policy.Module17, as: Project
@@ -67,6 +72,53 @@ defmodule Hologram.Sync.SubscriptionTest do
     end
 
     defp own_name, do: inspect(Context.user_id())
+  end
+
+  defmodule Order do
+    use Hologram.Entity, sync_mode: :lazy
+
+    attribute :status, :enum, values: [:draft, :paid, :sent]
+    attribute :title, :string
+
+    allow :read
+  end
+
+  defmodule Orders do
+    use Hologram.Component
+    use Hologram.DB
+
+    prop :order, Order
+    prop :status, :atom
+    prop :title, :string
+
+    derived :count_titled, :integer, fn title ->
+      Order
+      |> filter(title == ^title)
+      |> count()
+    end
+
+    derived :held_when_sent, [Order], fn status ->
+      if status == :sent, do: raise(Hologram.StaleModelError, message: "held"), else: Order
+    end
+
+    derived :like, [Order], fn order -> filter(Order, title == ^order.title) end
+
+    derived :raises_unless_sent, [Order], fn status ->
+      if status == :sent, do: filter(Order, status == :sent), else: raise("boom")
+    end
+
+    derived :titled, [Order], fn title -> filter(Order, title == ^title) end
+
+    derived :with_status, [Order], fn status ->
+      send(self(), {:ran, status})
+
+      filter(Order, status == ^status)
+    end
+
+    @impl Component
+    def template do
+      ~HOLO""
+    end
   end
 
   @module inspect(Catalog)
@@ -371,6 +423,152 @@ defmodule Hologram.Sync.SubscriptionTest do
     test "raises while the model is held" do
       assert_error Hologram.StaleModelError, "held", fn ->
         rebuild(all_key(), @module, "held", [], @opts)
+      end
+    end
+  end
+
+  describe "rebuild/5 - through a lens" do
+    # What the tab calls the orders. Only the name is read, so the module need not exist.
+    @purchase MyApp.Purchase
+
+    @orders inspect(Orders)
+
+    @rename_sent %{
+      op: :rename_enum_value,
+      entity: Order,
+      attribute: :status,
+      from: :shipped,
+      to: :sent
+    }
+
+    @rename_title %{op: :rename_attribute, entity: Order, from: :name, to: :title}
+
+    @rename_type %{op: :rename_entity, from: @purchase, to: Order}
+
+    # The key a tab spells, from a term in its own names: the stages refuse ones the model doesn't
+    # have.
+    defp old_key(fields) do
+      Query
+      |> struct!(Keyword.merge([entity: Order, sort: [id: :asc]], fields))
+      |> Carry.spell_query()
+    end
+
+    defp rebuild_old(key, field, args, ops) do
+      {:ok, lens} = Lens.build(Model.empty(), ops)
+      resolved_lens = Lens.resolve(lens, [Order])
+
+      rebuild(key, @orders, field, args,
+        actor_user_id: nil,
+        lens: resolved_lens,
+        synced_types: [Order]
+      )
+    end
+
+    defp with_status(status) do
+      Order
+      |> Stage.filter(status: status)
+      |> Stage.normalize()
+    end
+
+    defp with_title(title) do
+      Order
+      |> Stage.filter(title: title)
+      |> Stage.normalize()
+    end
+
+    test "answers a key in the tab's names with the term in the current ones" do
+      key = old_key(entity: @purchase, filter: [{:name, :==, "a"}])
+
+      assert rebuild_old(key, "titled", ["a"], [@rename_type, @rename_title]) ==
+               {:ok, with_title("a")}
+    end
+
+    test "answers a count" do
+      key = old_key(cardinality: :count, filter: [{:name, :==, "a"}], sort: [])
+
+      assert {:ok, %Query{cardinality: :count, filter: [{:title, :==, "a"}]}} =
+               rebuild_old(key, "count_titled", ["a"], [@rename_title])
+    end
+
+    test "answers a query the changes since don't touch" do
+      ops = [%{op: :add_attribute, entity: Order, name: :status, type: :enum, opts: []}]
+
+      assert rebuild_old(key(with_title("a")), "titled", ["a"], ops) == {:ok, with_title("a")}
+    end
+
+    test "reads an entity among the arguments in the current names" do
+      purchase = %{__meta__: %Entity.Metadata{}, __struct__: @purchase, name: "a"}
+      key = old_key(entity: @purchase, filter: [{:name, :==, "a"}])
+
+      assert rebuild_old(key, "like", [purchase], [@rename_type, @rename_title]) ==
+               {:ok, with_title("a")}
+    end
+
+    test "runs the function for no more readings of the arguments once one gives the key" do
+      key = old_key(filter: [{:status, :==, :shipped}])
+
+      assert rebuild_old(key, "with_status", [:shipped], [@rename_sent]) ==
+               {:ok, with_status(:sent)}
+
+      assert_received {:ran, :sent}
+      refute_received {:ran, _status}
+    end
+
+    test "tries the next reading of the arguments when one gives another key" do
+      ops = [%{op: :rename_attribute, entity: Order, from: :paid, to: :title}]
+
+      assert rebuild_old(key(with_status(:paid)), "with_status", [:paid], ops) ==
+               {:ok, with_status(:paid)}
+
+      assert_received {:ran, :title}
+      assert_received {:ran, :paid}
+    end
+
+    test "refuses as stale a key in the current names of something renamed" do
+      assert rebuild_old(key(with_title("a")), "titled", ["a"], [@rename_title]) ==
+               {:refused, :stale}
+    end
+
+    test "refuses as stale a query naming something new since" do
+      ops = [%{op: :add_attribute, entity: Order, name: :title, type: :string, opts: []}]
+
+      assert rebuild_old(key(with_title("a")), "titled", ["a"], ops) == {:refused, :stale}
+    end
+
+    test "refuses as stale a query the field's function no longer returns" do
+      key = old_key(filter: [{:name, :==, "a"}], take: 10)
+
+      assert rebuild_old(key, "titled", ["a"], [@rename_title]) == {:refused, :stale}
+    end
+
+    test "refuses as stale another number of arguments" do
+      key = old_key(filter: [{:name, :==, "a"}])
+
+      assert rebuild_old(key, "titled", ["a", "b"], [@rename_title]) == {:refused, :stale}
+    end
+
+    test "refuses as raised a field whose function raises for every reading" do
+      ops = [%{op: :rename_attribute, entity: Order, from: :paid, to: :title}]
+
+      assert rebuild_old(key(Order), "raises_unless_sent", [:paid], ops) == {:refused, :raised}
+    end
+
+    test "refuses as the first reading is refused" do
+      # Read as :sent the function returns a query, with another key, and read as it came it raises.
+      assert rebuild_old(key(Order), "raises_unless_sent", [:shipped], [@rename_sent]) ==
+               {:refused, :stale}
+
+      # The other way around: read as :title it raises, and as it came it returns a query.
+      ops = [%{op: :rename_attribute, entity: Order, from: :sent, to: :title}]
+
+      assert rebuild_old(key(Order), "raises_unless_sent", [:sent], ops) == {:refused, :raised}
+    end
+
+    test "raises while the model is held, whichever reading finds out" do
+      ops = [%{op: :rename_attribute, entity: Order, from: :sent, to: :title}]
+
+      assert_error Hologram.StaleModelError, "held", fn ->
+        rebuild_old(key(with_title("a")), "held_when_sent", [:sent], ops)
       end
     end
   end

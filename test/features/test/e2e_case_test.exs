@@ -28,7 +28,6 @@ defmodule HologramFeatureTests.E2ECaseTest do
 
   import Wallaby.Query, only: [button: 1, css: 2]
 
-  alias Hologram.DB
   alias Hologram.Test.BrowserSession
   alias Hologram.Test.FeatureHelpers
   alias HologramFeatureTests.Entities.Item
@@ -91,6 +90,27 @@ defmodule HologramFeatureTests.E2ECaseTest do
     session
     |> assert_has(css("#todos li", count: 2))
     |> assert_has(css("#todos li", text: "beta 0"))
+    |> assert_same_page_load()
+  end
+
+  # The query and write functions, and the DB alias, come from the case.
+  feature "shows a change the test made to a row on the open page", %{session: session} do
+    create_todo("alpha")
+
+    session
+    |> FeatureHelpers.visit(WriteQueuePage)
+    |> mark_this_page_load()
+    |> assert_has(css("#todos li", count: 1, text: "alpha 0"))
+
+    Todo
+    |> filter(title: "alpha")
+    |> one()
+    |> DB.read()
+    |> put_attribute(title: "beta")
+    |> DB.update!()
+
+    session
+    |> assert_has(css("#todos li", count: 1, text: "beta 0"))
     |> assert_same_page_load()
   end
 

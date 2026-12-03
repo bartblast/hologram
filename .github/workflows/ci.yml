@@ -170,8 +170,8 @@ jobs:
       # Mix.Tasks.Compile.HologramTest (tagged :compile_task) is most of the lib suite's serial
       # phase, and a test module cannot be split across jobs, so it runs in a job of its own on
       # every tier, alongside the rest of the suite. The split is by tag rather than with
-      # --partitions, which assigns files by a hash of their names: the module's job would then
-      # also get whatever files hash with it.
+      # --partitions, which sorts the test files and deals them out in turn: the module's job
+      # would then also get every Nth other file.
       #
       # The module's file is named in the test step rather than selected with
       # --only compile_task: selecting by tag makes ExUnit load every test file of the suite
@@ -268,7 +268,7 @@ jobs:
   lib_database_tests:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
-    name: Lib Database Tests on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Lib Database Tests (partition ${{ matrix.partition }} of ${{ matrix.partitions }}) on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
       # The database tests (tagged :database: the modules of FixtureDatabaseCase and
@@ -276,29 +276,78 @@ jobs:
       # Postgres server, so they run in a job of their own and only this job starts one.
       #
       # They are selected by the tag alone, which makes ExUnit load every test file of the
-      # suite before it excludes the rest. A list of paths would load fewer, but the other lib
-      # jobs exclude by the same tag, so a database test in a file off such a list would run
-      # in no job and nothing would fail.
+      # job's partition before it excludes the rest. A list of paths would load fewer, but the
+      # other lib jobs exclude by the same tag, so a database test in a file off such a list
+      # would run in no job and nothing would fail.
       #
-      # The tiers must stay in sync with the lib_tests matrix. See the notes on the bounds there.
+      # Each tier is split across runners, because in one job these tests took longer than any
+      # other job of a run. Most of that time is tests that run one at a time, so more
+      # cores would not help, but another runner with its own Postgres server does. Windows
+      # gets more partitions because it is slower.
+      #
+      # Every tier must list each partition from 1 to its partitions value: a missing one
+      # silently skips its files.
+      #
+      # The tiers, not the partitions, must stay in sync with the lib_tests matrix. See the
+      # notes on the bounds there.
       matrix:
         include:
           - os: ubuntu-latest
             elixir: "1.19.5"
             otp: "28.5"
             node: "24.13.0"
+            partition: 1
+            partitions: 2
+          - os: ubuntu-latest
+            elixir: "1.19.5"
+            otp: "28.5"
+            node: "24.13.0"
+            partition: 2
+            partitions: 2
           - os: ubuntu-latest
             elixir: "1.20.0"
             otp: "28.5"
             node: "24.13.0"
+            partition: 1
+            partitions: 2
+          - os: ubuntu-latest
+            elixir: "1.20.0"
+            otp: "28.5"
+            node: "24.13.0"
+            partition: 2
+            partitions: 2
           - os: ubuntu-latest
             elixir: "1.20.0"
             otp: "29.0"
             node: "24.13.0"
+            partition: 1
+            partitions: 2
+          - os: ubuntu-latest
+            elixir: "1.20.0"
+            otp: "29.0"
+            node: "24.13.0"
+            partition: 2
+            partitions: 2
           - os: windows-2022
             elixir: "1.20.0"
             otp: "29.0"
             node: "24.13.0"
+            partition: 1
+            partitions: 3
+          - os: windows-2022
+            elixir: "1.20.0"
+            otp: "29.0"
+            node: "24.13.0"
+            partition: 2
+            partitions: 3
+          - os: windows-2022
+            elixir: "1.20.0"
+            otp: "29.0"
+            node: "24.13.0"
+            partition: 3
+            partitions: 3
+    env:
+      MIX_TEST_PARTITION: ${{ matrix.partition }}
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
@@ -549,9 +598,11 @@ jobs:
           key: postgres-windows-16.4-1
           path: ${{ runner.temp }}\pgsql
 
-      # Step: Execute lib database tests.
+      # Step: Execute this partition's share of the lib database tests.
+      # Mix sorts the test files and deals them out in turn across the partitions, selecting
+      # this runner's share with MIX_TEST_PARTITION.
       - name: Run lib database tests
-        run: mix test --warnings-as-errors --only database
+        run: mix test --warnings-as-errors --only database --partitions ${{ matrix.partitions }}
 
       # Step: On failure, print what the server and the machine were doing - a stalled
       # query is diagnosable only from this side, because the client's timeout destroys
@@ -586,6 +637,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -692,12 +744,14 @@ jobs:
 
       # Step: Restore lib Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
       - name: Restore lib Dialyzer PLT cache
         id: restore-lib-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-lib-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('mix.lock') }}
+            dialyzer-plt-lib-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('mix.lock') }}
           path: |
             plts
 
@@ -715,7 +769,7 @@ jobs:
         if: ${{ steps.restore-lib-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-lib-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('mix.lock') }}
+            dialyzer-plt-lib-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('mix.lock') }}
           path: |
             plts
 
@@ -764,16 +818,11 @@ jobs:
         # is its own runner running one browser at a time, so per-runner load is
         # unchanged no matter how many partitions there are.
         #
-        # Two bounds pin the count. Below, no partition count beats ~2 minutes:
-        # operators_test.exs holds 44 of the suite's ~600 tests and a single file
-        # cannot be split across partitions, and every partition repeats ~50s of
-        # checkout, setup and compile. Above, the account runs at most 20 concurrent
-        # jobs, and the other jobs in this workflow take 7 of them.
-        #
-        # 8 is the policy choice between them: ~4 minutes, 15 concurrent jobs, and
-        # enough headroom that no partition waits for a runner. More partitions keep
-        # helping - 12 would save a further ~40s - but at 19 jobs a queued partition
-        # would cost more than the balance gains.
+        # More partitions help less and less: a single file cannot be split across
+        # partitions, and every partition repeats the checkout, setup and compile. Each
+        # one also takes a runner from the account's limit on concurrent jobs, which all
+        # runs share. 8 is enough, because the feature tests are not the longest jobs of
+        # a run.
         #
         # Must stay in sync with --partitions in the test step below. A partition
         # listed here but outside that range fails loudly, but dropping one silently
@@ -789,6 +838,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -888,18 +938,24 @@ jobs:
 
       # Step: Restore feature tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore feature tests app Dialyzer PLT cache
         id: restore-feature-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/features/mix.lock') }}
+            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/features/mix.lock') }}
           path: |
             test/features/priv/plts
+          restore-keys: |
+            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_FIRST_PARTITION == 'true' }}
 
-      # Step: Create feature tests app Dialyzer PLTs if no cache was found.
-      - name: Create feature tests app Dialyzer PLTs
+      # Step: Create or update feature tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update feature tests app Dialyzer PLTs
         if: ${{ env.IS_FIRST_PARTITION == 'true' && steps.restore-feature-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -912,7 +968,7 @@ jobs:
         if: ${{ env.IS_FIRST_PARTITION == 'true' && steps.restore-feature-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/features/mix.lock') }}
+            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/features/mix.lock') }}
           path: |
             test/features/priv/plts
 
@@ -962,9 +1018,9 @@ jobs:
 
   feature_tests_https:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 21 jobs start together and one waits on
-    # the account's limit of 20 concurrent jobs, not eight. Not a dependency: it runs however
-    # the checks ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Feature Tests over HTTPS on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
@@ -1092,9 +1148,9 @@ jobs:
 
   cluster_tests:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 21 jobs start together and one waits on
-    # the account's limit of 20 concurrent jobs, not eight. Not a dependency: it runs however
-    # the checks ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Cluster Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
@@ -1121,6 +1177,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -1195,18 +1252,24 @@ jobs:
 
       # Step: Restore cluster tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore cluster tests app Dialyzer PLT cache
         id: restore-cluster-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cluster/mix.lock') }}
+            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cluster/mix.lock') }}
           path: |
             test/cluster/priv/plts
+          restore-keys: |
+            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
-      # Step: Create cluster tests app Dialyzer PLTs if no cache was found.
-      - name: Create cluster tests app Dialyzer PLTs
+      # Step: Create or update cluster tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update cluster tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-cluster-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -1219,7 +1282,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-cluster-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cluster/mix.lock') }}
+            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cluster/mix.lock') }}
           path: |
             test/cluster/priv/plts
 
@@ -1264,9 +1327,9 @@ jobs:
           path: test/cluster/tmp/chromedriver
   cowboy_tests:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 21 jobs start together and one waits on
-    # the account's limit of 20 concurrent jobs, not eight. Not a dependency: it runs however
-    # the checks ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Cowboy Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
@@ -1293,6 +1356,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -1367,18 +1431,24 @@ jobs:
 
       # Step: Restore cowboy tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore cowboy tests app Dialyzer PLT cache
         id: restore-cowboy-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cowboy/mix.lock') }}
+            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cowboy/mix.lock') }}
           path: |
             test/cowboy/priv/plts
+          restore-keys: |
+            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
-      # Step: Create cowboy tests app Dialyzer PLTs if no cache was found.
-      - name: Create cowboy tests app Dialyzer PLTs
+      # Step: Create or update cowboy tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update cowboy tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-cowboy-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -1391,7 +1461,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-cowboy-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cowboy/mix.lock') }}
+            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cowboy/mix.lock') }}
           path: |
             test/cowboy/priv/plts
 
@@ -1428,9 +1498,9 @@ jobs:
           path: test/cowboy/tmp/chromedriver
   ecosystem_tests:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 21 jobs start together and one waits on
-    # the account's limit of 20 concurrent jobs, not eight. Not a dependency: it runs however
-    # the checks ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Ecosystem Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
@@ -1457,6 +1527,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -1531,18 +1602,24 @@ jobs:
 
       # Step: Restore ecosystem tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore ecosystem tests app Dialyzer PLT cache
         id: restore-ecosystem-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/ecosystem/mix.lock') }}
+            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/ecosystem/mix.lock') }}
           path: |
             test/ecosystem/priv/plts
+          restore-keys: |
+            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
-      # Step: Create ecosystem tests app Dialyzer PLTs if no cache was found.
-      - name: Create ecosystem tests app Dialyzer PLTs
+      # Step: Create or update ecosystem tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update ecosystem tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-ecosystem-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -1555,7 +1632,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-ecosystem-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/ecosystem/mix.lock') }}
+            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/ecosystem/mix.lock') }}
           path: |
             test/ecosystem/priv/plts
 
@@ -1592,9 +1669,9 @@ jobs:
           path: test/ecosystem/tmp/chromedriver
   minimal_tests:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 21 jobs start together and one waits on
-    # the account's limit of 20 concurrent jobs, not eight. Not a dependency: it runs however
-    # the checks ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Minimal Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
@@ -1621,6 +1698,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -1695,18 +1773,24 @@ jobs:
 
       # Step: Restore minimal tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore minimal tests app Dialyzer PLT cache
         id: restore-minimal-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-minimal-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/minimal/mix.lock') }}
+            dialyzer-plt-minimal-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/minimal/mix.lock') }}
           path: |
             test/minimal/priv/plts
+          restore-keys: |
+            dialyzer-plt-minimal-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
-      # Step: Create minimal tests app Dialyzer PLTs if no cache was found.
-      - name: Create minimal tests app Dialyzer PLTs
+      # Step: Create or update minimal tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update minimal tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-minimal-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -1719,7 +1803,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-minimal-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-minimal-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/minimal/mix.lock') }}
+            dialyzer-plt-minimal-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/minimal/mix.lock') }}
           path: |
             test/minimal/priv/plts
 
@@ -1738,9 +1822,9 @@ jobs:
         run: mix test --warnings-as-errors
   sync_tests:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 21 jobs start together and one waits on
-    # the account's limit of 20 concurrent jobs, not eight. Not a dependency: it runs however
-    # the checks ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Sync Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
@@ -1767,6 +1851,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -1841,18 +1926,24 @@ jobs:
 
       # Step: Restore sync tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore sync tests app Dialyzer PLT cache
         id: restore-sync-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-sync-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/sync/mix.lock') }}
+            dialyzer-plt-sync-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/sync/mix.lock') }}
           path: |
             test/sync/priv/plts
+          restore-keys: |
+            dialyzer-plt-sync-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
-      # Step: Create sync tests app Dialyzer PLTs if no cache was found.
-      - name: Create sync tests app Dialyzer PLTs
+      # Step: Create or update sync tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update sync tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-sync-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -1865,7 +1956,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-sync-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-sync-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/sync/mix.lock') }}
+            dialyzer-plt-sync-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/sync/mix.lock') }}
           path: |
             test/sync/priv/plts
 
@@ -1901,9 +1992,9 @@ jobs:
           path: test/sync/tmp/sync_consistency
   umbrella_tests:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 21 jobs start together and one waits on
-    # the account's limit of 20 concurrent jobs, not eight. Not a dependency: it runs however
-    # the checks ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Umbrella Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
@@ -1930,6 +2021,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -2013,18 +2105,24 @@ jobs:
 
       # Step: Restore umbrella tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore umbrella tests app Dialyzer PLT cache
         id: restore-umbrella-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/umbrella/mix.lock') }}
+            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/umbrella/mix.lock') }}
           path: |
             test/umbrella/priv/plts
+          restore-keys: |
+            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
-      # Step: Create umbrella tests app Dialyzer PLTs if no cache was found.
-      - name: Create umbrella tests app Dialyzer PLTs
+      # Step: Create or update umbrella tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update umbrella tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-umbrella-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -2037,7 +2135,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-umbrella-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/umbrella/mix.lock') }}
+            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/umbrella/mix.lock') }}
           path: |
             test/umbrella/priv/plts
 

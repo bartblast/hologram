@@ -21,6 +21,7 @@ defmodule Hologram.Sync.Subscription do
   alias Hologram.Query.Window
   alias Hologram.Reflection
   alias Hologram.Sync.Carry
+  alias Hologram.Sync.Lens
 
   # How Postgres codes an error in the values a statement was given.
   @data_exception_class "22"
@@ -121,6 +122,19 @@ defmodule Hologram.Sync.Subscription do
   declared type is one a query can answer: a set of an entity type, one row of it, or a count. The
   module and the field are named by strings, which come from a client, so no atom is made of them.
 
+  Options:
+
+    * `:actor_user_id` - the user the field's function runs as, nil for none.
+
+    * `:lens` - how the browser is served when it was built against an older model, resolved (see
+      `Hologram.Sync.Lens.resolve/2`), or nil, the default. Its key and the arguments are in that
+      model's names, while the term returned is in the current ones. The function runs for each
+      reading of the arguments (see `Hologram.Sync.Lens.Args.candidates/2`) until one gives a query
+      with that key, and the refusal is the first reading's when none does. A query can have the key
+      and still mean other rows only within the known limits of `Hologram.Sync.Lens.Term.to_old/2`.
+
+    * `:synced_types` - the entity types the browser syncs, by their current names.
+
   Raises Hologram.StaleModelError while the data model is held, when the field's function reads it.
   """
   @spec rebuild(String.t(), String.t(), String.t(), any, keyword) ::
@@ -130,8 +144,7 @@ defmodule Hologram.Sync.Subscription do
          {:ok, entry} <- find_entry(module, field_name),
          :ok <- check_declared_type(entry),
          :ok <- check_arity(entry, args),
-         {:ok, term} <- build_term(entry, module, args, Keyword.fetch!(opts, :actor_user_id)),
-         :ok <- check_key(term, key),
+         {:ok, term} <- find_term(key, entry, module, args, opts),
          :ok <- check_types(term, Keyword.fetch!(opts, :synced_types)) do
       {:ok, term}
     end
@@ -173,8 +186,13 @@ defmodule Hologram.Sync.Subscription do
     if query_type?(entry.type), do: :ok, else: {:refused, :stale}
   end
 
-  defp check_key(term, key) do
-    if Carry.spell_query(term) == key, do: :ok, else: {:refused, :stale}
+  defp check_key(term, key, lens) do
+    with {:ok, spelled_term} <- client_term(term, lens),
+         ^key <- Carry.spell_query(spelled_term) do
+      :ok
+    else
+      _other -> {:refused, :stale}
+    end
   end
 
   defp check_types(term, synced_types) do
@@ -183,6 +201,11 @@ defmodule Hologram.Sync.Subscription do
 
     if lazy? and types -- synced_types == [], do: :ok, else: {:refused, :stale}
   end
+
+  # The term in the names the browser spells its key in.
+  defp client_term(term, nil), do: {:ok, term}
+
+  defp client_term(term, lens), do: Lens.Term.to_old(lens, term)
 
   defp find_entry(module, field_name) do
     case Enum.find(module.__derived__(), &(Atom.to_string(&1.name) == field_name)) do
@@ -204,6 +227,23 @@ defmodule Hologram.Sync.Subscription do
 
   defp find_module(_module_name), do: {:refused, :stale}
 
+  # The term with the given key, among the ones the readings of the arguments give.
+  defp find_term(key, entry, module, args, opts) do
+    actor_user_id = Keyword.fetch!(opts, :actor_user_id)
+    lens = Keyword.get(opts, :lens)
+
+    args
+    |> readings(lens)
+    |> Enum.reduce_while(nil, fn reading, first_refusal ->
+      with {:ok, term} <- build_term(entry, module, reading, actor_user_id),
+           :ok <- check_key(term, key, lens) do
+        {:halt, {:ok, term}}
+      else
+        refusal -> {:cont, first_refusal || refusal}
+      end
+    end)
+  end
+
   defp names(definitions), do: Enum.map(definitions, fn {name, _type, _opts} -> name end)
 
   # The types a query answers with: a set of rows, a count, or one row.
@@ -212,6 +252,11 @@ defmodule Hologram.Sync.Subscription do
   defp query_type?([type]), do: Reflection.entity?(type)
 
   defp query_type?(type), do: Reflection.entity?(type)
+
+  # The lists of arguments the given ones can stand for, at least one.
+  defp readings(args, nil), do: [args]
+
+  defp readings(args, lens), do: Lens.Args.candidates(lens, args)
 
   defp reference_names(entity_type) do
     for {name, type, _opts} <- entity_type.__relationships__(), not is_list(type) do

@@ -14,7 +14,7 @@ defmodule HologramClusterTests.OldBatchTest do
   # The point before the file that deletes Item's `memo`.
   @memo_version "20260820120000"
 
-  # The point before the history's last file, which renames Item's `parent` to `container`.
+  # The point before the file that renames Item's `parent` to `container`.
   @old_version "20260901120000"
 
   setup do
@@ -97,7 +97,9 @@ defmodule HologramClusterTests.OldBatchTest do
   # Everything the scenarios of a renamed column start from: the history applied up to the old
   # point, a toy in a box, its `parent_id` set at the given revision, and another box to move it to.
   defp plant_toy_in_box(revision) do
-    plant_applied_prefix!(length(migrations()) - 1)
+    migrations()
+    |> Enum.count(&(&1.version <= @old_version))
+    |> plant_applied_prefix!()
 
     box_id = plant_old_item("box", nil, %{})
     other_box_id = plant_old_item("other_box", nil, %{})

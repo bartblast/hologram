@@ -5,6 +5,7 @@ defmodule Hologram.Test.SyncClientTest do
 
   alias Hologram.Entity.Model
   alias Hologram.Sync.Frame
+  alias Hologram.Sync.Request
   alias Hologram.Test.SyncClient
 
   defp client_holding(frames) do
@@ -13,6 +14,10 @@ defmodule Hologram.Test.SyncClientTest do
 
   defp frame(event_name) do
     %{"data" => "{}", "event" => event_name, "id" => "1"}
+  end
+
+  defp session_frame(token) do
+    %{"data" => ~s({"token":"#{token}"}), "event" => "sync_session", "id" => "1"}
   end
 
   describe "await_frame/3" do
@@ -146,6 +151,26 @@ defmodule Hologram.Test.SyncClientTest do
       assert {:ok, _frame, remaining} = next_frame(client, "sync_deltas", 0)
       assert {:timeout, _client} = next_frame(remaining, "sync_deltas", 0)
     end
+
+    test "keeps the session's token when passing over the frame naming it" do
+      client = client_holding([session_frame("my_token"), frame("synced")])
+
+      assert {:ok, %{"event" => "synced"}, %{session_token: "my_token"}} =
+               next_frame(client, "synced", 0)
+    end
+
+    test "keeps the session's token when handing over the frame naming it" do
+      client = client_holding([session_frame("my_token")])
+
+      assert {:ok, %{"event" => "sync_session"}, %{session_token: "my_token"}} =
+               next_frame(client, "sync_session", 0)
+    end
+
+    test "keeps the token of the session that started last" do
+      client = client_holding([session_frame("token_1"), session_frame("token_2")])
+
+      assert {:timeout, %{session_token: "token_2"}} = next_frame(client, "synced", 0)
+    end
   end
 
   describe "parse_frames/1" do
@@ -184,6 +209,66 @@ defmodule Hologram.Test.SyncClientTest do
 
     test "reads nothing from an empty buffer" do
       assert parse_frames("") == {[], ""}
+    end
+  end
+
+  describe "subscribe/5" do
+    test "raises for a client whose page gave it no CSRF token" do
+      client = client_holding([])
+
+      assert_raise RuntimeError,
+                   "the client has no CSRF token, since its :cookie_path is no Hologram page",
+                   fn -> subscribe(client, "my_key", MyApp.BoardPage, :cards, []) end
+    end
+  end
+
+  describe "subscribe_body/5" do
+    setup do
+      client = %SyncClient{
+        instance_id: "my_instance",
+        request_number: 3,
+        session_token: "my_token"
+      }
+
+      [client: client]
+    end
+
+    test "names the query and the session asked", %{client: client} do
+      assert subscribe_body(client, "my_key", "MyApp.BoardPage", "cards", [:open, 2]) == %{
+               instance_id: "my_instance",
+               number: 3,
+               ops: [
+                 [
+                   "subscribe",
+                   "my_key",
+                   "MyApp.BoardPage",
+                   "cards",
+                   [4, %{"d" => ["aopen", "i2"], "t" => "l"}]
+                 ]
+               ],
+               replaces: [],
+               token: "my_token"
+             }
+    end
+
+    test "spells a module and a field given as atoms the way the browser does", %{client: client} do
+      assert subscribe_body(client, "my_key", MyApp.BoardPage, :cards, []) ==
+               subscribe_body(client, "my_key", "MyApp.BoardPage", "cards", [])
+    end
+
+    test "is a request the server reads", %{client: client} do
+      body =
+        client
+        |> subscribe_body("my_key", MyApp.BoardPage, :cards, [:open, 2])
+        |> Jason.encode!()
+        |> Jason.decode!()
+
+      assert {:ok, request} = Request.encode(body["number"], body["replaces"], body["ops"])
+
+      assert [{:subscribe, "my_key", "MyApp.BoardPage", "cards", encoded_args}] =
+               Request.decode(request)
+
+      assert Request.decode_args(encoded_args) == [:open, 2]
     end
   end
 end

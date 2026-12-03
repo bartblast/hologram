@@ -1,0 +1,410 @@
+defmodule Hologram.Sync.Lens.Term do
+  @moduledoc false
+
+  # A query term in the names of a tab served through a lens (see `Hologram.Sync.Lens`). The tab
+  # names its query by a key spelled from its own term (see `Hologram.Sync.Carry.spell_query/1`), so
+  # a term of the current model is compared with it only once it's in the same names.
+  #
+  # A name is resolved against the entity type of the row it's read on, so the walk carries the types
+  # of the rows in scope, nearest first: the row the clauses are about, then each row above it.
+
+  alias Hologram.Auth.RoleGrant
+  alias Hologram.DB.Codec
+  alias Hologram.Entity
+  alias Hologram.Entity.Derived
+  alias Hologram.Entity.Model
+  alias Hologram.Query
+  alias Hologram.Query.Stage
+  alias Hologram.Sync.Lens
+
+  @new Lens.new_since()
+
+  @order_operators [:<, :<=, :>, :>=]
+
+  @quantifiers [:all, :any, :none]
+
+  @doc """
+  Returns the given normalized query term in the names the tab has for what it reads, or `:error`
+  when it reads anything new since, which no term of the tab's can name.
+
+  System attributes, derived fields and inverses keep their names, since no migration renames them.
+  An inverse of a relationship new since is new too, and so is a derived field or an inverse under a
+  name the tab has for something renamed since. What a derived field is computed from isn't looked
+  into: the tab computes it by its own code. It can pass on a value of any enum it reads though, so
+  comparing one with a value that some enum has under another name for the tab, has had added since,
+  or has renamed to another, is refused too. So is comparing two enum fields when they don't share
+  the tab's name of each value, or when one of them is derived and some enum has had a value of theirs
+  renamed or added.
+
+  An enum attribute is ordered by its declared values, so a query sorted by one, or comparing one with
+  `<`, `<=`, `>` or `>=`, is refused once its values have been reordered: a page would be cut in
+  another order than the tab's. A value added among them moves none the tab has, so it's no reason to
+  refuse.
+
+  A role grant's entity type and role are values the model supplies. A role takes its old name only
+  when every entity type and global role declaring it has it under that name for the tab, and nothing
+  else the tab calls by it has another name now. So a role renamed on one entity type alone is refused
+  when others share its name, and so is one that an entity type has had added since: a quantifier
+  over grants counts the new ones too. Both values are ordered by their names, so a query ordered by
+  one is refused once a rename has moved it among the others, or when a role's old name is refused.
+
+  Known limits, where a query keeps its key and is answered with other rows than the tab means:
+
+    * An inverse declared with another `inverse:` since is read over the relationship it reverses now.
+      The migration history records no inverses, so nothing tells the two apart.
+    * A derived field is read by its current definition wherever the query names it, also when the
+      definition has changed since, or a name it reads has been given to something else. That goes
+      for the order of a derived enum field's values too: code declares it, so the migration history
+      doesn't say that it was another.
+
+  The clauses, the alternatives and the includes keep their order, which may not be the canonical one
+  under the old names. A key doesn't depend on it.
+  """
+  @spec to_old(Lens.t(), Query.t()) :: {:ok, Query.t()} | :error
+  def to_old(lens, term) do
+    {:ok, old_term(lens, term)}
+  catch
+    :new_since -> :error
+  end
+
+  @doc """
+  Returns the given read term (see `Hologram.Sync.Subscription.read_term/1`), in the current names,
+  without the rows the tab is kept from (see `Hologram.Sync.Lens.servable?/2`), so a page is filled
+  and a count is taken over the rows it can be told about.
+
+  That goes for the rows the term answers with and the sets it includes, at any level. A to-one
+  include and a derived field's rows are read by their own rules whatever the term's clauses say, so
+  a row kept from the tab can still come with those, for the caller to leave out of the result.
+
+  What the term's own clauses, a derived field and the access rules read is judged by the rows as
+  they are: a row whose comment has moved to a status new since still has that comment.
+  """
+  @spec withhold(Lens.t(), Query.t()) :: Query.t()
+  def withhold(lens, read_term) do
+    lens
+    |> servable_set(read_term)
+    |> Stage.normalize()
+  end
+
+  # A derived field or an inverse (see `Hologram.Sync.Lens.old_name?/3`).
+  defp code_name(lens, entity_type, name) do
+    if Lens.old_name?(lens, entity_type, name), do: throw(:new_since), else: name
+  end
+
+  # The values of a role grant's enums are in the order of their labels, so a rename can move one,
+  # and the tab then means another order. Any other enum is in the order it's declared in, which only
+  # a reorder changes among the values the tab has.
+  defp ensure_same_order(lens, {RoleGrant, name} = field) when name in [:entity_type, :role] do
+    old_labels =
+      for value <- enum_values(field),
+          old = old_enum_value(lens, RoleGrant, name, value),
+          old != @new,
+          do: Codec.encode_enum_value(old)
+
+    if old_labels != Enum.sort(old_labels), do: throw(:new_since)
+  end
+
+  defp ensure_same_order(lens, {entity_type, name}) do
+    if Lens.reordered?(lens, entity_type, name), do: throw(:new_since)
+  end
+
+  # Two enum fields compare by the names of their values, so the tab means the same comparison only
+  # when each value has one old name on both sides. What a derived field passes on can come from any
+  # enum, so with one on either side no enum may have changed a value. A derived field's own values
+  # keep their names here, so a role compared with one has to have kept its name too.
+  defp ensure_same_values(lens, {entity_type, name} = field, {other_type, other_name}) do
+    derived? = Derived.declared?(entity_type, name) or Derived.declared?(other_type, other_name)
+
+    same? =
+      field
+      |> enum_values()
+      |> Enum.all?(fn value ->
+        old_enum_value(lens, entity_type, name, value) ==
+          old_enum_value(lens, other_type, other_name, value) and
+          not (derived? and Lens.changed_enum_value?(lens, value))
+      end)
+
+    if not same?, do: throw(:new_since)
+  end
+
+  # The values of an enum attribute or a derived enum field, or none for any other field. Two enum
+  # fields compare only when they declare the same ones.
+  defp enum_values({entity_type, name}) do
+    definitions = entity_type.__attributes__() ++ entity_type.__derived__()
+
+    case List.keyfind(definitions, name, 0) do
+      {_name, :enum, opts} -> Keyword.fetch!(opts, :values)
+      _other -> []
+    end
+  end
+
+  # The type of the row a name's value is on, past the relationships it follows, with the last name.
+  defp field_read(name, scope) do
+    {entity_type, local_name} = read_on(name, scope)
+
+    {hops, [last_name]} =
+      local_name
+      |> List.wrap()
+      |> Enum.split(-1)
+
+    {Derived.path_target(entity_type, hops), last_name}
+  end
+
+  defp known(@new), do: throw(:new_since)
+
+  defp known(old), do: old
+
+  defp old_clause(lens, {:or, alternatives}, scope) do
+    {:or, Enum.map(alternatives, &old_clauses(lens, &1, scope))}
+  end
+
+  defp old_clause(lens, {quantifier, {source, clauses}}, scope) when quantifier in @quantifiers do
+    {start_type, hops} = read_on(source, scope)
+    related_type = Derived.path_target(start_type, hops)
+
+    {quantifier,
+     {with_name(source, old_hops(lens, start_type, hops)),
+      old_clauses(lens, clauses, [related_type | scope])}}
+  end
+
+  defp old_clause(lens, {name, operator, operand}, scope) do
+    if operator in @order_operators do
+      for compared <- [name | operand_names(operand)] do
+        ensure_same_order(lens, field_read(compared, scope))
+      end
+    end
+
+    {old_name(lens, name, scope), operator, old_operand(lens, name, operand, scope)}
+  end
+
+  defp old_clauses(lens, clauses, scope), do: Enum.map(clauses, &old_clause(lens, &1, scope))
+
+  # What the tab calls a value of an enum attribute, or the new-since marker.
+  defp old_enum_value(lens, RoleGrant, :entity_type, value), do: Lens.old_type(lens, value)
+
+  defp old_enum_value(lens, RoleGrant, :role, value), do: old_grant_role(lens, value)
+
+  defp old_enum_value(lens, entity_type, name, value) do
+    Lens.old_enum_value(lens, entity_type, name, value)
+  end
+
+  # An attribute, a to-one's reference field or a derived field holding a value.
+  defp old_field(lens, entity_type, name) do
+    cond do
+      Derived.declared?(entity_type, name) ->
+        code_name(lens, entity_type, name)
+
+      relationship_name = referenced(entity_type, name) ->
+        known(Lens.old_reference(lens, entity_type, relationship_name))
+
+      true ->
+        known(Lens.old_attribute(lens, entity_type, name))
+    end
+  end
+
+  # A grant's role is a bare name, which several entity types can declare and each rename on its own.
+  # The name means the same grants to the tab only when it pairs with one old name both ways.
+  defp old_grant_role(lens, role) do
+    roles = roles(lens)
+    old_names = for {^role, old} <- roles, do: old
+
+    case old_names do
+      [@new] ->
+        @new
+
+      [old] ->
+        shared? = Enum.any?(roles, fn {name, other} -> other == old and name != role end)
+
+        if shared?, do: throw(:new_since), else: old
+
+      _old_names_differ ->
+        throw(:new_since)
+    end
+  end
+
+  # A relationship, an inverse or a derived field, which an include may name whatever it holds.
+  defp old_hop(lens, entity_type, name) do
+    inverse = Entity.inverse_relationship(entity_type, name)
+
+    cond do
+      inverse ->
+        known(Lens.old_relationship(lens, inverse.target, inverse.forward))
+        code_name(lens, entity_type, name)
+
+      Derived.declared?(entity_type, name) ->
+        code_name(lens, entity_type, name)
+
+      true ->
+        known(Lens.old_relationship(lens, entity_type, name))
+    end
+  end
+
+  # The type each hop leads to is looked up too: a derived field can hold rows of a type new since,
+  # with nothing else in the term to name it.
+  defp old_hops(lens, entity_type, hops) do
+    {old_hops, _target_type} =
+      Enum.map_reduce(hops, entity_type, fn hop, owner_type ->
+        target_type = Derived.related_type(owner_type, hop)
+        known(Lens.old_type(lens, target_type))
+
+        {old_hop(lens, owner_type, hop), target_type}
+      end)
+
+    old_hops
+  end
+
+  defp old_include(lens, term) do
+    Map.new(term.include, fn {name, sub_term} ->
+      {old_hop(lens, term.entity, name), sub_term && old_term(lens, sub_term)}
+    end)
+  end
+
+  defp old_name(lens, name, scope) do
+    {entity_type, local_name} = read_on(name, scope)
+
+    with_name(name, old_path(lens, entity_type, local_name))
+  end
+
+  defp old_operand(lens, name, {:attribute, other}, scope) do
+    ensure_same_values(lens, field_read(name, scope), field_read(other, scope))
+
+    {:attribute, old_name(lens, other, scope)}
+  end
+
+  defp old_operand(lens, name, operand, scope) do
+    {owner_type, last_name} = field_read(name, scope)
+
+    if is_list(operand) do
+      Enum.map(operand, &old_value(lens, owner_type, last_name, &1))
+    else
+      old_value(lens, owner_type, last_name, operand)
+    end
+  end
+
+  defp old_path(lens, entity_type, path) when is_list(path) do
+    {hops, [name]} = Enum.split(path, -1)
+    owner_type = Derived.path_target(entity_type, hops)
+
+    lens
+    |> old_hops(entity_type, hops)
+    |> List.insert_at(-1, old_field(lens, owner_type, name))
+  end
+
+  defp old_path(lens, entity_type, name), do: old_field(lens, entity_type, name)
+
+  defp old_sort(lens, term) do
+    Enum.map(term.sort, fn {name, direction} ->
+      ensure_same_order(lens, {term.entity, name})
+
+      {old_field(lens, term.entity, name), direction}
+    end)
+  end
+
+  defp old_term(lens, term) do
+    %{
+      term
+      | entity: known(Lens.old_type(lens, term.entity)),
+        filter: old_clauses(lens, term.filter, [term.entity]),
+        include: old_include(lens, term),
+        sort: old_sort(lens, term)
+    }
+  end
+
+  # An atom is an enum value or a boolean, and the lens knows values of enum attributes alone, so any
+  # other attribute's value comes back as it is. A derived field's value can come from any enum (see
+  # `Hologram.Sync.Lens.changed_enum_value?/2`).
+  defp old_value(lens, entity_type, name, value) when is_atom(value) and value != nil do
+    cond do
+      not Derived.declared?(entity_type, name) ->
+        known(old_enum_value(lens, entity_type, name, value))
+
+      Lens.changed_enum_value?(lens, value) ->
+        throw(:new_since)
+
+      true ->
+        value
+    end
+  end
+
+  defp old_value(_lens, _entity_type, _name, value), do: value
+
+  defp operand_names({:attribute, name}), do: [name]
+
+  defp operand_names(_value), do: []
+
+  # The type of the row a name or a quantifier's source is read on, with the name as that row reads
+  # it.
+  defp read_on({:outer, levels, name}, scope), do: {Enum.at(scope, levels), name}
+
+  defp read_on(name, [entity_type | _rows_above]), do: {entity_type, name}
+
+  # The to-one relationship whose reference field the given name is, or nil.
+  defp referenced(entity_type, name) do
+    field = Atom.to_string(name)
+
+    Enum.find_value(entity_type.__relationships__(), fn {relationship_name, type, _opts} ->
+      if not is_list(type) and "#{relationship_name}_id" == field, do: relationship_name
+    end)
+  end
+
+  # Every role the current model declares, on an entity type or globally, with the tab's name for it,
+  # each pair of names once.
+  defp roles(lens) do
+    entity_roles =
+      for entity_type <- Model.entity_types(), {name, _opts} <- entity_type.__roles__() do
+        {name, Lens.old_role(lens, entity_type, name)}
+      end
+
+    global_roles = Enum.map(Model.roles(), &{&1, Lens.old_global_role(lens, &1)})
+
+    Enum.uniq(entity_roles ++ global_roles)
+  end
+
+  defp servable_include(lens, term) do
+    Map.new(term.include, fn {name, sub_term} ->
+      cond do
+        Derived.declared?(term.entity, name) -> {name, sub_term}
+        set?(term.entity, name) -> {name, servable_set(lens, sub_term)}
+        true -> {name, %{sub_term | include: servable_include(lens, sub_term)}}
+      end
+    end)
+  end
+
+  # The rule of `Hologram.Sync.Lens.servable?/2` as predicates. A `not_in` without nil, and a `!=` of
+  # a value, hold for a row with no value.
+  defp servable_predicates(lens, RoleGrant) do
+    %{entity_types: new_types, roles: new_roles} = Lens.new_grant_values(lens)
+
+    type_predicates = if new_types == [], do: [], else: [entity_type: {:not_in, new_types}]
+
+    role_predicates =
+      for {entity_type, roles} <- new_roles do
+        {:or, [[entity_type: {:!=, entity_type}], [role: {:not_in, roles}]]}
+      end
+
+    type_predicates ++ role_predicates
+  end
+
+  defp servable_predicates(lens, entity_type) do
+    for {attribute, values} <- Lens.new_enum_values(lens, entity_type) do
+      {attribute, {:not_in, values}}
+    end
+  end
+
+  defp servable_set(lens, term) do
+    filtered_term = Stage.filter(term, servable_predicates(lens, term.entity))
+
+    %{filtered_term | include: servable_include(lens, term)}
+  end
+
+  # Whether the relationship or the inverse of the given name leads to a set of rows.
+  defp set?(entity_type, name) do
+    definitions = entity_type.__relationships__() ++ entity_type.__inverse_relationships__()
+
+    match?({_name, [_target], _opts}, List.keyfind(definitions, name, 0))
+  end
+
+  defp with_name({:outer, levels, _name}, old_name), do: {:outer, levels, old_name}
+
+  defp with_name(_name, old_name), do: old_name
+end
