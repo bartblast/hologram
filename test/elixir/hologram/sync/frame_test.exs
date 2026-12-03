@@ -242,7 +242,7 @@ defmodule Hologram.Sync.FrameTest do
 
       edge = %{
         entity_id: source_id,
-        op: :add_relationship,
+        op: :put_relationship,
         relationship: "a",
         target_id: target_id,
         type: Module3
@@ -252,7 +252,7 @@ defmodule Hologram.Sync.FrameTest do
                %{
                  data: %{relationship: "a", target_id: target_id},
                  id: source_id,
-                 op: :add_relationship,
+                 op: :put_relationship,
                  type: "Hologram.Test.Fixtures.Entity.Module3"
                }
              ]
@@ -261,13 +261,13 @@ defmodule Hologram.Sync.FrameTest do
     test "sends an edge as the pair it parted" do
       edge = %{
         entity_id: Entity.generate_id(),
-        op: :del_relationship,
+        op: :unsync_relationship,
         relationship: "a",
         target_id: Entity.generate_id(),
         type: Module2
       }
 
-      assert [%{op: :del_relationship}] = deltas(news(%{edges: [edge]}), nil)
+      assert [%{op: :unsync_relationship}] = deltas(news(%{edges: [edge]}), nil)
     end
 
     test "takes the type of an arrived row from the row itself" do
@@ -411,7 +411,7 @@ defmodule Hologram.Sync.FrameTest do
         final_seq: nil,
         log_id: nil,
         model_hash: Model.hash(),
-        protocol_version: 3
+        protocol_version: 4
       }
 
       encoded = Jason.encode!(payload)
@@ -475,7 +475,7 @@ defmodule Hologram.Sync.FrameTest do
 
       edge = %{
         entity_id: row.id,
-        op: :add_relationship,
+        op: :put_relationship,
         relationship: "a",
         target_id: target_id,
         type: Module3
@@ -496,7 +496,7 @@ defmodule Hologram.Sync.FrameTest do
                    %{"$revisions" => %{}, "c" => "after", "id" => row.id}
                  ]
                },
-               "add_relationship" => %{
+               "put_relationship" => %{
                  "Hologram.Test.Fixtures.Entity.Module3" => [
                    %{"id" => row.id, "relationship" => "a", "target_id" => target_id}
                  ]
@@ -584,7 +584,7 @@ defmodule Hologram.Sync.FrameTest do
 
   describe "encode_reload_envelope/2" do
     test "wraps the notice in a sync_reload SSE event envelope" do
-      payload = %{protocol_version: 3, reason: :model_hash}
+      payload = %{protocol_version: 4, reason: :model_hash}
       encoded = Jason.encode!(payload)
 
       assert encode_reload_envelope(42, :model_hash) ==
@@ -612,7 +612,7 @@ defmodule Hologram.Sync.FrameTest do
                "applied_seq" => 7,
                "ids" => ["id_2", "id_1"],
                "key" => "my_key",
-               "protocol_version" => 3,
+               "protocol_version" => 4,
                "scope" => "ready"
              }
     end
@@ -622,7 +622,7 @@ defmodule Hologram.Sync.FrameTest do
                "applied_seq" => nil,
                "key" => "my_key",
                "n" => 12,
-               "protocol_version" => 3,
+               "protocol_version" => 4,
                "scope" => "count"
              }
     end
@@ -633,7 +633,7 @@ defmodule Hologram.Sync.FrameTest do
       assert query_payload({:held, ids_by_label, []}) == %{
                "ids" => ids_by_label,
                "links" => %{},
-               "protocol_version" => 3,
+               "protocol_version" => 4,
                "scope" => "held"
              }
     end
@@ -649,7 +649,7 @@ defmodule Hologram.Sync.FrameTest do
           %{
             data: %{relationship: relationship, target_id: target_id},
             id: id,
-            op: :add_relationship,
+            op: :put_relationship,
             type: type
           }
         end
@@ -666,7 +666,7 @@ defmodule Hologram.Sync.FrameTest do
     test "says why a query is refused" do
       assert query_payload({:refused, "my_key", :stale}) == %{
                "key" => "my_key",
-               "protocol_version" => 3,
+               "protocol_version" => 4,
                "reason" => "stale",
                "scope" => "refused"
              }
@@ -681,7 +681,7 @@ defmodule Hologram.Sync.FrameTest do
 
   describe "encode_resync_envelope/2" do
     test "wraps the discard marker in a sync_resync SSE event envelope" do
-      payload = %{protocol_version: 3, reason: :retention}
+      payload = %{protocol_version: 4, reason: :retention}
       encoded = Jason.encode!(payload)
 
       assert encode_resync_envelope(42, :retention) ==
@@ -701,7 +701,7 @@ defmodule Hologram.Sync.FrameTest do
 
       assert Jason.decode!(data) == %{
                "identity_tag" => "1.tag",
-               "protocol_version" => 3,
+               "protocol_version" => 4,
                "reason" => "identity"
              }
     end
@@ -725,7 +725,7 @@ defmodule Hologram.Sync.FrameTest do
                "actor_user_id" => Auth.owner_key(user_id),
                "identity_tag" => "1.tag",
                "log_id" => nil,
-               "protocol_version" => 3
+               "protocol_version" => 4
              }
     end
 
@@ -791,7 +791,7 @@ defmodule Hologram.Sync.FrameTest do
 
       assert Jason.decode!(data) == %{
                "policy_hash" => "0123456789abcdef",
-               "protocol_version" => 3,
+               "protocol_version" => 4,
                "rules" => %{"derived" => %{}, "inverses" => %{}, "policies" => %{}}
              }
     end
@@ -799,7 +799,7 @@ defmodule Hologram.Sync.FrameTest do
 
   describe "encode_session_envelope/2" do
     test "names the session by its token" do
-      encoded = Jason.encode!(%{protocol_version: 3, token: "my_token"})
+      encoded = Jason.encode!(%{protocol_version: 4, token: "my_token"})
 
       assert encode_session_envelope(42, "my_token") ==
                "event: sync_session\nid: 42\ndata: #{encoded}\n\n"
@@ -814,7 +814,7 @@ defmodule Hologram.Sync.FrameTest do
         final_seq: nil,
         log_id: nil,
         model_hash: Model.hash(),
-        protocol_version: 3,
+        protocol_version: 4,
         scope: :types,
         types: ["Hologram.Test.Fixtures.Entity.Module2"]
       }
@@ -832,7 +832,7 @@ defmodule Hologram.Sync.FrameTest do
         final_seq: nil,
         log_id: nil,
         model_hash: Model.hash(),
-        protocol_version: 3,
+        protocol_version: 4,
         scope: :types,
         types: ["Hologram.Test.Fixtures.Entity.Module2", "Hologram.Test.Fixtures.Entity.Module3"]
       }
@@ -850,7 +850,7 @@ defmodule Hologram.Sync.FrameTest do
         final_seq: nil,
         log_id: nil,
         model_hash: Model.hash(),
-        protocol_version: 3,
+        protocol_version: 4,
         scope: :types,
         types: ["Hologram.Test.Fixtures.Entity.Module2"]
       }
@@ -867,7 +867,7 @@ defmodule Hologram.Sync.FrameTest do
         final_seq: nil,
         log_id: nil,
         model_hash: Model.hash(),
-        protocol_version: 3,
+        protocol_version: 4,
         scope: :all
       }
 
@@ -911,7 +911,7 @@ defmodule Hologram.Sync.FrameTest do
         final_seq: nil,
         log_id: nil,
         model_hash: Model.hash(),
-        protocol_version: 3,
+        protocol_version: 4,
         scope: :all
       }
 
@@ -924,7 +924,7 @@ defmodule Hologram.Sync.FrameTest do
 
   describe "protocol_version/0" do
     test "returns the version this build speaks" do
-      assert protocol_version() == 3
+      assert protocol_version() == 4
     end
   end
 

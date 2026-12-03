@@ -466,7 +466,7 @@ defmodule Hologram.Sync.Pot do
       row.__struct__
       |> facts_naming(row.id, lookup)
       |> Enum.filter(&told_under?(&1, held, put_keys))
-      |> Enum.map(&edge(&1, :add_relationship))
+      |> Enum.map(&edge(&1, :put_relationship))
     end)
   end
 
@@ -478,7 +478,7 @@ defmodule Hologram.Sync.Pot do
       entity_type
       |> facts_naming(id, lookup)
       |> Enum.filter(&told_under?(&1, held, put_keys))
-      |> Enum.map(&edge(&1, :del_relationship))
+      |> Enum.map(&edge(&1, :unsync_relationship))
     end)
   end
 
@@ -664,9 +664,14 @@ defmodule Hologram.Sync.Pot do
       |> PackedIds.pair_member?(source_id, target_id)
 
     cond do
-      exists? and held?(told.held, other) -> :add_relationship
-      not exists? and (held?(told.held, other) or held?(told.dropped, other)) -> :del_relationship
-      true -> nil
+      exists? and held?(told.held, other) ->
+        :put_relationship
+
+      not exists? and (held?(told.held, other) or held?(told.dropped, other)) ->
+        :unsync_relationship
+
+      true ->
+        nil
     end
   end
 
@@ -713,7 +718,7 @@ defmodule Hologram.Sync.Pot do
       fact =
         {row.__struct__, row.id, Atom.to_string(name), member.__struct__, member.id}
 
-      edge(fact, :add_relationship)
+      edge(fact, :put_relationship)
     end
   end
 

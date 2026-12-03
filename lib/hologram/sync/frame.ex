@@ -19,7 +19,7 @@ defmodule Hologram.Sync.Frame do
   alias Hologram.Sync.PackedIds
   alias Hologram.Sync.WireData
 
-  @protocol_version 3
+  @protocol_version 4
 
   @type query_scope ::
           {:count, String.t(), non_neg_integer, non_neg_integer | nil}
@@ -48,6 +48,8 @@ defmodule Hologram.Sync.Frame do
   A row that appeared among the given ones, per entity type, packed (see
   `Hologram.Sync.PackedIds.pack/1`), is one the client's own batches created, and travels marked as
   its own (see `put_entity/3`).
+
+  No op of a delta is the name of an op of the log, so one is told from the other by its op.
   """
   @spec deltas(
           map,
@@ -442,8 +444,9 @@ defmodule Hologram.Sync.Frame do
   @doc """
   Returns the delta telling a client a row is no longer its to hold.
 
-  Not the same as the row being gone: this says the client may no longer see it, which is why the
-  type comes from the caller - a row that left is no longer there to name its own.
+  Not the same as the row being gone: it is sent for a deleted row and for one the client may no
+  longer see alike, which is why the type comes from the caller - a row that left may no longer be
+  there to name its own.
   """
   @spec unsync_entity(String.t(), module) :: map
   def unsync_entity(id, entity_type) do

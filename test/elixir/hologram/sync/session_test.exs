@@ -4952,13 +4952,13 @@ defmodule Hologram.Sync.SessionTest do
                %{
                  data: %{relationship: "items", target_id: item.id},
                  id: holder.id,
-                 op: :add_relationship,
+                 op: :put_relationship,
                  type: Codec.encode_enum_value(LazyHolder)
                },
                %{
                  data: %{relationship: "holders", target_id: holder.id},
                  id: item.id,
-                 op: :add_relationship,
+                 op: :put_relationship,
                  type: Codec.encode_enum_value(LazyItem)
                }
              ]
@@ -6381,7 +6381,7 @@ defmodule Hologram.Sync.SessionTest do
                %{
                  data: %{relationship: "labels", target_id: never_sent_id},
                  id: project.id,
-                 op: :del_relationship,
+                 op: :unsync_relationship,
                  type: "Hologram.Test.Fixtures.Policy.Module17"
                }
              ]
@@ -6592,7 +6592,7 @@ defmodule Hologram.Sync.SessionTest do
       assert %{
                data: %{relationship: "tags", target_id: tag.id},
                id: first.id,
-               op: :add_relationship,
+               op: :put_relationship,
                type: Codec.encode_enum_value(PolicyTask)
              } in deltas
     end
@@ -6700,7 +6700,7 @@ defmodule Hologram.Sync.SessionTest do
       assert Enum.map(row_deltas, &{&1.op, &1.id}) == [{:put_entity, label.id}]
 
       assert [%{data: data, id: holder_id, op: op}] = pair_deltas
-      assert {op, holder_id, data.target_id} == {:add_relationship, message.id, label.id}
+      assert {op, holder_id, data.target_id} == {:put_relationship, message.id, label.id}
 
       assert {rows_applied, pairs_applied} == {8, 7}
 
@@ -6768,7 +6768,7 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_deltas, _cursor, [%{id: label_id, op: :put_entity}], 8, _final_seq}
       assert label_id == label.id
 
-      assert_receive {:sync_deltas, _cursor, [%{id: holder_id, op: :add_relationship}], 7,
+      assert_receive {:sync_deltas, _cursor, [%{id: holder_id, op: :put_relationship}], 7,
                       _final_seq}
 
       assert holder_id == message.id
