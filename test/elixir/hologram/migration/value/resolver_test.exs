@@ -1309,6 +1309,27 @@ defmodule Hologram.Migration.Value.ResolverTest do
       end
     end
 
+    test "quotes a key that needs it" do
+      model =
+        update_in(
+          @model.entities[MyApp.Stop].relationships,
+          &[{:"guide-link", MyApp.User, []} | &1]
+        )
+
+      assert create_refusal(["guide-link": {:value, @id}], MyApp.Stop, model) ==
+               ~s'"guide-link": of its create, takes an entity, which is a to-one or a path ' <>
+                 ~s'ending in one - an id goes under "guide-link_id":'
+
+      ambiguous_model =
+        update_in(
+          model.entities[MyApp.Stop].attributes,
+          &[{:"guide-link_id", :string, []} | &1]
+        )
+
+      assert create_refusal(["guide-link": {:value, @id}], MyApp.Stop, ambiguous_model) =~
+               ~s'under "guide-link_id":, but "guide-link_id": is both a relationship and a field'
+    end
+
     test "refuses an entity under a to-one's reference, showing the other key" do
       assert create_refusal([guide_id: {:name, [:owner]}], MyApp.Stop) ==
                "guide_id: of its create, reads :owner of MyApp.Trip, an entity, where an id " <>

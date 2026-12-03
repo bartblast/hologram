@@ -316,22 +316,23 @@ defmodule Hologram.Migration.Value.Check do
 
         refuse!(
           op,
-          "gives #{key}: in its create,#{reference} which is both a relationship and a field of " <>
-            "#{inspect(target)} at this op - rename one of them in an op above the backfill"
+          "gives #{Macro.inspect_atom(:key, key)} in its create,#{reference} which is both a " <>
+            "relationship and a field of #{inspect(target)} at this op - rename one of them in " <>
+            "an op above the backfill"
         )
 
       :to_many ->
         refuse!(
           op,
-          "gives #{key}: in its create, a to-many of #{inspect(target)} - a create gives fields " <>
-            "and to-ones"
+          "gives #{Macro.inspect_atom(:key, key)} in its create, a to-many of " <>
+            "#{inspect(target)} - a create gives fields and to-ones"
         )
 
       :unknown ->
         refuse!(
           op,
-          "gives #{key}: in its create, which #{inspect(target)} can't be given at this op - " <>
-            "it takes: #{created_names(entry)}"
+          "gives #{Macro.inspect_atom(:key, key)} in its create, which #{inspect(target)} " <>
+            "can't be given at this op - it takes: #{created_names(entry)}"
         )
     end
   end
@@ -855,9 +856,12 @@ defmodule Hologram.Migration.Value.Check do
         :ok
 
       [name | _rest] ->
+        reference_key = Resolver.reference_key(name)
+
         refuse!(
           op,
-          "gives #{name}: and #{name}_id: in its create, which are one to-one of " <>
+          "gives #{Macro.inspect_atom(:key, name)} and " <>
+            "#{Macro.inspect_atom(:key, reference_key)} in its create, which are one to-one of " <>
             "#{inspect(target)} - give one of them"
         )
     end
@@ -877,7 +881,7 @@ defmodule Hologram.Migration.Value.Check do
           opts[:optional] != true,
           not (defaults? and not is_nil(opts[:default])),
           name not in given,
-          do: "#{name}:"
+          do: Macro.inspect_atom(:key, name)
 
     if missing != [] do
       names =

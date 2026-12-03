@@ -587,6 +587,40 @@ defmodule Hologram.Migration.Value.CheckTest do
       end
     end
 
+    test "quotes the keys that need it" do
+      model =
+        update_in(
+          @create_model.entities[MyApp.Address].relationships,
+          &[{:"co-keeper", MyApp.User, []}, {:"old-tasks", [MyApp.Task], []} | &1]
+        )
+
+      given_twice = [
+        {:"co-keeper", {:name, [:reviewer]}},
+        {:"co-keeper_id", {:name, [:reviewer_id]}} | @required_pairs
+      ]
+
+      assert create_refusal(create_op(given_twice), model) =~
+               ~s'gives "co-keeper": and "co-keeper_id": in its create, which are one to-one'
+
+      assert create_refusal(create_op(@required_pairs), model) =~
+               ~s'creates rows of MyApp.Address without "co-keeper": -'
+
+      assert create_refusal(create_op("old-tasks": {:value, 1}), model) =~
+               ~s'gives "old-tasks": in its create, a to-many'
+
+      assert create_refusal(create_op("no-such": {:value, 1}), model) =~
+               ~s'gives "no-such": in its create, which MyApp.Address can\'t be given'
+
+      ambiguous_model =
+        update_in(
+          model.entities[MyApp.Address].attributes,
+          &[{:"co-keeper", :string, []} | &1]
+        )
+
+      assert create_refusal(create_op("co-keeper": {:value, 1}), ambiguous_model) =~
+               ~s'gives "co-keeper": in its create, which is both a relationship and a field'
+    end
+
     test "takes a required to-one by its own name" do
       pairs = [street: {:name, [:title]}, keeper: {:name, [:reviewer]}]
 

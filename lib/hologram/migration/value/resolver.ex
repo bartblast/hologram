@@ -277,8 +277,8 @@ defmodule Hologram.Migration.Value.Resolver do
         nil
 
       {:ambiguous, ^key} ->
-        ", but #{key}: is both a relationship and a field of #{inspect(context.created)} at " <>
-          "this op - rename one of them in an op above the backfill"
+        ", but #{Macro.inspect_atom(:key, key)} is both a relationship and a field of " <>
+          "#{inspect(context.created)} at this op - rename one of them in an op above the backfill"
     end
   end
 
@@ -650,7 +650,7 @@ defmodule Hologram.Migration.Value.Resolver do
     refuse!(
       context,
       "takes an entity, which is a to-one or a path ending in one - an id goes under " <>
-        "#{key}:#{ambiguous_key_hint(key, member, context)}"
+        "#{Macro.inspect_atom(:key, key)}#{ambiguous_key_hint(key, member, context)}"
     )
   end
 
@@ -741,7 +741,10 @@ defmodule Hologram.Migration.Value.Resolver do
     resolved =
       Enum.map(pairs, fn {key, term} ->
         member_context =
-          Map.merge(context, %{created: target_type, part: ", in #{key}: of its create,"})
+          Map.merge(context, %{
+            created: target_type,
+            part: ", in #{Macro.inspect_atom(:key, key)} of its create,"
+          })
 
         {kind, member} =
           context.model.entities
