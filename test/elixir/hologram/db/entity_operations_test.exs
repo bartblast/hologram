@@ -320,7 +320,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       stored = get(Module2, created_entity.id)
 
-      assert effect_seqs(created_entity.id) == [{"put_entity", stored.server_created_seq}]
+      assert effect_seqs(created_entity.id) == [{"create", stored.server_created_seq}]
     end
 
     test "gives rows written one after another rising sequence numbers" do
@@ -432,7 +432,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       {:ok, created_entity} = create(entity)
 
       assert [effect] = oplog_effects()
-      assert effect.op == "put_entity"
+      assert effect.op == "create"
       assert effect.type == "Hologram.Test.Fixtures.Entity.Module2"
       assert effect.entity_id == created_entity.id
 
@@ -1150,7 +1150,7 @@ defmodule Hologram.DB.EntityOperationsTest do
         |> Module14.new()
         |> create()
 
-      [{"put_entity", user_seq}] = effect_seqs(user.id)
+      [{"create", user_seq}] = effect_seqs(user.id)
 
       {:ok, _resource} =
         Context.with_actor(user.id, fn ->
@@ -1170,7 +1170,7 @@ defmodule Hologram.DB.EntityOperationsTest do
         |> Module14.new()
         |> create()
 
-      [{"put_entity", user_seq}] = effect_seqs(user.id)
+      [{"create", user_seq}] = effect_seqs(user.id)
 
       trusted_entity = Query.trust(PolicyModule1.new())
 
@@ -1238,7 +1238,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       create_if_absent(grant)
 
-      assert %{op: "put_entity", type: "Hologram.Auth.RoleGrant", entity_id: entity_id} =
+      assert %{op: "create", type: "Hologram.Auth.RoleGrant", entity_id: entity_id} =
                List.last(oplog_effects())
 
       assert entity_id == grant.id
@@ -1362,7 +1362,7 @@ defmodule Hologram.DB.EntityOperationsTest do
             data: %{"relationship" => "a", "target_id" => target_id},
             entity_id: source_entity.id,
             old: nil,
-            op: "del_relationship",
+            op: "delete_relationship",
             revisions: nil,
             type: "Hologram.Test.Fixtures.Entity.Module3"
           }
@@ -1370,7 +1370,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert [_edge_effect_1, _edge_effect_2, deletion] = recorded
       assert Enum.take(recorded, 2) == edge_effects
-      assert deletion.op == "del_entity"
+      assert deletion.op == "delete"
       assert deletion.entity_id == source_entity.id
     end
 
@@ -1386,7 +1386,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert delete(Module3, source_entity.id) == :ok
 
-      assert [%{op: "del_entity"}] = Enum.drop(oplog_effects(), length(effects_before))
+      assert [%{op: "delete"}] = Enum.drop(oplog_effects(), length(effects_before))
     end
 
     # A delete says what the row WAS, so the row stays readable in the log after it is gone.
@@ -1396,7 +1396,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       delete(Module1, created_entity.id)
 
       assert effect = List.last(oplog_effects())
-      assert effect.op == "del_entity"
+      assert effect.op == "delete"
       assert effect.type == "Hologram.Test.Fixtures.Entity.Module1"
       assert effect.entity_id == created_entity.id
 
@@ -1602,7 +1602,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       delete_relationship(Module3, source_entity.id, :a, target_entity.id)
 
       assert effect = List.last(oplog_effects())
-      assert effect.op == "del_relationship"
+      assert effect.op == "delete_relationship"
       assert effect.entity_id == source_entity.id
       assert effect.data == %{"relationship" => "a", "target_id" => target_entity.id}
     end
@@ -1821,7 +1821,7 @@ defmodule Hologram.DB.EntityOperationsTest do
   end
 
   describe "update/4" do
-    test "moves the updated number to the patch's serial and leaves the created one" do
+    test "moves the updated number to the update's serial and leaves the created one" do
       {:ok, created_entity} = create(Module2.new(a: true, c: "some text"))
       before = get(Module2, created_entity.id)
 
@@ -1833,8 +1833,8 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert stored.server_updated_seq > before.server_updated_seq
 
       assert effect_seqs(created_entity.id) == [
-               {"put_entity", before.server_created_seq},
-               {"patch_entity", stored.server_updated_seq}
+               {"create", before.server_created_seq},
+               {"update", stored.server_updated_seq}
              ]
     end
 
@@ -2038,7 +2038,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       :ok = update(Module2, created_entity.id, [c: "after"], stamp: stamp_at(newer_at))
       :ok = update(Module2, created_entity.id, [a: false], stamp: stamp_at(older_at))
 
-      assert %{op: "patch_entity", data: data} = List.last(oplog_effects())
+      assert %{op: "update", data: data} = List.last(oplog_effects())
 
       assert data["a"] == false
       assert data["updated_at"] == DateTime.to_iso8601(newer_at)
@@ -2097,7 +2097,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       reloaded_entity = get(Module2, created_entity.id)
 
-      assert %{op: "patch_entity", type: "Hologram.Test.Fixtures.Entity.Module2"} =
+      assert %{op: "update", type: "Hologram.Test.Fixtures.Entity.Module2"} =
                effect = List.last(oplog_effects())
 
       assert effect.entity_id == created_entity.id
@@ -2304,12 +2304,12 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = update(Module10, created_entity.id, %{}, deltas: %{count: 3})
 
-      assert [_put_effect, patch_effect] = oplog_effects()
+      assert [_create_effect, update_effect] = oplog_effects()
 
-      assert patch_effect.op == "patch_entity"
-      assert patch_effect.data["count"] == 8
-      assert Map.has_key?(patch_effect.data, "updated_at")
-      assert Map.keys(patch_effect.revisions) == ["count"]
+      assert update_effect.op == "update"
+      assert update_effect.data["count"] == 8
+      assert Map.has_key?(update_effect.data, "updated_at")
+      assert Map.keys(update_effect.revisions) == ["count"]
     end
 
     test "keeps updated_at when an older move lands late" do
@@ -2390,7 +2390,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert updated_entity.bio == nil
       assert updated_entity.count == 1
-      assert [%{op: "put_entity"}] = oplog_effects()
+      assert [%{op: "create"}] = oplog_effects()
     end
 
     test "refuses a move past what the column can hold" do
@@ -2560,7 +2560,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert update(Module19, second.id, slug: first.slug) == {:error, %{slug: [:unique]}}
 
-      assert Enum.map(oplog_effects(), & &1.op) == ["put_entity", "put_entity"]
+      assert Enum.map(oplog_effects(), & &1.op) == ["create", "create"]
     end
 
     test "reports a value violation and a taken unique value together" do
@@ -2963,7 +2963,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = update(Module3, created_entity.id, %{c_id: second_target.id})
 
-      assert %{op: "patch_entity", old: old} = List.last(oplog_effects())
+      assert %{op: "update", old: old} = List.last(oplog_effects())
       assert old == %{"c_id" => first_target.id}
     end
 
@@ -2983,7 +2983,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = update(Module3, created_entity.id, %{b_id: nil, c_id: second_target.id})
 
-      assert %{op: "patch_entity", old: old} = List.last(oplog_effects())
+      assert %{op: "update", old: old} = List.last(oplog_effects())
       assert old == %{"b_id" => optional_target.id, "c_id" => first_target.id}
     end
 
@@ -3002,7 +3002,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = update(Module3, created_entity.id, %{b_id: optional_target.id})
 
-      assert %{op: "patch_entity", old: old} = List.last(oplog_effects())
+      assert %{op: "update", old: old} = List.last(oplog_effects())
       assert old == %{"b_id" => nil}
     end
 
@@ -3042,7 +3042,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = update(Module3, created_entity.id, %{c_id: target.id})
 
-      assert %{op: "patch_entity", old: nil} = List.last(oplog_effects())
+      assert %{op: "update", old: nil} = List.last(oplog_effects())
     end
 
     test "records no old values for an update moving no reference" do
@@ -3053,7 +3053,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       :ok = update(Module2, created_entity.id, %{c: "after"})
 
-      assert %{op: "patch_entity", old: nil} = List.last(oplog_effects())
+      assert %{op: "update", old: nil} = List.last(oplog_effects())
     end
 
     # The row is read FOR UPDATE for the set it enters, and the same read answers the old value.
@@ -3068,7 +3068,7 @@ defmodule Hologram.DB.EntityOperationsTest do
 
       assert update(PolicyModule27, comment.id, %{space_id: second_space.id}) == :ok
 
-      assert %{op: "patch_entity", old: old} = List.last(oplog_effects())
+      assert %{op: "update", old: old} = List.last(oplog_effects())
       assert old == %{"space_id" => first_space.id}
     end
 

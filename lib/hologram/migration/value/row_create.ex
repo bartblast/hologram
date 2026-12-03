@@ -50,11 +50,11 @@ defmodule Hologram.Migration.Value.RowCreate do
   @doc """
   Writes the log entries of the rows the file's creates made, given the rendered file's
   `:created_rows`, the mapping of the model the file leaves and that model's hash, and returns :ok.
-  Each row made gets a `put_entity` and each source row linked a `patch_entity` with its new
-  reference, under the serial it took. They hold what the rows hold now, under the names the file
-  leaves. A link the file widened to a to-many gets an `add_relationship` instead. So does each pair
-  a row made holds in a to-many, whatever op gave it. A row, a link or a to-many the file dropped
-  again gets none. Drops what run!/2 kept for this.
+  Each row made gets a `create` and each source row linked an `update` with its new reference, under
+  the serial it took. They hold what the rows hold now, under the names the file leaves. A link
+  the file widened to a to-many gets an `add_relationship` instead. So does each pair a row made
+  holds in a to-many, whatever op gave it. A row, a link or a to-many the file dropped again gets
+  none. Drops what run!/2 kept for this.
   """
   @spec log!(list(map), %{module => map}, String.t()) :: :ok
   def log!([], _mapping, _model_hash), do: :ok
@@ -122,6 +122,26 @@ defmodule Hologram.Migration.Value.RowCreate do
         |> Enum.zip(counted)
         |> Enum.each(&refuse_counted!/1)
     end
+  end
+
+  # The columns EntityOperations logs of a row it creates.
+  defp create_read(created, mapping) do
+    {entity_type, entry} = table_entry(mapping, created.target_table)
+
+    columns =
+      Enum.reject(
+        entry.columns,
+        &(Mapper.derived?(&1) or Mapper.sequence?(&1) or &1.source == :revisions)
+      )
+
+    %{
+      columns: columns,
+      entity_type: entity_type,
+      number: created.number,
+      old: nil,
+      op: :create,
+      sql: read_sql(entry.table, ~s("$w"."id"), ~s("$t"."server_created_seq"), columns)
+    }
   end
 
   # What the new rows hold, as a query naming each value by its column.
@@ -277,11 +297,11 @@ defmodule Hologram.Migration.Value.RowCreate do
   end
 
   defp log_reads(created, created_rows, mapping) do
-    put_reads = if created.target_table, do: [put_read(created, mapping)], else: []
-    patch_reads = if created.link, do: [patch_read(created, mapping)], else: []
+    create_reads = if created.target_table, do: [create_read(created, mapping)], else: []
+    update_reads = if created.link, do: [update_read(created, mapping)], else: []
     link_reads = if created.pairs_table, do: [link_pair_read(created, mapping)], else: []
 
-    put_reads ++ patch_reads ++ link_reads ++ owned_pair_reads(created, created_rows, mapping)
+    create_reads ++ update_reads ++ link_reads ++ owned_pair_reads(created, created_rows, mapping)
   end
 
   defp logged? do
@@ -353,24 +373,6 @@ defmodule Hologram.Migration.Value.RowCreate do
     }
   end
 
-  # What the write changes on a source row, as an update's entry holds it, without the updated_at
-  # the row keeps.
-  defp patch_read(created, mapping) do
-    {entity_type, entry} = table_entry(mapping, created.link.table)
-    link = Enum.find(entry.columns, &(&1.name == created.link.column))
-    server_updated_at = Enum.find(entry.columns, &(&1.name == "server_updated_at"))
-    columns = [link, server_updated_at]
-
-    %{
-      columns: columns,
-      entity_type: entity_type,
-      number: created.number,
-      old: %{field_name(link) => nil},
-      op: :patch_entity,
-      sql: read_sql(entry.table, ~s("$w"."source_id"), ~s("$w"."link_seq"), columns)
-    }
-  end
-
   defp pluralize_rows(1), do: "1 row"
 
   defp pluralize_rows(count), do: "#{count} rows"
@@ -400,26 +402,6 @@ defmodule Hologram.Migration.Value.RowCreate do
     if length(source_ids) == @page_size,
       do: put_ids!(List.last(source_ids), new_count),
       else: new_count
-  end
-
-  # The columns EntityOperations logs of a row it creates.
-  defp put_read(created, mapping) do
-    {entity_type, entry} = table_entry(mapping, created.target_table)
-
-    columns =
-      Enum.reject(
-        entry.columns,
-        &(Mapper.derived?(&1) or Mapper.sequence?(&1) or &1.source == :revisions)
-      )
-
-    %{
-      columns: columns,
-      entity_type: entity_type,
-      number: created.number,
-      old: nil,
-      op: :put_entity,
-      sql: read_sql(entry.table, ~s("$w"."id"), ~s("$t"."server_created_seq"), columns)
-    }
   end
 
   defp qualified(table), do: ~s("#{Mapper.data_schema()}".#{Mapper.quote_identifier(table)})
@@ -483,6 +465,24 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   defp table_entry(mapping, table) do
     Enum.find(mapping, fn {_entity_type, entry} -> entry.table == table end)
+  end
+
+  # What the write changes on a source row, as an update's entry holds it, without the updated_at
+  # the row keeps.
+  defp update_read(created, mapping) do
+    {entity_type, entry} = table_entry(mapping, created.link.table)
+    link = Enum.find(entry.columns, &(&1.name == created.link.column))
+    server_updated_at = Enum.find(entry.columns, &(&1.name == "server_updated_at"))
+    columns = [link, server_updated_at]
+
+    %{
+      columns: columns,
+      entity_type: entity_type,
+      number: created.number,
+      old: %{field_name(link) => nil},
+      op: :update,
+      sql: read_sql(entry.table, ~s("$w"."source_id"), ~s("$w"."link_seq"), columns)
+    }
   end
 
   # Each as a condition over a new row, with the column and what a row meeting it breaks.

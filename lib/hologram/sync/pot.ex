@@ -147,7 +147,7 @@ defmodule Hologram.Sync.Pot do
   Without a salt, `hidden` is empty.
 
   Given `created:`, the rows the client's own batches in the part created, per entity type, packed
-  (see `Hologram.Sync.Live.parts/7`'s `own_puts`): the client files those itself once their batch
+  (see `Hologram.Sync.Live.parts/7`'s `own_creates`): the client files those itself once their batch
   is confirmed, so the ones the user may not read and the session doesn't take the client to hold
   are dropped, by id, like a held row the user may no longer read, and the ones it may read are
   handed over whole, a lazy type's too (see the comment above). Judged against the part's
@@ -466,19 +466,20 @@ defmodule Hologram.Sync.Pot do
       row.__struct__
       |> facts_naming(row.id, lookup)
       |> Enum.filter(&told_under?(&1, held, put_keys))
-      |> Enum.map(&edge(&1, :add_relationship))
+      |> Enum.map(&edge(&1, :put_relationship))
     end)
   end
 
-  # The pairs filed under the rows the client still holds that name a row it drops. A current
-  # browser takes those out itself too, but a tab on an older bundle takes only the pairs filed
-  # under the row.
+  # The pairs filed under the rows the client still holds that name a row it drops. The browser
+  # takes those out of its sets itself too, but a pair told here also names its holder as written by
+  # the frame, which the browser's own cleanup doesn't (see `Deltas.apply` in
+  # `assets/js/deltas.mjs`).
   defp departure_edges(unsynced, lookup, held, put_keys) do
     Enum.flat_map(unsynced, fn {id, entity_type} ->
       entity_type
       |> facts_naming(id, lookup)
       |> Enum.filter(&told_under?(&1, held, put_keys))
-      |> Enum.map(&edge(&1, :del_relationship))
+      |> Enum.map(&edge(&1, :unsync_relationship))
     end)
   end
 
@@ -664,9 +665,14 @@ defmodule Hologram.Sync.Pot do
       |> PackedIds.pair_member?(source_id, target_id)
 
     cond do
-      exists? and held?(told.held, other) -> :add_relationship
-      not exists? and (held?(told.held, other) or held?(told.dropped, other)) -> :del_relationship
-      true -> nil
+      exists? and held?(told.held, other) ->
+        :put_relationship
+
+      not exists? and (held?(told.held, other) or held?(told.dropped, other)) ->
+        :unsync_relationship
+
+      true ->
+        nil
     end
   end
 
@@ -713,7 +719,7 @@ defmodule Hologram.Sync.Pot do
       fact =
         {row.__struct__, row.id, Atom.to_string(name), member.__struct__, member.id}
 
-      edge(fact, :add_relationship)
+      edge(fact, :put_relationship)
     end
   end
 

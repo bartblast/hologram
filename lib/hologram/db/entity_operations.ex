@@ -78,7 +78,7 @@ defmodule Hologram.DB.EntityOperations do
           Connection.transaction(fn ->
             {stamped_entity, %Postgrex.Result{rows: [[seq]]}} = insert(entity, "")
 
-            Oplog.append([put_effect(stamped_entity, seq)])
+            Oplog.append([create_effect(stamped_entity, seq)])
 
             # The grants ride in the create's own transaction rather than opening one each -
             # a row never exists without its creator's roles, and a nested transaction per
@@ -194,7 +194,7 @@ defmodule Hologram.DB.EntityOperations do
     encoded_target_id = Codec.encode(target_id, :id)
 
     effect = %{
-      op: :del_relationship,
+      op: :delete_relationship,
       entity_type: entity_type,
       entity_id: id,
       relationship: relationship_name,
@@ -962,7 +962,7 @@ defmodule Hologram.DB.EntityOperations do
     # nothing - an effect recorded for it would be a change clients never saw happen.
     case result.rows do
       [[seq]] ->
-        Oplog.append([put_effect(stamped_entity, seq)])
+        Oplog.append([create_effect(stamped_entity, seq)])
 
         :created
 
@@ -1054,12 +1054,25 @@ defmodule Hologram.DB.EntityOperations do
     end
   end
 
-  # A delete says what the row WAS, the way a put says what it became - so a row that is gone
+  # What the entity now is, as the oplog records it, with the revisions the write set, under the
+  # serial the row's numbers hold.
+  defp create_effect(entity, seq) do
+    %{
+      op: :create,
+      entity_type: entity.__struct__,
+      entity_id: entity.id,
+      data: effect_data(entity),
+      revisions: entity.__meta__.revisions,
+      seq: seq
+    }
+  end
+
+  # A delete says what the row WAS, the way a create says what it became - so a row that is gone
   # stays readable for as long as the log keeps its entry. No revisions: the stamps went with
   # the row, and a deletion sets no column.
   defp delete_effect(entity) do
     %{
-      op: :del_entity,
+      op: :delete,
       entity_type: entity.__struct__,
       entity_id: entity.id,
       data: effect_data(entity)
@@ -1088,19 +1101,6 @@ defmodule Hologram.DB.EntityOperations do
   # Beside the reasons the field already carries, in the order Entity.validate/2 lists them.
   defp put_violation(violations, field, reason) do
     Map.update(violations, field, [reason], &Enum.sort([reason | &1]))
-  end
-
-  # What the entity now is, as the oplog records it, with the revisions the write set, under the
-  # serial the row's numbers hold.
-  defp put_effect(entity, seq) do
-    %{
-      op: :put_entity,
-      entity_type: entity.__struct__,
-      entity_id: entity.id,
-      data: effect_data(entity),
-      revisions: entity.__meta__.revisions,
-      seq: seq
-    }
   end
 
   # An edge the database already had, or already lacked, is not a change: the statement wrote
@@ -1137,7 +1137,7 @@ defmodule Hologram.DB.EntityOperations do
 
         # A moved column is judged on the value the statement LEFT, which only the statement can
         # answer - a refused result rolls the statement back with the same field-keyed map a
-        # refused put gets, and nothing is recorded.
+        # refused create gets, and nothing is recorded.
         case Entity.validate(entity_type, results) do
           :ok ->
             stored_data =
@@ -1147,7 +1147,7 @@ defmodule Hologram.DB.EntityOperations do
 
             Oplog.append([
               %{
-                op: :patch_entity,
+                op: :update,
                 entity_type: entity_type,
                 entity_id: id,
                 data: stored_data,
@@ -1317,7 +1317,7 @@ defmodule Hologram.DB.EntityOperations do
     |> Enum.sort()
     |> Enum.map(fn target_id ->
       %{
-        op: :del_relationship,
+        op: :delete_relationship,
         entity_type: entity_type,
         entity_id: id,
         relationship: relationship_name,

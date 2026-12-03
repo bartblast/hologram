@@ -164,7 +164,7 @@ defmodule Hologram.Sync.PotTest do
       assert ids_by_type == %{Marker => [@id_2]}
       refute_received {:read_pairs, _ids_by_type}
 
-      assert edge(:add_relationship, Note, @id_1, "markers", @id_2) in news.edges
+      assert edge(:put_relationship, Note, @id_1, "markers", @id_2) in news.edges
     end
 
     test "reads no pairs when nothing is handed over" do
@@ -353,7 +353,7 @@ defmodule Hologram.Sync.PotTest do
 
       {news, _held} = decide(pot(%{Label => [@id_2], Project => [@id_1]}), part)
 
-      assert news.edges == [edge(:add_relationship, Project, @id_1, "labels", @id_2)]
+      assert news.edges == [edge(:put_relationship, Project, @id_1, "labels", @id_2)]
     end
 
     test "doesn't tell an added pair naming a row the client doesn't hold" do
@@ -378,7 +378,7 @@ defmodule Hologram.Sync.PotTest do
 
       {news, _held} = decide(pot(%{Label => [@id_2], Project => [@id_1]}), part)
 
-      assert news.edges == [edge(:del_relationship, Project, @id_1, "labels", @id_2)]
+      assert news.edges == [edge(:unsync_relationship, Project, @id_1, "labels", @id_2)]
     end
 
     test "tells a pair removed with a row the client drops in the same batch" do
@@ -391,7 +391,7 @@ defmodule Hologram.Sync.PotTest do
 
       {news, _held} = decide(pot(%{Label => [@id_2], Project => [@id_1]}), part)
 
-      assert news.edges == [edge(:del_relationship, Project, @id_1, "labels", @id_2)]
+      assert news.edges == [edge(:unsync_relationship, Project, @id_1, "labels", @id_2)]
       assert news.unsynced == [{@id_2, Label}]
     end
 
@@ -418,8 +418,8 @@ defmodule Hologram.Sync.PotTest do
       {news, _held} = decide(pot(%{Tag => [@id_2], Task => [@id_1]}), part)
 
       assert news.edges == [
-               edge(:add_relationship, Task, @id_1, "tags", @id_2),
-               edge(:add_relationship, Tag, @id_2, "tasks", @id_1)
+               edge(:put_relationship, Task, @id_1, "tags", @id_2),
+               edge(:put_relationship, Tag, @id_2, "tasks", @id_1)
              ]
     end
 
@@ -447,8 +447,8 @@ defmodule Hologram.Sync.PotTest do
       {news, _held} = decide(pot(%{Project => [@id_1], Tag => [@id_4]}), part)
 
       assert news.edges == [
-               edge(:add_relationship, Project, @id_1, "labels", @id_2),
-               edge(:add_relationship, Tag, @id_4, "tasks", @id_3)
+               edge(:put_relationship, Project, @id_1, "labels", @id_2),
+               edge(:put_relationship, Tag, @id_4, "tasks", @id_3)
              ]
     end
 
@@ -464,8 +464,8 @@ defmodule Hologram.Sync.PotTest do
       {news, _held} = decide(Pot.from_held(held), part)
 
       assert news.edges == [
-               edge(:del_relationship, Project, @id_1, "labels", @id_2),
-               edge(:del_relationship, Tag, @id_4, "tasks", @id_3)
+               edge(:unsync_relationship, Project, @id_1, "labels", @id_2),
+               edge(:unsync_relationship, Tag, @id_4, "tasks", @id_3)
              ]
     end
 
@@ -479,8 +479,8 @@ defmodule Hologram.Sync.PotTest do
       {news, _held} = decide(pot(%{Module30 => [@id_2]}), part)
 
       assert news.edges == [
-               edge(:add_relationship, Module30, @id_2, "followers", @id_1),
-               edge(:add_relationship, Module30, @id_2, "follows", @id_1)
+               edge(:put_relationship, Module30, @id_2, "followers", @id_1),
+               edge(:put_relationship, Module30, @id_2, "follows", @id_1)
              ]
 
       assert [%Module30{followers: [%Module30{id: @id_2}], follows: [%Module30{id: @id_2}]}] =
@@ -497,7 +497,7 @@ defmodule Hologram.Sync.PotTest do
 
       {news, _told} = decide(told, removing)
 
-      assert news.edges == [edge(:del_relationship, Task, @id_1, "tags", @id_2)]
+      assert news.edges == [edge(:unsync_relationship, Task, @id_1, "tags", @id_2)]
     end
 
     test "tells a removed pair naming a dropped row handed over again in the same batch" do
@@ -513,7 +513,7 @@ defmodule Hologram.Sync.PotTest do
 
       {news, after_batch} = decide(told, handing_over_and_removing)
 
-      assert news.edges == [edge(:del_relationship, Task, @id_1, "tags", @id_2)]
+      assert news.edges == [edge(:unsync_relationship, Task, @id_1, "tags", @id_2)]
       assert after_batch.dropped == Held.new()
     end
 
@@ -526,7 +526,7 @@ defmodule Hologram.Sync.PotTest do
 
       {news, _told} = decide(told, removing)
 
-      assert news.edges == [edge(:del_relationship, Tag, @id_2, "tasks", @id_1)]
+      assert news.edges == [edge(:unsync_relationship, Tag, @id_2, "tasks", @id_1)]
     end
 
     test "files a row handed over and a row dropped of one type under the held row naming both" do
@@ -540,8 +540,8 @@ defmodule Hologram.Sync.PotTest do
       {news, _told} = decide(pot(%{Tag => [@id_4], Task => [@id_1]}), part)
 
       assert news.edges == [
-               edge(:add_relationship, Task, @id_1, "tags", @id_3),
-               edge(:del_relationship, Task, @id_1, "tags", @id_4)
+               edge(:put_relationship, Task, @id_1, "tags", @id_3),
+               edge(:unsync_relationship, Task, @id_1, "tags", @id_4)
              ]
 
       assert [%Tag{id: @id_3, tasks: [%Task{id: @id_1}]}] = news.appeared
@@ -569,8 +569,8 @@ defmodule Hologram.Sync.PotTest do
       {news, _told} = decide(pot(%{Tag => [@id_2], Task => [@id_1]}), part)
 
       assert news.edges == [
-               edge(:del_relationship, Task, @id_1, "tags", @id_2),
-               edge(:del_relationship, Tag, @id_2, "tasks", @id_1)
+               edge(:unsync_relationship, Task, @id_1, "tags", @id_2),
+               edge(:unsync_relationship, Tag, @id_2, "tasks", @id_1)
              ]
     end
 
@@ -599,7 +599,7 @@ defmodule Hologram.Sync.PotTest do
 
       {news, _told} = decide(pot(%{Label => [@id_2], Project => [@id_1]}), part)
 
-      assert news.edges == [edge(:del_relationship, Project, @id_1, "labels", @id_2)]
+      assert news.edges == [edge(:unsync_relationship, Project, @id_1, "labels", @id_2)]
     end
 
     test "tells a fact the batch names twice once" do
@@ -612,7 +612,7 @@ defmodule Hologram.Sync.PotTest do
 
       {news, _told} = decide(pot(%{Tag => [@id_2]}), part)
 
-      assert news.edges == [edge(:add_relationship, Tag, @id_2, "tasks", @id_1)]
+      assert news.edges == [edge(:put_relationship, Tag, @id_2, "tasks", @id_1)]
     end
 
     test "hands a row paired with itself over with itself in its sets, and tells no pair" do
@@ -682,7 +682,7 @@ defmodule Hologram.Sync.PotTest do
       {news, _told} =
         decide(pot(%{Label => [@id_2], Project => [@id_1]}), part, trust_held?: false)
 
-      assert news.edges == [edge(:add_relationship, Project, @id_1, "labels", @id_2)]
+      assert news.edges == [edge(:put_relationship, Project, @id_1, "labels", @id_2)]
     end
 
     test "still drops a held row the user may no longer read when held isn't trusted" do
@@ -880,7 +880,7 @@ defmodule Hologram.Sync.PotTest do
       {news, _told} =
         decide(pot(%{Project => [@id_1]}), part, created: created(%{Label => [@id_2]}))
 
-      assert news.edges == [edge(:del_relationship, Project, @id_1, "labels", @id_2)]
+      assert news.edges == [edge(:unsync_relationship, Project, @id_1, "labels", @id_2)]
     end
 
     test "drops a created row by id alone when given a salt" do
@@ -938,8 +938,8 @@ defmodule Hologram.Sync.PotTest do
       assert_received {:read_pairs, %{Label => [@id_2, @id_3]}}
 
       assert news.edges == [
-               edge(:add_relationship, Project, @id_1, "labels", @id_2),
-               edge(:del_relationship, Project, @id_1, "labels", @id_3)
+               edge(:put_relationship, Project, @id_1, "labels", @id_2),
+               edge(:unsync_relationship, Project, @id_1, "labels", @id_3)
              ]
     end
 
@@ -1100,7 +1100,7 @@ defmodule Hologram.Sync.PotTest do
 
       assert_received {:read_pairs, ids}
       assert ids == %{Marker => [@id_2]}
-      assert news.edges == [edge(:del_relationship, Note, @id_1, "markers", @id_2)]
+      assert news.edges == [edge(:unsync_relationship, Note, @id_1, "markers", @id_2)]
       assert news.unsynced == [{@id_2, Marker}, {@id_3, Marker}]
       assert Held.ids(told.held, Marker) == []
       assert Held.ids(told.dropped, Marker) == [@id_2]
@@ -1131,7 +1131,7 @@ defmodule Hologram.Sync.PotTest do
           @markers => [{@id_1, @id_2}]
         })
 
-      assert news.edges == [edge(:add_relationship, Note, @id_1, "markers", @id_2)]
+      assert news.edges == [edge(:put_relationship, Note, @id_1, "markers", @id_2)]
     end
 
     test "links the rows presented with each other, whatever number the client holds of them" do
@@ -1146,8 +1146,8 @@ defmodule Hologram.Sync.PotTest do
       {_news, links, _told} = verify_rows(Pot.new(), rows, presented, pairs)
 
       assert links == [
-               edge(:add_relationship, Marker, @id_1, "near", @id_2),
-               edge(:add_relationship, Marker, @id_2, "near", @id_1)
+               edge(:put_relationship, Marker, @id_1, "near", @id_2),
+               edge(:put_relationship, Marker, @id_2, "near", @id_1)
              ]
     end
 
@@ -1164,8 +1164,8 @@ defmodule Hologram.Sync.PotTest do
       {_news, second_links, _told} = verify_rows(told, second, %{Marker => %{@id_2 => 3}}, pairs)
 
       assert second_links == [
-               edge(:add_relationship, Marker, @id_1, "near", @id_2),
-               edge(:add_relationship, Marker, @id_2, "near", @id_1)
+               edge(:put_relationship, Marker, @id_1, "near", @id_2),
+               edge(:put_relationship, Marker, @id_2, "near", @id_1)
              ]
     end
 
@@ -1178,8 +1178,8 @@ defmodule Hologram.Sync.PotTest do
         verify_rows(pot(%{Marker => [@id_3], Note => [@id_1]}), rows, presented, pairs)
 
       assert links == [
-               edge(:add_relationship, Note, @id_1, "markers", @id_2),
-               edge(:add_relationship, Marker, @id_2, "notes", @id_1)
+               edge(:put_relationship, Note, @id_1, "markers", @id_2),
+               edge(:put_relationship, Marker, @id_2, "notes", @id_1)
              ]
     end
 

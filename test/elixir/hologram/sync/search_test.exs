@@ -148,7 +148,7 @@ defmodule Hologram.Sync.SearchTest do
     }
   end
 
-  defp publish(row), do: effect(:patch_entity, PolicyModule1, row.id, %{"public" => true})
+  defp publish(row), do: effect(:update, PolicyModule1, row.id, %{"public" => true})
 
   describe "candidates/2" do
     test "lists the rows of a lazy type up to a limit" do
@@ -190,7 +190,7 @@ defmodule Hologram.Sync.SearchTest do
       other_row = create!(LazyModule, parent_id: other_middle.id)
       insert_copies(row, @max_lazy_step_ids)
 
-      listed = effect(:patch_entity, PolicyModule5, other_middle.id, %{"parent_id" => top.id})
+      listed = effect(:update, PolicyModule5, other_middle.id, %{"parent_id" => top.id})
 
       assert candidates([listed], @lazy_edges) == %{
                rows: %{LazyModule => MapSet.new([other_row.id])},
@@ -232,10 +232,10 @@ defmodule Hologram.Sync.SearchTest do
       assert whole_types == %{}
     end
 
-    test "lists the rows a chain of to-one references leads back to from a patched attribute" do
+    test "lists the rows a chain of to-one references leads back to from an updated attribute" do
       %{bottoms: bottoms, top: top} = seed_chain()
 
-      effects = [effect(:patch_entity, PolicyModule1, top.id, %{"public" => true})]
+      effects = [effect(:update, PolicyModule1, top.id, %{"public" => true})]
 
       assert candidates(effects, @chain_edges) == %{
                rows: %{PolicyModule12 => ids(bottoms)},
@@ -243,10 +243,10 @@ defmodule Hologram.Sync.SearchTest do
              }
     end
 
-    test "lists nothing for a patch of a column the edges don't name" do
+    test "lists nothing for an update of a column the edges don't name" do
       %{top: top} = seed_chain()
 
-      effects = [effect(:patch_entity, PolicyModule1, top.id, %{"priority" => 3})]
+      effects = [effect(:update, PolicyModule1, top.id, %{"priority" => 3})]
 
       assert candidates(effects, @chain_edges) == %{rows: %{}, whole_types: %{}}
     end
@@ -255,7 +255,7 @@ defmodule Hologram.Sync.SearchTest do
       %{bottoms: bottoms, middle: middle, other_top: other_top} = seed_chain()
 
       effects = [
-        effect(:patch_entity, PolicyModule5, middle.id, %{"parent_id" => other_top.id})
+        effect(:update, PolicyModule5, middle.id, %{"parent_id" => other_top.id})
       ]
 
       assert candidates(effects, @chain_edges) == %{
@@ -264,10 +264,10 @@ defmodule Hologram.Sync.SearchTest do
              }
     end
 
-    test "a put touches every name" do
+    test "a create touches every name" do
       %{bottoms: bottoms, top: top} = seed_chain()
 
-      effects = [effect(:put_entity, PolicyModule1, top.id, %{"priority" => 3})]
+      effects = [effect(:create, PolicyModule1, top.id, %{"priority" => 3})]
 
       assert candidates(effects, @chain_edges).rows == %{PolicyModule12 => ids(bottoms)}
     end
@@ -275,7 +275,7 @@ defmodule Hologram.Sync.SearchTest do
     test "a delete touches every name" do
       %{bottoms: bottoms, top: top} = seed_chain()
 
-      effects = [effect(:del_entity, PolicyModule1, top.id, %{"priority" => 3})]
+      effects = [effect(:delete, PolicyModule1, top.id, %{"priority" => 3})]
 
       assert candidates(effects, @chain_edges).rows == %{PolicyModule12 => ids(bottoms)}
     end
@@ -285,8 +285,8 @@ defmodule Hologram.Sync.SearchTest do
         seed_chain()
 
       effects = [
-        effect(:patch_entity, PolicyModule1, top.id, %{"public" => true}),
-        effect(:patch_entity, PolicyModule1, other_top.id, %{"public" => true})
+        effect(:update, PolicyModule1, top.id, %{"public" => true}),
+        effect(:update, PolicyModule1, other_top.id, %{"public" => true})
       ]
 
       assert candidates(effects, @chain_edges).rows == %{
@@ -297,26 +297,26 @@ defmodule Hologram.Sync.SearchTest do
     test "lists nothing for a row nothing points at" do
       seed_chain()
 
-      effects = [effect(:patch_entity, PolicyModule1, @unknown_id, %{"public" => true})]
+      effects = [effect(:update, PolicyModule1, @unknown_id, %{"public" => true})]
 
       assert candidates(effects, @chain_edges) == %{rows: %{}, whole_types: %{}}
     end
 
     test "passes over an effect of an entity type this node doesn't know" do
-      effects = [effect(:patch_entity, "MyApp.Gone", @unknown_id, %{"public" => true})]
+      effects = [effect(:update, "MyApp.Gone", @unknown_id, %{"public" => true})]
 
       assert candidates(effects, @chain_edges) == %{rows: %{}, whole_types: %{}}
     end
 
     # What a migration of a newer build logs of the rows it makes and the rows it points at them.
-    test "passes over a put of a type this node doesn't know and a reference it doesn't declare" do
+    test "passes over a create of a type this node doesn't know and a reference it doesn't declare" do
       %{top: top} = seed_chain()
       data = %{"id" => @unknown_id, "street" => "Main"}
 
       effects = [
-        effect(:put_entity, "MyApp.Gone", @unknown_id, data),
-        effect(:put_entity, MyApp.KnownOnlyAsAtom, @unknown_id, data),
-        effect(:patch_entity, PolicyModule1, top.id, %{"unknown_address_id" => @unknown_id})
+        effect(:create, "MyApp.Gone", @unknown_id, data),
+        effect(:create, MyApp.KnownOnlyAsAtom, @unknown_id, data),
+        effect(:update, PolicyModule1, top.id, %{"unknown_address_id" => @unknown_id})
       ]
 
       assert candidates(effects, @chain_edges) == %{rows: %{}, whole_types: %{}}
@@ -338,8 +338,8 @@ defmodule Hologram.Sync.SearchTest do
       assert candidates(effects, @chain_edges) == %{rows: %{}, whole_types: %{}}
     end
 
-    test "raises for a put read without its data" do
-      effects = [effect(:put_entity, PolicyModule1, @unknown_id, nil)]
+    test "raises for a create read without its data" do
+      effects = [effect(:create, PolicyModule1, @unknown_id, nil)]
 
       assert_raise FunctionClauseError, fn -> candidates(effects, @chain_edges) end
     end
@@ -351,7 +351,7 @@ defmodule Hologram.Sync.SearchTest do
     test "lists nothing for an effect on a type no edge leads to" do
       %{bottoms: [bottom | _rest]} = seed_chain()
 
-      effects = [effect(:patch_entity, PolicyModule12, bottom.id, %{"level" => 2})]
+      effects = [effect(:update, PolicyModule12, bottom.id, %{"level" => 2})]
 
       assert candidates(effects, @chain_edges) == %{rows: %{}, whole_types: %{}}
     end
@@ -360,7 +360,7 @@ defmodule Hologram.Sync.SearchTest do
       %{middle: middle, other_top: other_top} = seed_chain()
 
       edges = %{{PolicyModule5, :read} => [{:attributes, [:parent_id]}]}
-      effects = [effect(:patch_entity, PolicyModule5, middle.id, %{"parent_id" => other_top.id})]
+      effects = [effect(:update, PolicyModule5, middle.id, %{"parent_id" => other_top.id})]
 
       assert candidates(effects, edges) == %{rows: %{}, whole_types: %{}}
     end
@@ -369,7 +369,7 @@ defmodule Hologram.Sync.SearchTest do
       %{bottoms: bottoms, middle: middle, top: top} = seed_chain()
 
       edges = Edges.derive([PolicyModule1, PolicyModule5, PolicyModule12])
-      effects = [effect(:patch_entity, PolicyModule1, top.id, %{"public" => true})]
+      effects = [effect(:update, PolicyModule1, top.id, %{"public" => true})]
 
       assert candidates(effects, edges) == %{
                rows: %{PolicyModule12 => ids(bottoms), PolicyModule5 => ids([middle])},
@@ -385,7 +385,7 @@ defmodule Hologram.Sync.SearchTest do
       create!(PolicyModule39, channel_id: channel.id)
 
       edges = Edges.derive([PolicyModule38, PolicyModule39])
-      effects = [effect(:patch_entity, PolicyModule38, channel.id, %{"archived" => true})]
+      effects = [effect(:update, PolicyModule38, channel.id, %{"archived" => true})]
 
       assert candidates(effects, edges) == %{rows: %{}, whole_types: %{}}
     end
@@ -400,7 +400,7 @@ defmodule Hologram.Sync.SearchTest do
       link!(project, :labels, label)
 
       edges = Edges.derive([PolicyModule17, PolicyModule18])
-      renamed = [effect(:patch_entity, PolicyModule19, label.id, %{"name" => "locked"})]
+      renamed = [effect(:update, PolicyModule19, label.id, %{"name" => "locked"})]
       linked = [pair_effect(:add_relationship, other_project, :labels, label)]
 
       refute Enum.any?(edges[{PolicyModule17, :read}], &match?({_kind, [:labels | _], _, _}, &1))
@@ -428,37 +428,37 @@ defmodule Hologram.Sync.SearchTest do
         |> Map.delete({PolicyModule17, {:verdicts}})
         |> Map.put({PolicyModule17, :verdicts}, verdict_edges)
 
-      renamed = [effect(:patch_entity, PolicyModule19, label.id, %{"name" => "locked"})]
+      renamed = [effect(:update, PolicyModule19, label.id, %{"name" => "locked"})]
 
       assert candidates(renamed, edges) == %{rows: %{}, whole_types: %{}}
     end
 
-    # The row is created outside the set, so only what the put recorded names the project.
+    # The row is created outside the set, so only what the create recorded names the project.
     test "lists the row whose set a new row joins" do
       project = create!(PolicyModule17)
       member = create!(PolicyModule18)
 
       data = %{"project_id" => project.id, "seat" => nil, "user_id" => nil}
-      effects = [effect(:put_entity, PolicyModule18, member.id, data)]
+      effects = [effect(:create, PolicyModule18, member.id, data)]
 
       assert candidates(effects, @members_edges).rows == %{PolicyModule17 => ids([project])}
     end
 
-    test "lists the row whose set holds a row patched on a column the edge names" do
+    test "lists the row whose set holds a row updated on a column the edge names" do
       project = create!(PolicyModule17)
       user = create!(Module14, email: "a@b.c")
       member = create!(PolicyModule18, project_id: project.id)
 
-      effects = [effect(:patch_entity, PolicyModule18, member.id, %{"user_id" => user.id})]
+      effects = [effect(:update, PolicyModule18, member.id, %{"user_id" => user.id})]
 
       assert candidates(effects, @members_edges).rows == %{PolicyModule17 => ids([project])}
     end
 
-    test "lists nothing for a row of a set patched on a column the edge doesn't name" do
+    test "lists nothing for a row of a set updated on a column the edge doesn't name" do
       project = create!(PolicyModule17)
       member = create!(PolicyModule18, project_id: project.id)
 
-      effects = [effect(:patch_entity, PolicyModule18, member.id, %{"seat" => "full"})]
+      effects = [effect(:update, PolicyModule18, member.id, %{"seat" => "full"})]
 
       assert candidates(effects, @members_edges) == %{rows: %{}, whole_types: %{}}
     end
@@ -470,7 +470,7 @@ defmodule Hologram.Sync.SearchTest do
 
       effects = [
         effect(
-          :patch_entity,
+          :update,
           PolicyModule18,
           member.id,
           %{"project_id" => joined.id},
@@ -488,7 +488,7 @@ defmodule Hologram.Sync.SearchTest do
       member = create!(PolicyModule18)
 
       effects = [
-        effect(:patch_entity, PolicyModule18, member.id, %{"project_id" => nil}, %{
+        effect(:update, PolicyModule18, member.id, %{"project_id" => nil}, %{
           "project_id" => left.id
         })
       ]
@@ -503,7 +503,7 @@ defmodule Hologram.Sync.SearchTest do
       DB.delete!(member)
 
       data = %{"project_id" => project.id, "seat" => nil, "user_id" => nil}
-      effects = [effect(:del_entity, PolicyModule18, member.id, data)]
+      effects = [effect(:delete, PolicyModule18, member.id, data)]
 
       assert candidates(effects, @members_edges).rows == %{PolicyModule17 => ids([project])}
     end
@@ -520,7 +520,7 @@ defmodule Hologram.Sync.SearchTest do
       }
 
       effects = [
-        effect(:patch_entity, PolicyModule25, profile.id, %{"project_id" => earlier.id}, %{
+        effect(:update, PolicyModule25, profile.id, %{"project_id" => earlier.id}, %{
           "project_id" => nil
         })
       ]
@@ -550,7 +550,7 @@ defmodule Hologram.Sync.SearchTest do
 
       effects = [
         effect(
-          :patch_entity,
+          :update,
           PolicyModule18,
           member.id,
           %{"project_id" => joined.id},
@@ -574,7 +574,7 @@ defmodule Hologram.Sync.SearchTest do
         {PolicyModule17, :read} => [{:set_attributes, [:members, :user], Module14, [:email]}]
       }
 
-      effects = [effect(:patch_entity, Module14, user.id, %{"email" => "g@h.i"})]
+      effects = [effect(:update, Module14, user.id, %{"email" => "g@h.i"})]
 
       assert candidates(effects, edges).rows == %{PolicyModule17 => ids(projects)}
     end
@@ -592,7 +592,7 @@ defmodule Hologram.Sync.SearchTest do
       effects =
         PolicyModule18
         |> Oplog.read_type_after(0, %{})
-        |> Enum.filter(&(&1.op in [:patch_entity, :del_entity]))
+        |> Enum.filter(&(&1.op in [:update, :delete]))
 
       assert candidates(effects, @members_edges).rows == %{
                PolicyModule17 => ids([left, joined, held])
@@ -608,7 +608,7 @@ defmodule Hologram.Sync.SearchTest do
 
       effects = [
         effect(
-          :patch_entity,
+          :update,
           PolicyModule18,
           member.id,
           %{"project_id" => joined.id},
@@ -622,7 +622,7 @@ defmodule Hologram.Sync.SearchTest do
              }
     end
 
-    test "lists the rows holding a row of a to-many set patched on a column the edge names" do
+    test "lists the rows holding a row of a to-many set updated on a column the edge names" do
       label = create!(PolicyModule19)
       projects = [create!(PolicyModule17), create!(PolicyModule17)]
       other_project = create!(PolicyModule17)
@@ -630,7 +630,7 @@ defmodule Hologram.Sync.SearchTest do
       Enum.each(projects, &link!(&1, :labels, label))
       link!(other_project, :labels, create!(PolicyModule19))
 
-      effects = [effect(:patch_entity, PolicyModule19, label.id, %{"name" => "locked"})]
+      effects = [effect(:update, PolicyModule19, label.id, %{"name" => "locked"})]
 
       assert candidates(effects, @labels_edges).rows == %{PolicyModule17 => ids(projects)}
     end
@@ -642,7 +642,7 @@ defmodule Hologram.Sync.SearchTest do
 
       effects = [
         pair_effect(:add_relationship, project, :labels, label),
-        pair_effect(:del_relationship, other_project, :labels, label)
+        pair_effect(:delete_relationship, other_project, :labels, label)
       ]
 
       assert candidates(effects, @labels_edges).rows == %{
@@ -666,7 +666,7 @@ defmodule Hologram.Sync.SearchTest do
       assert_raise FunctionClauseError, fn -> candidates(effects, @labels_edges) end
     end
 
-    test "lists the rows whose inverse of a to-many holds a row patched on a named column" do
+    test "lists the rows whose inverse of a to-many holds a row updated on a named column" do
       task = create!(PolicyModule20)
       tags = [create!(PolicyModule21), create!(PolicyModule21)]
       other_task = create!(PolicyModule20)
@@ -674,7 +674,7 @@ defmodule Hologram.Sync.SearchTest do
       Enum.each(tags, &link!(task, :tags, &1))
       link!(other_task, :tags, create!(PolicyModule21))
 
-      effects = [effect(:patch_entity, PolicyModule20, task.id, %{"subject" => "open"})]
+      effects = [effect(:update, PolicyModule20, task.id, %{"subject" => "open"})]
 
       assert candidates(effects, @tasks_edges).rows == %{PolicyModule21 => ids(tags)}
     end
@@ -683,7 +683,7 @@ defmodule Hologram.Sync.SearchTest do
       task = create!(PolicyModule20)
       tag = create!(PolicyModule21)
 
-      effects = [pair_effect(:del_relationship, task, :tags, tag)]
+      effects = [pair_effect(:delete_relationship, task, :tags, tag)]
 
       assert candidates(effects, @tasks_edges).rows == %{PolicyModule21 => ids([tag])}
     end
@@ -695,7 +695,7 @@ defmodule Hologram.Sync.SearchTest do
       tag = create!(PolicyModule21)
 
       data = %{"relationship" => "tags", "target_id" => String.replace(tag.id, "-", "")}
-      effects = [effect(:del_relationship, PolicyModule20, task.id, data)]
+      effects = [effect(:delete_relationship, PolicyModule20, task.id, data)]
 
       assert candidates(effects, @tasks_edges).rows == %{PolicyModule21 => ids([tag])}
     end
@@ -712,7 +712,7 @@ defmodule Hologram.Sync.SearchTest do
       effects =
         PolicyModule20
         |> Oplog.read_type_after(0, %{})
-        |> Enum.filter(&(&1.op in [:del_relationship, :del_entity]))
+        |> Enum.filter(&(&1.op in [:delete_relationship, :delete]))
 
       assert candidates(effects, @tasks_edges).rows == %{PolicyModule21 => ids(tags)}
     end
@@ -735,7 +735,7 @@ defmodule Hologram.Sync.SearchTest do
       }
 
       assert candidates(
-               [effect(:patch_entity, PolicyModule21, tag.id, %{"name" => "done"})],
+               [effect(:update, PolicyModule21, tag.id, %{"name" => "done"})],
                edges
              ).rows == %{PolicyModule17 => ids([project])}
 
@@ -761,7 +761,7 @@ defmodule Hologram.Sync.SearchTest do
         ]
       }
 
-      effects = [effect(:patch_entity, PolicyModule20, task.id, %{"subject" => "open"})]
+      effects = [effect(:update, PolicyModule20, task.id, %{"subject" => "open"})]
 
       assert candidates(effects, edges).rows == %{PolicyModule20 => ids([task, sharing_task])}
 
@@ -769,7 +769,7 @@ defmodule Hologram.Sync.SearchTest do
       # to the tasks still holding it - taking the pair's source instead would list nothing.
       :ok = EntityOperations.delete_relationship(PolicyModule20, task.id, :tags, tag.id)
 
-      pair_effects = [pair_effect(:del_relationship, task, :tags, tag)]
+      pair_effects = [pair_effect(:delete_relationship, task, :tags, tag)]
 
       assert candidates(pair_effects, edges).rows == %{PolicyModule20 => ids([sharing_task])}
     end
@@ -812,7 +812,7 @@ defmodule Hologram.Sync.SearchTest do
       link!(shelved, :tags, tag)
 
       edges = Edges.derive([PolicyModule21])
-      effects = [effect(:patch_entity, PolicyModule20, task.id, %{"subject" => "open"})]
+      effects = [effect(:update, PolicyModule20, task.id, %{"subject" => "open"})]
 
       assert candidates(effects, edges) == %{
                rows: %{PolicyModule21 => ids([tag])},
@@ -829,7 +829,7 @@ defmodule Hologram.Sync.SearchTest do
         {PolicyModule17, :read} => Edges.derive([PolicyModule17])[{PolicyModule17, :close}]
       }
 
-      tag_effects = [effect(:patch_entity, PolicyModule21, tag.id, %{"name" => "done"})]
+      tag_effects = [effect(:update, PolicyModule21, tag.id, %{"name" => "done"})]
 
       assert candidates(tag_effects, close_edges).rows == %{PolicyModule17 => ids([project])}
 
@@ -896,7 +896,7 @@ defmodule Hologram.Sync.SearchTest do
 
       effects = grant_effects(fn -> Auth.revoke_role(user, :viewer, resource) end)
 
-      assert [%{op: :del_entity}] = effects
+      assert [%{op: :delete}] = effects
       assert candidates(effects, edges).rows == %{PolicyModule1 => ids([resource])}
     end
 
@@ -914,7 +914,7 @@ defmodule Hologram.Sync.SearchTest do
       edges = %{{PolicyModule1, :read} => [{:own_grants, [:viewer]}]}
 
       effects = [
-        effect(:patch_entity, RoleGrant, @unknown_id, %{}),
+        effect(:update, RoleGrant, @unknown_id, %{}),
         effect("merge_entity", RoleGrant, @unknown_id, %{})
       ]
 
@@ -1085,7 +1085,7 @@ defmodule Hologram.Sync.SearchTest do
 
     test "raises for a grant read without its data" do
       edges = %{{PolicyModule1, :read} => [{:own_grants, [:viewer]}]}
-      effects = [effect(:put_entity, RoleGrant, @unknown_id, nil)]
+      effects = [effect(:create, RoleGrant, @unknown_id, nil)]
 
       assert_raise FunctionClauseError, fn -> candidates(effects, edges) end
     end
