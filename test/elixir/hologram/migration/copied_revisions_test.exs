@@ -47,14 +47,16 @@ defmodule Hologram.Migration.CopiedRevisionsTest do
   end
   """
 
+  # The times are hours apart, so however long a migration takes, their order stays.
+
   # The value was there this many seconds before the migration.
-  @written 120
+  @written 3 * 60 * 60
 
   # Somebody changed it in a tab that was offline.
-  @edited 60
+  @edited 2 * 60 * 60
 
   # Somebody else changed it later, and this one arrived before the migration.
-  @edited_later 30
+  @edited_later 60 * 60
 
   setup %{scratch: scratch} do
     Clock.init()
