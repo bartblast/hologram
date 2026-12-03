@@ -1652,6 +1652,49 @@ defmodule Hologram.Migration.BackfillTest do
       end)
     end
 
+    test "fills a to-one with another to-one's entity, nil where it has none", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        assert run([create], first_model, @context) == :ok
+
+        creator = user_id()
+
+        insert_row("my_app_task", code: "a", creator_id: stored(creator))
+        insert_row("my_app_task", code: "b")
+
+        op = add_to_one(MyApp.Task, %Value{term: {:name, [:creator]}}, optional: true)
+
+        assert apply_file([op], create, first_model) == :ok
+        assert ids_by_code("my_app_task", "owner_id") == [creator, nil]
+      end)
+    end
+
+    test "fills a to-one with the entity a path ends in, nil where a reference is nil", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        assert run([create], first_model, @context) == :ok
+
+        creator = user_id()
+        task_id = insert_row("my_app_task", code: "a", creator_id: stored(creator))
+        bare_task_id = insert_row("my_app_task", code: "b")
+
+        insert_row("my_app_stop", code: "s", task_id: task_id)
+        insert_row("my_app_stop", code: "t", task_id: bare_task_id)
+        insert_row("my_app_stop", code: "u")
+
+        op = add_to_one(MyApp.Stop, %Value{term: {:name, [:task, :creator]}}, optional: true)
+
+        assert apply_file([op], create, first_model) == :ok
+        assert ids_by_code("my_app_stop", "owner_id") == [creator, nil, nil]
+      end)
+    end
+
     test "fills a to-one with the most common reference of a set", %{
       create: create,
       first_model: first_model,
@@ -1880,6 +1923,33 @@ defmodule Hologram.Migration.BackfillTest do
       end)
     end
 
+    test "fills only the rows holding nil with an entity on a tightening", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      route(scratch, fn ->
+        assert run([create], first_model, @context) == :ok
+
+        creator = user_id()
+        kept = user_id()
+
+        insert_row("my_app_task",
+          code: "a",
+          creator_id: stored(creator),
+          reviewer_id: stored(kept)
+        )
+
+        insert_row("my_app_task", code: "b", creator_id: stored(creator))
+
+        op = tighten_reviewer(%Value{term: {:name, [:creator]}})
+
+        assert apply_file([op], create, first_model) == :ok
+        assert ids_by_code("my_app_task", "reviewer_id") == [kept, creator]
+        assert column_flags("my_app_task", "reviewer_id").not_null
+      end)
+    end
+
     test "doesn't give a deleted to-one's backfill to the one added again", %{
       create: create,
       first_model: first_model,
@@ -1954,7 +2024,7 @@ defmodule Hologram.Migration.BackfillTest do
 
         assert_error RuntimeError,
                      ~s(cannot make column "reviewer_id" on table "my_app_task" required - ) <>
-                       "found 1 row with NULL - add backfill: <id or expression> to the op, " <>
+                       "found 1 row with NULL - add backfill: <entity or id> to the op, " <>
                        "keep the relationship optional: true, or fix the data",
                      fn -> apply_file([op], create, first_model) end
       end)
@@ -1981,7 +2051,7 @@ defmodule Hologram.Migration.BackfillTest do
         assert_error RuntimeError,
                      ~s(cannot make column "reviewer_id" on table "my_app_task" required - ) <>
                        "found 1 row with NULL - change the type in an op of its own, then add " <>
-                       "backfill: <id or expression> to the op making it required, keep the " <>
+                       "backfill: <entity or id> to the op making it required, keep the " <>
                        "relationship optional: true, or fix the data",
                      fn -> apply_file([op], create, first_model) end
       end)

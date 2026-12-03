@@ -1249,6 +1249,27 @@ defmodule Hologram.DB.WriterTest do
       assert count_edges(source, target) == 1
     end
 
+    test "applies relationship ops recorded with an entity" do
+      source = DB.create!(Module16.new())
+
+      target =
+        %{token: "t"}
+        |> Module15.new()
+        |> DB.create!()
+
+      assert source
+             |> add_relationship(:secrets, target)
+             |> update() == :ok
+
+      assert count_edges(source, target) == 1
+
+      assert source
+             |> delete_relationship(:secrets, target)
+             |> update() == :ok
+
+      assert count_edges(source, target) == 0
+    end
+
     test "applies a recorded delete op" do
       source = DB.create!(Module16.new())
 
