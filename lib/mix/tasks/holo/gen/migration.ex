@@ -10,7 +10,8 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
   Migrations are modules in the project's `app/migrations/` directory, compiled with the
   app - the task refuses to run when the project does not compile that directory. The new
   file goes there, its module named after the newest migration's namespace, or
-  `<App>.Migrations` for the first one, and formatted with the project's formatter.
+  `<App>.Migrations` for the first one, where `<App>` is the app's root module, and formatted
+  with the project's formatter.
 
   The task's behavior follows the state of the migration history: nothing to do when
   the history already produces the model, a new file when it does not, and a refusal
@@ -63,13 +64,8 @@ defmodule Mix.Tasks.Holo.Gen.Migration do
   end
 
   defp default_namespace do
-    app_namespace =
-      Reflection.otp_app()
-      |> Atom.to_string()
-      |> Macro.camelize()
-
     # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-    Module.concat(app_namespace, "Migrations")
+    Module.concat(Reflection.otp_app_root(), "Migrations")
   end
 
   defp pluralize(1, word), do: "1 #{word}"

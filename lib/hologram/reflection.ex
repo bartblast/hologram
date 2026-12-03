@@ -1085,6 +1085,35 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
+  Returns the root module name of the project OTP application, spelled the way the application's own modules
+  spell it: the root of `:my_api` is `"MyAPI"` when its modules are `MyAPI.Project` and the like.
+
+  The conventional spelling (`"MyApi"`) is returned when the application has a module under it, or no
+  module under the root in any spelling. Among several other spellings the first one in sorted order is
+  returned.
+  """
+  @spec otp_app_root() :: String.t()
+  def otp_app_root do
+    otp_app = otp_app()
+    Application.ensure_loaded(otp_app)
+
+    conventional_root = conventional_otp_app_root()
+
+    roots =
+      [otp_app]
+      |> list_candidate_modules()
+      |> Enum.map(&Module.split/1)
+      |> Enum.map(&hd/1)
+      |> Enum.filter(&otp_app_root?/1)
+
+    if roots == [] or conventional_root in roots do
+      conventional_root
+    else
+      Enum.min(roots)
+    end
+  end
+
+  @doc """
   Returns true if the given first segment of a module name is the root module name of the project OTP application.
   Otherwise false is returned.
 
@@ -1096,12 +1125,7 @@ defmodule Hologram.Reflection do
   """
   @spec otp_app_root?(String.t()) :: boolean
   def otp_app_root?(segment) do
-    root =
-      otp_app()
-      |> Atom.to_string()
-      |> Macro.camelize()
-
-    String.downcase(segment) == String.downcase(root)
+    String.downcase(segment) == String.downcase(conventional_otp_app_root())
   end
 
   @doc """
@@ -1493,6 +1517,12 @@ defmodule Hologram.Reflection do
       beam_path_str = to_string(beam_path)
       not File.exists?(beam_path_str, [:raw])
     end
+  end
+
+  defp conventional_otp_app_root do
+    otp_app()
+    |> Atom.to_string()
+    |> Macro.camelize()
   end
 
   # The function definitions from an Elixir debug info chunk, each {{name, arity}, kind, meta,
