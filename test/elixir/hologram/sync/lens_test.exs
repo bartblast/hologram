@@ -602,6 +602,8 @@ defmodule Hologram.Sync.LensTest do
 
   defp rename(from, to), do: trip_op(:rename_attribute, from: from, to: to)
 
+  defp rename_stop(to), do: trip_op(:rename_relationship, from: :stop, to: to)
+
   defp expression(term), do: %Value{term: term}
 
   defp name(name), do: expression({:name, [name]})
@@ -1195,6 +1197,57 @@ defmodule Hologram.Sync.LensTest do
       assert build(model, [modify_relationship(:stops, type: [@trip])]) == :unservable
     end
 
+    test "gives a to-one turned into a to-many its only link, as the tab's model defines it" do
+      model = trip_model([], [{:stop, @stop, [optional: true]}])
+      ops = [modify_relationship(:stop, type: [@stop]), rename_stop(:stops)]
+      lens = lens!(ops, model)
+
+      assert %{given: %{stop: given}, relationships: relationships} = lens.types[@trip]
+      assert relationships == %{stops: new_since()}
+      assert %{kind: :relationship, opts: [optional: true], required?: false, type: @stop} = given
+
+      assert related_paths(lens) == %{@trip => [{[:stops], @stop, []}]}
+
+      assert given_value(lens, :stop, %{stops: []}) == {:ok, nil}
+      assert given_value(lens, :stop, %{stops: [%{id: @id_1}]}) == {:ok, @id_1}
+
+      assert given_value(lens, :stop, %{stops: [%{id: @id_1}, %{id: "02y1zRviSAYGVwSyzxs4pw"}]}) ==
+               :none
+    end
+
+    test "gives a to-one turned into a to-many its op's value for several links only" do
+      model = trip_model([], [{:last, @stop, []}, {:stop, @stop, []}])
+      op = modify_relationship(:stop, old_clients_get: name(:last_id), type: [@stop])
+      lens = lens!([op], model)
+
+      several = [%{id: @id_1}, %{id: "02y1zRviSAYGVwSyzxs4px"}]
+
+      assert given_value(lens, :stop, %{last_id: "02y1zRviSAYGVwSyzxs4pw", stop: []}) ==
+               {:ok, nil}
+
+      assert given_value(lens, :stop, %{last_id: "02y1zRviSAYGVwSyzxs4pw", stop: [%{id: @id_1}]}) ==
+               {:ok, @id_1}
+
+      assert given_value(lens, :stop, %{last_id: "02y1zRviSAYGVwSyzxs4pw", stop: several}) ==
+               {:ok, "02y1zRviSAYGVwSyzxs4pw"}
+    end
+
+    test "gives nil for a to-one turned into a to-many deleted since as empty, when it may be nil" do
+      widen = modify_relationship(:stop, type: [@stop])
+      ops = [widen, delete_relationship(:stop, [])]
+
+      optional = lens!(ops, trip_model([], [{:stop, @stop, [optional: true]}]))
+
+      assert optional.types[@trip].given.stop.stand_in == {:constant, nil}
+      assert related_paths(optional) == %{}
+      refute withholds?(optional, @trip)
+
+      model = trip_model([], [{:stop, @stop, []}])
+
+      assert build(model, [widen, delete_relationship(:stop)]) == :unservable
+      assert build(model, ops) == :unservable
+    end
+
     test "a member given since turned server-only makes the chain unservable" do
       model = trip_model([{:rank, :integer, []}, {:title, :string, []}])
 
@@ -1373,6 +1426,31 @@ defmodule Hologram.Sync.LensTest do
   @place_city {:name, [:place, :city]}
   @place_region {:name, [:place, :region, :name]}
   @tag_count {:count, {:relationship, [:tags]}}
+
+  # The tab's trips had a :tag of the given options, turned into the to-many :tags with the given
+  # changes.
+  defp widened_tag!(opts, changes \\ []) do
+    tag = %{entity: RelatedTrip, line: 3, name: :tag}
+    tags = %{entity: RelatedTrip, name: :tags, op: :delete_relationship, opts: []}
+    add = Map.merge(tag, %{op: :add_relationship, opts: opts, type: RelatedTag})
+
+    widen =
+      Map.merge(tag, %{changes: [{:type, [RelatedTag]} | changes], op: :modify_relationship})
+
+    rename = %{entity: RelatedTrip, from: :tag, op: :rename_relationship, to: :tags}
+
+    entity_types = [Module14, RelatedPlace, RelatedRegion, RelatedTag, RelatedTrip]
+
+    model =
+      entity_types
+      |> Model.from_modules()
+      |> Model.fold_op(tags)
+      |> Model.fold_op(add)
+
+    [widen, rename]
+    |> lens!(model)
+    |> resolve(entity_types)
+  end
 
   # A lens giving the tab the given members of Module39, by their old names, and taking the current
   # ones they come from as new since, without the ops `build/2` would make it from.
@@ -2667,6 +2745,7 @@ defmodule Hologram.Sync.LensTest do
       assert reads_set?(:integer, @tag_count)
       assert reads_set?(@item_kind)
       assert reads_set?(:integer, {:count, {:relationship, [:parent, :tags]}})
+      assert reads_related_set?(widened_tag!([]), RelatedTrip)
     end
 
     test "is false for values read through to-ones" do
@@ -2733,6 +2812,22 @@ defmodule Hologram.Sync.LensTest do
         lens = giving!(given, relationships: [:member])
 
         assert hides_past_clauses?(lens, Module39) == expected
+      end
+    end
+
+    test "a type can for a to-one turned into a to-many, unless the tab takes all it gives" do
+      for {opts, changes, expected} <- [
+            {[optional: true], [], true},
+            {[optional: true], [old_clients_get: nil], false},
+            {[optional: true], [old_clients_get: @id_1], false},
+            {[], [], true},
+            {[], [old_clients_get: @id_1], true}
+          ] do
+        lens = widened_tag!(opts, changes)
+
+        assert hides_past_clauses?(lens, RelatedTrip) == expected
+        assert withholds?(lens, RelatedTrip) == expected
+        assert required_fields(lens, RelatedTrip) == []
       end
     end
 
@@ -3203,6 +3298,20 @@ defmodule Hologram.Sync.LensTest do
       replaced = replaced_fields(%{lens | types: Map.merge(lens.types, types)})
 
       assert Enum.sort(replaced) == [{RelatedRegion, :name}, {RelatedItem, :trip_id}]
+    end
+
+    test "tells a to-many that was a to-one by its own name, not a reference field" do
+      assert replaced_fields(widened_tag!([])) == [{RelatedTrip, :tags}]
+    end
+
+    test "tells a to-many new since that a given member is read from" do
+      lens = reading_lens!([{:tag_count, :integer, [], @tag_count}])
+      assert replaced_fields(lens) == []
+
+      entry = %{lens.types[RelatedTrip] | relationships: %{tags: new_since()}}
+      types = Map.put(lens.types, RelatedTrip, entry)
+
+      assert replaced_fields(%{lens | types: types}) == [{RelatedTrip, :tags}]
     end
 
     test "leaves out a field the tab is sent too" do

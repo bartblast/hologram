@@ -29,6 +29,8 @@ defmodule Hologram.Sync.Lens.TermTest do
 
     relationship :tasks, [Task], inverse: labels
 
+    derived :task_count, :integer, fn tasks -> count(tasks) end
+
     allow :read
   end
 
@@ -83,6 +85,7 @@ defmodule Hologram.Sync.Lens.TermTest do
     relationship :subtask, Subtask, inverse: task
 
     derived :heading, :string, fn title -> title <> "!" end
+    derived :label_count, :integer, fn labels -> count(labels) end
     derived :noted?, :boolean, fn notes -> notes != nil end
     derived :open?, :boolean, fn status -> status == :open end
     derived :project_title, :string, fn project -> project.title end
@@ -679,23 +682,20 @@ defmodule Hologram.Sync.Lens.TermTest do
     @project_id "02wLIRxqmq3AUo6vl2OW37"
 
     setup do
-      put_derived_definitions([Project, Task])
+      put_derived_definitions([Label, Project, Task])
     end
 
     # A lens of a tab whose tasks have the given attributes and a project.
     defp task_lens!(attributes, ops) do
-      entry = %{
-        attributes: attributes,
-        relationships: [{:project, Project, []}],
-        roles: [],
-        uniques: []
-      }
-
+      entry = task_entry(attributes, [{:project, Project, []}])
       model = put_in(Model.empty().entities[Task], entry)
       {:ok, lens} = Lens.build(model, ops)
 
       lens
     end
+
+    defp task_entry(attributes, relationships),
+      do: %{attributes: attributes, relationships: relationships, roles: [], uniques: []}
 
     # The tab has "none" where the current rows have nil.
     test "refuses a derived field computed from a field the tab has another value for" do
@@ -736,6 +736,26 @@ defmodule Hologram.Sync.Lens.TermTest do
       for query <- [filter(Task, project_title == "a"), sort(Project, open_count)] do
         assert to_old(lens, Stage.normalize(query)) == :error
         refute refused?(query, [])
+      end
+    end
+
+    test "refuses one following a to-many that was a to-one for the tab, from either side" do
+      op = %{
+        op: :modify_relationship,
+        entity: Task,
+        name: :labels,
+        line: 1,
+        changes: [type: [Label]]
+      }
+
+      model = put_in(Model.empty().entities[Task], task_entry([], [{:labels, Label, []}]))
+      {:ok, lens} = Lens.build(model, [op])
+
+      for query <- [filter(Task, label_count > 1), sort(Label, task_count)] do
+        term = Stage.normalize(query)
+
+        assert to_old(lens, term) == :error
+        assert to_old(task_lens!([], []), term) == {:ok, term}
       end
     end
 

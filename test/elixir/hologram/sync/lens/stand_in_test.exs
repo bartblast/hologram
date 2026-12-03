@@ -186,6 +186,31 @@ defmodule Hologram.Sync.Lens.StandInTest do
     |> option!(items_model())
   end
 
+  # Turns the trip's to-one owner into a to-many.
+  defp widen(opts \\ []),
+    do: op(:modify_relationship, name: :owner, changes: [{:type, [MyApp.User]} | opts])
+
+  defp owners_model do
+    relationships = [
+      {:creator, MyApp.User, []},
+      {:owner, MyApp.User, []},
+      {:reviewer, MyApp.User, optional: true}
+    ]
+
+    model([], relationships)
+  end
+
+  # What an old owner is given once it was turned into a to-many with the given options and the ops
+  # after that ran.
+  defp widened(opts \\ [], ops \\ []),
+    do: after_ops({:reference, :owner_id}, [widen(opts) | ops], owners_model())
+
+  defp widened!(opts \\ [], ops \\ []) do
+    {:ok, stand_in} = widened(opts, ops)
+
+    stand_in
+  end
+
   # A row as the recheck reads it, as far as a revision asks.
   defp row(revisions, fields), do: Map.put(fields, :__meta__, %{revisions: revisions})
 
@@ -535,6 +560,12 @@ defmodule Hologram.Sync.Lens.StandInTest do
              |> after_ops!([new], items_model())
              |> may_give_none?()
     end
+
+    test "is true for a to-one turned into a to-many with nothing to give for several links" do
+      assert may_give_none?(widened!())
+      refute may_give_none?(widened!(old_clients_get: name(:creator_id)))
+      refute may_give_none?(widened!(old_clients_get: @user_id))
+    end
   end
 
   describe "merge_reads/1" do
@@ -591,6 +622,10 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
         refute never_gives?({:term, {:name, [:place, :status], :string}, reads, %{}})
       end
+    end
+
+    test "is false for a to-one turned into a to-many, as a row may have one link" do
+      refute never_gives?(widened!())
     end
   end
 
@@ -690,6 +725,13 @@ defmodule Hologram.Sync.Lens.StandInTest do
       refute nilable?(count({:relationship, [:tags]}), related_model(), MyApp.Trip)
       assert nilable?(most_common_status(), related_model(), MyApp.Trip)
     end
+
+    test "is true for a to-one turned into a to-many, whatever stands in for several links" do
+      model = Model.fold_op(owners_model(), widen())
+
+      assert nilable?(widened!(), model, MyApp.Trip)
+      assert nilable?(widened!(old_clients_get: @user_id), model, MyApp.Trip)
+    end
   end
 
   describe "paths/1" do
@@ -755,6 +797,10 @@ defmodule Hologram.Sync.Lens.StandInTest do
                {[:spot, :region], MyApp.Region, [:name]}
              ]
     end
+
+    test "gives the links of a to-one turned into a to-many, with no field of their rows" do
+      assert paths(widened!()) == [{[:owner], MyApp.User, []}]
+    end
   end
 
   describe "reads/1" do
@@ -780,6 +826,10 @@ defmodule Hologram.Sync.Lens.StandInTest do
       assert reads({:labels, %{}, place}) == %{place: %{}}
       assert reads({:cast, :integer, :string, place}) == %{place: %{}}
       assert reads({:when_nil, place, tags}) == %{place: %{}, tags: %{}}
+    end
+
+    test "gives the links of a to-one turned into a to-many" do
+      assert reads(widened!()) == %{owner: %{}}
     end
   end
 
@@ -831,6 +881,19 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
       tag = row(%{name: 1}, %{name: "Sea"})
       assert revision(count({:relationship, [:tags]}), row(%{}, %{tags: [tag]})) == nil
+    end
+
+    test "is nil for a to-one turned into a to-many, whatever it gives" do
+      stand_in = widened!(old_clients_get: name(:creator_id))
+      users = [row(%{name: 5}, %{id: @user_id}), row(%{name: 6}, %{id: @trip_id})]
+
+      for count <- 0..2 do
+        owners = Enum.take(users, count)
+        trip = row(%{creator_id: 4}, %{creator_id: @user_id, owner: owners})
+
+        assert revision(stand_in, trip) == nil
+        assert revision({:when_nil, stand_in, {:field, :creator_id}}, trip) == 4
+      end
     end
   end
 
@@ -981,14 +1044,23 @@ defmodule Hologram.Sync.Lens.StandInTest do
                :unservable
     end
 
-    test "is unservable for a to-one pointing at another type, and for one turned to-many" do
+    test "is unservable for a to-one pointing at another type, or turned into a to-many of one" do
       model = model([], [{:owner, MyApp.User, []}])
 
-      for type <- [MyApp.Trip, [MyApp.User]] do
+      for type <- [MyApp.Trip, [MyApp.Trip]] do
         op = op(:modify_relationship, name: :owner, changes: [type: type])
 
         assert after_ops({:reference, :owner_id}, [op], model) == :unservable
       end
+    end
+
+    test "gives a to-one turned into a to-many its only link" do
+      links = {:related, {:to_many, :owner}, MyApp.User, %{}}
+
+      assert widened() == {:ok, {:one_link, links, :none}}
+
+      assert widened(old_clients_get: @user_id) ==
+               {:ok, {:one_link, links, {:constant, @user_id}}}
     end
 
     # A to-many has no reference field, so an attribute may have the name it would have.
@@ -1587,6 +1659,85 @@ defmodule Hologram.Sync.Lens.StandInTest do
     end
   end
 
+  describe "rewrite/4, a to-one turned into a to-many" do
+    test "follows the to-many's rename, and the rename of its type" do
+      ops = [
+        op(:rename_relationship, from: :owner, to: :owners),
+        %{op: :rename_entity, from: MyApp.User, to: MyApp.Member}
+      ]
+
+      stand_in = widened!([], ops)
+
+      assert paths(stand_in) == [{[:owners], MyApp.Member, []}]
+      assert value(stand_in, %{owners: [%{id: @user_id}]}) == {:ok, @user_id}
+    end
+
+    test "gives nil for every row once the to-many is deleted as empty, renamed or not" do
+      delete = fn name -> op(:delete_relationship, name: name, opts: [old_clients_get: []]) end
+      rename = op(:rename_relationship, from: :owner, to: :owners)
+
+      for ops <- [[delete.(:owner)], [rename, delete.(:owners)]],
+          opts <- [[], [old_clients_get: name(:creator_id)]] do
+        assert widened(opts, ops) == {:ok, {:constant, nil}}
+      end
+    end
+
+    test "is unservable once the to-many is deleted with nothing in its place" do
+      assert widened([], [op(:delete_relationship, name: :owner)]) == :unservable
+    end
+
+    test "is unservable once the to-many leads to another type or a single row" do
+      for type <- [[MyApp.Trip], MyApp.User] do
+        op = op(:modify_relationship, name: :owner, changes: [type: type])
+
+        assert widened([], [op]) == :unservable
+      end
+    end
+
+    test "is left alone as another relationship is deleted or takes the name it had" do
+      rename = op(:rename_relationship, from: :owner, to: :owners)
+
+      add = op(:add_relationship, name: :owner, type: [MyApp.User], opts: [])
+      delete = op(:delete_relationship, name: :owner, opts: [old_clients_get: []])
+
+      assert widened([], [rename, add, delete]) == widened([], [rename])
+    end
+
+    test "follows what stands in for several links" do
+      option = [old_clients_get: name(:creator_id)]
+      rename = op(:rename_relationship, from: :creator, to: :author)
+      delete = op(:delete_relationship, name: :author)
+      replace = Map.put(delete, :opts, old_clients_get: @user_id)
+      several = %{author_id: @trip_id, owner: [%{id: "a"}, %{id: "b"}]}
+
+      assert value(widened!(option, [rename]), several) == {:ok, @trip_id}
+      assert value(widened!(option, [rename, replace]), several) == {:ok, @user_id}
+      assert widened(option, [rename, delete]) == :unservable
+    end
+
+    test "gives the link where another deleted to-one was given the widened one" do
+      delete = op(:delete_relationship, name: :creator, opts: [old_clients_get: name(:owner_id)])
+      stand_in = after_ops!({:reference, :creator_id}, [delete, widen()], owners_model())
+
+      assert value(stand_in, %{owner: [%{id: @user_id}]}) == {:ok, @user_id}
+      assert value(stand_in, %{owner: []}) == {:ok, nil}
+      assert value(stand_in, %{owner: [%{id: @user_id}, %{id: @trip_id}]}) == :none
+    end
+
+    test "gives its value for nil to a to-one turned optional before it's widened" do
+      optional =
+        op(:modify_relationship,
+          name: :owner,
+          changes: [optional: true, old_clients_get: name(:creator_id)]
+        )
+
+      stand_in = after_ops!({:reference, :owner_id}, [optional, widen()], owners_model())
+
+      assert value(stand_in, %{creator_id: @trip_id, owner: []}) == {:ok, @trip_id}
+      assert value(stand_in, %{creator_id: @trip_id, owner: [%{id: @user_id}]}) == {:ok, @user_id}
+    end
+  end
+
   describe "value/2" do
     defp cast_back_value(value, from_type, to_type),
       do: value({:cast, from_type, to_type, {:field, :it}}, %{it: value})
@@ -1836,6 +1987,31 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
     test "gives nil for the most common value of no rows" do
       assert value(most_common_status(), %{{MyApp.Item, :trip} => []}) == {:ok, nil}
+    end
+
+    test "gives the only link of a to-one turned into a to-many, and nil with none" do
+      for opts <- [[], [old_clients_get: name(:creator_id)]] do
+        stand_in = widened!(opts)
+
+        assert value(stand_in, %{creator_id: @trip_id, owner: [%{id: @user_id}]}) ==
+                 {:ok, @user_id}
+
+        assert value(stand_in, %{creator_id: @trip_id, owner: []}) == {:ok, nil}
+      end
+    end
+
+    test "gives what stands in for several links, and nothing without it" do
+      row = %{creator_id: @trip_id, owner: [%{id: @user_id}, %{id: @trip_id}], reviewer_id: nil}
+
+      assert value(widened!(), row) == :none
+      assert value(widened!(old_clients_get: name(:creator_id)), row) == {:ok, @trip_id}
+      assert value(widened!(old_clients_get: @user_id), row) == {:ok, @user_id}
+      assert value(widened!(old_clients_get: name(:reviewer_id)), row) == {:ok, nil}
+    end
+
+    test "gives nothing for a row read without its links" do
+      assert value(widened!(), %{owner: %NotIncluded{}}) == :none
+      assert value(widened!(), %{}) == :none
     end
 
     test "casts nil to nil" do

@@ -759,6 +759,7 @@ defmodule Hologram.Entity.DerivedTest do
                {ReadBoard, :name},
                {ReadCard, :board_id},
                {ReadCard, :id},
+               {ReadCard, :tags},
                {ReadTag, :name}
              ]
     end
@@ -815,7 +816,11 @@ defmodule Hologram.Entity.DerivedTest do
     test "returns the reference field an included relationship is read from" do
       reads = stored_reads(IncludeCard, :linked_cards)
 
-      assert Enum.sort(reads) == [{IncludeCard, :board_id}, {IncludeCard, :id}]
+      assert Enum.sort(reads) == [
+               {IncludeCard, :board_id},
+               {IncludeCard, :id},
+               {IncludeCard, :links}
+             ]
     end
 
     # A build refuses them, so only their definitions are put.
@@ -848,11 +853,36 @@ defmodule Hologram.Entity.DerivedTest do
 
       reads = stored_reads(CircleBoard, :full_cards)
 
-      assert Enum.sort(reads) == [{CircleBoard, :id}, {CircleCard, :id}, {CircleCard, :title}]
+      assert Enum.sort(reads) == [
+               {CircleBoard, :cards},
+               {CircleBoard, :id},
+               {CircleCard, :boards},
+               {CircleCard, :id},
+               {CircleCard, :title}
+             ]
     end
 
-    test "returns no field for a count of a whole to-many" do
-      assert stored_reads(ReadBoard, :label_count) == []
+    test "returns a to-many by its own name, from either side" do
+      defmodule LinkCard do
+        use Hologram.Entity
+
+        relationship :labels, [Hologram.Entity.DerivedTest.LinkLabel]
+
+        derived :label_count, :integer, fn labels -> count(labels) end
+      end
+
+      defmodule LinkLabel do
+        use Hologram.Entity
+
+        relationship :cards, [LinkCard], inverse: labels
+
+        derived :card_count, :integer, fn cards -> count(cards) end
+      end
+
+      put_derived_definitions([LinkCard, LinkLabel])
+
+      assert stored_reads(LinkCard, :label_count) == [{LinkCard, :labels}]
+      assert stored_reads(LinkLabel, :card_count) == [{LinkCard, :labels}]
     end
   end
 end

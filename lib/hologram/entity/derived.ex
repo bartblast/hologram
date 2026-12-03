@@ -361,9 +361,10 @@ defmodule Hologram.Entity.Derived do
   @doc """
   Returns the fields the given derived field of the given entity type is computed from, each as
   `{entity type, name}` once: what its definition, as the build resolved it, compares, sorts by or
-  passes on, and the reference fields the to-ones and inverses it follows are read from. Every derived
-  field it reads or includes is read through its own definition. They are attributes and reference
-  fields, of the row and of the rows its definition leads to.
+  passes on, and what the relationships and inverses it follows are read from - the reference field of
+  a to-one, and a to-many by its own name. Every derived field it reads or includes is read through its
+  own definition. They are attributes, reference fields and to-manys, of the row and of the rows its
+  definition leads to.
 
   What its queries include counts, as what the derived fields it includes do in turn. The includes of
   one it only reads don't: its rows come without them.
@@ -646,7 +647,7 @@ defmodule Hologram.Entity.Derived do
   end
 
   # What following the given path from a row of the given type reads (see `direct_reads/1`). A to-one
-  # is read from its reference field, and so is an inverse of one. A to-many is read from none.
+  # is read from its reference field, a to-many by its own name, and an inverse as what it reverses.
   defp path_reads(_entity_type, []), do: []
 
   defp path_reads(entity_type, [name | later_names]) do
@@ -749,7 +750,7 @@ defmodule Hologram.Entity.Derived do
 
   defp relationship_reads(entity_type, name) do
     case List.keyfind(entity_type.__relationships__(), name, 0) do
-      {_name, [_target], _opts} -> []
+      {_name, [_target], _opts} -> [{:stored, {entity_type, name}}]
       _to_one -> [{:stored, {entity_type, String.to_existing_atom("#{name}_id")}}]
     end
   end

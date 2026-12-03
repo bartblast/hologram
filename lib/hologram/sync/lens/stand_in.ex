@@ -44,14 +44,20 @@ defmodule Hologram.Sync.Lens.StandIn do
   #     they were spelled at the op: each field as a stand-in of its own, and what it reads of
   #     related rows as `{:related, link, entity_type, reads}`. The link and the entity type of the
   #     related rows are the current ones, and the reads hold what is read of each of those rows.
+  #   * `{:one_link, related, several}` - the id of the only row a to-many leads to, for the to-one it
+  #     was turned from: nil with no row, and with several what the other stand-in gives. The rows are
+  #     the ones the user may read, so a current tab of theirs has the same links.
   #   * `{:constant, value}` - the value
+  #   * `:none` - no value for any row
   @type t ::
           leaf
           | {:labels, %{atom => Lens.old(atom)}, t}
           | {:cast, atom, atom, t}
           | {:when_nil, t, t}
           | {:term, Resolver.resolved(), reads, origin}
+          | {:one_link, related, t}
           | {:constant, any}
+          | :none
 
   @type leaf :: {:field, atom} | {:reference, atom}
 
@@ -156,12 +162,14 @@ defmodule Hologram.Sync.Lens.StandIn do
 
   def labels({:related, _link, _type, reads}), do: reads_labels(reads)
 
+  def labels({:one_link, _related, several}), do: labels(several)
+
   def labels(_leaf_or_constant), do: []
 
   @doc """
   Returns true if the given stand-in may have no value to give for a row of the model it was last
-  rewritten for: an enum value new since, one that doesn't cast back, a fn, which can raise, or a
-  to-one's related row, which the user may not read.
+  rewritten for: an enum value new since, one that doesn't cast back, a fn, which can raise, a
+  to-one's related row, which the user may not read, or several links where the tab has one.
   """
   @spec may_give_none?(t | related) :: boolean
   def may_give_none?({kind, _name}) when kind in [:field, :reference], do: false
@@ -195,7 +203,11 @@ defmodule Hologram.Sync.Lens.StandIn do
   # A row the user may not read is only left out of a set.
   def may_give_none?({:related, _link, _type, reads}), do: any_may_give_none?(reads)
 
+  def may_give_none?({:one_link, _related, several}), do: may_give_none?(several)
+
   def may_give_none?({:constant, _value}), do: false
+
+  def may_give_none?(:none), do: true
 
   @doc """
   Returns the given trees of related data, each as `reads/1` gives it, as one.
@@ -247,6 +259,9 @@ defmodule Hologram.Sync.Lens.StandIn do
   def nilable?({:term, resolved, reads, _origin}, model, entity_type) do
     nilable_term?(resolved, &nilable_path?(&1, reads, model, entity_type))
   end
+
+  # Nothing requires a to-many to lead to a row.
+  def nilable?({:one_link, _related, _several}, _model, _entity_type), do: true
 
   def nilable?({:constant, value}, _model, _entity_type), do: is_nil(value)
 
@@ -304,6 +319,9 @@ defmodule Hologram.Sync.Lens.StandIn do
   has one or it reads none. The fields are those of the given row and of the related rows it holds,
   the references they are found by included. Takes the row as `value/2` does, each row a struct with
   its revisions.
+
+  The link of a to-many that was a to-one has no revision, and neither has what stands in for
+  several. What a tab writes there becomes links, which no revision judges.
   """
   @spec revision(t, map) :: pos_integer | nil
   def revision(stand_in, row) do
@@ -327,10 +345,12 @@ defmodule Hologram.Sync.Lens.StandIn do
   # The links go first, so that what the op puts in a field's place, spelled as of the op, isn't
   # rewritten.
   def rewrite(stand_in, op, entity_type, {model, _next_model} = models) do
-    if breaks_link?(stand_in, op, entity_type, models) do
+    linked = drop_links(stand_in, op, entity_type)
+
+    if breaks_link?(linked, op, entity_type, models) do
       :unservable
     else
-      relinked = rename_links(stand_in, op, entity_type)
+      relinked = rename_links(linked, op, entity_type)
       leaf = changed_leaf(op, model)
 
       if leaf != nil and reads_leaf?(relinked, entity_type, {op.entity, leaf}),
@@ -382,7 +402,19 @@ defmodule Hologram.Sync.Lens.StandIn do
     end
   end
 
+  # A row read for something else has its relationships, but holds no related rows.
+  def value({:one_link, {:related, link, _type, _reads}, several}, row) do
+    case Map.get(row, row_key(link)) do
+      [] -> {:ok, nil}
+      [%{id: id}] -> {:ok, id}
+      [_row | _others] -> value(several, row)
+      _not_loaded -> :none
+    end
+  end
+
   def value({:constant, value}, _row), do: {:ok, value}
+
+  def value(:none, _row), do: :none
 
   defp any_may_give_none?(reads),
     do: Enum.any?(reads, fn {_key, read} -> may_give_none?(read) end)
@@ -478,7 +510,18 @@ defmodule Hologram.Sync.Lens.StandIn do
     end
   end
 
-  # A to-one pointing at another entity type holds nothing an old tab could take.
+  # With no option, a row with several links has no value.
+  defp change_type(:relationship, {type, [type]}, op, models) do
+    several =
+      case from_option(op, models) do
+        {:ok, stand_in} -> stand_in
+        :unservable -> :none
+      end
+
+    {:replace, {:one_link, {:related, {:to_many, op.name}, type, %{}}, several}}
+  end
+
+  # A relationship pointing at another entity type holds nothing an old tab could take.
   defp change_type(:relationship, _types, _op, _models), do: :unservable
 
   defp change_type(:attribute, {type, next_type}, op, models) do
@@ -529,6 +572,27 @@ defmodule Hologram.Sync.Lens.StandIn do
   defp changes_link?(_op, _member, _models), do: false
 
   defp deep_merge(_key, left, right), do: Map.merge(left, right, &deep_merge/3)
+
+  # A deleted to-many that old clients get as empty leaves no link to give.
+  defp drop_links(stand_in, %{op: :delete_relationship} = op, entity_type) do
+    if Value.fetch_old_clients_get(op) == {:ok, []},
+      do: drop_links_to(stand_in, {op.entity, op.name}, entity_type),
+      else: stand_in
+  end
+
+  defp drop_links(stand_in, _op, _entity_type), do: stand_in
+
+  defp drop_links_to({:related, link, type, reads}, member, _entity_type),
+    do: {:related, link, type, map_reads(reads, &drop_links_to(&1, member, type))}
+
+  defp drop_links_to({:one_link, {:related, link, _type, _reads}, _several} = node, member, type) do
+    if link_member(link, type) == member,
+      do: {:constant, nil},
+      else: map_inner(node, &drop_links_to(&1, member, type))
+  end
+
+  defp drop_links_to(stand_in, member, entity_type),
+    do: map_inner(stand_in, &drop_links_to(&1, member, entity_type))
 
   defp evaluate(resolved, values, origin) do
     value = Evaluator.evaluate(resolved, values)
@@ -609,7 +673,11 @@ defmodule Hologram.Sync.Lens.StandIn do
 
   defp leaves({:related, _link, _type, _reads}), do: []
 
+  defp leaves({:one_link, _related, several}), do: leaves(several)
+
   defp leaves({:constant, _value}), do: []
+
+  defp leaves(:none), do: []
 
   # The entity type the link's relationship is declared on and its name, for a link of a row of the
   # given type.
@@ -624,24 +692,28 @@ defmodule Hologram.Sync.Lens.StandIn do
 
   defp link_revisions(_link, _row), do: []
 
+  # The given node with what the given function gives for each node right inside it.
+  defp map_inner({:labels, labels, inner}, fun), do: {:labels, labels, fun.(inner)}
+
+  defp map_inner({:cast, from_type, to_type, inner}, fun),
+    do: {:cast, from_type, to_type, fun.(inner)}
+
+  defp map_inner({:when_nil, inner, other}, fun), do: {:when_nil, fun.(inner), fun.(other)}
+
+  defp map_inner({:term, resolved, reads, origin}, fun),
+    do: {:term, resolved, map_reads(reads, fun), origin}
+
+  defp map_inner({:one_link, related, several}, fun),
+    do: {:one_link, fun.(related), fun.(several)}
+
+  defp map_inner(leaf_or_constant, _fun), do: leaf_or_constant
+
   defp map_reads(reads, fun), do: Map.new(reads, fn {key, read} -> {key, fun.(read)} end)
 
   # The given node with what the given function gives for each related node of the row itself.
   defp map_related({:related, _link, _type, _reads} = related, fun), do: fun.(related)
 
-  defp map_related({:labels, labels, inner}, fun), do: {:labels, labels, map_related(inner, fun)}
-
-  defp map_related({:cast, from_type, to_type, inner}, fun),
-    do: {:cast, from_type, to_type, map_related(inner, fun)}
-
-  defp map_related({:when_nil, inner, other}, fun),
-    do: {:when_nil, map_related(inner, fun), map_related(other, fun)}
-
-  defp map_related({:term, resolved, reads, origin}, fun) do
-    {:term, resolved, map_reads(reads, &map_related(&1, fun)), origin}
-  end
-
-  defp map_related(leaf_or_constant, _fun), do: leaf_or_constant
+  defp map_related(stand_in, fun), do: map_inner(stand_in, &map_related(&1, fun))
 
   defp member_leaf(:attribute, name), do: {:field, name}
 
@@ -659,7 +731,8 @@ defmodule Hologram.Sync.Lens.StandIn do
     for {_key, read} <- reads, not match?({:related, _link, _type, _reads}, read), do: read
   end
 
-  defp needed(_leaf_or_constant), do: []
+  # What stands in for several links isn't needed, since a row may have fewer.
+  defp needed(_one_link_leaf_or_constant), do: []
 
   # Whether the given path can give nil: what it ends in, or a reference on the way.
   defp nilable_path?([name], reads, model, entity_type),
@@ -728,26 +801,11 @@ defmodule Hologram.Sync.Lens.StandIn do
 
   defp put_change(leaf, leaf, {:retype, next_type, type}), do: {:cast, next_type, type, leaf}
 
-  defp put_change({kind, _name} = leaf, _changed_leaf, _change)
-       when kind in [:field, :reference],
-       do: leaf
-
-  defp put_change({:labels, labels, inner}, leaf, change),
-    do: {:labels, labels, put_change(inner, leaf, change)}
-
-  defp put_change({:cast, from_type, to_type, inner}, leaf, change),
-    do: {:cast, from_type, to_type, put_change(inner, leaf, change)}
-
-  defp put_change({:when_nil, inner, other}, leaf, change),
-    do: {:when_nil, put_change(inner, leaf, change), put_change(other, leaf, change)}
-
-  defp put_change({:term, resolved, reads, origin}, leaf, change),
-    do: {:term, resolved, map_reads(reads, &put_change(&1, leaf, change)), origin}
-
   # The related rows' own fields are changed by `put_changes/4`.
   defp put_change({:related, _link, _type, _reads} = related, _leaf, _change), do: related
 
-  defp put_change({:constant, _value} = constant, _leaf, _change), do: constant
+  defp put_change(stand_in, leaf, change),
+    do: map_inner(stand_in, &put_change(&1, leaf, change))
 
   # The related rows go first, so that what is put in place of a field of the row itself isn't
   # changed again.
@@ -877,6 +935,8 @@ defmodule Hologram.Sync.Lens.StandIn do
   defp related({:term, _resolved, reads, _origin}),
     do: Enum.flat_map(reads, fn {_key, read} -> related(read) end)
 
+  defp related({:one_link, related, several}), do: [related | related(several)]
+
   defp related(_leaf_or_constant), do: []
 
   defp related_revisions({:related, link, _type, reads}, row) do
@@ -951,12 +1011,14 @@ defmodule Hologram.Sync.Lens.StandIn do
   end
 
   defp revisions(read, row) do
+    revised = without_links(read)
+
     related =
-      read
+      revised
       |> related()
       |> Enum.flat_map(&related_revisions(&1, row))
 
-    field_revisions(row, fields(read)) ++ related
+    field_revisions(row, fields(revised)) ++ related
   end
 
   defp rewrite_leaf(_stand_in, _entity_type, _changed, :unservable), do: :unservable
@@ -1041,4 +1103,11 @@ defmodule Hologram.Sync.Lens.StandIn do
 
     :ok
   end
+
+  # The given node with nothing read for a link, which has no revision.
+  defp without_links({:one_link, _related, _several}), do: :none
+
+  defp without_links({:related, _link, _type, _reads} = related), do: related
+
+  defp without_links(stand_in), do: map_inner(stand_in, &without_links/1)
 end

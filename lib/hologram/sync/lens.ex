@@ -13,11 +13,13 @@ defmodule Hologram.Sync.Lens do
   # is told to drop. An attribute of another type is cast back, or goes out as what its op says. A
   # member turned optional goes out as it is, with what its op says in place of nil, or without the
   # rows holding nil when it says nothing. An enum value added since goes out as the older one its op
-  # says old clients get, or keeps the rows holding it from the tab when it says nothing. A change of
-  # something added since needs nothing, since the tab never had it. Anything else a tab's code could
-  # miss - a deleted role, a type with no cast back, an attribute turned server-only, a relationship to
-  # another entity type, values moved to another one by a create backfill of a relationship added
-  # since - makes the chain unservable, and the tab is told to reload as before.
+  # says old clients get, or keeps the rows holding it from the tab when it says nothing. A to-one
+  # turned into a to-many goes out as the only row it leads to, and a row leading to several as its op
+  # says, or not at all when it says nothing. A change of something added since needs nothing, since
+  # the tab never had it. Anything else a tab's code could miss - a deleted role, a type with no cast
+  # back, an attribute turned server-only, a relationship to another entity type, values moved to
+  # another one by a create backfill of a relationship added since - makes the chain unservable, and
+  # the tab is told to reload as before.
   #
   # The state is keyed by the names the model has at each step of the walk, and maps each to its
   # name at the tab's point, or a marker saying it is new since (see `new_since/0`). A name the
@@ -135,7 +137,8 @@ defmodule Hologram.Sync.Lens do
   # model requires, and can hold nil now. It's worked out at the end of the walk.
   #
   # `reshaped` holds the current fields that are new since because of a change of their own member,
-  # which is given to the tab as it was. What it's given needn't be computed from them.
+  # which is given to the tab as it was. What it's given needn't be computed from them. A to-one turned
+  # into a to-many needs no entry here, since the tab is always given a value read from the to-many.
   @type type_entry :: %{
           attributes: %{atom => old(atom)},
           enums: %{atom => %{atom => old(atom)}},
@@ -679,7 +682,8 @@ defmodule Hologram.Sync.Lens do
   Returns whether the tab can be kept from some row of the given entity type for a reason only the
   values computed from the row tell, so no clause of a query can leave it out (see
   `Hologram.Sync.Lens.Term.withhold/2`): a value that doesn't cast back, an `old_clients_get:` with no
-  value for the row, or one giving nil for a member the tab's model requires.
+  value for the row, one giving nil for a member the tab's model requires, or a to-many that was a
+  to-one leading to several rows, or to none when the tab's model requires it.
   """
   @spec hides_past_clauses?(t, module) :: boolean
   # A grant is kept from the tab only for the entity type or the role it names.
@@ -861,10 +865,10 @@ defmodule Hologram.Sync.Lens do
   end
 
   @doc """
-  Returns the attributes and reference fields new since that the tab has other values for, each with
-  its entity type: the field of a member given to the tab as it was before a change, and any other a
-  given member is computed from, of the row itself or of a related one. One the tab is sent too
-  isn't among them, whatever is computed from it.
+  Returns the attributes, reference fields and to-manys new since that the tab has other values for,
+  each with its entity type: the field of a member given to the tab as it was before a change, and any
+  other a given member is computed from, of the row itself or of a related one. One the tab is sent
+  too isn't among them, whatever is computed from it.
   """
   @spec replaced_fields(t) :: list({module, atom})
   def replaced_fields(lens) do
@@ -1680,11 +1684,12 @@ defmodule Hologram.Sync.Lens do
     %{@untouched_entry | old: entity_type}
   end
 
-  # Whether the tab has no such attribute or reference field, or no such type at all.
+  # Whether the tab has no such attribute, reference field or to-many, or no such type at all.
   defp new_field?(lens, entity_type, field) do
     entry = type_entry(lens, entity_type)
 
-    entry.old == @new or field in new_fields(entry)
+    entry.old == @new or Map.get(entry.relationships, field) == @new or
+      field in new_fields(entry)
   end
 
   # The attributes and reference fields new since.
@@ -1741,15 +1746,17 @@ defmodule Hologram.Sync.Lens do
   end
 
   # What a path of a stand-in reads of related rows (see `Hologram.Sync.Lens.StandIn.paths/1`), each
-  # field with its entity type: the fields it names, and the reference its last step is taken by.
+  # field with its entity type: the fields it names, and what its last step is taken by.
   # The steps before it have paths of their own.
   defp path_fields(entity_type, {chain, type, names}) do
     {hops, [step]} = Enum.split(chain, -1)
 
-    entity_type
-    |> Entity.path_target(hops)
-    |> step_fields(step)
-    |> Enum.concat(Enum.map(names, &{type, &1}))
+    step_field =
+      entity_type
+      |> Entity.path_target(hops)
+      |> step_field(step)
+
+    [step_field | Enum.map(names, &{type, &1})]
   end
 
   defp reads_any?(given, data) do
@@ -1769,20 +1776,21 @@ defmodule Hologram.Sync.Lens do
     |> Enum.sort()
   end
 
-  # The reference field a step to related rows is taken by, with its entity type. The pairs of a
-  # to-many are in none.
-  defp step_fields(_entity_type, {type, name}), do: [{type, reference_key(name)}]
+  # What a step to related rows is taken by, with its entity type: a reference field, or a to-many.
+  defp step_field(_entity_type, {type, name}), do: {type, reference_key(name)}
 
-  defp step_fields(entity_type, name) do
+  defp step_field(entity_type, name) do
     case Entity.inverse_relationship(entity_type, name) do
       %{reference?: true, forward: forward, target: target} ->
-        [{target, reference_key(forward)}]
+        {target, reference_key(forward)}
+
+      %{forward: forward, target: target} ->
+        {target, forward}
 
       nil ->
-        if set_step?(entity_type, name), do: [], else: [{entity_type, reference_key(name)}]
-
-      _to_many_inverse ->
-        []
+        if set_step?(entity_type, name),
+          do: {entity_type, name},
+          else: {entity_type, reference_key(name)}
     end
   end
 
@@ -1809,7 +1817,8 @@ defmodule Hologram.Sync.Lens do
     leaf = member_leaf(kind, op.name)
     unchanged = put_op_labels(leaf, lens, op)
 
-    # A to-many has no field a stand-in could read. Turned optional, its set goes out as it is.
+    # A to-many has no field a stand-in could read, and leads to other rows with another type. Turned
+    # optional, its set goes out as it is.
     result =
       cond do
         not is_list(type) -> StandIn.rewrite(unchanged, op, op.entity, models)
@@ -1831,7 +1840,7 @@ defmodule Hologram.Sync.Lens do
         |> drop_retyped_enum(op)
         |> put_member(op.entity, kind, op.name, @new)
         |> put_given_member(op.entity, kind, member, stand_in)
-        |> update_type(op.entity, &%{&1 | reshaped: [leaf | &1.reshaped]})
+        |> put_reshaped(op, leaf)
     end
   end
 
@@ -1972,6 +1981,13 @@ defmodule Hologram.Sync.Lens do
         fields -> update_type(acc, entity_type, &%{&1 | required: fields})
       end
     end)
+  end
+
+  # A to-many has no field of its own to note.
+  defp put_reshaped(lens, op, leaf) do
+    if is_list(op.changes[:type]),
+      do: lens,
+      else: update_type(lens, op.entity, &%{&1 | reshaped: [leaf | &1.reshaped]})
   end
 
   defp put_type(lens, entity_type, entry) do

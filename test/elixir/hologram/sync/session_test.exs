@@ -6319,6 +6319,36 @@ defmodule Hologram.Sync.SessionTest do
       %{Lens.resolve(lens, types) | model_hash: Model.hash()}
     end
 
+    # A client whose trips had a :tag, turned since into the to-many :tags.
+    defp widened_lens(opts) do
+      types = [Module14, PlaceMember, RelatedPlace, RelatedRegion, RelatedTag, RelatedTrip]
+      op = %{entity: RelatedTrip, line: 3}
+      delete = Map.merge(op, %{name: :tags, op: :delete_relationship, opts: []})
+
+      add =
+        Map.merge(op, %{name: :tag, op: :add_relationship, opts: opts, type: RelatedTag})
+
+      widen =
+        Map.merge(op, %{changes: [type: [RelatedTag]], name: :tag, op: :modify_relationship})
+
+      rename = Map.merge(op, %{from: :tag, op: :rename_relationship, to: :tags})
+
+      model =
+        types
+        |> Model.from_modules()
+        |> Model.fold_op(delete)
+        |> Model.fold_op(add)
+
+      {:ok, lens} = Lens.build(model, [widen, rename])
+
+      %{Lens.resolve(lens, types) | model_hash: Model.hash()}
+    end
+
+    defp remove_tag(trip, tag) do
+      :ok = EntityOperations.delete_relationship(RelatedTrip, trip.id, :tags, tag.id)
+      pair_effect(:del_relationship, trip, tag)
+    end
+
     defp create_related(entity_type, fields) do
       fields
       |> entity_type.new()
@@ -6526,6 +6556,104 @@ defmodule Hologram.Sync.SessionTest do
 
       assert [%{data: %{tag_count: 1}, op: :patch_entity}] =
                deltas_for(session, [pair_effect(:del_relationship, trip, tag)])
+    end
+
+    test "fills with the only link of a to-one turned into a to-many the user may read" do
+      {trip, _place} = create_trip()
+      tag = add_tag(trip)
+      add_tag(trip, %{open: false})
+
+      {crowded_trip, _place} = create_trip()
+      for _index <- 1..2, do: add_tag(crowded_trip)
+
+      {bare_trip, _place} = create_trip()
+
+      start_reading_session!([], lens: widened_lens(optional: true))
+
+      deltas = await_fill()
+
+      assert Enum.sort(
+               for %{data: data, id: id, op: :put_entity} <- deltas, do: {id, data.tag_id}
+             ) ==
+               Enum.sort([{trip.id, tag.id}, {bare_trip.id, nil}])
+
+      assert length(deltas) == 2
+    end
+
+    test "drops a row as a to-one turned into a to-many gets a second link, until it goes" do
+      {trip, _place} = create_trip()
+      tag = add_tag(trip)
+      tag_id = tag.id
+      id = trip.id
+
+      session = start_reading_session!([], lens: widened_lens([]))
+      assert [%{data: %{tag_id: ^tag_id}, id: ^id, op: :put_entity}] = await_fill()
+
+      other_tag = add_tag(trip)
+      added = pair_effect(:add_relationship, trip, other_tag)
+      assert [%{id: ^id, op: :unsync_entity}] = deltas_for(session, [added])
+
+      assert [%{data: %{tag_id: ^tag_id}, id: ^id, op: :put_entity}] =
+               deltas_for(session, [remove_tag(trip, other_tag)])
+
+      # The tab's model requires the to-one.
+      assert [%{id: ^id, op: :unsync_entity}] = deltas_for(session, [remove_tag(trip, tag)])
+    end
+
+    test "keeps a row as a to-one turned into a to-many gets a link the user may not read" do
+      {trip, _place} = create_trip()
+      tag_id = add_tag(trip).id
+      id = trip.id
+
+      session = start_reading_session!([], lens: widened_lens([]))
+      await_fill()
+
+      hidden_tag = add_tag(trip, %{open: false})
+      added = pair_effect(:add_relationship, trip, hidden_tag)
+
+      deltas = deltas_for(session, [added])
+
+      refute Enum.any?(deltas, &(&1.op == :unsync_entity))
+      assert Enum.all?(deltas, &match?(%{data: %{tag_id: ^tag_id}, id: ^id}, &1))
+
+      assert [%{id: ^id, op: :unsync_entity}] =
+               deltas_for(session, [update_related(hidden_tag, open: true)])
+    end
+
+    test "judges a row again as a linked one of a to-one turned into a to-many turns unreadable" do
+      {trip, _place} = create_trip()
+      tag = add_tag(trip)
+      tag_id = tag.id
+      other_tag = add_tag(trip)
+      id = trip.id
+
+      session = start_reading_session!([], lens: widened_lens([]))
+      assert await_fill() == []
+
+      assert [%{data: %{tag_id: ^tag_id}, id: ^id, op: :put_entity}] =
+               deltas_for(session, [update_related(other_tag, open: false)])
+
+      # The tab's model requires the to-one.
+      assert [%{id: ^id, op: :unsync_entity}] =
+               deltas_for(session, [update_related(tag, open: false)])
+    end
+
+    test "patches a row with the link an old client moved its to-one to" do
+      {trip, _place} = create_trip()
+      tag = add_tag(trip)
+      id = trip.id
+
+      session = start_reading_session!([], lens: widened_lens([]))
+      await_fill()
+
+      # What its write of the reference is turned into.
+      removed = remove_tag(trip, tag)
+      other_tag = add_tag(trip)
+      added = pair_effect(:add_relationship, trip, other_tag)
+
+      assert [%{data: data, id: ^id, op: :patch_entity}] = deltas_for(session, [removed, added])
+      assert data.tag_id == other_tag.id
+      refute is_map_key(data[:"$revisions"], :tag_id)
     end
 
     test "patches a row as the row two references away changes" do

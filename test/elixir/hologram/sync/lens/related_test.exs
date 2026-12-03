@@ -97,6 +97,43 @@ defmodule Hologram.Sync.Lens.RelatedTest do
     %{member | stand_in: stand_in}
   end
 
+  # A :tag the tab's trips had, turned since into the to-many :tags.
+  defp widened_lens(opts, option \\ []) do
+    model = Model.from_modules(@entity_types)
+    tags = %{entity: Module1, name: :tags, op: :delete_relationship, opts: []}
+    tag = %{entity: Module1, name: :tag, op: :add_relationship, opts: opts, type: Module3}
+    changes = [{:type, [Module3]} | option]
+
+    widen = %{
+      changes: changes,
+      entity: Module1,
+      line: 3,
+      name: :tag,
+      op: :modify_relationship
+    }
+
+    rename = %{entity: Module1, from: :tag, op: :rename_relationship, to: :tags}
+
+    old_model = Enum.reduce([tags, tag], model, &Model.fold_op(&2, &1))
+    {:ok, lens} = Lens.build(old_model, [widen, rename])
+
+    %{Lens.resolve(lens, @entity_types) | model_hash: Model.hash()}
+  end
+
+  defp create_tagged(tag_opens, values \\ %{}) do
+    trip = create(Module1, values)
+
+    tags =
+      for open <- tag_opens do
+        tag = create(Module3, %{open: open})
+        add_relationship(Module1, trip.id, :tags, tag.id)
+
+        tag
+      end
+
+    {trip, tags}
+  end
+
   defp given_one(lens, trip, user_id \\ nil) do
     %{} = given = given(lens, Module1, [trip.id], user_id)
 
@@ -287,6 +324,46 @@ defmodule Hologram.Sync.Lens.RelatedTest do
       lens = lens([{:kind, :string, @top_kind}, {:tag_count, :integer, @tag_count}])
 
       assert given_one(lens, trip) == {:ok, %{kind: "bag", tag_count: 1}, %{kind: 3}}
+    end
+
+    test "gives the only link of a to-one turned into a to-many, with no revision" do
+      {trip, [tag]} = create_tagged([true])
+      {bare_trip, []} = create_tagged([])
+
+      for option <- [[], [old_clients_get: nil]] do
+        lens = widened_lens([optional: true], option)
+
+        assert given_one(lens, trip) == {:ok, %{tag: tag.id}, %{}}
+        assert given_one(lens, bare_trip) == {:ok, %{tag: nil}, %{}}
+      end
+    end
+
+    test "has none for a row with no link of a to-one the tab's model requires" do
+      {trip, [tag]} = create_tagged([true])
+      {bare_trip, []} = create_tagged([])
+      lens = widened_lens([])
+
+      assert given_one(lens, trip) == {:ok, %{tag: tag.id}, %{}}
+      assert given_one(lens, bare_trip) == :none
+    end
+
+    test "gives what stands in for several links of a to-one, and has none without it" do
+      {trip, _tags} = create_tagged([true, true])
+      {_other_trip, [tag]} = create_tagged([true])
+
+      assert given_one(widened_lens(optional: true), trip) == :none
+
+      assert given_one(widened_lens([], old_clients_get: tag.id), trip) ==
+               {:ok, %{tag: tag.id}, %{}}
+    end
+
+    test "counts only the links to rows the user may read" do
+      {trip, [_hidden_tag, tag]} = create_tagged([false, true])
+      {hidden_trip, _tags} = create_tagged([false])
+      lens = widened_lens(optional: true)
+
+      assert given_one(lens, trip) == {:ok, %{tag: tag.id}, %{}}
+      assert given_one(lens, hidden_trip) == {:ok, %{tag: nil}, %{}}
     end
 
     test "has none for a row the user may not read and for one that's gone" do
