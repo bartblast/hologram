@@ -1048,17 +1048,22 @@ defmodule Hologram.Mutation do
 
   # What a refusal of a rewritten write answers: the write's place in the batch as sent - for a call
   # whose leading write was dropped, the place the call started at - and the fields of its
-  # violations under the names the write spelled them by, a field new since under its own. Built
+  # violations under the names the write spelled them by, a field new since under its own. A row made
+  # for a write answers under that write's place, its fields under the ones they were made from. Built
   # before the reason is serialized, which nothing reads back.
   defp refusal(index, reason, nil), do: rejection(index, reason)
 
   defp refusal(nil, reason, _translation), do: rejection(nil, reason)
 
   defp refusal(index, reason, translation) do
-    %{leads: leads, names: names, positions: positions} = translation.info
+    %{leads: leads, made: made, names: names, positions: positions} = translation.info
 
     position = Map.get_lazy(leads, index, fn -> Enum.at(positions, index) end)
-    write_names = Map.get(names, position_key(positions, index), %{})
+
+    write_names =
+      Map.get_lazy(made, index, fn ->
+        Map.get(names, position_key(positions, index), %{})
+      end)
 
     rejection(position, spelled_reason(reason, write_names))
   end
@@ -1134,6 +1139,7 @@ defmodule Hologram.Mutation do
           holds: recorded["holds"],
           leads: %{},
           left_out: %{},
+          made: %{},
           names: recorded["names"],
           positions: positions
         }
@@ -1168,6 +1174,7 @@ defmodule Hologram.Mutation do
           holds: %{},
           leads: %{},
           left_out: %{},
+          made: %{},
           names: %{},
           positions: places
         }

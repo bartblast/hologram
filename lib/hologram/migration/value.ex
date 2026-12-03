@@ -240,11 +240,8 @@ defmodule Hologram.Migration.Value do
   computed, a computed one resolved against the model right before its op. An entry fills only the
   rows holding nil when its op turns a member required.
 
-  A create backfill is left out, which translating old queued writes rests on: it makes rows of
-  another type, and running a backfill on a single row can't make any. A file moving attributes
-  with one reads here as deleting them, so what an old write holds for them is reported, not
-  carried over. A backfill reading through a link a create backfill makes stays, and finds no row
-  there for an old write. `fill/2` reads a create backfill for the renderer.
+  A create backfill is left out: it makes rows of another type, and running a backfill on a single row
+  can't make any. The renderer and the translation of old queued writes read one with `fill/2`.
 
   This is the one reading of a file's backfills, for anything running them on a single row.
   """

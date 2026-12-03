@@ -216,7 +216,12 @@ defmodule Hologram.Migration do
   Each has its own id, serial and field revisions, and its times are when the migration ran. None of
   it is copied from the row moved. They get no role grants, and no access rule is asked. The row
   that points at each keeps its `updated_at`, while its `server_updated_at`, its serial and the
-  reference's revision are new. A tab open on the older code has to reload.
+  reference's revision are new.
+
+  A tab open on the older code keeps working, with what `old_clients_get:` says in place of the
+  attributes moved, like `delete_attribute :street, old_clients_get: address.street`. A row it creates
+  gets a row of the target too, made from the values it sends, when the create rule of the target allows
+  the user to make it.
 
   The log gets an entry for each row made and one for each row that points at it, holding what the
   file leaves. An entity type or a link the file drops again gets none, and a link it widens to a

@@ -441,27 +441,79 @@ defmodule Hologram.Sync.LensTest do
                :unservable
     end
 
-    test "a relationship added with a create backfill makes the chain unservable" do
+    test "a relationship added with a create backfill is new, whatever the file does with the values" do
       create = %Value{term: {:create, [street: {:name, [:street]}]}}
       model = trip_model([{:street, :string, []}])
+      new = %{stop: new_since()}
 
       for opts <- [[backfill: create], [backfill: create, optional: true]] do
         op = trip_op(:add_relationship, name: :stop, opts: opts, type: @stop)
 
-        assert build(model, [op]) == :unservable
-        assert build(model, [op, delete(:street, "none")]) == :unservable
+        assert {:ok, %Lens{types: %{@trip => kept}}} = build(model, [op])
+        assert %{attributes: attributes, relationships: ^new} = kept
+        assert attributes == %{}
+
+        assert {:ok, %Lens{types: %{@trip => deleted}}} =
+                 build(model, [op, delete(:street, "none")])
+
+        assert %{given: given, relationships: ^new} = deleted
+        assert Map.keys(given) == [:street]
       end
     end
 
-    test "a create backfill filling a relationship added since makes the chain unservable" do
+    test "a deleted attribute a create backfill moved is read through the relationship" do
+      op =
+        trip_op(:add_relationship,
+          name: :stop,
+          opts: [backfill: %Value{term: {:create, [street: {:name, [:street]}]}}],
+          type: @stop
+        )
+
+      street = %{op: :add_attribute, entity: @stop, name: :street, type: :string, opts: []}
+
+      model =
+        [{:street, :string, []}]
+        |> trip_model()
+        |> Model.fold_op(street)
+
+      read = expression({:name, [:stop, :street]})
+
+      lens = lens!([op, delete(:street, read)], model)
+
+      assert related_paths_of(lens, @trip, :street) == [{[:stop], @stop, [:street]}]
+    end
+
+    test "a create backfill filling a relationship added since, or of a type created since, changes nothing" do
       create = %Value{term: {:create, [street: {:name, [:street]}]}}
 
       add = trip_op(:add_relationship, name: :stop, opts: [optional: true], type: @stop)
       fill = modify_relationship(:stop, backfill: create, optional: false)
       model = trip_model([{:street, :string, []}])
 
-      assert build(model, [add, fill]) == :unservable
-      assert build(model, [add, fill, delete(:street, "none")]) == :unservable
+      assert build(model, [add, fill]) == build(model, [add])
+
+      since = [
+        %{op: :create_entity, entity: @journey},
+        %{add | entity: @journey}
+      ]
+
+      filled = [%{fill | entity: @journey}]
+
+      assert build(model, since ++ filled) == build(model, since)
+    end
+
+    test "a create backfill filling a relationship turned optional before changes nothing" do
+      create = %Value{term: {:create, [street: {:name, [:street]}]}}
+      owner = %Value{term: {:name, [:owner_id]}}
+
+      optional = modify_relationship(:stop, old_clients_get: owner, optional: true)
+      fill = modify_relationship(:stop, backfill: create, optional: false)
+
+      model =
+        trip_model([{:street, :string, []}], [{:owner, @stop, []}, {:stop, @stop, []}])
+
+      assert {:ok, %Lens{}} = served = build(model, [optional])
+      assert build(model, [optional, fill]) == served
     end
 
     test "a create backfill filling a relationship the tab has changes nothing" do

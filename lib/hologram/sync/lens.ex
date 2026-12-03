@@ -17,9 +17,8 @@ defmodule Hologram.Sync.Lens do
   # turned into a to-many goes out as the only row it leads to, and a row leading to several as its op
   # says, or not at all when it says nothing. A change of something added since needs nothing, since
   # the tab never had it. Anything else a tab's code could miss - a deleted role, a type with no cast
-  # back, an attribute turned server-only, a relationship to another entity type, values moved to
-  # another one by a create backfill of a relationship added since - makes the chain unservable, and
-  # the tab is told to reload as before.
+  # back, an attribute turned server-only, a relationship to another entity type - makes the chain
+  # unservable, and the tab is told to reload as before.
   #
   # The state is keyed by the names the model has at each step of the walk, and maps each to its
   # name at the tab's point, or a marker saying it is new since (see `new_since/0`). A name the
@@ -1401,13 +1400,10 @@ defmodule Hologram.Sync.Lens do
     end)
   end
 
-  # A create backfill moves values to rows the tab's code can't read, whether or not the file then
-  # deletes the attributes they came from.
-  defp apply_op(%{op: :add_relationship, entity: entity_type, name: name} = op, lens, _old_model) do
-    case Value.fetch_backfill(op) do
-      {:ok, %Value{term: {:create, _pairs}}} -> :unservable
-      _other -> put_member(lens, entity_type, :relationships, name, @new)
-    end
+  # With a create backfill too: the attributes whose values it moved still hold them, or are deleted
+  # with what old clients get in their place.
+  defp apply_op(%{op: :add_relationship, entity: entity_type, name: name}, lens, _old_model) do
+    put_member(lens, entity_type, :relationships, name, @new)
   end
 
   defp apply_op(
@@ -1629,9 +1625,8 @@ defmodule Hologram.Sync.Lens do
 
   defp merged_values(entry, attribute), do: Map.get(entry.merged, attribute, [])
 
-  # A change of what the tab never had needs nothing, unless it moves values to rows the tab's code
-  # can't read, as when such a relationship is added. One turned from server-only is new since, as
-  # it's only sent from then on.
+  # A change of what the tab never had needs nothing. One turned from server-only is new since, as it's
+  # only sent from then on.
   defp modify_member(
          lens,
          %{changes: changes, entity: entity_type, name: name} = op,
@@ -1661,16 +1656,9 @@ defmodule Hologram.Sync.Lens do
   defp modify_new_member(lens, %{changes: changes} = op) do
     retyped = drop_retyped_enum(lens, op)
 
-    cond do
-      match?(%Value{term: {:create, _pairs}}, changes[:backfill]) ->
-        :unservable
-
-      Keyword.has_key?(changes, :server_only) ->
-        put_member(retyped, op.entity, member_kind(op), op.name, @new)
-
-      true ->
-        retyped
-    end
+    if Keyword.has_key?(changes, :server_only),
+      do: put_member(retyped, op.entity, member_kind(op), op.name, @new),
+      else: retyped
   end
 
   # Whether the tab never had the current member: added since, server-only for it, or reshaped so

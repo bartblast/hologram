@@ -6,6 +6,7 @@ defmodule Hologram.Mutation.TranslationTest do
   alias Hologram.Auth.RoleGrant
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Entity.Validator
   alias Hologram.Migration.Value
   alias Hologram.Test.Fixtures.Policy.Module59, as: Task
   alias Hologram.Test.Fixtures.Policy.Module60, as: Label
@@ -134,6 +135,7 @@ defmodule Hologram.Mutation.TranslationTest do
              holds: %{},
              leads: %{},
              left_out: %{},
+             made: %{},
              names: %{"0" => %{"phase" => "stage"}},
              positions: [0]
            }
@@ -2389,6 +2391,7 @@ defmodule Hologram.Mutation.TranslationTest do
              holds: %{},
              leads: %{},
              left_out: %{},
+             made: %{},
              names: %{
                "0" => %{"board" => "board_id"},
                "1" => %{"board" => "board_id"}
@@ -2572,6 +2575,7 @@ defmodule Hologram.Mutation.TranslationTest do
              holds: %{},
              leads: %{},
              left_out: %{},
+             made: %{},
              names: %{"0" => %{"board" => "board_id"}, "1" => %{"board" => "board_id"}},
              positions: [0, 0, 0, 1]
            }
@@ -2999,6 +3003,658 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([update(%{"stage" => "a"}), marked]), steps([widen(:board)]))
   end
 
+  # The old model with the attributes a place has, whose rows the moves below make from the tasks'.
+  defp place_model(ops \\ []) do
+    attributes =
+      for name <- [:street, :city] do
+        %{op: :add_attribute, entity: Label, name: name, type: :string, opts: [optional: true]}
+      end
+
+    Enum.reduce(attributes ++ ops, @old_model, &Model.fold_op(&2, &1))
+  end
+
+  # The ops moving a task's `stage` to a place of its own, as its street.
+  defp move_stage(opts \\ [optional: true], given \\ [street: {:name, [:stage]}]),
+    do: move_stage_then([], opts, given)
+
+  # The same, with the given ops after them.
+  defp move_stage_then(ops, opts \\ [optional: true], given \\ [street: {:name, [:stage]}]),
+    do: [add_place(opts, given), delete(:stage) | ops]
+
+  defp add_place(opts, given) do
+    %{
+      op: :add_relationship,
+      entity: Task,
+      line: 1,
+      name: :place,
+      opts: [{:backfill, computed({:create, given})} | opts],
+      type: Label
+    }
+  end
+
+  defp modify_label(name, changes),
+    do: %{op: :modify_attribute, entity: Label, line: 1, name: name, changes: changes}
+
+  defp add_label_relationship(name, opts) do
+    %{op: :add_relationship, entity: Label, line: 1, name: name, opts: opts, type: Task}
+  end
+
+  defp delete_relationship(name, entity \\ Task),
+    do: %{op: :delete_relationship, entity: entity, name: name}
+
+  test "makes the row fields of an old create moved to, and points the created one at it" do
+    for opts <- [[], [optional: true]] do
+      steps = steps(move_stage(opts), place_model())
+      writes = [update(%{"signed_by" => "Ada"}), create(%{"stage" => "Main"}, id: "2")]
+
+      assert {:ok, %{"writes" => [_update, place, task]}, info} =
+               translate(batch(writes), steps)
+
+      assert %{"data" => %{"street" => "Main"}, "id" => place_id, "stamp" => 5} = place
+      assert %{"op" => "create", "type" => @label_type} = place
+      assert task == create(%{"place_id" => place_id}, id: "2")
+
+      assert Validator.attribute_value_valid?(place_id, :id)
+
+      assert info.filled == %{"1" => ["place_id"]}
+      assert info.left_out == %{}
+      assert info.made == %{1 => %{"street" => "stage"}}
+      assert info.positions == [0, 1, 1]
+    end
+  end
+
+  test "makes the row of an old create whose moved fields the file keeps" do
+    ops = [add_place([], street: {:name, [:stage]})]
+
+    assert {:ok, %{"writes" => [place, task]}, %{left_out: left_out}} =
+             translate(batch([create(%{"stage" => "Main"})]), steps(ops, place_model()))
+
+    assert place["data"] == %{"street" => "Main"}
+    assert task["data"] == %{"place_id" => place["id"], "stage" => "Main"}
+    assert left_out == %{}
+  end
+
+  test "makes the same row each time a batch is translated, and another for any other write" do
+    steps = steps(move_stage(), place_model())
+    writes = [create(%{"stage" => "Main"}), create(%{"stage" => "Main"}, id: "2")]
+
+    made_ids = fn batch_id ->
+      {:ok, %{"writes" => writes}, _info} =
+        writes
+        |> batch()
+        |> Map.put("batch_id", batch_id)
+        |> translate(steps)
+
+      for %{"type" => @label_type, "id" => id} <- writes, do: id
+    end
+
+    [batch_id, other_id] = [Entity.generate_id(), Entity.generate_id()]
+    ids = made_ids.(batch_id)
+
+    assert made_ids.(batch_id) == ids
+    assert length(Enum.uniq(ids ++ made_ids.(other_id))) == 4
+  end
+
+  test "makes no row of an old create for an optional to-one when every value it's given is nil" do
+    model = place_model([modify_label(:city, default: "Oslo")])
+
+    for data <- [%{}, %{"stage" => nil}] do
+      assert {:ok, %{"writes" => [task]}, %{left_out: left_out}} =
+               translate(batch([create(data)]), steps(move_stage(), model))
+
+      assert task == create(%{})
+      assert left_out == %{}
+
+      # A required one always makes one.
+      assert {:ok, %{"writes" => [place, required]}, _info} =
+               translate(batch([create(data)]), steps(move_stage([]), model))
+
+      assert place["data"] == %{"city" => "Oslo", "street" => nil}
+      assert required == create(%{"place_id" => place["id"]})
+    end
+  end
+
+  test "makes no row of an old update" do
+    assert {:ok, %{"writes" => []}, %{left_out: %{"0" => %{"stage" => "Main"}}}} =
+             translate(
+               batch([update(%{"stage" => "Main"})]),
+               steps(move_stage(), place_model())
+             )
+  end
+
+  test "makes no row a member its type requires would have no value in" do
+    create = create(%{"stage" => "Main"})
+    given = [street: {:name, [:stage]}, city: {:name, [:signed_by]}]
+
+    required = modify_label(:city, optional: false, backfill: "none")
+    model = place_model([%{required | changes: [optional: false]}])
+
+    # One given nil, one a later file makes required with nothing to fill it, and a to-one.
+    cases = [
+      {move_stage([optional: true], given), model},
+      {move_stage_then([%{required | changes: [optional: false]}]), place_model()},
+      {move_stage_then([add_label_relationship(:task, [])]), place_model()}
+    ]
+
+    for {ops, model} <- cases do
+      assert {:ok, %{"writes" => [task]}, %{left_out: left_out, made: made}} =
+               translate(batch([create]), steps(ops, model))
+
+      assert task == create(%{})
+      assert left_out == %{"0" => %{"stage" => "Main"}}
+      assert made == %{}
+
+      [%{opts: opts} = add | rest] = ops
+      needed = [%{add | opts: Keyword.delete(opts, :optional)} | rest]
+
+      assert translate(batch([update(%{"signed_by" => "Bob"}), create]), steps(needed, model)) ==
+               {:rejected, 1, :unfillable}
+    end
+
+    # One a later file fills is whole.
+    assert {:ok, %{"writes" => [place, _task]}, %{left_out: left_out}} =
+             translate(batch([create]), steps(move_stage_then([required]), place_model()))
+
+    assert left_out == %{}
+
+    assert place["data"] == %{"city" => "none", "street" => "Main"}
+  end
+
+  test "makes no row whose only value can't be read" do
+    given = [street: {:name, [:board, :street]}]
+    missing_id = Entity.generate_id()
+    create = create(%{"stage" => "Main"})
+
+    ops = fn opts -> [add_place(opts, given)] end
+    model = place_model()
+
+    assert {:ok, %{"writes" => [^create]}, %{left_out: left_out}} =
+             translate(batch([create]), steps(ops.(optional: true), model))
+
+    assert left_out == %{}
+
+    board = create_label(%{"street" => "Main"}, missing_id)
+    gone = delete_entry(@label_type, missing_id)
+    pointing = create(%{"board_id" => missing_id})
+
+    assert {:ok, %{"writes" => [_board, ^pointing, _gone]}, %{left_out: left_out}} =
+             translate(batch([board, pointing, gone]), steps(ops.(optional: true), model))
+
+    assert left_out == %{}
+  end
+
+  test "makes no row of an old create the batch deletes, unless its to-one is required" do
+    writes = [create(%{"stage" => "Main"}), delete_entry(@label, "1")]
+
+    assert {:ok, %{"writes" => [task, _delete]}, %{positions: [0, 1]}} =
+             translate(batch(writes), steps(move_stage(), place_model()))
+
+    assert task == create(%{})
+
+    assert {:ok, %{"writes" => [_place, _task, _delete]}, %{positions: [0, 0, 1]}} =
+             translate(batch(writes), steps(move_stage([]), place_model()))
+  end
+
+  test "makes the row naming an old create after it when the to-one was temporary" do
+    given = [street: {:name, [:stage]}, task_id: {:name, [:id]}]
+    ops = move_stage_then([delete_relationship(:place)], [], given)
+    model = place_model([add_label_relationship(:task, [])])
+
+    writes = [create(%{"stage" => "Main"}), link("tags", "7")]
+
+    assert {:ok, %{"writes" => [task, place, link]}, info} =
+             translate(batch(writes), steps(ops, model))
+
+    assert task == create(%{})
+    assert place["data"] == %{"street" => "Main", "task_id" => "1"}
+    assert link == link("tags", "7")
+
+    assert info.left_out == %{}
+    assert info.made == %{1 => %{"street" => "stage"}}
+    assert info.positions == [0, 0, 1]
+  end
+
+  test "points an old create and the row made for it at each other by an update of either" do
+    given = [street: {:name, [:stage]}, task_id: {:name, [:id]}]
+    writes = batch([create(%{"stage" => "Main"})])
+
+    model = fn opts -> place_model([add_label_relationship(:task, opts)]) end
+
+    # The created row's reference is the one set later, when it can be.
+    for opts <- [[], [optional: true]] do
+      assert {:ok, %{"writes" => [task, place, set]}, %{left_out: left_out, positions: [0, 0, 0]}} =
+               translate(writes, steps(move_stage([optional: true], given), model.(opts)))
+
+      assert left_out == %{}
+
+      assert task == create(%{})
+      assert place["data"] == %{"street" => "Main", "task_id" => "1"}
+
+      assert set == %{
+               "data" => %{"place_id" => place["id"]},
+               "id" => "1",
+               "op" => "update",
+               "stamp" => 6,
+               "type" => @label
+             }
+    end
+
+    assert {:ok, %{"writes" => [place, task, set]}, %{left_out: left_out}} =
+             translate(writes, steps(move_stage([], given), model.(optional: true)))
+
+    assert left_out == %{}
+
+    assert place["data"] == %{"street" => "Main"}
+    assert task == create(%{"place_id" => place["id"]})
+    assert %{"data" => %{"task_id" => "1"}, "type" => @label_type, "stamp" => 6} = set
+    assert set["id"] == place["id"]
+
+    assert translate(writes, steps(move_stage([], given), model.([]))) ==
+             {:rejected, 0, :unfillable}
+  end
+
+  test "makes the row of an old create whose to-one a create backfill filled when it was made required" do
+    optional = %{
+      op: :add_relationship,
+      entity: Task,
+      name: :place,
+      opts: [optional: true],
+      type: Label
+    }
+
+    changes = [backfill: computed({:create, [street: {:name, [:stage]}]}), optional: false]
+
+    fill =
+      :place
+      |> modify_relationship(changes)
+      |> Map.put(:line, 1)
+
+    model = place_model([optional])
+    steps = steps([fill, delete(:stage)], model)
+
+    for data <- [%{}, %{"place_id" => nil}] do
+      write = create(Map.put(data, "stage", "Main"))
+
+      assert {:ok, %{"writes" => [place, task]}, %{left_out: left_out}} =
+               translate(batch([write]), steps)
+
+      assert left_out == %{}
+
+      assert place["data"] == %{"street" => "Main"}
+      assert task == create(%{"place_id" => place["id"]})
+    end
+
+    # One pointing at a place makes none, and what it sent has nowhere to go.
+    write = create(%{"place_id" => "7", "stage" => "Main"})
+
+    assert {:ok, %{"writes" => [task]}, %{left_out: %{"0" => %{"stage" => "Main"}}}} =
+             translate(batch([write]), steps)
+
+    assert task == create(%{"place_id" => "7"})
+
+    # One added since fills the same way.
+    assert {:ok, %{"writes" => [%{"data" => %{"street" => "Main"}}, _task]}, _info} =
+             translate(
+               batch([create(%{"stage" => "Main"})]),
+               steps([optional, fill, delete(:stage)], place_model())
+             )
+  end
+
+  test "walks the row made for an old create through the ops after it" do
+    ops =
+      move_stage() ++
+        [
+          %{op: :rename_attribute, entity: Label, from: :street, to: :road},
+          %{op: :rename_relationship, entity: Task, from: :place, to: :spot},
+          %{
+            op: :add_attribute,
+            entity: Label,
+            line: 1,
+            name: :sign,
+            opts: [backfill: computed({:concat, [value: "To ", name: [:road]]})],
+            type: :string
+          },
+          %{op: :delete_attribute, entity: Label, name: :city}
+        ]
+
+    assert {:ok, %{"writes" => [place, task]}, %{left_out: left_out, made: made}} =
+             translate(batch([create(%{"stage" => "Main"})]), steps(ops, place_model()))
+
+    assert left_out == %{}
+
+    assert place["data"] == %{"road" => "Main", "sign" => "To Main"}
+    assert task["data"] == %{"spot_id" => place["id"]}
+    assert made == %{0 => %{"road" => "stage", "sign" => "stage"}}
+  end
+
+  test "makes the rows a row made for an old create moved its fields to" do
+    again = %{
+      op: :add_relationship,
+      entity: Label,
+      line: 1,
+      name: :area,
+      opts: [backfill: computed({:create, [stage: {:name, [:street]}]}), optional: true],
+      type: @old_task
+    }
+
+    drop = %{op: :delete_attribute, entity: Label, name: :street}
+    create = create(%{"stage" => "Main"})
+
+    assert {:ok, %{"writes" => [area, place, task]}, info} =
+             translate(
+               batch([create]),
+               steps(move_stage_then([again, drop]), place_model())
+             )
+
+    assert %{"data" => %{"stage" => "Main"}, "type" => @old_task_label} = area
+    assert place["data"] == %{"area_id" => area["id"]}
+    assert task["data"] == %{"place_id" => place["id"]}
+    assert %{left_out: left_out, positions: [0, 0, 0]} = info
+
+    assert left_out == %{}
+
+    assert info.made == %{0 => %{"stage" => "stage"}, 1 => %{}}
+
+    # One of them that can't be whole takes with it only what requires it.
+    partial = fn opts ->
+      size = %{op: :add_attribute, entity: @old_task, name: :size, type: :integer, opts: []}
+      required = %{again | opts: opts ++ Keyword.delete(again.opts, :optional)}
+
+      translate(
+        batch([create]),
+        steps(move_stage_then([required, drop, size]), place_model())
+      )
+    end
+
+    assert {:ok, %{"writes" => [place, _task]}, info} = partial.(optional: true)
+    assert place["data"] == %{}
+    assert info.left_out == %{"0" => %{"stage" => "Main"}}
+
+    assert {:ok, %{"writes" => [task]}, info} = partial.([])
+    assert task == create(%{})
+    assert info.left_out == %{"0" => %{"stage" => "Main"}}
+  end
+
+  test "leaves out no value of an old create moved to another row and back" do
+    back = add(:phase, :string, backfill: computed({:name, [:place, :street]}), optional: true)
+    ops = move_stage_then([back, delete_relationship(:place)])
+
+    assert {:ok, %{"writes" => [_place, task]}, %{left_out: left_out}} =
+             translate(batch([create(%{"stage" => "Main"})]), steps(ops, place_model()))
+
+    assert left_out == %{}
+
+    assert task["data"] == %{"phase" => "Main"}
+  end
+
+  test "leaves out a value of an old create once the field it moved to is gone" do
+    ops = move_stage_then([%{op: :delete_attribute, entity: Label, name: :street}])
+
+    assert {:ok, %{"writes" => [_place, _task]}, %{left_out: %{"0" => %{"stage" => "Main"}}}} =
+             translate(batch([create(%{"stage" => "Main"})]), steps(ops, place_model()))
+
+    # And once the type is, a row of which refuses nothing.
+    gone = [delete_relationship(:place), %{op: :delete_entity, entity: @old_task}]
+    given = [stage: {:name, [:stage]}]
+    undone = [%{add_place([], given) | type: @old_task}, delete(:stage) | gone]
+
+    assert {:ok, %{"writes" => [task]}, %{left_out: %{"0" => %{"stage" => "Main"}}}} =
+             translate(batch([create(%{"stage" => "Main"})]), steps(undone))
+
+    assert task == create(%{})
+  end
+
+  test "leaves out a value of an old create whose field in the row made for it turned server-only" do
+    ops = move_stage_then([modify_label(:street, server_only: true)])
+
+    assert {:ok, %{"writes" => [place, _task]}, %{left_out: left_out}} =
+             translate(batch([create(%{"stage" => "Main"})]), steps(ops, place_model()))
+
+    assert place["data"] == %{}
+    assert left_out == %{"0" => %{"stage" => "Main"}}
+  end
+
+  test "refuses a value of a row made for an old create no cast takes, under the field it came from" do
+    ops = move_stage_then([modify_label(:street, type: :integer)])
+    writes = [update(%{"signed_by" => "Ada"}), create(%{"stage" => "Main"})]
+
+    assert translate(batch(writes), steps(ops, place_model())) ==
+             {:rejected, 1, %{stage: [{:cast, :integer}]}}
+  end
+
+  test "links an old create to the row made for it once the to-one is widened" do
+    ops = move_stage_then([widen(:place)])
+
+    assert {:ok, %{"writes" => [place, task, link]}, %{left_out: left_out, positions: [0, 0, 0]}} =
+             translate(batch([create(%{"stage" => "Main"})]), steps(ops, place_model()))
+
+    assert left_out == %{}
+
+    assert place["data"] == %{"street" => "Main"}
+    assert task == create(%{})
+    assert link == link("place", place["id"])
+
+    # The link goes with a row that isn't made.
+    partial = move_stage_then([widen(:place), modify_label(:city, optional: false)])
+
+    assert {:ok, %{"writes" => [^task]}, %{left_out: %{"0" => %{"stage" => "Main"}}}} =
+             translate(batch([create(%{"stage" => "Main"})]), steps(partial, place_model()))
+  end
+
+  test "makes no row of an old create a later write of the batch points at another" do
+    optional = %{
+      op: :add_relationship,
+      entity: Task,
+      name: :place,
+      opts: [optional: true],
+      type: Label
+    }
+
+    changes = [backfill: computed({:create, [street: {:name, [:stage]}]}), optional: false]
+
+    fill =
+      :place
+      |> modify_relationship(changes)
+      |> Map.put(:line, 1)
+
+    steps = steps([fill, delete(:stage)], place_model([optional]))
+    update = update(%{"place_id" => "7"})
+
+    for data <- [%{}, %{"place_id" => nil}] do
+      writes = [create(Map.put(data, "stage", "Main")), update]
+
+      assert {:ok, %{"writes" => [task, ^update]}, %{left_out: left_out, made: made}} =
+               translate(batch(writes), steps)
+
+      assert task == create(%{"place_id" => "7"})
+      assert left_out == %{"0" => %{"stage" => "Main"}}
+      assert made == %{}
+    end
+
+    # One the batch makes is named from the start when it's there by then.
+    place = create_label(%{"street" => "Side"}, "7")
+    create = create(%{"stage" => "Main"})
+
+    assert {:ok, %{"writes" => [^place, %{"data" => %{"place_id" => "7"}}, ^update]}, _info} =
+             translate(batch([place, create, update]), steps)
+
+    assert {:ok, %{"writes" => [made, task, ^place, ^update]}, _info} =
+             translate(batch([create, place, update]), steps)
+
+    assert task == create(%{"place_id" => made["id"]})
+
+    # One set to nil later still has its own.
+    unset = update(%{"place_id" => nil})
+
+    assert {:ok, %{"writes" => [made, task, _unset]}, _info} =
+             translate(batch([create, unset]), steps)
+
+    assert task == create(%{"place_id" => made["id"]})
+  end
+
+  test "tells the rows made for an old create apart when a value is read back from one" do
+    work = %{add_place([optional: true], street: {:name, [:signed_by]}) | name: :work}
+    back = add(:phase, :string, backfill: computed({:name, [:place, :street]}), optional: true)
+    gone = %{op: :delete_attribute, entity: Label, name: :street}
+    write = create(%{"signed_by" => "Work", "stage" => "Home"})
+
+    ops = [
+      add_place([optional: true], street: {:name, [:stage]}),
+      work,
+      delete(:stage),
+      delete(:signed_by),
+      back,
+      gone
+    ]
+
+    assert {:ok, %{"writes" => writes}, %{left_out: left_out}} =
+             translate(batch([write]), steps(ops, place_model()))
+
+    assert %{"phase" => "Home"} = List.last(writes)["data"]
+    assert left_out == %{"0" => %{"signed_by" => "Work"}}
+  end
+
+  test "makes the row of an old create a later write points at another by a unique to-one" do
+    optional = %{
+      op: :add_relationship,
+      entity: Task,
+      name: :place,
+      opts: [optional: true],
+      type: Label
+    }
+
+    changes = [backfill: computed({:create, [street: {:name, [:stage]}]}), optional: false]
+
+    fill =
+      :place
+      |> modify_relationship(changes)
+      |> Map.put(:line, 1)
+
+    create = create(%{"stage" => "Main"})
+    freed = update(%{"place_id" => "8"}, id: "2")
+    update = update(%{"place_id" => "7"})
+
+    # Unique alone, and with another field.
+    for unique <- [
+          modify_relationship(:place, unique: true),
+          %{op: :add_unique, entity: Task, fields: [:place, :signed_by]}
+        ] do
+      steps = steps([fill, delete(:stage), unique], place_model([optional]))
+
+      assert {:ok, %{"writes" => [made, task, ^freed, ^update]}, _info} =
+               translate(batch([create, freed, update]), steps)
+
+      assert made["data"] == %{"street" => "Main"}
+      assert task == create(%{"place_id" => made["id"]})
+    end
+  end
+
+  test "tells an old create's value from a field of that name in the row made for it" do
+    read = {:coalesce, [name: [:place, :city], name: [:place, :street]]}
+
+    ops = [
+      add_place([optional: true], street: {:name, [:signed_by]}),
+      delete(:signed_by),
+      add(:phase, :string, backfill: computed(read), optional: true),
+      delete(:city)
+    ]
+
+    city = %{op: :add_attribute, entity: Task, name: :city, type: :string, opts: []}
+    write = create(%{"city" => "Oslo", "signed_by" => "Main"})
+
+    assert {:ok, %{"writes" => [_place, task]}, info} =
+             translate(batch([write]), steps(ops, place_model([city])))
+
+    assert task["data"]["phase"] == "Main"
+    assert info.holds["0"]["phase"] == ["signed_by"]
+    assert info.left_out == %{"0" => %{"city" => "Oslo"}}
+  end
+
+  test "leaves out no value read back for an old create whose row the batch makes again" do
+    ops =
+      move_stage_then(
+        [
+          add(:phase, :string, backfill: computed({:name, [:place, :street]}), optional: true),
+          %{op: :delete_attribute, entity: Label, name: :street}
+        ],
+        []
+      )
+
+    writes = [
+      create(%{"stage" => "Home"}),
+      delete_entry(@label, "1"),
+      create(%{"stage" => "Work"})
+    ]
+
+    assert {:ok, %{"writes" => translated}, %{left_out: left_out}} =
+             translate(batch(writes), steps(ops, place_model()))
+
+    assert left_out == %{}
+
+    phases = for %{"data" => %{"phase" => phase}} <- translated, do: phase
+
+    assert phases == ["Home", "Work"]
+  end
+
+  test "keeps the row an old create's values went on to once the type between is gone" do
+    area = %{
+      op: :add_relationship,
+      entity: Label,
+      line: 1,
+      name: :area,
+      opts: [backfill: computed({:create, [stage: {:name, [:street]}]}), optional: true],
+      type: @old_task
+    }
+
+    skip = %{
+      op: :add_relationship,
+      entity: Task,
+      line: 1,
+      name: :area,
+      opts: [backfill: computed({:name, [:place, :area_id]})],
+      type: @old_task
+    }
+
+    gone = [delete_relationship(:place), %{op: :delete_entity, entity: Label}]
+    board = delete_relationship(:board)
+    tags = delete_relationship(:tags)
+    ops = move_stage_then([area, skip, board, tags | gone])
+
+    assert {:ok, %{"writes" => [area, task]}, %{left_out: left_out}} =
+             translate(batch([create(%{"stage" => "Main"})]), steps(ops, place_model()))
+
+    assert left_out == %{}
+
+    assert %{"data" => %{"stage" => "Main"}, "type" => @old_task_label} = area
+    assert task == create(%{"area_id" => area["id"]})
+  end
+
+  test "names a value moved from a field spelled like a reference by the field" do
+    model = place_model([%{op: :rename_attribute, entity: Task, from: :stage, to: :stripe_id}])
+    ops = [add_place([], street: {:name, [:stripe_id]}), delete(:stripe_id)]
+
+    assert {:ok, _raw, %{made: %{0 => %{"street" => "stripe_id"}}}} =
+             translate(batch([create(%{"stripe_id" => "a"})]), steps(ops, model))
+  end
+
+  test "makes a row for each to-one of a name an old create had in turn" do
+    again = [add_place([optional: true], street: {:name, [:signed_by]})]
+    ops = move_stage_then([delete_relationship(:place) | again])
+    write = create(%{"signed_by" => "Ada", "stage" => "Main"})
+
+    assert {:ok, %{"writes" => writes}, %{left_out: left_out}} =
+             translate(batch([write]), steps(ops, place_model()))
+
+    assert left_out == %{}
+
+    streets = for %{"type" => @label_type, "data" => data} = row <- writes, do: {row["id"], data}
+    ids = Map.new(streets, fn {id, %{"street" => street}} -> {street, id} end)
+
+    assert %{"Ada" => place_id, "Main" => earlier_id} = ids
+    assert place_id != earlier_id
+    assert List.last(writes)["data"] == %{"place_id" => place_id, "signed_by" => "Ada"}
+  end
+
   test "keeps each write at its place" do
     writes = [update(%{"stage" => "a"}), update(%{"stage" => "b"})]
 
@@ -3010,7 +3666,15 @@ defmodule Hologram.Mutation.TranslationTest do
 
     assert translate(raw, steps([@rename_stage])) ==
              {:ok, raw,
-              %{filled: %{}, holds: %{}, leads: %{}, left_out: %{}, names: %{}, positions: []}}
+              %{
+                filled: %{},
+                holds: %{},
+                leads: %{},
+                left_out: %{},
+                made: %{},
+                names: %{},
+                positions: []
+              }}
 
     malformed = batch([1, %{"type" => 2}])
 

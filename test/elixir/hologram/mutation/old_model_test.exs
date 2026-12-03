@@ -30,7 +30,9 @@ defmodule Hologram.Mutation.OldModelTest do
   alias Hologram.Test.Fixtures.Entity.Module53, as: Note
   alias Hologram.Test.Fixtures.Job.Module1, as: Job
   alias Hologram.Test.Fixtures.Job.Module5, as: Export
+  alias Hologram.Test.Fixtures.Mutation.Module10, as: Trip
   alias Hologram.Test.Fixtures.Mutation.Module6, as: Ticket
+  alias Hologram.Test.Fixtures.Mutation.Module9, as: Place
   alias Hologram.Test.Fixtures.Policy.Module2, as: Shared
   alias Hologram.Test.Fixtures.Policy.Module38, as: Room
   alias Hologram.Test.Fixtures.Policy.Module59, as: Task
@@ -3667,6 +3669,210 @@ defmodule Hologram.Mutation.OldModelTest do
 
     assert run(raw, server(user.id)) ==
              rejected(1, {:untranslatable, ~s(write 1: "phase" is not a valid string)})
+  end
+
+  # The batch's point has a trip's `street`, `city` and `author`, and the file after it moves them to a
+  # place of its own, given the options of its to-one and the members of the place made from others. What
+  # old clients get of the fields moved is left unsaid when the move isn't served.
+  defp stand_place_move(opts \\ []) do
+    Lens.reset_cache()
+
+    given =
+      Keyword.merge(
+        [street: {:name, [:street]}, city: {:name, [:city]}, author: {:name, [:author]}],
+        Keyword.get(opts, :given, [])
+      )
+
+    old_value = fn path ->
+      if Keyword.get(opts, :served, true),
+        do: %{opts: [old_clients_get: %Value{term: {:name, path}}]},
+        else: %{}
+    end
+
+    to_one = fn entity, name, type ->
+      %{op: :add_relationship, entity: entity, name: name, opts: [optional: true], type: type}
+    end
+
+    text = fn entity, name, opts ->
+      %{op: :add_attribute, entity: entity, name: name, opts: opts, type: :string}
+    end
+
+    delete = fn kind, name, path ->
+      Map.merge(%{op: kind, entity: Trip, line: 2, name: name}, old_value.(path))
+    end
+
+    added = [
+      %{op: :create_entity, entity: Module14},
+      text.(Module14, :email, []),
+      %{op: :create_entity, entity: Trip},
+      text.(Trip, :street, optional: true),
+      text.(Trip, :city, optional: true),
+      text.(Trip, :title, optional: true),
+      to_one.(Trip, :author, Module14)
+    ]
+
+    moved = [
+      %{op: :create_entity, entity: Place},
+      text.(Place, :street, []),
+      text.(Place, :city, optional: true),
+      to_one.(Place, :author, Module14),
+      to_one.(Place, :trip, Trip),
+      %{
+        op: :add_relationship,
+        entity: Trip,
+        line: 1,
+        name: :place,
+        opts: [
+          {:backfill, %Value{term: {:create, given}}}
+          | Keyword.get(opts, :place, optional: true)
+        ],
+        type: Place
+      },
+      delete.(:delete_attribute, :street, [:place, :street]),
+      delete.(:delete_attribute, :city, [:place, :city]),
+      delete.(:delete_relationship, :author, [:place, :author])
+    ]
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {added, moved ++ Keyword.get(opts, :after, [])}
+    )
+  end
+
+  defp trip_create(data), do: typed_write("create", Trip, Entity.generate_id(), data)
+
+  defp places, do: DB.read(Place)
+
+  test "makes the place an old create's fields moved to, whether or not its tab had to reload" do
+    user = create_user("old-place@example.com")
+
+    for {served, place} <- [{true, [optional: true]}, {true, []}, {false, [optional: true]}] do
+      stand_place_move(place: place, served: served)
+
+      write =
+        trip_create(%{
+          "author_id" => user.id,
+          "city" => "Oslo",
+          "street" => "Main",
+          "title" => "Fjords"
+        })
+
+      assert run(envelope([write]), server(user.id)) ==
+               {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+      assert %Trip{place_id: place_id, title: "Fjords"} = EntityOperations.get(Trip, write["id"])
+
+      assert %Place{city: "Oslo", street: "Main", trip_id: nil} =
+               place = EntityOperations.get(Place, place_id)
+
+      assert place.author_id == user.id
+    end
+  end
+
+  test "makes no place of an old create whose moved fields are nil" do
+    stand_place_move()
+
+    write = trip_create(%{"street" => nil, "title" => "Fjords"})
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
+    assert %Trip{place_id: nil, title: "Fjords"} = EntityOperations.get(Trip, write["id"])
+    assert places() == []
+  end
+
+  test "refuses an old create whose place its sender may not create, with the whole batch" do
+    [user, other] = [create_user("place@example.com"), create_user("place-other@example.com")]
+
+    stand_place_move()
+
+    writes = [
+      trip_create(%{"title" => "Plain"}),
+      trip_create(%{"author_id" => user.id, "street" => "Main"})
+    ]
+
+    assert {:ok, %{"status" => "rejected", "write" => 1}} =
+             run(envelope(writes), server(other.id))
+
+    assert places() == []
+    assert EntityOperations.get(Trip, hd(writes)["id"]) == nil
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server(user.id))
+    assert [%Place{street: "Main"}] = places()
+  end
+
+  test "refuses an old create by a constraint of its place, naming the field as the write spelled it" do
+    stand_place_move(given: [city: {:name, [:street]}, street: {:name, [:city]}])
+
+    long = "far too long a street"
+    {:error, violations} = Entity.validate(Place, %{street: long})
+
+    writes = [trip_create(%{}), trip_create(%{"city" => long})]
+
+    assert run(envelope(writes), server()) ==
+             rejected(1, %{city: Map.fetch!(violations, :street)})
+  end
+
+  test "makes no place missing what it requires, and refuses an old create requiring it" do
+    write = trip_create(%{"city" => "Oslo", "title" => "Fjords"})
+
+    stand_place_move(place: [])
+
+    assert run(envelope([write]), server()) == rejected(0, :unfillable)
+
+    stand_place_move()
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope([write]), server())
+      assert answer["left_out"] == %{"0" => %{"city" => "Oslo"}}
+    end)
+
+    assert %Trip{place_id: nil, title: "Fjords"} = EntityOperations.get(Trip, write["id"])
+    assert places() == []
+  end
+
+  test "makes the place naming an old create once the trip's own to-one is deleted" do
+    stand_place_move(
+      after: [%{op: :delete_relationship, entity: Trip, name: :place}],
+      given: [trip_id: {:name, [:id]}],
+      place: [],
+      served: false
+    )
+
+    write = trip_create(%{"street" => "Main"})
+
+    assert {:ok, %{"status" => "confirmed"} = answer} = run(envelope([write]), server())
+    refute Map.has_key?(answer, "left_out")
+
+    assert %Trip{place_id: nil} = EntityOperations.get(Trip, write["id"])
+    assert [%Place{street: "Main", trip_id: trip_id}] = places()
+    assert trip_id == write["id"]
+  end
+
+  test "makes the place and the old create naming each other, when its sender may update it" do
+    stand_place_move(given: [trip_id: {:name, [:id]}])
+
+    write = trip_create(%{"street" => "Main", "title" => "open"})
+
+    assert run(envelope([write]), server()) ==
+             {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+    assert [%Place{id: place_id, trip_id: trip_id}] = places()
+    assert trip_id == write["id"]
+    assert EntityOperations.get(Trip, write["id"]).place_id == place_id
+
+    closed = trip_create(%{"street" => "Main"})
+
+    assert {:ok, %{"status" => "rejected", "write" => 0}} = run(envelope([closed]), server())
+    assert [%Place{id: ^place_id}] = places()
+  end
+
+  test "makes no second place of a resent old create" do
+    stand_place_move()
+
+    batch = envelope([trip_create(%{"street" => "Main"})])
+
+    assert {:ok, %{"status" => "confirmed"}} = first = run(batch, server())
+    assert run(batch, server()) == first
+    assert [%Place{street: "Main"}] = places()
   end
 
   defp record_under_earlier_model(replica_id, kept \\ nil) do
