@@ -1483,6 +1483,8 @@ defmodule Hologram.MigrationTest do
           {"a pinned value", "^String.upcase(\"none\")", "NONE"},
           {"an expression", ~s(area <> ": " <> name),
            %Value{term: {:concat, [{:name, [:area]}, {:value, ": "}, {:name, [:name]}]}}},
+          {"an entity", "creator", %Value{term: {:name, [:creator]}}},
+          {"a path ending in an entity", "trip.owner", %Value{term: {:name, [:trip, :owner]}}},
           {"a fn with a query body", "fn address -> address.city end",
            %Value{args: [:address], term: {:name, [:address, :city]}}}
         ] do

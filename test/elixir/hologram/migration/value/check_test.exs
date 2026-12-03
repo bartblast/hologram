@@ -1244,7 +1244,7 @@ defmodule Hologram.Migration.Value.CheckTest do
       | entities: %{
           MyApp.Note => %{
             attributes: [{:text, :string, []}],
-            relationships: [{:task, MyApp.Task, []}],
+            relationships: [{:author, MyApp.User, []}, {:task, MyApp.Task, []}],
             roles: [],
             uniques: []
           },
@@ -1350,6 +1350,25 @@ defmodule Hologram.Migration.Value.CheckTest do
     test "takes an id and a reference on a deleted to-one" do
       for value <- [@id, read([:creator_id])] do
         assert validate_ops!([delete(:delete_relationship, :reviewer, value)], @old_model) == :ok
+      end
+    end
+
+    test "takes an entity wherever a to-one's value goes" do
+      delete_author = delete(:delete_relationship, :author, read([:task, :owner]))
+
+      for op <- [
+            delete(:delete_relationship, :reviewer, read([:creator])),
+            %{delete_author | entity: MyApp.Note},
+            modify(:modify_relationship, :creator,
+              optional: true,
+              old_clients_get: read([:reviewer])
+            ),
+            modify(:modify_relationship, :owner,
+              type: [MyApp.User],
+              old_clients_get: read([:creator])
+            )
+          ] do
+        assert validate_ops!([op], @old_model) == :ok
       end
     end
 
@@ -1486,6 +1505,31 @@ defmodule Hologram.Migration.Value.CheckTest do
                  "the old_clients_get of #{inspect(name)} on MyApp.Task (line 7) reads " <>
                    "#{inspect(field)}, which MyApp.Task doesn't have at this op - it has: "
       end
+    end
+
+    test "refuses the to-one itself, deleted or turned into a to-many, as an entity" do
+      assert old_refusal(delete(:delete_relationship, :creator, read([:creator]))) =~
+               "the old_clients_get of :creator on MyApp.Task (line 7) reads :creator, which " <>
+                 "MyApp.Task doesn't have at this op - it has: "
+
+      op =
+        modify(:modify_relationship, :owner, type: [MyApp.User], old_clients_get: read([:owner]))
+
+      assert old_refusal(op) =~
+               "the old_clients_get of :owner on MyApp.Task (line 7) reads :owner of " <>
+                 "MyApp.Task, a to-many, as a value"
+    end
+
+    test "refuses an entity of another type, and one for an attribute" do
+      op = %{delete(:delete_relationship, :task, read([:author])) | entity: MyApp.Note}
+
+      assert old_refusal(op) ==
+               "the old_clients_get of :task on MyApp.Note (line 7) reads :author of " <>
+                 "MyApp.Note, a MyApp.User, where a MyApp.Task goes"
+
+      assert old_refusal(delete(:delete_attribute, :title, read([:creator]))) ==
+               "the old_clients_get of :title on MyApp.Task (line 7) reads :creator of " <>
+                 "MyApp.Task, a to-one, as a value - its reference is creator_id"
     end
 
     test "refuses an attribute added below the delete" do

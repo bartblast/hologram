@@ -252,6 +252,20 @@ defmodule Hologram.Sync.Lens.StandInTest do
       assert value(stand_in, %{creator_id: @user_id}) == {:ok, @user_id}
     end
 
+    test "reads an entity as its to-one's reference" do
+      model =
+        model([], [{:creator, MyApp.User, []}, {:owner, MyApp.User, []}])
+
+      [entity, id] =
+        for name <- [:creator, :creator_id] do
+          op = op(:delete_relationship, name: :owner, opts: [old_clients_get: name(name)])
+
+          option!(op, model)
+        end
+
+      assert entity == id
+    end
+
     test "is unservable without the option" do
       assert option(delete(:title), model([{:title, :string, []}])) == :unservable
     end
@@ -679,6 +693,23 @@ defmodule Hologram.Sync.Lens.StandInTest do
       assert after_ops({:reference, :owner_id}, [add], model) == {:ok, {:reference, :owner_id}}
     end
 
+    # The resolved entity goes by its reference's name, which the file may give to an attribute while
+    # it renames the to-one below.
+    test "tells an entity from an attribute named like its reference" do
+      model = model([], [{:creator, MyApp.User, []}, {:owner, MyApp.User, []}])
+
+      ops = [
+        op(:add_attribute, name: :creator_id, type: :string, opts: [optional: true]),
+        op(:delete_relationship, name: :owner, opts: [old_clients_get: name(:creator)]),
+        op(:rename_relationship, from: :creator, to: :author)
+      ]
+
+      stand_in = after_ops!({:reference, :owner_id}, ops, model)
+
+      assert fields(stand_in) == [:author_id]
+      assert value(stand_in, %{author_id: @user_id, creator_id: "A1"}) == {:ok, @user_id}
+    end
+
     test "casts a member turned optional back too, or gives its value for every row" do
       model = model([{:count, :integer, []}])
 
@@ -756,6 +787,26 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
       assert fields(stand_in) == [:place]
       assert value(stand_in, %{place: "Rome"}) == {:ok, "Rome!"}
+    end
+
+    test "a to-one renamed, then deleted, under an entity" do
+      model = model([], [{:creator, MyApp.User, []}, {:owner, MyApp.User, []}])
+
+      delete_owner =
+        op(:delete_relationship, name: :owner, opts: [old_clients_get: name(:creator)])
+
+      rename = op(:rename_relationship, from: :creator, to: :author)
+      delete_author = op(:delete_relationship, name: :author, opts: [old_clients_get: @user_id])
+
+      renamed = after_ops!({:reference, :owner_id}, [delete_owner, rename], model)
+
+      assert fields(renamed) == [:author_id]
+      assert value(renamed, %{author_id: @user_id}) == {:ok, @user_id}
+
+      deleted =
+        after_ops!({:reference, :owner_id}, [delete_owner, rename, delete_author], model)
+
+      assert value(deleted, %{}) == {:ok, @user_id}
     end
 
     test "a field deleted with no value under an expression" do

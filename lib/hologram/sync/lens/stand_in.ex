@@ -492,12 +492,7 @@ defmodule Hologram.Sync.Lens.StandIn do
 
   defp own_term(resolved, origin, entry) do
     if Evaluator.reads(resolved) == %{} do
-      reads =
-        resolved
-        |> term_fields()
-        |> Map.new(&{&1, read_leaf(entry, &1)})
-
-      {:ok, {:term, resolved, reads, origin}}
+      {:ok, {:term, resolved, read_leaves(resolved, entry), origin}}
     else
       :unservable
     end
@@ -572,6 +567,17 @@ defmodule Hologram.Sync.Lens.StandIn do
     if reference? and not List.keymember?(entry.attributes, name, 0),
       do: {:reference, name},
       else: {:field, name}
+  end
+
+  # An entity is resolved to its to-one's reference, also where an attribute has the same name. No
+  # attribute's type is a reference, so the type tells them apart. A row's own id can have it too.
+  defp read_leaves({:name, [name], {:reference, _target}}, _entry) when name != :id,
+    do: %{name => {:reference, name}}
+
+  defp read_leaves(resolved, entry) do
+    resolved
+    |> term_fields()
+    |> Map.new(&{&1, read_leaf(entry, &1)})
   end
 
   defp read_values(reads, row) do
