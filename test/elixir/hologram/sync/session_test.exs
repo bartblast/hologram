@@ -6776,18 +6776,31 @@ defmodule Hologram.Sync.SessionTest do
       assert told[own_trip.id].data.city == "Lyon"
     end
 
+    defp forward_as_old(test_pid) do
+      receive do
+        message -> send(test_pid, {:old, message})
+      end
+
+      forward_as_old(test_pid)
+    end
+
+    # The old tab has a client of its own, so what each of the two is told can be told apart.
     test "tells a current tab beside it nothing of the rows reading a changed one" do
       {_trip, place} = create_trip()
 
       session = start_session!(synced_types: [RelatedTrip])
       await_fill()
 
-      start_reading_session!([city_member()])
-      await_fill()
+      test_pid = self()
+      old_client = start_supervised!({Task, fn -> forward_as_old(test_pid) end})
+
+      start_reading_session!([city_member()], client: old_client)
+      assert_receive {:old, {:sync_synced, :all, _cursor, _final_seq}}, 1_000
 
       route([update_related(place, city: "Bern")])
 
-      assert_receive {:sync_deltas, _cursor, [%{data: %{city: "Bern"}}], _claim, _final_seq},
+      assert_receive {:old,
+                      {:sync_deltas, _cursor, [%{data: %{city: "Bern"}}], _claim, _final_seq}},
                      1_000
 
       await_live(session)
