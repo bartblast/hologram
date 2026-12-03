@@ -1575,7 +1575,7 @@ describe("Durability", () => {
             {
               ...batchRecord(1),
               writes: [
-                {id: "t1", op: "add_fact", type: "MyApp.Task"},
+                {id: "j1", op: "cancel", type: "MyApp.Job"},
                 {id: "t1", op: "delete", stamp: 20, type: "MyApp.Task"},
               ],
             },

@@ -43,6 +43,8 @@ describe("Elixir_Hologram_DB", () => {
 
   const count = Elixir_Hologram_Query_Stage["count/1"];
   const addRelationship = Elixir_Hologram_Query_Stage["add_relationship/3"];
+  const deleteRelationship =
+    Elixir_Hologram_Query_Stage["delete_relationship/3"];
   const create = Elixir_Hologram_DB["create/1"];
   const rollback = Elixir_Hologram_DB["rollback/1"];
   const transaction = Elixir_Hologram_DB["transaction/2"];
@@ -766,6 +768,7 @@ describe("Elixir_Hologram_DB", () => {
       );
 
       assert.deepStrictEqual(Batches.current().writes, []);
+      assert.equal(Clock.last(), 0);
     });
 
     it("carries no deltas key for an update that only puts", () => {
@@ -788,6 +791,64 @@ describe("Elixir_Hologram_DB", () => {
         [
           ["add_relationship", TAG_1],
           ["add_relationship", TAG_2],
+        ],
+      );
+    });
+
+    it("gives every edge of a call that changes only edges the call's one stamp", () => {
+      LocalDatabase.replaceFacts(TASK, "tags", ID_1, [TAG_2]);
+
+      update(
+        deleteRelationship(
+          addRelationship(held(), Type.atom("tags"), Type.bitstring(TAG_1)),
+          Type.atom("tags"),
+          Type.bitstring(TAG_2),
+        ),
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, [
+        {
+          id: ID_1,
+          op: "add_relationship",
+          relationship: "tags",
+          stamp: STAMP,
+          target_id: TAG_1,
+          type: TASK,
+        },
+        {
+          id: ID_1,
+          op: "delete_relationship",
+          relationship: "tags",
+          same_call: true,
+          stamp: STAMP,
+          target_id: TAG_2,
+          type: TASK,
+        },
+      ]);
+    });
+
+    it("gives the values and the edges of a call one stamp, and the next call a later one", () => {
+      update(
+        addRelationship(
+          addRelationship(
+            putAttribute(held(), pairs([["title", Type.bitstring("x")]])),
+            Type.atom("tags"),
+            Type.bitstring(TAG_1),
+          ),
+          Type.atom("tags"),
+          Type.bitstring(TAG_2),
+        ),
+      );
+
+      update(addRelationship(held(), Type.atom("tags"), Type.bitstring(TAG_1)));
+
+      assert.deepStrictEqual(
+        Batches.current().writes.map((write) => [write.op, write.stamp]),
+        [
+          ["update", STAMP],
+          ["add_relationship", STAMP],
+          ["add_relationship", STAMP],
+          ["add_relationship", STAMP + 1],
         ],
       );
     });

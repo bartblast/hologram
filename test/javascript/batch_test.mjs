@@ -322,6 +322,7 @@ describe("Batch", () => {
         id: "t1",
         op: "add_relationship",
         relationship: "notes",
+        stamp: 1_756_100_000_123_000,
         target_id: "n1",
         type: TAG,
       });

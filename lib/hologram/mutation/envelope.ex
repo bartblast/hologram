@@ -488,13 +488,11 @@ defmodule Hologram.Mutation.Envelope do
     end
   end
 
-  # An edge is a fact in a join table rather than a column of a row, so there is nothing for a
-  # revision to be kept against - adding and removing the same pair commute, whoever wrote them.
-  # What a cancel sets is stamped by the server's own clock.
-  defp no_stamp(entry, noun) do
+  # Only a cancel carries none: what it sets is stamped by the server's own clock.
+  defp no_stamp(entry) do
     case Map.get(entry, "stamp") do
       nil -> :ok
-      _other -> {:error, "#{noun} carries no stamp"}
+      _other -> {:error, "a cancel carries no stamp"}
     end
   end
 
@@ -524,7 +522,7 @@ defmodule Hologram.Mutation.Envelope do
          :ok <- no_was(entry),
          :ok <- no_based_on(entry),
          :ok <- no_claim(entry),
-         :ok <- no_stamp(entry, "a cancel") do
+         :ok <- no_stamp(entry) do
       {:ok, %Write{entity_type: entity_type, id: id, op: :cancel}}
     end
   end
@@ -598,16 +596,17 @@ defmodule Hologram.Mutation.Envelope do
          {:ok, id} <- id(entry),
          {:ok, relationship} <- relationship(entry, entity_type),
          {:ok, target_id} <- target_id(entry, relationship),
-         :ok <- no_stamp(entry, "an edge"),
          :ok <- no_deltas(entry),
          :ok <- no_was(entry),
-         :ok <- no_claim(entry) do
+         :ok <- no_claim(entry),
+         {:ok, stamp} <- stamp(entry) do
       {:ok,
        %Write{
          entity_type: entity_type,
          id: id,
          op: op,
          relationship: relationship,
+         stamp: stamp,
          target_id: target_id
        }}
     end

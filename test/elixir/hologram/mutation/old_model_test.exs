@@ -237,6 +237,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "type" => inspect(Task),
       "id" => task.id,
       "relationship" => "tags",
+      "stamp" => System.os_time(:microsecond),
       "target_id" => label.id
     }
 
@@ -445,6 +446,7 @@ defmodule Hologram.Mutation.OldModelTest do
         "type" => inspect(@old_ticket),
         "id" => ticket.id,
         "relationship" => "tags",
+        "stamp" => stamp_above(ticket),
         "target_id" => tag.id,
         "same_call" => true
       }
@@ -605,6 +607,7 @@ defmodule Hologram.Mutation.OldModelTest do
         "type" => inspect(@old_ticket),
         "id" => ticket.id,
         "relationship" => "tags",
+        "stamp" => stamp_above(ticket),
         "target_id" => tag.id,
         "same_call" => true
       }
@@ -1424,6 +1427,7 @@ defmodule Hologram.Mutation.OldModelTest do
         "type" => inspect(Task),
         "id" => task.id,
         "relationship" => "tags",
+        "stamp" => System.os_time(:microsecond),
         "target_id" => label.id
       }
     end
@@ -1644,6 +1648,7 @@ defmodule Hologram.Mutation.OldModelTest do
             "type" => inspect(@old_note),
             "id" => note_id,
             "relationship" => "topics",
+            "stamp" => System.os_time(:microsecond),
             "target_id" => id
           }
         end
@@ -1770,6 +1775,7 @@ defmodule Hologram.Mutation.OldModelTest do
       "type" => inspect(@old_note),
       "id" => write["id"],
       "relationship" => "topics",
+      "stamp" => System.os_time(:microsecond),
       "target_id" => topic.id
     }
 

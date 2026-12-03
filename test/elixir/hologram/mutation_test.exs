@@ -168,12 +168,13 @@ defmodule Hologram.MutationTest do
     }
   end
 
-  defp edge_write(op, entity_type, id, relationship, target_id) do
+  defp edge_write(op, entity_type, id, relationship, target_id, opts \\ []) do
     %{
       "op" => op,
       "type" => inspect(entity_type),
       "id" => id,
       "relationship" => relationship,
+      "stamp" => Keyword.get(opts, :stamp, stamp()),
       "target_id" => target_id
     }
   end
@@ -1331,6 +1332,53 @@ defmodule Hologram.MutationTest do
       assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
 
       assert count_edges(Module16, :secrets, source.id, target.id) == 0
+    end
+
+    test "applies an edge stamped long ago" do
+      source = create_source()
+      added = create_target()
+      deleted = create_target()
+
+      :ok = EntityOperations.add_relationship(Module16, source.id, :secrets, deleted.id)
+
+      writes = [
+        edge_write("add_relationship", Module16, source.id, "secrets", added.id, stamp: 1),
+        edge_write("delete_relationship", Module16, source.id, "secrets", deleted.id, stamp: 1)
+      ]
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
+
+      assert count_edges(Module16, :secrets, source.id, added.id) == 1
+      assert count_edges(Module16, :secrets, source.id, deleted.id) == 0
+    end
+
+    test "leaves the row's time and revisions alone in a call that changes only edges" do
+      source = create_source()
+      added = create_target()
+      deleted = create_target()
+
+      :ok = EntityOperations.add_relationship(Module16, source.id, :secrets, deleted.id)
+
+      before = EntityOperations.get(Module16, source.id)
+      stamp = stamp_above(before) + 1_000_000
+
+      add = edge_write("add_relationship", Module16, source.id, "secrets", added.id, stamp: stamp)
+
+      delete =
+        edge_write("delete_relationship", Module16, source.id, "secrets", deleted.id,
+          stamp: stamp
+        )
+
+      assert {:ok, %{"status" => "confirmed"}} =
+               run(envelope([add, same_call(delete)]), server())
+
+      assert count_edges(Module16, :secrets, source.id, added.id) == 1
+      assert count_edges(Module16, :secrets, source.id, deleted.id) == 0
+
+      row = EntityOperations.get(Module16, source.id)
+
+      assert row.updated_at == before.updated_at
+      assert row.__meta__.revisions == before.__meta__.revisions
     end
 
     # The server verb judges the whole call against the row it started from, so a status it closes
@@ -3672,6 +3720,31 @@ defmodule Hologram.MutationTest do
 
       assert EntityOperations.get(MutationModule2, id) == nil
       assert record(replica_id, 1) == nil
+    end
+
+    test "refuses an edge stamped ahead of the server's clock and names the write" do
+      source = create_source()
+      linked = create_target()
+      unlinked = create_target()
+
+      :ok = EntityOperations.add_relationship(Module16, source.id, :secrets, linked.id)
+
+      a_year_ahead = (System.os_time(:millisecond) + 365 * 86_400_000) * 1000
+
+      for {op, target} <- [{"add_relationship", unlinked}, {"delete_relationship", linked}] do
+        id = Entity.generate_id()
+
+        writes = [
+          public_write(id),
+          edge_write(op, Module16, source.id, "secrets", target.id, stamp: a_year_ahead)
+        ]
+
+        assert run(envelope(writes), server()) == rejected(1, :clock)
+
+        assert EntityOperations.get(MutationModule2, id) == nil
+        assert count_edges(Module16, :secrets, source.id, linked.id) == 1
+        assert count_edges(Module16, :secrets, source.id, unlinked.id) == 0
+      end
     end
 
     test "accepts a stamp within the allowance" do

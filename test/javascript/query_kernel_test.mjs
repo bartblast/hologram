@@ -2240,6 +2240,7 @@ describe("QueryKernel", () => {
           id: "m1",
           op: "add_relationship",
           relationship: "labels",
+          stamp: 1_756_100_000_123_000,
           target_id: "l1",
           type: MESSAGE,
         },
@@ -2247,6 +2248,7 @@ describe("QueryKernel", () => {
           id: "m2",
           op: "delete_relationship",
           relationship: "labels",
+          stamp: 1_756_100_000_123_000,
           target_id: "l1",
           type: MESSAGE,
         },
@@ -2400,6 +2402,7 @@ describe("QueryKernel", () => {
         id: "p2",
         op: "add_relationship",
         relationship: "follows",
+        stamp: 1_756_100_000_123_000,
         target_id: "p1",
         type: POST,
       });

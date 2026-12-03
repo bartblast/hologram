@@ -2338,6 +2338,7 @@ describe("Batches", () => {
         id: "t1",
         op: "add_relationship",
         relationship: "tags",
+        stamp: STAMP,
         target_id: "g1",
         type: TODO,
       });
@@ -5708,6 +5709,7 @@ describe("Batches", () => {
         id: "t1",
         op,
         relationship: "tags",
+        stamp: 1_756_100_000_123_000,
         target_id: "g1",
         type: TODO,
       });
@@ -5773,6 +5775,7 @@ describe("Batches", () => {
         id: "t1",
         op,
         relationship: "tags",
+        stamp: 1_756_100_000_123_000,
         target_id: "g1",
         type: TODO,
       });
@@ -6419,6 +6422,23 @@ describe("Batches", () => {
       record.writes[0].stamp = ahead;
 
       Batches.adopt([record]);
+
+      assert.isAbove(Clock.stamp(), ahead);
+    });
+
+    it("lifts the clock past the stamp of a batch that only changes a relationship", () => {
+      const ahead = Date.now() * 1000 + 10_000_000;
+
+      const edge = {
+        id: "t1",
+        op: "add_relationship",
+        relationship: "tags",
+        stamp: ahead,
+        target_id: "g1",
+        type: TODO,
+      };
+
+      Batches.adopt([{...stored(3, "t1"), writes: [edge]}]);
 
       assert.isAbove(Clock.stamp(), ahead);
     });

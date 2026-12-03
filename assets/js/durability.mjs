@@ -1066,7 +1066,8 @@ export default class Durability {
 
   // The databases of older bundles this browser still holds, as `{clock, modelHash, name}`, in the
   // order the given owner's batches are to be sent: by the first stamp of the first batch waiting,
-  // or by the clock where nothing waits or no write of the batch carries a stamp (an edge doesn't).
+  // or by the clock where nothing waits or no write of the batch carries a stamp (a cancel carries
+  // none).
   //
   // Old is last opened before this page opened its own. One opened later can be a newer bundle's,
   // and is left alone by a tab still on this bundle, also once the newer bundle's tabs are closed.

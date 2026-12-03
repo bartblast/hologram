@@ -158,12 +158,13 @@ defmodule Hologram.Mutation.WriteTest do
       assert to_entity(write) == struct!(JobModule1, id: @id, __meta__: %Metadata{claim: :client})
     end
 
-    test "records an added edge" do
+    test "records an added edge and leaves its stamp off the metadata" do
       write = %Write{
         entity_type: Module16,
         id: @id,
         op: :add_relationship,
         relationship: :secrets,
+        stamp: 5,
         target_id: @target_id
       }
 
@@ -180,12 +181,13 @@ defmodule Hologram.Mutation.WriteTest do
              }
     end
 
-    test "records a deleted edge" do
+    test "records a deleted edge and leaves its stamp off the metadata" do
       write = %Write{
         entity_type: Module16,
         id: @id,
         op: :delete_relationship,
         relationship: :secrets,
+        stamp: 5,
         target_id: @target_id
       }
 
@@ -205,6 +207,7 @@ defmodule Hologram.Mutation.WriteTest do
         id: @id,
         op: :add_relationship,
         relationship: :secrets,
+        stamp: 5,
         target_id: @target_id
       }
 

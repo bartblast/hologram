@@ -1360,7 +1360,7 @@ defmodule Hologram.Mutation.Translation do
   defp reference_edges(%{"op" => "create", "data" => %{} = data} = entry, %{field: field} = widen) do
     case data do
       %{^field => target_id} when target_id != nil ->
-        [edge("add_relationship", entry["id"], target_id, widen)]
+        [edge("add_relationship", entry, target_id, widen)]
 
       _not_setting_it ->
         nil
@@ -1379,12 +1379,12 @@ defmodule Hologram.Mutation.Translation do
 
         for {op, id} <- Enum.concat(added, removed) do
           op
-          |> edge(entry["id"], id, widen)
+          |> edge(entry, id, widen)
           |> Map.put("same_call", true)
         end
 
       {%{^field => target_id}, _not_named} when target_id != nil ->
-        link = edge("add_relationship", entry["id"], target_id, widen)
+        link = edge("add_relationship", entry, target_id, widen)
 
         [Map.put(link, "same_call", true)]
 
@@ -1395,12 +1395,14 @@ defmodule Hologram.Mutation.Translation do
 
   defp reference_edges(_entry, _widen), do: nil
 
-  defp edge(op, id, target_id, %{label: label, name: name}) do
+  # Made at the moment of the write it comes from, so it carries that write's stamp.
+  defp edge(op, entry, target_id, %{label: label, name: name}) do
     %{
       "op" => op,
       "type" => label,
-      "id" => id,
+      "id" => entry["id"],
       "relationship" => name,
+      "stamp" => entry["stamp"],
       "target_id" => target_id
     }
   end
