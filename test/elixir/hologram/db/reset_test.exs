@@ -132,20 +132,16 @@ defmodule Hologram.DB.ResetTest do
     wait_until(fn -> count_client_sessions(scratch_opts) == 0 end)
   end
 
-  # Without the relisting interval, which the tests have no run to wait out.
+  # Without the wait between the listings, since the tests have no run to wait out.
   defp drop_leftovers!(database_opts, leftovers) do
-    drop_leftovers!(database_opts, :test, leftovers, relisting_interval_ms: 0)
+    drop_leftovers!(database_opts, :test, leftovers, between_listings: fn -> :ok end)
   end
 
   defp drop_scratch_database(scratch_opts) do
     disconnect(scratch_opts)
 
     with_maintenance(scratch_opts, fn maintenance ->
-      Postgrex.query!(
-        maintenance,
-        "DROP DATABASE #{Mapper.quote_identifier(scratch_opts[:database])}",
-        []
-      )
+      query!(maintenance, "DROP DATABASE #{Mapper.quote_identifier(scratch_opts[:database])}")
     end)
   end
 
@@ -207,8 +203,10 @@ defmodule Hologram.DB.ResetTest do
     end)
   end
 
+  # Without Postgrex's timeout, since a DROP DATABASE can take longer on a busy server. ExUnit's own
+  # still bounds the test.
   defp query!(scratch, statement) do
-    Postgrex.query!(scratch, statement, [])
+    Postgrex.query!(scratch, statement, [], timeout: :infinity)
   end
 
   defp with_maintenance(scratch_opts, fun) do
@@ -494,25 +492,27 @@ defmodule Hologram.DB.ResetTest do
           DatabaseBootstrap.run_database_name(scratch_opts[:database], "0123abcd")
         )
 
-      {:ok, session} =
-        scratch_opts
-        |> Keyword.put(:database, run_database)
-        |> Postgrex.start_link()
+      session_opts = Keyword.put(scratch_opts, :database, run_database)
+      {:ok, session} = Postgrex.start_link(session_opts)
+      query!(session, "SELECT 1")
 
-      Postgrex.query!(session, "SELECT 1", [])
-
-      # Wide margins: the first listing has to come before the close, and the second long after.
-      Task.start(fn ->
-        Process.sleep(500)
+      # A closed session leaves pg_stat_activity a moment after its socket does, and the second
+      # listing must not show it.
+      between_listings = fn ->
         GenServer.stop(session)
-      end)
+        wait_until(fn -> count_client_sessions(session_opts) == 0 end)
+      end
 
       leftovers = own_leftovers(scratch_opts)
+      opts = [between_listings: between_listings]
 
-      assert drop_leftovers!(database_opts, :test, leftovers, relisting_interval_ms: 3_000) == %{
+      assert drop_leftovers!(database_opts, :test, leftovers, opts) == %{
                dropped: [],
                skipped: [{run_database, :in_use}]
              }
+
+      # With the session still open the sweep returns the same.
+      assert count_client_sessions(session_opts) == 0
 
       assert existing_databases(scratch_opts, [run_database]) == [run_database]
     end
@@ -528,36 +528,22 @@ defmodule Hologram.DB.ResetTest do
         )
 
       shadow = create_database(scratch_opts, run_database <> "_shadow")
-      test_pid = self()
+      session_opts = Keyword.put(scratch_opts, :database, run_database)
 
-      # Connects well after the first listing and stays until the sweep is done.
-      session =
-        Task.async(fn ->
-          Process.sleep(500)
-
-          {:ok, connection} =
-            scratch_opts
-            |> Keyword.put(:database, run_database)
-            |> Postgrex.start_link()
-
-          Postgrex.query!(connection, "SELECT 1", [])
-          send(test_pid, :connected)
-
-          receive do
-            :done -> GenServer.stop(connection)
-          end
-        end)
+      # The session stays open until the test ends. Its id differs from the scratch connection's,
+      # which has the one Postgrex gives.
+      between_listings = fn ->
+        session = start_supervised!(Supervisor.child_spec({Postgrex, session_opts}, id: :session))
+        query!(session, "SELECT 1")
+      end
 
       leftovers = own_leftovers(scratch_opts)
+      opts = [between_listings: between_listings]
 
-      assert drop_leftovers!(database_opts, :test, leftovers, relisting_interval_ms: 3_000) == %{
+      assert drop_leftovers!(database_opts, :test, leftovers, opts) == %{
                dropped: [],
                skipped: [{run_database, :in_use}]
              }
-
-      assert_received :connected
-      send(session.pid, :done)
-      Task.await(session)
 
       assert existing_databases(scratch_opts, [run_database, shadow]) ==
                Enum.sort([run_database, shadow])
@@ -603,26 +589,20 @@ defmodule Hologram.DB.ResetTest do
       shadow = create_database(scratch_opts, run_database <> "_shadow")
       quoted_shadow = Mapper.quote_identifier(shadow)
 
-      # Wide margins: the shadow has to be created again after the first listing, and well before
-      # the second.
-      recreation =
-        Task.async(fn ->
-          Process.sleep(500)
-
-          with_maintenance(scratch_opts, fn maintenance ->
-            query!(maintenance, "DROP DATABASE #{quoted_shadow}")
-            query!(maintenance, "CREATE DATABASE #{quoted_shadow} TEMPLATE template0")
-          end)
+      between_listings = fn ->
+        with_maintenance(scratch_opts, fn maintenance ->
+          query!(maintenance, "DROP DATABASE #{quoted_shadow}")
+          query!(maintenance, "CREATE DATABASE #{quoted_shadow} TEMPLATE template0")
         end)
+      end
 
       leftovers = own_leftovers(scratch_opts)
+      opts = [between_listings: between_listings]
 
-      assert drop_leftovers!(database_opts, :test, leftovers, relisting_interval_ms: 3_000) == %{
+      assert drop_leftovers!(database_opts, :test, leftovers, opts) == %{
                dropped: [],
                skipped: [{run_database, :shadow_kept}]
              }
-
-      Task.await(recreation)
 
       assert existing_databases(scratch_opts, [run_database, shadow]) ==
                Enum.sort([run_database, shadow])
@@ -640,24 +620,19 @@ defmodule Hologram.DB.ResetTest do
 
       shadow = create_database(scratch_opts, run_database <> "_shadow")
 
-      # Wide margins: the shadow has to go after the first listing, and well before the second.
-      drop =
-        Task.async(fn ->
-          Process.sleep(500)
-
-          with_maintenance(scratch_opts, fn maintenance ->
-            query!(maintenance, "DROP DATABASE #{Mapper.quote_identifier(shadow)}")
-          end)
+      between_listings = fn ->
+        with_maintenance(scratch_opts, fn maintenance ->
+          query!(maintenance, "DROP DATABASE #{Mapper.quote_identifier(shadow)}")
         end)
+      end
 
       leftovers = own_leftovers(scratch_opts)
+      opts = [between_listings: between_listings]
 
-      assert drop_leftovers!(database_opts, :test, leftovers, relisting_interval_ms: 3_000) == %{
+      assert drop_leftovers!(database_opts, :test, leftovers, opts) == %{
                dropped: [],
                skipped: [{run_database, :shadow_kept}]
              }
-
-      Task.await(drop)
 
       assert existing_databases(scratch_opts, [run_database]) == [run_database]
     end
@@ -674,25 +649,19 @@ defmodule Hologram.DB.ResetTest do
         end)
       end)
 
-      # Wide margins: the run database has to come after the first listing, and well before the
-      # second.
-      creation =
-        Task.async(fn ->
-          Process.sleep(500)
-
-          with_maintenance(scratch_opts, fn maintenance ->
-            query!(maintenance, "CREATE DATABASE #{quoted_run_database} TEMPLATE template0")
-          end)
+      between_listings = fn ->
+        with_maintenance(scratch_opts, fn maintenance ->
+          query!(maintenance, "CREATE DATABASE #{quoted_run_database} TEMPLATE template0")
         end)
+      end
 
       leftovers = own_leftovers(scratch_opts)
+      opts = [between_listings: between_listings]
 
-      assert drop_leftovers!(database_opts, :test, leftovers, relisting_interval_ms: 3_000) == %{
+      assert drop_leftovers!(database_opts, :test, leftovers, opts) == %{
                dropped: [],
                skipped: []
              }
-
-      Task.await(creation)
 
       assert existing_databases(scratch_opts, [run_database, shadow]) ==
                Enum.sort([run_database, shadow])
@@ -785,6 +754,20 @@ defmodule Hologram.DB.ResetTest do
              }
 
       assert existing_databases(scratch_opts, [owned, foreign]) == [foreign]
+    end
+
+    test "waits a second between the listings by default", %{
+      database_opts: database_opts,
+      scratch_opts: scratch_opts
+    } do
+      started_at = System.monotonic_time(:millisecond)
+
+      assert drop_leftovers!(database_opts, :test, own_leftovers(scratch_opts)) == %{
+               dropped: [],
+               skipped: []
+             }
+
+      assert System.monotonic_time(:millisecond) - started_at >= 1_000
     end
 
     test "refuses every env but test before connecting" do
