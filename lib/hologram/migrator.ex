@@ -480,11 +480,12 @@ defmodule Hologram.Migrator do
   the drift check come last, and then the given model is recorded (see
   `Hologram.DB.ModelHistory`), also when no file was pending.
 
-  The context carries the guard facts (:otp_app, :env) and the marker diagnostics
-  (:hologram_version, :timestamp), and may carry :system_upgrades, steps in place of
+  The context carries the guard facts (:otp_app, :env) and what each applied migration's row
+  records (:hologram_version, which the models are recorded under too, and :timestamp), and may
+  carry :system_upgrades, steps in place of
   Hologram.DB.SchemaReconciler.system_schema_upgrades/0's (see system_schema_version/1), and
-  :grant_id_page_size, how many grants a re-derivation of their ids reads at a time, both for
-  tests only.
+  :grant_id_page_size, how many grants a re-derivation of their ids reads at a time, both for tests
+  only.
   """
   @spec run(list(%{atom => any}), %{atom => any}, %{atom => any}) :: :ok
   def run(migrations, current_model, context) do
@@ -1067,9 +1068,7 @@ defmodule Hologram.Migrator do
       otp_app: context.otp_app,
       env: context.env,
       managed_by: @managed_by,
-      hologram_version: context.hologram_version,
-      system_schema_version: SchemaReconciler.system_schema_version(context),
-      last_reconciled_at: context.timestamp
+      system_schema_version: SchemaReconciler.system_schema_version(context)
     })
 
     :claimed

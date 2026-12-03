@@ -32,9 +32,7 @@ defmodule Hologram.Test.DatabaseBootstrapTest do
 
   @claim %{
     otp_app: "hologram",
-    env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-10-23 12:00:00.000000Z]
+    env: "test"
   }
 
   # The configured database is the one the running suite depends on, so every test points

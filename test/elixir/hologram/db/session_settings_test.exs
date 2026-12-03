@@ -28,9 +28,7 @@ defmodule Hologram.DB.SessionSettingsTest do
 
   @context %{
     otp_app: "hologram",
-    env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-08-13 09:15:22.000000Z]
+    env: "test"
   }
 
   # A connection whose set_config is a function of its own, which cancels the statement as often as the

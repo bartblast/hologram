@@ -33,9 +33,7 @@ defmodule Hologram.MigratorTest do
       otp_app: @context.otp_app,
       env: @context.env,
       managed_by: managed_by,
-      hologram_version: @context.hologram_version,
-      system_schema_version: SchemaReconciler.system_schema_version(@context),
-      last_reconciled_at: @context.timestamp
+      system_schema_version: SchemaReconciler.system_schema_version(@context)
     })
   end
 
@@ -1290,9 +1288,7 @@ defmodule Hologram.MigratorTest do
                otp_app: "hologram",
                env: "test",
                managed_by: "migrations",
-               hologram_version: "0.5.0",
-               system_schema_version: 1,
-               last_reconciled_at: @context.timestamp
+               system_schema_version: 1
              }
 
       assert applied_versions() == MapSet.new()

@@ -34,8 +34,7 @@ defmodule Hologram.DB.SchemaReconcilerContentionTest do
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-07-20 12:30:00.000000Z]
+    hologram_version: "0.5.0"
   }
 
   # An upgrade step standing in for a later release's, creating a table that fails if it runs
