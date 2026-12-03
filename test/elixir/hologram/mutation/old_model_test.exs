@@ -4601,6 +4601,7 @@ defmodule Hologram.Mutation.OldModelTest do
     assert [place] = Enum.filter(places(), &(&1.street == "Main"))
     assert place.trip_id == trip["id"]
     assert EntityOperations.get(Trip, trip["id"]).place_id == place.id
+    assert EntityOperations.get(Place, gate.id).city == "shut"
   end
 
   test "keeps the write opening a gate between the old create it names and the one it's for" do
@@ -4633,6 +4634,7 @@ defmodule Hologram.Mutation.OldModelTest do
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
     assert EntityOperations.get(Trip, trip["id"]).place_id == place["id"]
+    assert EntityOperations.get(Place, gate.id).city == "shut"
   end
 
   # The batch's point has a task whose `status` is :approved or :rejected, and the file after it adds
