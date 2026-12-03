@@ -3451,20 +3451,22 @@ defmodule Hologram.Mutation.OldModelTest do
       :ok = EntityOperations.add_relationship(Task, task.id, :labels, label.id)
     end
 
+    # The labels linked after each write stand next to it.
     writes = [
       # Adds no link, but removes one.
-      update_write(task, %{"tags_id" => held.id}, was: %{"tags_id" => previous.id}),
+      {update_write(task, %{"tags_id" => held.id}, was: %{"tags_id" => previous.id}), [held.id]},
       # Removes no link, but adds one.
-      update_write(task, %{"tags_id" => added.id}, was: %{"tags_id" => previous.id}),
-      update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => added.id})
+      {update_write(task, %{"tags_id" => added.id}, was: %{"tags_id" => previous.id}),
+       Enum.sort([added.id, held.id])},
+      {update_write(task, %{"tags_id" => nil}, was: %{"tags_id" => added.id}), [held.id]}
     ]
 
-    for write <- writes do
+    for {write, label_ids} <- writes do
       assert run(envelope([write]), server()) ==
                {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
-    end
 
-    assert linked_label_ids(task.id) == [held.id]
+      assert linked_label_ids(task.id) == label_ids
+    end
   end
 
   test "drops an old pick that changed no link only on the row the batch changed none of" do
