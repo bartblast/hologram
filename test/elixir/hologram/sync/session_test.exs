@@ -7079,21 +7079,30 @@ defmodule Hologram.Sync.SessionTest do
 
       lens = %{Lens.resolve(built, [LazyOrder]) | model_hash: Model.hash()}
       label = Codec.encode_enum_value(LazyOrder)
+      key = old_key(entity: LazyOrder, filter: [{:title, :==, "a"}])
 
-      session = start_session!(lens: lens, synced_types: [])
+      # The new type is served, so only the lens refuses what the tab asks of the old one.
+      session = start_session!(lens: lens, synced_types: [LazyOrder])
 
       assert_receive {:sync_deltas, nil, [%{op: :keep_hashed, type: ^label}], nil, nil}, 1_000
       assert_receive {:sync_synced, {:types, [LazyOrder], _applied_seq}, nil, _final_seq}, 1_000
       assert_receive {:sync_synced, :all, _cursor, _final_seq}, 1_000
 
-      key = old_key(entity: LazyOrder, filter: [{:title, :==, "a"}])
       ask_old(session, key, "titled", ["a"])
       assert_receive {:sync_query, {:refused, ^key, :stale}}, 1_000
 
-      ask(session, [{:hold, %{LazyOrder => [{order.id, nil}]}}], 2)
-      assert_receive {:sync_query, {:held, held, []}}, 1_000
-      assert held == %{}
+      assert present(session, %{LazyOrder => [{order.id, nil}]}) == {%{}, []}
       assert held_orders(session) == []
+
+      # A current tab is answered both.
+      current = start_lazy_session!(synced_types: [LazyOrder])
+
+      ask_old(current, key, "titled", ["a"])
+      id = order.id
+      assert {^key, [^id], [%{id: ^id, op: :put_entity}]} = await_ready()
+
+      assert {%{^label => [^id]}, _deltas} = present(current, %{LazyOrder => [{id, nil}]})
+      assert held_orders(current) == [id]
     end
 
     test "answers a query with the values computed for the tab, and no row without them" do
