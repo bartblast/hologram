@@ -237,7 +237,7 @@ defmodule Hologram.JobCancelTest do
              end) == :ok
 
       assert reload(job).status == :cancelled
-      assert last_oplog_entry(job.id) == {"patch_entity", "trust", user.id}
+      assert last_oplog_entry(job.id) == {"update", "trust", user.id}
     end
 
     test "records the rules and the user" do
@@ -245,14 +245,14 @@ defmodule Hologram.JobCancelTest do
       job = job_of(user)
 
       assert as_user(user, fn -> cancel(job) end) == :ok
-      assert last_oplog_entry(job.id) == {"patch_entity", "rules", user.id}
+      assert last_oplog_entry(job.id) == {"update", "rules", user.id}
     end
 
     test "records the server outside a session" do
       job = job_with(%{})
 
       assert cancel(job) == :ok
-      assert last_oplog_entry(job.id) == {"patch_entity", "server", nil}
+      assert last_oplog_entry(job.id) == {"update", "server", nil}
     end
 
     test "is undone by a transaction that rolls back" do
@@ -309,7 +309,7 @@ defmodule Hologram.JobCancelTest do
 
       assert as_user(user, fn -> cancel(Module5, job.id) end) == :ok
       assert reload(job).status == :cancelled
-      assert last_oplog_entry(job.id) == {"patch_entity", "rules", user.id}
+      assert last_oplog_entry(job.id) == {"update", "rules", user.id}
     end
 
     test "refuses a user the rules don't allow to cancel" do

@@ -77,7 +77,7 @@ defmodule Hologram.Sync.DispatcherTest do
     INSERT INTO "hologram_system"."oplog" ("seq", "op", "type", "entity_id", "tx", "model_hash", "authority")
     VALUES (
       COALESCE($3::bigint, #{Oplog.next_seq_sql()}),
-      'del_entity', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'seeded', 'framework'
+      'delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'seeded', 'framework'
     )
     RETURNING "seq", "tx", "inserted_at"
     """
@@ -549,7 +549,7 @@ defmodule Hologram.Sync.DispatcherTest do
       assert_receive {:dispatched, [first, second], _place}, 1_000
 
       assert {first.tx, first.op, first.type, first.entity_id} ==
-               {201, :del_entity, Module2, @entity_id}
+               {201, :delete, Module2, @entity_id}
 
       assert {second.tx, second.entity_id} == {200, @target_id}
 

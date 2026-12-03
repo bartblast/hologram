@@ -400,7 +400,7 @@ defmodule Hologram.Sync.Frame do
   A row the client's own batch created travels with `$own` set, the same way. Its numbers come
   back with it, and while they aren't final it is the client's own unnumbered row to the client's
   queries, whichever of its tabs it reaches, the one that wrote it or not (see
-  `Hologram.Sync.Live.parts/7`'s `own_puts`).
+  `Hologram.Sync.Live.parts/7`'s `own_creates`).
   """
   @spec put_entity(struct, %{String.t() => boolean}, boolean) :: map
   def put_entity(row, verdicts, own? \\ false) do

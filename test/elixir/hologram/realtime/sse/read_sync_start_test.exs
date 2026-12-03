@@ -59,7 +59,7 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   defp seed do
     statement = """
     INSERT INTO "hologram_system"."oplog" ("op", "type", "entity_id", "model_hash", "authority")
-    VALUES ('del_entity', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'framework')
+    VALUES ('delete', 'Hologram.Test.Fixtures.Entity.Module2', $1, $2, 'framework')
     RETURNING "seq", "tx", "inserted_at"
     """
 

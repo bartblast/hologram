@@ -166,14 +166,14 @@ defmodule Hologram.DB.EntityOperationsContentionTest do
 
     stored = route(scratch, fn -> EntityOperations.get(Module2, target.id) end)
 
-    patch_seqs =
+    update_seqs =
       scratch
-      |> oplog_seqs("patch_entity", target)
+      |> oplog_seqs("update", target)
       |> Enum.sort()
 
     assert stored.c == "waited"
-    assert length(patch_seqs) == 3
-    assert stored.server_updated_seq == List.last(patch_seqs)
+    assert length(update_seqs) == 3
+    assert stored.server_updated_seq == List.last(update_seqs)
   end
 
   test "a delete takes with it an edge added from the row while it waited", %{
@@ -213,13 +213,13 @@ defmodule Hologram.DB.EntityOperationsContentionTest do
     deleted_edges =
       [first_target.id, second_target.id]
       |> Enum.sort()
-      |> Enum.map(&{"del_relationship", source.id, &1})
+      |> Enum.map(&{"delete_relationship", source.id, &1})
 
     expected_entries =
       Enum.concat([
         [{"add_relationship", source.id, second_target.id}],
         deleted_edges,
-        [{"del_entity", source.id, nil}]
+        [{"delete", source.id, nil}]
       ])
 
     assert scratch
@@ -273,8 +273,8 @@ defmodule Hologram.DB.EntityOperationsContentionTest do
     assert scratch
            |> oplog_entries()
            |> Enum.drop(length(entries_before)) == [
-             {"del_relationship", source.id, first_target.id},
-             {"del_entity", source.id, nil}
+             {"delete_relationship", source.id, first_target.id},
+             {"delete", source.id, nil}
            ]
   end
 end

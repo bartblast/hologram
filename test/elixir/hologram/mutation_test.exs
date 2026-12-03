@@ -464,9 +464,9 @@ defmodule Hologram.MutationTest do
         |> Enum.reject(&(&1.type == "Hologram.Auth.RoleGrant"))
 
       assert Enum.map(rows, &{&1.op, &1.entity_id, &1.authority, &1.actor_id}) == [
-               {"put_entity", created_id, "rules", user.id},
-               {"patch_entity", updated_row.id, "rules", user.id},
-               {"del_entity", deleted_row.id, "rules", user.id}
+               {"create", created_id, "rules", user.id},
+               {"update", updated_row.id, "rules", user.id},
+               {"delete", deleted_row.id, "rules", user.id}
              ]
     end
 
@@ -498,8 +498,8 @@ defmodule Hologram.MutationTest do
       rows = oplog_rows(replica_id)
 
       assert Enum.map(rows, &{&1.op, &1.entity_id, &1.authority, &1.actor_id}) == [
-               {"put_entity", grant_id(granted.id, resource, :member), "rules", member.id},
-               {"del_entity", row.id, "rules", member.id}
+               {"create", grant_id(granted.id, resource, :member), "rules", member.id},
+               {"delete", row.id, "rules", member.id}
              ]
     end
 
@@ -528,9 +528,9 @@ defmodule Hologram.MutationTest do
         |> Enum.filter(&(&1.type == "Hologram.Auth.RoleGrant"))
 
       assert Enum.map(grants, &{&1.op, &1.entity_id, &1.authority, &1.actor_id}) == [
-               {"put_entity", grant_id, "creator_grant", user.id},
-               {"del_entity", grant_id, "rules", user.id},
-               {"put_entity", grant_id, "creator_grant", user.id}
+               {"create", grant_id, "creator_grant", user.id},
+               {"delete", grant_id, "rules", user.id},
+               {"create", grant_id, "creator_grant", user.id}
              ]
     end
 
@@ -541,7 +541,7 @@ defmodule Hologram.MutationTest do
       assert {:ok, %{"status" => "confirmed"}} =
                run(envelope([public_write(id)], replica_id: replica_id), server())
 
-      assert [%{actor_id: nil, authority: "rules", entity_id: ^id, op: "put_entity"}] =
+      assert [%{actor_id: nil, authority: "rules", entity_id: ^id, op: "create"}] =
                oplog_rows(replica_id)
     end
 
@@ -2957,7 +2957,7 @@ defmodule Hologram.MutationTest do
                  authority: "rules",
                  entity_id: job.id,
                  mutation_ref: %{"replica_id" => replica_id, "seq" => 7},
-                 op: "patch_entity",
+                 op: "update",
                  type: "Hologram.Test.Fixtures.Job.Module5"
                }
              ]

@@ -37,7 +37,7 @@ defmodule Hologram.DB.Oplog do
     "mutation_ref"
   ]
 
-  @data_ops [:del_entity, :patch_entity, :put_entity]
+  @data_ops [:create, :delete, :update]
 
   # PostgreSQL binds at most 65,535 parameters per statement, and each row takes one per column -
   # so a write appending more effects than that allows, like the delete of a row with thousands of
@@ -47,7 +47,7 @@ defmodule Hologram.DB.Oplog do
   # The columns every read of effects ends with, after the seq, op, type, id and data.
   @event_tail ~s|"tx", "model_hash", "actor_id", "revisions", "old", "mutation_ref", "inserted_at"|
 
-  @relationship_ops [:add_relationship, :del_relationship]
+  @relationship_ops [:add_relationship, :delete_relationship]
 
   @type log_entry :: %{inserted_at: DateTime.t(), seq: pos_integer, tx: non_neg_integer}
 
@@ -76,11 +76,11 @@ defmodule Hologram.DB.Oplog do
   model ahead of the writes.
 
   An effect names its `:op`, the `:entity_type` and `:entity_id` it happened to, and what the op
-  carries: `:data` for `:put_entity` (every attribute), `:patch_entity` (the changed ones) and
-  `:del_entity` (every attribute the row held when it was removed), `:relationship` and
-  `:target_id` for the relationship ops.
+  carries: `:data` for `:create` (every attribute), `:update` (the changed ones) and `:delete`
+  (every attribute the row held when it was removed), `:relationship` and `:target_id` for the
+  relationship ops.
 
-  A put says what a row became and a delete says what it was, so a row that is gone stays
+  A create says what a row became and a delete says what it was, so a row that is gone stays
   readable for as long as the log keeps its entry.
 
   An effect of a create or an update carries the `:revisions` it set - the stamp per column, keyed
@@ -90,7 +90,7 @@ defmodule Hologram.DB.Oplog do
   the row's number names its entry in the log. An edge or a delete has no row number to match and
   takes a serial here.
 
-  A `:patch_entity` may carry `:old`, the value each to-one reference it changed held before it,
+  An `:update` may carry `:old`, the value each to-one reference it changed held before it,
   keyed by field - what points a reader at the rows the move took the row away from. An effect
   without it, which is every other op and an update changing no reference, stores none.
 
@@ -429,7 +429,7 @@ defmodule Hologram.DB.Oplog do
   **`data` is read for edges alone.** History is used as an index of ids: it says which rows
   moved, and the values come from reading those rows as they now stand. Leaving the payload behind
   is what keeps an effect here a FIXED size, so a count is an honest bound on what a gap costs to
-  hold - a wide entity's `put_entity` carries several times a narrow one's, and a reader that
+  hold - a wide entity's `create` carries several times a narrow one's, and a reader that
   fetched it could not tell from the count how much memory it had asked for. An edge's payload is
   the exception, since it names a second row that moved - the target, whose inverse of the
   relationship holds the edge too - and it is two short strings whatever the entity, so the size
@@ -443,7 +443,7 @@ defmodule Hologram.DB.Oplog do
   def read_after(seq, limit) do
     statement = """
     SELECT "seq", "op", "type", "entity_id",
-           CASE WHEN "op" IN ('add_relationship', 'del_relationship') THEN "data" END AS "data",
+           CASE WHEN "op" IN ('add_relationship', 'delete_relationship') THEN "data" END AS "data",
            #{@event_tail}
     FROM "#{Mapper.system_schema()}"."oplog"
     WHERE "seq" > $1
@@ -540,7 +540,7 @@ defmodule Hologram.DB.Oplog do
   the values are the whole point of asking.
 
   The order can't say whether a row stands now. An insert takes its serial before it waits for a
-  delete of the same id, so that delete can sit above the put that outlived it.
+  delete of the same id, so that delete can sit above the create that outlived it.
 
   Deliberately unlimited. It is read for a gap whose size has already been decided, over the same
   range - so it can answer no more rows than that gap holds, and a limit here would be a second
@@ -648,7 +648,7 @@ defmodule Hologram.DB.Oplog do
   defp old(_effect), do: nil
 
   # An op this build does not know stays the label it was written with, the same as an entity type
-  # it has never compiled. A newer peer writing a seventh op is a thing a rolling deploy produces,
+  # it has never compiled. A newer peer writing a sixth op is a thing a rolling deploy produces,
   # and raising here would take the dispatcher down mid-round - it restarts with no cursor and
   # resumes at the log's edge, so everything between would be skipped rather than retried.
   defp operation(label) do

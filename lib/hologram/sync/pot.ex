@@ -147,7 +147,7 @@ defmodule Hologram.Sync.Pot do
   Without a salt, `hidden` is empty.
 
   Given `created:`, the rows the client's own batches in the part created, per entity type, packed
-  (see `Hologram.Sync.Live.parts/7`'s `own_puts`): the client files those itself once their batch
+  (see `Hologram.Sync.Live.parts/7`'s `own_creates`): the client files those itself once their batch
   is confirmed, so the ones the user may not read and the session doesn't take the client to hold
   are dropped, by id, like a held row the user may no longer read, and the ones it may read are
   handed over whole, a lazy type's too (see the comment above). Judged against the part's

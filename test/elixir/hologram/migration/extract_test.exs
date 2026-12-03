@@ -1044,7 +1044,7 @@ defmodule Hologram.Migration.ExtractTest do
                    model_hash: hash,
                    mutation_ref: nil,
                    old: nil,
-                   op: "put_entity",
+                   op: "create",
                    revisions: %{"city" => stamp, "street" => stamp},
                    seq: address_seq,
                    type: "MyApp.Address"
@@ -1059,7 +1059,7 @@ defmodule Hologram.Migration.ExtractTest do
                    model_hash: hash,
                    mutation_ref: nil,
                    old: %{"address_id" => nil},
-                   op: "patch_entity",
+                   op: "update",
                    revisions: %{"address_id" => stamp},
                    seq: trip_seq,
                    type: "MyApp.Trip"
@@ -1093,7 +1093,7 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert apply_file(context, ops) == :ok
 
-        assert [%{data: data}] = entries("put_entity", "MyApp.Address")
+        assert [%{data: data}] = entries("create", "MyApp.Address")
 
         assert Map.take(data, ~w(state day at hour ratio live token resident_id)) == %{
                  "at" => "2026-01-02T03:04:05.000000Z",
@@ -1116,10 +1116,10 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert apply_file(context, ops) == :ok
 
-        assert entry_seqs("put_entity", "MyApp.Address") ==
+        assert entry_seqs("create", "MyApp.Address") ==
                  rows("my_app_address", ["id", "server_created_seq"], "server_created_seq")
 
-        assert entry_seqs("patch_entity", "MyApp.Trip") ==
+        assert entry_seqs("update", "MyApp.Trip") ==
                  rows("my_app_trip", ["id", "server_updated_seq"], "server_updated_seq")
 
         assert length(log()) == 4000
@@ -1157,11 +1157,11 @@ defmodule Hologram.Migration.ExtractTest do
           made_seqs = Enum.map(made, &hd/1)
           assert made_seqs == Enum.sort(made_seqs)
 
-          patched =
-            for %{data: %{^ref => id}} = entry <- entries("patch_entity", "MyApp.Trip"),
+          updated =
+            for %{data: %{^ref => id}} = entry <- entries("update", "MyApp.Trip"),
                 do: {entry.entity_id, id}
 
-          assert Enum.sort(patched) ==
+          assert Enum.sort(updated) ==
                    made
                    |> Enum.map(fn [_seq, trip_id, id] -> {trip_id, id_text(id)} end)
                    |> Enum.sort()
@@ -1175,7 +1175,7 @@ defmodule Hologram.Migration.ExtractTest do
       end)
     end
 
-    test "keep the put of a row a later create links, beside its patch",
+    test "keep the create of a row a later create links, beside its update",
          %{scratch: scratch} = context do
       ops = [
         %{op: :create_entity, entity: MyApp.Address, line: 2},
@@ -1198,13 +1198,13 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert updated_seq > created_seq
 
-        assert [put] = entries("put_entity", "MyApp.Address")
-        assert {put.entity_id, put.seq} == {address_id, created_seq}
-        assert put.data["place_id"] == id_text(place_id)
+        assert [create] = entries("create", "MyApp.Address")
+        assert {create.entity_id, create.seq} == {address_id, created_seq}
+        assert create.data["place_id"] == id_text(place_id)
 
-        assert [patch] = entries("patch_entity", "MyApp.Address")
-        assert {patch.entity_id, patch.seq} == {address_id, updated_seq}
-        assert patch.data["place_id"] == id_text(place_id)
+        assert [update] = entries("update", "MyApp.Address")
+        assert {update.entity_id, update.seq} == {address_id, updated_seq}
+        assert update.data["place_id"] == id_text(place_id)
       end)
     end
 
@@ -1226,17 +1226,17 @@ defmodule Hologram.Migration.ExtractTest do
 
         [[place_id]] = rows("my_app_place", ["id"], "id")
 
-        assert [put, patch] = log()
+        assert [create, update] = log()
 
-        assert {put.op, put.type} == {"put_entity", "MyApp.Place"}
-        assert %{"rank" => 7, "road" => "Main"} = put.data
-        refute Map.has_key?(put.data, "street")
+        assert {create.op, create.type} == {"create", "MyApp.Place"}
+        assert %{"rank" => 7, "road" => "Main"} = create.data
+        refute Map.has_key?(create.data, "street")
 
-        assert {patch.op, patch.type} == {"patch_entity", "MyApp.Tour"}
-        assert patch.data["stay_id"] == id_text(place_id)
-        assert patch.old == %{"stay_id" => nil}
+        assert {update.op, update.type} == {"update", "MyApp.Tour"}
+        assert update.data["stay_id"] == id_text(place_id)
+        assert update.old == %{"stay_id" => nil}
 
-        assert Enum.uniq([put.model_hash, patch.model_hash]) == [post_hash(context, ops)]
+        assert Enum.uniq([create.model_hash, update.model_hash]) == [post_hash(context, ops)]
       end)
     end
 
@@ -1255,7 +1255,7 @@ defmodule Hologram.Migration.ExtractTest do
         assert apply_file(context, ops) == :ok
         assert trip_rows() == trips
 
-        assert [%{op: "put_entity", type: "MyApp.Address"}] = log()
+        assert [%{op: "create", type: "MyApp.Address"}] = log()
       end)
     end
 
@@ -1277,11 +1277,11 @@ defmodule Hologram.Migration.ExtractTest do
         [[trip_seq]] = rows("my_app_trip", ["server_updated_seq"], "id")
 
         assert [%{data: %{"billing_id" => _id} = data, seq: ^trip_seq}] =
-                 entries("patch_entity", "MyApp.Trip")
+                 entries("update", "MyApp.Trip")
 
         refute Map.has_key?(data, "address_id")
 
-        assert length(entries("put_entity", "MyApp.Address")) == 2
+        assert length(entries("create", "MyApp.Address")) == 2
       end)
     end
 
@@ -1331,9 +1331,9 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert pair.model_hash == post_hash(context, ops)
 
-        puts = entries("put_entity", "MyApp.User")
-        assert length(puts) == 1201
-        assert List.last(puts).seq < hd(logged).seq
+        creates = entries("create", "MyApp.User")
+        assert length(creates) == 1201
+        assert List.last(creates).seq < hd(logged).seq
         assert length(log()) == 2402
       end)
     end
@@ -1352,7 +1352,7 @@ defmodule Hologram.Migration.ExtractTest do
         insert_trip("a", street: "Main")
 
         assert apply_file(context, ops) == :ok
-        assert [%{op: "put_entity", type: "MyApp.Address"}] = log()
+        assert [%{op: "create", type: "MyApp.Address"}] = log()
       end)
     end
 
@@ -1414,10 +1414,10 @@ defmodule Hologram.Migration.ExtractTest do
         [[guided_place_id]] = for [id, target] <- made, target == id_text(guided_id), do: [id]
         assert logged.("guides") == [[guided_place_id, id_text(owner_id)]]
 
-        puts = entries("put_entity", "MyApp.Place")
-        assert length(puts) == 1201
+        creates = entries("create", "MyApp.Place")
+        assert length(creates) == 1201
         assert [first_pair | _rest] = entries("add_relationship", "MyApp.Place")
-        assert List.last(puts).seq < first_pair.seq
+        assert List.last(creates).seq < first_pair.seq
         assert length(log()) == 2403
       end)
     end
@@ -1605,7 +1605,7 @@ defmodule Hologram.Migration.ExtractTest do
         insert_trip("a", street: "Main")
 
         assert apply_file(context, ops) == :ok
-        assert [%{op: "put_entity", type: "MyApp.Address"}] = log()
+        assert [%{op: "create", type: "MyApp.Address"}] = log()
       end)
     end
 
@@ -1645,8 +1645,8 @@ defmodule Hologram.Migration.ExtractTest do
 
         assert apply_file(context, ops) == :ok
 
-        assert [%{data: %{"nick" => "Side"}}] = entries("put_entity", "MyApp.User")
-        assert [%{entity_id: ^trip_id}] = entries("patch_entity", "MyApp.Trip")
+        assert [%{data: %{"nick" => "Side"}}] = entries("create", "MyApp.User")
+        assert [%{entity_id: ^trip_id}] = entries("update", "MyApp.Trip")
         assert length(log()) == 2
       end)
     end
@@ -1685,9 +1685,9 @@ defmodule Hologram.Migration.ExtractTest do
                  ["b", %{"code" => 6, "owner_id" => stamp}]
                ]
 
-        patches = entries("patch_entity", "MyApp.Trip")
+        updates = entries("update", "MyApp.Trip")
 
-        assert Map.new(patches, &{&1.entity_id, &1.revisions}) == %{
+        assert Map.new(updates, &{&1.entity_id, &1.revisions}) == %{
                  ahead_id => %{"owner_id" => ahead + 1},
                  behind_id => %{"owner_id" => stamp}
                }
