@@ -48,7 +48,6 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module122
   alias Hologram.Test.Fixtures.Template.Renderer.Module123
   alias Hologram.Test.Fixtures.Template.Renderer.Module125
-  alias Hologram.Test.Fixtures.Template.Renderer.Module126
   alias Hologram.Test.Fixtures.Template.Renderer.Module127
   alias Hologram.Test.Fixtures.Template.Renderer.Module128
   alias Hologram.Test.Fixtures.Template.Renderer.Module130
