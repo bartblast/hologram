@@ -108,7 +108,7 @@ defmodule HologramClusterTests.OldBatchTest do
     %{box_id: box_id, other_box_id: other_box_id, toy_id: toy_id}
   end
 
-  defp stamp(age_ms \\ 0), do: (System.os_time(:millisecond) - age_ms) * 1024
+  defp stamp(age_ms \\ 0), do: System.os_time(:microsecond) - age_ms * 1000
 
   defp stored_item(peer, id), do: rpc(peer, EntityOperations, :get, [Item, id])
 
