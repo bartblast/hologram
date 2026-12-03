@@ -122,23 +122,24 @@ defmodule Hologram.Query do
 
   @doc """
   Records on the given entity struct that the given to-many relationship gains an edge to the
-  entity with the given target id, and returns the struct - the edge is added when DB.update/1
-  writes the struct.
+  given target entity, and returns the struct - the edge is added when DB.update/1 writes the
+  struct.
 
   The entity is an entity struct - one a query read, or one Entity.new/2 constructed. The
-  relationship is one of its declared to-many relationships, and the target id an entity id.
-  The edge is recorded in the struct's metadata under the relationship and target - a later
-  add_relationship/3 or delete_relationship/3 for the same edge replaces it, so a struct
-  carries one operation per edge, the last one recorded. The relationship's own field is left as
-  it is: what the struct holds of the relationship's rows is what the query read, and the
-  recorded edge is not among them until it is written. Whether the target exists is the
-  write's to judge.
+  relationship is one of its declared to-many relationships, and the target an entity struct of the
+  relationship's type or the id of one. The edge is recorded in the struct's metadata under the
+  relationship and the target's id - a later add_relationship/3 or delete_relationship/3 for the
+  same edge replaces it, whether it gives the entity or its id, so a struct carries one operation
+  per edge, the last one recorded. The relationship's own field is left as it is: what the struct
+  holds of the relationship's rows is what the query read, and the recorded edge is not among them
+  until it is written. Whether the target exists is the write's to judge.
 
-  Raises Hologram.MisuseError when the entity is not an entity struct, when the target id is not a
-  string, or when the relationship is a to-one relationship, an attribute, or unknown.
+  Raises Hologram.MisuseError when the entity is not an entity struct, when the target is neither an
+  entity struct nor an id, when it is an entity of another type or one without an id, or when the
+  relationship is a to-one relationship, an attribute, or unknown.
   """
-  @spec add_relationship(Entity.t(), atom, Entity.id()) :: Entity.t()
-  defdelegate add_relationship(entity, relationship_name, target_id), to: Stage
+  @spec add_relationship(Entity.t(), atom, Entity.t() | Entity.id()) :: Entity.t()
+  defdelegate add_relationship(entity, relationship_name, target), to: Stage
 
   # TODO(#1438): replace this with the real aggregate. Importing it now means a function of this
   # name that an app calls fails today rather than when the aggregate arrives.
@@ -182,16 +183,17 @@ defmodule Hologram.Query do
 
   @doc """
   Records on the given entity struct that the given to-many relationship loses its edge to the
-  entity with the given target id, and returns the struct - the edge is deleted when
-  DB.update/1 writes the struct. add_relationship/3 with the opposite operation: the same
-  arguments, the same recording, the same replacement of an earlier operation on the edge,
-  and deleting an edge the relationship does not hold is a no-op at the write.
+  given target entity, and returns the struct - the edge is deleted when DB.update/1 writes the
+  struct. add_relationship/3 with the opposite operation: the same arguments, the same recording,
+  the same replacement of an earlier operation on the edge, and deleting an edge the relationship
+  does not hold is a no-op at the write.
 
-  Raises Hologram.MisuseError when the entity is not an entity struct, when the target id is not a
-  string, or when the relationship is a to-one relationship, an attribute, or unknown.
+  Raises Hologram.MisuseError when the entity is not an entity struct, when the target is neither an
+  entity struct nor an id, when it is an entity of another type or one without an id, or when the
+  relationship is a to-one relationship, an attribute, or unknown.
   """
-  @spec delete_relationship(Entity.t(), atom, Entity.id()) :: Entity.t()
-  defdelegate delete_relationship(entity, relationship_name, target_id), to: Stage
+  @spec delete_relationship(Entity.t(), atom, Entity.t() | Entity.id()) :: Entity.t()
+  defdelegate delete_relationship(entity, relationship_name, target), to: Stage
 
   @doc """
   Appends predicates to the given query's filter list and returns the resulting query term.

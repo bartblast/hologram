@@ -34,7 +34,8 @@ defmodule Hologram.Migration.Value do
   @type set :: {:relationship, list(atom)} | {:referencing, module, atom}
 
   # A create backfill makes a row of a to-one's target for each row, its members given by name and
-  # read on the row, and points the row at it. It's only ever the whole backfill.
+  # read on the row, and points the row at it. A to-one is given by its own name, with an entity, or
+  # by its reference's, with an id. It's only ever the whole backfill.
   @type create :: {:create, list({atom, expression})}
 
   @type t :: %__MODULE__{args: list(atom), term: expression | create}
@@ -380,12 +381,14 @@ defmodule Hologram.Migration.Value do
   `read_fn/2` instead.
 
   The whole value can also be `create(k: v, ...)`, which makes a row of a to-one's target from
-  each row: each key a member of the target, each value an expression in the words. `create` is
-  no word, so it's read only there, never nested in a word or in another `create`.
+  each row: each key an attribute of the target or a to-one, as `owner` or `owner_id`, each value an
+  expression in the words. `create` is no word, so it's read only there, never nested in a word or
+  in another `create`. Which key takes an entity and which an id is for the resolver, which has the
+  model.
 
   Raises Hologram.CompileError, located at the offending node, on a capture, a call that is no
   word, a word given the wrong arguments, a `create` that isn't the whole value or isn't given a
-  keyword list naming each member once, and a value of the surrounding code left unpinned.
+  keyword list naming each key once, and a value of the surrounding code left unpinned.
   """
   @spec lower(Macro.t(), Macro.Env.t()) :: Macro.t()
   def lower({:^, _meta, [expr]}, _env), do: expr

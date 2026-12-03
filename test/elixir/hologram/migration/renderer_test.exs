@@ -486,7 +486,8 @@ defmodule Hologram.Migration.RendererTest do
         line: 5
       }
 
-      ops = address_ops([resident, extract(street: {:name, [:street]}, resident: {:name, [:id]})])
+      ops =
+        address_ops([resident, extract(street: {:name, [:street]}, resident_id: {:name, [:id]})])
 
       %{transactional: transactional} = render(ops, pre_model)
       create_op = Enum.find(transactional, &(&1.op == :create_rows))

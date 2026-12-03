@@ -296,7 +296,7 @@ defmodule Hologram.Migration.ExtractTest do
           to_one(MyApp.Address, :resident, MyApp.User, optional: true),
           extract(
             street: {:concat, [field(:street), {:value, "!"}]},
-            resident: field(:owner_id)
+            resident_id: field(:owner_id)
           )
         ])
 
@@ -310,6 +310,29 @@ defmodule Hologram.Migration.ExtractTest do
         assert pointed(["street", "kind", "note", "resident_id"]) == [
                  {"a", ["Main!", "home", nil, user_id]},
                  {"b", ["Side!", "home", nil, nil]}
+               ]
+      end)
+    end
+
+    test "fills a to-one with the same reference from an entity and from its id",
+         %{scratch: scratch} = context do
+      ops =
+        create_address([street: []], [
+          to_one(MyApp.Address, :host, MyApp.User, optional: true),
+          to_one(MyApp.Address, :resident, MyApp.User, optional: true),
+          extract(street: field(:street), host: field(:owner), resident_id: field(:owner_id))
+        ])
+
+      route(scratch, fn ->
+        user_id = insert_row("my_app_user", [])
+        insert_trip("a", street: "Main", owner_id: user_id)
+        insert_trip("b", street: "Side")
+
+        assert apply_file(context, ops) == :ok
+
+        assert pointed(["street", "host_id", "resident_id"]) == [
+                 {"a", ["Main", user_id, user_id]},
+                 {"b", ["Side", nil, nil]}
                ]
       end)
     end
@@ -1061,7 +1084,7 @@ defmodule Hologram.Migration.ExtractTest do
             default: "7f9c24e8-3b12-4c8f-9a6d-1e5b0c7d2a43"
           ),
           to_one(MyApp.Address, :resident, MyApp.User, optional: true),
-          extract(street: field(:street), resident: field(:owner_id))
+          extract(street: field(:street), resident_id: field(:owner_id))
         ])
 
       route(scratch, fn ->
@@ -1339,7 +1362,7 @@ defmodule Hologram.Migration.ExtractTest do
         %{op: :rename_relationship, entity: MyApp.Stop, from: from, to: to, line: 9}
       end
 
-      given = [name: field(:street), guide: field(:owner_id), trip: field(:id)]
+      given = [name: field(:street), guide_id: field(:owner_id), trip_id: field(:id)]
 
       ops = [
         to_one(MyApp.Stop, :guide, MyApp.User, optional: true),
@@ -1404,7 +1427,7 @@ defmodule Hologram.Migration.ExtractTest do
       ops =
         create_address([street: []], [
           to_one(MyApp.Address, :trip, MyApp.Trip, optional: true),
-          extract(street: field(:street), trip: field(:id)),
+          extract(street: field(:street), trip_id: field(:id)),
           widen(:address, MyApp.Address),
           widen(:trip, MyApp.Trip, MyApp.Address)
         ])
@@ -1429,7 +1452,7 @@ defmodule Hologram.Migration.ExtractTest do
       ops =
         create_address([street: []], [
           to_one(MyApp.Address, :owner, MyApp.User, optional: true),
-          extract(street: field(:street), owner: field(:owner_id)),
+          extract(street: field(:street), owner_id: field(:owner_id)),
           %{
             op: :modify_relationship,
             entity: MyApp.Address,
@@ -1470,10 +1493,10 @@ defmodule Hologram.Migration.ExtractTest do
       ops =
         create_address([street: []], [
           to_one(MyApp.Address, :trip, MyApp.Trip, optional: true),
-          extract([street: field(:street), trip: field(:id)], optional: true),
+          extract([street: field(:street), trip_id: field(:id)], optional: true),
           to_one(MyApp.Trip, :billing, MyApp.Address,
             optional: true,
-            backfill: create(street: field(:city), trip: field(:id))
+            backfill: create(street: field(:city), trip_id: field(:id))
           ),
           widen(:trip, MyApp.Trip, MyApp.Address)
         ])
@@ -1535,7 +1558,7 @@ defmodule Hologram.Migration.ExtractTest do
           to_one(MyApp.Address, :origin, MyApp.Trip, optional: true),
           to_one(MyApp.Address, :guide, MyApp.Trip, optional: true),
           extract(
-            [street: field(:street), origin: field(:id), guide: field(:previous_id)],
+            [street: field(:street), origin_id: field(:id), guide_id: field(:previous_id)],
             optional: true
           ),
           %{
@@ -1556,7 +1579,7 @@ defmodule Hologram.Migration.ExtractTest do
       ops =
         create_address([street: []], [
           to_one(MyApp.Address, :origin, MyApp.Trip, optional: true),
-          extract([street: field(:street), origin: field(:id)], optional: true),
+          extract([street: field(:street), origin_id: field(:id)], optional: true),
           to_one(MyApp.Address, :guide, MyApp.Trip,
             optional: true,
             backfill: %Value{term: field(:origin_id)}
@@ -1572,7 +1595,7 @@ defmodule Hologram.Migration.ExtractTest do
       ops =
         create_address([street: []], [
           to_one(MyApp.Address, :trip, MyApp.Trip, optional: true),
-          extract(street: field(:street), trip: field(:id)),
+          extract(street: field(:street), trip_id: field(:id)),
           delete_relationship(MyApp.Trip, :address),
           widen(:trip, MyApp.Trip, MyApp.Address),
           delete_relationship(MyApp.Address, :trip)
@@ -1821,7 +1844,7 @@ defmodule Hologram.Migration.ExtractTest do
       modify_entity MyApp.Trip do
         add_relationship :tmp_address, MyApp.Address,
           optional: true,
-          backfill: create(street: street, city: city, trip: id)
+          backfill: create(street: street, city: city, trip_id: id)
 
         delete_relationship :tmp_address
         delete_attribute :street
@@ -2060,7 +2083,7 @@ defmodule Hologram.Migration.ExtractTest do
         fn -> insert_trip("a", street: "Main") end,
         create_address([street: []], [
           to_one(MyApp.Address, :resident, MyApp.User, []),
-          extract(street: field(:street), resident: field(:owner_id))
+          extract(street: field(:street), resident_id: field(:owner_id))
         ]),
         ~s(the backfill of column "resident_id" on table "my_app_address" leaves 1 row without a ) <>
           "value - give its expression a value for them, like coalesce(..., <value>), or make " <>
@@ -2076,7 +2099,7 @@ defmodule Hologram.Migration.ExtractTest do
           to_one(MyApp.Address, :resident, MyApp.User, []),
           extract(
             street: field(:street),
-            resident: {:coalesce, [field(:owner_id), {:value, @missing_id}]}
+            resident_id: {:coalesce, [field(:owner_id), {:value, @missing_id}]}
           )
         ]),
         ~s(the backfill of column "resident_id" on table "my_app_address" writes an id no ) <>

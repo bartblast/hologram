@@ -1703,7 +1703,7 @@ defmodule Hologram.Entity.ModelTest do
 
       expected_msg =
         "required to-one relationships added without a value for existing rows - " <>
-          ":owner on MyApp.Task - declare backfill: <id> for a one-time value, or " <>
+          ":owner on MyApp.Task - declare backfill: <entity or id> for a one-time value, or " <>
           "optional: true to leave them empty"
 
       assert_error Hologram.CompileError, expected_msg, fn -> fold(task_model(%{}), ops) end
@@ -1898,7 +1898,7 @@ defmodule Hologram.Entity.ModelTest do
 
         expected_msg =
           "required to-one relationships added without a value for existing rows - " <>
-            ":task on MyApp.Work - declare backfill: <id> for a one-time value, or " <>
+            ":task on MyApp.Work - declare backfill: <entity or id> for a one-time value, or " <>
             "optional: true to leave them empty"
 
         assert_error Hologram.CompileError, expected_msg, fn -> fold(task_model(%{}), ops) end

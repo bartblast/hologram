@@ -376,7 +376,7 @@ defmodule Hologram.DB.Preflight do
 
   defp backfill_spelling(%{kind: :attribute}), do: "<value or expression>"
 
-  defp backfill_spelling(%{kind: :relationship}), do: "<id or expression>"
+  defp backfill_spelling(%{kind: :relationship}), do: "<entity or id>"
 
   defp check_op!(%{op: :add_column} = op, actual, mapping) do
     # An op carrying its own backfill needs no declared default - a migration states what
