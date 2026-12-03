@@ -177,8 +177,8 @@ defmodule Hologram.Migration do
       modify_entity Offgrid.Trip do
         add_relationship :address, Offgrid.Address, backfill: create(street: street, city: city)
 
-        delete_attribute :street
-        delete_attribute :city
+        delete_attribute :street, old_clients_get: address.street
+        delete_attribute :city, old_clients_get: address.city
       end
 
   Each key is an attribute or a to-one of the target. Each value is a constant or an expression read
@@ -220,7 +220,7 @@ defmodule Hologram.Migration do
   One the op adds has none.
 
   A tab open on the older code keeps working, with what `old_clients_get:` says in place of the
-  attributes moved, like `delete_attribute :street, old_clients_get: address.street`. A row it creates
+  attributes moved, as in the deletes of `street` and `city` above. A row it creates
   gets a row of the target too, made from the values it sends, when the create rule of the target allows
   the user to make it.
 
@@ -248,8 +248,16 @@ defmodule Hologram.Migration do
           backfill: create(street: street, city: city, trip_id: id)
 
         delete_relationship :tmp_address
-        delete_attribute :street
-        delete_attribute :city
+
+        delete_attribute :street,
+          old_clients_get: fn id ->
+            Offgrid.Address |> filter(trip_id == ^id) |> most_common(street)
+          end
+
+        delete_attribute :city,
+          old_clients_get: fn id ->
+            Offgrid.Address |> filter(trip_id == ^id) |> most_common(city)
+          end
       end
 
   Moving the attributes back reads them through the to-one, above the deletes:
@@ -323,8 +331,9 @@ defmodule Hologram.Migration do
 
   It goes on `delete_attribute`, `delete_relationship`, `delete_entity`, `modify_attribute`,
   `modify_relationship` and `add_enum_value`, and on no op of an entity type the same file creates,
-  which no old client has. It's never required. Like a backfill it never enters the model, and it
-  changes no row. Once the migration is applied, it can't be added.
+  which no old client has. It's never required, but after a delete without it those tabs ask the user
+  to reload, so `mix holo.gen.migration` asks about the deletes it finds. Like a backfill it never
+  enters the model, and it changes no row. Once the migration is applied, it can't be added.
 
   It's a constant or an expression in the words a backfill takes, a `fn` included, but not
   `create(...)`. A to-one takes an entity or an id, as in a backfill: `creator` or `creator_id`,

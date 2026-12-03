@@ -19,6 +19,21 @@ defmodule Hologram.Migration.GeneratorTest do
 
   @timestamp ~U[2026-08-13 09:15:22Z]
 
+  # The draft with each question about a delete answered by the line at the given position in its
+  # menu, by default the last one, the op with no old_clients_get. The formatter sets a question
+  # apart with an empty line, which goes with it.
+  defp answer_deletes(draft, position \\ -1) do
+    question_regex =
+      ~r/(?:(?<=\n)\n)?^( *)# RESOLVE: [^\n]* still run code that reads it\.\n((?: *#[^\n]*\n)+) *resolve! :delete, [^\n]*$/m
+
+    Regex.replace(question_regex, draft, fn _question, indent, menu ->
+      ~r/^ *#   (.*?)  - /m
+      |> Regex.scan(menu, capture: :all_but_first)
+      |> Enum.at(position)
+      |> then(fn [line] -> indent <> line end)
+    end)
+  end
+
   # Compiles the module the given plan renders to, as the generator compiles a written file,
   # and returns its ops.
   defp compile_rendered(plan) do
@@ -229,12 +244,23 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Task => %{attributes: [{:place_id, :uuid, [optional: true]}]}
         })
 
-      assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
 
-      written = File.read!(path)
+      answered =
+        path
+        |> File.read!()
+        |> answer_deletes()
 
-      assert written =~ "add_attribute :place_id, :uuid"
-      assert written =~ "delete_relationship :place"
+      assert answered =~ "add_attribute :place_id, :uuid"
+      assert answered =~ "    delete_relationship :place\n"
+
+      File.write!(path, answered)
+      Code.compile_file(path)
+
+      [migration] = Loader.from_modules!([written_module(opts[:namespace])])
+      history = Enum.concat(migrations, [migration])
+
+      assert generate(history, current, @timestamp, opts) == :nothing_to_do
     end
 
     # A backfill applies apart from the ops around it, so the answer can't take the column while
@@ -326,7 +352,10 @@ defmodule Hologram.Migration.GeneratorTest do
 
         assert {:ok, path, _question_count} = generate(migrations, current, @timestamp, opts)
 
-        draft = File.read!(path)
+        draft =
+          path
+          |> File.read!()
+          |> answer_deletes()
 
         for line <- unquote(freeing_lines) do
           assert draft =~ ~r/#{Regex.escape(line)}\n *# RESOLVE: :place_id is required/
@@ -384,11 +413,12 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Place => %{}
         })
 
-      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, 2} = generate(migrations, current, @timestamp, opts)
 
       answered =
         path
         |> File.read!()
+        |> answer_deletes()
         |> String.replace(
           ~r/^( *)resolve! :fill, attributes: \[:b\]$/m,
           "\\1modify_relationship :b, optional: false"
@@ -440,11 +470,12 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Place => %{}
         })
 
-      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, 2} = generate(migrations, current, @timestamp, opts)
 
       answered =
         path
         |> File.read!()
+        |> answer_deletes()
         |> String.replace(
           ~r/^( *)resolve! :fill, attributes: \[:b\]$/m,
           "\\1modify_relationship :b, optional: false, backfill: ^\"02wndAAHBC95f4Al8rNFlA\""
@@ -558,9 +589,12 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Place => %{}
         })
 
-      assert {:ok, path, 2} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, 3} = generate(migrations, current, @timestamp, opts)
 
-      written = File.read!(path)
+      written =
+        path
+        |> File.read!()
+        |> answer_deletes()
 
       assert written =~
                "    # If one of these ends a cycle of required to-ones that a line above closes, " <>
@@ -625,9 +659,12 @@ defmodule Hologram.Migration.GeneratorTest do
           MyApp.Other => %{}
         })
 
-      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+      assert {:ok, path, 2} = generate(migrations, current, @timestamp, opts)
 
-      written = File.read!(path)
+      written =
+        path
+        |> File.read!()
+        |> answer_deletes()
 
       assert written =~
                "modify_entity MyApp.Gamma do\n    modify_relationship :g, type: MyApp.Alpha\n  end"
@@ -1188,7 +1225,10 @@ defmodule Hologram.Migration.GeneratorTest do
 
         assert {:ok, path, _question_count} = generate(migrations, current, @timestamp, opts)
 
-        draft = File.read!(path)
+        draft =
+          path
+          |> File.read!()
+          |> answer_deletes()
 
         for line <- unquote(draft_lines), do: assert(draft =~ line)
 
@@ -1208,6 +1248,143 @@ defmodule Hologram.Migration.GeneratorTest do
         assert generate(Enum.concat(migrations, [migration]), current, @timestamp, opts) ==
                  :nothing_to_do
       end
+    end
+
+    # The lines offered first, filled in by the generator, stand as written once the values are moved.
+    for {label, dir, trip_links, address_links, {from, to}, values} <- [
+          {"through a required to-one", "old_values_required", [{:address, MyApp.Address, []}],
+           [],
+           {"resolve! :fill, attributes: [:address]",
+            "add_relationship :address, MyApp.Address, " <>
+              "backfill: create(city: city, street: street)"},
+           ["address.city", "address.street"]},
+          {"through an optional to-one", "old_values_optional", [link], [],
+           {"#{move}    #{line}\n", "#{line}, backfill: create(city: city, street: street)\n"},
+           ["address.city", "address.street"]},
+          {"by the rows pointing at this one", "old_values_reverse", [],
+           [{:trip, MyApp.Trip, []}],
+           {move,
+            "add_relationship :tmp_address, MyApp.Address, optional: true, " <>
+              "backfill: create(city: city, street: street, trip_id: id)\n" <>
+              "    delete_relationship :tmp_address\n"},
+           [
+             "fn id -> MyApp.Address |> filter(trip_id == ^id) |> most_common(city) end",
+             "fn id -> MyApp.Address |> filter(trip_id == ^id) |> most_common(street) end"
+           ]}
+        ] do
+      @tag :database
+      test "writes what old tabs get for moved attributes: #{label}" do
+        opts = opts!(unquote(dir))
+        migrations = history([{"20260813091521", unquote(create_trip)}])
+
+        current =
+          model(%{
+            MyApp.Address => %{
+              attributes: unquote(Macro.escape(trip_fields)),
+              relationships: unquote(Macro.escape(address_links))
+            },
+            MyApp.Trip => %{relationships: unquote(Macro.escape(trip_links))}
+          })
+
+        assert {:ok, path, 3} = generate(migrations, current, @timestamp, opts)
+
+        draft =
+          path
+          |> File.read!()
+          |> answer_deletes(0)
+
+        [city, street] = unquote(values)
+
+        assert draft =~ "    delete_attribute :city, old_clients_get: #{city}\n"
+        assert draft =~ "    delete_attribute :street, old_clients_get: #{street}\n"
+
+        assert [_before, _after] = String.split(draft, unquote(from))
+
+        answered = String.replace(draft, unquote(from), unquote(to))
+
+        refute answered =~ ~r/^ *resolve!/m
+
+        File.write!(path, answered)
+        Code.compile_file(path)
+
+        [migration] = Loader.from_modules!([written_module(opts[:namespace])])
+
+        assert generate(Enum.concat(migrations, [migration]), current, @timestamp, opts) ==
+                 :nothing_to_do
+      end
+    end
+
+    @tag :database
+    test "writes nil and [] for old tabs where the option takes them" do
+      opts = opts!("old_values_empty")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity MyApp.User
+
+           create_entity MyApp.Comment
+
+           create_entity MyApp.Task do
+             add_attribute :note, :string, optional: true
+             add_relationship :owner, MyApp.User, optional: true
+             add_relationship :tags, [MyApp.User]
+           end
+           """}
+        ])
+
+      current = model(%{MyApp.Task => %{}, MyApp.User => %{}})
+
+      assert {:ok, path, 4} = generate(migrations, current, @timestamp, opts)
+
+      answered =
+        path
+        |> File.read!()
+        |> answer_deletes(-2)
+
+      for line <- [
+            "    delete_attribute :note, old_clients_get: nil\n",
+            "    delete_relationship :owner, old_clients_get: nil\n",
+            "    delete_relationship :tags, old_clients_get: []\n",
+            "  delete_entity MyApp.Comment, old_clients_get: []\n"
+          ],
+          do: assert(answered =~ line)
+
+      refute answered =~ ~r/^ *resolve!/m
+
+      File.write!(path, answered)
+      Code.compile_file(path)
+
+      [migration] = Loader.from_modules!([written_module(opts[:namespace])])
+      history = Enum.concat(migrations, [migration])
+
+      assert generate(history, current, @timestamp, opts) == :nothing_to_do
+    end
+
+    @tag :database
+    test "writes a delete of a server_only attribute as a plain op" do
+      opts = opts!("server_only_delete")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity MyApp.Task do
+             add_attribute :secret, :string, server_only: true
+           end
+           """}
+        ])
+
+      assert {:ok, path, 0} = generate(migrations, model(%{MyApp.Task => %{}}), @timestamp, opts)
+
+      expected = """
+      modify_entity MyApp.Task do
+        delete_attribute :secret
+      end
+      """
+
+      assert File.read!(path) == module_text(written_module(opts[:namespace]), expected)
     end
 
     @tag :database
@@ -3089,6 +3266,121 @@ defmodule Hologram.Migration.GeneratorTest do
              }
     end
 
+    test "renders a question about a delete in place of its op" do
+      delete_question = fn op, values ->
+        %{
+          kind: :delete,
+          entity: op.entity,
+          op: op,
+          old_clients_get: values,
+          withheld_ops: []
+        }
+      end
+
+      add = %{
+        op: :add_attribute,
+        entity: MyApp.Task,
+        name: :name,
+        type: :string,
+        opts: [optional: true]
+      }
+
+      title = %{op: :delete_attribute, entity: MyApp.Task, name: :title}
+      owner = %{op: :delete_relationship, entity: MyApp.Task, name: :owner}
+      tags = %{op: :delete_relationship, entity: MyApp.Task, name: :tags}
+      role = %{op: :delete_role, entity: MyApp.Task, name: :editor}
+      comment = %{op: :delete_entity, entity: MyApp.Comment}
+
+      plan = %{
+        ops: [add, title, owner, tags, role, comment],
+        questions: [
+          delete_question.(title, [{:path, [:page, :title]}, :value]),
+          delete_question.(owner, [:value, nil]),
+          delete_question.(tags, [[]]),
+          delete_question.(comment, [[]])
+        ]
+      }
+
+      expected = """
+      modify_entity MyApp.Task do
+        add_attribute :name, :string, optional: true
+
+        # RESOLVE: :title disappeared from MyApp.Task, and tabs opened before the deploy still run code that reads it.
+        # Write the op with one of these, then delete the resolve! line. API:
+        #   delete_attribute :title, old_clients_get: page.title  - those tabs keep working and read it where a line above moves its values, when you write that line
+        #   delete_attribute :title, old_clients_get: <value or expression>  - those tabs keep working and get this, a constant or an expression over the row's other fields, those added above this line included
+        #   delete_attribute :title  - those tabs ask the user to reload
+        resolve! :delete, attribute: :title
+
+        # RESOLVE: :owner disappeared from MyApp.Task, and tabs opened before the deploy still run code that reads it.
+        # Write the op with one of these, then delete the resolve! line. API:
+        #   delete_relationship :owner, old_clients_get: <entity or id>  - those tabs keep working and get this, a constant or an expression over the row's other fields, those added above this line included
+        #   delete_relationship :owner, old_clients_get: nil  - those tabs keep working and see it as empty, to pick only when the old code can't misread empty as meaning something
+        #   delete_relationship :owner  - those tabs ask the user to reload
+        resolve! :delete, relationship: :owner
+
+        # RESOLVE: :tags disappeared from MyApp.Task, and tabs opened before the deploy still run code that reads it.
+        # Write the op with one of these, then delete the resolve! line. API:
+        #   delete_relationship :tags, old_clients_get: []  - those tabs keep working and see none, and what they save to it is refused
+        #   delete_relationship :tags  - those tabs ask the user to reload
+        resolve! :delete, relationship: :tags
+        delete_role :editor
+      end
+
+      # RESOLVE: MyApp.Comment disappeared from the entity types, and tabs opened before the deploy still run code that reads it.
+      # Write the op with one of these, then delete the resolve! line. API:
+      #   delete_entity MyApp.Comment, old_clients_get: []  - those tabs keep working and see none, and what they save to it is refused
+      #   delete_entity MyApp.Comment  - those tabs ask the user to reload
+      resolve! :delete, entity: MyApp.Comment
+      """
+
+      assert render(plan, @module) == module_text(@module, expected)
+    end
+
+    test "renders what old tabs can get in the menu of a rename question" do
+      question = %{
+        kind: :attributes,
+        entity: MyApp.Task,
+        deleted: [:city, :note],
+        added: [:body],
+        hints: [],
+        old_clients_get: [city: [{:path, [:address, :city]}, :value], note: [:value, nil]],
+        withheld_ops: []
+      }
+
+      expected_attributes = """
+      modify_entity MyApp.Task do
+        # RESOLVE: :city, :note disappeared from the attributes - :body appeared.
+        # Write the ops that express what happened, then delete the resolve! line. API:
+        #   rename_attribute :old, :new             - the column is renamed, its data kept
+        #   delete_attribute :name                  - the column and its data are dropped
+        #   delete_attribute :city, old_clients_get: address.city  - the same, but tabs opened before the deploy keep working and read it where its values move, once the line moving them is above
+        #   delete_attribute :name, old_clients_get: <value or expression>  - the same, but tabs opened before the deploy keep working and get this, a constant or an expression over the row's other fields
+        #   delete_attribute :name, old_clients_get: nil  - the same, but tabs opened before the deploy keep working and see it as empty, for a member that was optional
+        #   add_attribute :name, :type, opts        - a new column, empty for existing rows
+        # After a delete without old_clients_get, those tabs ask the user to reload.
+        resolve! :attributes, deleted: [:city, :note], added: [:body]
+      end
+      """
+
+      assert render(%{ops: [], questions: [question]}, @module) ==
+               module_text(@module, expected_attributes)
+
+      relationships = %{
+        question
+        | kind: :relationships,
+          deleted: [:owner, :tags],
+          added: [:creator],
+          old_clients_get: [owner: [:value], tags: [[]]]
+      }
+
+      rendered = render(%{ops: [], questions: [relationships]}, @module)
+
+      assert rendered =~ "#   delete_relationship :name, old_clients_get: <entity or id>  - "
+      assert rendered =~ "#   delete_relationship :name, old_clients_get: []  - "
+      refute rendered =~ "old_clients_get: nil"
+    end
+
     test "renders an entity question at the top level" do
       plan = %{
         ops: [],
@@ -3098,6 +3390,7 @@ defmodule Hologram.Migration.GeneratorTest do
             deleted: [MyApp.Draft],
             added: [MyApp.Sketch],
             hints: [{:rename, MyApp.Draft, MyApp.Sketch}],
+            old_clients_get: [{MyApp.Draft, [[]]}],
             withheld_ops: []
           }
         ]
@@ -3108,12 +3401,36 @@ defmodule Hologram.Migration.GeneratorTest do
       # Write the ops that express what happened, then delete the resolve! line. API:
       #   rename_entity MyApp.Old, MyApp.New      - the table is renamed, its rows kept
       #   delete_entity MyApp.Old                 - the table and its rows are dropped
+      #   delete_entity MyApp.Old, old_clients_get: []  - the same, but tabs opened before the deploy keep working and see none
       #   create_entity MyApp.New do ... end      - a new table
+      # After a delete without old_clients_get, those tabs ask the user to reload.
       # Looks likely: rename_entity MyApp.Draft, MyApp.Sketch
       resolve! :entities, deleted: [MyApp.Draft], added: [MyApp.Sketch]
       """
 
       assert render(plan, @module) == module_text(@module, expected)
+
+      # The user entity type alone, which old tabs reload for.
+      [question] = plan.questions
+      without_option = %{plan | questions: [Map.delete(question, :old_clients_get)]}
+
+      refute render(without_option, @module) =~ "old_clients_get"
+    end
+
+    test "names the deleted types old tabs can get none of when the user entity type goes too" do
+      replayed = model(%{MyApp.Account => %{}, MyApp.Draft => %{}, MyApp.Note => %{}})
+      current = model(%{MyApp.Member => %{}})
+
+      rendered =
+        %{replayed | user_entity: MyApp.Account}
+        |> Diff.diff(%{current | user_entity: MyApp.Member})
+        |> render(@module)
+
+      assert rendered =~ "#   delete_entity MyApp.Draft, old_clients_get: []  - the same, but "
+      assert rendered =~ "#   delete_entity MyApp.Note, old_clients_get: []  - the same, but "
+
+      refute rendered =~ "delete_entity MyApp.Old, old_clients_get"
+      refute rendered =~ "delete_entity MyApp.Account, old_clients_get"
     end
 
     test "names the attribute in an enum value question" do

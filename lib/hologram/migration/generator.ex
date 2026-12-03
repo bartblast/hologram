@@ -20,6 +20,8 @@ defmodule Hologram.Migration.Generator do
   # when the designation is being removed.
   @flat_entity_ops [:delete_entity, :designate_user_entity, :rename_entity]
 
+  @kept_tabs "tabs opened before the deploy keep working"
+
   @doc """
   Writes the migration module taking the given migration history to the given model, and
   returns what happened: :nothing_to_do when the history already produces the model,
@@ -67,17 +69,20 @@ defmodule Hologram.Migration.Generator do
   does - then the blocks creating entity types, so a relationship never sits above the type it
   targets, then the other entity blocks, each group in alphabetical order, then the flat ops. The blocks
   asking for a fill come last, each below the types its suggested backfills create rows of and
-  above the ones they read. The default
+  above the ones they read. A question about a delete stands where its op would. The default
   formatting writes the vocabulary parens-free, as a project importing Hologram's formatter
   config formats it; the generate task formats with the project's own config, so a fresh
   file is what the project's mix format would write.
   """
   @spec render(%{atom => any}, module, (String.t() -> String.t())) :: String.t()
   def render(plan, module, format \\ &format/1) do
+    {delete_questions, questions} = Enum.split_with(plan.questions, &(&1.kind == :delete))
+    asked_deletes = Map.new(delete_questions, &{&1.op, &1})
+
     sections =
-      plan
+      %{plan | questions: questions}
       |> group_sections()
-      |> Enum.map(&render_section/1)
+      |> Enum.map(&render_section(&1, asked_deletes))
 
     body = Enum.join(sections, "\n\n")
 
@@ -100,23 +105,29 @@ defmodule Hologram.Migration.Generator do
   # grows a counterpart - it is reserved vocabulary with no implementation yet, so naming
   # it here would point at an op the loader rejects. Adding it waits on the lens payload
   # that says where the value travels and what happens when several rows converge on one.
-  defp api_entries(:attributes) do
-    [
-      "rename_attribute :old, :new             - the column is renamed, its data kept",
-      "delete_attribute :name                  - the column and its data are dropped",
-      "add_attribute :name, :type, opts        - a new column, empty for existing rows"
-    ]
+  defp api_entries(%{kind: :attributes} = question) do
+    Enum.concat([
+      [
+        "rename_attribute :old, :new             - the column is renamed, its data kept",
+        "delete_attribute :name                  - the column and its data are dropped"
+      ],
+      old_value_entries(question),
+      ["add_attribute :name, :type, opts        - a new column, empty for existing rows"]
+    ])
   end
 
-  defp api_entries(:entities) do
-    [
-      "rename_entity MyApp.Old, MyApp.New      - the table is renamed, its rows kept",
-      "delete_entity MyApp.Old                 - the table and its rows are dropped",
-      "create_entity MyApp.New do ... end      - a new table"
-    ]
+  defp api_entries(%{kind: :entities} = question) do
+    Enum.concat([
+      [
+        "rename_entity MyApp.Old, MyApp.New      - the table is renamed, its rows kept",
+        "delete_entity MyApp.Old                 - the table and its rows are dropped"
+      ],
+      old_value_entries(question),
+      ["create_entity MyApp.New do ... end      - a new table"]
+    ])
   end
 
-  defp api_entries(:enum_values) do
+  defp api_entries(%{kind: :enum_values}) do
     [
       "rename_enum_value :attr, :old, :new     - the rows holding it follow the label",
       "delete_enum_value :attr, :value         - refused while rows still hold it",
@@ -124,15 +135,18 @@ defmodule Hologram.Migration.Generator do
     ]
   end
 
-  defp api_entries(:relationships) do
-    [
-      "rename_relationship :old, :new          - the reference is renamed, its data kept",
-      "delete_relationship :name               - the reference and its data are dropped",
-      "add_relationship :name, Target, opts    - a new reference, empty for existing rows"
-    ]
+  defp api_entries(%{kind: :relationships} = question) do
+    Enum.concat([
+      [
+        "rename_relationship :old, :new          - the reference is renamed, its data kept",
+        "delete_relationship :name               - the reference and its data are dropped"
+      ],
+      old_value_entries(question),
+      ["add_relationship :name, Target, opts    - a new reference, empty for existing rows"]
+    ])
   end
 
-  defp api_entries(:roles) do
+  defp api_entries(%{kind: :roles}) do
     [
       "rename_role :old, :new                  - existing grants follow the label",
       "delete_role :name                       - the grants of that role die with it",
@@ -157,6 +171,28 @@ defmodule Hologram.Migration.Generator do
     Enum.map(entries, fn {call, description} ->
       "#{String.pad_trailing(call, @menu_call_width)} - #{description}"
     end)
+  end
+
+  defp delete_entries(%{op: op, old_clients_get: values}) do
+    call = render_op(op)
+
+    entries =
+      Enum.map(values, fn value ->
+        "#{call}, old_clients_get: #{old_value(op.op, value)}  - those tabs keep working " <>
+          old_value_outcome(value)
+      end)
+
+    Enum.concat(entries, ["#{call}  - those tabs ask the user to reload"])
+  end
+
+  defp delete_fact(%{op: %{op: :delete_entity, entity: entity_type}}) do
+    "RESOLVE: #{inspect(entity_type)} disappeared from the entity types, and tabs opened before " <>
+      "the deploy still run code that reads it."
+  end
+
+  defp delete_fact(%{op: op}) do
+    "RESOLVE: #{inspect(op.name)} disappeared from #{inspect(op.entity)}, and tabs opened before " <>
+      "the deploy still run code that reads it."
   end
 
   defp designation_summary(%{to: nil}), do: "the user entity designation is being removed"
@@ -894,6 +930,80 @@ defmodule Hologram.Migration.Generator do
     end
   end
 
+  # What the option says: the place a suggested backfill moves the values to, or a value to write.
+  defp old_value(_kind, {:path, _names} = path), do: move_value(path)
+
+  defp old_value(_kind, {:most_common, target, link, name}) do
+    "fn id -> #{inspect(target)} |> filter(#{link}_id == ^id) |> most_common(#{name}) end"
+  end
+
+  defp old_value(kind, :value) when kind in [:delete_relationship, :relationships],
+    do: "<entity or id>"
+
+  defp old_value(_kind, :value), do: "<value or expression>"
+
+  defp old_value(_kind, value), do: inspect(value)
+
+  # What the deletes of a rename question can take, with the members whose values a suggested
+  # backfill moves spelled out, and the types when it's not for all of them.
+  defp old_value_entries(%{kind: :entities, deleted: deleted, old_clients_get: types}) do
+    names =
+      if length(types) == length(deleted),
+        do: ["MyApp.Old"],
+        else: Enum.map(types, fn {entity_type, _values} -> inspect(entity_type) end)
+
+    Enum.map(
+      names,
+      &"delete_entity #{&1}, old_clients_get: []  - the same, but #{@kept_tabs} and see none"
+    )
+  end
+
+  defp old_value_entries(%{old_clients_get: members, kind: kind}) do
+    verb = if kind == :attributes, do: "delete_attribute", else: "delete_relationship"
+
+    moved_entries =
+      for {name, values} <- members, value <- values, is_tuple(value) do
+        {"#{inspect(name)}, old_clients_get: #{old_value(kind, value)}",
+         "and read it where its values move, once the line moving them is above"}
+      end
+
+    values = Enum.flat_map(members, &elem(&1, 1))
+
+    entries =
+      for {value, outcome} <- [
+            {:value, "and get this, a constant or an expression over the row's other fields"},
+            {nil, "and see it as empty, for a member that was optional"},
+            {[], "and see none, for a to-many"}
+          ],
+          value in values,
+          do: {":name, old_clients_get: #{old_value(kind, value)}", outcome}
+
+    for {args, outcome} <- moved_entries ++ entries,
+        do: "#{verb} #{args}  - the same, but #{@kept_tabs} #{outcome}"
+  end
+
+  defp old_value_entries(_question), do: []
+
+  defp old_value_note(%{old_clients_get: _members}),
+    do: ["After a delete without old_clients_get, those tabs ask the user to reload."]
+
+  defp old_value_note(_question), do: []
+
+  defp old_value_outcome(:value) do
+    "and get this, a constant or an expression over the row's other fields, those added above " <>
+      "this line included"
+  end
+
+  defp old_value_outcome(nil) do
+    "and see it as empty, to pick only when the old code can't misread empty as meaning something"
+  end
+
+  defp old_value_outcome([]), do: "and see none, and what they save to it is refused"
+
+  defp old_value_outcome(_moved) do
+    "and read it where a line above moves its values, when you write that line"
+  end
+
   defp plural_verb([_one]), do: "is"
 
   defp plural_verb(_many), do: "are"
@@ -1065,6 +1175,21 @@ defmodule Hologram.Migration.Generator do
   # The draft form: the detected facts, the op API that expresses them, what looks
   # likely - and the resolve! line the human deletes once the ops are written. No
   # resolution is ever emitted as code: the lazy path must not be the destructive one.
+  defp render_question(%{kind: :delete} = question, _ops) do
+    api_lines =
+      question
+      |> delete_entries()
+      |> Enum.map(&"  #{&1}")
+
+    render_comment_block(
+      [
+        delete_fact(question),
+        "Write the op with one of these, then delete the resolve! line. API:"
+      ] ++ api_lines,
+      question
+    )
+  end
+
   defp render_question(%{kind: :fill} = question, _ops) do
     write_line =
       case question.members do
@@ -1136,7 +1261,7 @@ defmodule Hologram.Migration.Generator do
     ]
 
     api_lines =
-      question.kind
+      question
       |> api_entries()
       |> Enum.map(&"  #{&1}")
 
@@ -1151,6 +1276,7 @@ defmodule Hologram.Migration.Generator do
     render_comment_block(
       fact_lines ++
         api_lines ++
+        old_value_note(question) ++
         hint_lines ++
         move_lines ++
         place_note(question) ++
@@ -1261,6 +1387,17 @@ defmodule Hologram.Migration.Generator do
     |> Enum.join("\n")
   end
 
+  defp render_resolve_op(%{kind: :delete, op: op} = question) do
+    payload =
+      case op do
+        %{op: :delete_attribute, name: name} -> [attribute: name]
+        %{op: :delete_entity, entity: entity_type} -> [entity: entity_type]
+        %{op: :delete_relationship, name: name} -> [relationship: name]
+      end
+
+    render_call("resolve!", [question.kind], payload)
+  end
+
   defp render_resolve_op(%{kind: :fill} = question) do
     render_call("resolve!", [question.kind], attributes: question.attributes)
   end
@@ -1299,7 +1436,7 @@ defmodule Hologram.Migration.Generator do
   # below the answers that can take away a member whose column one takes, with the ops freeing
   # such a column right above them. An op a move question's answer replaces comes right below the
   # fills, above the deletes of what the answer reads.
-  defp render_section({:block, entity_type, ops, questions}) do
+  defp render_section({:block, entity_type, ops, questions}, asked_deletes) do
     {creations, member_ops} = Enum.split_with(ops, &(&1.op == :create_entity))
     {key_deletes, other_ops} = Enum.split_with(member_ops, &(&1.op == :delete_unique))
     freed = freeing_ops(questions)
@@ -1315,14 +1452,14 @@ defmodule Hologram.Migration.Generator do
       [
         Enum.map(key_deletes, &"#{@indent}#{render_op(&1)}"),
         Enum.map(other_questions, &indent(render_question(&1, freeing_ops ++ later_ops))),
-        Enum.map(freeing_ops, &"#{@indent}#{render_op(&1)}"),
+        Enum.map(freeing_ops, &indent(render_statement(&1, asked_deletes))),
         Enum.map(fills, fn fill ->
           fill
           |> Map.put(:answers_above, answers_above?)
           |> render_question(later_ops)
           |> indent()
         end),
-        Enum.map(later_ops, &"#{@indent}#{render_op(&1)}")
+        Enum.map(later_ops, &indent(render_statement(&1, asked_deletes)))
       ]
       |> Enum.concat()
       |> Enum.join("\n")
@@ -1330,9 +1467,17 @@ defmodule Hologram.Migration.Generator do
     "#{verb} #{inspect(entity_type)} do\n#{body}\nend"
   end
 
-  defp render_section({:flat, op}), do: render_op(op)
+  defp render_section({:flat, op}, asked_deletes), do: render_statement(op, asked_deletes)
 
-  defp render_section({:question, question}), do: render_question(question, [])
+  defp render_section({:question, question}, _asked_deletes), do: render_question(question, [])
+
+  # A delete the plan asks about is written as its question.
+  defp render_statement(op, asked_deletes) do
+    case asked_deletes do
+      %{^op => question} -> render_question(question, [])
+      _asked_deletes -> render_op(op)
+    end
+  end
 
   defp rename_verb(:attributes), do: "rename_attribute"
 
