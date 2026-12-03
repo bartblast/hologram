@@ -7,6 +7,7 @@ defmodule Hologram.MutationTest do
   alias Hologram.Auth.Context
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB
+  alias Hologram.DB.Clock
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
@@ -950,6 +951,39 @@ defmodule Hologram.MutationTest do
 
       assert reloaded.priority == 5
       assert reloaded.public == true
+    end
+
+    test "keeps updated_at at the newer edit when an older edit to another field lands late" do
+      user = create_user("late_edit@example.com")
+      row = create_authored(user, priority: 5)
+      seen = based_on(row)
+
+      # Both above the row's revisions and within what a clock running ahead is allowed.
+      older = Clock.stamp() + 1_000 * 1024
+      newer = older + 1_000 * 1024
+
+      newer_write =
+        update_write(MutationModule1, row.id, %{"priority" => 9},
+          based_on: Map.take(seen, ["priority"]),
+          stamp: newer
+        )
+
+      older_write =
+        update_write(MutationModule1, row.id, %{"public" => true},
+          based_on: Map.take(seen, ["public"]),
+          stamp: older
+        )
+
+      confirmed = {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+      assert run(envelope([newer_write]), server(user.id)) == confirmed
+      assert run(envelope([older_write]), server(user.id)) == confirmed
+
+      stored = EntityOperations.get(MutationModule1, row.id)
+
+      assert stored.priority == 9
+      assert stored.public == true
+      assert DateTime.to_unix(stored.updated_at, :millisecond) == Clock.wall_clock_ms(newer)
     end
 
     test "applies a delta whatever the writer saw" do

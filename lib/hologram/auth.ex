@@ -1370,7 +1370,7 @@ defmodule Hologram.Auth do
     written =
       if values == %{},
         do: values,
-        else: Map.merge(values, EntityOperations.written_timestamps(nil, Clock.stamp()))
+        else: Map.merge(values, EntityOperations.written_timestamps(row, nil, Clock.stamp()))
 
     after_row(row, written, %{}, %{})
   end

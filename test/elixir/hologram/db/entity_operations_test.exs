@@ -131,6 +131,9 @@ defmodule Hologram.DB.EntityOperationsTest do
 
   defp signed(key), do: key
 
+  # The stamp a writer whose clock reads the given moment authors.
+  defp stamp_at(datetime), do: DateTime.to_unix(datetime, :millisecond) * 1024
+
   # The system clock can be coarser than a microsecond (Windows timer granularity reaches
   # ~16ms), making consecutive utc_now readings equal - wait until the clock has visibly
   # advanced, so that a subsequent write provably stamps a later timestamp.
@@ -1939,7 +1942,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert reloaded_entity.updated_at == clock_at
       assert reloaded_entity.server_updated_at == clock_at
 
-      assert written_timestamps(nil, clock_stamp) ==
+      assert written_timestamps(created_entity, nil, clock_stamp) ==
                %{server_updated_at: clock_at, updated_at: clock_at}
     end
 
@@ -1965,7 +1968,7 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert reloaded_entity.updated_at == stamp_at
       assert reloaded_entity.server_updated_at == clock_at
 
-      assert written_timestamps(stamp, clock_stamp) ==
+      assert written_timestamps(created_entity, stamp, clock_stamp) ==
                %{server_updated_at: clock_at, updated_at: stamp_at}
     end
 
@@ -1991,36 +1994,96 @@ defmodule Hologram.DB.EntityOperationsTest do
     end
 
     test "stamps updated_at from the moment its writer made the change" do
-      # The write was authored months ago and is only arriving now, so its stamp is below the
-      # revision the row already holds - the revision advances past it, and updated_at still says
-      # when the change was actually made.
-      written_at = ~U[2026-01-15 10:30:00.000000Z]
-      stamp = DateTime.to_unix(written_at, :millisecond) * 1024
-
       {:ok, created_entity} =
         %{a: true, c: "before"}
         |> Module2.new()
         |> create()
 
-      assert update(Module2, created_entity.id, [c: "after"], stamp: stamp) == :ok
+      # An hour past the row, so the moment can't be one this node's clock would answer.
+      written_at = DateTime.add(created_entity.updated_at, 1, :hour)
+
+      assert update(Module2, created_entity.id, [c: "after"], stamp: stamp_at(written_at)) == :ok
 
       assert get(Module2, created_entity.id).updated_at == written_at
+    end
+
+    test "keeps updated_at when an older write to another field lands late" do
+      {:ok, created_entity} =
+        %{a: true, c: "before"}
+        |> Module2.new()
+        |> create()
+
+      older_at = DateTime.add(created_entity.updated_at, 1, :hour)
+      newer_at = DateTime.add(created_entity.updated_at, 3, :hour)
+      clock_at = DateTime.add(created_entity.updated_at, 4, :hour)
+
+      :ok = update(Module2, created_entity.id, [c: "after"], stamp: stamp_at(newer_at))
+      before = get(Module2, created_entity.id)
+
+      assert update(Module2, created_entity.id, [a: false],
+               clock_stamp: stamp_at(clock_at),
+               stamp: stamp_at(older_at)
+             ) == :ok
+
+      stored = get(Module2, created_entity.id)
+
+      assert stored.a == false
+      assert stored.c == "after"
+      assert stored.updated_at == newer_at
+      assert stored.server_updated_at == clock_at
+      assert stored.server_updated_seq > before.server_updated_seq
+    end
+
+    test "records the updated_at the row keeps when an older write lands late" do
+      {:ok, created_entity} =
+        %{a: true, c: "before"}
+        |> Module2.new()
+        |> create()
+
+      older_at = DateTime.add(created_entity.updated_at, 1, :hour)
+      newer_at = DateTime.add(created_entity.updated_at, 3, :hour)
+
+      :ok = update(Module2, created_entity.id, [c: "after"], stamp: stamp_at(newer_at))
+      :ok = update(Module2, created_entity.id, [a: false], stamp: stamp_at(older_at))
+
+      assert %{op: "patch_entity", data: data} = List.last(oplog_effects())
+
+      assert data["a"] == false
+      assert data["updated_at"] == DateTime.to_iso8601(newer_at)
+    end
+
+    test "keeps an updated_at ahead of this node's clock when the server writes" do
+      {:ok, created_entity} =
+        %{a: true, c: "before"}
+        |> Module2.new()
+        |> create()
+
+      clock_at = DateTime.add(created_entity.updated_at, 1, :hour)
+      ahead_at = DateTime.add(created_entity.updated_at, 3, :hour)
+
+      :ok = update(Module2, created_entity.id, [c: "after"], stamp: stamp_at(ahead_at))
+
+      assert update(Module2, created_entity.id, [a: false], clock_stamp: stamp_at(clock_at)) ==
+               :ok
+
+      stored = get(Module2, created_entity.id)
+
+      assert stored.updated_at == ahead_at
+      assert stored.server_updated_at == clock_at
     end
 
     # The change reached this node now: server_updated_at is read off this node's clock beside the
     # writer's updated_at, and server_created_at stays where the create put it.
     test "stamps server_updated_at from this node's clock when its writer authored the stamp" do
-      written_at = ~U[2026-01-15 10:30:00.000000Z]
-      stamp = DateTime.to_unix(written_at, :millisecond) * 1024
-
       {:ok, created_entity} =
         %{a: true, c: "before"}
         |> Module2.new()
         |> create()
 
+      written_at = DateTime.add(created_entity.updated_at, 1, :hour)
       before_ms = Clock.wall_clock_ms(Clock.stamp())
 
-      assert update(Module2, created_entity.id, [c: "after"], stamp: stamp) == :ok
+      assert update(Module2, created_entity.id, [c: "after"], stamp: stamp_at(written_at)) == :ok
 
       after_ms = Clock.wall_clock_ms(Clock.stamp())
 
@@ -2255,6 +2318,35 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert patch_effect.data["count"] == 8
       assert Map.has_key?(patch_effect.data, "updated_at")
       assert Map.keys(patch_effect.revisions) == ["count"]
+    end
+
+    test "keeps updated_at when an older move lands late" do
+      {:ok, created_entity} =
+        %{count: 1}
+        |> Module20.new()
+        |> create()
+
+      older_at = DateTime.add(created_entity.updated_at, 1, :hour)
+      newer_at = DateTime.add(created_entity.updated_at, 3, :hour)
+      clock_at = DateTime.add(created_entity.updated_at, 4, :hour)
+
+      :ok =
+        update(Module20, created_entity.id, %{}, deltas: %{count: 2}, stamp: stamp_at(newer_at))
+
+      before = get(Module20, created_entity.id)
+
+      assert update(Module20, created_entity.id, %{},
+               clock_stamp: stamp_at(clock_at),
+               deltas: %{count: 3},
+               stamp: stamp_at(older_at)
+             ) == :ok
+
+      stored = get(Module20, created_entity.id)
+
+      assert stored.count == 6
+      assert stored.updated_at == newer_at
+      assert stored.server_updated_at == clock_at
+      assert stored.server_updated_seq > before.server_updated_seq
     end
 
     test "stamps a moved column" do
@@ -2997,6 +3089,44 @@ defmodule Hologram.DB.EntityOperationsTest do
       assert_error MisuseError, expected_msg, fn ->
         update(RoleGrant, Entity.generate_id(), %{role: :editor})
       end
+    end
+  end
+
+  describe "written_timestamps/3" do
+    setup do
+      [
+        clock_at: ~U[2026-01-15 12:00:00.000000Z],
+        row: %Module2{updated_at: ~U[2026-01-15 10:00:00.000000Z]}
+      ]
+    end
+
+    test "moves updated_at to a later stamp", %{clock_at: clock_at, row: row} do
+      written_at = ~U[2026-01-15 11:00:00.000000Z]
+
+      assert written_timestamps(row, stamp_at(written_at), stamp_at(clock_at)) ==
+               %{server_updated_at: clock_at, updated_at: written_at}
+    end
+
+    # The earlier stamp is of a later day of an earlier month, which term order would put after.
+    test "keeps the row's updated_at for an earlier stamp", %{clock_at: clock_at, row: row} do
+      written_at = ~U[2025-12-31 11:00:00.000000Z]
+
+      assert written_timestamps(row, stamp_at(written_at), stamp_at(clock_at)) ==
+               %{server_updated_at: clock_at, updated_at: row.updated_at}
+    end
+
+    test "keeps an updated_at ahead of the clock when no stamp is given", %{row: row} do
+      clock_at = ~U[2026-01-15 09:00:00.000000Z]
+
+      assert written_timestamps(row, nil, stamp_at(clock_at)) ==
+               %{server_updated_at: clock_at, updated_at: row.updated_at}
+    end
+
+    test "takes the write's moment for a row without updated_at", %{clock_at: clock_at} do
+      written_at = ~U[2026-01-15 11:00:00.000000Z]
+
+      assert written_timestamps(%Module2{}, stamp_at(written_at), stamp_at(clock_at)) ==
+               %{server_updated_at: clock_at, updated_at: written_at}
     end
   end
 end
