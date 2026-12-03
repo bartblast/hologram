@@ -7,6 +7,19 @@ defmodule Hologram.Migration.Diff do
   alias Hologram.Reflection
 
   @doc """
+  Returns true if the user entity designation changes between the given models whatever the
+  questions are answered with. A designated type that disappeared as another one appeared can be a
+  rename, which the designation follows.
+  """
+  @spec designation_changes?(%{atom => any}, %{atom => any}) :: boolean
+  def designation_changes?(%{user_entity: user_entity}, %{user_entity: user_entity}), do: false
+
+  def designation_changes?(%{user_entity: from} = replayed, %{user_entity: to} = current) do
+    from == nil or to == nil or is_map_key(current.entities, from) or
+      is_map_key(replayed.entities, to)
+  end
+
+  @doc """
   Returns the migration plan from the replayed model term to the current one - :ops,
   the unambiguous changes, and :questions, the detected ambiguities whose resolution
   ops are withheld pending a human answer.
@@ -159,15 +172,6 @@ defmodule Hologram.Migration.Diff do
           old_clients_get: values,
           withheld_ops: []
         }
-  end
-
-  # Whether the designation changes whatever the questions are answered with. A designated type that
-  # disappeared as another one appeared can be a rename, which the designation follows.
-  defp designation_changes?(%{user_entity: user_entity}, %{user_entity: user_entity}), do: false
-
-  defp designation_changes?(%{user_entity: from} = replayed, %{user_entity: to} = current) do
-    from == nil or to == nil or is_map_key(current.entities, from) or
-      is_map_key(replayed.entities, to)
   end
 
   # Emitted last, so the designation lands after the ops creating the entity type it names.

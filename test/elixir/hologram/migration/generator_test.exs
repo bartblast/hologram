@@ -12,6 +12,8 @@ defmodule Hologram.Migration.GeneratorTest do
   alias Hologram.Migration.Diff
   alias Hologram.Migration.Loader
   alias Hologram.Reflection
+  alias Hologram.Sync.Lens
+  alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
 
   @tmp_dir Path.join([Reflection.tmp_dir(), "tests", "migration", "generator"])
 
@@ -534,8 +536,7 @@ defmodule Hologram.Migration.GeneratorTest do
         assert {:ok, path, 2} = generate(migrations, current, @timestamp, opts)
 
         assert File.read!(path) =~
-                 "modify_entity MyApp.Beta do\n    modify_relationship :a, #{unquote(text)}\n  end\n\n" <>
-                   "  modify_entity MyApp.Alpha do"
+                 ~r/modify_entity MyApp.Beta do\n    # Tabs .*\n    # To .*\n    modify_relationship :a, #{unquote(text)}\n  end\n\n  modify_entity MyApp.Alpha do/
 
         answered =
           path
@@ -740,8 +741,7 @@ defmodule Hologram.Migration.GeneratorTest do
       written = File.read!(path)
 
       assert written =~
-               "  modify_entity MyApp.Zeta do\n" <>
-                 "    modify_relationship :e, optional: true\n" <>
+               "    modify_relationship :e, optional: true\n" <>
                  "  end\n\n" <>
                  "  modify_entity MyApp.Gamma do\n" <>
                  "    modify_relationship :g, type: MyApp.Zeta\n" <>
@@ -1385,6 +1385,460 @@ defmodule Hologram.Migration.GeneratorTest do
       """
 
       assert File.read!(path) == module_text(written_module(opts[:namespace]), expected)
+    end
+
+    # The members of MyApp.Task before and after, and the lines of its block.
+    for {label, old_members, new_entry, lines} <- [
+          {"a new enum value", "add_attribute :status, :enum, values: [:open, :done]",
+           %{attributes: [{:status, :enum, [values: [:open, :review, :done]]}]},
+           """
+           # Tabs opened before the deploy don't know the values added to :status, so rows holding one are missing there.
+           # To show those rows with an older value, give add_enum_value old_clients_get: :older_value before the migration is applied.
+           add_enum_value :status, :review, after: :open
+           """},
+          {"several new enum values, once for each attribute",
+           """
+           add_attribute :level, :enum, values: [:low]
+           add_attribute :status, :enum, values: [:open, :done]
+           """,
+           %{
+             attributes: [
+               {:level, :enum, [values: [:low, :high]]},
+               {:status, :enum, [values: [:new, :open, :review, :done]]}
+             ]
+           },
+           """
+           # Tabs opened before the deploy don't know the values added to :level, so rows holding one are missing there.
+           # To show those rows with an older value, give add_enum_value old_clients_get: :older_value before the migration is applied.
+           add_enum_value :level, :high, after: :low
+
+           # Tabs opened before the deploy don't know the values added to :status, so rows holding one are missing there.
+           # To show those rows with an older value, give add_enum_value old_clients_get: :older_value before the migration is applied.
+           add_enum_value :status, :new, before: :open
+           add_enum_value :status, :review, after: :open
+           """},
+          {"a type change some values don't cast back from", "add_attribute :rating, :integer",
+           %{attributes: [{:rating, :float, []}]},
+           """
+           # Tabs opened before the deploy read :rating as :integer, so rows with a value that doesn't fit it are missing there.
+           # To show another value there for every row, give the type change of :rating old_clients_get: <value or expression> before the migration is applied.
+           modify_attribute :rating, type: :float
+           """},
+          {"a type change some values don't cast back from, turning the attribute optional",
+           "add_attribute :rating, :integer",
+           %{attributes: [{:rating, :float, [optional: true]}]},
+           """
+           # Tabs opened before the deploy read :rating as :integer, so rows with none or with a value that doesn't fit it are missing there.
+           # To show another value there for every row, give the type change of :rating old_clients_get: <value or expression> before the migration is applied.
+           modify_attribute :rating, optional: true, type: :float
+           """},
+          {"a type change no value casts back from", "add_attribute :due, :date",
+           %{attributes: [{:due, :string, []}]},
+           """
+           # Tabs opened before the deploy read :due as :date, which :string can't be turned back into, so they ask the user to reload.
+           # To keep them working with another value for every row, give the type change of :due old_clients_get: <value or expression> before the migration is applied.
+           modify_attribute :due, type: :string
+           """},
+          {"a type change every value casts back from", "add_attribute :rating, :string",
+           %{attributes: [{:rating, :integer, []}]}, "modify_attribute :rating, type: :integer"},
+          {"a type change every value casts back from, turning the attribute optional",
+           "add_attribute :rating, :string",
+           %{attributes: [{:rating, :integer, [optional: true]}]},
+           """
+           # Tabs opened before the deploy expect a value in :rating, so rows with none are missing there.
+           # To show one there, write optional: true as an op of its own below the type change, with old_clients_get: <value or expression>, before the migration is applied.
+           modify_attribute :rating, optional: true, type: :integer
+           """},
+          {"an attribute turned optional", "add_attribute :title, :string",
+           %{attributes: [{:title, :string, [optional: true]}]},
+           """
+           # Tabs opened before the deploy expect a value in :title, so rows with none are missing there.
+           # To show one there, give modify_attribute old_clients_get: <value or expression> before the migration is applied.
+           modify_attribute :title, optional: true
+           """},
+          {"a to-one turned optional", "add_relationship :owner, MyApp.User",
+           %{relationships: [{:owner, MyApp.User, [optional: true]}]},
+           """
+           # Tabs opened before the deploy expect a value in :owner, so rows with none are missing there.
+           # To show one there, give modify_relationship old_clients_get: <entity or id> before the migration is applied.
+           modify_relationship :owner, optional: true
+           """},
+          {"a required to-one turned to-many", "add_relationship :owner, MyApp.User",
+           %{relationships: [{:owner, [MyApp.User], []}]},
+           """
+           # Tabs opened before the deploy read :owner as a to-one, so rows with several or with none are missing there.
+           # To show one of several there, give modify_relationship old_clients_get: <entity or id> before the migration is applied.
+           modify_relationship :owner, type: [MyApp.User]
+           """},
+          {"an optional to-one turned to-many",
+           "add_relationship :owner, MyApp.User, optional: true",
+           %{relationships: [{:owner, [MyApp.User], [optional: true]}]},
+           """
+           # Tabs opened before the deploy read :owner as a to-one, so rows with several are missing there.
+           # To show one of several there, give modify_relationship old_clients_get: <entity or id> before the migration is applied.
+           modify_relationship :owner, type: [MyApp.User]
+           """},
+          {"a to-one pointing at another type", "add_relationship :owner, MyApp.User",
+           %{relationships: [{:owner, MyApp.Team, []}]},
+           "modify_relationship :owner, type: MyApp.Team"},
+          {"a to-many turned optional", "add_relationship :owners, [MyApp.User]",
+           %{relationships: [{:owners, [MyApp.User], [optional: true]}]},
+           "modify_relationship :owners, optional: true"},
+          {"a new value of a server_only enum",
+           "add_attribute :status, :enum, values: [:open], server_only: true",
+           %{attributes: [{:status, :enum, [values: [:open, :done], server_only: true]}]},
+           "add_enum_value :status, :done, after: :open"},
+          {"a new value of an enum that was server_only",
+           "add_attribute :status, :enum, values: [:open], server_only: true",
+           %{attributes: [{:status, :enum, [values: [:open, :done]]}]},
+           """
+           modify_attribute :status, server_only: false
+           add_enum_value :status, :done, after: :open
+           """},
+          {"a new value of an enum turned server_only",
+           "add_attribute :status, :enum, values: [:open]",
+           %{attributes: [{:status, :enum, [values: [:open, :done], server_only: true]}]},
+           """
+           modify_attribute :status, server_only: true
+           add_enum_value :status, :done, after: :open
+           """},
+          {"a server_only attribute turned optional",
+           "add_attribute :secret, :string, server_only: true",
+           %{attributes: [{:secret, :string, [optional: true, server_only: true]}]},
+           "modify_attribute :secret, optional: true"},
+          {"an attribute turned server_only and optional", "add_attribute :secret, :string",
+           %{attributes: [{:secret, :string, [optional: true, server_only: true]}]},
+           "modify_attribute :secret, optional: true, server_only: true"}
+        ] do
+      @tag :database
+      test "writes what old tabs miss above the op: #{label}" do
+        opts = opts!("old_tabs_miss")
+
+        migrations =
+          history([
+            {"20260813091521",
+             """
+             create_entity MyApp.Team
+             create_entity MyApp.User
+
+             create_entity MyApp.Task do
+               #{unquote(old_members)}
+             end
+             """}
+          ])
+
+        current =
+          model(%{
+            MyApp.Task => unquote(Macro.escape(new_entry)),
+            MyApp.Team => %{},
+            MyApp.User => %{}
+          })
+
+        # No question is counted, so the file is compiled and verified.
+        assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
+
+        body =
+          unquote(lines)
+          |> normalize_newlines()
+          |> String.trim_trailing()
+          |> String.replace(~r/^(?=.)/m, "  ")
+
+        assert File.read!(path) ==
+                 module_text(
+                   written_module(opts[:namespace]),
+                   "modify_entity MyApp.Task do\n#{body}\nend"
+                 )
+      end
+    end
+
+    @tag :database
+    test "offers old_clients_get where the written ops take it" do
+      opts = opts!("old_tabs_answered")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity MyApp.User
+
+           create_entity MyApp.Task do
+             add_attribute :due, :date
+             add_attribute :rating, :string
+             add_attribute :score, :integer
+             add_attribute :status, :enum, values: [:open]
+             add_relationship :creator, MyApp.User
+             add_relationship :owner, MyApp.User
+             add_relationship :reviewer, MyApp.User
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Task => %{
+            attributes: [
+              {:due, :string, []},
+              {:rating, :integer, [optional: true]},
+              {:score, :float, [optional: true]},
+              {:status, :enum, [values: [:open, :done]]}
+            ],
+            relationships: [
+              {:creator, MyApp.User, []},
+              {:owner, [MyApp.User], []},
+              {:reviewer, MyApp.User, [optional: true]}
+            ]
+          },
+          MyApp.User => %{}
+        })
+
+      assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
+
+      answers = [
+        {"modify_attribute :due, type: :string", ", old_clients_get: ^~D[2026-08-13]"},
+        {"modify_attribute :rating, optional: true, type: :integer",
+         "\n    modify_attribute :rating, optional: true, old_clients_get: 0"},
+        {"modify_attribute :score, optional: true, type: :float", ", old_clients_get: 0"},
+        {"add_enum_value :status, :done, after: :open", ", old_clients_get: :open"},
+        {"modify_relationship :owner, type: [MyApp.User]", ", old_clients_get: creator"},
+        {"modify_relationship :reviewer, optional: true", ", old_clients_get: creator_id"}
+      ]
+
+      written = File.read!(path)
+
+      answered =
+        Enum.reduce(answers, written, fn {line, answer}, text ->
+          assert text =~ line
+
+          # The one answered by an op of its own.
+          kept = if answer =~ "\n", do: String.replace(line, ", optional: true", ""), else: line
+
+          String.replace(text, line, kept <> answer)
+        end)
+
+      module = written_module(opts[:namespace])
+      :code.delete(module)
+      :code.purge(module)
+
+      File.write!(path, answered)
+      Code.compile_file(path)
+
+      [migration] = Loader.from_modules!([module])
+      history = Enum.concat(migrations, [migration])
+
+      assert generate(history, current, @timestamp, opts) == :nothing_to_do
+
+      old_model = Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))
+
+      assert {:ok, _lens} = Lens.build(old_model, migration.ops)
+    end
+
+    for {label, new_relationship, lines} <- [
+          {"turned optional", {:owner, MyApp.Account, [optional: true]},
+           """
+               # If MyApp.Account is MyApp.User renamed:
+               # Tabs opened before the deploy expect a value in :owner, so rows with none are missing there.
+               # To show one there, give modify_relationship old_clients_get: <entity or id> before the migration is applied.
+               modify_relationship :owner, optional: true, type: MyApp.Account
+           """},
+          {"turned to-many", {:owner, [MyApp.Account], []},
+           """
+               # If MyApp.Account is MyApp.User renamed:
+               # Tabs opened before the deploy read :owner as a to-one, so rows with several or with none are missing there.
+               # To show one of several there, give modify_relationship old_clients_get: <entity or id> before the migration is applied.
+               modify_relationship :owner, type: [MyApp.Account]
+           """}
+        ] do
+      @tag :database
+      test "writes what old tabs miss with a to-one #{label} as its type can be renamed" do
+        opts = opts!("old_tabs_renamed_target")
+
+        migrations =
+          history([
+            {"20260813091521",
+             """
+             create_entity MyApp.User
+
+             create_entity MyApp.Task do
+               add_relationship :creator, MyApp.User
+               add_relationship :owner, MyApp.User
+             end
+             """}
+          ])
+
+        current =
+          model(%{
+            MyApp.Account => %{},
+            MyApp.Task => %{
+              relationships: [
+                {:creator, MyApp.Account, []},
+                unquote(Macro.escape(new_relationship))
+              ]
+            }
+          })
+
+        assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+
+        written = File.read!(path)
+        lines = normalize_newlines(unquote(lines))
+
+        assert written =~ lines
+
+        # The to-one that only points at the renamed type has no note.
+        assert written =~ "do\n    modify_relationship :creator, type: MyApp.Account\n"
+
+        answered =
+          written
+          |> String.replace(~r/^ *resolve! .*$/m, "rename_entity MyApp.User, MyApp.Account")
+          |> String.replace(lines, String.trim_trailing(lines) <> ", old_clients_get: creator\n")
+
+        File.write!(path, answered)
+        Code.compile_file(path)
+
+        [migration] = Loader.from_modules!([written_module(opts[:namespace])])
+        history = Enum.concat(migrations, [migration])
+
+        assert generate(history, current, @timestamp, opts) == :nothing_to_do
+
+        old_model = Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))
+
+        assert {:ok, _lens} = Lens.build(old_model, migration.ops)
+      end
+    end
+
+    test "writes nothing about old tabs for a to-one turned to-many of another type they know" do
+      opts = opts!("old_tabs_other_target")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity MyApp.Account
+           create_entity MyApp.User
+
+           create_entity MyApp.Task do
+             add_relationship :owner, MyApp.User
+           end
+           """}
+        ])
+
+      # The old type is gone, but the other one was there before, so it isn't the old one renamed.
+      current =
+        model(%{
+          MyApp.Account => %{},
+          MyApp.Task => %{relationships: [{:owner, [MyApp.Account], []}]}
+        })
+
+      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+
+      assert File.read!(path) =~
+               "modify_entity MyApp.Task do\n    modify_relationship :owner, type: [MyApp.Account]\n"
+    end
+
+    test "writes what old tabs miss in the question about a type change" do
+      opts = opts!("old_tabs_fill")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity MyApp.Task do
+             add_attribute :rating, :integer, optional: true
+             add_attribute :title, :string, optional: true
+           end
+           """}
+        ])
+
+      current =
+        model(%{MyApp.Task => %{attributes: [{:rating, :float, []}, {:title, :string, []}]}})
+
+      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+
+      assert File.read!(path) =~ """
+                 #   keep optional: true on :title in the entity type  - no op, the nils stay
+                 # Tabs opened before the deploy read :rating as :integer, so rows with a value that doesn't fit it are missing there.
+                 # To show another value there for every row, give the type change of :rating old_clients_get: <value or expression> before the migration is applied.
+                 resolve! :fill, attributes: [:rating, :title]
+             """
+    end
+
+    test "writes what old tabs miss in the question about an enum's values" do
+      opts = opts!("old_tabs_enum_question")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity MyApp.Task do
+             add_attribute :status, :enum, values: [:open, :done]
+           end
+           """}
+        ])
+
+      current =
+        model(%{MyApp.Task => %{attributes: [{:status, :enum, [values: [:open, :completed]]}]}})
+
+      assert {:ok, path, 1} = generate(migrations, current, @timestamp, opts)
+
+      assert File.read!(path) =~ """
+                 #   add_enum_value :attr, :value, opts      - before:/after: place it in the order
+                 # Tabs opened before the deploy don't know the values added to :status, so rows holding one are missing there.
+                 # To show those rows with an older value, give add_enum_value old_clients_get: :older_value before the migration is applied.
+                 # Looks likely: rename_enum_value :status, :done, :completed
+             """
+    end
+
+    @tag :database
+    test "writes nothing about old tabs for a job's framework fields" do
+      opts = opts!("old_tabs_job")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity #{inspect(JobModule1)} do
+             add_attribute :error, :string
+             add_attribute :status, :enum, values: [:queued]
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          JobModule1 => %{
+            attributes: [
+              {:error, :string, [optional: true]},
+              {:status, :enum, [values: [:queued, :running]]}
+            ]
+          }
+        })
+
+      assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
+
+      refute File.read!(path) =~ "#"
+    end
+
+    @tag :database
+    test "writes nothing about old tabs when the user designation changes, which they reload for" do
+      opts = opts!("old_tabs_designation")
+
+      migrations =
+        history([
+          {"20260813091521",
+           """
+           create_entity MyApp.User do
+             add_attribute :name, :string
+           end
+           """}
+        ])
+
+      current = %{
+        model(%{MyApp.User => %{attributes: [{:name, :string, [optional: true]}]}})
+        | user_entity: MyApp.User
+      }
+
+      assert {:ok, path, 0} = generate(migrations, current, @timestamp, opts)
+
+      refute File.read!(path) =~ "#"
     end
 
     @tag :database
