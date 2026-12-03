@@ -542,6 +542,20 @@ defmodule Hologram.Sync.Lens.RelatedTest do
       assert [%{tags: [^hidden_trip, ^trip]}] = servable_members(lens, [parent], nil)
     end
 
+    # The older copy was read before the trip had the name the tab requires.
+    test "judges each copy of a row by the values it holds" do
+      place = create(Module2, %{city: "Rome"})
+      trip = create(Module1, %{name: "Rome trip", place_id: place.id})
+      parent = create(Module1)
+
+      rows = [%{parent | tags: [trip]}, %{parent | tags: [%{trip | name: nil}]}]
+
+      lens =
+        put_in(current(lens([{:city, :string, @city}])).types[Module1].required, [:name])
+
+      assert [%{tags: [^trip]}, %{tags: []}] = servable_members(lens, rows, nil)
+    end
+
     test "leaves a set that isn't loaded as it is" do
       trip = create(Module1)
       unloaded = %{trip | tags: nil}

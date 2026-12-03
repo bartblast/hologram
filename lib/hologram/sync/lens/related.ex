@@ -126,9 +126,15 @@ defmodule Hologram.Sync.Lens.Related do
 
     servable? = fn %entity_type{id: id} = member ->
       cond do
-        loaded?.(entity_type) -> MapSet.member?(servable, {entity_type, id})
-        Lens.reads_related?(lens, entity_type) -> true
-        true -> Lens.servable?(lens, member)
+        # The rows can hold several copies of one, each read at another time.
+        loaded?.(entity_type) ->
+          MapSet.member?(servable, {entity_type, id}) and Lens.known_values?(lens, member)
+
+        Lens.reads_related?(lens, entity_type) ->
+          true
+
+        true ->
+          Lens.servable?(lens, member)
       end
     end
 
