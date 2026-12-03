@@ -1832,6 +1832,27 @@ defmodule Hologram.ReflectionTest do
     assert otp_app_priv_dir() == File.cwd!() <> "/_build/test/lib/hologram/priv"
   end
 
+  describe "otp_app_root?/1" do
+    test "is the app's root module name" do
+      assert otp_app_root?("Hologram")
+    end
+
+    test "is the app's root module name in other letter case" do
+      umbrella_dir = Path.join(@fixtures_dir, "umbrella")
+
+      result =
+        Mix.Project.in_project(:umbrella_fixture, umbrella_dir, [app: :my_api], fn _module ->
+          otp_app_root?("MyAPI")
+        end)
+
+      assert result == true
+    end
+
+    test "is not the app's root module name" do
+      refute otp_app_root?("HologramClient")
+    end
+  end
+
   test "otp_app_static_dir/0" do
     assert otp_app_static_dir() == File.cwd!() <> "/_build/test/lib/hologram/priv/static"
   end

@@ -1085,6 +1085,26 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
+  Returns true if the given first segment of a module name is the root module name of the project OTP application.
+  Otherwise false is returned.
+
+  Letter case is ignored, because the app's name doesn't tell how its root module spells acronyms
+  and names like GitHub: the root of `:my_api` can be `MyApi` or `MyAPI`.
+
+  Reads nothing but the app's name, never which modules are loaded, so the answer is the same at
+  compile time, in Mix tasks and in a release.
+  """
+  @spec otp_app_root?(String.t()) :: boolean
+  def otp_app_root?(segment) do
+    root =
+      otp_app()
+      |> Atom.to_string()
+      |> Macro.camelize()
+
+    String.downcase(segment) == String.downcase(root)
+  end
+
+  @doc """
   Returns the absolute path of the static dir of the project OTP application.
   """
   @spec otp_app_static_dir() :: String.t()

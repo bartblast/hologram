@@ -267,9 +267,9 @@ defmodule Hologram.DB.Mapper do
   @doc """
   Returns the table name derived from the given entity type module.
 
-  The name is the snake_cased module path with the leading segment stripped when it matches
-  the primary OTP app's conventional root namespace - modules from other roots (guest apps,
-  libraries) keep their full path. A name over the PostgreSQL identifier limit keeps the
+  The name is the snake_cased module path with the leading segment stripped when it is the
+  primary OTP app's root namespace, with letter case ignored - modules from other roots (guest
+  apps, libraries) keep their full path. A name over the PostgreSQL identifier limit keeps the
   entity's own name, cut when it has to be, followed by a short deterministic hash of the full
   name (see fit_identifier/3).
 
@@ -294,14 +294,9 @@ defmodule Hologram.DB.Mapper do
   def table_segments(Hologram.Auth.RoleGrant), do: ["hologram_role_grant"]
 
   def table_segments(entity_type) do
-    root =
-      Reflection.otp_app()
-      |> Atom.to_string()
-      |> Macro.camelize()
-
     entity_type
     |> Module.split()
-    |> strip_root(root)
+    |> strip_root()
     |> Enum.map(&Macro.underscore/1)
   end
 
@@ -870,9 +865,11 @@ defmodule Hologram.DB.Mapper do
 
   defp sql_type(:uuid, _segments, _name), do: "uuid"
 
-  defp strip_root([root | [_head | _tail] = remainder], root), do: remainder
+  defp strip_root([root | [_head | _tail] = remainder] = segments) do
+    if Reflection.otp_app_root?(root), do: remainder, else: segments
+  end
 
-  defp strip_root(segments, _root), do: segments
+  defp strip_root(segments), do: segments
 
   # The system columns every row carries beside its id, in the system attributes' order. The id
   # column stays the mapper's own (id_column/0).
