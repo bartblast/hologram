@@ -1089,7 +1089,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
       stand_in = after_ops!({:field, :rating}, ops, model)
 
       assert value(stand_in, %{rating: 2.5}) == {:ok, 2.5}
-      assert value(stand_in, %{rating: nil}) == {:ok, 3.0}
+      assert value(stand_in, %{rating: nil}) === {:ok, 3.0}
       refute may_give_none?(stand_in)
     end
 
@@ -1104,7 +1104,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
       stand_in = after_ops!({:field, :count}, ops, model)
 
-      assert value(stand_in, %{count: 2.0}) == {:ok, 2}
+      assert value(stand_in, %{count: 2.0}) === {:ok, 2}
       assert value(stand_in, %{count: nil}) == :none
     end
 
@@ -1279,7 +1279,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
       stand_in = after_ops!({:field, :count}, ops, model)
 
-      assert value(stand_in, %{size: 7.0}) == {:ok, 7}
+      assert value(stand_in, %{size: 7.0}) === {:ok, 7}
       assert value(stand_in, %{size: 7.5}) == :none
     end
 
@@ -1350,7 +1350,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
 
       stand_in = after_ops!({:field, :count}, ops, model)
 
-      assert value(stand_in, %{size: 7.0}) == {:ok, 7}
+      assert value(stand_in, %{size: 7.0}) === {:ok, 7}
     end
 
     test "an enum renamed, deleted, and renamed under what stands in for it" do
@@ -1641,7 +1641,7 @@ defmodule Hologram.Sync.Lens.StandInTest do
         |> option!(related_model())
         |> after_ops!([rank], Model.fold_op(related_model(), delete(:count)))
 
-      assert value(count, %{place: %{rank: 3.0}}) == {:ok, 3}
+      assert value(count, %{place: %{rank: 3.0}}) === {:ok, 3}
       assert value(count, %{place: %{rank: 3.5}}) == :none
     end
 
@@ -1897,10 +1897,10 @@ defmodule Hologram.Sync.Lens.StandInTest do
     end
 
     test "casts a float to an integer, a whole one only" do
-      assert cast_back_value(2.0, :float, :integer) == {:ok, 2}
-      assert cast_back_value(-0.0, :float, :integer) == {:ok, 0}
+      assert cast_back_value(2.0, :float, :integer) === {:ok, 2}
+      assert cast_back_value(-0.0, :float, :integer) === {:ok, 0}
 
-      assert cast_back_value(9_007_199_254_740_994.0, :float, :integer) ==
+      assert cast_back_value(9_007_199_254_740_994.0, :float, :integer) ===
                {:ok, 9_007_199_254_740_994}
 
       assert cast_back_value(2.5, :float, :integer) == :none
