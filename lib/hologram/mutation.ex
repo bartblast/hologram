@@ -53,6 +53,7 @@ defmodule Hologram.Mutation do
   alias Hologram.Server
   alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Lens
+  alias Hologram.Sync.Lens.StandIn
   alias Hologram.Sync.WireData
 
   # How far ahead of this node's wall clock a writer's stamp may run. A stamp is stored as given -
@@ -750,14 +751,10 @@ defmodule Hologram.Mutation do
     positions = translation.info.positions
 
     lost =
-      Enum.reduce(answer["dropped"], %{}, fn {key, values}, acc ->
-        position = position_key(positions, String.to_integer(key))
-
-        case old_dropped(values, position, translation) do
-          old_values when old_values == %{} -> acc
-          old_values -> Map.update(acc, position, old_values, &Map.merge(&1, old_values))
-        end
-      end)
+      answer["dropped"]
+      |> Enum.group_by(fn {key, _values} -> position_key(positions, String.to_integer(key)) end)
+      |> Map.new(fn {position, lost} -> {position, old_dropped(lost, position, translation)} end)
+      |> Map.reject(fn {_position, values} -> values == %{} end)
 
     # Read off the answer, which a replay has from the record. Nothing of a create's is named: the
     # row's own frame replaces all of it.
@@ -791,11 +788,14 @@ defmodule Hologram.Mutation do
   end
 
   # A value a fill gave is none the sender wrote, and can be of a row they may not read, so it never
-  # goes back. In its place go the values the write sent that it was made from, unless something
-  # holding them landed: the field they were sent under, or another made from them.
-  defp old_dropped(values, position, %{info: info, raw: raw}) do
+  # goes back, and neither does one another row lost, which has a name of its own there. In its place go
+  # the values the write sent that it was made from, unless something holding them landed: the field they
+  # were sent under, or another made from them, in this row or another.
+  defp old_dropped(lost, position, %{info: info, raw: raw}) do
     names = Map.get(info.names, position, %{})
     filled = Map.get(info.filled, position, [])
+    {moved, own} = Enum.split_with(lost, fn {key, _values} -> is_map_key(info.moved, key) end)
+    own_values = Enum.reduce(own, %{}, fn {_key, values}, acc -> Map.merge(acc, values) end)
 
     sent =
       case sent_write(raw, position) do
@@ -803,12 +803,19 @@ defmodule Hologram.Mutation do
         _no_values -> %{}
       end
 
+    lost_moved =
+      for {key, values} <- moved,
+          {name, _value} = field <- info.moved[key],
+          is_map_key(values, name),
+          do: field
+
     info.holds
     |> Map.get(position, %{})
-    |> lost_holds(values)
+    |> Enum.split_with(fn {name, _held} -> is_map_key(own_values, name) end)
+    |> lost_holds(lost_moved, moved_fields(position, info))
     |> then(&Map.take(sent, &1))
     |> Map.merge(
-      for {name, value} <- values, name not in filled, into: %{} do
+      for {name, value} <- own_values, name not in filled, into: %{} do
         old_name = Map.get(names, name, name)
 
         {old_name, Map.get(sent, old_name, value)}
@@ -816,29 +823,31 @@ defmodule Hologram.Mutation do
     )
   end
 
-  # The fields a write sent that only the lost of its fields hold.
-  defp lost_holds(holds, lost) do
-    {lost_fields, standing} = Map.split(holds, Map.keys(lost))
+  # What the other rows a write's values moved to hold of it. The links a reference became are lost or
+  # stand together.
+  defp moved_fields(position, %{moved: moved, positions: positions}) do
+    for {key, fields} <- moved,
+        position_key(positions, String.to_integer(key)) == position,
+        field <- fields,
+        do: field
+  end
 
-    held_by = fn fields ->
-      fields
-      |> Map.values()
-      |> Enum.concat()
-    end
+  # The fields a write sent that only its lost fields hold.
+  defp lost_holds({lost, standing}, lost_moved, moved) do
+    standing_moved = Enum.reject(moved, &(&1 in lost_moved))
+    still_held = Enum.flat_map(standing ++ standing_moved, &elem(&1, 1))
 
-    still_held = held_by.(standing)
-
-    lost_fields
-    |> held_by.()
+    (lost ++ lost_moved)
+    |> Enum.flat_map(&elem(&1, 1))
     |> Enum.reject(&(&1 in still_held))
   end
 
   defp old_kept(kept, _translation) when kept == %{}, do: %{}
 
-  defp old_kept(kept, %{translated: %{"writes" => writes}} = translation) do
+  defp old_kept(kept, %{translated: %{}} = translation) do
     case Lens.for_hash(translation.raw["model_hash"]) do
       {:ok, lens} ->
-        Enum.reduce(kept, %{}, &put_old_kept(&1, &2, lens, writes, translation.info.positions))
+        Enum.reduce(kept, %{}, &put_old_kept(&1, &2, lens, translation))
 
       :error ->
         old_withheld(kept, translation.info.positions)
@@ -853,13 +862,85 @@ defmodule Hologram.Mutation do
         do: {position_key(positions, String.to_integer(key)), entry}
   end
 
-  defp put_old_kept({key, entry}, acc, lens, writes, positions) do
+  defp put_old_kept({key, entry}, acc, lens, %{info: info, raw: raw, translated: translated}) do
     index = String.to_integer(key)
-    position = position_key(positions, index)
+    position = position_key(info.positions, index)
 
-    case old_kept_entry(lens, Enum.at(writes, index)["type"], entry) do
-      nil -> acc
-      old_entry -> Map.update(acc, position, old_entry, &Map.merge(&1, old_entry))
+    old_entry =
+      case info.moved do
+        %{^key => fields} -> moved_kept_entry(lens, sent_write(raw, position), fields, entry)
+        _own -> old_kept_entry(lens, Enum.at(translated["writes"], index)["type"], entry)
+      end
+
+    if old_entry == nil,
+      do: acc,
+      else: Map.update(acc, position, old_entry, &merge_kept_entries(&1, old_entry))
+  end
+
+  defp merge_kept_entries(entry, other) do
+    Map.merge(entry, other, fn
+      "$revisions", revisions, others -> Map.merge(revisions, others)
+      _name, _value, value -> value
+    end)
+  end
+
+  # What the row a write's value moved to holds in its place, as the tab is given it for the write's own
+  # row: the path its value is read by leads to that row. Only the value kept is put at the path's end, so
+  # one the tab is given from more than that is left out, and the browser keeps what it holds.
+  defp moved_kept_entry(lens, %{"type" => label}, fields, entry) do
+    with entity_type when entity_type != nil <- Lens.current_type(lens, label) do
+      computed = Lens.computed_fields(lens, entity_type)
+      revisions = Map.get(entry, "$revisions", %{})
+
+      given =
+        for {field, [name]} <- fields,
+            is_map_key(entry, field),
+            %{^name => {stand_in, type}} <- [computed],
+            {:ok, row} <- [kept_row(StandIn.reads(stand_in), entity_type, {field, entry[field]})],
+            {:ok, value} <- [StandIn.value(stand_in, row)],
+            do: {field, name, Codec.encode_wire(value, type)}
+
+      given_entry(given, revisions)
+    end
+  end
+
+  defp moved_kept_entry(_lens, _malformed, _fields, _entry), do: nil
+
+  defp given_entry([], _revisions), do: nil
+
+  defp given_entry(given, revisions) do
+    given_revisions =
+      for {field, name, _value} <- given,
+          revision = revisions[field],
+          into: %{},
+          do: {name, revision}
+
+    given
+    |> Map.new(fn {_field, name, value} -> {name, value} end)
+    |> Map.put("$revisions", given_revisions)
+  end
+
+  # A row holding the value of the field at the end of the only path read from it.
+  defp kept_row(reads, entity_type, {field, wire_value} = kept) do
+    case Map.to_list(reads) do
+      [] ->
+        with name when name != nil <- existing_atom(field),
+             {:ok, type} <-
+               entity_type
+               |> field_types()
+               |> Map.fetch(name),
+             {:ok, value} <- Codec.decode_wire(wire_value, type) do
+          {:ok, %{name => value}}
+        else
+          _unknown -> :error
+        end
+
+      [{link, further}] when is_atom(link) ->
+        with {:ok, row} <- kept_row(further, Entity.related_type(entity_type, link), kept),
+             do: {:ok, %{link => row}}
+
+      _several ->
+        :error
     end
   end
 
@@ -1105,6 +1186,7 @@ defmodule Hologram.Mutation do
       "filled" => translation.info.filled,
       "holds" => translation.info.holds,
       "model_hash" => Model.hash(),
+      "moved" => translation.info.moved,
       "names" => translation.info.names,
       "positions" => translation.info.positions,
       "unchanged" => translation.info.unchanged,
@@ -1208,9 +1290,10 @@ defmodule Hologram.Mutation do
           leads: %{},
           left_out: %{},
           made: %{},
+          # An answer recorded before this one and the last two were kept has none.
+          moved: Map.get(recorded, "moved", %{}),
           names: recorded["names"],
           positions: positions,
-          # An answer recorded before these two were kept has none.
           unchanged: Map.get(recorded, "unchanged", %{}),
           unwritten: Map.get(recorded, "unwritten", %{})
         }
@@ -1257,6 +1340,7 @@ defmodule Hologram.Mutation do
           leads: %{},
           left_out: %{},
           made: %{},
+          moved: %{},
           names: %{},
           positions: places,
           unchanged: %{},
@@ -1296,7 +1380,7 @@ defmodule Hologram.Mutation do
   defp retranslate_taking(raw, unchanged, actor_id) do
     with {:ok, steps} <- History.steps_since(raw["model_hash"]),
          {:ok, translated, %{positions: positions}} <-
-           Translation.translate(raw, steps, actor_id, unchanged),
+           Translation.translate(raw, steps, actor_id, unchanged, earlier_steps(raw)),
          {:ok, envelope} <- Envelope.parse(translated) do
       {translated, envelope.writes, positions}
     else
@@ -1405,7 +1489,7 @@ defmodule Hologram.Mutation do
       {:ok, steps} ->
         actor_id = Auth.canonical_id(server_struct.user_id)
 
-        case Translation.translate(raw, steps, actor_id) do
+        case Translation.translate(raw, steps, actor_id, nil, earlier_steps(raw)) do
           {:ok, translated, info} ->
             translation = %{info: info, raw: raw, translated: translated}
 
@@ -1421,6 +1505,9 @@ defmodule Hologram.Mutation do
         {:ok, rejection(nil, :stale_build)}
     end
   end
+
+  defp earlier_steps(%{"model_hash" => model_hash}),
+    do: fn -> History.steps_before(model_hash) end
 
   # A write of something deleted since is refused before its writes are parsed, and kept as it
   # arrived like any refusal. A batch whose own fields are wrong was wrong as it arrived, and is
@@ -1496,11 +1583,22 @@ defmodule Hologram.Mutation do
         op in [:add_relationship, :delete_relationship],
         key = Integer.to_string(position),
         %{"op" => "update", "data" => %{} = data} <- [sent_write(raw, key)],
-        field = info.names[key][Atom.to_string(write.relationship)],
+        field = widened_field(info, index, key, Atom.to_string(write.relationship)),
         is_map_key(data, field) do
       write
       |> Map.take([:entity_type, :id, :relationship])
       |> Map.merge(%{index: index, position: position, sent: data[field]})
+    end
+  end
+
+  # The reference field the write sent what the edge holds under, of the write's own row or of another one
+  # its value moved to.
+  defp widened_field(info, index, position, relationship) do
+    key = Integer.to_string(index)
+
+    case info.moved do
+      %{^key => %{^relationship => names}} -> List.first(names)
+      _own -> info.names[position][relationship]
     end
   end
 

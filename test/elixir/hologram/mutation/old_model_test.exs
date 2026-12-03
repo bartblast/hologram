@@ -32,6 +32,8 @@ defmodule Hologram.Mutation.OldModelTest do
   alias Hologram.Test.Fixtures.Job.Module5, as: Export
   alias Hologram.Test.Fixtures.Mutation.Module10, as: Trip
   alias Hologram.Test.Fixtures.Mutation.Module11, as: Tour
+  alias Hologram.Test.Fixtures.Mutation.Module12, as: Stop
+  alias Hologram.Test.Fixtures.Mutation.Module13, as: Visit
   alias Hologram.Test.Fixtures.Mutation.Module6, as: Ticket
   alias Hologram.Test.Fixtures.Mutation.Module9, as: Place
   alias Hologram.Test.Fixtures.Policy.Module2, as: Shared
@@ -5160,6 +5162,674 @@ defmodule Hologram.Mutation.OldModelTest do
 
     assert run(raw, server()) == answer
     assert %Note{a: "Eve", b: "King"} = EntityOperations.get(Note, note.id)
+  end
+
+  # The batch's point has a visit's `city`, `keeper` and `title`, and the stops the given ops are about, and
+  # the file after it has the other ops. A stop has every member of the running one but `city` and `keeper`.
+  defp stand_visits(added, ops) do
+    Lens.reset_cache()
+
+    base = [
+      %{op: :create_entity, entity: Module14},
+      visit_member(Module14, :email, :string, []),
+      %{op: :create_entity, entity: Stop},
+      visit_member(Stop, :label, :string, optional: true),
+      visit_member(Stop, :open, :boolean, default: true),
+      visit_member(Stop, :area, Stop, optional: true),
+      %{op: :create_entity, entity: Visit},
+      visit_member(Visit, :city, :string, optional: true),
+      visit_member(Visit, :open, :boolean, default: true),
+      visit_member(Visit, :title, :string, optional: true),
+      visit_member(Visit, :keeper, Module14, optional: true)
+    ]
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {base ++ added, ops}
+    )
+  end
+
+  defp visit_member(entity_type, name, type, opts) do
+    op = if type in [:boolean, :string], do: :add_attribute, else: :add_relationship
+
+    %{op: op, entity: entity_type, line: 1, name: name, opts: opts, type: type}
+  end
+
+  defp add_stop_fields do
+    [
+      visit_member(Stop, :city, :string, optional: true),
+      visit_member(Stop, :keeper, Module14, optional: true)
+    ]
+  end
+
+  defp add_stop(given \\ [city: {:name, [:city]}, keeper: {:name, [:keeper]}]) do
+    visit_member(Visit, :stop, Stop, backfill: %Value{term: {:create, given}}, optional: true)
+  end
+
+  defp add_stop_with_fields, do: Enum.concat(add_stop_fields(), [add_stop()])
+
+  defp visit_delete(kind, entity_type, name, path) do
+    %{
+      op: kind,
+      entity: entity_type,
+      line: 2,
+      name: name,
+      opts: [old_clients_get: %Value{term: {:name, path}}]
+    }
+  end
+
+  defp delete_visit_fields do
+    [
+      visit_delete(:delete_attribute, Visit, :city, [:stop, :city]),
+      visit_delete(:delete_relationship, Visit, :keeper, [:stop, :keeper])
+    ]
+  end
+
+  defp stand_stop_move,
+    do: stand_visits([], add_stop_with_fields() ++ delete_visit_fields())
+
+  # As it reads at rest, for a test to tell that nothing changed it.
+  defp create_stop(values) do
+    values
+    |> Stop.new()
+    |> DB.create!()
+    |> stored_stop()
+  end
+
+  defp create_visit(values) do
+    values
+    |> Visit.new()
+    |> DB.create!()
+  end
+
+  defp visit_update(visit, data, opts \\ []) do
+    opts = Keyword.put_new_lazy(opts, :stamp, fn -> stamp_above(visit) end)
+
+    typed_write("update", Visit, visit.id, data, opts)
+  end
+
+  defp stored_stop(%{id: id}), do: EntityOperations.get(Stop, id)
+
+  defp stored_visit(%{id: id}), do: EntityOperations.get(Visit, id)
+
+  # Runs the batch of an update nothing of the given data of which can land, with or without a title.
+  defp assert_left_out(visit, data, opts \\ []) do
+    for title <- [%{}, %{"title" => Entity.generate_id()}] do
+      write = visit_update(stored_visit(visit), Map.merge(data, title), opts)
+
+      capture_log(fn ->
+        assert {:ok, %{"status" => "confirmed", "left_out" => %{"0" => ^data}}} =
+                 run(envelope([write]), server())
+      end)
+
+      assert title == %{} or stored_visit(visit).title == title["title"]
+    end
+  end
+
+  test "saves an old update's moved values in the row they live in now, beside other fields and alone" do
+    stand_stop_move()
+
+    user = create_user("keeper@example.com")
+    stop = create_stop(%{city: "Oslo", label: "North"})
+    visit = create_visit(%{stop_id: stop.id, title: "Old"})
+
+    data = %{"city" => "Bergen", "keeper_id" => user.id, "title" => "New"}
+
+    assert run(envelope([visit_update(visit, data)]), server()) == confirmed(%{})
+    assert %Visit{title: "New"} = updated = stored_visit(visit)
+    assert updated.stop_id == stop.id
+
+    assert %Stop{city: "Bergen", label: "North"} = changed = stored_stop(stop)
+    assert changed.keeper_id == user.id
+
+    alone = visit_update(updated, %{"city" => "Moss", "keeper_id" => nil})
+
+    assert run(envelope([alone]), server()) == confirmed(%{})
+    assert %Stop{city: "Moss", keeper_id: nil} = stored_stop(stop)
+    assert stored_visit(visit) == updated
+  end
+
+  test "saves an old update's value moved two to-ones away" do
+    area = fn read ->
+      visit_member(Stop, :place, Stop,
+        backfill: %Value{term: {:create, [city: {:name, [read]}]}},
+        optional: true
+      )
+    end
+
+    town = visit_member(Stop, :town, :string, optional: true)
+    to_area = %{op: :rename_relationship, entity: Stop, from: :place, to: :area}
+    no_area = %{op: :delete_relationship, entity: Stop, name: :area}
+    [add_city, _add_keeper] = add_stop_fields()
+
+    moves = [no_area, add_city, town, add_stop(town: {:name, [:city]})]
+    drop_town = visit_delete(:delete_attribute, Stop, :town, [:area, :city])
+
+    # The field is given from where it went first, or from where it's now.
+    for ops <- [
+          [
+            visit_delete(:delete_attribute, Visit, :city, [:stop, :town]),
+            area.(:town),
+            to_area,
+            drop_town
+          ],
+          [
+            area.(:town),
+            to_area,
+            visit_delete(:delete_attribute, Visit, :city, [:stop, :area, :city]),
+            drop_town
+          ]
+        ] do
+      stand_visits([], moves ++ ops)
+
+      area = create_stop(%{city: "Oslo"})
+      stop = create_stop(%{area_id: area.id, city: "Own"})
+      visit = create_visit(%{stop_id: stop.id})
+
+      assert run(envelope([visit_update(visit, %{"city" => "Moss"})]), server()) == confirmed(%{})
+      assert stored_stop(area).city == "Moss"
+      assert stored_stop(stop) == stop
+    end
+  end
+
+  test "saves an old update's value most_common moved to the row its own points at" do
+    term = {:most_common, {:referencing, Visit, :stop}, :city}
+
+    stand_visits([visit_member(Visit, :stop, Stop, optional: true)], [
+      visit_member(Stop, :city, :string, backfill: %Value{term: term}, optional: true),
+      visit_delete(:delete_attribute, Visit, :city, [:stop, :city])
+    ])
+
+    stop = create_stop(%{city: "Oslo"})
+    visit = create_visit(%{stop_id: stop.id})
+
+    assert run(envelope([visit_update(visit, %{"city" => "Moss"})]), server()) == confirmed(%{})
+    assert stored_stop(stop).city == "Moss"
+
+    # No row is made, as nothing of the move made one.
+    unset = create_visit(%{})
+
+    assert_left_out(unset, %{"city" => "Moss"})
+    assert stored_visit(unset).stop_id == nil
+  end
+
+  test "saves an old update's value moved before its tab was built" do
+    [delete_city, _delete_keeper] = delete_visit_fields()
+
+    stand_visits(add_stop_with_fields(), [delete_city])
+
+    stop = create_stop(%{city: "Oslo"})
+    visit = create_visit(%{stop_id: stop.id})
+
+    assert run(envelope([visit_update(visit, %{"city" => "Moss"})]), server()) == confirmed(%{})
+    assert stored_stop(stop).city == "Moss"
+
+    # It makes the row too.
+    unset = create_visit(%{})
+
+    assert run(envelope([visit_update(unset, %{"city" => "Bergen"})]), server()) == confirmed(%{})
+
+    assert %Stop{city: "Bergen", keeper_id: nil} =
+             stored_stop(%{id: stored_visit(unset).stop_id})
+  end
+
+  test "saves an old update's value whose field, to-one and types were renamed since the move" do
+    old_stop = Hologram.Test.Fixtures.Mutation.OldStop
+
+    added = [
+      %{op: :create_entity, entity: old_stop},
+      visit_member(old_stop, :town, :string, optional: true),
+      visit_member(old_stop, :open, :boolean, default: true),
+      visit_member(Visit, :halt, old_stop,
+        backfill: %Value{term: {:create, [town: {:name, [:city]}]}},
+        optional: true
+      ),
+      %{op: :rename_attribute, entity: Visit, from: :city, to: :place}
+    ]
+
+    ops = [
+      %{op: :delete_entity, entity: Stop},
+      %{op: :rename_entity, from: old_stop, to: Stop},
+      %{op: :rename_attribute, entity: Stop, from: :town, to: :name},
+      %{op: :rename_relationship, entity: Visit, from: :halt, to: :stop},
+      visit_delete(:delete_attribute, Visit, :place, [:stop, :name]),
+      %{op: :rename_attribute, entity: Stop, from: :name, to: :city}
+    ]
+
+    stand_visits(added, ops)
+
+    stop = create_stop(%{city: "Oslo"})
+
+    for visit <- [create_visit(%{stop_id: stop.id}), create_visit(%{})] do
+      write = visit_update(visit, %{"place" => "Moss"})
+
+      assert run(envelope([write]), server()) == confirmed(%{})
+      assert stored_stop(%{id: stored_visit(visit).stop_id}).city == "Moss"
+    end
+
+    assert stored_stop(stop).city == "Moss"
+  end
+
+  test "leaves out an old update's value whose path only leads to a stand-in, or to one worked out from it" do
+    worked_out =
+      add_stop(city: {:concat, [name: [:city], value: "!"]}, keeper: {:name, [:keeper]})
+
+    added = [visit_member(Visit, :stop, Stop, optional: true) | add_stop_fields()]
+    user = create_user("stand-in@example.com")
+
+    [delete_city, delete_keeper] = delete_visit_fields()
+
+    for {added, ops, data} <- [
+          {added, delete_visit_fields(), %{"city" => "Moss", "keeper_id" => user.id}},
+          {[], add_stop_fields() ++ [worked_out, delete_city], %{"city" => "Moss"}},
+          # The to-one the values went through is gone, and another has its name.
+          {add_stop_fields() ++
+             [
+               add_stop(),
+               %{op: :delete_relationship, entity: Visit, name: :stop},
+               visit_member(Visit, :stop, Stop, optional: true)
+             ], [delete_keeper], %{"keeper_id" => user.id}}
+        ] do
+      stand_visits(added, ops)
+
+      stop = create_stop(%{city: "Oslo"})
+      visit = create_visit(%{stop_id: stop.id})
+
+      assert_left_out(visit, data)
+      assert stored_stop(stop) == stop
+
+      unset = create_visit(%{})
+
+      assert_left_out(unset, data)
+      assert stored_visit(unset).stop_id == nil
+    end
+  end
+
+  test "answers an old update's moved value losing to a newer one under its old name, a resend too" do
+    stand_stop_move()
+
+    stop = create_stop(%{city: "Oslo"})
+    visit = create_visit(%{stop_id: stop.id, title: "Old"})
+    newer = stamp_above(visit) + 1_000_000
+
+    set_revisions(Stop, stop.id, %{"city" => newer})
+
+    for data <- [%{"city" => "Moss"}, %{"city" => "Moss", "title" => "New"}] do
+      batch = envelope([visit_update(stored_visit(visit), data)])
+
+      assert {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => kept}} =
+               answer = run(batch, server())
+
+      assert dropped == %{"0" => %{"city" => "Moss"}}
+      assert kept == %{"0" => %{"$revisions" => %{"city" => newer}, "city" => "Oslo"}}
+      assert run(batch, server()) == answer
+
+      record_under_earlier_model(batch["replica_id"])
+
+      assert {:ok, %{"dropped" => ^dropped}} = run(batch, server())
+    end
+
+    assert stored_stop(stop).city == "Oslo"
+    assert stored_visit(visit).title == "New"
+  end
+
+  test "refuses an old update whose moved value its sender may not save, with the whole batch" do
+    stand_place_move()
+
+    place =
+      %{city: "Oslo", street: "Main"}
+      |> Place.new()
+      |> DB.create!()
+      |> then(&EntityOperations.get(Place, &1.id))
+
+    trip =
+      %{place_id: place.id, title: "open"}
+      |> Trip.new()
+      |> DB.create!()
+
+    update = &typed_write("update", Trip, trip.id, &1, stamp: stamp_above(trip))
+    writes = [trip_create(%{"title" => "Plain"}), update.(%{"street" => "Side"})]
+
+    assert {:ok, %{"status" => "rejected", "write" => 1}} = run(envelope(writes), server())
+    assert EntityOperations.get(Trip, hd(writes)["id"]) == nil
+    assert EntityOperations.get(Place, place.id) == place
+
+    # They may change its city.
+    assert run(envelope([update.(%{"city" => "Moss"})]), server()) == confirmed(%{})
+    assert EntityOperations.get(Place, place.id).city == "Moss"
+  end
+
+  test "refuses an old update by a constraint of the row its value moved to, by the name it sent" do
+    stand_stop_move()
+
+    stop = create_stop(%{city: "Oslo"})
+    long = "far too long a city"
+    {:error, violations} = Entity.validate(Stop, %{city: long})
+
+    for visit <- [create_visit(%{stop_id: stop.id}), create_visit(%{})] do
+      writes = [visit_update(visit, %{"title" => "New"}), visit_update(visit, %{"city" => long})]
+
+      assert run(envelope(writes), server()) == rejected(1, violations)
+    end
+  end
+
+  test "leaves out an old update's moved value when its sender may not read the rows it goes through" do
+    stand_stop_move()
+
+    hidden = create_stop(%{city: "Oslo", open: false})
+    visit = create_visit(%{stop_id: hidden.id})
+
+    # The reference isn't nil, so no row is made.
+    assert_left_out(visit, %{"city" => "Moss"})
+    assert stored_stop(hidden) == hidden
+    assert stored_visit(visit).stop_id == hidden.id
+
+    stop = create_stop(%{city: "Oslo"})
+    hidden_visits = [create_visit(%{open: false, stop_id: stop.id}), create_visit(%{open: false})]
+
+    for visit <- hidden_visits, do: assert_left_out(visit, %{"city" => "Moss"})
+
+    assert stored_stop(stop) == stop
+    assert [_stop, _hidden_stop] = DB.read(Stop)
+  end
+
+  test "makes the row an old update's moved values have none of, and updates it by the writes after it" do
+    stand_stop_move()
+
+    user = create_user("made-stop@example.com")
+    visit = create_visit(%{title: "Old"})
+    first = visit_update(visit, %{"city" => "Moss", "title" => "New"})
+
+    second =
+      visit_update(visit, %{"city" => "Bergen", "keeper_id" => user.id},
+        based_on: %{"city" => first["stamp"]},
+        stamp: first["stamp"] + 1
+      )
+
+    batch = envelope([first, second])
+
+    assert run(batch, server()) == confirmed(%{})
+    assert %Visit{stop_id: stop_id, title: "New"} = updated = stored_visit(visit)
+
+    assert [%Stop{city: "Bergen", id: ^stop_id, label: nil, open: true} = stop] = DB.read(Stop)
+    assert stop.keeper_id == user.id
+
+    assert run(batch, server()) == confirmed(%{})
+    assert DB.read(Stop) == [stop]
+    assert stored_visit(visit) == updated
+
+    # Nothing is made for nils, which the row gives already.
+    unset = create_visit(%{})
+    nils = %{"city" => nil, "keeper_id" => nil}
+
+    assert run(envelope([visit_update(unset, nils)]), server()) == confirmed(%{"0" => nils})
+    assert stored_visit(unset).stop_id == nil
+  end
+
+  test "makes no row of an old update that can't be whole, and refuses none for it" do
+    stand_place_move()
+
+    trip =
+      %{title: "open"}
+      |> Trip.new()
+      |> DB.create!()
+
+    write = typed_write("update", Trip, trip.id, %{"city" => "Oslo"}, stamp: stamp_above(trip))
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed", "left_out" => %{"0" => %{"city" => "Oslo"}}}} =
+               run(envelope([write]), server())
+    end)
+
+    assert places() == []
+
+    whole = put_in(write["data"]["street"], "Main")
+
+    assert run(envelope([whole]), server()) == confirmed(%{})
+    assert [%Place{city: "Oslo", street: "Main"} = place] = places()
+    assert EntityOperations.get(Trip, trip.id).place_id == place.id
+  end
+
+  test "refuses no old update for a value the row made for an earlier one of its batch has already" do
+    stand_place_move()
+
+    trip =
+      %{title: "open"}
+      |> Trip.new()
+      |> DB.create!()
+
+    stamp = stamp_above(trip)
+
+    # No update of a place may change its street.
+    writes = [
+      typed_write("update", Trip, trip.id, %{"city" => "Oslo"}, stamp: stamp),
+      typed_write("update", Trip, trip.id, %{"street" => "Main"}, stamp: stamp + 1)
+    ]
+
+    assert run(envelope(writes), server()) == confirmed(%{})
+    assert [%Place{city: "Oslo", street: "Main"}] = places()
+  end
+
+  test "refuses no old update for a value the row made for an earlier one of its batch has a later one of" do
+    stand_place_move()
+
+    trip =
+      %{title: "open"}
+      |> Trip.new()
+      |> DB.create!()
+
+    stamp = stamp_above(trip)
+
+    # No update of a place may change its street.
+    writes =
+      for {data, nth} <-
+            Enum.with_index([
+              %{"city" => "Oslo"},
+              %{"street" => "Mai"},
+              %{"city" => "Moss", "street" => "Main"}
+            ]),
+          do: typed_write("update", Trip, trip.id, data, stamp: stamp + nth)
+
+    assert run(envelope(writes), server()) == confirmed(%{})
+    assert [%Place{city: "Moss", street: "Main"} = place] = places()
+    assert EntityOperations.get(Trip, trip.id).place_id == place.id
+  end
+
+  test "leaves out every value of an old batch the row that can't be whole would have had" do
+    stand_place_move()
+
+    trip =
+      %{title: "open"}
+      |> Trip.new()
+      |> DB.create!()
+
+    stamp = stamp_above(trip)
+
+    writes =
+      for {city, nth} <- Enum.with_index(["Oslo", "Moss"]),
+          do: typed_write("update", Trip, trip.id, %{"city" => city}, stamp: stamp + nth)
+
+    left_out = %{"0" => %{"city" => "Oslo"}, "1" => %{"city" => "Moss"}}
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed", "dropped" => ^left_out, "left_out" => ^left_out}} =
+               run(envelope(writes), server())
+    end)
+
+    assert places() == []
+  end
+
+  test "keeps the row made for an old update when the ones after it send its to-one as nil too" do
+    [delete_city, _delete_keeper] = delete_visit_fields()
+
+    stand_visits(add_stop_with_fields(), [delete_city])
+
+    visit = create_visit(%{})
+    stamp = stamp_above(visit)
+
+    writes =
+      for {data, nth} <- Enum.with_index([%{"city" => "Mo"}, %{"city" => "Moss"}, %{}]),
+          do: visit_update(visit, Map.put(data, "stop_id", nil), stamp: stamp + nth)
+
+    nils = Map.new(0..2, &{Integer.to_string(&1), %{"stop_id" => nil}})
+
+    assert run(envelope(writes), server()) == confirmed(nils)
+    assert [%Stop{city: "Moss", id: stop_id}] = DB.read(Stop)
+    assert stored_visit(visit).stop_id == stop_id
+  end
+
+  test "answers an old update's moved value as saved when its field had the name of the later to-one" do
+    ops =
+      add_stop_fields() ++
+        [
+          %{op: :rename_attribute, entity: Visit, from: :stop_id, to: :code},
+          add_stop(city: {:name, [:code]}),
+          visit_delete(:delete_attribute, Visit, :code, [:stop, :city])
+        ]
+
+    stand_visits([visit_member(Visit, :stop_id, :string, optional: true)], ops)
+
+    visit = create_visit(%{})
+
+    assert run(envelope([visit_update(visit, %{"stop_id" => "X1"})]), server()) == confirmed(%{})
+    assert stored_stop(%{id: stored_visit(visit).stop_id}).city == "X1"
+  end
+
+  test "saves an old update's moved value beside a moved reference widened in between" do
+    added = [
+      visit_member(Visit, :helper, Module14, optional: true),
+      visit_member(Stop, :city, :string, optional: true),
+      visit_member(Stop, :helpers, Module14, optional: true),
+      add_stop(city: {:name, [:city]}, helpers: {:name, [:helper]})
+    ]
+
+    [delete_city, _delete_keeper] = delete_visit_fields()
+
+    ops = [
+      visit_delete(:delete_relationship, Visit, :helper, [:stop, :helpers]),
+      %{op: :modify_relationship, entity: Stop, name: :helpers, changes: [type: [Module14]]},
+      delete_city
+    ]
+
+    stand_visits(added, ops)
+
+    user = create_user("helper@example.com")
+    stop = create_stop(%{city: "Oslo"})
+
+    for visit <- [create_visit(%{stop_id: stop.id}), create_visit(%{})] do
+      write = visit_update(visit, %{"city" => "Moss", "helper_id" => user.id})
+
+      assert run(envelope([write]), server()) == confirmed(%{})
+
+      assert %Stop{city: "Moss", id: stop_id} = stored_stop(%{id: stored_visit(visit).stop_id})
+      assert linked_ids(Stop, :helpers, stop_id) == [user.id]
+    end
+  end
+
+  test "makes the row of an old update whose tab knew of the to-one and sent it as nil" do
+    [delete_city, _delete_keeper] = delete_visit_fields()
+
+    stand_visits(add_stop_with_fields(), [delete_city])
+
+    visit = create_visit(%{})
+    write = visit_update(visit, %{"city" => "Moss", "stop_id" => nil})
+
+    # The nil is none the browser may file over the row made.
+    assert run(envelope([write]), server()) == confirmed(%{"0" => %{"stop_id" => nil}})
+    assert stored_stop(%{id: stored_visit(visit).stop_id}).city == "Moss"
+  end
+
+  test "makes the row of an old update of a row its batch made with none" do
+    [delete_city, _delete_keeper] = delete_visit_fields()
+
+    stand_visits(add_stop_with_fields(), [delete_city])
+
+    id = Entity.generate_id()
+    create = typed_write("create", Visit, id, %{"title" => "New"})
+
+    update =
+      typed_write("update", Visit, id, %{"city" => "Moss"}, stamp: create["stamp"] + 1)
+
+    assert run(envelope([create, update]), server()) == confirmed(%{})
+    assert stored_stop(%{id: stored_visit(%{id: id}).stop_id}).city == "Moss"
+  end
+
+  test "saves an old update's moved value in the row the batch points its own at" do
+    [delete_city, _delete_keeper] = delete_visit_fields()
+
+    stand_visits(add_stop_with_fields(), [delete_city])
+
+    [stop, other] = [create_stop(%{city: "Oslo"}), create_stop(%{city: "Voss"})]
+    visit = create_visit(%{stop_id: stop.id})
+
+    # In the same write, and in one before it.
+    write = visit_update(visit, %{"city" => "Moss", "stop_id" => other.id})
+
+    assert run(envelope([write]), server()) == confirmed(%{})
+    assert stored_stop(other).city == "Moss"
+    assert stored_stop(stop) == stop
+
+    made = typed_write("create", Stop, Entity.generate_id(), %{"city" => "Bodø"})
+    stamp = made["stamp"] + 1
+    point = visit_update(visit, %{"stop_id" => made["id"]}, stamp: stamp)
+    change = %{point | "data" => %{"city" => "Skien"}, "stamp" => stamp + 1}
+
+    assert run(envelope([made, point, change]), server()) == confirmed(%{})
+    assert stored_stop(%{id: made["id"]}).city == "Skien"
+
+    # A later write points it at nothing the value was typed for.
+    back = %{point | "data" => %{"stop_id" => stop.id}, "stamp" => stamp + 3}
+    last = %{change | "data" => %{"city" => "Hamar"}, "stamp" => stamp + 2}
+
+    assert run(envelope([last, back]), server()) == confirmed(%{})
+    assert stored_stop(%{id: made["id"]}).city == "Hamar"
+    assert stored_stop(stop) == stop
+  end
+
+  test "leaves out an old update's moved value when its row was pointed elsewhere after it" do
+    stand_stop_move()
+
+    stop = create_stop(%{city: "Oslo"})
+
+    for visit <- [create_visit(%{stop_id: stop.id}), create_visit(%{})] do
+      stamp = stamp_above(visit)
+      set_revisions(Visit, visit.id, %{"stop_id" => stamp + 1})
+
+      assert_left_out(visit, %{"city" => "Moss"}, stamp: stamp)
+      assert stored_visit(visit).stop_id == visit.stop_id
+    end
+
+    assert stored_stop(stop) == stop
+    assert [^stop] = DB.read(Stop)
+  end
+
+  test "saves no moved value an old update sends back unchanged" do
+    stand_stop_move()
+
+    stop = create_stop(%{city: "Oslo"})
+    visit = create_visit(%{stop_id: stop.id, title: "Old"})
+    write = visit_update(visit, %{"city" => "Oslo", "keeper_id" => nil, "title" => "New"})
+
+    assert run(envelope([write]), server()) ==
+             confirmed(%{"0" => %{"city" => "Oslo", "keeper_id" => nil}})
+
+    assert stored_visit(visit).title == "New"
+    assert stored_stop(stop) == stop
+  end
+
+  test "answers a resent old update of a moved value without saving it again" do
+    stand_stop_move()
+
+    stop = create_stop(%{city: "Oslo"})
+    visit = create_visit(%{stop_id: stop.id})
+    batch = envelope([visit_update(visit, %{"city" => "Moss", "title" => "New"})])
+
+    assert run(batch, server()) == confirmed(%{})
+
+    DB.update!(Stop, stop.id, city: "Voss")
+
+    assert run(batch, server()) == confirmed(%{})
+    assert stored_stop(stop).city == "Voss"
   end
 
   defp record_under_earlier_model(replica_id, kept \\ nil) do

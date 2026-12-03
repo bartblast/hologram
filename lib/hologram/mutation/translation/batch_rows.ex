@@ -8,8 +8,13 @@ defmodule Hologram.Mutation.Translation.BatchRows do
 
   # What tells a write from the others: the index it had in the batch as it arrived, or for one that
   # makes the row a create backfill made, the key of the write whose row it was made for, the
-  # relationship, and which of the rows made for that one under that relationship's name it is.
-  @type key :: non_neg_integer | {:made, key, String.t(), non_neg_integer}
+  # relationship, and which of the rows made for that one under that relationship's name it is. The
+  # update of another row a moved value became has the key of the write it was in, and the label and id
+  # of that row.
+  @type key ::
+          non_neg_integer
+          | {:made, key, String.t(), non_neg_integer}
+          | {:moved, key, String.t(), String.t()}
 
   # A write of a row, its key, and the fields it has whose values can't be known.
   @type change :: {map, key, MapSet.t()}

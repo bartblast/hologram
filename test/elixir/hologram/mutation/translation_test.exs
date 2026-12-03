@@ -136,6 +136,7 @@ defmodule Hologram.Mutation.TranslationTest do
              leads: %{},
              left_out: %{},
              made: %{},
+             moved: %{},
              names: %{"0" => %{"phase" => "stage"}},
              positions: [0],
              unchanged: %{},
@@ -2395,6 +2396,7 @@ defmodule Hologram.Mutation.TranslationTest do
              leads: %{},
              left_out: %{},
              made: %{},
+             moved: %{},
              names: %{
                "0" => %{"board" => "board_id"},
                "1" => %{"board" => "board_id"}
@@ -2581,6 +2583,7 @@ defmodule Hologram.Mutation.TranslationTest do
              leads: %{},
              left_out: %{},
              made: %{},
+             moved: %{},
              names: %{"0" => %{"board" => "board_id"}, "1" => %{"board" => "board_id"}},
              positions: [0, 0, 0, 1],
              unchanged: %{},
@@ -4126,6 +4129,322 @@ defmodule Hologram.Mutation.TranslationTest do
     end
   end
 
+  # The batch's client knew of the places `stage` moved to, whose street old clients get for it now.
+  defp translate_moved(
+         writes,
+         ops,
+         moved \\ [add_place([optional: true], street: {:name, [:stage]})]
+       ) do
+    model = place_model()
+    point = Enum.reduce(moved, model, &Model.fold_op(&2, &1))
+
+    translate(batch(writes), steps(ops, point), nil, %{}, fn -> steps(moved, model) end)
+  end
+
+  defp delete_given(kind, name, path) do
+    %{
+      op: kind,
+      entity: Task,
+      line: 1,
+      name: name,
+      opts: [old_clients_get: computed({:name, path})]
+    }
+  end
+
+  defp delete_moved_stage, do: delete_given(:delete_attribute, :stage, [:place, :street])
+
+  # A place and a task at it, as the batch makes them.
+  defp placed_task(place_id),
+    do: [create_label(%{"street" => "Main"}, place_id), create(%{"place_id" => place_id})]
+
+  test "makes an old update's moved value an update of the row it lives in now" do
+    place_id = Entity.generate_id()
+    [place, task] = placed_task(place_id)
+
+    write =
+      update(%{"signed_by" => "Ada", "stage" => "Side"},
+        based_on: %{"signed_by" => 2, "stage" => 3}
+      )
+
+    ops = [
+      delete_moved_stage(),
+      %{op: :rename_attribute, entity: Label, from: :street, to: :road}
+    ]
+
+    assert {:ok, %{"writes" => [_place, ^task, moved, rest]}, info} =
+             translate_moved([place, task, write], ops)
+
+    assert moved == %{
+             "based_on" => %{"road" => 3},
+             "data" => %{"road" => "Side"},
+             "id" => place_id,
+             "op" => "update",
+             "stamp" => 5,
+             "type" => @label_type
+           }
+
+    assert rest == update(%{"signed_by" => "Ada"}, based_on: %{"signed_by" => 2})
+
+    assert info.left_out == %{}
+    assert info.made == %{2 => %{"road" => "stage"}}
+    assert info.moved == %{"2" => %{"road" => ["stage"]}}
+    assert info.positions == [0, 1, 2, 2]
+
+    # Nothing is left of one carrying nothing else.
+    assert {:ok, %{"writes" => [_place, _task, %{"data" => %{"road" => "Side"}}]}, info} =
+             translate_moved([place, task, update(%{"stage" => "Side"})], ops)
+
+    assert info.positions == [0, 1, 2]
+  end
+
+  test "walks an old update's moved value through the ops after the move" do
+    place_id = Entity.generate_id()
+
+    writes = fn value ->
+      [create_label(%{"street" => "1"}, place_id), create(%{"place_id" => place_id})] ++
+        [update(%{"signed_by" => "Ada"}), update(%{"stage" => value})]
+    end
+
+    retype = [delete_moved_stage(), retype(:street, :integer, Label)]
+
+    assert {:ok, %{"writes" => [_place, _task, _update, %{"data" => %{"street" => 12}}]}, _info} =
+             translate_moved(writes.("12"), retype)
+
+    assert {:rejected, 3, %{stage: [{:cast, :integer}]}} =
+             translate_moved(writes.("x"), retype)
+
+    # One whose new field goes too is left out, as the write spelled it.
+    drop = [delete_moved_stage(), %{op: :delete_attribute, entity: Label, name: :street}]
+
+    assert {:ok, %{"writes" => [_place, _task, _update]}, info} =
+             translate_moved(writes.("12"), drop)
+
+    assert info.left_out["3"] == %{"stage" => "12"}
+
+    # One server-only now is none an old tab may set.
+    hide = [delete_moved_stage(), modify_label(:street, server_only: true)]
+
+    assert {:ok, %{"writes" => [_place, _task, _update]}, info} =
+             translate_moved(writes.("12"), hide)
+
+    assert info.left_out["3"] == %{"stage" => "12"}
+  end
+
+  test "links the row an old update's reference moved to when the to-one it's in is widened" do
+    [place_id, home_id, former_id] = for _nth <- 1..3, do: Entity.generate_id()
+
+    home = fn opts ->
+      %{op: :add_relationship, entity: Label, line: 1, name: :home, opts: opts, type: Label}
+    end
+
+    moved = [home.(optional: true), add_place([optional: true], home: {:name, [:board]})]
+
+    ops = [
+      delete_given(:delete_relationship, :board, [:place, :home]),
+      %{op: :modify_relationship, entity: Label, name: :home, changes: [type: [Label]]}
+    ]
+
+    writes = [
+      create_label(%{}, place_id),
+      create(%{"place_id" => place_id}),
+      update(%{"board_id" => home_id}, was: %{"board_id" => former_id})
+    ]
+
+    assert {:ok, %{"writes" => [_place, _task, link, removal]}, info} =
+             translate_moved(writes, ops, moved)
+
+    assert %{"op" => "add_relationship", "relationship" => "home"} = link
+    assert %{"id" => ^place_id, "target_id" => ^home_id, "type" => @label_type} = link
+    refute Map.has_key?(link, "same_call")
+
+    assert %{"op" => "delete_relationship", "same_call" => true} = removal
+    assert removal["target_id"] == former_id
+
+    assert info.left_out == %{}
+    assert info.made == %{2 => %{"home" => "board_id"}, 3 => %{"home" => "board_id"}}
+    assert info.moved == %{"2" => %{"home" => ["board_id"]}, "3" => %{"home" => ["board_id"]}}
+    assert info.positions == [0, 1, 2, 2]
+  end
+
+  test "moves no old update's value of an enum whose values the one it moved to doesn't share" do
+    place_id = Entity.generate_id()
+
+    grade = fn entity_type ->
+      %{add(:grade, :enum, values: [:low, :high], optional: true) | entity: entity_type}
+    end
+
+    new_value = fn entity_type ->
+      %{op: :add_enum_value, entity: entity_type, attribute: :grade, value: :top, opts: []}
+    end
+
+    moved = [grade.(Task), grade.(Label), add_place([optional: true], grade: {:name, [:grade]})]
+    delete_grade = delete_given(:delete_attribute, :grade, [:place, :grade])
+    [place, task] = placed_task(place_id)
+    writes = [place, task, update(%{"grade" => "top"})]
+
+    assert {:ok, %{"writes" => [_place, _task]}, info} =
+             translate_moved(writes, [delete_grade], Enum.concat(moved, [new_value.(Task)]))
+
+    assert info.left_out == %{"2" => %{"grade" => "top"}}
+
+    both = moved ++ [new_value.(Task), new_value.(Label)]
+
+    assert {:ok, %{"writes" => [_place, _task, %{"data" => %{"grade" => "top"}}]}, info} =
+             translate_moved(writes, [delete_grade], both)
+
+    assert info.left_out == %{}
+  end
+
+  test "moves no old update's value by a create backfill that only made rows for nils" do
+    add_place = %{
+      op: :add_relationship,
+      entity: Task,
+      name: :place,
+      opts: [optional: true],
+      type: Label
+    }
+
+    tighten =
+      :place
+      |> modify_relationship(
+        optional: false,
+        backfill: computed({:create, [street: {:name, [:stage]}]})
+      )
+      |> Map.put(:line, 1)
+
+    place_id = Entity.generate_id()
+    [place, task] = placed_task(place_id)
+    writes = [place, task, update(%{"stage" => "Side"})]
+
+    assert {:ok, %{"writes" => [_place, _task]}, info} =
+             translate_moved(writes, [delete_moved_stage()], [add_place, tighten])
+
+    assert info.left_out == %{"2" => %{"stage" => "Side"}}
+  end
+
+  test "leaves out a later old update's value with the field of the row made for an earlier one" do
+    id = Entity.generate_id()
+    update = &update(%{"stage" => &1}, id: id)
+    writes = [create(%{}, id: id), update.("Main"), update.("Side")]
+    translated = &translate_moved(writes, [delete_moved_stage() | &1])
+
+    assert {:ok, %{"writes" => [_task, place, _link]}, info} =
+             translated.([%{op: :rename_attribute, entity: Label, from: :street, to: :road}])
+
+    assert %{"op" => "create", "data" => %{"road" => "Side"}} = place
+    assert info.left_out == %{}
+    assert info.made == %{1 => %{"road" => "stage"}}
+
+    left_out = %{"1" => %{"stage" => "Main"}, "2" => %{"stage" => "Side"}}
+
+    for op <- [
+          %{op: :delete_attribute, entity: Label, name: :street},
+          modify_label(:street, server_only: true)
+        ] do
+      assert {:ok, _translated, %{left_out: ^left_out}} = translated.([op])
+    end
+
+    # What another row is made from that field holds it too.
+    deeper = [
+      %{
+        op: :add_relationship,
+        entity: Label,
+        line: 1,
+        name: :home,
+        opts: [backfill: computed({:create, city: {:name, [:street]}}), optional: true],
+        type: Label
+      },
+      %{op: :delete_attribute, entity: Label, name: :street}
+    ]
+
+    assert {:ok, %{"writes" => writes}, info} = translated.(deeper)
+    assert Enum.any?(writes, &match?(%{"op" => "create", "data" => %{"city" => "Side"}}, &1))
+    assert info.left_out == %{}
+  end
+
+  test "keeps a later old update's value with what was filled from the row made before the value moved" do
+    id = Entity.generate_id()
+    update = &update(%{"stage" => &1}, id: id)
+    writes = [create(%{}, id: id), update.("Main"), update.("Side")]
+
+    add_home = %{
+      op: :add_relationship,
+      entity: Label,
+      line: 1,
+      name: :home,
+      opts: [backfill: computed({:create, city: {:name, [:street]}}), optional: true],
+      type: Label
+    }
+
+    add_road = %{
+      op: :add_attribute,
+      entity: Label,
+      line: 1,
+      name: :road,
+      opts: [backfill: computed({:name, [:street]}), optional: true],
+      type: :string
+    }
+
+    place = add_place([optional: true], street: {:name, [:stage]})
+    delete_street = %{op: :delete_attribute, entity: Label, name: :street}
+
+    for {fill, field} <- [{add_home, "city"}, {add_road, "road"}] do
+      assert {:ok, %{"writes" => writes}, info} =
+               translate_moved(writes, [place, fill, delete_moved_stage(), delete_street], [])
+
+      assert Enum.any?(writes, &match?(%{"op" => "create", "data" => %{^field => "Side"}}, &1))
+      assert info.left_out == %{}
+    end
+
+    # Nothing made from it is left.
+    assert {:ok, _translated, %{left_out: left_out}} =
+             translate_moved(writes, [place, delete_moved_stage(), delete_street], [])
+
+    assert left_out == %{"1" => %{"stage" => "Main"}, "2" => %{"stage" => "Side"}}
+  end
+
+  test "knows a later old update's value in the row made for an earlier one however it's spelled" do
+    float = fn entity, name ->
+      %{op: :add_attribute, entity: entity, name: name, type: :float, opts: [optional: true]}
+    end
+
+    model = place_model([float.(Task, :rate), float.(Label, :price)])
+    moved = [add_place([optional: true], price: {:name, [:rate]}, street: {:name, [:stage]})]
+    point = Enum.reduce(moved, model, &Model.fold_op(&2, &1))
+
+    ops = [delete_given(:delete_attribute, :rate, [:place, :price]), delete_moved_stage()]
+    id = Entity.generate_id()
+
+    # A browser sends 2.0 as 2.
+    writes = [
+      create(%{}, id: id),
+      update(%{"stage" => "Main"}, id: id),
+      update(%{"rate" => 1}, id: id),
+      update(%{"rate" => 2}, id: id)
+    ]
+
+    assert {:ok, %{"writes" => [_task, place, _link]}, %{left_out: left_out}} =
+             translate(batch(writes), steps(ops, point), nil, %{}, fn -> steps(moved, model) end)
+
+    assert %{"op" => "create", "data" => %{"price" => 2.0, "street" => "Main"}} = place
+    assert left_out == %{}
+  end
+
+  test "asks for the steps before an old batch's point only for an update and a member given by a path" do
+    earlier = fn -> flunk("asked for") end
+
+    for {write, op} <- [
+          {update(%{"stage" => "a"}), delete(:stage)},
+          {update(%{"stage" => "a"}), delete_given(:delete_attribute, :stage, [:signed_by])},
+          {create(%{"stage" => "a"}), delete_given(:delete_attribute, :stage, [:board, :street])}
+        ] do
+      assert {:ok, _translated, %{moved: moved}} =
+               translate(batch([write]), steps([op], place_model()), nil, %{}, earlier)
+
+      assert moved == %{}
+    end
+  end
+
   test "keeps each write at its place" do
     writes = [update(%{"stage" => "a"}), update(%{"stage" => "b"})]
 
@@ -4143,6 +4462,7 @@ defmodule Hologram.Mutation.TranslationTest do
                 leads: %{},
                 left_out: %{},
                 made: %{},
+                moved: %{},
                 names: %{},
                 positions: [],
                 unchanged: %{},

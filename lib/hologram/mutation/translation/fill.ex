@@ -188,6 +188,24 @@ defmodule Hologram.Mutation.Translation.Fill do
   end
 
   @doc """
+  Returns the type the given one of the context's model is in the running model, or `:error` when it is
+  gone.
+  """
+  @spec current_type(module, context) :: {:ok, module} | :error
+  def current_type(entity_type, context), do: forward_type(context, entity_type)
+
+  @doc """
+  Returns the entity type and field the reference of the given to-one of the context's model has in the
+  running model, or `:error` when it is gone, or is no to-one of the same type any more.
+  """
+  @spec current_reference(module, atom, context) :: {:ok, {module, atom}} | :error
+  def current_reference(entity_type, name, context) do
+    if stands?(context, entity_type, :relationship, name),
+      do: forward(context, entity_type, :field, reference_key(name)),
+      else: :error
+  end
+
+  @doc """
   Returns whether the member of the given fill is required in the running model.
   """
   @spec required?(t, context) :: boolean
@@ -299,6 +317,18 @@ defmodule Hologram.Mutation.Translation.Fill do
   end
 
   @doc """
+  Returns the fields of the write's own row the given fill reads, as the model at the op names them.
+  """
+  @spec read_fields(t, context) :: list(String.t())
+  def read_fields(%{backfill: {:computed, term}}, context) do
+    term
+    |> own_reads(context.model, context.entity)
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  def read_fields(_fill, _context), do: []
+
+  @doc """
   Returns whether the given update carries a field the given fill reads that no current write
   can carry, or would but for a fill that couldn't give it: the input of a split or a merge, which
   the rows at rest were filled from before it went, or a field no write may set any more (see
@@ -362,8 +392,9 @@ defmodule Hologram.Mutation.Translation.Fill do
   end
 
   # A write of a type gone since is refused or dropped further on in the walk. A row a create backfill
-  # made is dropped alone, and what was made from it by then stays, as it did at rest.
-  defp check_lands(%{index: {:made, _source, _name, _nth}}), do: :ok
+  # made is dropped alone, and so is the update a moved value became, and what was made from it by then
+  # stays, as it did at rest.
+  defp check_lands(%{index: key}) when is_tuple(key), do: :ok
 
   defp check_lands(context) do
     case forward_type(context, context.entity) do

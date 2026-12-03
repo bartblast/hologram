@@ -195,6 +195,38 @@ defmodule Hologram.Migration.History do
   end
 
   @doc """
+  Returns the steps from an empty model to the point of the migration history the given hash names, the
+  latest it stands for, as `steps_since/1` gives the later ones. Returns no steps for a hash that names no
+  point the history can place.
+  """
+  @spec steps_before(String.t()) :: list(step)
+  def steps_before(model_hash) do
+    case read(Model.hash()) do
+      {:ok, history} -> steps_before(model_hash, history)
+      :error -> []
+    end
+  end
+
+  @doc """
+  Returns what `steps_before/1` answers for the given hash, given the history (see `build/3`).
+  """
+  @spec steps_before(String.t(), t) :: list(step)
+  def steps_before(model_hash, history) do
+    with {:ok, [latest | _earlier]} <- positions(history, model_hash),
+         {:ok, _model, _later} <- model_at(latest, history) do
+      {steps, _model} =
+        history.migrations
+        |> Enum.filter(&(&1.version <= latest))
+        |> chunks()
+        |> Enum.flat_map_reduce(Model.empty(), &chunk_steps/2)
+
+      steps
+    else
+      :error -> []
+    end
+  end
+
+  @doc """
   Returns the answer kept under the given key, working it out with the given function when nothing
   is kept: `{:keep, answer}` keeps it for good, `{:pass, answer}` shares it for a moment. The key's
   third element is the current model's hash, which a kept answer is kept for.
@@ -268,14 +300,15 @@ defmodule Hologram.Migration.History do
   defp point([latest | earlier], history) do
     with {:ok, model, later} <- model_at(latest, history),
          true <- Enum.all?(earlier, &agrees?(&1, latest, history)) do
-      chunks =
-        for migration <- later, {_cut, ops} <- Renderer.chunks(migration.ops), do: ops
-
-      {:ok, model, chunks}
+      {:ok, model, chunks(later)}
     else
       _unplaced -> :error
     end
   end
+
+  # The ops of the given migrations, by the chunk each is rendered in.
+  defp chunks(migrations),
+    do: for(migration <- migrations, {_cut, ops} <- Renderer.chunks(migration.ops), do: ops)
 
   # Whether every name of the model at the earlier point still stands for the same at the latest.
   defp agrees?(earlier, latest, history) do
