@@ -208,8 +208,13 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   # Points the source rows at the rows made, with parameters from $2 on. A source row keeps its
   # updated_at, as under any fill. One whose link the file drops or widens ends up unchanged, so
-  # nothing else of it is written. A source row the op tightens can hold a revision of the reference
-  # already, which a node whose clock ran ahead stored. GREATEST keeps it from going down.
+  # nothing else of it is written.
+  #
+  # The link of a to-one the op adds has no revision, since no client could have changed it yet. With the
+  # migration's, an older change of a moved value would lose to the link leading to it. One that was
+  # there before gets the migration's, or a late change of it would leave the row made with nothing
+  # pointing at it. It can hold a revision already, which a node whose clock ran ahead stored. GREATEST
+  # keeps that from going down.
   defp link_statement(%{link_kept: false} = op, _stamp, _written_at) do
     {~s|UPDATE #{qualified(op.table)} AS "$t" SET | <>
        ~s|#{Mapper.quote_identifier(op.column)} = "$c"."id" | <>
@@ -218,14 +223,21 @@ defmodule Hologram.Migration.Value.RowCreate do
   end
 
   defp link_statement(op, stamp, written_at) do
+    {revision, params} =
+      if op.link_added do
+        {"", []}
+      else
+        {~s|, "$revisions" = "$t"."$revisions" \|\| jsonb_build_object($3::text, | <>
+           ~s|GREATEST($4::int8, COALESCE(("$t"."$revisions"->>$3::text)::int8, 0) + 1))|,
+         [op.column, stamp]}
+      end
+
     {~s|UPDATE #{qualified(op.table)} AS "$t" SET | <>
        ~s|#{Mapper.quote_identifier(op.column)} = "$c"."id", "server_updated_at" = $2, | <>
-       ~s|"server_updated_seq" = #{Oplog.next_seq_sql()}, | <>
-       ~s|"$revisions" = "$t"."$revisions" \|\| jsonb_build_object($3::text, | <>
-       ~s|GREATEST($4::int8, COALESCE(("$t"."$revisions"->>$3::text)::int8, 0) + 1)) | <>
+       ~s|"server_updated_seq" = #{Oplog.next_seq_sql()}#{revision} | <>
        ~s|FROM #{@created} AS "$c" WHERE "$t"."id" = "$c"."source_id" | <>
        ~s|RETURNING "$c"."source_id", "$c"."id", "$t"."server_updated_seq" AS "link_seq"|,
-     [written_at, op.column, stamp]}
+     [written_at | params]}
   end
 
   defp log_effect([_source_id, owner_id, target_id], %{op: :add_relationship} = read) do
@@ -518,6 +530,7 @@ defmodule Hologram.Migration.Value.RowCreate do
     {insert, params} =
       SQL.insert_statement(op.table, op.entry, op.sql, @created, %{
         stamp: stamp,
+        times: op.times,
         written_at: written_at
       })
 

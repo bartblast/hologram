@@ -447,9 +447,9 @@ defmodule Hologram.Migration.ExtractTest do
         assert created_seq == updated_seq
         assert created_seq > 0
 
-        stamp = revisions["street"]
-
-        assert revisions == %{"street" => stamp, "city" => stamp}
+        # The street has no revision where it comes from, so it has none here.
+        assert %{"city" => stamp} = revisions
+        assert map_size(revisions) == 1
         assert stamp > stamp_before
         assert stamp < stamp_after
         assert div(stamp, 1024) == DateTime.to_unix(created, :millisecond)
@@ -463,7 +463,7 @@ defmodule Hologram.Migration.ExtractTest do
                  )
 
         assert trip_seq > created_seq
-        assert trip_revisions == %{"address_id" => stamp, "code" => 5}
+        assert trip_revisions == %{"code" => 5}
       end)
     end
 
@@ -1026,7 +1026,7 @@ defmodule Hologram.Migration.ExtractTest do
         [[trip_id, trip_seq]] = rows("my_app_trip", ["id", "server_updated_seq"], "id")
 
         hash = post_hash(context, ops)
-        stamp = revisions["street"]
+        assert %{"city" => stamp} = revisions
 
         assert log() == [
                  %{
@@ -1045,7 +1045,7 @@ defmodule Hologram.Migration.ExtractTest do
                    mutation_ref: nil,
                    old: nil,
                    op: "put_entity",
-                   revisions: %{"city" => stamp, "street" => stamp},
+                   revisions: %{"city" => stamp},
                    seq: address_seq,
                    type: "MyApp.Address"
                  },
@@ -1060,7 +1060,7 @@ defmodule Hologram.Migration.ExtractTest do
                    mutation_ref: nil,
                    old: %{"address_id" => nil},
                    op: "patch_entity",
-                   revisions: %{"address_id" => stamp},
+                   revisions: %{},
                    seq: trip_seq,
                    type: "MyApp.Trip"
                  }
@@ -1676,14 +1676,19 @@ defmodule Hologram.Migration.ExtractTest do
             )
         end
 
+        Clock.init()
+        stamp_before = Clock.stamp()
+
         assert apply_file(context, ops) == :ok
 
-        [[%{"nick" => stamp}] | _rest] = rows("my_app_user", ["$revisions"], "nick")
-
-        assert rows("my_app_trip", ["code", "$revisions"], "code") == [
-                 ["a", %{"code" => 6, "owner_id" => ahead + 1}],
+        assert [
+                 ["a", %{"code" => 6, "owner_id" => ahead_revision}],
                  ["b", %{"code" => 6, "owner_id" => stamp}]
-               ]
+               ] = rows("my_app_trip", ["code", "$revisions"], "code")
+
+        assert ahead_revision == ahead + 1
+        assert stamp > stamp_before
+        assert stamp < Clock.stamp()
 
         patches = entries("patch_entity", "MyApp.Trip")
 

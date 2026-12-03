@@ -26,7 +26,6 @@ defmodule Hologram.Migrator do
   alias Hologram.Migration.Value.FillCheck
   alias Hologram.Migration.Value.RowCreate
   alias Hologram.Migration.Value.RowFill
-  alias Hologram.Migration.Value.SQL
   alias Hologram.Reflection
 
   # The ops the boot applies when the database holds an object under a name the current naming
@@ -773,9 +772,7 @@ defmodule Hologram.Migrator do
   defp apply_op(%{op: :fill_column} = op, later_ops) do
     drop_removed_indexes(op.table, :update, later_ops)
 
-    {_fragment, _joins, params} = op.sql
-
-    FillCheck.query_fill!(op, SQL.fill_statement(op.table, op.column, op.sql), params)
+    FillCheck.fill!(op)
 
     if op.required, do: check_filled!(op)
 

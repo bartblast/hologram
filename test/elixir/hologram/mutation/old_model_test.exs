@@ -5473,6 +5473,30 @@ defmodule Hologram.Mutation.OldModelTest do
     assert stored_visit(visit).title == "New"
   end
 
+  test "saves an old update's moved value made before the move, unless a newer one moved" do
+    stand_stop_move()
+
+    stop = create_stop(%{city: "Oslo"})
+    visit = create_visit(%{stop_id: stop.id, title: "Old"})
+    minute = 60 * 1000 * 1024
+    edited = stamp_above(visit) - minute
+    write = &visit_update(visit, %{"city" => &1}, based_on: %{"city" => &2}, stamp: edited)
+
+    # As the migration leaves them: the city has the time it had, the added to-one has none.
+    set_revisions(Visit, visit.id, %{"title" => edited - minute})
+    set_revisions(Stop, stop.id, %{"city" => edited + div(minute, 2)})
+
+    assert {:ok, %{"dropped" => %{"0" => %{"city" => "Moss"}}}} =
+             run(envelope([write.("Moss", edited - minute)]), server())
+
+    assert stored_stop(stop).city == "Oslo"
+
+    set_revisions(Stop, stop.id, %{"city" => edited - minute})
+
+    assert run(envelope([write.("Moss", edited - minute)]), server()) == confirmed(%{})
+    assert stored_stop(stop).city == "Moss"
+  end
+
   test "refuses an old update whose moved value its sender may not save, with the whole batch" do
     stand_place_move()
 

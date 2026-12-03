@@ -314,6 +314,22 @@ defmodule Hologram.Migration.Value.SQLTest do
                  ~s|FROM "hologram_data"."my_app_trip" AS "$r0" LEFT JOIN x | <>
                  ~s|WHERE "$u"."id" = "$r0"."id" AND "$u"."rank" IS NULL RETURNING "$u"."id"|
     end
+
+    test "stores the column's revision when given times" do
+      assert fill_statement(@table, "title", {"$1::text", "", ["a"]}, times: {["a"], ""}) ==
+               ~s|UPDATE "hologram_data"."my_app_trip" AS "$r0" SET "title" = $1::text| <>
+                 set_revision_sql(~s("$r0"), "title", ["a"])
+    end
+
+    test "reads the times through their joins, after the value's" do
+      assert fill_statement(@table, "rank", {~s|"$a0".v|, "LEFT JOIN x", []},
+               times: {[~s|"$t0".t|], "LEFT JOIN y"}
+             ) ==
+               ~s|UPDATE "hologram_data"."my_app_trip" AS "$u" SET "rank" = "$a0".v| <>
+                 set_revision_sql(~s("$u"), "rank", [~s|"$t0".t|]) <>
+                 ~s| FROM "hologram_data"."my_app_trip" AS "$r0" LEFT JOIN x LEFT JOIN y | <>
+                 ~s|WHERE "$u"."id" = "$r0"."id"|
+    end
   end
 
   describe "enum_uses/4" do
@@ -361,7 +377,7 @@ defmodule Hologram.Migration.Value.SQLTest do
     @relation ~s(pg_temp."$created")
 
     setup do
-      [written: %{stamp: 7, written_at: ~U[2026-01-01 00:00:00.000000Z]}]
+      [written: %{stamp: 7, times: {%{}, ""}, written_at: ~U[2026-01-01 00:00:00.000000Z]}]
     end
 
     test "writes each column of the row, leaving the ones not given and the companions out", %{
@@ -414,6 +430,34 @@ defmodule Hologram.Migration.Value.SQLTest do
         insert_statement("my_app_trip", address_entry(), rendered, @relation, written)
 
       assert String.ends_with?(statement, ~s|= "$r0"."id" LEFT JOIN x|)
+    end
+
+    test "puts the joins the times read through after them", %{written: written} do
+      rendered = {[{"rank", ~s|"$a0".v|}], "LEFT JOIN x", []}
+      written = %{written | times: {%{"rank" => [~s|"$t0".t|]}, "LEFT JOIN y"}}
+
+      {statement, _params} =
+        insert_statement("my_app_trip", address_entry(), rendered, @relation, written)
+
+      assert String.ends_with?(statement, ~s|= "$r0"."id" LEFT JOIN x LEFT JOIN y|)
+    end
+
+    test "gives each column with times the newest, and the others the stamp", %{written: written} do
+      rendered = {[{"city", "$1::text"}, {"rank", "$2::int8"}, {"street", "$3::text"}], "", []}
+
+      times = %{"city" => ["a"], "rank" => [:migration, "b"], "street" => []}
+
+      {statement, params} =
+        insert_statement("my_app_trip", address_entry(), rendered, @relation, %{
+          written
+          | times: {times, ""}
+        })
+
+      assert statement =~
+               ~s/$2::jsonb || jsonb_strip_nulls(jsonb_build_object('city', a) || / <>
+                 ~s/jsonb_build_object('rank', GREATEST(7::int8, b))) FROM/
+
+      assert List.last(params) == %{"owner_id" => 7, "state" => 7, "street" => 7, "trip_id" => 7}
     end
   end
 
@@ -606,6 +650,198 @@ defmodule Hologram.Migration.Value.SQLTest do
 
       assert tables_read({:coalesce, [{:concat, [path, count]}, {:value, "a", :string}]}) ==
                ["my_app_trip", "my_app_user", "my_app_address"]
+    end
+  end
+
+  describe "render_created_times/3" do
+    defp created_times(term) do
+      column = %{kind: :attribute, member: {:street, :string, []}, value: %{term: term}}
+      created = %{columns: [column], skip_nil: false, target: MyApp.Address}
+
+      {%{"street" => times}, ""} = render_created_times(created, MyApp.Trip, mapping())
+
+      times
+    end
+
+    test "names the target's column each value goes into" do
+      columns = [
+        %{
+          kind: :attribute,
+          member: {:street, :string, []},
+          value: %{term: {:name, [:title], :string}}
+        },
+        %{
+          kind: :relationship,
+          member: {:owner, MyApp.User, []},
+          value: %{term: {:name, [:owner_id], :uuid}}
+        },
+        %{kind: :attribute, member: {:city, :string, []}, value: %{term: {:value, "a", :string}}}
+      ]
+
+      assert render_created_times(
+               %{columns: columns, skip_nil: false, target: MyApp.Address},
+               MyApp.Trip,
+               mapping()
+             ) ==
+               {%{
+                  "city" => [],
+                  "owner_id" => [~s|("$r0"."$revisions"->>'owner_id')::int8|],
+                  "street" => [~s|("$r0"."$revisions"->>'title')::int8|]
+                }, ""}
+    end
+
+    test "gives the revision of each reference of a path and of the field at its end" do
+      user = ~s|FROM "hologram_data"."my_app_user" AS "$r2" WHERE "$r2"."id" = "$r1"."owner_id"|
+      trip = ~s|FROM "hologram_data"."my_app_trip" AS "$r1" WHERE "$r1"."id" = "$r0"."parent_id"|
+
+      assert created_times({:name, [:parent, :owner, :name], :string}) == [
+               ~s|("$r0"."$revisions"->>'parent_id')::int8|,
+               ~s|(SELECT ("$r1"."$revisions"->>'owner_id')::int8 #{trip})|,
+               ~s|(SELECT (SELECT ("$r2"."$revisions"->>'name')::int8 #{user}) #{trip})|
+             ]
+    end
+
+    test "gives the migration's for what has no revision to tell" do
+      for term <- [
+            {:name, [:updated_at], :datetime},
+            {:name, [:server_updated_at], :datetime},
+            {:count, {:referencing, MyApp.Trip, :parent}},
+            {:count, {:relationship, [:tags]}},
+            {:count, {:relationship, [:parent, :tags]}},
+            {:most_common, {:relationship, [:tags]}, :rank, :integer, nil}
+          ] do
+        assert created_times(term) == [:migration]
+      end
+    end
+
+    test "gives the reference's and the migration's for a path to a field with no revision" do
+      assert created_times({:name, [:parent, :updated_at], :datetime}) ==
+               [~s|("$r0"."$revisions"->>'parent_id')::int8|, :migration]
+    end
+
+    test "joins the newest of the rows pointing at the row once, also inside an expression" do
+      most_common = {:most_common, {:referencing, MyApp.Trip, :parent}, :title, :string, nil}
+      column = %{kind: :attribute, member: {:street, :string, []}}
+
+      columns = [
+        Map.put(column, :value, %{term: most_common}),
+        Map.merge(column, %{
+          member: {:city, :string, []},
+          value: %{term: {:coalesce, [most_common, {:value, "a", :string}]}}
+        })
+      ]
+
+      {times, joins} =
+        render_created_times(
+          %{columns: columns, skip_nil: false, target: MyApp.Address},
+          MyApp.Trip,
+          mapping()
+        )
+
+      assert times == %{"city" => [~s|"$t0".t|], "street" => [~s|"$t0".t|]}
+      assert length(String.split(joins, "LEFT JOIN")) == 2
+    end
+  end
+
+  describe "render_times/3" do
+    @parent_time ~s|("$r0"."$revisions"->>'parent_id')::int8|
+    @title_time ~s|("$r0"."$revisions"->>'title')::int8|
+
+    defp times(term), do: render_times(%{term: term}, MyApp.Trip, mapping())
+
+    test "gives the revision of the field read" do
+      assert times({:name, [:title], :string}) == {[@title_time], ""}
+    end
+
+    test "gives the revision of the reference read" do
+      assert times({:name, [:owner_id], :uuid}) ==
+               {[~s|("$r0"."$revisions"->>'owner_id')::int8|], ""}
+    end
+
+    test "gives none for a constant" do
+      assert times({:value, "a", :string}) == {[], ""}
+    end
+
+    test "gives none for a system field no edit changes" do
+      for name <- [:created_at, :id, :server_created_at] do
+        assert times({:name, [name], :datetime}) == {[], ""}
+      end
+    end
+
+    test "gives none for a system field an edit changes" do
+      for name <- [:server_updated_at, :updated_at] do
+        assert times({:name, [name], :datetime}) == {[], ""}
+      end
+    end
+
+    test "gives only the revision of the row's own reference for a path" do
+      for path <- [[:parent, :title], [:parent, :owner, :name], [:parent, :updated_at]] do
+        assert times({:name, path, :string}) == {[@parent_time], ""}
+      end
+    end
+
+    test "gives each time of a value made from several fields once" do
+      title = {:name, [:title], :string}
+      state = {:name, [:state], @state}
+
+      assert times({:coalesce, [{:concat, [title, {:value, "a", :string}]}, title, state]}) ==
+               {[@title_time, ~s|("$r0"."$revisions"->>'state')::int8|], ""}
+    end
+
+    test "gives the times of an Elixir fn's arguments" do
+      assert times({:function, MyApp.Migration, :fill, [:title, :owner_id, :id], :string}) ==
+               {[@title_time, ~s|("$r0"."$revisions"->>'owner_id')::int8|], ""}
+    end
+
+    test "joins the newest of the rows pointing at the row" do
+      most_common = {:most_common, {:referencing, MyApp.Trip, :parent}, :title, :string, nil}
+
+      assert times(most_common) ==
+               {[~s|"$t0".t|],
+                ~s|LEFT JOIN (SELECT "parent_id" AS k, MAX(GREATEST(| <>
+                  ~s|("hologram_data"."my_app_trip"."$revisions"->>'parent_id')::int8, | <>
+                  ~s|("hologram_data"."my_app_trip"."$revisions"->>'title')::int8)) AS t | <>
+                  ~s|FROM "hologram_data"."my_app_trip" WHERE "parent_id" IS NOT NULL | <>
+                  ~s|GROUP BY "parent_id") AS "$t0" ON "$t0".k = "$r0"."id"|}
+    end
+
+    test "gives none for a most_common of the rows pointing at the row inside an expression" do
+      most_common = {:most_common, {:referencing, MyApp.Trip, :parent}, :title, :string, nil}
+
+      assert times({:coalesce, [most_common, {:name, [:title], :string}]}) == {[@title_time], ""}
+    end
+
+    test "gives none for a count and for a to-many" do
+      for term <- [
+            {:count, {:referencing, MyApp.Trip, :parent}},
+            {:count, {:relationship, [:tags]}},
+            {:most_common, {:relationship, [:tags]}, :rank, :integer, nil}
+          ] do
+        assert times(term) == {[], ""}
+      end
+    end
+
+    test "gives the revision of the row's own reference for a to-many it leads to" do
+      for term <- [
+            {:count, {:relationship, [:parent, :tags]}},
+            {:count, {:relationship, [:parent, :parent, :tags]}},
+            {:most_common, {:relationship, [:parent, :tags]}, :rank, :integer, nil}
+          ] do
+        assert times(term) == {[@parent_time], ""}
+      end
+    end
+  end
+
+  describe "set_revision_sql/3" do
+    test "stores the newest of the column's own revision and the times" do
+      assert set_revision_sql(~s("$u"), "title", ["a", "b"]) ==
+               ~s/, "$revisions" = "$u"."$revisions" || jsonb_strip_nulls(/ <>
+                 ~s/jsonb_build_object('title', / <>
+                 ~s/GREATEST(("$u"."$revisions"->>'title')::int8, a, b)))/
+    end
+
+    test "stores nothing when there are no times" do
+      assert set_revision_sql(~s("$u"), "title", []) == ""
     end
   end
 

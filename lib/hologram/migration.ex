@@ -213,10 +213,11 @@ defmodule Hologram.Migration do
   Giving a value that's never nil makes a row every time, like the `id` in `trip_id: id` below.
 
   The rows made are new ones, as if server code with no signed-in user ran `DB.create!` for each.
-  Each has its own id, serial and field revisions, and its times are when the migration ran. None of
-  it is copied from the row moved. They get no role grants, and no access rule is asked. The row
-  that points at each keeps its `updated_at`, while its `server_updated_at`, its serial and the
-  reference's revision are new.
+  Each has its own id and serial, and its times are when the migration ran. None of it is copied from
+  the row moved, other than when each value last changed, see below. They get no role grants, and no
+  access rule is asked. The row that points at each keeps its `updated_at`, while its
+  `server_updated_at` and its serial are new. So is the revision of a reference that was there before.
+  One the op adds has none.
 
   A tab open on the older code keeps working, with what `old_clients_get:` says in place of the
   attributes moved, like `delete_attribute :street, old_clients_get: address.street`. A row it creates
@@ -282,8 +283,20 @@ defmodule Hologram.Migration do
   goes below it. Types are strict: the expression's type must be the member's. A required
   member an expression leaves nil refuses with the count of rows, the filled values are
   checked against the member's declared rules, and a `default:` never fills what a backfill
-  left nil. A fill leaves `updated_at`, `server_updated_at` and the rows' revisions alone, other
-  than what a `create` writes.
+  left nil. A fill leaves `updated_at` and `server_updated_at` alone, other than what a `create`
+  writes.
+
+  A filled value keeps the time its field last changed. So of two edits of a field made before the
+  migration the newer one wins, also when the older one arrives after it. A value made from several
+  fields has the newest of their times. Only the row's own fields and references count, so `address.city`
+  has the time of `address`, and a constant, `count(users)` or `updated_at` has none. That way the fill
+  alone doesn't make the row look changed to a delete made before the migration and arriving after it. A
+  backfill that's only a `most_common` over the rows pointing at this one has the newest of their times.
+  A member that only has its nils filled keeps the time it had.
+
+  In a row a `create` makes, the fields a path leads to count too, and a constant, a `count`, a
+  `most_common` over a to-many and a value made from `updated_at` count as changed when the migration
+  ran.
 
   A string default that fills rows as an attribute turns required, or fills a row a `create` makes,
   is refused when it's longer than a unique key holding it is sure to carry. This holds even where
