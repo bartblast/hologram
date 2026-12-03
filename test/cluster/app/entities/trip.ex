@@ -12,6 +12,8 @@ defmodule HologramClusterTests.Entities.Trip do
   relationship :guides, [Guide]
   relationship :leader, Guide, optional: true
 
-  # World-readable, so a synced client is sent these rows at all.
+  # World-readable, so a synced client is sent these rows at all. Anyone may update one, for the tests
+  # that post a batch of writes.
   allow :read
+  allow :update
 end
