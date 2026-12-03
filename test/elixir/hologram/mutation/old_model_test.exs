@@ -6297,7 +6297,6 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_stop_move()
 
     user = create_user("ahead@example.com")
-    stamp = stamp_above(create_visit(%{})) + 1_000_000
 
     for {seen, offset} <- [
           {%{}, 2},
@@ -6306,6 +6305,7 @@ defmodule Hologram.Mutation.OldModelTest do
           {%{"city" => 3}, 0}
         ] do
       visit = create_visit(%{})
+      stamp = stamp_above(visit) + 1_000_000
       based_on = Map.new(seen, fn {name, seen_offset} -> {name, stamp + seen_offset} end)
 
       writes = [
