@@ -170,8 +170,8 @@ jobs:
       # Mix.Tasks.Compile.HologramTest (tagged :compile_task) is most of the lib suite's serial
       # phase, and a test module cannot be split across jobs, so it runs in a job of its own on
       # every tier, alongside the rest of the suite. The split is by tag rather than with
-      # --partitions, which assigns files by a hash of their names: the module's job would then
-      # also get whatever files hash with it.
+      # --partitions, which sorts the test files and deals them out in turn: the module's job
+      # would then also get every Nth other file.
       #
       # The module's file is named in the test step rather than selected with
       # --only compile_task: selecting by tag makes ExUnit load every test file of the suite
@@ -764,16 +764,11 @@ jobs:
         # is its own runner running one browser at a time, so per-runner load is
         # unchanged no matter how many partitions there are.
         #
-        # Two bounds pin the count. Below, no partition count beats ~2 minutes:
-        # operators_test.exs holds 44 of the suite's ~600 tests and a single file
-        # cannot be split across partitions, and every partition repeats ~50s of
-        # checkout, setup and compile. Above, the account runs at most 20 concurrent
-        # jobs, and the other jobs in this workflow take 7 of them.
-        #
-        # 8 is the policy choice between them: ~4 minutes, 15 concurrent jobs, and
-        # enough headroom that no partition waits for a runner. More partitions keep
-        # helping - 12 would save a further ~40s - but at 19 jobs a queued partition
-        # would cost more than the balance gains.
+        # More partitions help less and less: a single file cannot be split across
+        # partitions, and every partition repeats the checkout, setup and compile. Each
+        # one also takes a runner from the account's limit on concurrent jobs, which all
+        # runs share. 8 is enough, because the feature tests are not the longest jobs of
+        # a run.
         #
         # Must stay in sync with --partitions in the test step below. A partition
         # listed here but outside that range fails loudly, but dropping one silently
@@ -962,9 +957,9 @@ jobs:
 
   feature_tests_https:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 21 jobs start together and one waits on
-    # the account's limit of 20 concurrent jobs, not eight. Not a dependency: it runs however
-    # the checks ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Feature Tests over HTTPS on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
@@ -1092,9 +1087,9 @@ jobs:
 
   cluster_tests:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 21 jobs start together and one waits on
-    # the account's limit of 20 concurrent jobs, not eight. Not a dependency: it runs however
-    # the checks ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Cluster Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
@@ -1264,9 +1259,9 @@ jobs:
           path: test/cluster/tmp/chromedriver
   cowboy_tests:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 21 jobs start together and one waits on
-    # the account's limit of 20 concurrent jobs, not eight. Not a dependency: it runs however
-    # the checks ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Cowboy Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
@@ -1428,9 +1423,9 @@ jobs:
           path: test/cowboy/tmp/chromedriver
   ecosystem_tests:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 21 jobs start together and one waits on
-    # the account's limit of 20 concurrent jobs, not eight. Not a dependency: it runs however
-    # the checks ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Ecosystem Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
@@ -1592,9 +1587,9 @@ jobs:
           path: test/ecosystem/tmp/chromedriver
   minimal_tests:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 21 jobs start together and one waits on
-    # the account's limit of 20 concurrent jobs, not eight. Not a dependency: it runs however
-    # the checks ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Minimal Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
@@ -1738,9 +1733,9 @@ jobs:
         run: mix test --warnings-as-errors
   sync_tests:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 21 jobs start together and one waits on
-    # the account's limit of 20 concurrent jobs, not eight. Not a dependency: it runs however
-    # the checks ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Sync Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
@@ -1901,9 +1896,9 @@ jobs:
           path: test/sync/tmp/sync_consistency
   umbrella_tests:
     runs-on: ubuntu-latest
-    # Started once the lib checks have ended, so that 21 jobs start together and one waits on
-    # the account's limit of 20 concurrent jobs, not eight. Not a dependency: it runs however
-    # the checks ended, and it is still done long before the longest jobs are.
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     name: Umbrella Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
