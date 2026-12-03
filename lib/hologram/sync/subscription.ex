@@ -67,13 +67,17 @@ defmodule Hologram.Sync.Subscription do
   sequence number at which the given replica has had a batch confirmed, both read in one snapshot,
   as `Hologram.Sync.Fill.read/4` reads a type's rows.
 
+  Given the lens of a browser built against an older model, reads past the rows it is kept from (see
+  `Hologram.Sync.Lens.Reader.read/3`), in the same snapshot.
+
   Returns `{:refused, :raised}` when the query's values are ones the database can't take.
   """
-  @spec read(Query.t(), Hologram.Server.identity_id() | nil, String.t() | nil) ::
+  @spec read(Query.t(), Hologram.Server.identity_id() | nil, String.t() | nil, Lens.t() | nil) ::
           {:ok, list(struct) | struct | integer | nil, non_neg_integer | nil}
           | {:refused, :raised}
-  def read(read_term, actor_user_id, replica_id) do
-    {:ok, read} = Connection.snapshot(fn -> read_now(read_term, actor_user_id, replica_id) end)
+  def read(read_term, actor_user_id, replica_id, lens \\ nil) do
+    {:ok, read} =
+      Connection.snapshot(fn -> read_now(read_term, actor_user_id, replica_id, lens) end)
 
     read
   rescue
@@ -82,17 +86,22 @@ defmodule Hologram.Sync.Subscription do
   end
 
   @doc """
-  Reads what `read/3` reads in whatever transaction the caller is in, as
+  Reads what `read/4` reads in whatever transaction the caller is in, as
   `Hologram.Sync.Fill.read_now/4` reads what `Hologram.Sync.Fill.read/4` does, raising for values the
   database can't take.
   """
-  @spec read_now(Query.t(), Hologram.Server.identity_id() | nil, String.t() | nil) ::
-          {:ok, list(struct) | struct | integer | nil, non_neg_integer | nil}
-  def read_now(read_term, actor_user_id, replica_id) do
+  @spec read_now(
+          Query.t(),
+          Hologram.Server.identity_id() | nil,
+          String.t() | nil,
+          Lens.t() | nil
+        ) :: {:ok, list(struct) | struct | integer | nil, non_neg_integer | nil}
+  def read_now(read_term, actor_user_id, replica_id, lens \\ nil) do
     applied_seq = replica_id && Record.highest_confirmed_seq(replica_id)
 
     # Sync sends every number as stored (see `Hologram.Sync.Fill.read_now/4`).
-    result = QueryRunner.run_policied(read_term, DB.mapping(), actor_user_id, raw: true)
+    run = &QueryRunner.run_policied(&1, DB.mapping(), actor_user_id, raw: true)
+    result = if lens, do: Lens.Reader.read(lens, read_term, run), else: run.(read_term)
 
     {:ok, result, applied_seq}
   end

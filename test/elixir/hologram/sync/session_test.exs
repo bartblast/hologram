@@ -17,6 +17,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.DB.EntityOperations
   alias Hologram.DB.Instance
   alias Hologram.DB.Instance.Store
+  alias Hologram.DB.Mapper
   alias Hologram.DB.Oplog
   alias Hologram.DB.QueryCache
   alias Hologram.Entity
@@ -194,7 +195,9 @@ defmodule Hologram.Sync.SessionTest do
     read_fill = Keyword.get(opts, :read_fill, &read_fill_in_sandbox/4)
     read_held_rows = Keyword.get(opts, :read_held_rows, &Fill.read_held_rows_now/5)
     read_ids = Keyword.get_lazy(opts, :read_ids, &read_ids_in_sandbox/0)
-    read_query = Keyword.get(opts, :read_query, &Subscription.read_now/3)
+
+    read_query =
+      Keyword.get(opts, :read_query, &Subscription.read_now(&1, &2, &3, opts[:lens]))
 
     opts =
       opts
@@ -6458,6 +6461,126 @@ defmodule Hologram.Sync.SessionTest do
       id = order.id
       assert {^key, [^id], [%{id: ^id}]} = await_ready()
       assert held_orders(session) == [id]
+    end
+
+    # The tab's orders had an `amount`, whose values are the titles spelling a number.
+    defp start_amount_session!(opts \\ []) do
+      amount = %{
+        kind: :attribute,
+        opts: [],
+        required?: true,
+        stand_in: {:cast, :string, :integer, {:field, :title}},
+        type: :integer
+      }
+
+      start_old_session!([given: %{amount: amount}] ++ opts)
+    end
+
+    defp route_title(order, title) do
+      DB.update!(LazyOrder, order.id, title: title)
+
+      route([live_effect(:patch_entity, LazyOrder, order.id, %{"title" => title})])
+    end
+
+    test "fills a page past the rows with no value computed for the tab" do
+      first = create_order("1", :paid)
+      create_order("1a", :paid)
+      third = create_order("2", :paid)
+      session = start_amount_session!()
+      key = page_key()
+
+      ask_old(session, key, "page")
+
+      assert {^key, ids, deltas} = await_ready()
+      assert ids == [first.id, third.id]
+      assert Enum.sort(for(%{data: %{amount: amount}} <- deltas, do: amount)) == [1, 2]
+      assert held_orders(session) == Enum.sort(ids)
+    end
+
+    test "moves the rows of a page as one turns hidden and servable again" do
+      first = create_order("1", :paid)
+      second = create_order("2", :paid)
+      third = create_order("3", :paid)
+      session = start_amount_session!()
+      key = page_key()
+
+      ask_old(session, key, "page")
+      assert {^key, ids, _deltas} = await_ready()
+      assert ids == [first.id, second.id]
+      flush_messages()
+
+      route_title(first, "1a")
+      assert {^key, ids, _deltas} = await_ready()
+      assert ids == [second.id, third.id]
+      assert held_orders(session) == Enum.sort(ids)
+      flush_messages()
+
+      route_title(first, "1")
+      assert {^key, ids, _deltas} = await_ready()
+      assert ids == [first.id, second.id]
+      assert first.id in held_orders(session)
+    end
+
+    test "counts without the rows with no value computed for the tab, after a batch too" do
+      order = create_order("1", :paid)
+      create_order("2", :paid)
+      create_order("a", :paid)
+      session = start_amount_session!()
+      key = old_key(cardinality: :count, sort: [])
+
+      ask_old(session, key, "count")
+      assert_receive {:sync_query, {:count, ^key, 2, nil}}, 1_000
+
+      route_title(order, "b")
+      assert_receive {:sync_query, {:count, ^key, 1, nil}}, 1_000
+    end
+
+    test "takes a row out of a set while it has no value computed for the tab" do
+      order = create_order("1", :paid)
+
+      # The tab's `state` has no value for a draft.
+      state = %{
+        kind: :attribute,
+        opts: [values: [:paid]],
+        required?: true,
+        stand_in: {:labels, %{draft: Lens.new_since()}, {:field, :status}},
+        type: :enum
+      }
+
+      session = start_old_session!(given: %{state: state})
+      key = titled_key("1")
+
+      ask_old(session, key, "titled", ["1"])
+      id = order.id
+      assert {^key, [^id], _deltas} = await_ready()
+      flush_messages()
+
+      route_status(order, :draft)
+      assert_receive {:sync_query, {:ready, ^key, [], nil}}, 1_000
+      assert held_orders(session) == []
+      flush_messages()
+
+      route_status(order, :paid)
+      assert {^key, [^id], _deltas} = await_ready()
+      assert held_orders(session) == [id]
+    end
+
+    test "refuses a query whose read past hidden rows goes over a limit" do
+      create_order("a", :paid)
+      table = "#{Mapper.data_schema()}.#{Map.fetch!(DB.mapping(), LazyOrder).table}"
+      title_update = "UPDATE #{table} SET title = repeat('a', $1)"
+      {:ok, _result} = Connection.query(title_update, [@max_memory])
+
+      session = start_amount_session!(read_limits: [max_memory: @max_memory])
+      key = old_key(cardinality: :count, sort: [])
+
+      log =
+        capture_log(fn ->
+          ask_old(session, key, "count")
+          assert_receive {:sync_query, {:refused, ^key, :raised}}, 10_000
+        end)
+
+      assert log =~ "refused a lazy query of the derived field :count of #{inspect(Orders)}"
     end
 
     test "refuses a query past the number it keeps open" do

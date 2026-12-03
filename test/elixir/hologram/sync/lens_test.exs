@@ -2172,6 +2172,46 @@ defmodule Hologram.Sync.LensTest do
     end
   end
 
+  describe "hides_past_clauses?/2" do
+    test "a type can when a stand-in may have no value for a row" do
+      partial_cast = given_attribute({:cast, :string, :integer, {:field, :score}}, :integer)
+      exact_cast = given_attribute({:cast, :integer, :string, {:field, :score}}, :string)
+
+      lens = giving!(%{level: partial_cast}, attributes: [:score])
+      assert hides_past_clauses?(lens, Module39)
+      refute hides_past_clauses?(lens, Module34)
+
+      refute hides_past_clauses?(giving!(%{level: exact_cast}, attributes: [:score]), Module39)
+    end
+
+    test "a type can when nil for a member the tab requires comes of more than a field" do
+      bare = {:reference, :member_id}
+
+      for {stand_in, opts, expected} <- [
+            {bare, [], false},
+            {{:labels, %{}, bare}, [], true},
+            {{:labels, %{}, bare}, [optional: true], false}
+          ] do
+        given = %{buddy: given_relationship(stand_in, Module34, opts)}
+        lens = giving!(given, relationships: [:member])
+
+        assert hides_past_clauses?(lens, Module39) == expected
+      end
+    end
+
+    test "a type can't for what a clause can say" do
+      lens =
+        lens!([
+          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []},
+          %{op: :add_role, role: GlobalRole, opts: []}
+        ])
+
+      for lens <- [lens, optional_member!()], type <- [Module39, RoleGrant] do
+        refute hides_past_clauses?(lens, type)
+      end
+    end
+  end
+
   describe "required_fields/2" do
     test "tells the fields of members turned optional, with nothing in their place" do
       assert required_fields(optional_member!(), Module39) == [:member_id]

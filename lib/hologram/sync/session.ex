@@ -203,9 +203,9 @@ defmodule Hologram.Sync.Session do
   reason. The rows a client presents are read with it too.
 
   `:read_query` reads a lazy query the client subscribes to, answering what
-  `Hologram.Sync.Subscription.read/3` answers, which it defaults to - a reader for the same reason. It
-  runs in a process of its own (see `read_bounded/3`), within the limits given as `:read_limits`, the
-  options of `Hologram.Sync.BoundedRead.run/2`, none by default.
+  `Hologram.Sync.Subscription.read/4` answers for the client's lens, which it defaults to - a reader
+  for the same reason. It runs in a process of its own (see `read_bounded/3`), within the limits given
+  as `:read_limits`, the options of `Hologram.Sync.BoundedRead.run/2`, none by default.
 
   `:read_part` reads, for a returning client, its user's part of one chunk of the gap, answering
   what `Hologram.Sync.Live.part/6` answers, which it defaults to - a reader for the same reason.
@@ -226,7 +226,7 @@ defmodule Hologram.Sync.Session do
   `{:shutdown, :model_held}` rather than send anything more through it. A lazy query it subscribes to
   is answered under the key it spelled in the older model's names, and read without the rows the
   client is kept from, so a page is filled and a count is taken past them (see
-  `Hologram.Sync.Lens.Term.withhold/2`). One this build doesn't answer with that key is refused as
+  `Hologram.Sync.Lens.Term.withhold/2` and `Hologram.Sync.Lens.Reader`). One this build doesn't answer with that key is refused as
   stale (see `Hologram.Sync.Subscription.rebuild/5`).
   """
   @spec start_link(keyword) :: GenServer.on_start()
@@ -246,6 +246,7 @@ defmodule Hologram.Sync.Session do
     read_gap = Keyword.get(opts, :read_gap)
     resuming = read_gap != nil
     client = Keyword.fetch!(opts, :client)
+    lens = Keyword.get(opts, :lens)
     synced_types = Keyword.get(opts, :synced_types) || QueryCache.synced_types()
 
     state = %{
@@ -274,7 +275,7 @@ defmodule Hologram.Sync.Session do
       held_below: nil,
       # The user entity type, when the client is sent it lazily (see `admit_user_row/1`).
       lazy_user_type: lazy_user_type(synced_types),
-      lens: Keyword.get(opts, :lens),
+      lens: lens,
       log_id: nil,
       outbox: Outbox.new(client, Keyword.get(opts, :outbox, [])),
       page: Keyword.fetch!(opts, :page),
@@ -296,7 +297,7 @@ defmodule Hologram.Sync.Session do
       read_log_id: Keyword.get(opts, :read_log_id, &Oplog.log_id/0),
       read_applied_seq: Keyword.get(opts, :read_applied_seq, &Record.highest_confirmed_seq/1),
       read_part: Keyword.get(opts, :read_part, &Live.part/6),
-      read_query: Keyword.get(opts, :read_query, &Subscription.read/3),
+      read_query: Keyword.get(opts, :read_query, &Subscription.read(&1, &2, &3, lens)),
       rebuild_seq: Keyword.fetch!(opts, :rebuild_seq),
       replica_id: Keyword.get(opts, :replica_id),
       # The numbers of the client's requests that others it made were taken in place of, the highest
@@ -1948,9 +1949,9 @@ defmodule Hologram.Sync.Session do
   end
 
   # The rows a lazy query's result holds, bar the ones the lens keeps from the client. The read left
-  # out the ones its term could (see `Hologram.Sync.Lens.Term.withhold/2`), which a to-one's target
-  # and a derived field's rows aren't among. One taken as held here would never be handed over once it
-  # turns servable. What the lens gives the client for them comes beside them (see `servable/2`).
+  # out the ones of its sets (see `Hologram.Sync.Lens.Reader.read/3`), which a to-one's target and a
+  # derived field's rows aren't among. One taken as held here would never be handed over once it turns
+  # servable. What the lens gives the client for them comes beside them (see `servable/2`).
   defp result_rows(result, nil), do: {Carry.entities(result), %{}}
 
   defp result_rows(result, lens) do

@@ -224,7 +224,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     end
   end
 
-  describe "read/3" do
+  describe "read/4" do
     test "reads the rows the user may read, with the replica's highest confirmed number" do
       readable =
         %{public: true}
@@ -268,6 +268,65 @@ defmodule Hologram.Sync.SubscriptionTest do
         |> Stage.normalize()
 
       assert read(term, nil, nil) == {:refused, :raised}
+    end
+
+    # The tab had a member computed from a row, with no value for the ones of the given ids.
+    defp hiding_lens(ids) do
+      {:ok, built} =
+        Lens.build(Model.empty(), [%{op: :add_role, entity: LazyPolicy, name: :viewer, opts: []}])
+
+      code = %{
+        kind: :attribute,
+        opts: [],
+        required?: true,
+        stand_in: {:labels, Map.new(ids, &{&1, Lens.new_since()}), {:field, :id}},
+        type: :id
+      }
+
+      built
+      |> put_in([Access.key(:types), LazyPolicy, Access.key(:given)], %{code: code})
+      |> Lens.resolve([LazyPolicy])
+    end
+
+    test "reads past the rows a tab is kept from, as the user may read them" do
+      DB.create!(LazyPolicy.new())
+
+      readable_ids =
+        for _index <- 1..2 do
+          %{public: true}
+          |> LazyPolicy.new()
+          |> DB.create!()
+          |> Map.fetch!(:id)
+        end
+
+      [hidden_id, shown_id] = Enum.sort(readable_ids)
+
+      confirmed(@replica_id, 3)
+      lens = hiding_lens([hidden_id])
+
+      page =
+        LazyPolicy
+        |> Stage.take(1)
+        |> Stage.normalize()
+
+      count =
+        LazyPolicy
+        |> Stage.count()
+        |> Stage.normalize()
+
+      assert {:ok, [%LazyPolicy{id: ^hidden_id}], 3} = read(page, nil, @replica_id)
+      assert {:ok, [%LazyPolicy{id: ^shown_id}], 3} = read(page, nil, @replica_id, lens)
+      assert read(count, nil, nil) == {:ok, 2, nil}
+      assert read(count, nil, nil, lens) == {:ok, 1, nil}
+    end
+
+    test "refuses a value the driver can't encode for a tab too" do
+      term =
+        LazyPolicy
+        |> Stage.take(2 ** 64)
+        |> Stage.normalize()
+
+      assert read(term, nil, nil, hiding_lens([Entity.generate_id()])) == {:refused, :raised}
     end
   end
 

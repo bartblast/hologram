@@ -562,6 +562,25 @@ defmodule Hologram.Sync.Lens do
   end
 
   @doc """
+  Returns whether the tab can be kept from some row of the given entity type for a reason only the
+  values computed from the row tell, so no clause of a query can leave it out (see
+  `Hologram.Sync.Lens.Term.withhold/2`): a value that doesn't cast back, an `old_clients_get:` with no
+  value for the row, or one giving nil for a member the tab's model requires.
+  """
+  @spec hides_past_clauses?(t, module) :: boolean
+  # A grant is kept from the tab only for the entity type or the role it names.
+  def hides_past_clauses?(_lens, RoleGrant), do: false
+
+  def hides_past_clauses?(lens, entity_type) do
+    lens
+    |> given(entity_type)
+    |> Enum.any?(fn {_name, given} ->
+      StandIn.may_give_none?(given.stand_in) or
+        (gives_refused_nil?(given, entity_type) and not bare?(given.stand_in))
+    end)
+  end
+
+  @doc """
   Returns the fields of the given entity type whose rows holding nil are kept from the tab, sorted:
   each goes out as it is for a member the tab's model requires, and is optional now. One a stand-in
   does more than read isn't among them.
@@ -569,8 +588,8 @@ defmodule Hologram.Sync.Lens do
   @spec required_fields(t, module) :: list(atom)
   def required_fields(lens, entity_type) do
     given_fields =
-      for {_name, %{stand_in: {kind, field}} = given} <- given(lens, entity_type),
-          kind in [:field, :reference],
+      for {_name, %{stand_in: {_kind, field} = stand_in} = given} <- given(lens, entity_type),
+          bare?(stand_in),
           gives_refused_nil?(given, entity_type),
           do: field
 
@@ -732,6 +751,11 @@ defmodule Hologram.Sync.Lens do
   defp allowed?(value, %{type: :enum} = given), do: value in Keyword.fetch!(given.opts, :values)
 
   defp allowed?(_value, _given), do: true
+
+  # Whether the stand-in reads a field as it is, so a clause on the field says what it gives.
+  defp bare?({kind, _name}), do: kind in [:field, :reference]
+
+  defp bare?(_stand_in), do: false
 
   # The marker of what is new since is no name of the tab's, though a client can send it as one.
   defp current_name(_names, @new), do: @new
