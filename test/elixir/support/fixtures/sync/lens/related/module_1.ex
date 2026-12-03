@@ -8,6 +8,7 @@ defmodule Hologram.Test.Fixtures.Sync.Lens.Related.Module1 do
   attribute :name, :string, optional: true
   attribute :open, :boolean, default: true
 
+  relationship :children, [__MODULE__], inverse: parent
   relationship :parent, __MODULE__, optional: true
   relationship :place, Module2, optional: true
   relationship :tags, [Module3]

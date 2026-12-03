@@ -522,15 +522,14 @@ defmodule Hologram.Sync.Lens.RelatedTest do
           create(Module1, %{place_id: create(Module2, %{city: "Rome", open: open}).id})
         end
 
-      # No fixture has a to-many of trips, so the trips are put where one would have them.
-      {%{create(Module1) | tags: [hidden_trip, trip]}, hidden_trip, trip}
+      {%{create(Module1) | children: [hidden_trip, trip]}, hidden_trip, trip}
     end
 
     test "leaves the rows the tab can't be told about out of a set" do
       {parent, _hidden_trip, trip} = create_parent()
       lens = current(lens([{:city, :string, @city}]))
 
-      assert [%{tags: [^trip]}] = servable_members(lens, [parent], nil)
+      assert [%{children: [^trip]}] = servable_members(lens, [parent], nil)
     end
 
     test "keeps every row of a type none of whose rows the tab is kept from" do
@@ -539,7 +538,7 @@ defmodule Hologram.Sync.Lens.RelatedTest do
       # A load would leave all of them out.
       lens = %{lens([{:tag_count, :integer, @tag_count}]) | model_hash: "0ld"}
 
-      assert [%{tags: [^hidden_trip, ^trip]}] = servable_members(lens, [parent], nil)
+      assert [%{children: [^hidden_trip, ^trip]}] = servable_members(lens, [parent], nil)
     end
 
     # The older copy was read before the trip had the name the tab requires.
@@ -548,17 +547,17 @@ defmodule Hologram.Sync.Lens.RelatedTest do
       trip = create(Module1, %{name: "Rome trip", place_id: place.id})
       parent = create(Module1)
 
-      rows = [%{parent | tags: [trip]}, %{parent | tags: [%{trip | name: nil}]}]
+      rows = [%{parent | children: [trip]}, %{parent | children: [%{trip | name: nil}]}]
 
       lens =
         put_in(current(lens([{:city, :string, @city}])).types[Module1].required, [:name])
 
-      assert [%{tags: [^trip]}, %{tags: []}] = servable_members(lens, rows, nil)
+      assert [%{children: [^trip]}, %{children: []}] = servable_members(lens, rows, nil)
     end
 
     test "leaves a set that isn't loaded as it is" do
       trip = create(Module1)
-      unloaded = %{trip | tags: nil}
+      unloaded = %{trip | children: nil}
 
       assert servable_members(current(lens([{:city, :string, @city}])), [unloaded], nil) ==
                [unloaded]
