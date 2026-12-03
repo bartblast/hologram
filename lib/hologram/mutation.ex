@@ -1098,13 +1098,14 @@ defmodule Hologram.Mutation do
       references
       |> Enum.uniq_by(&{&1.entity_type, &1.relationship})
       |> Enum.flat_map(&moved_links(&1, last_serial))
+      |> MapSet.new()
 
     unmoved =
       references
       |> Enum.group_by(&{&1.position, &1.entity_type, &1.relationship, &1.id})
       |> Map.values()
       |> Enum.reject(fn edges ->
-        Enum.any?(edges, &({&1.entity_type, &1.relationship, &1.id} in moved))
+        Enum.any?(edges, &MapSet.member?(moved, {&1.entity_type, &1.relationship, &1.id}))
       end)
 
     dropped =
