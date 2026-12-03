@@ -284,7 +284,13 @@ defmodule Hologram.Mutation do
 
     case parse_and_apply(translated, server_struct, translation, clock_allowance_ms) do
       :retranslate ->
-        translate_new(raw, server_struct, clock_allowance_ms, translations_left - 1)
+        translate_new(
+          raw,
+          server_struct,
+          clock_allowance_ms,
+          info.unchanged,
+          translations_left - 1
+        )
 
       answer ->
         warn_left_out(info.left_out, raw)
@@ -1585,24 +1591,27 @@ defmodule Hologram.Mutation do
   end
 
   # A batch whose rows were made for references set meanwhile is rewritten again, from what stands now. One
-  # that never gets through answers nothing, so nothing of it is lost and its sender sends it again.
+  # that never gets through answers nothing, so nothing of it is lost and its sender sends it again. What
+  # the first rewriting found unchanged stays so: compared with a row changed meanwhile, a value sent back
+  # as the tab was given it would pass for an edit.
   defp translate_new(
          raw,
          server_struct,
          clock_allowance_ms,
+         unchanged \\ nil,
          translations_left \\ @max_translations
        )
 
-  defp translate_new(raw, _server_struct, _clock_allowance_ms, 0) do
+  defp translate_new(raw, _server_struct, _clock_allowance_ms, _unchanged, 0) do
     raise "batch #{raw["replica_id"]}/#{raw["seq"]} makes rows for references other saves kept changing"
   end
 
-  defp translate_new(raw, server_struct, clock_allowance_ms, translations_left) do
+  defp translate_new(raw, server_struct, clock_allowance_ms, unchanged, translations_left) do
     case History.steps_since(raw["model_hash"]) do
       {:ok, steps} ->
         actor_id = Auth.canonical_id(server_struct.user_id)
 
-        case Translation.translate(raw, steps, actor_id, nil, earlier_steps(raw)) do
+        case Translation.translate(raw, steps, actor_id, unchanged, earlier_steps(raw)) do
           {:ok, translated, info} ->
             translation = %{info: info, raw: raw, translated: translated}
 

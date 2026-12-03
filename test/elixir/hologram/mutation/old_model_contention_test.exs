@@ -221,4 +221,35 @@ defmodule Hologram.Mutation.OldModelContentionTest do
       assert stop_id == stop.id
     end)
   end
+
+  # The tab was given no city and sends that back. The stop the visit points at meanwhile has one.
+  test "keeps a value an old update sent back unchanged when it's rewritten again", %{
+    scratch: scratch,
+    scratch_opts: scratch_opts,
+    stamp: stamp,
+    user: user,
+    visit: visit
+  } do
+    stop = route(scratch, fn -> create!(Stop, %{city: "Oslo"}) end)
+
+    holder =
+      start_holder(scratch_opts, visit, fn ->
+        :ok = EntityOperations.update(Visit, visit.id, [stop_id: stop.id], stamp: stamp)
+      end)
+
+    data = %{"city" => nil, "keeper_id" => user.id}
+    batch = start_batch(scratch_opts, visit, data, stamp + @minute)
+    wait_for_blocked_sessions(scratch_opts, 1)
+    release(holder)
+
+    assert {:ok, %{"status" => "confirmed"}} = Task.await(batch)
+
+    route(scratch, fn ->
+      assert [%Stop{city: "Oslo"} = kept_stop] = DB.read(Stop)
+      assert kept_stop.id == stop.id
+      assert kept_stop.keeper_id == user.id
+      assert %Visit{stop_id: stop_id} = EntityOperations.get(Visit, visit.id)
+      assert stop_id == stop.id
+    end)
+  end
 end
