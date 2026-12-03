@@ -8,14 +8,15 @@ defmodule Hologram.Test.Fixtures.Controller.Module53 do
 
   layout LayoutFixture
 
-  @impl Page
-  def init(_params, component, server) do
-    server =
-      server
-      |> put_user_id(7)
-      |> put_response_header("cache-control", "private, max-age=60")
+  middleware :record_params
 
-    {component, server}
+  def record_params(server, _opts) do
+    put_stash(server, :middleware_params, server.params)
+  end
+
+  @impl Page
+  def command(:my_command, _params, server) do
+    put_action(server, :my_action, middleware_params: get_stash(server, :middleware_params))
   end
 
   @impl Page

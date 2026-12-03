@@ -29,10 +29,14 @@ export default class LiveReload {
 
   // The pages arrive as the server names them ("Elixir.MyApp.HomePage"), which is the
   // value of the boxed page module atom. The tab reloads when its own page is among them,
-  // or when every tab must: the runtime or chunk scripts were rebuilt, or an asset of the
-  // app other than CSS changed.
-  static handleReload(pages, currentPageModule) {
-    if (pages === "all" || pages.includes(currentPageModule.value)) {
+  // or the page an error page was rendered in place of, or when every tab must: the runtime
+  // or chunk scripts were rebuilt, or an asset of the app other than CSS changed.
+  static handleReload(pages, currentPageModule, requestedPageModule = null) {
+    if (
+      pages === "all" ||
+      pages.includes(currentPageModule.value) ||
+      pages.includes(requestedPageModule?.value)
+    ) {
       $.reload();
     }
   }

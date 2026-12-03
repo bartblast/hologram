@@ -308,17 +308,10 @@ describe("Renderer", () => {
     });
 
     it("with single child", () => {
-      // <!--<div></div>-->
+      // <!--abc-->
       const node = Type.tuple([
         Type.atom("public_comment"),
-        Type.list([
-          Type.tuple([
-            Type.atom("element"),
-            Type.bitstring("div"),
-            Type.list(),
-            Type.list(),
-          ]),
-        ]),
+        Type.list([Type.tuple([Type.atom("text"), Type.bitstring("abc")])]),
       ]);
 
       const result = Renderer.renderDom(
@@ -329,76 +322,25 @@ describe("Renderer", () => {
         parentTagName,
       );
 
-      const expected = vnode("!", "<div></div>");
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    // A script vnode carries its URL and code beside its attributes and children, and the comment
-    // prints them where markup has them, as the server does.
-    it("with a script child", () => {
-      // <!--<div><script src="/app.js"></script><script>go();</script></div>-->
-      const node = Type.tuple([
-        Type.atom("public_comment"),
-        Type.list([
-          Type.tuple([
-            Type.atom("element"),
-            Type.bitstring("div"),
-            Type.list(),
-            Type.list([
-              Type.tuple([
-                Type.atom("element"),
-                Type.bitstring("script"),
-                Type.list([
-                  Type.tuple([
-                    Type.bitstring("src"),
-                    Type.keywordList([
-                      [Type.atom("text"), Type.bitstring("/app.js")],
-                    ]),
-                  ]),
-                ]),
-                Type.list(),
-              ]),
-              Type.tuple([
-                Type.atom("element"),
-                Type.bitstring("script"),
-                Type.list(),
-                Type.list([
-                  Type.tuple([Type.atom("text"), Type.bitstring("go();")]),
-                ]),
-              ]),
-            ]),
-          ]),
-        ]),
-      ]);
-
-      const result = Renderer.renderDom(
-        node,
-        context,
-        slots,
-        defaultTarget,
-        parentTagName,
-      );
-
-      const expected = vnode(
-        "!",
-        '<div><script src="/app.js"></script><script>go();</script></div>',
-      );
+      const expected = vnode("!", "abc");
 
       assert.deepStrictEqual(result, expected);
     });
 
     it("with multiple children", () => {
-      // <!--abc<div></div>-->
+      // <!--a & b{"<c>"} "d" {123}-->
       const node = Type.tuple([
         Type.atom("public_comment"),
         Type.list([
-          Type.tuple([Type.atom("text"), Type.bitstring("abc")]),
+          Type.tuple([Type.atom("text"), Type.bitstring("a & b")]),
           Type.tuple([
-            Type.atom("element"),
-            Type.bitstring("div"),
-            Type.list(),
-            Type.list(),
+            Type.atom("expression"),
+            Type.tuple([Type.bitstring("<c>")]),
+          ]),
+          Type.tuple([Type.atom("text"), Type.bitstring(' "d" ')]),
+          Type.tuple([
+            Type.atom("expression"),
+            Type.tuple([Type.integer(123)]),
           ]),
         ]),
       ]);
@@ -411,9 +353,34 @@ describe("Renderer", () => {
         parentTagName,
       );
 
-      const expected = vnode("!", "abc<div></div>");
+      const expected = vnode("!", "a &amp; b&lt;c&gt; &quot;d&quot; 123");
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("with a value that isn't valid UTF-8", () => {
+      // <!--a{<<0xFF>>}b-->
+      const node = Type.tuple([
+        Type.atom("public_comment"),
+        Type.list([
+          Type.tuple([Type.atom("text"), Type.bitstring("a")]),
+          Type.tuple([
+            Type.atom("expression"),
+            Type.tuple([Bitstring.fromBytes([0xff])]),
+          ]),
+          Type.tuple([Type.atom("text"), Type.bitstring("b")]),
+        ]),
+      ]);
+
+      const result = Renderer.renderDom(
+        node,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      assert.deepStrictEqual(result, vnode("!", "ab"));
     });
 
     it("numbers a repeated key in one children list", () => {
@@ -468,89 +435,6 @@ describe("Renderer", () => {
           "1a2b3c:1:2",
         ],
       );
-    });
-
-    it("with nested stateful components", () => {
-      const cid3 = Type.bitstring("component_3");
-      const cid7 = Type.bitstring("component_7");
-
-      // <!--<div attr="value"><Module3 /><Module7 /></div>-->
-      const node = Type.tuple([
-        Type.atom("public_comment"),
-        Type.list([
-          Type.tuple([
-            Type.atom("element"),
-            Type.bitstring("div"),
-            Type.list([
-              Type.tuple([
-                Type.bitstring("attr"),
-                Type.keywordList([
-                  [Type.atom("text"), Type.bitstring("value")],
-                ]),
-              ]),
-            ]),
-            Type.list([
-              Type.tuple([
-                Type.atom("component"),
-                Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module3"),
-                Type.list([
-                  Type.tuple([
-                    Type.bitstring("cid"),
-                    Type.keywordList([[Type.atom("text"), cid3]]),
-                  ]),
-                ]),
-                Type.list(),
-              ]),
-              Type.tuple([
-                Type.atom("component"),
-                Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module7"),
-                Type.list([
-                  Type.tuple([
-                    Type.bitstring("cid"),
-                    Type.keywordList([[Type.atom("text"), cid7]]),
-                  ]),
-                ]),
-                Type.list(),
-              ]),
-            ]),
-          ]),
-        ]),
-      ]);
-
-      const entry3 = componentRegistryEntryFixture({
-        module: Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module3"),
-        state: Type.map([
-          [Type.atom("a"), Type.integer(1)],
-          [Type.atom("b"), Type.integer(2)],
-        ]),
-      });
-
-      ComponentRegistry.putEntry(cid3, entry3);
-
-      const entry7 = componentRegistryEntryFixture({
-        module: Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module7"),
-        state: Type.map([
-          [Type.atom("c"), Type.integer(3)],
-          [Type.atom("d"), Type.integer(4)],
-        ]),
-      });
-
-      ComponentRegistry.putEntry(cid7, entry7);
-
-      const result = Renderer.renderDom(
-        node,
-        context,
-        slots,
-        defaultTarget,
-        parentTagName,
-      );
-
-      const expected = vnode(
-        "!",
-        '<div attr="value"><div>state_a = 1, state_b = 2</div><div>state_c = 3, state_d = 4</div></div>',
-      );
-
-      assert.deepStrictEqual(result, expected);
     });
   });
 
@@ -8795,6 +8679,26 @@ describe("Renderer", () => {
       assert.deepStrictEqual(result.data.attrs, {title: "aaa"});
       assert.equal(typeof result.data.on.click, "function");
     });
+
+    it("tag name made of script and another word", () => {
+      // <{"script json"}><!DOCTYPE html>{"abc"}</{"script json"}>
+      const childrenDom = Type.list([
+        Type.tuple([Type.atom("doctype"), Type.bitstring("html")]),
+        Type.tuple([
+          Type.atom("expression"),
+          Type.tuple([Type.bitstring("abc")]),
+        ]),
+      ]);
+
+      const result = render(
+        dynamicTag(Type.bitstring("script json"), Type.list(), childrenDom),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        vnode("script json", {attrs: {}, on: {}}, ["abc"]),
+      );
+    });
   });
 
   describe("dynamic tag node, component branch", () => {
@@ -12574,13 +12478,15 @@ describe("Renderer", () => {
       assert.deepStrictEqual(result, expected);
     });
 
-    // Note: server-side version escapes
     it("text inside public comments", () => {
-      // <!-- abc < xyz -->
+      // <!-- a & b < c > d "e" 'f' -->
       const node = Type.tuple([
         Type.atom("public_comment"),
         Type.list([
-          Type.tuple([Type.atom("text"), Type.bitstring(" abc < xyz ")]),
+          Type.tuple([
+            Type.atom("text"),
+            Type.bitstring(` a & b < c > d "e" 'f' `),
+          ]),
         ]),
       ]);
 
@@ -12592,7 +12498,10 @@ describe("Renderer", () => {
         parentTagName,
       );
 
-      const expected = vnode("!", " abc < xyz ");
+      const expected = vnode(
+        "!",
+        " a &amp; b &lt; c &gt; d &quot;e&quot; &#39;f&#39; ",
+      );
 
       assert.deepStrictEqual(result, expected);
     });
@@ -12890,16 +12799,115 @@ describe("Renderer", () => {
       );
     });
 
-    // Note: server-side version escapes
+    describe("expression in a component inside raw text elements", () => {
+      // An element of the given tag name, made by a dynamic tag, holding the given component.
+      const renderInDynamicTag = (
+        tagName,
+        moduleName,
+        propsDom,
+        childrenDom = [],
+      ) => {
+        const componentNode = Type.tuple([
+          Type.atom("component"),
+          Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${moduleName}`),
+          Type.list(propsDom),
+          Type.list(childrenDom),
+        ]);
+
+        const node = Type.tuple([
+          Type.atom("dynamic_tag"),
+          Type.tuple([Type.bitstring(tagName)]),
+          Type.list(),
+          Type.list([componentNode]),
+        ]);
+
+        return Renderer.renderDom(
+          node,
+          context,
+          slots,
+          defaultTarget,
+          parentTagName,
+        );
+      };
+
+      const expressionNode = (text) =>
+        Type.tuple([
+          Type.atom("expression"),
+          Type.tuple([Type.bitstring(text)]),
+        ]);
+
+      // a={%{b: text}}
+      const propA = (text) =>
+        Type.tuple([
+          Type.bitstring("a"),
+          Type.keywordList([
+            [
+              Type.atom("expression"),
+              Type.tuple([Type.map([[Type.atom("b"), Type.bitstring(text)]])]),
+            ],
+          ]),
+        ]);
+
+      it("template of a stateless component inside script elements", () => {
+        // <{"script"}><Module123 a={%{b: "</script>"}} /></{"script"}>
+        const result = renderInDynamicTag("script", "Module123", [
+          propA("</script>"),
+        ]);
+
+        assert.equal(result.data.hologramScript.code, "a_b = \\u{3C}/script>");
+      });
+
+      it("template of a stateful component inside script elements", () => {
+        // <{"script"}><Module123 cid="my_component" a={%{b: "</script>"}} /></{"script"}>
+        const cidProp = Type.tuple([
+          Type.bitstring("cid"),
+          Type.keywordList([[Type.atom("text"), cid]]),
+        ]);
+
+        initComponentRegistryEntry(
+          cid,
+          Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module123"),
+        );
+
+        const result = renderInDynamicTag("script", "Module123", [
+          cidProp,
+          propA("</script>"),
+        ]);
+
+        assert.equal(result.data.hologramScript.code, "a_b = \\u{3C}/script>");
+      });
+
+      it("slot content of a component inside script elements", () => {
+        // <{"script"}><Module8>{"</script>"}</Module8></{"script"}>
+        const result = renderInDynamicTag(
+          "script",
+          "Module8",
+          [],
+          [expressionNode("</script>")],
+        );
+
+        assert.equal(result.data.hologramScript.code, "abc\\u{3C}/script>xyz");
+      });
+
+      it("template of a component inside style elements", () => {
+        // <{"style"}><Module123 a={%{b: "</style>"}} /></{"style"}>
+        const result = renderInDynamicTag("style", "Module123", [
+          propA("</style>"),
+        ]);
+
+        assert.equal(result.children[0].text, "a_b = \\00003C /style>");
+      });
+    });
+
     it("expression inside public comments", () => {
-      // <!-- {"abc < xyz"} -->
+      // <!-- {@text} -->
       const node = Type.tuple([
         Type.atom("public_comment"),
         Type.list([
           Type.tuple([Type.atom("text"), Type.bitstring(" ")]),
           Type.tuple([
             Type.atom("expression"),
-            Type.tuple([Type.bitstring("abc < xyz")]),
+            Type.tuple([Type.bitstring(`a & b < c > d "e" 'f'`)]),
           ]),
           Type.tuple([Type.atom("text"), Type.bitstring(" ")]),
         ]),
@@ -12913,7 +12921,10 @@ describe("Renderer", () => {
         parentTagName,
       );
 
-      const expected = vnode("!", " abc < xyz ");
+      const expected = vnode(
+        "!",
+        " a &amp; b &lt; c &gt; d &quot;e&quot; &#39;f&#39; ",
+      );
 
       assert.deepStrictEqual(result, expected);
     });
@@ -13250,6 +13261,1638 @@ describe("Renderer", () => {
           );
         });
       });
+    });
+  });
+
+  // IMPORTANT!
+  // Keep client-side Renderer "value completing a sequence" and server-side Renderer "value completing
+  // a sequence" unit tests consistent.
+  describe("value completing a sequence", () => {
+    const textNode = (text) =>
+      Type.tuple([Type.atom("text"), Type.bitstring(text)]);
+
+    const expressionNode = (value) =>
+      Type.tuple([Type.atom("expression"), Type.tuple([value])]);
+
+    // <Module68>{text}</Module68>
+    const slotComponentNode = (text) =>
+      Type.tuple([
+        Type.atom("component"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module68"),
+        Type.list(),
+        Type.list([expressionNode(Type.bitstring(text))]),
+      ]);
+
+    const renderElement = (tagName, childrenDom) =>
+      Renderer.renderDom(
+        Type.tuple([
+          Type.atom("element"),
+          Type.bitstring(tagName),
+          Type.list(),
+          Type.list(childrenDom),
+        ]),
+        Type.map(),
+        Type.keywordList(),
+        Type.bitstring("my_target"),
+        "div",
+      );
+
+    // The code of a script element, which its key has to hold whole.
+    const scriptText = (childrenDom) => {
+      const {hologramScript, key} = renderElement("script", childrenDom).data;
+      assert.equal(key, `__hologramScript__:${hologramScript.code}`);
+
+      return hologramScript.code;
+    };
+
+    // The text of a style element, which has to be its only child.
+    const styleText = (childrenDom) => {
+      const {children} = renderElement("style", childrenDom);
+      assert.equal(children.length, 1);
+
+      return children[0].text;
+    };
+
+    describe("script elements", () => {
+      it("closing script tag, after its less-than char", () => {
+        // <script>"<{"/script>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("/script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("closing script tag, after its slash", () => {
+        // <script>"</{"script>"}"</script>
+        const text = scriptText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</\\u0073cript>"');
+      });
+
+      it("closing script tag, at its last char", () => {
+        // <script>"</scrip{"t>"}"</script>
+        const text = scriptText([
+          textNode('"</scrip'),
+          expressionNode(Type.bitstring("t>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</scrip\\u0074>"');
+      });
+
+      it("closing script tag, in uppercase", () => {
+        // <script>"</SC{"RIPT>"}"</script>
+        const text = scriptText([
+          textNode('"</SC'),
+          expressionNode(Type.bitstring("RIPT>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</SC\\u0052IPT>"');
+      });
+
+      for (const [name, char, escape] of [
+        ["greater-than char", ">", "\\u003E"],
+        ["slash", "/", "\\u002F"],
+        ["space", " ", "\\u0020"],
+        ["tab", "\t", "\\u0009"],
+        ["form feed", "\f", "\\u000C"],
+        ["line feed", "\n", "\\n"],
+        ["carriage return", "\r", "\\r"],
+      ]) {
+        it(`closing script tag, after its name, ${name}`, () => {
+          // <script>"</script{char <> "a"}"</script>
+          const text = scriptText([
+            textNode('"</script'),
+            expressionNode(Type.bitstring(`${char}a`)),
+            textNode('"'),
+          ]);
+
+          assert.equal(text, `"</script${escape}a"`);
+        });
+      }
+
+      it("opening script tag, after its name", () => {
+        // <script>"<!--<script{">"}"</script>
+        const text = scriptText([
+          textNode('"<!--<script'),
+          expressionNode(Type.bitstring(">")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!--<script\\u003E"');
+      });
+
+      it("opening script tag", () => {
+        // <script>"<{"script>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u0073cript>"');
+      });
+
+      it("comment start", () => {
+        // <script>"<{"!--"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("!--")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u0021--"');
+      });
+
+      it("comment start, at its last char", () => {
+        // <script>"<!-{"-"}"</script>
+        const text = scriptText([
+          textNode('"<!-'),
+          expressionNode(Type.bitstring("-")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!-\\u002D"');
+      });
+
+      it("split across two values", () => {
+        // <script>"<{"/scr"}{"ipt>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("/scr")),
+          expressionNode(Type.bitstring("ipt>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("split across a value and the literal text after it", () => {
+        // <script>"<{"/"}script>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("/")),
+          textNode('script>"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("after empty values", () => {
+        // <script>"<{""}{nil}{"/script>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          expressionNode(Type.nil()),
+          expressionNode(Type.bitstring("/script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("after an empty value and more literal text", () => {
+        // <script>"<{""}/scr{"ipt>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode("/scr"),
+          expressionNode(Type.bitstring("ipt>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</scr\\u0069pt>"');
+      });
+
+      it("after an earlier less-than char in the literal text", () => {
+        // <script>"<b><{"/script>"}"</script>
+        const text = scriptText([
+          textNode('"<b><'),
+          expressionNode(Type.bitstring("/script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<b><\\u002Fscript>"');
+      });
+
+      it("inside an if block", () => {
+        // <script>"<{%if true}{"/script>"}{/if}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          Type.list([expressionNode(Type.bitstring("/script>"))]),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("in the slot content of a component", () => {
+        // <script>"<<Module68>{"/script>"}</Module68>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          slotComponentNode("/script>"),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\u002Fscript>"');
+      });
+
+      it("value not going on with the sequence", () => {
+        // <script>"<{"b>"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("b>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<b>"');
+      });
+
+      it("value going on with a sequence only a style element guards", () => {
+        // <script>"</s{"tyle>"}"</script>
+        const text = scriptText([
+          textNode('"</s'),
+          expressionNode(Type.bitstring("tyle>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</style>"');
+      });
+
+      it("value after a less-than char followed by other text", () => {
+        // <script>"< {"/script>"}"</script>
+        const text = scriptText([
+          textNode('"< '),
+          expressionNode(Type.bitstring("/script>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"< /script>"');
+      });
+
+      it("value making the tag's name a different one", () => {
+        // <script>"</script{"s>"}"</script>
+        const text = scriptText([
+          textNode('"</script'),
+          expressionNode(Type.bitstring("s>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</scripts>"');
+      });
+
+      it("value after a whole sequence", () => {
+        // <script>"<!--{"-"}"</script>
+        const text = scriptText([
+          textNode('"<!--'),
+          expressionNode(Type.bitstring("-")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!---"');
+      });
+
+      it("value with a non-ASCII first char", () => {
+        // <script>"<{"图"}"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("图")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<图"');
+      });
+
+      it("value sharing only its first char with the sequence", () => {
+        // <script>"<{"span"}>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("span")),
+          textNode('>"'),
+        ]);
+
+        assert.equal(text, '"<span>"');
+      });
+
+      it("value sharing only its first chars with the sequence", () => {
+        // <script>"</{"screen"}>"</script>
+        const text = scriptText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("screen")),
+          textNode('>"'),
+        ]);
+
+        assert.equal(text, '"</screen>"');
+      });
+
+      it("value what follows could complete, but does not", () => {
+        // <script>"<{"s"}pan>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("s")),
+          textNode('pan>"'),
+        ]);
+
+        assert.equal(text, '"<\\u0073pan>"');
+      });
+
+      it("literal text completing the closing script tag after an empty value", () => {
+        // <script>"</{""}script>"</script>
+        const text = scriptText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("")),
+          textNode('script>"'),
+        ]);
+
+        assert.equal(text, '"</\\u0073cript>"');
+      });
+
+      it("literal text completing the closing script tag after its name and an empty value", () => {
+        // <script>"</script{""}>"</script>
+        const text = scriptText([
+          textNode('"</script'),
+          expressionNode(Type.bitstring("")),
+          textNode('>"'),
+        ]);
+
+        assert.equal(text, '"</script\\u003E"');
+      });
+
+      it("literal text completing the opening script tag after an empty value", () => {
+        // <script>"<{""}script>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode('script>"'),
+        ]);
+
+        assert.equal(text, '"<\\u0073cript>"');
+      });
+
+      it("literal text completing the comment start after an empty value", () => {
+        // <script>"<{""}!--"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode('!--"'),
+        ]);
+
+        assert.equal(text, '"<\\u0021--"');
+      });
+
+      it("literal text completing the sequence after several empty values", () => {
+        // <script>"<{""}/scr{""}ipt>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode("/scr"),
+          expressionNode(Type.bitstring("")),
+          textNode('ipt>"'),
+        ]);
+
+        assert.equal(text, '"</scr\\u0069pt>"');
+      });
+
+      it("literal text not completing the sequence after an empty value", () => {
+        // <script>"<{""}span>"</script>
+        const text = scriptText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode('span>"'),
+        ]);
+
+        assert.equal(text, '"<span>"');
+      });
+
+      it("literal text after a value not going on with the sequence", () => {
+        // <script>"</{"my-"}script>"</script>
+        const text = scriptText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("my-")),
+          textNode('script>"'),
+        ]);
+
+        assert.equal(text, '"</my-script>"');
+      });
+
+      it("script tags in the literal text after a comment start, value between them", () => {
+        // <script>"<!--<script>{"-->"}</script>-->"</script>
+        const text = scriptText([
+          textNode('"<!--<script>'),
+          expressionNode(Type.bitstring("-->")),
+          textNode('</script>-->"'),
+        ]);
+
+        assert.equal(text, '"<!--<\\u0073cript>--><\\u002Fscript>-->"');
+      });
+
+      it("script tags in the literal text after a comment start, value in the opening one", () => {
+        // <script>"<!--<script{" defer"}>a</script>-->"</script>
+        const text = scriptText([
+          textNode('"<!--<script'),
+          expressionNode(Type.bitstring(" defer")),
+          textNode('>a</script>-->"'),
+        ]);
+
+        assert.equal(text, '"<!--<script\\u0020defer>a<\\u002Fscript>-->"');
+      });
+
+      it("script tags in the literal text after a comment start, empty value in the opening one", () => {
+        // <script>"<!--<script{""}>a</script>-->"</script>
+        const text = scriptText([
+          textNode('"<!--<script'),
+          expressionNode(Type.bitstring("")),
+          textNode('>a</script>-->"'),
+        ]);
+
+        assert.equal(text, '"<!--<script\\u003Ea<\\u002Fscript>-->"');
+      });
+
+      it("script tags in the literal text after a comment start, value making the opening one's name a different one", () => {
+        // <script>"<!--<script{"s"}>a</script>-->"</script>
+        const text = scriptText([
+          textNode('"<!--<script'),
+          expressionNode(Type.bitstring("s")),
+          textNode('>a</script>-->"'),
+        ]);
+
+        assert.equal(text, '"<!--<scripts>a<\\u002Fscript>-->"');
+      });
+
+      it("script tags in the literal text after a comment start, in uppercase", () => {
+        // <script>"<!--<SCRIPT>{"a"}</SCRIPT>-->"</script>
+        const text = scriptText([
+          textNode('"<!--<SCRIPT>'),
+          expressionNode(Type.bitstring("a")),
+          textNode('</SCRIPT>-->"'),
+        ]);
+
+        assert.equal(text, '"<!--<\\u0053CRIPT>a<\\u002FSCRIPT>-->"');
+      });
+
+      it("script tags in the literal text after a comment start, no value", () => {
+        // <script>"<!--<script>a</script>-->"</script>
+        const text = scriptText([textNode('"<!--<script>a</script>-->"')]);
+
+        assert.equal(text, '"<!--<script>a</script>-->"');
+      });
+
+      it("script tags in the literal text inside a closed comment, value after it", () => {
+        // <script>"<!--<script>a</script>-->"; "{"b"}"</script>
+        const text = scriptText([
+          textNode('"<!--<script>a</script>-->"; "'),
+          expressionNode(Type.bitstring("b")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!--<script>a</script>-->"; "b"');
+      });
+
+      it("script tags in the literal text inside a closed comment, value before it", () => {
+        // <script>"{"b"}"; "<!--<script>a</script>-->"</script>
+        const text = scriptText([
+          textNode('"'),
+          expressionNode(Type.bitstring("b")),
+          textNode('"; "<!--<script>a</script>-->"'),
+        ]);
+
+        assert.equal(text, '"b"; "<!--<script>a</script>-->"');
+      });
+
+      it("script tags in the literal text inside a comment that closes with the dashes it starts with, value after it", () => {
+        // <script>"<!--><script>"; "{"b"}"</script>
+        const text = scriptText([
+          textNode('"<!--><script>"; "'),
+          expressionNode(Type.bitstring("b")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!--><script>"; "b"');
+      });
+
+      it("script tags in the literal text inside a closed comment, value in the next one", () => {
+        // <script>"<!--<script>a</script>-->"; "<!--{"b"}-->"</script>
+        const text = scriptText([
+          textNode('"<!--<script>a</script>-->"; "<!--'),
+          expressionNode(Type.bitstring("b")),
+          textNode('-->"'),
+        ]);
+
+        assert.equal(
+          text,
+          '"<!--<\\u0073cript>a<\\u002Fscript>-->"; "<!--b-->"',
+        );
+      });
+
+      it("script tag in the literal text, no comment start", () => {
+        // <script>"<script>{"a"}"</script>
+        const text = scriptText([
+          textNode('"<script>'),
+          expressionNode(Type.bitstring("a")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<script>a"');
+      });
+
+      it("bare number", () => {
+        // <script>a <{123}</script>
+        const text = scriptText([
+          textNode("a <"),
+          expressionNode(Type.integer(123)),
+        ]);
+
+        assert.equal(text, "a <123");
+      });
+    });
+
+    describe("style elements", () => {
+      it("closing style tag, after its less-than char", () => {
+        // <style>"<{"/style>"}"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("/style>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\00002F style>"');
+      });
+
+      it("closing style tag, at its last char", () => {
+        // <style>"</styl{"e>"}"</style>
+        const text = styleText([
+          textNode('"</styl'),
+          expressionNode(Type.bitstring("e>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</styl\\000065 >"');
+      });
+
+      for (const [name, char, escape] of [
+        ["greater-than char", ">", "\\00003E "],
+        ["slash", "/", "\\00002F "],
+        ["space", " ", "\\000020 "],
+        ["tab", "\t", "\\000009 "],
+        ["form feed", "\f", "\\00000C "],
+        ["line feed", "\n", "\\00000A "],
+        ["carriage return", "\r", "\\00000D "],
+      ]) {
+        it(`closing style tag, after its name, ${name}`, () => {
+          // <style>"</style{char <> "a"}"</style>
+          const text = styleText([
+            textNode('"</style'),
+            expressionNode(Type.bitstring(`${char}a`)),
+            textNode('"'),
+          ]);
+
+          assert.equal(text, `"</style${escape}a"`);
+        });
+      }
+
+      it("closing style tag, in uppercase", () => {
+        // <style>"</{"STYLE>"}"</style>
+        const text = styleText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("STYLE>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"</\\000053 TYLE>"');
+      });
+
+      it("split across two values", () => {
+        // <style>"<{"/st"}{"yle>"}"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("/st")),
+          expressionNode(Type.bitstring("yle>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\00002F style>"');
+      });
+
+      it("after an empty value", () => {
+        // <style>"<{""}{"/style>"}"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          expressionNode(Type.bitstring("/style>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\00002F style>"');
+      });
+
+      it("in the slot content of a component", () => {
+        // <style>"<<Module68>{"/style>"}</Module68>"</style>
+        const text = styleText([
+          textNode('"<'),
+          slotComponentNode("/style>"),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<\\00002F style>"');
+      });
+
+      it("value not going on with the sequence", () => {
+        // <style>"<{"b>"}"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("b>")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<b>"');
+      });
+
+      it("script tags in the literal text after a comment start", () => {
+        // <style>"<!--<script>{"a"}</script>"</style>
+        const text = styleText([
+          textNode('"<!--<script>'),
+          expressionNode(Type.bitstring("a")),
+          textNode('</script>"'),
+        ]);
+
+        assert.equal(text, '"<!--<script>a</script>"');
+      });
+
+      it("value going on with a sequence only a script element guards", () => {
+        // <style>"<{"!--"}"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("!--")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"<!--"');
+      });
+
+      it("value sharing only its first chars with the sequence", () => {
+        // <style>"</{"strong"}>"</style>
+        const text = styleText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("strong")),
+          textNode('>"'),
+        ]);
+
+        assert.equal(text, '"</strong>"');
+      });
+
+      it("literal text completing the closing style tag after an empty value", () => {
+        // <style>"</{""}style>"</style>
+        const text = styleText([
+          textNode('"</'),
+          expressionNode(Type.bitstring("")),
+          textNode('style>"'),
+        ]);
+
+        assert.equal(text, '"</\\000073 tyle>"');
+      });
+
+      it("literal text completing the closing style tag after its name and an empty value", () => {
+        // <style>"</style{""}>"</style>
+        const text = styleText([
+          textNode('"</style'),
+          expressionNode(Type.bitstring("")),
+          textNode('>"'),
+        ]);
+
+        assert.equal(text, '"</style\\00003E "');
+      });
+
+      it("literal text not completing the sequence after an empty value", () => {
+        // <style>"<{""}span>"</style>
+        const text = styleText([
+          textNode('"<'),
+          expressionNode(Type.bitstring("")),
+          textNode('span>"'),
+        ]);
+
+        assert.equal(text, '"<span>"');
+      });
+
+      it("bare number", () => {
+        // <style>@media (width <{600}px)</style>
+        const text = styleText([
+          textNode("@media (width <"),
+          expressionNode(Type.integer(600)),
+          textNode("px)"),
+        ]);
+
+        assert.equal(text, "@media (width <600px)");
+      });
+    });
+  });
+
+  // IMPORTANT!
+  // Keep client-side Renderer "JSON script elements" and server-side Renderer "JSON script elements"
+  // unit tests consistent.
+  describe("JSON script elements", () => {
+    const context = Type.map();
+    const defaultTarget = Type.bitstring("my_target");
+    const parentTagName = "div";
+    const slots = Type.keywordList();
+
+    const textNode = (text) =>
+      Type.tuple([Type.atom("text"), Type.bitstring(text)]);
+
+    const expressionNode = (value) =>
+      Type.tuple([Type.atom("expression"), Type.tuple([value])]);
+
+    const attribute = (name, valueDom) =>
+      Type.tuple([Type.bitstring(name), Type.list(valueDom)]);
+
+    const jsonTypeAttribute = attribute("type", [textNode("application/json")]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    // The code of a script element, which its key has to hold whole.
+    const scriptText = (attrsDom, childrenDom) => {
+      const result = render(
+        Type.tuple([
+          Type.atom("element"),
+          Type.bitstring("script"),
+          Type.list(attrsDom),
+          Type.list(childrenDom),
+        ]),
+      );
+
+      const code = result.data.hologramScript.code;
+      assert.equal(result.data.key, `__hologramScript__:${code}`);
+
+      return code;
+    };
+
+    const jsonScriptText = (childrenDom) =>
+      scriptText([jsonTypeAttribute], childrenDom);
+
+    // The text a value contributes to a JSON script element between double quotes.
+    const quotedValueText = (value) =>
+      jsonScriptText([
+        textNode('"'),
+        expressionNode(value),
+        textNode('"'),
+      ]).slice(1, -1);
+
+    describe("quoted value", () => {
+      it("backslash char", () => {
+        assert.equal(quotedValueText(Type.bitstring("\\")), "\\\\");
+      });
+
+      it("double quote char", () => {
+        assert.equal(quotedValueText(Type.bitstring('"')), '\\"');
+      });
+
+      it("line feed char", () => {
+        assert.equal(quotedValueText(Type.bitstring("\n")), "\\n");
+      });
+
+      it("carriage return char", () => {
+        assert.equal(quotedValueText(Type.bitstring("\r")), "\\r");
+      });
+
+      it("tab char", () => {
+        assert.equal(quotedValueText(Type.bitstring("\t")), "\\t");
+      });
+
+      it("null char", () => {
+        assert.equal(quotedValueText(Type.bitstring("\0")), "\\u0000");
+      });
+
+      it("other control chars", () => {
+        assert.equal(
+          quotedValueText(Type.bitstring("\b\f\v\x1F")),
+          "\\u0008\\u000C\\u000B\\u001F",
+        );
+      });
+
+      it("less-than char", () => {
+        assert.equal(quotedValueText(Type.bitstring("<")), "\\u003C");
+      });
+
+      it("closing script tag", () => {
+        assert.equal(
+          quotedValueText(Type.bitstring("</script>")),
+          "\\u003C/script>",
+        );
+      });
+
+      it("chars JSON strings can hold travel as themselves", () => {
+        assert.equal(
+          quotedValueText(Type.bitstring("' ` $ & > / \x7F")),
+          "' ` $ & > / \x7F",
+        );
+      });
+
+      it("non-ASCII text travels as itself", () => {
+        assert.equal(quotedValueText(Type.bitstring("全息图")), "全息图");
+      });
+
+      it("nil", () => {
+        assert.equal(quotedValueText(Type.nil()), "");
+      });
+
+      it("integer", () => {
+        assert.equal(quotedValueText(Type.integer(123)), "123");
+      });
+
+      it("reads back as the value", () => {
+        const allAsciiChars = String.fromCharCode(...Array(128).keys());
+
+        // <script type="application/ld+json">\{"a": "{all_ascii_chars}"\}</script>
+        const text = scriptText(
+          [attribute("type", [textNode("application/ld+json")])],
+          [
+            textNode('{"a": "'),
+            expressionNode(Type.bitstring(allAsciiChars)),
+            textNode('"}'),
+          ],
+        );
+
+        assert.deepStrictEqual(JSON.parse(text), {a: allAsciiChars});
+      });
+    });
+
+    describe("bare value", () => {
+      const bareValueText = (value) => jsonScriptText([expressionNode(value)]);
+
+      // The code of <script type="application/json">\{"a": {value}\}</script>
+      const memberText = (value) =>
+        jsonScriptText([
+          textNode('{"a": '),
+          expressionNode(value),
+          textNode("}"),
+        ]);
+
+      it("document", () => {
+        const json =
+          '{"a": "b\'s \\"c\\" \\\\ \\n `$` & >", "d": [1, true, null]}';
+
+        // <script type="application/json">{json}</script>
+        assert.equal(bareValueText(Type.bitstring(json)), json);
+      });
+
+      it("closing script tag", () => {
+        assert.equal(
+          bareValueText(Type.bitstring('{"a": "</script>"}')),
+          '{"a": "\\u003C/script>"}',
+        );
+      });
+
+      it("opening comment delimiter", () => {
+        assert.equal(
+          bareValueText(Type.bitstring('{"a": "<!--"}')),
+          '{"a": "\\u003C!--"}',
+        );
+      });
+
+      it("less-than char after an escaped backslash", () => {
+        const text = bareValueText(Type.bitstring('"a\\\\<"'));
+
+        assert.equal(text, '"a\\\\\\u003C"');
+        assert.equal(JSON.parse(text), "a\\<");
+      });
+
+      it("line feed and tab chars", () => {
+        assert.equal(
+          bareValueText(Type.bitstring('{\n\t"a": 1\n}')),
+          '{\n\t"a": 1\n}',
+        );
+      });
+
+      it("carriage return and line feed chars", () => {
+        assert.equal(
+          bareValueText(Type.bitstring('{\r\n"a": 1\r\n}')),
+          '{\n"a": 1\n}',
+        );
+      });
+
+      it("lone carriage return chars", () => {
+        assert.equal(
+          bareValueText(Type.bitstring('{\r"a": 1\r\r}')),
+          '{\n"a": 1\n\n}',
+        );
+      });
+
+      it("non-ASCII text travels as itself", () => {
+        assert.equal(bareValueText(Type.bitstring('"全息图"')), '"全息图"');
+      });
+
+      it("integer", () => {
+        assert.equal(memberText(Type.integer(123)), '{"a": 123}');
+      });
+
+      it("float", () => {
+        assert.equal(memberText(Type.float(1.23)), '{"a": 1.23}');
+      });
+
+      it("boolean", () => {
+        assert.equal(memberText(Type.boolean(true)), '{"a": true}');
+      });
+
+      it("nil", () => {
+        const text = jsonScriptText([
+          textNode("["),
+          expressionNode(Type.nil()),
+          textNode("]"),
+        ]);
+
+        assert.equal(text, "[]");
+      });
+
+      it("map", () => {
+        // The String.Chars protocol, stubbed in these tests, is what raises for a map.
+        const stub = sinon
+          .stub(globalThis.Elixir_String_Chars, "to_string/1")
+          .callsFake(() => Interpreter.raiseArgumentError("my message"));
+
+        try {
+          assertBoxedError(
+            () => bareValueText(Type.map([[Type.atom("a"), Type.integer(1)]])),
+            "ArgumentError",
+            "my message",
+          );
+        } finally {
+          stub.restore();
+        }
+      });
+
+      it("next to quoted values", () => {
+        // <script type="application/json">["{"a'\"b"}", {~s'{"c": "d\'<"}'}, "{"e'\"f"}"]</script>
+        const text = jsonScriptText([
+          textNode('["'),
+          expressionNode(Type.bitstring("a'\"b")),
+          textNode('", '),
+          expressionNode(Type.bitstring('{"c": "d\'<"}')),
+          textNode(', "'),
+          expressionNode(Type.bitstring("e'\"f")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\'\\"b", {"c": "d\'\\u003C"}, "e\'\\"f"]');
+        assert.deepStrictEqual(JSON.parse(text), [
+          "a'\"b",
+          {c: "d'<"},
+          "e'\"f",
+        ]);
+      });
+
+      it("holding an unpaired double quote, before a quoted value", () => {
+        // Not valid JSON, but it doesn't change how the next value is written.
+        const text = jsonScriptText([
+          expressionNode(Type.bitstring('"')),
+          textNode(', "'),
+          expressionNode(Type.bitstring('a"b')),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '", "a\\"b"');
+      });
+
+      it("reads back as the document", () => {
+        const document = {
+          a: String.fromCharCode(...Array(128).keys()),
+          b: [1, 2.5, true, null, {c: "</script><!--"}],
+        };
+
+        const json = JSON.stringify(document, null, 2);
+
+        // <script type="application/ld+json">{json}</script>
+        const text = scriptText(
+          [attribute("type", [textNode("application/ld+json")])],
+          [expressionNode(Type.bitstring(json))],
+        );
+
+        assert.notInclude(text, "<");
+        assert.deepStrictEqual(JSON.parse(text), document);
+      });
+    });
+
+    describe("position of a value", () => {
+      const componentNode = (moduleName, propsDom, childrenDom = []) =>
+        Type.tuple([
+          Type.atom("component"),
+          Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${moduleName}`),
+          Type.list(propsDom),
+          Type.list(childrenDom),
+        ]);
+
+      // a={%{b: text}}
+      const propA = (text) =>
+        attribute("a", [
+          expressionNode(Type.map([[Type.atom("b"), Type.bitstring(text)]])),
+        ]);
+
+      // The code of <{"script"} type="application/json">"..."</{"script"}>, holding the given node
+      // between the double quotes.
+      const dynamicTagText = (node) =>
+        render(
+          Type.tuple([
+            Type.atom("dynamic_tag"),
+            Type.tuple([Type.bitstring("script")]),
+            Type.list([jsonTypeAttribute]),
+            Type.list([textNode('"'), node, textNode('"')]),
+          ]),
+        ).data.hologramScript.code;
+
+      it("after a value holding a double quote", () => {
+        // <script type="application/json">["{"a\"b"}", "{"c\"d"}"]</script>
+        const text = jsonScriptText([
+          textNode('["'),
+          expressionNode(Type.bitstring('a"b')),
+          textNode('", "'),
+          expressionNode(Type.bitstring('c"d')),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\\"b", "c\\"d"]');
+      });
+
+      it("after an escaped double quote in the literal text", () => {
+        // <script type="application/json">"a\"{"b'\"c"}"</script>
+        const text = jsonScriptText([
+          textNode('"a\\"'),
+          expressionNode(Type.bitstring("b'\"c")),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"a\\"b\'\\"c"');
+      });
+
+      it("after an escaped backslash and a closing double quote in the literal text", () => {
+        // <script type="application/json">["a\\", "{"b'c"}"]</script>
+        const text = jsonScriptText([
+          textNode('["a\\\\", "'),
+          expressionNode(Type.bitstring("b'c")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\\\\", "b\'c"]');
+      });
+
+      it("after non-ASCII literal text", () => {
+        // <script type="application/json">["全\"息", "图{"a'b"}"]</script>
+        const text = jsonScriptText([
+          textNode('["全\\"息", "图'),
+          expressionNode(Type.bitstring("a'b")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["全\\"息", "图a\'b"]');
+      });
+
+      it("after a less-than char in the literal text", () => {
+        // <script type="application/json">["<{"/script>"}", "</{"script>"}", "<{"!--"}"]</script>
+        const text = jsonScriptText([
+          textNode('["<'),
+          expressionNode(Type.bitstring("/script>")),
+          textNode('", "</'),
+          expressionNode(Type.bitstring("script>")),
+          textNode('", "<'),
+          expressionNode(Type.bitstring("!--")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(
+          text,
+          '["\\u003C/script>", "\\u003C/script>", "\\u003C!--"]',
+        );
+      });
+
+      it("after an unpaired backslash in the literal text", () => {
+        // The backslash ends the text before a component: "a\<MyComponent />", "{"b'c"}"
+        const text = jsonScriptText([
+          textNode('["a\\'),
+          expressionNode(Type.bitstring('", 1, "')),
+          textNode('", "'),
+          expressionNode(Type.bitstring("b'c")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\\\\\\", 1, \\"", "b\'c"]');
+        assert.deepStrictEqual(JSON.parse(text), ['a\\", 1, "', "b'c"]);
+      });
+
+      it("empty, after an unpaired backslash in the literal text", () => {
+        const text = jsonScriptText([
+          textNode('["a\\'),
+          expressionNode(Type.bitstring("")),
+          textNode('", "'),
+          expressionNode(Type.bitstring("b'c")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\\\\", "b\'c"]');
+      });
+
+      it("after a value that follows an unpaired backslash", () => {
+        const text = jsonScriptText([
+          textNode('"a\\'),
+          expressionNode(Type.bitstring("b")),
+          expressionNode(Type.bitstring('"')),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"a\\\\b\\""');
+      });
+
+      it("after a paired backslash in the literal text", () => {
+        const text = jsonScriptText([
+          textNode('"a\\\\'),
+          expressionNode(Type.bitstring('"')),
+          textNode('"'),
+        ]);
+
+        assert.equal(text, '"a\\\\\\""');
+      });
+
+      it("no value, less-than char in the literal text", () => {
+        // <script type="application/json">"<b>"</script>
+        assert.equal(jsonScriptText([textNode('"<b>"')]), '"\\u003Cb>"');
+      });
+
+      it("no value, less-than char after a backslash in the literal text", () => {
+        assert.equal(jsonScriptText([textNode('"a\\<b"')]), '"a\\\\\\u003Cb"');
+      });
+
+      it("no value, less-than char after a paired backslash in the literal text", () => {
+        assert.equal(
+          jsonScriptText([textNode('"a\\\\<b"')]),
+          '"a\\\\\\u003Cb"',
+        );
+      });
+
+      it("inside an if block", () => {
+        // <script type="application/json">["{%if true}{"a'b"}", "{/if}{"c'd"}"]</script>
+        const text = jsonScriptText([
+          textNode('["'),
+          Type.list([expressionNode(Type.bitstring("a'b")), textNode('", "')]),
+          expressionNode(Type.bitstring("c'd")),
+          textNode('"]'),
+        ]);
+
+        assert.equal(text, '["a\'b", "c\'d"]');
+      });
+
+      it("inside loop items", () => {
+        const loopItem = (value) =>
+          Type.tuple([
+            Type.atom("loop_item"),
+            Type.tuple([Type.bitstring(value)]),
+            Type.list([
+              textNode(', "'),
+              expressionNode(Type.bitstring(value)),
+              textNode('"'),
+            ]),
+          ]);
+
+        // <script type="application/json">[0{%for x <- ["a'\"", "b'"]}, "{x}"{/for}]</script>
+        const text = jsonScriptText([
+          textNode("[0"),
+          Type.list([loopItem("a'\""), loopItem("b'")]),
+          textNode("]"),
+        ]);
+
+        assert.equal(text, '[0, "a\'\\"", "b\'"]');
+      });
+
+      it("in the template of a component", () => {
+        // <{"script"} type="application/json">"<Module123 a={%{b: "'</script>"}} />"</{"script"}>
+        const node = componentNode("Module123", [propA("'</script>")]);
+
+        assert.equal(dynamicTagText(node), '"a_b = \'\\u003C/script>"');
+      });
+
+      it("in the template of a stateful component", () => {
+        // <{"script"} type="application/json">"<Module123 cid="my_component" a={%{b: "'"}} />"</{"script"}>
+        const cid = Type.bitstring("my_component");
+
+        initComponentRegistryEntry(
+          cid,
+          Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module123"),
+        );
+
+        const node = componentNode("Module123", [
+          attribute("cid", [textNode("my_component")]),
+          propA("'"),
+        ]);
+
+        assert.equal(dynamicTagText(node), '"a_b = \'"');
+      });
+
+      it("in the slot content of a component", () => {
+        // <{"script"} type="application/json">"<Module8>{"'"}</Module8>"</{"script"}>
+        const node = componentNode(
+          "Module8",
+          [],
+          [expressionNode(Type.bitstring("'"))],
+        );
+
+        assert.equal(dynamicTagText(node), '"abc\'xyz"');
+      });
+    });
+
+    describe("type", () => {
+      // Whether a script element with the given attributes is taken for one holding JSON. Its value is
+      // quoted, and a single quote travels as itself only in a JSON string.
+      const isJsonScript = (attrsDom) => {
+        const text = scriptText(attrsDom, [
+          textNode('"'),
+          expressionNode(Type.bitstring("'")),
+          textNode('"'),
+        ]);
+
+        assert.include(['"\'"', '"\\\'"'], text);
+
+        return text === '"\'"';
+      };
+
+      const typeAttribute = (type, name = "type") =>
+        attribute(name, [textNode(type)]);
+
+      for (const [name, type] of [
+        ["application/json", "application/json"],
+        ["application/ld+json", "application/ld+json"],
+        ["importmap", "importmap"],
+        ["speculationrules", "speculationrules"],
+        ["text/json", "text/json"],
+        ["uppercase", "APPLICATION/LD+JSON"],
+        ["with parameters", "application/json ; charset=utf-8; a=b"],
+        [
+          "with surrounding ASCII whitespace",
+          " \t\n\f\rapplication/json\r\f\n\t ",
+        ],
+      ]) {
+        it(name, () => {
+          assert.isTrue(isJsonScript([typeAttribute(type)]));
+        });
+      }
+
+      for (const [name, type] of [
+        ["with surrounding non-ASCII whitespace", "\xA0application/json\xA0"],
+        ["empty", ""],
+        ["text/javascript", "text/javascript"],
+        [
+          "text/javascript, with a parameter ending with +json",
+          "text/javascript;a=b+json",
+        ],
+        ["module", "module"],
+        ["text/plain", "text/plain"],
+        ["text/babel", "text/babel"],
+      ]) {
+        it(name, () => {
+          assert.isFalse(isJsonScript([typeAttribute(type)]));
+        });
+      }
+
+      it("from an expression", () => {
+        const attrDom = attribute("type", [
+          expressionNode(Type.bitstring("application/json")),
+        ]);
+
+        assert.isTrue(isJsonScript([attrDom]));
+      });
+
+      it("from text and an expression", () => {
+        const attrDom = attribute("type", [
+          textNode("application/"),
+          expressionNode(Type.bitstring("json")),
+        ]);
+
+        assert.isTrue(isJsonScript([attrDom]));
+      });
+
+      it("from a spread", () => {
+        const spread = Type.tuple([
+          Type.atom("spread"),
+          Type.tuple([
+            Type.map([[Type.atom("type"), Type.bitstring("application/json")]]),
+          ]),
+        ]);
+
+        assert.isTrue(isJsonScript([spread]));
+      });
+
+      it("attribute name in uppercase", () => {
+        assert.isTrue(
+          isJsonScript([typeAttribute("application/json", "TYPE")]),
+        );
+      });
+
+      it("two JSON types", () => {
+        assert.isTrue(
+          isJsonScript([
+            typeAttribute("application/json"),
+            typeAttribute("importmap"),
+          ]),
+        );
+      });
+
+      it("JavaScript type before a JSON type", () => {
+        assert.isFalse(
+          isJsonScript([
+            typeAttribute("text/javascript"),
+            typeAttribute("application/json"),
+          ]),
+        );
+      });
+
+      it("JavaScript type after a JSON type", () => {
+        assert.isFalse(
+          isJsonScript([
+            typeAttribute("application/json"),
+            typeAttribute("text/javascript"),
+          ]),
+        );
+      });
+
+      it("JavaScript type and a JSON type under names of different case", () => {
+        assert.isFalse(
+          isJsonScript([
+            typeAttribute("text/javascript", "TYPE"),
+            typeAttribute("application/json"),
+          ]),
+        );
+      });
+
+      it("nil", () => {
+        assert.isFalse(
+          isJsonScript([attribute("type", [expressionNode(Type.nil())])]),
+        );
+      });
+
+      it("false", () => {
+        assert.isFalse(
+          isJsonScript([
+            attribute("type", [expressionNode(Type.boolean(false))]),
+          ]),
+        );
+      });
+
+      it("nil next to a JSON type", () => {
+        assert.isTrue(
+          isJsonScript([
+            typeAttribute("application/json"),
+            attribute("TYPE", [expressionNode(Type.nil())]),
+          ]),
+        );
+      });
+
+      it("none", () => {
+        assert.isFalse(isJsonScript([]));
+      });
+
+      it("none, with another attribute", () => {
+        assert.isFalse(isJsonScript([typeAttribute("application/json", "id")]));
+      });
+
+      it("valueless", () => {
+        assert.isFalse(isJsonScript([attribute("type", [])]));
+      });
+
+      it("JSON type on an element other than script", () => {
+        // <style type="application/json">"{"'"}"</style>
+        const result = render(
+          Type.tuple([
+            Type.atom("element"),
+            Type.bitstring("style"),
+            Type.list([jsonTypeAttribute]),
+            Type.list([
+              textNode('"'),
+              expressionNode(Type.bitstring("'")),
+              textNode('"'),
+            ]),
+          ]),
+        );
+
+        assert.equal(result.children[0].text, '"\\\'"');
+      });
+    });
+
+    describe("values standing for markup", () => {
+      it("trusted HTML", () => {
+        // <script type="application/json">"{trust_html("x")}"</script>
+        const trustedHtml = Type.struct("Hologram.Template.TrustedHTML", [
+          [Type.atom("html"), Type.bitstring("x")],
+        ]);
+
+        assertBoxedError(
+          () =>
+            jsonScriptText([
+              textNode('"'),
+              expressionNode(trustedHtml),
+              textNode('"'),
+            ]),
+          "ArgumentError",
+          "trusted HTML can't be interpolated inside a <script> element, whose content the browser reads as text",
+        );
+      });
+
+      it("Phoenix.HTML safe tuple", () => {
+        // <script type="application/json">"{Phoenix.HTML.raw("x")}"</script>
+        const safeTuple = Type.tuple([Type.atom("safe"), Type.bitstring("x")]);
+
+        assertBoxedError(
+          () =>
+            jsonScriptText([
+              textNode('"'),
+              expressionNode(safeTuple),
+              textNode('"'),
+            ]),
+          "ArgumentError",
+          "Phoenix.HTML safe tuples aren't supported in Hologram templates, use trust_html/1 instead",
+        );
+      });
+    });
+  });
+
+  // IMPORTANT!
+  // Keep client-side Renderer "elements that can only hold text" and server-side Renderer "elements that
+  // can only hold text" unit tests consistent.
+  describe("elements that can only hold text", () => {
+    const textNode = (text) =>
+      Type.tuple([Type.atom("text"), Type.bitstring(text)]);
+
+    const expressionNode = (value) =>
+      Type.tuple([Type.atom("expression"), Type.tuple([value])]);
+
+    const commentNode = (childrenDom) =>
+      Type.tuple([Type.atom("public_comment"), Type.list(childrenDom)]);
+
+    const componentNode = (moduleName, propsDom, childrenDom) =>
+      Type.tuple([
+        Type.atom("component"),
+        Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${moduleName}`),
+        Type.list(propsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const dynamicTagNode = (tagName, attrsDom, childrenDom) =>
+      Type.tuple([
+        Type.atom("dynamic_tag"),
+        Type.tuple([Type.bitstring(tagName)]),
+        Type.list(attrsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    // A script, a JSON script and a style, each written as a dynamic tag holding the given children.
+    const textOnlyNodes = (childrenDom) => {
+      const jsonTypeAttribute = Type.tuple([
+        Type.bitstring("type"),
+        Type.list([textNode("application/json")]),
+      ]);
+
+      return [
+        ["script", dynamicTagNode("script", [], childrenDom)],
+        ["script", dynamicTagNode("script", [jsonTypeAttribute], childrenDom)],
+        ["style", dynamicTagNode("style", [], childrenDom)],
+      ];
+    };
+
+    const assertRefused = (childrenDom, found) => {
+      for (const [tagName, node] of textOnlyNodes(childrenDom)) {
+        assertBoxedError(
+          () => render(node),
+          "Hologram.MisuseError",
+          `a <${tagName}> element can only hold text, but it has ${found} inside`,
+        );
+      }
+    };
+
+    it("element", () => {
+      // <{"script"}>"a<b>{"c"}</b>"</{"script"}>
+      const elementNode = element("b", [expressionNode(Type.bitstring("c"))]);
+
+      assertRefused(
+        [textNode('"a'), elementNode, textNode('"')],
+        "a <b> element",
+      );
+    });
+
+    it("script element", () => {
+      // <{"script"}><{"script"}>{"a"}</{"script"}></{"script"}>
+      const scriptNode = dynamicTagNode(
+        "script",
+        [],
+        [expressionNode(Type.bitstring("a"))],
+      );
+
+      assertRefused([scriptNode], "a <script> element");
+    });
+
+    it("style element", () => {
+      // <{"script"}><{"style"}>{"a"}</{"style"}></{"script"}>
+      const styleNode = dynamicTagNode(
+        "style",
+        [],
+        [expressionNode(Type.bitstring("a"))],
+      );
+
+      assertRefused([styleNode], "a <style> element");
+    });
+
+    it("public comment", () => {
+      // <{"script"}>{"a"}<!--b {"c"}--></{"script"}>
+      assertRefused(
+        [
+          expressionNode(Type.bitstring("a")),
+          commentNode([textNode("b "), expressionNode(Type.bitstring("c"))]),
+        ],
+        "an HTML comment",
+      );
+    });
+
+    it("doctype", () => {
+      // <{"script"}><!DOCTYPE html></{"script"}>
+      assertRefused(
+        [Type.tuple([Type.atom("doctype"), Type.bitstring("html")])],
+        "a doctype",
+      );
+    });
+
+    it("element in the template of a component", () => {
+      // <{"script"}><Module94 body="a" /></{"script"}>
+      const bodyProp = Type.tuple([
+        Type.bitstring("body"),
+        Type.list([textNode("a")]),
+      ]);
+
+      assertRefused(
+        [componentNode("Module94", [bodyProp], [])],
+        "a <div> element",
+      );
+    });
+
+    it("element in the slot content of a component", () => {
+      // <{"script"}><Module8><b></b></Module8></{"script"}>
+      assertRefused(
+        [componentNode("Module8", [], [element("b", [])])],
+        "a <b> element",
+      );
+    });
+
+    it("names the first one", () => {
+      // <{"script"}><!--a--><b></b></{"script"}>
+      assertRefused(
+        [commentNode([textNode("a")]), element("b", [])],
+        "an HTML comment",
+      );
+    });
+
+    it("trusted HTML is refused first", () => {
+      // <{"script"}><b></b>{trust_html("<i>a</i>")}</{"script"}>
+      const trustedHtml = Type.struct("Hologram.Template.TrustedHTML", [
+        [Type.atom("html"), Type.bitstring("<i>a</i>")],
+      ]);
+
+      const childrenDom = [element("b", []), expressionNode(trustedHtml)];
+
+      for (const [tagName, node] of textOnlyNodes(childrenDom)) {
+        assertBoxedError(
+          () => render(node),
+          "ArgumentError",
+          `trusted HTML can't be interpolated inside a <${tagName}> element, whose content the browser reads as text`,
+        );
+      }
+    });
+
+    it("component rendering only text", () => {
+      // <{"script"}><Module8>{"1"}</Module8></{"script"}>
+      const [script, jsonScript, style] = textOnlyNodes([
+        componentNode("Module8", [], [expressionNode(Type.bitstring("1"))]),
+      ]).map(([_tagName, node]) => render(node));
+
+      assert.equal(script.data.hologramScript.code, "abc1xyz");
+      assert.equal(jsonScript.data.hologramScript.code, "abc1xyz");
+      assert.equal(style.children.length, 1);
+      assert.equal(style.children[0].text, "abc1xyz");
+    });
+
+    it("tag rendering no node", () => {
+      // <{"script"}>a<window />b</{"script"}>
+      const result = render(
+        dynamicTagNode(
+          "script",
+          [],
+          [textNode("a"), element("window", []), textNode("b")],
+        ),
+      );
+
+      assert.equal(result.data.hologramScript.code, "ab");
     });
   });
 

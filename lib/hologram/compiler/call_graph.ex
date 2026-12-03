@@ -1317,18 +1317,19 @@ defmodule Hologram.Compiler.CallGraph do
   ## Parameters
 
     * `page_module` - The module of the page for which to list entry MFAs.
-    * `module_info_plt` - The module info PLT the layout module is read from, or nil to ask the page.
+    * `module_info_plt` - The module info PLT that says which layout the page has and whether it is an
+      error page, or nil to ask the page.
 
   ## Returns
 
   A list of MFAs (tuples of {module, function, arity}) that serve as entry points
-  for the given page module and its layout.
+  for the given page module and its layout. An error page has no `__route__/0`.
   """
   @spec list_page_entry_mfas(module, PLT.t() | nil) :: [mfa]
   def list_page_entry_mfas(page_module, module_info_plt) do
     layout_module = layout_module(page_module, module_info_plt)
 
-    [
+    mfas = [
       {page_module, :__derived__, 0},
       {page_module, :__layout_module__, 0},
       {page_module, :__layout_props__, 0},
@@ -1343,6 +1344,12 @@ defmodule Hologram.Compiler.CallGraph do
       {layout_module, :action, 3},
       {layout_module, :template, 0}
     ]
+
+    if error_page?(page_module, module_info_plt) do
+      List.delete(mfas, {page_module, :__route__, 0})
+    else
+      mfas
+    end
   end
 
   @doc """
@@ -2150,11 +2157,16 @@ defmodule Hologram.Compiler.CallGraph do
     add_edges(call_graph, edges)
   end
 
-  # __props__/0 and __route__/0 functions are needed to build page link href (e.g. in Hologram.UI.Link component).
+  # __params__/0 and __route__/0 functions are needed to build page link href (e.g. in Hologram.UI.Link component).
+  # An error page has no __route__/0.
   defp add_page_call_graph_edges(call_graph, module) do
+    add_edge(call_graph, module, {module, :__params__, 0})
+
+    if not error_page?(module, call_graph.module_info_plt) do
+      add_edge(call_graph, module, {module, :__route__, 0})
+    end
+
     call_graph
-    |> add_edge(module, {module, :__params__, 0})
-    |> add_edge(module, {module, :__route__, 0})
   end
 
   defp add_protocol_call_graph_edges(call_graph, module) do
@@ -2283,6 +2295,16 @@ defmodule Hologram.Compiler.CallGraph do
       templatables: MapSet.new(),
       types: MapSet.new(@built_in_protocol_types)
     }
+  end
+
+  # A page with statuses is an error page and a page with a route is not. A page the PLT has neither
+  # for is asked.
+  defp error_page?(page_module, module_info_plt) do
+    cond do
+      fact(module_info_plt, page_module, :error_statuses) -> true
+      fact(module_info_plt, page_module, :route) -> false
+      true -> Reflection.error_page?(page_module)
+    end
   end
 
   # An Elixir-named module exists when the module info PLT has an entry for it (one ETS lookup);

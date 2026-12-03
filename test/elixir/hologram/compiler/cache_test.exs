@@ -217,7 +217,7 @@ defmodule Hologram.Compiler.CacheTest do
     end
 
     test "keeps the bundle inputs" do
-      bundle_inputs = %{client_stacktraces?: true, package_json_digest: "a"}
+      bundle_inputs = %{client_stacktraces?: true, esbuild_version: "1.2.3"}
       put_bundle_inputs(bundle_inputs)
 
       clear_module_infos()
@@ -935,9 +935,9 @@ defmodule Hologram.Compiler.CacheTest do
   test "put_bundle_inputs/1" do
     bundle_inputs = %{
       client_stacktraces?: true,
+      esbuild_version: "1.2.3",
       hologram_modules: [{Module1, 123}],
-      js_sources: [{"hologram.mjs", 456, 789}],
-      package_json_digest: "a"
+      js_sources: [{"hologram.mjs", 456, 789}]
     }
 
     assert put_bundle_inputs(bundle_inputs) == :ok

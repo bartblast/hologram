@@ -4,6 +4,7 @@ alias Hologram.Assets.PageDigestRegistry
 alias Hologram.Assets.PathRegistry, as: AssetPathRegistry
 alias Hologram.Commons.PLT
 alias Hologram.Compiler
+alias Hologram.Compiler.Esbuild
 alias Hologram.DB.QueryCache
 alias Hologram.LiveReload
 alias Hologram.Reflection
@@ -12,6 +13,9 @@ alias Hologram.Sync.PageTypes, as: SyncPageTypes
 
 # Create tmp dir if it doesn't exist yet.
 File.mkdir_p!(Reflection.tmp_dir())
+
+# Install the esbuild binary the tests bundle with, if it isn't installed yet.
+Esbuild.install!(Reflection.esbuild_dir())
 
 System.put_env(
   "SECRET_KEY_BASE",

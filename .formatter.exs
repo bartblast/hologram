@@ -18,6 +18,9 @@ exported_locals_without_parens = [
   role: 2,
   unique: 1,
 
+  # Hologram.ErrorPage
+  status: 1,
+
   # Hologram.JS
   js_import: 1,
   js_import: 2,

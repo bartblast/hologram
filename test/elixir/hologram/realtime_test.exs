@@ -335,6 +335,94 @@ defmodule Hologram.RealtimeTest do
     end
   end
 
+  describe "flush_terminal_broadcasts/1" do
+    test "is a no-op for an empty broadcasts list and returns the server unchanged" do
+      server = %Server{broadcasts: []}
+
+      assert flush_terminal_broadcasts(server) == server
+    end
+
+    test "fires queued broadcasts and clears the list" do
+      instance_id = subscribe_to_identity_channel(:instance)
+      channel = {:instance, instance_id}
+
+      server = %Server{
+        instance_id: "other-instance",
+        broadcasts: [
+          %Broadcast{
+            channel: channel,
+            action_name: :append_message,
+            params: %{text: "hi"}
+          }
+        ]
+      }
+
+      result = flush_terminal_broadcasts(server)
+
+      assert_receive {:broadcast_action, ^channel, :append_message, %{text: "hi"}, []}
+
+      assert result == %{server | broadcasts: []}
+    end
+
+    test "delivers multiple broadcasts in call order (reverse of the LIFO list)" do
+      instance_id = subscribe_to_identity_channel(:instance)
+      channel = {:instance, instance_id}
+
+      server = %Server{
+        instance_id: instance_id,
+        broadcasts: [
+          %Broadcast{channel: channel, action_name: :second, params: %{}},
+          %Broadcast{channel: channel, action_name: :first, params: %{}}
+        ]
+      }
+
+      flush_terminal_broadcasts(server)
+
+      assert_receive {:broadcast_action, ^channel, action_name_1, _params, []}
+      assert_receive {:broadcast_action, ^channel, action_name_2, _params, []}
+
+      assert [action_name_1, action_name_2] == [:first, :second]
+    end
+
+    test "does not exclude the originator's instance" do
+      instance_id = subscribe_to_identity_channel(:instance)
+      channel = {:instance, instance_id}
+
+      server = %Server{
+        instance_id: instance_id,
+        broadcasts: [
+          %Broadcast{channel: channel, action_name: :ping, params: %{}}
+        ]
+      }
+
+      flush_terminal_broadcasts(server)
+
+      assert_receive {:broadcast_action, ^channel, :ping, _params, []}
+    end
+
+    test "keeps dev-supplied except identities, the originator's instance included" do
+      instance_id = subscribe_to_identity_channel(:instance)
+      channel = {:instance, instance_id}
+
+      server = %Server{
+        instance_id: instance_id,
+        broadcasts: [
+          %Broadcast{
+            channel: channel,
+            action_name: :ping,
+            params: %{},
+            except: [{:session, "some-session-id"}, {:instance, instance_id}]
+          }
+        ]
+      }
+
+      flush_terminal_broadcasts(server)
+
+      assert_receive {:broadcast_action, ^channel, :ping, _params,
+                      [{:session, "some-session-id"}, {:instance, ^instance_id}]}
+    end
+  end
+
   describe "get_self_echoes/2" do
     test "returns [] when broadcasts list is empty" do
       server = %Server{instance_id: "originator", broadcasts: []}

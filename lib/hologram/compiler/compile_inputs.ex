@@ -33,8 +33,8 @@ defmodule Hologram.Compiler.CompileInputs do
 
   @doc """
   Builds the record of the world now, without the JavaScript inputs, which the caller takes from the
-  bundles it served. Takes the compile task's options: `:assets_dir` and `:js_dir` for the bundle
-  inputs, `:build_lib_dir` for the manifests and `:static_dir` for the files.
+  bundles it served. Takes the compile task's options: `:js_dir` for the bundle inputs,
+  `:build_lib_dir` for the manifests and `:static_dir` for the files.
   """
   @spec build(keyword) :: %{
           bundle_inputs: map,

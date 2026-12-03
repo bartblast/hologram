@@ -16,7 +16,7 @@ defmodule Hologram.LiveReload.Diagnostic do
   @type segment :: %{tone: atom, text: String.t()}
 
   # The escape sequences the compiler colors its diagnostics with when ANSI is
-  # enabled. They carry no meaning outside a terminal, and would otherwise be
+  # enabled, the message of a syntax error included. They carry no meaning outside a terminal, and would otherwise be
   # shown as the characters they are made of.
   @ansi_escapes_regex ~r/\e\[[0-9;]*[a-zA-Z]/
 
@@ -47,8 +47,17 @@ defmodule Hologram.LiveReload.Diagnostic do
   @source_excerpt_regex ~r/^(\s*\d+\s*│\s?)(.*)$/u
 
   @doc """
-  Returns the exception, with the stacktrace it was raised through, as lines,
-  each a list of segments.
+  Returns the raised exception, with the stacktrace it was raised through, as
+  lines (see `exception_to_lines/3`).
+  """
+  @spec exception_to_lines(Exception.t(), Exception.stacktrace()) :: [[segment]]
+  def exception_to_lines(exception, stacktrace) do
+    exception_to_lines(:error, exception, stacktrace)
+  end
+
+  @doc """
+  Returns what was raised, thrown or exited with, as the kind says, and the
+  stacktrace it came through, as lines, each a list of segments.
 
   The banner naming the exception reads in `:banner`, on one line holding its
   whole message, so a message running over several lines is set apart from the
@@ -56,14 +65,22 @@ defmodule Hologram.LiveReload.Diagnostic do
   frame follows on a line of its own, in stack order: the app it came from in
   `:chrome`, the file and line in `:meta` and what was running in `:body`. A
   frame naming no app reads whole in `:chrome`.
+
+  Bytes that aren't valid UTF-8, which a message can hold, are replaced with
+  `�`, so every segment can be sent as JSON.
   """
-  @spec exception_to_lines(Exception.t(), Exception.stacktrace()) :: [[segment]]
-  def exception_to_lines(exception, stacktrace) do
-    banner = Exception.format_banner(:error, exception)
+  @spec exception_to_lines(:error | :exit | :throw, term, Exception.stacktrace()) :: [[segment]]
+  def exception_to_lines(kind, reason, stacktrace) do
+    banner =
+      kind
+      |> Exception.format_banner(reason, stacktrace)
+      |> strip_ansi_escapes()
+      |> String.replace_invalid()
 
     frame_lines =
       stacktrace
       |> Exception.format_stacktrace()
+      |> String.replace_invalid()
       |> String.split("\n", trim: true)
       |> Enum.map(&to_frame_segments/1)
 

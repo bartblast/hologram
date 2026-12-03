@@ -2,7 +2,6 @@ defmodule Hologram.Compiler do
   @moduledoc false
 
   alias Hologram.Auth.RoleGrant
-  alias Hologram.Commons.CryptographicUtils
   alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PathUtils
   alias Hologram.Commons.PLT
@@ -14,6 +13,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Digraph
   alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.QueryChains
   alias Hologram.Compiler.QueryExtractor
@@ -243,12 +243,11 @@ defmodule Hologram.Compiler do
   @chunk_fold_bound 850
 
   # The longest command line, in characters, that esbuild is started with for a group of chunks (see
-  # bundle/2). The measured part: on Windows esbuild's launcher is a .cmd file, which is run
-  # through cmd.exe (see Hologram.Commons.SystemUtils.cmd_cross_platform/3), and cmd.exe takes a
-  # command line of 8191 characters at most. The launcher is what esbuild is started through there
-  # when the binary of its platform package is not found (see esbuild_bin_path/1). The policy part:
-  # the bound is applied on every OS, and whichever of the two is started, so that the chunks are
-  # bundled the same way everywhere.
+  # bundle/2). The given part: Windows starts a program with a command line of 32767 characters at
+  # most, the lowest limit of the supported OSes. The policy part: the bound is a quarter of that,
+  # which leaves ample room for what the count can't see, like quotes that are escaped, and still
+  # fits about 100 chunks. It is applied on every OS, so that the chunks are bundled the same way
+  # everywhere.
   @max_chunks_command_length 8_191
 
   @doc """
@@ -350,23 +349,22 @@ defmodule Hologram.Compiler do
   @doc """
   Returns what every bundle depends on besides the modules it carries, apart from Hologram's own
   modules (see `build_bundle_inputs/2`): the client stack traces setting (bundles built with it on
-  register module metadata and app versions), the mtime and size of each of Hologram's JavaScript
-  sources under the `:js_dir` opt (esbuild copies them into every bundle) and the digest of
-  `package.json` in the `:assets_dir` opt (which pins esbuild).
+  register module metadata and app versions), the version of esbuild, and the mtime and size of each
+  of Hologram's JavaScript sources under the `:js_dir` opt (esbuild copies them into every bundle).
 
   The JavaScript sources are compared by mtime and size rather than by content: they belong to a
   dependency, which changes with an upgrade or a fetch, never within a second of a compile.
   """
   @spec build_bundle_inputs(T.opts()) :: %{
           client_stacktraces?: boolean,
-          js_sources: [{String.t(), integer, non_neg_integer}],
-          package_json_digest: binary
+          esbuild_version: String.t(),
+          js_sources: [{String.t(), integer, non_neg_integer}]
         }
   def build_bundle_inputs(opts) do
     %{
       client_stacktraces?: Hologram.client_stacktraces?(),
-      js_sources: list_js_sources(opts[:js_dir]),
-      package_json_digest: get_package_json_digest(opts[:assets_dir])
+      esbuild_version: Esbuild.version(),
+      js_sources: list_js_sources(opts[:js_dir])
     }
   end
 
@@ -380,9 +378,9 @@ defmodule Hologram.Compiler do
   """
   @spec build_bundle_inputs(PLT.t(), T.opts()) :: %{
           client_stacktraces?: boolean,
+          esbuild_version: String.t(),
           hologram_modules: [{module, integer}],
-          js_sources: [{String.t(), integer, non_neg_integer}],
-          package_json_digest: binary
+          js_sources: [{String.t(), integer, non_neg_integer}]
         }
   def build_bundle_inputs(module_info_plt, opts) do
     opts
@@ -1357,7 +1355,7 @@ defmodule Hologram.Compiler do
   longer than bundling such a file. A page is the opposite case: bundling it is the work, and one
   process for all the pages would hold every output and source map in memory at once. The chunks
   are split into as few groups as the command line allows, at most 8191 characters each, which is
-  the limit of Windows' `cmd.exe`.
+  well under the limit of Windows.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/bundle_2/README.md
   """
@@ -1412,10 +1410,10 @@ defmodule Hologram.Compiler do
   is `"chunk"`: a chunk is downloaded only once a struct of one of its types is on the client, and
   an app has chunks for types it never sends there.
 
-  The returned `js_inputs` are the files esbuild read for the bundle besides the entry file,
-  Hologram's own sources under the `:js_dir` opt and the packages under the `:node_modules_path`
-  opt, with their fingerprints (see `fingerprint_js_inputs/2`), taken against the time esbuild
-  started: a bundle inlines them, and a kept bundle whose files moved must be built again.
+  The returned `js_inputs` are the files esbuild read for the bundle besides the entry file and
+  Hologram's own sources under the `:js_dir` opt, with their fingerprints (see
+  `fingerprint_js_inputs/2`), taken against the time esbuild started: a bundle inlines them, and a
+  kept bundle whose files moved must be built again.
   """
   @spec bundle(module | String.t() | nil, T.file_path(), String.t(), T.opts()) :: map
   def bundle(entry_name, entry_file_path, bundle_name, opts) do
@@ -1875,26 +1873,6 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Returns the path esbuild is started with for the given `node_modules` dir: the esbuild binary of
-  the platform package npm installed, `@esbuild/win32-*/esbuild.exe`, when there is exactly one,
-  else the launcher `.bin/esbuild`. On Windows the launcher is a script that starts Node to start
-  the binary, which costs about 50 ms per start. On the other platforms the launcher is the binary
-  itself: esbuild's installer puts it there.
-  """
-  @spec esbuild_bin_path(T.file_path()) :: T.file_path()
-  def esbuild_bin_path(node_modules_path) do
-    binary_paths =
-      [node_modules_path, "@esbuild", "win32-*", "esbuild.exe"]
-      |> Path.join()
-      |> Path.wildcard()
-
-    case binary_paths do
-      [binary_path] -> binary_path
-      _none_or_several -> Path.join([node_modules_path, ".bin", "esbuild"])
-    end
-  end
-
-  @doc """
   Returns the fingerprint of each given file, keyed by its path: `{:digest, digest}` of the content
   for a file outside any `node_modules` dir (the app's own JavaScript, which the dev saves,
   sometimes within the second of a compile), `{:stat, mtime, size}` for a file under one (packages
@@ -2221,50 +2199,6 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Installs JavaScript deps which are specified in package.json located in assets_dir, and records
-  the package.json digest in the node_modules dir the install fills (see `maybe_install_js_deps/1`).
-  Creates package-lock.json when there is none, and never rewrites an existing one.
-  """
-  @spec install_js_deps(T.file_path()) :: :ok
-  # sobelow_skip ["CI.System"]
-  def install_js_deps(assets_dir) do
-    package_json_digest_path = package_json_digest_path(assets_dir)
-
-    # Gone before npm runs, so that an install that fails leaves no record of a finished one, which
-    # every build env would then trust.
-    File.rm(package_json_digest_path)
-
-    # Run from the project root, not from inside assets_dir, so version managers like
-    # asdf/mise resolve the Node.js version from the consuming project's config rather
-    # than any .tool-versions inside a git-checked-out dependency. npm still installs
-    # into assets_dir via --prefix.
-    opts = [into: IO.stream(:stdio, :line)]
-
-    # npm installs from an existing lockfile without writing it back: for a path dependency the
-    # assets dir is the developer's own checkout, and an npm other than the one that generated the
-    # lockfile would write it differently.
-    package_lock_json_path = Path.join(assets_dir, "package-lock.json")
-
-    npm_args =
-      if File.exists?(package_lock_json_path) do
-        ["install", "--no-save", "--prefix", assets_dir]
-      else
-        ["install", "--prefix", assets_dir]
-      end
-
-    {_result, exit_status} = SystemUtils.cmd_cross_platform("npm", npm_args, opts)
-
-    if exit_status != 0 do
-      raise RuntimeError, message: "npm install command failed"
-    end
-
-    package_json_digest = get_package_json_digest(assets_dir)
-
-    # npm creates no node_modules dir for a package.json with no deps.
-    FileUtils.write_p!(package_json_digest_path, package_json_digest)
-  end
-
-  @doc """
   Whether a bundle's recorded inputs (see `bundle/4`) no longer match the files: any recorded file
   whose fingerprint differs from its fingerprint now in `js_fingerprints` (see
   `fingerprint_js_inputs/2`), or that `js_fingerprints` does not hold. Each bundle is compared on
@@ -2455,9 +2389,10 @@ defmodule Hologram.Compiler do
   @doc """
   Lists, for each given page, the pages among the modules it reaches, itself excluded. A link or a
   path helper in a template is a call with the page module as an argument, which reaches the page's
-  module vertex and through it `__params__/0` and `__route__/0` only, so the modules of a page's
-  reachable MFAs, given as the `MapSet` a page state keeps, name exactly the pages it links to, one
-  hop away. A page whose modules are not given, one no compile has built, links to no page.
+  module vertex and through it `__params__/0` and `__route__/0` only (an error page has no
+  `__route__/0`), so the modules of a page's reachable MFAs, given as the `MapSet` a page state keeps,
+  name exactly the pages it links to, one hop away. A page whose modules are not given, one no compile
+  has built, links to no page.
   """
   @spec list_page_links([{module, MapSet.t(module)}], [module]) :: %{module => MapSet.t(module)}
   def list_page_links(modules_by_page, page_modules) do
@@ -2570,30 +2505,6 @@ defmodule Hologram.Compiler do
       MapSet.member?(changed_modules, module) or
         not MapSet.disjoint?(template_modules[module], changed_modules)
     end)
-  end
-
-  @doc """
-  Installs JavaScript deps if package.json has changed or if the deps haven't been installed yet.
-  The record of the last install is kept in the node_modules dir it filled, like the deps, so every
-  build env reads the one record of the deps they share, and removing node_modules removes it too.
-
-  Benchmarks: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/maybe_install_js_deps_1/README.md
-  """
-  @spec maybe_install_js_deps(T.file_path()) :: :ok | nil
-  def maybe_install_js_deps(assets_dir) do
-    package_json_digest_path = package_json_digest_path(assets_dir)
-    package_json_lock_path = Path.join(assets_dir, "package-lock.json")
-
-    if !File.exists?(package_json_digest_path) or !File.exists?(package_json_lock_path) do
-      install_js_deps(assets_dir)
-    else
-      old_package_json_digest = File.read!(package_json_digest_path)
-      new_package_json_digest = get_package_json_digest(assets_dir)
-
-      if new_package_json_digest != old_package_json_digest do
-        install_js_deps(assets_dir)
-      end
-    end
   end
 
   @doc """
@@ -3335,19 +3246,28 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Raises a compilation error if any page module lacks a specified route or layout, or has a route that
-  is not a string. The route and the layout come from the pages' entries in the given module info PLT;
-  a page is asked only for what its entry does not hold (a route built at runtime, say).
+  Raises a compilation error if any page module lacks a specified route or layout, has a route that is
+  not a string, or names a status another error page names. An error page has no route to check. The
+  route, the layout and the statuses come from the pages' entries in the given module info PLT. A page
+  is asked only for what its entry does not hold (a route built at runtime, say).
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/validate_page_modules_2/README.md
   """
   @spec validate_page_modules(list(module), PLT.t()) :: :ok
   def validate_page_modules(page_modules, module_info_plt) do
-    Enum.each(page_modules, fn page_module ->
+    page_modules
+    |> Enum.map(fn page_module ->
       info = PLT.get!(module_info_plt, page_module)
-      validate_page_route(page_module, info.route)
+      error_statuses = page_error_statuses(page_module, info)
+
+      # An error page has no route.
+      if !error_statuses, do: validate_page_route(page_module, info.route)
+
       validate_page_layout(page_module, info.layout_module)
+
+      {page_module, error_statuses}
     end)
+    |> validate_error_statuses()
   end
 
   @doc """
@@ -3886,7 +3806,7 @@ defmodule Hologram.Compiler do
 
   # The length of the command line esbuild is started with for the given chunk entries (see
   # bundle_chunks/2), counted generously: each argument with a space and the quotes Windows can put
-  # around it, and the `cmd /c` the launcher is run through there.
+  # around it.
   defp chunks_command_length([{first_entry_name, _entry_file_path} | _rest] = entries, opts) do
     output_dir = chunks_output_dir(first_entry_name, opts)
 
@@ -3895,7 +3815,7 @@ defmodule Hologram.Compiler do
       |> chunk_entry_args()
       |> esbuild_args(output_dir)
 
-    ["cmd", "/c", opts[:esbuild_bin_path] | args]
+    [opts[:esbuild_bin_path] | args]
     |> Enum.map(&(String.length(&1) + 3))
     |> Enum.sum()
   end
@@ -4399,13 +4319,6 @@ defmodule Hologram.Compiler do
     end
   end
 
-  defp get_package_json_digest(assets_dir) do
-    assets_dir
-    |> Path.join("package.json")
-    |> File.read!()
-    |> CryptographicUtils.digest(:sha256, :binary)
-  end
-
   # Splits the given chunk entries into the groups that one esbuild process each bundles (see
   # bundle_chunks/2): as few as the bound of the command line allows (see
   # @max_chunks_command_length), in the given order. An entry too long for the bound alone is a
@@ -4763,23 +4676,13 @@ defmodule Hologram.Compiler do
 
   # The files esbuild read for a bundle, given as its metafile lists them relative to the working
   # dir, with their fingerprints taken against the time esbuild started (see fingerprint_js_inputs/2).
-  # The entry file (under the tmp dir), Hologram's own sources (under the js dir) and the packages
-  # they use are left out: the bundle inputs cover those for every bundle at once (see
-  # build_bundle_inputs/2). esbuild resolves a package from the importing file's dir upwards, so
-  # Hologram's sources take theirs from the node_modules next to the js dir; the node_modules path
-  # opt names the same dir in an app, and is left out too.
+  # The entry file (under the tmp dir) and Hologram's own sources (under the js dir) are left out: the
+  # bundle inputs cover those sources for every bundle at once (see build_bundle_inputs/2).
   defp list_bundle_js_inputs(input_paths, started_at, opts) do
     cwd = File.cwd!()
 
-    hologram_node_modules_dir =
-      if opts[:js_dir] do
-        opts[:js_dir]
-        |> Path.dirname()
-        |> Path.join("node_modules")
-      end
-
     left_out_dirs =
-      [opts[:tmp_dir], opts[:js_dir], hologram_node_modules_dir, opts[:node_modules_path]]
+      [opts[:tmp_dir], opts[:js_dir]]
       |> Enum.reject(&is_nil/1)
       |> Enum.map(&Path.expand/1)
 
@@ -5117,11 +5020,13 @@ defmodule Hologram.Compiler do
   # dump_module_info_plt/2).
   defp module_info_dump_token_path(dump_path), do: dump_path <> ".token"
 
-  # The record of the last JS deps install, in the node_modules dir it filled. npm leaves files it
-  # doesn't know there alone, on a reinstall and on an install after package.json changed.
-  defp package_json_digest_path(assets_dir) do
-    Path.join([assets_dir, "node_modules", ".package_json_digest.bin"])
+  # The statuses of an error page, nil for a page with a route. A page whose entry holds neither has
+  # a route built at runtime, or its beam has no literals to read, so the page is asked.
+  defp page_error_statuses(page_module, %{error_statuses: nil, route: nil}) do
+    if Reflection.error_page?(page_module), do: page_module.__error_statuses__()
   end
+
+  defp page_error_statuses(_page_module, %{error_statuses: error_statuses}), do: error_statuses
 
   defp parts_text(0), do: "no parts"
 
@@ -7055,16 +6960,13 @@ defmodule Hologram.Compiler do
   defp run_esbuild!(entry_args, output_dir, subject, opts) do
     # Both the workspace root's and the OTP app's assets/node_modules go on
     # NODE_PATH (identical in single-app projects, hence deduplicated).
-    # Non-existent dirs are silently ignored by Node.
-    workspace_and_otp_app_node_modules_paths =
+    # Non-existent dirs are silently ignored by esbuild.
+    node_path =
       [Reflection.root_dir(), Reflection.otp_app_dir()]
       |> Enum.uniq()
-      |> Enum.map(&Path.join([&1, "assets", "node_modules"]))
-
-    node_path =
-      Enum.join(
-        [opts[:node_modules_path] | workspace_and_otp_app_node_modules_paths],
-        PathUtils.env_path_separator()
+      |> Enum.map_join(
+        PathUtils.env_path_separator(),
+        &Path.join([&1, "assets", "node_modules"])
       )
 
     esbuild_opts = [
@@ -7249,6 +7151,34 @@ defmodule Hologram.Compiler do
             "the ref #{inspect(name)}, #{ref_place(occurrence)}, would name an element " <>
               "#{ref_loop_text(occurrence.loop)} - #{atom_ref_advice(name)}"
     end
+  end
+
+  # The first status named twice, codes before :any, so the message doesn't depend on the order the
+  # pages are given in.
+  defp validate_error_statuses(error_statuses_by_page) do
+    named_statuses =
+      for {page_module, error_statuses} <- Enum.sort(error_statuses_by_page),
+          status <- List.wrap(error_statuses) do
+        {status, page_module}
+      end
+
+    named_statuses
+    |> Enum.group_by(
+      fn {status, _page_module} -> status end,
+      fn {_status, page_module} -> page_module end
+    )
+    |> Enum.sort()
+    |> Enum.each(fn
+      {_status, [_page_module]} ->
+        :ok
+
+      {status, duplicates} ->
+        module_names = Enum.map_join(duplicates, " and ", &"'#{Reflection.module_name(&1)}'")
+
+        raise Hologram.CompileError,
+          message:
+            "error pages #{module_names} name the same status: #{inspect(status)} (leave it in only one of them to fix it)"
+    end)
   end
 
   defp validate_module_prop_usages(module, ir) do

@@ -154,6 +154,20 @@ export default class Utils {
     });
   }
 
+  // Keeps the first of the items the comparator considers equal. The comparator can be
+  // any equivalence, so each item is compared with every item kept so far.
+  static uniqWith(items, comparator) {
+    const result = [];
+
+    for (const item of items) {
+      if (!result.some((keptItem) => comparator(item, keptItem))) {
+        result.push(item);
+      }
+    }
+
+    return result;
+  }
+
   // Each call's UUID sorts after the one before it, even within a millisecond: the 12 bits after
   // the version hold a counter that starts at a random value below 2048 each new millisecond and
   // counts up within it, and once it runs out the timestamp moves on to the next millisecond

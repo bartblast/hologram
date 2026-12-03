@@ -200,11 +200,11 @@ export default class Client {
 
   // Asks the server to describe a page rather than render it, for a client that renders it itself.
   //
-  // The answer is a page only when it says so: a page's middleware can answer the request instead,
-  // with any status it likes including a plain 200, so the marker header rather than the status is
-  // what tells the two apart. Anything that is not a page goes to onNotPage, for the caller to hand
-  // to the browser - which is also where an opaque redirect lands, redirects being left to the
-  // browser rather than followed here.
+  // The answer is a page only when it says so: a page's middleware or init/3 can answer the request
+  // instead, with any status it likes including a plain 200, so the marker header rather than the
+  // status is what tells the two apart. Anything that is not a page goes to onNotPage, for the
+  // caller to hand to the browser - which is also where an opaque redirect lands, redirects being
+  // left to the browser rather than followed here.
   static async fetchPage(toParam, onSuccess, onNotPage) {
     let pageModule, queryString;
 
@@ -227,8 +227,8 @@ export default class Client {
         redirect: "manual",
       });
 
-      // Read whatever the answer is: a page's middleware can log the user in or out and answer
-      // with something other than a page.
+      // Read whatever the answer is: a page's middleware or init/3 can log the user in or out and
+      // answer with something other than a page.
       const {period: identityPeriod} = $.observeIdentity(response);
 
       // Awaited so that whatever the callback goes on to do is part of this promise. A redirect
@@ -243,7 +243,7 @@ export default class Client {
         payload.identityPeriod = identityPeriod;
 
         // A redirect doesn't name the page it answers for, and a stale one is asked for again.
-        payload.requestedPage = toParam;
+        payload.fetchedPage = toParam;
 
         await onSuccess(payload);
       } else {

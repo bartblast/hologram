@@ -17,6 +17,7 @@ defmodule Hologram.Server do
             ip: nil,
             method: nil,
             next_action: nil,
+            params: %{},
             path: nil,
             port: nil,
             query: %{},
@@ -46,6 +47,7 @@ defmodule Hologram.Server do
           ip: String.t() | nil,
           method: atom() | nil,
           next_action: Action.t() | nil,
+          params: %{atom => any},
           path: String.t() | nil,
           port: :inet.port_number() | nil,
           query: %{String.t() => String.t()},
@@ -555,6 +557,8 @@ defmodule Hologram.Server do
 
   @doc """
   Sets a temporary (302) redirect to the given target, marking the response as terminal.
+  Both middleware and a page's `init/3` can end the request this way. A component's or layout's
+  `init/3` and a command can't: a redirect set there raises.
 
   The target is either a URL string, used as-is, or a page module, resolved to its path.
   For a page with params, use `put_redirect/3`. For a different status code, follow with
@@ -584,7 +588,8 @@ defmodule Hologram.Server do
 
   @doc """
   Sets a temporary (302) redirect to the given page module with params, marking the
-  response as terminal.
+  response as terminal. Both middleware and a page's `init/3` can end the request this way.
+  A component's or layout's `init/3` and a command can't: a redirect set there raises.
 
   For a different status code, follow with `put_status/2`.
 
@@ -609,8 +614,9 @@ defmodule Hologram.Server do
   Sets a custom response body to be sent to the client.
 
   The body is iodata (a binary or an iolist). Combine with `put_status/2` to build a
-  custom response (the status is what marks the response as terminal and skips the
-  handler).
+  custom response (the status is what marks the response as terminal). Both middleware
+  and a page's `init/3` can end the request this way. With an error status, the body, an
+  empty one included, is sent instead of the app's error page.
 
   ## Parameters
 
@@ -637,7 +643,9 @@ defmodule Hologram.Server do
   body is Hologram's, and `content-security-policy`, since a page's policy is set under
   the `:content_security_policy` config. Setting either raises when Hologram writes the
   response, a page, a navigation's page data or a command reply, and both are free on a
-  response that middleware ends with `put_status/2`.
+  response that middleware or a page's `init/3` ends with `put_status/2`. When an error page
+  is shown in place of that response, both are dropped, with the other headers the Error Pages
+  docs list as describing the body it meant to send. The rest, like `content-language`, go out.
 
   ## Parameters
 
@@ -729,7 +737,18 @@ defmodule Hologram.Server do
   end
 
   @doc """
-  Sets the response status, marking the response as terminal so the handler is skipped.
+  Sets the response status, marking the response as terminal.
+
+  Both middleware and a page's `init/3` can end the request this way. A status set by
+  middleware skips the rest of the middleware and the handler. A status set by a page's
+  `init/3` skips the render: neither the page's template nor its layout runs.
+
+  When a page request ends with an error status (`400..599`) and no response body, the app's
+  error page for that status is shown, if there is one (see `Hologram.ErrorPage`). The response
+  keeps the status.
+
+  A component's or layout's `init/3` and a command can't end the request: a status set there
+  raises.
 
   Accepts an integer status code in the `100..599` range (e.g. `403`) or an atom
   alias (e.g. `:forbidden`), which is resolved to its numeric code. Raises for an

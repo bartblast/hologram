@@ -1,30 +1,15 @@
-# credo:disable-for-this-file Credo.Check.Readability.Specs
 defmodule Hologram.Test.Fixtures.Controller.Module52 do
-  use Hologram.Page
+  use Hologram.Component
 
-  alias Hologram.Test.Fixtures.Entity.Module15
-  alias Hologram.Test.Fixtures.LayoutWithRuntime
+  state :server_params, :map
 
-  route "/hologram-test-fixtures-controller-module52"
-
-  layout LayoutWithRuntime
-
-  state :row, :any
-
-  @impl Page
-  def init(_params, component, server) do
-    row = %Module15{
-      id: "test-id-52",
-      label: "Report",
-      secret_note: "note_secret_v7",
-      token: "tok_P4qW"
-    }
-
-    {put_state(component, :row, row), server}
+  @impl Component
+  def init(_props, component, server) do
+    put_state(component, server_params: server.params)
   end
 
-  @impl Page
+  @impl Component
   def template do
-    ~HOLO"Module52"
+    ~HOLO"component = {inspect(@server_params)}"
   end
 end

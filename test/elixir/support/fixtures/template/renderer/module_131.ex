@@ -1,17 +1,17 @@
-# credo:disable-for-this-file Credo.Check.Readability.Specs
 defmodule Hologram.Test.Fixtures.Template.Renderer.Module131 do
-  use Hologram.Page
+  use Hologram.Component
 
-  alias Hologram.Test.Fixtures.Template.Renderer.Module138
+  alias Hologram.Test.Fixtures.Template.Renderer.Module130
 
-  route "/hologram-test-fixtures-template-renderer-module131"
+  @impl Component
+  def init(_props, component, server) do
+    {component, server}
+  end
 
-  layout Hologram.Test.Fixtures.LayoutFixture
-
-  @impl Page
+  @impl Component
   def template do
     ~HOLO"""
-    <Module138 />
+    <Module130 cid="nested_component" />
     """
   end
 end

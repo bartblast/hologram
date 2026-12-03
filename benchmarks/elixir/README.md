@@ -338,19 +338,6 @@ list_reach_by_page/2         25.76       38.81 ms     ±6.52%       39.21 ms    
 ```
 
 
-### ✅ compiler » maybe_install_js_deps_1
-
-```
-Name                 ips        average  deviation         median         99th %
-no install        6.66 K      0.00015 s    ±63.81%      0.00014 s      0.00022 s
-do install     0.00014 K         7.21 s     ±3.19%         7.21 s         7.38 s
-
-Comparison: 
-no install        6.66 K
-do install     0.00014 K - 48050.93x slower +7.21 s
-```
-
-
 ### ✅ compiler » maybe_load_module_info_plt_1
 
 ```

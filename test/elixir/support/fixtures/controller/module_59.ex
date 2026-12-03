@@ -1,22 +1,19 @@
-# credo:disable-for-this-file Credo.Check.Readability.Specs
 defmodule Hologram.Test.Fixtures.Controller.Module59 do
-  use Hologram.Component
+  use Hologram.Page
 
-  @impl Component
-  def command(:my_command_logging_in, %{user_id: user_id}, server) do
-    put_user_id(server, user_id)
-  end
+  route "/hologram-test-fixtures-controller-module59"
 
-  def command(:my_command_logging_out, _params, server) do
-    delete_user_id(server)
-  end
+  layout Hologram.Test.Fixtures.LayoutFixture
 
-  def command(:my_command_changing_nothing, _params, server) do
+  @impl Page
+  def init(_params, _component, server) do
     server
+    |> put_broadcast({:instance, server.instance_id}, :my_broadcast_action, text: "hi")
+    |> put_status(:forbidden)
   end
 
-  @impl Component
+  @impl Page
   def template do
-    ~HOLO""
+    ~HOLO"Module59"
   end
 end

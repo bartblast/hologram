@@ -7,6 +7,7 @@
     # derived field's body is hoisted into, and __derived__/0, which go into a component's module.
     Hologram.Component.Derived,
     Hologram.Entity,
+    Hologram.ErrorPage,
     Hologram.JS,
     Hologram.Layout,
     Hologram.Middleware,

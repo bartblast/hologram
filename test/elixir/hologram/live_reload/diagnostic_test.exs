@@ -89,6 +89,77 @@ defmodule Hologram.LiveReload.DiagnosticTest do
     end
   end
 
+  describe "exception_to_lines/3" do
+    setup do
+      stacktrace = [
+        {Hologram.Compiler, :validate_module_prop_usages, 2,
+         [file: ~c"lib/hologram/compiler.ex", line: 2991]}
+      ]
+
+      frame_line = [
+        %{tone: :chrome, text: "    (hologram #{Application.spec(:hologram, :vsn)}) "},
+        %{tone: :meta, text: "lib/hologram/compiler.ex:2991: "},
+        %{tone: :body, text: "Hologram.Compiler.validate_module_prop_usages/2"}
+      ]
+
+      [frame_line: frame_line, stacktrace: stacktrace]
+    end
+
+    test "reads a raised exception", %{frame_line: frame_line, stacktrace: stacktrace} do
+      assert exception_to_lines(:error, %CompileError{message: "boom"}, stacktrace) == [
+               [%{tone: :banner, text: "** (Hologram.CompileError) boom"}],
+               frame_line
+             ]
+    end
+
+    test "reads an Erlang error as the exception Elixir has for it", %{
+      frame_line: frame_line,
+      stacktrace: stacktrace
+    } do
+      assert exception_to_lines(:error, {:badmatch, 1}, stacktrace) == [
+               [%{tone: :banner, text: Exception.format_banner(:error, %MatchError{term: 1})}],
+               frame_line
+             ]
+    end
+
+    test "reads a throw", %{frame_line: frame_line, stacktrace: stacktrace} do
+      assert exception_to_lines(:throw, :my_value, stacktrace) == [
+               [%{tone: :banner, text: "** (throw) :my_value"}],
+               frame_line
+             ]
+    end
+
+    test "reads an exit", %{frame_line: frame_line, stacktrace: stacktrace} do
+      assert exception_to_lines(:exit, :my_reason, stacktrace) == [
+               [%{tone: :banner, text: "** (exit) :my_reason"}],
+               frame_line
+             ]
+    end
+
+    test "removes the escape sequences a message is colored with" do
+      exception = %CompileError{message: "\e[31merror:\e[0m boom"}
+
+      assert exception_to_lines(:error, exception, []) == [
+               [%{tone: :banner, text: "** (Hologram.CompileError) error: boom"}]
+             ]
+    end
+
+    test "replaces the bytes of a message that aren't valid UTF-8" do
+      assert exception_to_lines(:error, %CompileError{message: "a\xFFb"}, []) == [
+               [%{tone: :banner, text: "** (Hologram.CompileError) a�b"}]
+             ]
+    end
+
+    test "replaces the bytes of a stack frame that aren't valid UTF-8" do
+      stacktrace = [{Hologram.Compiler, :build, 2, [file: "lib/a\xFFb.ex", line: 3]}]
+
+      assert [_banner_line, [_app_segment, location_segment, _running_segment]] =
+               exception_to_lines(:error, %CompileError{message: "boom"}, stacktrace)
+
+      assert location_segment == %{tone: :meta, text: "lib/a�b.ex:3: "}
+    end
+  end
+
   describe "to_lines/1" do
     test "reads a compilation error banner in the banner tone" do
       assert to_lines("** (CompileError) lib/my_app.ex: cannot compile module MyApp") == [

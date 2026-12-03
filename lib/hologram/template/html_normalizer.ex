@@ -106,10 +106,11 @@ defmodule Hologram.Template.HTMLNormalizer do
   def children_context(tag_name, _attrs, :math) when tag_name in @mathml_text_integration_points,
     do: :mathml_text
 
+  # The parser reads attribute names without regard to case, and takes the first of two with one name.
   def children_context("annotation-xml", attrs, :math) do
     encoding =
       attrs
-      |> Enum.find_value("", fn {name, value} -> name == "encoding" && value end)
+      |> Enum.find_value("", fn {name, value} -> String.downcase(name) == "encoding" && value end)
       |> String.downcase()
 
     if encoding in ["text/html", "application/xhtml+xml"], do: :html, else: :annotation_xml

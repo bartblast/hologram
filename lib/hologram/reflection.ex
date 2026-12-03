@@ -26,6 +26,7 @@ defmodule Hologram.Reflection do
     :source_path,
     :layout_module,
     :route,
+    :error_statuses,
     :protocol_functions,
     :implementation_for,
     :implemented_protocol,
@@ -60,8 +61,6 @@ defmodule Hologram.Reflection do
   @data_model_inputs_dump_file_name "data_model_inputs.bin"
 
   @ignored_modules [Kernel.SpecialForms]
-
-  @js_deps_install_lock_file_name "hologram_js_deps_install.lock"
 
   @module_info_plt_dump_file_name "module_info.plt"
 
@@ -104,17 +103,18 @@ defmodule Hologram.Reflection do
   performs after loading the module, read from the file instead. The source path is the `:source` of
   the BEAM's compile info, the value `module.module_info(:compile)[:source]` returns once the module is
   loaded, as a string (nil when the compile info has none).
-  A page's layout module and route, a protocol's functions, and the target and protocol of a protocol
-  implementation are read from the debug info, where `__layout_module__/0`, `__route__/0`,
-  `__protocol__(:functions)`, `__impl__(:for)` and `__impl__(:protocol)` return them as literals. They
-  are nil for every other kind of module, and nil when the function is missing or returns something
-  that is not a literal.
+  A page's layout module and route, an error page's statuses, a protocol's functions, and the target
+  and protocol of a protocol implementation are read from the debug info, where `__layout_module__/0`,
+  `__route__/0`, `__error_statuses__/0`, `__protocol__(:functions)`, `__impl__(:for)` and
+  `__impl__(:protocol)` return them as literals. They are nil for every other kind of module, and nil
+  when the function is missing or returns something that is not a literal. An error page has no route.
   `broadcast_caller?` says whether the module calls one of the broadcast functions (see
   `broadcast_mfas/0`), read from the BEAM's import table, which lists every remote function it calls.
   `query_shapes` holds the shapes of the queries the module writes on an entity type, which the query
   stages record into a persisted attribute (see `Hologram.Query.Shape`).
   The route is recorded as written: a route built at runtime (with interpolation, say) is nil here, and
-  `Hologram.Compiler.validate_page_modules/2` checks that every page has a route and that it is a string.
+  `Hologram.Compiler.validate_page_modules/2` checks that every page other than an error page has a route
+  and that it is a string.
   Returns nil when the BEAM is not an Elixir module (no `__info__/1` in its export table, as for an Erlang
   source named `Elixir.Something.erl`). Accepts the BEAM file path or the BEAM binary; with a binary, mtime
   and size are nil.
@@ -143,6 +143,7 @@ defmodule Hologram.Reflection do
         source_path: "/path/to/lib/my_page.ex",
         layout_module: MyLayout,
         route: "/my-page",
+        error_statuses: nil,
         protocol_functions: nil,
         implementation_for: nil,
         implemented_protocol: nil,
@@ -179,6 +180,7 @@ defmodule Hologram.Reflection do
             source_path: String.t() | nil,
             layout_module: module | nil,
             route: term,
+            error_statuses: list(pos_integer) | :any | nil,
             protocol_functions: list({atom, arity}) | nil,
             implementation_for: module | nil,
             implemented_protocol: module | nil,
@@ -238,6 +240,7 @@ defmodule Hologram.Reflection do
         source_path: compile_info_source(compile_info),
         layout_module: literal_return(definitions, :__layout_module__, []),
         route: literal_return(definitions, :__route__, []),
+        error_statuses: literal_return(definitions, :__error_statuses__, []),
         protocol_functions: literal_return(definitions, :__protocol__, [:functions]),
         implementation_for: literal_return(definitions, :__impl__, [:for]),
         implemented_protocol: literal_return(definitions, :__impl__, [:protocol]),
@@ -515,6 +518,34 @@ defmodule Hologram.Reflection do
   def erlang_module?(term, ir_plt), do: not PLT.member?(ir_plt, term) and erlang_module?(term)
 
   @doc """
+  Returns true if the given term is an error page module (a module that has a "use Hologram.ErrorPage" directive).
+  Otherwise false is returned.
+
+  ## Examples
+
+      iex> error_page?(MyErrorPage)
+      true
+
+      iex> error_page?(MyPage)
+      false
+  """
+  @spec error_page?(term) :: boolean
+  def error_page?(term) do
+    elixir_module?(term) && has_function?(term, :__error_statuses__, 0)
+  end
+
+  @doc """
+  Returns the path of the dir the compiler installs the esbuild binary in. Each build env has one of
+  its own. It sits beside the build dir and not in it, because `mix release` copies the build dir.
+  """
+  @spec esbuild_dir() :: String.t()
+  def esbuild_dir do
+    build_dir()
+    |> Path.dirname()
+    |> Path.join("esbuild")
+  end
+
+  @doc """
   Returns true if the given term is an exception module, or false otherwise.
   """
   @spec exception?(any) :: boolean
@@ -575,12 +606,6 @@ defmodule Hologram.Reflection do
   def hologram_dep_dir do
     fallback_dir = Path.join(Mix.Project.deps_path(), "hologram")
     Map.get(Mix.Project.deps_paths(), :hologram, fallback_dir)
-  end
-
-  @doc "Returns the file name of the lock the compiler holds while it installs Hologram's JS deps."
-  @spec js_deps_install_lock_file_name :: String.t()
-  def js_deps_install_lock_file_name do
-    @js_deps_install_lock_file_name
   end
 
   @doc """
@@ -1068,7 +1093,7 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
-  Returns true if the given term is a page module (a module that has a "use Hologram.Page" directive)
+  Returns true if the given term is a page module (a module that has a "use Hologram.Page" or "use Hologram.ErrorPage" directive)
   Otherwise false is returned.
 
   ## Examples

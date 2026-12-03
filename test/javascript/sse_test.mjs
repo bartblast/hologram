@@ -3086,11 +3086,16 @@ describe("Sse", () => {
   });
 
   describe("reload event", () => {
-    it("hands the parsed pages and the page shown to live reload", async () => {
+    it("hands the parsed pages, the page shown and the requested page to live reload", async () => {
       stubHandshakeResponse();
 
       const pageModule = Type.atom("Elixir.MyApp.Page1");
       sinon.stub(Hologram, "pageModule").returns(pageModule);
+
+      const requestedPageModule = Type.atom("Elixir.MyApp.Page2");
+
+      sinon.stub(Hologram, "requestedPageModule").returns(requestedPageModule);
+
       const handleReloadStub = sinon.stub(LiveReload, "handleReload");
 
       await Sse.connect();
@@ -3101,6 +3106,7 @@ describe("Sse", () => {
         handleReloadStub,
         ["Elixir.MyApp.Page1"],
         pageModule,
+        requestedPageModule,
       );
     });
 

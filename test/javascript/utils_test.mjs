@@ -452,4 +452,46 @@ describe("Utils", () => {
       });
     });
   });
+
+  describe("uniqWith()", () => {
+    const haveEqualIds = (item1, item2) => item1.id === item2.id;
+
+    it("empty array", () => {
+      const result = Utils.uniqWith([], haveEqualIds);
+      assert.deepStrictEqual(result, []);
+    });
+
+    it("no duplicates", () => {
+      const items = [{id: 2}, {id: 1}, {id: 3}];
+      const result = Utils.uniqWith(items, haveEqualIds);
+
+      assert.deepStrictEqual(result, [{id: 2}, {id: 1}, {id: 3}]);
+    });
+
+    it("keeps the first of equal items and the order", () => {
+      const items = [
+        {id: 2, name: "a"},
+        {id: 1, name: "b"},
+        {id: 2, name: "c"},
+        {id: 3, name: "d"},
+        {id: 1, name: "e"},
+        {id: 2, name: "f"},
+      ];
+
+      const result = Utils.uniqWith(items, haveEqualIds);
+
+      assert.deepStrictEqual(result, [
+        {id: 2, name: "a"},
+        {id: 1, name: "b"},
+        {id: 3, name: "d"},
+      ]);
+    });
+
+    it("uses the comparator instead of identity", () => {
+      const item = {id: 1};
+      const result = Utils.uniqWith([item, item], () => false);
+
+      assert.deepStrictEqual(result, [item, item]);
+    });
+  });
 });

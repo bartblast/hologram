@@ -156,6 +156,17 @@ defmodule HologramFeatureTests.Helpers do
     session
   end
 
+  @doc """
+  Asserts that the `session` shows `error_page` in place of `requested_page`: blocks until the
+  current path is the requested page's and the Hologram client runtime has mounted the error page.
+  """
+  @spec assert_error_page(Wallaby.Session.t(), module, module, keyword) :: Wallaby.Session.t()
+  def assert_error_page(session, error_page, requested_page, params \\ []) do
+    path = RouterHelpers.page_path(requested_page, params)
+
+    wait_for_mounted_page(session, error_page, path)
+  end
+
   def assert_inline_script(session, css_selector, expected_value) do
     Browser.execute_script(
       session,
@@ -650,6 +661,32 @@ defmodule HologramFeatureTests.Helpers do
       true ->
         Process.sleep(50)
         await_script(session, script, start_time)
+    end
+  end
+
+  @doc """
+  Waits until the given script returns the expected result, and raises when it still returns
+  another one once Wallaby's retry time runs out.
+  """
+  def await_script_result(session, script, expected_result) do
+    result =
+      Browser.retry(fn ->
+        actual_result = script_result(session, script)
+
+        if actual_result == expected_result do
+          {:ok, actual_result}
+        else
+          {:error, actual_result}
+        end
+      end)
+
+    case result do
+      {:ok, _actual_result} ->
+        session
+
+      {:error, actual_result} ->
+        raise Wallaby.ExpectationNotMetError,
+              "Expected script result to be #{inspect(expected_result)}, but got #{inspect(actual_result)}"
     end
   end
 
@@ -2650,5 +2687,26 @@ defmodule HologramFeatureTests.Helpers do
       session,
       "return document.getElementById('#{element_id}')?.textContent ?? null;"
     )
+  end
+
+  defp wait_for_mounted_page(session, page_module, path, start_time \\ nil) do
+    start_time = start_time || current_time()
+
+    current_path = Browser.current_path(session)
+    mounted_page = script_result(session, @mounted_page_script)
+
+    cond do
+      current_path == path and mounted_page == inspect(page_module) ->
+        session
+
+      timed_out?(start_time) ->
+        raise Wallaby.ExpectationNotMetError,
+              "Timed out waiting for #{inspect(page_module)} mounted at #{path}, " <>
+                "mounted #{inspect(mounted_page)} at #{current_path}"
+
+      true ->
+        :timer.sleep(100)
+        wait_for_mounted_page(session, page_module, path, start_time)
+    end
   end
 end

@@ -34,6 +34,16 @@ defmodule Hologram.Template.HTMLNormalizerTest do
                :html
     end
 
+    test "annotation-xml element with an encoding attribute name in uppercase" do
+      assert children_context("annotation-xml", [{"ENCODING", "text/html"}], :math) == :html
+    end
+
+    test "annotation-xml element with two encodings" do
+      attrs = [{"Encoding", "x"}, {"encoding", "text/html"}]
+
+      assert children_context("annotation-xml", attrs, :math) == :annotation_xml
+    end
+
     test "annotation-xml element with another encoding" do
       assert children_context("annotation-xml", [{"encoding", "x"}], :math) == :annotation_xml
     end

@@ -25,6 +25,19 @@ defmodule Hologram.RouterTest do
   use_module_stub :page_digest_registry
   use_module_stub :page_module_resolver
 
+  # An error page is defined inline rather than in a file fixture, because a file fixture would be an
+  # error page of the app the compile.hologram Mix task tests compile.
+  defmodule ErrorPage1 do
+    use Hologram.ErrorPage
+
+    status 404
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def template, do: ~HOLO""
+  end
+
   @page_modules Reflection.list_pages()
 
   setup :set_mox_global
@@ -275,6 +288,18 @@ defmodule Hologram.RouterTest do
       assert response["type"] == "page"
       # The page renders its params, so the tree carrying the render shows them cast.
       assert Jason.encode!(response["tree"]) =~ "a = 123, b = #{inspect(param_atom)}"
+    end
+
+    test "answers a request for an error page with a bare 404" do
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram/page/Hologram.RouterTest.ErrorPage1?status=404", "")
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      assert conn.halted == true
+      assert conn.resp_body == ""
+      assert conn.status == 404
     end
   end
 

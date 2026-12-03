@@ -245,10 +245,16 @@ export default class Vdom {
           )
         : trustedHtmlParsingDocument.createElement("div");
 
-    const encoding = parent?.getAttribute?.("encoding");
+    // An element the client created keeps the case an attribute's name is written in, while the
+    // parser ignores it and takes the first of two attributes with one name.
+    if (context.localName === "annotation-xml") {
+      const encoding = Array.from(parent.attributes).find(
+        (attribute) => attribute.name.toLowerCase() === "encoding",
+      );
 
-    if (context.localName === "annotation-xml" && encoding !== null) {
-      context.setAttribute("encoding", encoding);
+      if (encoding !== undefined) {
+        context.setAttribute("encoding", encoding.value);
+      }
     }
 
     context.innerHTML = TrustedTypes.html(html);

@@ -1,23 +1,25 @@
-# credo:disable-for-this-file Credo.Check.Readability.Specs
 defmodule Hologram.Test.Fixtures.Controller.Module55 do
-  use Hologram.Component
+  use Hologram.Page
 
-  # Sets a user id the server refuses, which is what the tests check.
-  @dialyzer {:nowarn_function, authenticate: 2}
+  route "/hologram-test-fixtures-controller-module55"
 
-  middleware :authenticate
+  layout Hologram.Test.Fixtures.LayoutFixture
 
-  def authenticate(server, _opts) do
-    put_status(%{server | user_id: false}, :forbidden)
+  @impl Page
+  def init(_params, component, server) do
+    new_server =
+      server
+      |> put_response_header("content-security-policy", "default-src 'none'")
+      |> put_response_header("content-type", "text/csv")
+      |> put_response_body("denied,by,init")
+      |> put_subscription(:room_page)
+      |> put_status(:forbidden)
+
+    {component, new_server}
   end
 
-  @impl Component
-  def command(:my_command, _params, _server) do
-    raise "command must not run when middleware produces a terminal response"
-  end
-
-  @impl Component
+  @impl Page
   def template do
-    ~HOLO""
+    ~HOLO"Module55"
   end
 end
