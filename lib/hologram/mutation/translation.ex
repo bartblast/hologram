@@ -64,7 +64,8 @@ defmodule Hologram.Mutation.Translation do
   Returns the given batch, as the request decoded it, rewritten along the given steps, with what
   the answer needs to speak of it in the batch's own terms:
 
-  - `positions` - the index each rewritten write had in the batch as it arrived, in order
+  - `positions` - the index each rewritten write had in the batch as it arrived, in the order of the
+    rewritten writes, which isn't always the order they arrived in
   - `leads` - for a call whose leading write no current write can be, the index its first
     rewritten write has, mapped to the index the call started at in the batch as it arrived, which
     a refusal of the call is answered under
@@ -122,6 +123,18 @@ defmodule Hologram.Mutation.Translation do
 
   The row naming the other comes after it. When each names the other, one whose reference is optional
   is created without it, which an update right after the creates sets.
+
+  When a fill has a write name a row the batch creates only later, that create moves ahead of it, with
+  those of the rows it names itself, and theirs, and the role grants sent before it that name no row
+  still to be created. Every other write keeps its place. When creates await each other, one whose
+  reference is optional is made without it, which a later write of the batch sets, or else an update
+  added once both rows are there. When every such reference is required, the batch answers
+  `{:rejected, index, :unfillable}`.
+
+  A create a later write of the batch points at another row makes no target. It's created pointing at
+  that row when the row is there by then, and without the reference otherwise. One whose reference is
+  unique still makes its target, as the batch may first have to take the row from another one, and so
+  does one requiring a reference to a row the batch creates only later.
 
   A fill reads a row the batch makes or changes, the write's own included, as the whole batch leaves
   it, and one the batch deletes as gone. Any other row is read as it is at rest. A row at rest other
@@ -190,9 +203,10 @@ defmodule Hologram.Mutation.Translation do
           |> leave_out_withheld(steps)
           |> drop_partial_rows()
           |> leave_out_unheld()
-          |> order_made_rows()
+          |> put_refused()
+          |> order_writes(call_starts)
 
-        case refused(walked) do
+        case walked.refused do
           {index, reason} ->
             {:rejected, elem(call_starts, index), reason}
 
@@ -307,12 +321,14 @@ defmodule Hologram.Mutation.Translation do
     |> Enum.to_list()
   end
 
+  # A create whose reference is set by an update has its fields in both, at one index.
   defp filled_fields(walked) do
     for {%{"data" => %{} = data}, index} when is_integer(index) <- walked.writes,
         fields = filled_names(walked, index, data),
         fields != [],
-        into: %{},
-        do: {Integer.to_string(index), fields}
+        reduce: %{} do
+      acc -> Map.update(acc, Integer.to_string(index), fields, &Enum.sort(fields ++ &1))
+    end
   end
 
   defp filled_names(walked, index, data) do
@@ -327,21 +343,22 @@ defmodule Hologram.Mutation.Translation do
 
     for {%{"data" => %{} = data} = entry, index} when is_integer(index) <- walked.writes,
         is_map_key(walked.holds, index),
-        into: %{} do
-      linked = Map.get(links, index, MapSet.new())
+        reduce: %{} do
+      acc ->
+        linked = Map.get(links, index, MapSet.new())
 
-      held =
-        Map.new(data, fn {field, _value} ->
-          names =
-            walked
-            |> holds_of(index, type_label(entry), field)
-            |> MapSet.difference(linked)
-            |> Enum.sort()
+        held =
+          Map.new(data, fn {field, _value} ->
+            names =
+              walked
+              |> holds_of(index, type_label(entry), field)
+              |> MapSet.difference(linked)
+              |> Enum.sort()
 
-          {field, names}
-        end)
+            {field, names}
+          end)
 
-      {Integer.to_string(index), held}
+        Map.update(acc, Integer.to_string(index), held, &Map.merge(&1, held))
     end
   end
 
@@ -805,12 +822,15 @@ defmodule Hologram.Mutation.Translation do
 
   # The first write the batch is refused for. One a fill couldn't give a required field is judged
   # when the walk ends, as a later fill can give it the field, and so is one holding a value no cast
-  # took.
-  defp refused(walked) do
-    walked
-    |> first_unfillable()
-    |> first_refused(walked.refused)
-    |> first_refused(first_uncast(walked))
+  # took. The writes are still in the order they arrived in.
+  defp put_refused(walked) do
+    refused =
+      walked
+      |> first_unfillable()
+      |> first_refused(walked.refused)
+      |> first_refused(first_uncast(walked))
+
+    %{walked | refused: refused}
   end
 
   defp first_unfillable(walked) do
@@ -972,7 +992,7 @@ defmodule Hologram.Mutation.Translation do
   end
 
   # The creates of the given type are made the rows the create backfill makes, each right before the one
-  # it's made for, where a later step finds it like any other write (see `order_made_rows/1`).
+  # it's made for, where a later step finds it like any other write (see `order_writes/2`).
   defp make_rows(walked, label, created, context) do
     {writes, walked} =
       Enum.flat_map_reduce(walked.writes, walked, fn {entry, _key} = write, acc ->
@@ -988,19 +1008,21 @@ defmodule Hologram.Mutation.Translation do
     context = %{context | index: key, unreadable: unreadable(walked, write)}
     data = fill_data(entry, reference, context)
 
-    later = later_reference(entry, created, context)
+    if data == nil or unneeded_row?(entry, reference, context) do
+      {[write], walked}
+    else
+      case later_reference(entry, created, context) do
+        :none ->
+          make_row(write, walked, created, data, context)
 
-    cond do
-      data == nil or unneeded_row?(entry, reference, context) ->
-        {[write], walked}
+        :unset ->
+          {[write], walked}
 
-      later != nil ->
-        {filled, walked} = put_reference(write, walked, reference.field, data, later)
+        {:set, id} ->
+          {filled, walked} = put_reference(write, walked, reference.field, data, id)
 
-        {[filled], walked}
-
-      true ->
-        make_row(write, walked, created, data, context)
+          {[filled], walked}
+      end
     end
   end
 
@@ -1046,19 +1068,24 @@ defmodule Hologram.Mutation.Translation do
     put_value(write, walked, field, data, id)
   end
 
-  # The row a later write of the batch points the created one at, which needs no other made then. It can
-  # be named from the start unless the batch makes it only after. A unique reference waits for its write,
-  # as the batch may have to take the row from another one first.
+  # What becomes of the reference of a created row a later write of the batch points at another, which
+  # needs no other made then. It can name that row from the start unless the batch makes it only after,
+  # and is left to the later write then, when it's optional. A unique reference has its row made, as the
+  # batch may have to take the other one from a third first.
   defp later_reference(entry, %{reference: reference, target: target}, context) do
     life = BatchRows.of_write(context.batch, type_label(entry), entry["id"], context.index)
 
     with false <- Fill.unique?(reference, context),
-         {:ok, id} when is_binary(id) <- BatchRows.fetch_set(life, reference.field),
-         pointed = BatchRows.last(context.batch, Codec.encode_enum_value(target), id),
-         true <- pointed.base == :rest or made_before?(pointed, context.index) do
-      id
+         {:ok, id} when is_binary(id) <- BatchRows.fetch_set(life, reference.field) do
+      pointed = BatchRows.last(context.batch, Codec.encode_enum_value(target), id)
+
+      cond do
+        pointed.base == :rest or made_before?(pointed, context.index) -> {:set, id}
+        Fill.required?(reference, context) -> :none
+        true -> :unset
+      end
     else
-      _none -> nil
+      _none -> :none
     end
   end
 
@@ -1221,14 +1248,22 @@ defmodule Hologram.Mutation.Translation do
 
   defp take_references(write, walked, _ids, _types), do: {write, walked}
 
+  defp order_writes(%{current: nil} = walked, _call_starts), do: walked
+
+  defp order_writes(walked, call_starts) do
+    types = types_by_label(walked.current)
+
+    walked
+    |> order_made_rows(types)
+    |> move_awaited_creates(call_starts, types)
+  end
+
   # A create names only rows that are there, so of a write and the rows made for it, each comes after the
   # ones it names, and the write's links after all of them.
-  defp order_made_rows(walked) do
+  defp order_made_rows(walked, types) do
     if MapSet.size(walked.made) == 0 do
       walked
     else
-      types = types_by_label(walked.current)
-
       {writes, walked} =
         walked.writes
         |> Enum.chunk_by(fn {_entry, key} -> arrival(key) end)
@@ -1255,7 +1290,7 @@ defmodule Hologram.Mutation.Translation do
     do: {Enum.reverse(ordered), Enum.reverse(updates), walked}
 
   defp order_creates(creates, {ordered, updates}, walked, types) do
-    case Enum.find(creates, &(awaited_references(&1, creates, walked, types) == [])) do
+    case Enum.find(creates, &(references_among(&1, creates, walked, types) == [])) do
       nil ->
         {creates, update, walked} = break_cycle(creates, walked, types)
 
@@ -1266,61 +1301,50 @@ defmodule Hologram.Mutation.Translation do
     end
   end
 
-  # The references of the given create to the others of the given ones, each with whether the running
-  # model requires it.
-  defp awaited_references(
-         {%{"data" => %{} = data, "id" => id} = entry, _key},
-         creates,
-         walked,
-         types
-       ) do
+  # The references of the given create to the others of the given ones.
+  defp references_among({%{"id" => id}, _key} = write, creates, walked, types) do
     ids = for {%{"id" => other_id}, _key} <- creates, other_id != id, do: other_id
 
-    for {name, type, opts} <- current_relationships(walked, types[type_label(entry)]),
-        not is_list(type),
-        field = "#{name}_id",
-        data[field] in ids,
-        do: {field, opts[:optional] != true}
+    write
+    |> references(walked, types)
+    |> Enum.filter(fn %{row: {_label, named}} -> named in ids end)
   end
 
-  defp awaited_references(_malformed, _creates, _walked, _types), do: []
-
-  defp current_relationships(_walked, nil), do: []
-
-  defp current_relationships(walked, entity_type),
-    do: walked.current.entities[entity_type].relationships
+  defp references_among(_malformed, _creates, _walked, _types), do: []
 
   # Each create left names another one left, so one is made without its reference, set by an update once
-  # the row it names is there. With every reference required, no client could make the rows either. The
-  # update is stamped right above its create, or it would lose to it.
+  # the row it names is there. With every reference required, no client could make the rows either.
   defp break_cycle(creates, walked, types) do
     optional =
       for write <- Enum.reverse(creates),
-          {field, false} <- awaited_references(write, creates, walked, types),
-          do: {write, field}
+          %{required: false} = reference <- references_among(write, creates, walked, types),
+          do: {write, reference.field}
 
     case optional do
-      [{{entry, key} = write, field} | _others] ->
-        {reference, data} = Map.pop(entry["data"], field)
+      [{write, field} | _others] ->
+        {created, update} = split_create(write, [field], [field])
 
-        update = %{
-          "data" => %{field => reference},
-          "id" => entry["id"],
-          "op" => "update",
-          "stamp" => next_stamp(entry["stamp"]),
-          "type" => entry["type"]
-        }
-
-        created = {Map.put(entry, "data", data), key}
-
-        {replace(creates, write, created), [{update, key}], walked}
+        {replace(creates, write, created), [update], walked}
 
       [] ->
         [{_entry, key} | others] = creates
-        refused = first_refused(walked.refused, {arrival(key), :unfillable})
 
-        {others, [], %{walked | refused: refused}}
+        {others, [], refuse_unfillable(walked, key)}
     end
+  end
+
+  # The given create without the given fields, and an update setting those of them to set. The update is
+  # stamped right above its create, or it would lose to it.
+  defp split_create({entry, key}, fields, to_set) do
+    update = %{
+      "data" => Map.take(entry["data"], to_set),
+      "id" => entry["id"],
+      "op" => "update",
+      "stamp" => next_stamp(entry["stamp"]),
+      "type" => entry["type"]
+    }
+
+    {{Map.update!(entry, "data", &Map.drop(&1, fields)), key}, {update, key}}
   end
 
   defp next_stamp(stamp) when is_integer(stamp), do: stamp + 1
@@ -1329,6 +1353,297 @@ defmodule Hologram.Mutation.Translation do
 
   defp replace(writes, write, replacement),
     do: Enum.map(writes, &if(&1 == write, do: replacement, else: &1))
+
+  defp refuse_unfillable(walked, key),
+    do: %{walked | refused: first_refused({arrival(key), :unfillable}, walked.refused)}
+
+  # A fill can have a write name a row the batch creates only later. That create moves ahead of the write,
+  # with the creates of the rows it names itself, and theirs. Every other write stays in the order it was
+  # sent, as one moved along could change what a create it passes is checked against.
+  defp move_awaited_creates(walked, call_starts, types) do
+    calls =
+      walked.writes
+      |> join_calls(call_starts)
+      |> Enum.map(fn call -> {call, Enum.flat_map(call, &references(&1, walked, types))} end)
+      |> Enum.with_index()
+
+    indexed = for {call, index} <- calls, write <- call_writes(call), do: {write, index}
+
+    order = %{
+      calls: Map.new(calls, fn {call, index} -> {index, call} end),
+      grants: for({{%{"op" => "create", "type" => @grant_label}, _key}, i} <- indexed, do: i),
+      lives: lives(indexed),
+      ordered: [],
+      placed: %{},
+      set_last:
+        for(
+          {{%{"data" => %{} = data, "op" => "update"} = entry, _key}, index} <- indexed,
+          {field, _value} <- data,
+          into: %{},
+          do: {{row(entry), field}, index}
+        ),
+      updates: %{}
+    }
+
+    placed =
+      Enum.reduce_while(calls, {:ok, order}, fn {_call, index}, {:ok, acc} ->
+        continue_placed(place(index, [], acc))
+      end)
+
+    case placed do
+      {:ok, order} -> %{walked | writes: Enum.reverse(order.ordered)}
+      {:unfillable, key} -> refuse_unfillable(walked, key)
+    end
+  end
+
+  defp call_writes({writes, _references}), do: writes
+
+  defp row(entry), do: {type_label(entry), entry["id"]}
+
+  # For each row, whether the calls placed so far leave it created, with its creates and deletes not placed
+  # yet, in order.
+  defp lives(indexed) do
+    indexed
+    |> Enum.filter(&match?({{%{"op" => op}, _key}, _index} when op in ["create", "delete"], &1))
+    |> Enum.group_by(
+      fn {{entry, _key}, _index} -> row(entry) end,
+      fn {{entry, _key}, index} -> {entry["op"], index} end
+    )
+    |> Map.new(fn {row, changes} -> {row, {false, changes}} end)
+  end
+
+  defp continue_placed({:ok, _order} = placed), do: {:cont, placed}
+
+  defp continue_placed(stopped), do: {:halt, stopped}
+
+  # Puts the call of the given index next, after the creates it awaits. The callers are the calls awaiting
+  # it, the nearest first, each with the create it awaits and its references to that one's row. A call cut
+  # from what it awaits starts over, as what was put for it since may not have to move.
+  defp place(index, _callers, order) when is_map_key(order.placed, index), do: {:ok, order}
+
+  defp place(index, callers, order) do
+    {_writes, references} = order.calls[index]
+
+    placed =
+      references
+      |> Enum.group_by(&awaited_create(&1, index, order))
+      |> Map.delete(nil)
+      |> Enum.sort()
+      |> Enum.reduce_while({:ok, order}, fn {awaited, named}, {:ok, acc} ->
+        continue_placed(place_awaited(awaited, [{index, awaited, named} | callers], acc))
+      end)
+
+    case placed do
+      {:ok, order} ->
+        order =
+          order
+          |> put_grants(index)
+          |> put_call(index)
+
+        {:ok, order}
+
+      {:cut, ^index, %{calls: calls, updates: updates}} ->
+        place(index, callers, %{order | calls: calls, updates: updates})
+
+      stopped ->
+        stopped
+    end
+  end
+
+  # A sender's own reference moves no create, but one that moves itself has the rows it names created
+  # before.
+  defp awaited_create(reference, index, order) do
+    case not_created_yet(reference.row, order) do
+      ^index -> nil
+      create when reference.filled or create < index -> create
+      _none -> nil
+    end
+  end
+
+  # The create a row waits for, unless the batch deletes the row first.
+  defp not_created_yet(row, order) do
+    case order.lives do
+      %{^row => {false, [{"create", index} | _later]}} -> index
+      _there -> nil
+    end
+  end
+
+  # When creates await each other, one is made without its reference, which an update sets once both rows
+  # are there. One a fill gave is taken before one the sender gave, and that of the create sent first
+  # before the others, which keeps the order where it can be kept.
+  defp place_awaited(awaited, callers, order) do
+    case Enum.split_while(callers, fn {index, _awaited, _named} -> index != awaited end) do
+      {_callers, []} ->
+        place(awaited, callers, order)
+
+      {nearer, [first | _farther]} ->
+        cycle = [first | Enum.reverse(nearer)]
+
+        optional =
+          Enum.reject(cycle, fn {_index, _awaited, named} -> Enum.any?(named, & &1.required) end)
+
+        filled =
+          Enum.find(optional, fn {_index, _awaited, named} -> Enum.any?(named, & &1.filled) end)
+
+        case filled || List.first(optional) do
+          nil ->
+            {index, _awaited, _named} = Enum.min_by(cycle, &elem(&1, 0))
+            {[{_entry, key} | _followers], _references} = order.calls[index]
+
+            {:unfillable, key}
+
+          {index, awaited, named} ->
+            {:cut, index, cut(order, index, awaited, named)}
+        end
+    end
+  end
+
+  # A field a later write of the batch sets is left to it, as the update could beat it.
+  defp cut(order, index, awaited, named) do
+    {[{entry, _key} = write | followers], references} = order.calls[index]
+
+    fields = Enum.map(named, & &1.field)
+    to_set = Enum.reject(fields, &(Map.get(order.set_last, {row(entry), &1}, index) > index))
+
+    {created, update} = split_create(write, fields, to_set)
+
+    updates =
+      for {create, other} <- [{index, awaited}, {awaited, index}],
+          to_set != [],
+          reduce: order.updates do
+        acc -> Map.update(acc, create, [{other, update}], &[{other, update} | &1])
+      end
+
+    %{
+      order
+      | calls: Map.put(order.calls, index, {[created | followers], references -- named}),
+        updates: updates
+    }
+  end
+
+  # The role grants sent before a create that moves go along, as it may need the role, unless the grant
+  # names a row not created yet or is deleted before the create.
+  defp put_grants(order, index) do
+    order.grants
+    |> Enum.take_while(&(&1 < index))
+    |> Enum.filter(fn grant ->
+      {[{entry, _key} | _followers], references} = order.calls[grant]
+      {_created?, changes} = order.lives[row(entry)]
+
+      Enum.all?(references, &(not_created_yet(&1.row, order) == nil)) and
+        match?([{"create", ^grant} | _later], changes) and
+        not match?([_create, {_op, next} | _later] when next < index, changes)
+    end)
+    |> Enum.reduce(order, &put_call(&2, &1))
+  end
+
+  defp put_call(order, index) do
+    {writes, _references} = order.calls[index]
+
+    # An update goes after the last of the two creates it waits for.
+    updates =
+      for {other, update} <- Map.get(order.updates, index, []),
+          is_map_key(order.placed, other),
+          do: update
+
+    %{
+      order
+      | grants: List.delete(order.grants, index),
+        lives: Enum.reduce(writes, order.lives, &put_life/2),
+        ordered: updates ++ Enum.reverse(writes, order.ordered),
+        placed: Map.put(order.placed, index, true)
+    }
+  end
+
+  defp put_life({%{"op" => op} = entry, _key}, lives) when op in ["create", "delete"] do
+    Map.update!(lives, row(entry), fn {_created?, [_change | later]} ->
+      {op == "create", later}
+    end)
+  end
+
+  defp put_life(_write, lives), do: lives
+
+  # Creates lead calls of their own, as only a broken client has one follow another write.
+  defp join_calls(writes, call_starts) do
+    writes
+    |> Enum.reduce([], fn {entry, key} = write, calls ->
+      start = elem(call_starts, arrival(key))
+      joins? = same_call?(entry) and entry["op"] != "create"
+
+      case calls do
+        [{^start, call} | earlier] when joins? ->
+          [{start, [write | call]} | earlier]
+
+        _another_call ->
+          [{start, [write]} | calls]
+      end
+    end)
+    |> Enum.reverse()
+    |> Enum.map(fn {_start, call} -> Enum.reverse(call) end)
+  end
+
+  # The references of a write to rows, each with the field holding it, whether the running model requires
+  # it and whether a fill gave it.
+  defp references({%{"type" => @grant_label, "data" => %{} = data}, _key}, _walked, types) do
+    users =
+      for {label, entity_type} <- types,
+          Reflection.user_entity?(entity_type),
+          do: {label, "user_id"}
+
+    for {label, field} <- [{data["entity_type"], "entity_id"} | users],
+        id = data[field],
+        do: %{field: field, filled: false, required: true, row: {label, id}}
+  end
+
+  defp references({%{"op" => op, "relationship" => name} = edge, key}, walked, types)
+       when op in @edge_ops do
+    for {relationship, [target], _opts} <- current_relationships(walked, types, edge),
+        Atom.to_string(relationship) == name do
+      %{
+        field: name,
+        filled:
+          op == "add_relationship" and
+            not sent_reference?(walked, key, edge, name, edge["target_id"]),
+        required: true,
+        row: {Codec.encode_enum_value(target), edge["target_id"]}
+      }
+    end
+  end
+
+  defp references({%{"data" => %{} = data} = entry, key}, walked, types) do
+    for {name, type, opts} <- current_relationships(walked, types, entry),
+        not is_list(type),
+        field = "#{name}_id",
+        id = data[field] do
+      %{
+        field: field,
+        filled: not sent_reference?(walked, key, entry, field, id),
+        required: opts[:optional] != true,
+        row: {Codec.encode_enum_value(type), id}
+      }
+    end
+  end
+
+  defp references(_naming_none, _walked, _types), do: []
+
+  defp current_relationships(walked, types, entry) do
+    case Map.fetch(types, type_label(entry)) do
+      {:ok, entity_type} -> walked.current.entities[entity_type].relationships
+      :error -> []
+    end
+  end
+
+  # An edge the batch sent is one of its own writes, and one a reference widened since became holds what
+  # that was set to. The removal of a link names a target that is there already.
+  defp sent_reference?(walked, key, entry, field, id) do
+    spelled = spelled(walked, type_label(entry), field)
+
+    case original(walked, key) do
+      %{"op" => op} when op in @edge_ops -> true
+      %{"data" => %{^spelled => ^id}} -> true
+      _given -> false
+    end
+  end
 
   # Only a computed fill reads the batch.
   defp batch_rows(_walked, %{backfill: {:constant, _value}}), do: BatchRows.new([], & &1)

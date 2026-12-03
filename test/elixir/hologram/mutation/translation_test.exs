@@ -3478,7 +3478,8 @@ defmodule Hologram.Mutation.TranslationTest do
     assert {:ok, %{"writes" => [^place, %{"data" => %{"place_id" => "7"}}, ^update]}, _info} =
              translate(batch([place, create, update]), steps)
 
-    assert {:ok, %{"writes" => [made, task, ^place, ^update]}, _info} =
+    # One the batch makes later can't be, so the task needs its own.
+    assert {:ok, %{"writes" => [made, task, ^place, ^update]}, %{positions: [0, 0, 1, 2]}} =
              translate(batch([create, place, update]), steps)
 
     assert task == create(%{"place_id" => made["id"]})
@@ -3490,6 +3491,384 @@ defmodule Hologram.Mutation.TranslationTest do
              translate(batch([create, unset]), steps)
 
     assert task == create(%{"place_id" => made["id"]})
+  end
+
+  # An optional `place`, and the op requiring it, made from a task's `stage`.
+  defp place_required_later do
+    optional = %{
+      op: :add_relationship,
+      entity: Task,
+      name: :place,
+      opts: [optional: true],
+      type: Label
+    }
+
+    changes = [backfill: computed({:create, [street: {:name, [:stage]}]}), optional: false]
+
+    fill =
+      :place
+      |> modify_relationship(changes)
+      |> Map.put(:line, 1)
+
+    {optional, fill}
+  end
+
+  test "leaves an old create's reference to a row made later to the write setting it, when it may" do
+    {optional, fill} = place_required_later()
+    ops = [fill, delete(:stage), modify_relationship(:place, optional: true)]
+
+    place = create_label(%{"street" => "Side"}, "7")
+    update = update(%{"place_id" => "7"})
+
+    assert {:ok, %{"writes" => [task, ^place, ^update]}, info} =
+             translate(
+               batch([create(%{"stage" => "Main"}), place, update]),
+               steps(ops, place_model([optional]))
+             )
+
+    assert task == create(%{})
+    assert info.left_out == %{"0" => %{"stage" => "Main"}}
+    assert info.made == %{}
+  end
+
+  test "makes the row of an old create whose unique reference a later write sets to one made later" do
+    {optional, fill} = place_required_later()
+    unique = %{optional | opts: [optional: true, unique: true]}
+
+    place = create_label(%{"street" => "Side"}, "7")
+    update = update(%{"place_id" => "7"})
+
+    assert {:ok, %{"writes" => [made, task, ^place, ^update]}, _info} =
+             translate(
+               batch([create(%{"stage" => "Main"}), place, update]),
+               steps([fill, delete(:stage)], place_model([unique]))
+             )
+
+    assert task == create(%{"place_id" => made["id"]})
+  end
+
+  # The ops moving a task's `board` to a `place` of the same type.
+  defp move_board(opts \\ [optional: true]) do
+    place = %{
+      op: :add_relationship,
+      entity: Task,
+      line: 1,
+      name: :place,
+      opts: [{:backfill, computed({:name, [:board]})} | opts],
+      type: Label
+    }
+
+    [place, delete_relationship(:board)]
+  end
+
+  # The same for a label's `about`, a task, moved to `task`.
+  defp move_about(opts) do
+    task =
+      add_label_relationship(:task, [{:backfill, computed({:name, [:about]})} | opts])
+
+    [task, delete_relationship(:about, Label)]
+  end
+
+  test "makes a row before the old create a fill had name it" do
+    label = create_label(%{}, "7")
+    other = update_label(%{"street" => "Side"}, "6")
+    update = update(%{"board_id" => "7"})
+
+    # Every other write keeps its order.
+    writes = [other, create(%{"stage" => "a"}), other, label, other, update]
+
+    assert {:ok, %{"writes" => [^other, ^label, task, ^other, ^other, moved]}, info} =
+             translate(batch(writes), steps(move_board()))
+
+    assert task == create(%{"place_id" => "7", "stage" => "a"})
+    assert moved == update(%{"place_id" => "7"})
+
+    assert info.positions == [0, 3, 1, 2, 4, 5]
+    assert info.filled == %{"1" => ["place_id"], "5" => ["place_id"]}
+
+    # It is made first by the sender too.
+    assert {:ok, %{"writes" => [^label, ^task, ^moved]}, %{positions: [0, 1, 2]}} =
+             translate(batch([label, create(%{"stage" => "a"}), update]), steps(move_board()))
+  end
+
+  test "makes a row before the old create whose made row names it" do
+    lead = %{op: :add_relationship, entity: Task, name: :lead, opts: [], type: Task}
+    given = [street: {:name, [:stage]}, task: {:name, [:lead]}]
+
+    ops = move_stage_then([delete_relationship(:lead)], [], given)
+    model = place_model([lead, add_label_relationship(:task, optional: true)])
+
+    writes = [
+      create(%{"stage" => "Main"}),
+      create(%{"stage" => "Side"}, id: "2"),
+      update(%{"lead_id" => "2"})
+    ]
+
+    assert {:ok, %{"writes" => [side, lead, place, task]}, info} =
+             translate(batch(writes), steps(ops, model))
+
+    assert side["data"] == %{"street" => "Side", "task_id" => nil}
+    assert lead["id"] == "2"
+    assert place["data"] == %{"street" => "Main", "task_id" => "2"}
+    assert task == create(%{"place_id" => place["id"]})
+    assert info.positions == [1, 1, 0, 0]
+  end
+
+  test "makes a chain of rows before the old creates fills had name them" do
+    near = fn name, opts ->
+      %{op: :add_relationship, entity: Label, line: 1, name: name, opts: opts, type: Label}
+    end
+
+    ops =
+      move_board() ++
+        [
+          near.(:near, backfill: computed({:name, [:by]}), optional: true),
+          delete_relationship(:by, Label)
+        ]
+
+    writes = [
+      create(%{}),
+      create_label(%{}, "7"),
+      create_label(%{}, "8"),
+      update(%{"board_id" => "7"}),
+      update_label(%{"by_id" => "8"}, "7")
+    ]
+
+    model = Model.fold_op(@old_model, near.(:by, optional: true))
+
+    assert {:ok, %{"writes" => [last, label, task, _set, _label_set]}, info} =
+             translate(batch(writes), steps(ops, model))
+
+    assert last == create_label(%{"near_id" => nil}, "8")
+    assert label == create_label(%{"near_id" => "8"}, "7")
+    assert task == create(%{"place_id" => "7"})
+    assert info.positions == [2, 1, 0, 3, 4]
+  end
+
+  test "makes an old create without a reference a fill gave it when the row it names needs it too" do
+    model = Model.fold_op(@old_model, add_label_relationship(:about, []))
+
+    writes = [
+      create(%{}),
+      create_label(%{}, "7"),
+      update_label(%{"about_id" => "1"}, "7"),
+      update(%{"board_id" => "7"})
+    ]
+
+    translated = fn task_opts, label_opts ->
+      translate(batch(writes), steps(move_board(task_opts) ++ move_about(label_opts), model))
+    end
+
+    # The write setting the reference is there already.
+    label_set = update_label(%{"task_id" => "1"}, "7")
+    set = update(%{"place_id" => "7"})
+
+    assert {:ok, %{"writes" => [label, task, ^label_set, ^set]}, %{positions: [1, 0, 2, 3]}} =
+             translated.([], optional: true)
+
+    assert label == create_label(%{}, "7")
+    assert task == create(%{"place_id" => "7"})
+
+    # Nothing moves when the create sent first can do without.
+    for label_opts <- [[], [optional: true]] do
+      assert {:ok, %{"writes" => [task, label, ^label_set, ^set]}, %{positions: [0, 1, 2, 3]}} =
+               translated.([optional: true], label_opts)
+
+      assert task == create(%{})
+      assert label == create_label(%{"task_id" => "1"}, "7")
+    end
+
+    assert translated.([], []) == {:rejected, 0, :unfillable}
+  end
+
+  test "moves no row for an old create that ends up made without its reference" do
+    cover = %{
+      op: :add_relationship,
+      entity: Task,
+      name: :cover,
+      opts: [optional: true],
+      type: Label
+    }
+
+    model =
+      @old_model
+      |> Model.fold_op(add_label_relationship(:task, optional: true))
+      |> Model.fold_op(cover)
+
+    # The task needs the last label, which needs task 3, and that one the two labels before it, the second
+    # of which needs the task.
+    writes = [
+      create(%{}),
+      update_label(%{"street" => "Side"}, "6"),
+      create(%{}, id: "2"),
+      create_label(%{"task_id" => "2"}, "8"),
+      create_label(%{"task_id" => "1"}, "9"),
+      create(%{"board_id" => "9", "cover_id" => "8"}, id: "3"),
+      create_label(%{"task_id" => "3"}, "7"),
+      update(%{"board_id" => "7"})
+    ]
+
+    assert {:ok, _raw, %{positions: [0, 1, 2, 3, 4, 5, 6, 7]}} =
+             translate(batch(writes), steps(move_board(), model))
+  end
+
+  test "orders old writes a broken client marked as part of the call before them" do
+    granted =
+      "create"
+      |> grant(@label, "helper")
+      |> Map.put("same_call", true)
+
+    label =
+      %{"task_id" => "1"}
+      |> create_label("7")
+      |> Map.put("same_call", true)
+
+    model = Model.fold_op(@old_model, add_label_relationship(:task, optional: true))
+
+    for earlier <- ["malformed", update_label(%{}, "6"), delete_entry(@label_type, "6")] do
+      writes = [create(%{}), earlier, granted, earlier, label, update(%{"board_id" => "7"})]
+
+      assert {:ok, _raw, _info} = translate(batch(writes), steps(move_board([]), model))
+    end
+  end
+
+  test "sets the reference a sender gave an old create by an update when a fill needs the row first" do
+    model = Model.fold_op(@old_model, add_label_relationship(:task, optional: true))
+    copy = add(:phase, :string, backfill: computed({:name, [:stage]}), optional: true)
+    ops = move_board([]) ++ [copy, delete(:stage)]
+
+    writes = [
+      create(%{"board_id" => "6", "stage" => "a"}),
+      create_label(%{"task_id" => "1"}, "7"),
+      update(%{"board_id" => "7"})
+    ]
+
+    assert {:ok, %{"writes" => [label, task, label_set, _set]}, %{positions: [1, 0, 1, 2]}} =
+             translate(batch(writes), steps(ops, model))
+
+    assert label == create_label(%{}, "7")
+    assert task == create(%{"phase" => "a", "place_id" => "7"})
+
+    assert label_set == %{
+             "data" => %{"task_id" => "1"},
+             "id" => "7",
+             "op" => "update",
+             "stamp" => 6,
+             "type" => @label_type
+           }
+
+    # A later write setting it is left to set it alone, as its stamp may be no higher.
+    later = update_label(%{"task_id" => "2"}, "7")
+
+    assert {:ok, %{"writes" => [^label, ^task, _set, ^later]}, %{positions: [1, 0, 2, 3]}} =
+             translate(batch(Enum.concat(writes, [later])), steps(ops, model))
+  end
+
+  test "tells every field a fill gave an old create whose reference is set by an update" do
+    given = [street: {:name, [:stage]}, task_id: {:name, [:id]}]
+    copy = add(:phase, :string, backfill: computed({:name, [:stage]}), optional: true)
+    ops = [copy | move_stage([optional: true], given)]
+    model = place_model([add_label_relationship(:task, [])])
+
+    assert {:ok, %{"writes" => [task, _place, _set]}, info} =
+             translate(batch([create(%{"stage" => "Main"})]), steps(ops, model))
+
+    assert task == create(%{"phase" => "Main"})
+    assert info.filled == %{"0" => ["phase", "place_id"]}
+    assert %{"0" => %{"phase" => ["stage"], "place_id" => _held}} = info.holds
+  end
+
+  test "keeps the removal of an old link before the delete of its target, made again later" do
+    deleted = delete_entry(@label_type, "7")
+    label = create_label(%{}, "7")
+    write = update(%{"board_id" => "8"}, was: %{"board_id" => "7"})
+
+    assert {:ok, %{"writes" => translated}, _info} =
+             translate(batch([write, deleted, label]), steps([widen(:board)]))
+
+    assert List.last(translated) == label
+    assert Enum.at(translated, -2) == deleted
+    assert Enum.any?(translated, &(&1["op"] == "delete_relationship"))
+  end
+
+  test "refuses the first of two old creates, whichever comes first once one waits for a row" do
+    cast = %{op: :modify_attribute, entity: Task, name: :stage, changes: [type: :integer]}
+    ops = Enum.concat(move_board(), [cast])
+
+    writes = [
+      create(%{"stage" => "x"}),
+      create(%{"stage" => "y"}, id: "2"),
+      create_label(%{}, "7"),
+      update(%{"board_id" => "7"})
+    ]
+
+    assert translate(batch(writes), steps(ops)) ==
+             {:rejected, 0, %{stage: [{:cast, :integer}]}}
+  end
+
+  test "makes no row before the old create a fill had name it when the batch deletes it in between" do
+    deleted = delete_entry(@label_type, "7")
+    writes = [create(%{}), deleted, create_label(%{}, "7"), update(%{"board_id" => "7"})]
+
+    assert {:ok, _raw, %{positions: [0, 1, 2, 3]}} =
+             translate(batch(writes), steps(move_board()))
+  end
+
+  test "makes with the row of an old create those it names and the grants sent before it" do
+    model = Model.fold_op(@old_model, add_label_relationship(:task, optional: true))
+
+    grant_on = fn task_id ->
+      put_in(grant("create", @label, "helper"), ["data", "entity_id"], task_id)
+    end
+
+    revoked = grant_on.("5")
+
+    writes = [
+      create(%{}),
+      update_label(%{"street" => "Side"}, "6"),
+      grant_on.("5"),
+      create(%{}, id: "3"),
+      grant_on.("3"),
+      grant_on.("1"),
+      revoked,
+      %{revoked | "op" => "delete"},
+      create_label(%{"task_id" => "3"}, "7"),
+      update(%{"board_id" => "7"})
+    ]
+
+    # A grant naming a row that waits stays, and so does one revoked before the row.
+    assert {:ok, _raw, %{positions: [2, 3, 4, 8, 0, 1, 5, 6, 7, 9]}} =
+             translate(batch(writes), steps(move_board(), model))
+  end
+
+  test "makes a row before the link a fill had name it" do
+    label = create_label(%{}, "7")
+    ops = Enum.concat(move_board(), [widen(:place)])
+
+    assert {:ok, %{"writes" => [task, ^label, link | _set]}, %{positions: [0, 1, 0 | _last]}} =
+             translate(batch([create(%{}), label, update(%{"board_id" => "7"})]), steps(ops))
+
+    assert task == create(%{})
+    assert link == link("place", "7")
+  end
+
+  test "keeps the order of old writes naming no row made later by a fill" do
+    writes = [
+      create_label(%{}, "7"),
+      create(%{"board_id" => "7"}),
+      create(%{"board_id" => "6"}, id: "2"),
+      create_label(%{}, "8"),
+      update(%{"signed_by" => "Ada"})
+    ]
+
+    assert {:ok, _raw, %{positions: [0, 1, 2, 3, 4]}} =
+             translate(batch(writes), steps(move_board()))
+
+    # A reference the sender set moves nothing.
+    sent = [create(%{"board_id" => "7"}), create_label(%{}, "7")]
+
+    assert {:ok, %{"writes" => ^sent}, %{positions: [0, 1]}} =
+             translate(batch(sent), steps([@rename_stage]))
   end
 
   test "tells the rows made for an old create apart when a value is read back from one" do

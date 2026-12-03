@@ -3875,6 +3875,311 @@ defmodule Hologram.Mutation.OldModelTest do
     assert [%Place{street: "Main"}] = places()
   end
 
+  # The batch's point has a trip's `street`, and its `lead`, another trip, and `spot`, a place. The file after it
+  # has the given ops.
+  defp stand_trip_change(ops) do
+    Lens.reset_cache()
+
+    to_one = fn entity, name, type ->
+      %{op: :add_relationship, entity: entity, name: name, opts: [optional: true], type: type}
+    end
+
+    text = fn entity, name, opts ->
+      %{op: :add_attribute, entity: entity, name: name, opts: opts, type: :string}
+    end
+
+    added = [
+      %{op: :create_entity, entity: Module14},
+      text.(Module14, :email, []),
+      %{op: :create_entity, entity: Place},
+      %{op: :create_entity, entity: Trip},
+      text.(Place, :street, []),
+      text.(Place, :city, optional: true),
+      to_one.(Place, :author, Module14),
+      to_one.(Place, :trip, Trip),
+      text.(Trip, :street, optional: true),
+      text.(Trip, :title, optional: true),
+      to_one.(Trip, :gate, Place),
+      to_one.(Trip, :lead, Trip),
+      to_one.(Trip, :spot, Place)
+    ]
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {added, ops}
+    )
+  end
+
+  defp add_trip_place(term) do
+    %{
+      op: :add_relationship,
+      entity: Trip,
+      line: 1,
+      name: :place,
+      opts: [backfill: %Value{term: term}, optional: true],
+      type: Place
+    }
+  end
+
+  defp delete_trip_relationship(name),
+    do: %{op: :delete_relationship, entity: Trip, name: name}
+
+  defp stand_spot_move do
+    delete =
+      :spot
+      |> delete_trip_relationship()
+      |> Map.merge(%{line: 2, opts: [old_clients_get: %Value{term: {:name, [:place]}}]})
+
+    stand_trip_change([add_trip_place({:name, [:spot]}), delete])
+  end
+
+  defp place_create(data), do: typed_write("create", Place, Entity.generate_id(), data)
+
+  # An update stamped above the given write, as a browser stamps a later one.
+  defp trip_update(id, data, earlier),
+    do: typed_write("update", Trip, id, data, stamp: earlier["stamp"] + 1)
+
+  test "makes a place before the old create a backfill had name it, for a resent batch too" do
+    stand_spot_move()
+
+    trip = trip_create(%{"title" => "open"})
+    place = place_create(%{"street" => "Main"})
+
+    batch =
+      envelope([
+        trip_create(%{"title" => "Plain"}),
+        trip,
+        place,
+        trip_update(trip["id"], %{"spot_id" => place["id"]}, place)
+      ])
+
+    confirmed = {:ok, %{"status" => "confirmed", "dropped" => %{}, "kept" => %{}}}
+
+    assert run(batch, server()) == confirmed
+    assert EntityOperations.get(Trip, trip["id"]).place_id == place["id"]
+
+    assert run(batch, server()) == confirmed
+    assert [%Place{street: "Main"}] = places()
+  end
+
+  test "makes a trip before the place made for an old create names it" do
+    stand_trip_change([
+      add_trip_place({:create, [street: {:name, [:street]}, trip: {:name, [:lead]}]}),
+      %{op: :delete_attribute, entity: Trip, name: :street},
+      delete_trip_relationship(:lead)
+    ])
+
+    trip = trip_create(%{"street" => "Main"})
+    lead = trip_create(%{"title" => "Lead"})
+
+    writes = [
+      trip_create(%{"title" => "Plain"}),
+      trip,
+      lead,
+      trip_update(trip["id"], %{"lead_id" => lead["id"]}, lead)
+    ]
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
+
+    assert [place] = Enum.filter(places(), &(&1.street == "Main"))
+    assert place.trip_id == lead["id"]
+    assert EntityOperations.get(Trip, trip["id"]).place_id == place.id
+  end
+
+  test "refuses old writes made in another order under the places they had" do
+    stand_spot_move()
+
+    user = create_user("moved-place@example.com")
+
+    writes = fn title, place_data ->
+      trip = trip_create(%{"title" => title})
+      place = place_create(Map.put(place_data, "street", "Main"))
+
+      [
+        trip_create(%{"title" => "Plain"}),
+        trip,
+        place,
+        trip_update(trip["id"], %{"spot_id" => place["id"]}, place)
+      ]
+    end
+
+    assert {:ok, %{"status" => "rejected", "write" => 2}} =
+             run(envelope(writes.("open", %{"author_id" => user.id})), server())
+
+    assert {:ok, %{"status" => "rejected", "write" => 3}} =
+             run(envelope(writes.("shut", %{})), server())
+
+    assert places() == []
+  end
+
+  test "makes a place before the old update a backfill had name it" do
+    stand_spot_move()
+
+    trip =
+      %{title: "open"}
+      |> Trip.new()
+      |> DB.create!()
+
+    earlier =
+      %{street: "Side"}
+      |> Place.new()
+      |> DB.create!()
+
+    place = place_create(%{"street" => "Main"})
+    first = trip_update(trip.id, %{"spot_id" => earlier.id}, %{"stamp" => stamp_above(trip)})
+
+    writes = [first, place, trip_update(trip.id, %{"spot_id" => place["id"]}, first)]
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
+    assert EntityOperations.get(Trip, trip.id).place_id == place["id"]
+  end
+
+  test "answers a grant made again since for a resent old batch its own model recorded in another order" do
+    member = create_user("moved-revoke-member@example.com")
+    user = create_user("moved-revoke-user@example.com")
+    resource = DB.create!(Shared.new())
+
+    Auth.grant_role(member, :member, resource)
+    Auth.grant_role(user, :member, resource)
+
+    id = RoleGrant.derive_id(user.id, Shared, resource.id, :member)
+    grant = EntityOperations.get(RoleGrant, id)
+
+    revocation = %{
+      "op" => "delete",
+      "type" => inspect(RoleGrant),
+      "id" => id,
+      "data" => %{
+        "entity_id" => resource.id,
+        "entity_type" => inspect(Shared),
+        "role" => "member",
+        "user_id" => user.id
+      },
+      "stamp" => stamp_above(grant)
+    }
+
+    trip = trip_create(%{"title" => "open"})
+    place = place_create(%{"street" => "Main"})
+
+    writes = fn revocation, field ->
+      [trip, revocation, place, trip_update(trip["id"], %{field => place["id"]}, place)]
+    end
+
+    # Answered by a node running the model the batch was built against.
+    batch = envelope(writes.(revocation, "place_id"), model_hash: Model.hash())
+
+    assert {:ok, %{"status" => "confirmed", "kept" => kept}} = run(batch, server(member.id))
+    assert kept == %{}
+
+    Auth.grant_role(user, :member, resource)
+    stand_spot_move()
+
+    old_revocation = old_grant("delete", user.id, resource, :associate)
+
+    resend = %{
+      batch
+      | "model_hash" => @old_hash,
+        "writes" => writes.(old_revocation, "spot_id")
+    }
+
+    assert {:ok, %{"kept" => %{"1" => %{"id" => ^id}}}} = run(resend, server(member.id))
+  end
+
+  # The ops moving a trip's `street` to a required `place`, and those after them.
+  defp require_trip_place(after_ops) do
+    place_change = fn changes ->
+      %{op: :modify_relationship, changes: changes, entity: Trip, line: 1, name: :place}
+    end
+
+    create = %Value{term: {:create, [street: {:name, [:street]}]}}
+
+    Enum.concat(
+      [
+        %{op: :add_relationship, entity: Trip, name: :place, opts: [optional: true], type: Place},
+        place_change.(backfill: create, optional: false),
+        %{op: :delete_attribute, entity: Trip, name: :street}
+      ],
+      Enum.map(after_ops, place_change)
+    )
+  end
+
+  test "leaves over no place of an old create whose optional to-one is pointed at one made later" do
+    stand_trip_change(require_trip_place([[optional: true]]))
+
+    trip = trip_create(%{"street" => "Main", "title" => "open"})
+    place = place_create(%{"street" => "Side"})
+    writes = [trip, place, trip_update(trip["id"], %{"place_id" => place["id"]}, place)]
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
+    assert EntityOperations.get(Trip, trip["id"]).place_id == place["id"]
+    assert [%Place{street: "Side"}] = places()
+  end
+
+  # A trip may be created while its gate is open.
+  defp create_gate(city) do
+    %{city: city, street: "Gate"}
+    |> Place.new()
+    |> DB.create!()
+  end
+
+  defp gate_update(gate, data),
+    do: typed_write("update", Place, gate.id, data, stamp: stamp_above(gate))
+
+  defp stand_place_naming_trip do
+    given = [street: {:name, [:street]}, trip_id: {:name, [:id]}]
+
+    stand_trip_change([
+      add_trip_place({:create, given}),
+      %{op: :delete_attribute, entity: Trip, name: :street}
+    ])
+  end
+
+  test "keeps an old create a fill makes a place for before the write closing its gate" do
+    stand_place_naming_trip()
+
+    gate = create_gate("open")
+    trip = trip_create(%{"gate_id" => gate.id, "street" => "Main", "title" => "open"})
+
+    assert {:ok, %{"status" => "confirmed"}} =
+             run(envelope([trip, gate_update(gate, %{"city" => "shut"})]), server())
+
+    assert [place] = Enum.filter(places(), &(&1.street == "Main"))
+    assert place.trip_id == trip["id"]
+    assert EntityOperations.get(Trip, trip["id"]).place_id == place.id
+  end
+
+  test "keeps the write opening a gate between the old create it names and the one it's for" do
+    stand_place_naming_trip()
+
+    gate = create_gate("shut")
+    trip = trip_create(%{"street" => "Main", "title" => "open"})
+    guarded = trip_create(%{"gate_id" => gate.id, "street" => "Side", "title" => "open"})
+
+    writes = [trip, gate_update(gate, %{"city" => "open", "trip_id" => trip["id"]}), guarded]
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
+    assert EntityOperations.get(Place, gate.id).trip_id == trip["id"]
+    assert EntityOperations.get(Trip, guarded["id"]).gate_id == gate.id
+  end
+
+  test "keeps an old create pointed at a place made later before the write closing its gate" do
+    stand_trip_change(require_trip_place([]))
+
+    gate = create_gate("open")
+    trip = trip_create(%{"gate_id" => gate.id, "street" => "Main", "title" => "open"})
+    place = place_create(%{"street" => "Side"})
+
+    writes = [
+      trip,
+      gate_update(gate, %{"city" => "shut"}),
+      place,
+      trip_update(trip["id"], %{"place_id" => place["id"]}, place)
+    ]
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
+    assert EntityOperations.get(Trip, trip["id"]).place_id == place["id"]
+  end
+
   defp record_under_earlier_model(replica_id, kept \\ nil) do
     statement = """
     UPDATE "hologram_system"."mutation"

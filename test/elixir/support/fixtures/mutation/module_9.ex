@@ -13,4 +13,5 @@ defmodule Hologram.Test.Fixtures.Mutation.Module9 do
 
   allow :read
   allow :create, when: author_id == nil or author_id == user_id()
+  allow :update, only: [city, trip]
 end

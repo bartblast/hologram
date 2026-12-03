@@ -1161,13 +1161,13 @@ defmodule Hologram.Mutation do
   # batch's are: one whose labels were renamed since reads no row under its old id, and is answered
   # withheld. A grant a revocation of it took out and someone made again since is read by the
   # writes the resend rewrites to, which say what the revocation is called now - only while the
-  # rewriting keeps every write at its place, since the answer names them by it - and goes back
-  # through the batch's lens like any rewritten batch's row.
+  # rewriting leaves one write for each place, since the answer names them by their places - and goes
+  # back through the batch's lens like any rewritten batch's row.
   defp native_answer(%{"status" => "confirmed", "kept" => kept} = answer, raw, actor_id) do
     rejudged = current_answer(answer, [], actor_id)
     places = own_places(raw)
 
-    case retranslate(raw, places, actor_id) do
+    case retranslate_in_place(raw, places, actor_id) do
       {translated, writes} ->
         info = %{
           filled: %{},
@@ -1202,11 +1202,34 @@ defmodule Hologram.Mutation do
   # What an acting user may read decides what a rewriting fills, so a resend can rewrite otherwise
   # once that changed. The recorded verdict stands all the same.
   defp retranslate(raw, positions, actor_id) do
+    case retranslate(raw, actor_id) do
+      {translated, writes, ^positions} -> {translated, writes}
+      _rewritten_otherwise -> nil
+    end
+  end
+
+  defp retranslate(raw, actor_id) do
     with {:ok, steps} <- History.steps_since(raw["model_hash"]),
-         {:ok, translated, %{positions: ^positions}} <-
-           Translation.translate(raw, steps, actor_id),
+         {:ok, translated, %{positions: positions}} <- Translation.translate(raw, steps, actor_id),
          {:ok, envelope} <- Envelope.parse(translated) do
-      {translated, envelope.writes}
+      {translated, envelope.writes, positions}
+    else
+      _rewritten_otherwise -> nil
+    end
+  end
+
+  # The rewritten writes put back in the order they arrived in, when there is one for each place.
+  defp retranslate_in_place(raw, places, actor_id) do
+    with {translated, writes, positions} <- retranslate(raw, actor_id),
+         ^places <- Enum.sort(positions) do
+      in_place = fn list ->
+        positions
+        |> Enum.zip(list)
+        |> Enum.sort_by(&elem(&1, 0))
+        |> Enum.map(&elem(&1, 1))
+      end
+
+      {Map.update!(translated, "writes", in_place), in_place.(writes)}
     else
       _rewritten_otherwise -> nil
     end
