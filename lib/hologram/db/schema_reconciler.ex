@@ -1052,6 +1052,11 @@ defmodule Hologram.DB.SchemaReconciler do
         "local_database_rebuild_enabled" boolean NOT NULL DEFAULT false
       )
       """,
+      # Loading a data-only dump into a database that's already set up would add a second row, and
+      # then there are two answers to whose database it is.
+      """
+      CREATE UNIQUE INDEX "database_$uidx" ON "#{system_schema}"."database" ((true))
+      """,
       """
       CREATE TABLE "#{system_schema}"."migration" (
         "version" text NOT NULL,

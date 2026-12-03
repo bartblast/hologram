@@ -565,6 +565,19 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert postgres.constraint == "database_incarnation_$uidx"
     end
 
+    test "keeps the marker table at one row" do
+      drop_hologram_schemas()
+      assert ensure_managed!(@context) == :claimed
+
+      assert {:error, %Postgrex.Error{postgres: postgres}} =
+               Connection.query(
+                 ~s(INSERT INTO "hologram_system"."database" SELECT * FROM "hologram_system"."database")
+               )
+
+      assert postgres.code == :unique_violation
+      assert postgres.constraint == "database_$uidx"
+    end
+
     test "names this copy of the database in a view a restore fills again" do
       drop_hologram_schemas()
       {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
