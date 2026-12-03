@@ -268,7 +268,7 @@ jobs:
   lib_database_tests:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
-    name: Lib Database Tests on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Lib Database Tests (partition ${{ matrix.partition }} of ${{ matrix.partitions }}) on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
       # The database tests (tagged :database: the modules of FixtureDatabaseCase and
@@ -276,29 +276,78 @@ jobs:
       # Postgres server, so they run in a job of their own and only this job starts one.
       #
       # They are selected by the tag alone, which makes ExUnit load every test file of the
-      # suite before it excludes the rest. A list of paths would load fewer, but the other lib
-      # jobs exclude by the same tag, so a database test in a file off such a list would run
-      # in no job and nothing would fail.
+      # job's partition before it excludes the rest. A list of paths would load fewer, but the
+      # other lib jobs exclude by the same tag, so a database test in a file off such a list
+      # would run in no job and nothing would fail.
       #
-      # The tiers must stay in sync with the lib_tests matrix. See the notes on the bounds there.
+      # Each tier is split across runners, because in one job these tests took longer than any
+      # other job of a run. Most of that time is tests that run one at a time, so more
+      # cores would not help, but another runner with its own Postgres server does. Windows
+      # gets more partitions because it is slower.
+      #
+      # Every tier must list each partition from 1 to its partitions value: a missing one
+      # silently skips its files.
+      #
+      # The tiers, not the partitions, must stay in sync with the lib_tests matrix. See the
+      # notes on the bounds there.
       matrix:
         include:
           - os: ubuntu-latest
             elixir: "1.19.5"
             otp: "28.5"
             node: "24.13.0"
+            partition: 1
+            partitions: 2
+          - os: ubuntu-latest
+            elixir: "1.19.5"
+            otp: "28.5"
+            node: "24.13.0"
+            partition: 2
+            partitions: 2
           - os: ubuntu-latest
             elixir: "1.20.0"
             otp: "28.5"
             node: "24.13.0"
+            partition: 1
+            partitions: 2
+          - os: ubuntu-latest
+            elixir: "1.20.0"
+            otp: "28.5"
+            node: "24.13.0"
+            partition: 2
+            partitions: 2
           - os: ubuntu-latest
             elixir: "1.20.0"
             otp: "29.0"
             node: "24.13.0"
+            partition: 1
+            partitions: 2
+          - os: ubuntu-latest
+            elixir: "1.20.0"
+            otp: "29.0"
+            node: "24.13.0"
+            partition: 2
+            partitions: 2
           - os: windows-2022
             elixir: "1.20.0"
             otp: "29.0"
             node: "24.13.0"
+            partition: 1
+            partitions: 3
+          - os: windows-2022
+            elixir: "1.20.0"
+            otp: "29.0"
+            node: "24.13.0"
+            partition: 2
+            partitions: 3
+          - os: windows-2022
+            elixir: "1.20.0"
+            otp: "29.0"
+            node: "24.13.0"
+            partition: 3
+            partitions: 3
+    env:
+      MIX_TEST_PARTITION: ${{ matrix.partition }}
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
@@ -549,9 +598,11 @@ jobs:
           key: postgres-windows-16.4-1
           path: ${{ runner.temp }}\pgsql
 
-      # Step: Execute lib database tests.
+      # Step: Execute this partition's share of the lib database tests.
+      # Mix sorts the test files and deals them out in turn across the partitions, selecting
+      # this runner's share with MIX_TEST_PARTITION.
       - name: Run lib database tests
-        run: mix test --warnings-as-errors --only database
+        run: mix test --warnings-as-errors --only database --partitions ${{ matrix.partitions }}
 
       # Step: On failure, print what the server and the machine were doing - a stalled
       # query is diagnosable only from this side, because the client's timeout destroys
