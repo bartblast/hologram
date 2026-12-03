@@ -3746,10 +3746,8 @@ defmodule Hologram.Mutation.TranslationTest do
   end
 
   test "orders old writes a broken client marked as part of the call before them" do
-    granted =
-      "create"
-      |> grant(@label, "helper")
-      |> Map.put("same_call", true)
+    grant = grant("create", @label, "helper")
+    granted = Map.put(grant, "same_call", true)
 
     label =
       %{"task_id" => "1"}
@@ -3761,7 +3759,10 @@ defmodule Hologram.Mutation.TranslationTest do
     for earlier <- ["malformed", update_label(%{}, "6"), delete_entry(@label_type, "6")] do
       writes = [create(%{}), earlier, granted, earlier, label, update(%{"board_id" => "7"})]
 
-      assert {:ok, _raw, _info} = translate(batch(writes), steps(move_board([]), model))
+      assert {:ok, %{"writes" => translated}, %{positions: [2, 4, 0, 4, 1, 3, 5]}} =
+               translate(batch(writes), steps(move_board([]), model))
+
+      assert [^grant, _label, _task, _label_set, ^earlier, ^earlier, _set] = translated
     end
   end
 
