@@ -416,6 +416,35 @@ defmodule Hologram.Sync.Lens.RelatedTest do
     |> Enum.map(fn {row, _given} -> row.id end)
   end
 
+  describe "readable_with/4" do
+    test "gives the rows the user may read, with the related rows they may read" do
+      place = create(Module2, %{city: "Rome"})
+      trip = create(Module1, %{place_id: place.id})
+      hidden = create(Module1, %{open: false, place_id: place.id})
+      {tagged, [_hidden_tag, tag]} = create_tagged([false, true])
+
+      %{given: given} =
+        lens([{:city, :string, @city}, {:size, :integer, @tag_count}]).types[Module1]
+
+      stand_ins = Map.new(given, fn {name, member} -> {name, member.stand_in} end)
+      ids = [trip.id, hidden.id, tagged.id, Entity.generate_id()]
+
+      rows = readable_with(stand_ins, Module1, ids, nil)
+
+      assert Map.keys(rows) == Enum.sort([trip.id, tagged.id])
+      assert rows[trip.id].place.city == "Rome"
+      assert Enum.map(rows[tagged.id].tags, & &1.id) == [tag.id]
+    end
+
+    test "gives rows without related ones for stand-ins that read none" do
+      trip = create(Module1)
+      id = trip.id
+
+      assert %{^id => %Module1{id: ^id}} = readable_with(%{}, Module1, [id], nil)
+      assert readable_with(%{}, Module1, [], nil) == %{}
+    end
+  end
+
   describe "servable/3" do
     test "gives each row with its values and their revisions, in order" do
       place = create(Module2, %{city: "Rome"})

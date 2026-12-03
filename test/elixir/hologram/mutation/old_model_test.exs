@@ -3343,10 +3343,11 @@ defmodule Hologram.Mutation.OldModelTest do
     stand_widen()
 
     [moved, unmoved] = for _index <- 1..2, do: create_task()
-    [held, added] = for _index <- 1..2, do: DB.create!(Label.new())
+    [held, other, added] = for _index <- 1..3, do: DB.create!(Label.new())
 
-    for task <- [moved, unmoved] do
-      :ok = EntityOperations.add_relationship(Task, task.id, :labels, held.id)
+    # A task with several labels gives the tab no one label, so no pick is one sent back unchanged.
+    for task <- [moved, unmoved], label <- [held, other] do
+      :ok = EntityOperations.add_relationship(Task, task.id, :labels, label.id)
     end
 
     writes = [
@@ -4502,6 +4503,663 @@ defmodule Hologram.Mutation.OldModelTest do
 
     assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
     assert EntityOperations.get(Trip, trip["id"]).place_id == place["id"]
+  end
+
+  # The batch's point has a task whose `status` is :approved or :rejected, and the file after it adds
+  # :pending, which old tabs get as :rejected.
+  defp add_old_status(values) do
+    %{op: :add_attribute, entity: Task, name: :status, type: :enum, opts: [values: values]}
+  end
+
+  defp stand_mapped_status(later_ops \\ []) do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[add_old_status([:approved, :rejected])],
+       [
+         %{
+           op: :add_enum_value,
+           entity: Task,
+           attribute: :status,
+           opts: [old_clients_get: :rejected],
+           value: :pending
+         }
+         | later_ops
+       ]}
+    )
+  end
+
+  # The batch's point has the given text fields of a note, and the file after it runs the given ops.
+  defp stand_note_change(fields, ops) do
+    Lens.reset_cache()
+
+    added =
+      for name <- fields do
+        %{
+          op: :add_attribute,
+          entity: @old_note,
+          name: name,
+          opts: [optional: true],
+          type: :string
+        }
+      end
+
+    stand_history(%{@old_version => @old_hash, @current_version => Model.hash()}, {added, ops})
+  end
+
+  defp add_note_text(name, term) do
+    %{
+      op: :add_attribute,
+      entity: Note,
+      line: 1,
+      name: name,
+      opts: [optional: true, backfill: %Value{term: term}],
+      type: :string
+    }
+  end
+
+  defp delete_note_text(name, term) do
+    %{
+      op: :delete_attribute,
+      entity: Note,
+      line: 2,
+      name: name,
+      opts: [old_clients_get: %Value{term: term}]
+    }
+  end
+
+  # A note's `first` split into `a` and `b`.
+  defp stand_split do
+    stand_note_change([:first], [
+      add_note_text(:a, {:name, [:first]}),
+      add_note_text(:b, {:concat, [name: [:first], value: "!"]}),
+      delete_note_text(:first, {:concat, [name: [:a], value: " ", name: [:b]]})
+    ])
+  end
+
+  # A note's `first` and `last` merged into `title`.
+  defp stand_merge do
+    stand_note_change([:a, :first, :last], [
+      add_note_text(:title, {:concat, [name: [:first], value: " ", name: [:last]]}),
+      delete_note_text(:first, {:name, [:title]}),
+      delete_note_text(:last, {:concat, [name: [:a], value: ""]})
+    ])
+  end
+
+  defp confirmed(dropped),
+    do: {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => %{}}}
+
+  # What the rewriting of the given writes of the given acting user takes for sent back unchanged.
+  defp unchanged(writes, actor_id \\ nil) do
+    {:ok, steps} = History.steps_since(@old_hash)
+
+    {:ok, _translated, info} =
+      writes
+      |> envelope()
+      |> Translation.translate(steps, actor_id)
+
+    info.unchanged
+  end
+
+  # An anonymous user may change no task's status, so a status written would refuse the batch.
+  test "keeps an enum value an old update sends back as the older one standing in for it" do
+    stand_mapped_status()
+
+    task = create_task(%{phase: "draft", status: :pending})
+    write = update_write(task, %{"stage" => "review", "status" => "rejected"})
+
+    assert run(envelope([write]), server()) == confirmed(%{"0" => %{"status" => "rejected"}})
+    assert %Task{phase: "review", status: :pending} = EntityOperations.get(Task, task.id)
+
+    changed = update_write(task, %{"stage" => "done", "status" => "approved"})
+
+    assert {:ok, %{"status" => "rejected"}} = run(envelope([changed]), server())
+  end
+
+  # A write of the deleted value would refuse the batch.
+  test "keeps an enum value an old update sends back as the deleted one it stood in for" do
+    stand_mapped_status([
+      %{op: :delete_enum_value, entity: Task, attribute: :status, value: :rejected}
+    ])
+
+    task = create_task(%{phase: "draft", status: :pending})
+    write = update_write(task, %{"stage" => "review", "status" => "rejected"})
+
+    assert run(envelope([write]), server()) == confirmed(%{"0" => %{"status" => "rejected"}})
+    assert %Task{phase: "review", status: :pending} = EntityOperations.get(Task, task.id)
+  end
+
+  # The batch's "pending" is the value renamed and deleted since.
+  test "keeps an enum value an old update sends back under a name taken again since" do
+    Lens.reset_cache()
+
+    change = &Map.merge(%{op: &1, entity: Task, attribute: :status}, &2)
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[add_old_status([:pending, :approved])],
+       [
+         change.(:rename_enum_value, %{from: :pending, to: :stale}),
+         change.(:add_enum_value, %{value: :pending, opts: [old_clients_get: :stale]}),
+         change.(:delete_enum_value, %{value: :stale})
+       ]}
+    )
+
+    task = create_task(%{phase: "draft", status: :pending})
+    write = update_write(task, %{"stage" => "review", "status" => "pending"})
+
+    assert run(envelope([write]), server()) == confirmed(%{"0" => %{"status" => "pending"}})
+    assert %Task{phase: "review", status: :pending} = EntityOperations.get(Task, task.id)
+  end
+
+  # The note is compared, so the tab is served, and the status next to it isn't.
+  test "compares no enum value an old update sends back when no op changed the enum" do
+    stand = fn added, ops ->
+      Lens.reset_cache()
+
+      stand_history(
+        %{@old_version => @old_hash, @current_version => Model.hash()},
+        {[add_old_status([:pending, :approved, :rejected]) | added], ops}
+      )
+
+      {:ok, lens} = Lens.for_hash(@old_hash)
+
+      lens
+      |> Lens.computed_fields(Task)
+      |> Map.keys()
+    end
+
+    task = create_task(%{phase: "draft", note: "same", status: :approved})
+
+    assert stand.([], []) == []
+    assert unchanged([update_write(task, %{"status" => "approved"})]) == %{}
+
+    memo = %{
+      op: :add_attribute,
+      entity: Task,
+      name: :memo,
+      type: :string,
+      opts: [optional: true]
+    }
+
+    delete = %{
+      op: :delete_attribute,
+      entity: Task,
+      line: 1,
+      name: :memo,
+      opts: [old_clients_get: %Value{term: {:name, [:note]}}]
+    }
+
+    note = %{memo | name: :note}
+    write = update_write(task, %{"memo" => "same", "status" => "approved"})
+
+    assert stand.([memo, note], [delete]) == ["memo"]
+    assert unchanged([write]) == %{"0" => ["memo"]}
+  end
+
+  test "lands another enum value an old update picks over the one standing in" do
+    stand_mapped_status()
+
+    user = create_user("status@example.com")
+    task = create_task(%{phase: "draft", status: :pending})
+    Auth.grant_role(user, :admin, task)
+
+    write = update_write(task, %{"status" => "approved"})
+
+    assert run(envelope([write]), server(user.id)) == confirmed(%{})
+    assert EntityOperations.get(Task, task.id).status == :approved
+  end
+
+  test "keeps what a field was split into when an old update sends it back, and fills it when changed" do
+    stand_split()
+
+    note = create_note(%{a: "Ada", b: "King", c: "x"})
+    write = old_note_update(note, %{"c" => "y", "first" => "Ada King"})
+
+    log =
+      capture_log(fn ->
+        assert run(envelope([write]), server()) == confirmed(%{"0" => %{"first" => "Ada King"}})
+      end)
+
+    assert log == ""
+
+    assert %Note{a: "Ada", b: "King", c: "y"} =
+             stored =
+             EntityOperations.get(Note, note.id)
+
+    changed = old_note_update(stored, %{"first" => "Eve"})
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope([changed]), server())
+    assert %Note{a: "Eve", b: "Eve!"} = EntityOperations.get(Note, note.id)
+  end
+
+  test "keeps what fields were merged into when an old update sends them all back" do
+    stand_merge()
+
+    note = create_note(%{a: "King", title: "Ada of King"})
+    data = %{"first" => "Ada of King", "last" => "King"}
+
+    assert run(envelope([old_note_update(note, data)]), server()) == confirmed(%{"0" => data})
+    assert EntityOperations.get(Note, note.id).title == "Ada of King"
+  end
+
+  test "fills what fields were merged into from the one an old update changed and the one it sent back" do
+    stand_merge()
+
+    note = create_note(%{a: "King", title: "Ada of King"})
+    write = old_note_update(note, %{"first" => "Eve", "last" => "King"})
+
+    assert {:ok, %{"status" => "confirmed", "dropped" => %{"0" => %{"last" => "King"}}}} =
+             run(envelope([write]), server())
+
+    assert EntityOperations.get(Note, note.id).title == "Eve King"
+  end
+
+  # `last` became `a` on the way to the title.
+  test "fills from what a value sent back was made into, when that's gone too" do
+    stand_note_change([:b, :c, :first, :last], [
+      add_note_text(:a, {:name, [:last]}),
+      delete_note_text(:last, {:name, [:b]}),
+      add_note_text(:title, {:concat, [name: [:first], value: " ", name: [:a]]}),
+      delete_note_text(:first, {:name, [:c]}),
+      %{op: :delete_attribute, entity: Note, name: :a}
+    ])
+
+    note = create_note(%{title: "Ann King", b: "King", c: "Ann"})
+
+    unchanged = old_note_update(note, %{"first" => "Ann", "last" => "King"})
+
+    assert run(envelope([unchanged]), server()) ==
+             confirmed(%{"0" => %{"first" => "Ann", "last" => "King"}})
+
+    assert EntityOperations.get(Note, note.id).title == "Ann King"
+
+    changed = old_note_update(note, %{"first" => "Eve", "last" => "King"})
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope([changed]), server())
+    assert EntityOperations.get(Note, note.id).title == "Eve King"
+  end
+
+  # `last` was filled from `extra`, which the write doesn't send, when it became required.
+  test "fills from no nil an old update sends back that a fill it can't make was to replace" do
+    fill_last = %{
+      op: :modify_attribute,
+      entity: Note,
+      line: 1,
+      name: :last,
+      changes: [optional: false, backfill: %Value{term: {:name, [:extra]}}]
+    }
+
+    stand_note_change([:b, :c, :d, :extra, :first, :last], [
+      fill_last,
+      add_note_text(:title, {:concat, [name: [:first], value: " ", name: [:last]]}),
+      delete_note_text(:first, {:name, [:c]}),
+      delete_note_text(:last, {:name, [:b]}),
+      delete_note_text(:extra, {:name, [:d]})
+    ])
+
+    note = create_note(%{title: "Ann King", c: "Ann", d: "King"})
+    data = %{"first" => "Eve", "last" => nil}
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed", "left_out" => %{"0" => %{"first" => "Eve"}}}} =
+               run(envelope([old_note_update(note, data)]), server())
+    end)
+
+    assert EntityOperations.get(Note, note.id).title == "Ann King"
+
+    filled = old_note_update(note, Map.put(data, "extra", "King"))
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope([filled]), server())
+    assert EntityOperations.get(Note, note.id).title == "Eve King"
+  end
+
+  # The user's email was made from `login`, or with none from the password hash, which is server-only.
+  test "fills another row from a field made from what an old update sends back, as it is at rest" do
+    Lens.reset_cache()
+
+    text = fn name, opts ->
+      %{op: :add_attribute, entity: Module14, name: name, type: :string, opts: opts}
+    end
+
+    add_email = %{
+      op: :add_attribute,
+      entity: Module14,
+      line: 1,
+      name: :email,
+      opts: [backfill: %Value{term: {:coalesce, [name: [:login], name: [:password_hash]]}}],
+      type: :string
+    }
+
+    delete_login = %{
+      op: :delete_attribute,
+      entity: Module14,
+      line: 1,
+      name: :login,
+      opts: [old_clients_get: %Value{term: {:name, [:email]}}]
+    }
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: Module14},
+         text.(:login, optional: true),
+         text.(:password_hash, optional: true, server_only: true),
+         %{
+           op: :add_relationship,
+           entity: @old_note,
+           name: :user,
+           type: Module14,
+           opts: [optional: true]
+         }
+       ],
+       [
+         add_email,
+         delete_login,
+         add_note_text(:title, {:name, [:user, :email]}),
+         %{
+           op: :delete_relationship,
+           entity: Note,
+           name: :user,
+           opts: [old_clients_get: nil]
+         }
+       ]}
+    )
+
+    user = create_secret_user()
+    data = %{"login" => "secret@example.com"}
+
+    writes = [
+      typed_write("update", Module14, user.id, data, stamp: stamp_above(user)),
+      old_note_create(%{"user_id" => user.id})
+    ]
+
+    assert unchanged(writes, user.id) == %{"0" => ["login"]}
+
+    assert {:ok, [%{"data" => %{"title" => "secret@example.com"}}], _left_out} =
+             translated(writes, user.id)
+  end
+
+  test "fills from a value sent back as it was renamed, relabeled and cast since, if the casts take it" do
+    Lens.reset_cache()
+
+    change = &Map.merge(%{op: &1, entity: Note}, Map.new(&2))
+    retype = &change.(:modify_attribute, name: &1, changes: [type: &2])
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :add_attribute, entity: @old_note, name: :first, opts: [], type: :string},
+         %{op: :add_attribute, entity: @old_note, name: :size, opts: [], type: :string},
+         %{
+           op: :add_attribute,
+           entity: @old_note,
+           name: :state,
+           opts: [values: [:open, :shut]],
+           type: :enum
+         }
+       ],
+       [
+         change.(:rename_attribute, from: :state, to: :status),
+         change.(:rename_enum_value, attribute: :status, from: :open, to: :active),
+         retype.(:status, :string),
+         retype.(:size, :integer),
+         add_note_text(:a, {:concat, [name: [:first], name: [:status]]}),
+         add_note_text(:b, {:concat, [name: [:first], value: "!"]}),
+         change.(:modify_attribute,
+           name: :size,
+           changes: [type: :string]
+         ),
+         add_note_text(:title, {:concat, [name: [:first], name: [:size]]}),
+         change.(:delete_attribute, name: :first),
+         change.(:delete_attribute, name: :size),
+         change.(:delete_attribute, name: :status)
+       ]}
+    )
+
+    {:ok, steps} = History.steps_since(@old_hash)
+
+    note = create_note(%{title: "stored"})
+
+    for {size, data} <- [
+          {"07", %{"a" => "Ada active", "b" => "Ada !", "title" => "Ada 7"}},
+          {"n/a", %{"a" => "Ada active", "b" => "Ada !"}}
+        ] do
+      write = old_note_update(note, %{"first" => "Ada ", "size" => size, "state" => "open"})
+
+      assert {:ok, %{"writes" => [translated]}, _info} =
+               [write]
+               |> envelope()
+               |> Translation.translate(steps, nil, %{"0" => ["size", "state"]})
+
+      assert translated == Map.merge(write, %{"data" => data, "type" => inspect(Note)})
+    end
+  end
+
+  # A task's `tally` retyped from text to the number it's now, given the options of that op.
+  defp stand_tally_change(opts \\ []) do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[%{op: :modify_attribute, entity: Task, name: :tally, changes: [type: :string]}],
+       [
+         %{
+           op: :modify_attribute,
+           entity: Task,
+           line: 1,
+           name: :count,
+           changes: [{:type, :integer} | opts]
+         }
+       ]}
+    )
+  end
+
+  test "takes the text a retyped number goes out as for unchanged, and any other for a change" do
+    stand_tally_change()
+
+    task = create_task(%{count: 7})
+
+    assert run(envelope([update_write(task, %{"tally" => "7"})]), server()) ==
+             confirmed(%{"0" => %{"tally" => "7"}})
+
+    assert EntityOperations.get(Task, task.id).__meta__.revisions.count ==
+             task.__meta__.revisions.count
+
+    assert run(envelope([update_write(task, %{"tally" => "8"})]), server()) == confirmed(%{})
+    assert EntityOperations.get(Task, task.id).count == 8
+  end
+
+  test "takes out a value old tabs are given that no current one can be made from" do
+    stand_tally_change(old_clients_get: "n/a")
+
+    task = create_task(%{count: 7, phase: "draft"})
+    write = update_write(task, %{"stage" => "review", "tally" => "n/a"})
+
+    assert run(envelope([write]), server()) == confirmed(%{"0" => %{"tally" => "n/a"}})
+    assert %Task{count: 7, phase: "review"} = EntityOperations.get(Task, task.id)
+  end
+
+  test "keeps the link of a to-one widened since when an old update sends it back" do
+    stand_widen()
+
+    task = create_task()
+    label = DB.create!(Label.new())
+    :ok = EntityOperations.add_relationship(Task, task.id, :labels, label.id)
+
+    write =
+      update_write(task, %{"stage" => "review", "tags_id" => label.id},
+        was: %{"tags_id" => label.id}
+      )
+
+    assert unchanged([write]) == %{"0" => ["tags_id"]}
+    assert run(envelope([write]), server()) == confirmed(%{"0" => %{"tags_id" => label.id}})
+    assert linked_label_ids(task.id) == [label.id]
+  end
+
+  test "compares no value of a row the acting user may not read" do
+    stand_old_topic()
+
+    for {topic, unchanged} <- [
+          {create_topic(%{}), %{"0" => ["old"]}},
+          {create_hidden_topic(), %{}}
+        ] do
+      write = typed_write("update", Topic, topic.id, %{"old" => topic.summary})
+
+      assert unchanged([write]) == unchanged
+    end
+  end
+
+  test "compares with what is made only from the related rows the acting user may read" do
+    stand_old_topic()
+
+    channel = create_channel("general")
+
+    [channel_id: channel.id, summary: "hidden"]
+    |> Topic.new()
+    |> DB.create!()
+
+    assert unchanged([channel_update(channel, %{"size" => 1})]) == %{}
+    assert unchanged([channel_update(channel, %{"size" => 0})]) == %{"0" => ["size"]}
+  end
+
+  # The batch's point has a topic's `old` and a channel's `size`, and the file after it deletes them, old
+  # tabs getting the topic's summary and the number of the channel's topics.
+  defp stand_old_topic do
+    Lens.reset_cache()
+
+    add = fn entity_type, name, type ->
+      %{op: :add_attribute, entity: entity_type, name: name, opts: [], type: type}
+    end
+
+    delete = fn entity_type, name, term ->
+      %{
+        op: :delete_attribute,
+        entity: entity_type,
+        line: 1,
+        name: name,
+        opts: [old_clients_get: %Value{term: term}]
+      }
+    end
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[
+         %{op: :create_entity, entity: Channel},
+         add.(Channel, :size, :integer),
+         %{op: :create_entity, entity: Topic},
+         add.(Topic, :summary, :string),
+         add.(Topic, :old, :string),
+         %{
+           op: :add_relationship,
+           entity: Topic,
+           name: :channel,
+           type: Channel,
+           opts: [optional: true]
+         }
+       ],
+       [
+         delete.(Topic, :old, {:name, [:summary]}),
+         delete.(Channel, :size, {:count, {:referencing, Topic, :channel}})
+       ]}
+    )
+  end
+
+  test "takes a value an old batch set and set back for two changes" do
+    stand_split()
+
+    note = create_note(%{a: "Ada", b: "King"})
+    write = &old_note_update(note, %{"first" => &1})
+
+    assert unchanged([write.("Eve"), write.("Ada King")]) == %{}
+
+    assert unchanged([write.("Ada King"), write.("Ada King"), write.("Eve"), write.("Ada King")]) ==
+             %{"0" => ["first"], "1" => ["first"]}
+
+    changed = write.("Eve")
+
+    based_on = %{"first" => changed["stamp"]}
+
+    back =
+      "Ada King"
+      |> write.()
+      |> Map.merge(%{"based_on" => based_on, "stamp" => changed["stamp"] + 1})
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope([changed, back]), server())
+
+    assert %Note{a: "Ada King", b: "Ada King!"} = EntityOperations.get(Note, note.id)
+  end
+
+  test "takes no value for unchanged of a row an old batch created or deleted before" do
+    stand_split()
+
+    note = create_note(%{a: "Ada", b: "King"})
+    write = old_note_update(note, %{"first" => "Ada King"})
+
+    for earlier <- [old_note_create(%{}, note.id), %{write | "op" => "delete", "data" => nil}] do
+      assert unchanged([earlier, write]) == %{}
+    end
+  end
+
+  test "keeps a value two old saves in a row send back, the second based on the first" do
+    stand_split()
+
+    note = create_note(%{a: "Ada", b: "King"})
+    first = old_note_update(note, %{"c" => "x", "first" => "Ada King"})
+    based_on = %{"c" => first["stamp"], "first" => first["stamp"]}
+
+    second =
+      note
+      |> old_note_update(%{"c" => "y", "first" => "Ada King"})
+      |> Map.merge(%{"based_on" => based_on, "stamp" => first["stamp"] + 1})
+
+    for write <- [first, second] do
+      assert run(envelope([write]), server()) == confirmed(%{"0" => %{"first" => "Ada King"}})
+    end
+
+    assert %Note{a: "Ada", b: "King", c: "y"} = EntityOperations.get(Note, note.id)
+  end
+
+  test "takes a stale value for unchanged when it's what the row gives now" do
+    stand_split()
+
+    note = create_note(%{a: "Eve", b: "King"})
+
+    DB.update!(Note, note.id, a: "Ada")
+
+    stale = old_note_update(note, %{"first" => "Ada King"})
+
+    for write <- [stale, Map.merge(stale, %{"based_on" => %{"first" => 1}, "stamp" => 2})] do
+      assert run(envelope([write]), server()) == confirmed(%{"0" => %{"first" => "Ada King"}})
+    end
+
+    assert %Note{a: "Ada", b: "King"} = EntityOperations.get(Note, note.id)
+  end
+
+  test "answers a resent old batch by what it sent back unchanged then, though the row changed since" do
+    stand_split()
+
+    note = create_note(%{a: "Ada", b: "King", c: "stored"})
+
+    # The second write is older than the row, so the answer holds what the row kept.
+    older =
+      note
+      |> old_note_update(%{"c" => "stale"})
+      |> Map.merge(%{"based_on" => %{"c" => 1}, "stamp" => 2})
+
+    raw = envelope([old_note_update(note, %{"first" => "Ada King"}), older])
+
+    assert {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => kept}} =
+             answer = run(raw, server())
+
+    assert dropped == %{"0" => %{"first" => "Ada King"}, "1" => %{"c" => "stale"}}
+    assert Map.keys(kept) == ["1"]
+
+    DB.update!(Note, note.id, a: "Eve")
+
+    assert run(raw, server()) == answer
+    assert %Note{a: "Eve", b: "King"} = EntityOperations.get(Note, note.id)
   end
 
   defp record_under_earlier_model(replica_id, kept \\ nil) do

@@ -2556,6 +2556,52 @@ defmodule Hologram.Sync.LensTest do
     end
   end
 
+  describe "computed_fields/2" do
+    test "gives the members given to the tab a write sets, by the names it spells them by" do
+      members = %{
+        buddies: given_relationship({:related, :members, [], %{}}, [Module34]),
+        buddy: given_relationship({:reference, :member_id}, Module34),
+        level: given_attribute({:field, :score}, :integer)
+      }
+
+      assert computed_fields(giving!(members, []), Module39) ==
+               %{
+                 "buddy_id" => {{:reference, :member_id}, :id},
+                 "level" => {{:field, :score}, :integer}
+               }
+    end
+
+    test "gives an enum with a value renamed since or standing in for another, under the tab's name" do
+      lens = giving!(%{}, attributes: [:state])
+      entry = lens.types[Module39]
+
+      enum_lens = fn values, old_name ->
+        changed = %{entry | attributes: %{state: old_name}, enums: %{state: values}}
+
+        put_in(lens.types[Module39], changed)
+      end
+
+      stand_in = {:labels, %{paused: :open}, {:field, :state}}
+
+      assert computed_fields(enum_lens.(%{paused: :open}, :status), Module39) ==
+               %{"status" => {stand_in, :enum}}
+
+      # A value that took the name of one renamed and deleted since.
+      assert %{"status" => {_stand_in, :enum}} =
+               computed_fields(enum_lens.(%{open: :open}, :status), Module39)
+
+      assert computed_fields(enum_lens.(%{paused: new_since()}, :status), Module39) == %{}
+      assert computed_fields(enum_lens.(%{}, :status), Module39) == %{}
+      assert computed_fields(enum_lens.(%{paused: :open}, new_since()), Module39) == %{}
+    end
+
+    test "gives none of a type new since" do
+      lens = giving!(%{level: given_attribute({:field, :score}, :integer)}, [])
+
+      assert computed_fields(put_in(lens.types[Module39].old, new_since()), Module39) == %{}
+    end
+  end
+
   describe "given_stand_ins/2" do
     test "gives the stand-ins of the members given to the tab, by their old names" do
       level = given_attribute({:field, :score}, :integer)

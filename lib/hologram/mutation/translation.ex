@@ -26,6 +26,7 @@ defmodule Hologram.Mutation.Translation do
   alias Hologram.Mutation.Translation.BatchRows
   alias Hologram.Mutation.Translation.Cast
   alias Hologram.Mutation.Translation.Fill
+  alias Hologram.Mutation.Translation.Unchanged
   alias Hologram.Reflection
 
   # The ops of a write that is dropped when what it acts on is gone.
@@ -58,6 +59,7 @@ defmodule Hologram.Mutation.Translation do
           made: %{non_neg_integer => %{String.t() => String.t()}},
           names: %{String.t() => %{String.t() => String.t()}},
           positions: list(non_neg_integer),
+          unchanged: %{String.t() => list(String.t())},
           unwritten: %{String.t() => %{String.t() => any}}
         }
 
@@ -86,9 +88,18 @@ defmodule Hologram.Mutation.Translation do
     relationship deleted since, the target under the relationship, or what the write set the
     reference to under its field when the relationship was widened before. A nil a create sent is
     not one
+  - `unchanged` - per update as it arrived, the fields it sent back as the tab was given them, spelled
+    as it spelled them
   - `unwritten` - per write as it arrived, what it sent that loses no value but writes nothing either,
     spelled as `left_out` spells it: a nil set over nil in a reference widened since, and the target
     of a link removed from a relationship deleted since
+
+  A value an update sends back unchanged is taken out before anything else, so it's neither cast nor
+  checked, and nothing is filled for it (see `Hologram.Mutation.Translation.Unchanged`). A fill some
+  other field of the row calls for still reads it where the row at rest doesn't have the field any
+  more, as a merge of two fields reads the one left as it was. The `unchanged` of an earlier
+  translation of the batch can be given, and is taken out as it is then, since the rows may have
+  changed.
 
   A write left with nothing to write is dropped, and so is a delete or a cancel of a type deleted
   since, or a revocation of a role deleted since. Any other write of a deleted type, or grant of a
@@ -165,13 +176,20 @@ defmodule Hologram.Mutation.Translation do
   a `same_call` marker is judged by the rewritten batch: one after a dropped write is taken off, and
   one on an edge after a create can join the create's link.
   """
-  @spec translate(map, list(History.step()), Entity.id() | nil) ::
+  @spec translate(
+          map,
+          list(History.step()),
+          Entity.id() | nil,
+          %{String.t() => list(String.t())} | nil
+        ) ::
           {:ok, map, info}
           | {:rejected, non_neg_integer,
              :deleted_role | :deleted_type | :unfillable | %{atom => list}}
-  def translate(raw, steps, actor_id) do
+  def translate(raw, steps, actor_id, unchanged \\ nil) do
     case Map.get(raw, "writes") do
-      entries when is_list(entries) ->
+      sent when is_list(sent) ->
+        unchanged = unchanged || Unchanged.find(raw, actor_id)
+        entries = take_unchanged(sent, unchanged)
         call_starts = call_starts(entries)
 
         walked = %{
@@ -192,6 +210,7 @@ defmodule Hologram.Mutation.Translation do
           renamed: %{},
           taken_read: %{},
           uncast: %{},
+          unchanged: unchanged,
           unfillable: %{},
           unfilled: %{},
           unwritten: %{},
@@ -220,7 +239,7 @@ defmodule Hologram.Mutation.Translation do
 
             {writes, leads} = open_calls(walked, call_starts)
 
-            {:ok, Map.put(raw, "writes", Enum.map(writes, &elem(&1, 0))),
+            {:ok, Map.put(raw, "writes", Enum.map(writes, &written/1)),
              info(%{walked | writes: writes}, leads)}
         end
 
@@ -234,10 +253,50 @@ defmodule Hologram.Mutation.Translation do
            made: %{},
            names: %{},
            positions: [],
+           unchanged: %{},
            unwritten: %{}
          }}
     end
   end
+
+  # What is taken out stays beside the write through the walk, for the fills to read, under a key no
+  # decoded request has.
+  defp take_unchanged(entries, unchanged) when unchanged == %{}, do: entries
+
+  defp take_unchanged(entries, unchanged) do
+    entries
+    |> Enum.with_index()
+    |> Enum.map(fn {entry, index} ->
+      names = Map.get(unchanged, Integer.to_string(index), [])
+
+      case entry do
+        %{"op" => "update", "data" => %{} = data} -> take_unchanged(entry, data, names)
+        _not_an_update -> entry
+      end
+    end)
+  end
+
+  defp take_unchanged(entry, data, names) do
+    values = Map.take(data, names)
+
+    if values == %{} do
+      entry
+    else
+      values
+      |> Map.keys()
+      |> Enum.reduce(entry, fn name, acc ->
+        acc
+        |> drop_was(name)
+        |> drop_revision(name)
+      end)
+      |> Map.put("data", Map.drop(data, names))
+      |> Map.put(:unchanged, values)
+    end
+  end
+
+  defp written({%{} = entry, _index}), do: Map.delete(entry, :unchanged)
+
+  defp written({malformed, _index}), do: malformed
 
   defp current_model([]), do: nil
 
@@ -291,6 +350,7 @@ defmodule Hologram.Mutation.Translation do
       made: made_names(walked),
       names: names,
       positions: Enum.map(walked.writes, fn {_entry, index} -> arrival(index) end),
+      unchanged: walked.unchanged,
       unwritten: walked.unwritten
     }
   end
@@ -451,12 +511,8 @@ defmodule Hologram.Mutation.Translation do
     from = Codec.encode_enum_value(op.from)
     to = Codec.encode_enum_value(op.to)
 
-    update_writes(walked, Codec.encode_enum_value(op.entity), fn
-      %{"data" => %{^attribute => ^from} = data} = entry ->
-        Map.put(entry, "data", Map.put(data, attribute, to))
-
-      entry ->
-        entry
+    update_writes(walked, Codec.encode_enum_value(op.entity), fn entry ->
+      Enum.reduce(["data", :unchanged], entry, &relabel_value(&2, &1, attribute, {from, to}))
     end)
   end
 
@@ -751,18 +807,25 @@ defmodule Hologram.Mutation.Translation do
     end)
   end
 
-  # An update the walk took every value and amount from writes nothing, and is dropped - what it
-  # carried goes with the answer, or is written by the edges that came of it. One whose previous
-  # targets aren't all those of references it set is left for the parse to refuse.
+  # An update every value and amount was taken from writes nothing, and is dropped - what it carried
+  # goes with the answer, or is written by the edges that came of it. One whose previous targets
+  # aren't all those of references it set is left for the parse to refuse.
   defp drop_emptied(walked) do
     writes =
       Enum.reject(walked.writes, fn {entry, index} ->
         is_map(entry) and entry["op"] == "update" and is_integer(index) and
-          (Map.has_key?(walked.left_out, Integer.to_string(index)) or index in walked.widened) and
+          taken_from?(walked, index) and
           Enum.all?(["data", "deltas", "was"], &empty_part?(entry[&1]))
       end)
 
     %{walked | writes: writes}
+  end
+
+  defp taken_from?(walked, index) do
+    position = Integer.to_string(index)
+
+    Map.has_key?(walked.left_out, position) or Map.has_key?(walked.unchanged, position) or
+      index in walked.widened
   end
 
   defp empty_part?(nil), do: true
@@ -889,6 +952,7 @@ defmodule Hologram.Mutation.Translation do
   # A value the cast refuses stays as the write sent it, so a later op can still take it, and the
   # write's violations wait for the end of the walk.
   defp cast_write({entry, index}, walked, {field, spelled}, from, to_type) do
+    entry = cast_unchanged(entry, field, from, to_type)
     {cast, cast_violations} = cast_value(entry, field, from, to_type)
 
     counter_violations =
@@ -914,10 +978,24 @@ defmodule Hologram.Mutation.Translation do
       %{"data" => %{^field => value}} when value != nil ->
         %{walked | chunk_typed: MapSet.put(walked.chunk_typed, {index, field})}
 
+      %{unchanged: %{^field => value}} when value != nil ->
+        %{walked | chunk_typed: MapSet.put(walked.chunk_typed, {index, field})}
+
       _no_value ->
         walked
     end
   end
+
+  # One the cast refuses is written by no one, so it only can't be read any more.
+  defp cast_unchanged(%{unchanged: values} = entry, field, {from_type, from_opts}, to_type)
+       when is_map_key(values, field) and from_type != to_type do
+    case Cast.value(values[field], from_type, to_type, from_opts) do
+      {:ok, cast} -> %{entry | unchanged: Map.put(values, field, cast)}
+      :error -> %{entry | unchanged: Map.delete(values, field)}
+    end
+  end
+
+  defp cast_unchanged(entry, _field, _from, _to_type), do: entry
 
   defp cast_value(entry, _field, {type, _opts}, type), do: {entry, []}
 
@@ -1675,7 +1753,35 @@ defmodule Hologram.Mutation.Translation do
         end
 
       _not_to_fill ->
-        {write, walked}
+        fill_unchanged(write, walked, fill, context)
+    end
+  end
+
+  # A field made from one the write sent back unchanged is as unchanged. It's kept with those, for the
+  # fills after it to read once it's gone, and lands nowhere. A nil that should have been filled and
+  # couldn't be is forgotten, or the fills after it would take it for the field's value.
+  defp fill_unchanged({entry, index} = write, walked, fill, context) do
+    with %{unchanged: %{} = values} <- entry,
+         true <- fills_unchanged?(entry, fill, context) do
+      case Fill.value(fill, entry, context) do
+        {:ok, value, _read, hidden?} ->
+          filled = %{entry | unchanged: Map.put(values, fill.field, value)}
+
+          {{filled, index}, put_hidden(walked, index, {:unchanged, fill.field}, hidden?)}
+
+        _failed ->
+          {{%{entry | unchanged: Map.delete(values, fill.field)}, index}, walked}
+      end
+    else
+      _not_to_fill -> {write, walked}
+    end
+  end
+
+  defp fills_unchanged?(%{unchanged: values} = entry, fill, context) do
+    cond do
+      Map.has_key?(entry["data"] || %{}, fill.field) -> false
+      fill.nulls_only -> Map.fetch(values, fill.field) == {:ok, nil}
+      true -> Fill.reads_gone_field?(fill, %{entry | "data" => values}, context)
     end
   end
 
@@ -1911,6 +2017,7 @@ defmodule Hologram.Mutation.Translation do
     walked
     |> forget_filled(index, field)
     |> forget_hidden(index, field)
+    |> forget_hidden(index, {:unchanged, field})
     |> forget_chunk_typed(index, field)
     |> forget_uncast(index, field)
     |> forget_unfilled(index, field)
@@ -1943,6 +2050,7 @@ defmodule Hologram.Mutation.Translation do
     walked
     |> move_member(:filled, index, from, to)
     |> move_member(:hidden, index, from, to)
+    |> move_member(:hidden, index, {:unchanged, from}, {:unchanged, to})
     |> move_member(:unfilled, index, from, to)
     |> move_member(:unfillable, index, from, to)
     |> move_key(:holds, index, from, to)
@@ -2038,7 +2146,7 @@ defmodule Hologram.Mutation.Translation do
       end)
 
     taken =
-      Enum.reduce(["data", "deltas", "based_on"], entry, fn part, acc ->
+      Enum.reduce(["data", "deltas", "based_on", :unchanged], entry, fn part, acc ->
         case Map.get(acc, part) do
           fields when is_map(fields) -> Map.put(acc, part, Map.delete(fields, field))
           _absent -> acc
@@ -2394,8 +2502,18 @@ defmodule Hologram.Mutation.Translation do
 
   defp rename_edge(entry, _from, _to), do: entry
 
+  defp relabel_value(entry, part, attribute, {from, to}) do
+    case entry do
+      %{^part => %{^attribute => ^from} = values} ->
+        Map.put(entry, part, Map.put(values, attribute, to))
+
+      _another_value ->
+        entry
+    end
+  end
+
   defp rename_field(entry, from, to) do
-    Enum.reduce(["data", "deltas", "based_on", "was"], entry, fn part, acc ->
+    Enum.reduce(["data", "deltas", "based_on", "was", :unchanged], entry, fn part, acc ->
       case Map.get(acc, part) do
         fields when is_map(fields) -> Map.put(acc, part, rename_key(fields, from, to))
         _absent -> acc

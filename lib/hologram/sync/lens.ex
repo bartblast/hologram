@@ -911,6 +911,38 @@ defmodule Hologram.Sync.Lens do
   end
 
   @doc """
+  Returns the fields of the given entity type the tab can set whose value it isn't simply sent as
+  stored, under the names its writes spell them by, each with the stand-in computing what it's given
+  and the type that value has in its model. They are the members given to the tab, but for a to-many,
+  which links set, and the enum attributes with a value renamed since or standing in for an older one,
+  there still or deleted since. Such a value can go out under its own name and still not be the one the
+  tab's model had by it. An enum no op changed isn't among them.
+  """
+  @spec computed_fields(t, module) :: %{String.t() => {StandIn.t(), atom}}
+  def computed_fields(lens, entity_type) do
+    entry = type_entry(lens, entity_type)
+    server_only = Entity.server_only_attribute_names(entity_type)
+
+    relabeled =
+      for {attribute, values} <- entry.enums,
+          attribute not in server_only,
+          Enum.any?(values, fn {_value, old} -> old != @new end),
+          old_name = old_attribute(lens, entity_type, attribute),
+          old_name != @new,
+          into: %{},
+          do: {Atom.to_string(old_name), {stand_in(lens, entity_type, old_name), :enum}}
+
+    for {name, %{type: type} = given} <- given(lens, entity_type),
+        not is_list(type),
+        into: relabeled do
+      key = given_key(name, given)
+      wire_type = if given.kind == :relationship, do: :id, else: type
+
+      {Atom.to_string(key), {given.stand_in, wire_type}}
+    end
+  end
+
+  @doc """
   Returns the enum attributes `shared_enum_names?/3` is true for, each with its entity type.
   """
   @spec shared_enums(t) :: list({module, atom})

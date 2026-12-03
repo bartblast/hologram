@@ -138,6 +138,7 @@ defmodule Hologram.Mutation.TranslationTest do
              made: %{},
              names: %{"0" => %{"phase" => "stage"}},
              positions: [0],
+             unchanged: %{},
              unwritten: %{}
            }
   end
@@ -2399,6 +2400,7 @@ defmodule Hologram.Mutation.TranslationTest do
                "1" => %{"board" => "board_id"}
              },
              positions: [0, 0, 1],
+             unchanged: %{},
              unwritten: %{}
            }
   end
@@ -2581,6 +2583,7 @@ defmodule Hologram.Mutation.TranslationTest do
              made: %{},
              names: %{"0" => %{"board" => "board_id"}, "1" => %{"board" => "board_id"}},
              positions: [0, 0, 0, 1],
+             unchanged: %{},
              unwritten: %{}
            }
   end
@@ -4058,6 +4061,71 @@ defmodule Hologram.Mutation.TranslationTest do
     assert List.last(writes)["data"] == %{"place_id" => place_id, "signed_by" => "Ada"}
   end
 
+  describe "translate/4 - values sent back unchanged" do
+    test "takes the given ones out with their revisions and previous targets" do
+      write =
+        %{"board_id" => "2", "signed_by" => "Ada", "stage" => "a"}
+        |> update()
+        |> Map.merge(%{
+          "based_on" => %{"board_id" => 1, "signed_by" => 1, "stage" => 1},
+          "was" => %{"board_id" => "3"}
+        })
+
+      unchanged = %{"0" => ["board_id", "stage"]}
+
+      assert {:ok, %{"writes" => [translated]}, info} =
+               translate(batch([write]), steps([@rename_stage]), nil, unchanged)
+
+      assert translated ==
+               Map.merge(write, %{
+                 "based_on" => %{"signed_by" => 1},
+                 "data" => %{"signed_by" => "Ada"},
+                 "was" => %{}
+               })
+
+      assert info.unchanged == unchanged
+      assert info.left_out == %{}
+    end
+
+    test "drops an update left with nothing, and opens the call of the write after it" do
+      follower =
+        %{"signed_by" => "Ada"}
+        |> update()
+        |> Map.put("same_call", true)
+
+      raw = batch([update(%{"stage" => "a"}), follower])
+
+      assert {:ok, %{"writes" => [translated]}, %{positions: [1]}} =
+               translate(raw, steps([@rename_stage]), nil, %{"0" => ["stage"]})
+
+      assert translated["data"] == %{"signed_by" => "Ada"}
+      refute translated["same_call"]
+    end
+
+    test "casts and fills nothing for them" do
+      ops = [
+        add(:phase, :string, backfill: computed({:name, [:stage]})),
+        %{op: :modify_attribute, entity: Task, name: :signed_by, changes: [type: :integer]}
+      ]
+
+      write = update(%{"signed_by" => "n/a", "stage" => "a", "state" => "open"})
+
+      assert {:ok, %{"writes" => [%{"data" => data}]}, %{left_out: left_out}} =
+               translate(batch([write]), steps(ops), nil, %{"0" => ["signed_by", "stage"]})
+
+      assert data == %{"state" => "open"}
+      assert left_out == %{}
+    end
+
+    test "passes over what is no update's value" do
+      for entry <- [1, create(%{"stage" => "a"}), %{"op" => "update", "data" => "nope"}] do
+        raw = batch([entry])
+
+        assert {:ok, ^raw, _info} = translate(raw, [], nil, %{"0" => ["stage"]})
+      end
+    end
+  end
+
   test "keeps each write at its place" do
     writes = [update(%{"stage" => "a"}), update(%{"stage" => "b"})]
 
@@ -4077,6 +4145,7 @@ defmodule Hologram.Mutation.TranslationTest do
                 made: %{},
                 names: %{},
                 positions: [],
+                unchanged: %{},
                 unwritten: %{}
               }}
 

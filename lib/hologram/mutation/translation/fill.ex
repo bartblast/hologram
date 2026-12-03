@@ -14,11 +14,16 @@ defmodule Hologram.Mutation.Translation.Fill do
   # when the acting user may read it as it stands there, and counts as missing otherwise: left out of
   # a set, as a row that is nowhere is, and not to be read through a reference.
   #
+  # A value a write sends back unchanged has left its values by then (see
+  # `Hologram.Mutation.Translation.Unchanged`) and fills nothing, but a fill another field of the row
+  # calls for reads it where the row at rest doesn't have the field any more.
+  #
   # A field server-only in the running model is one no client is told of, so a fill reads it of
   # the write's own row alone, and of any other row only as the sender itself set it, its merge
   # won or not: what such a row holds of it at rest, or a fill gave the batch's write of it, can't
   # be read. Neither can a value of another row of the batch that a fill made from such a field.
-  # Both are the hidden fields of a write.
+  # Both are the hidden fields of a write. A value kept with the unchanged ones is hidden apart from its
+  # field, which no write of the batch sets, so it's still read at rest.
   #
   # What is read at rest is read under the names it has now, and cast back to the types the model at
   # the op gives it, an enum value to the label it had there. A to-one a write of the batch sets is
@@ -93,7 +98,7 @@ defmodule Hologram.Mutation.Translation.Fill do
         }
 
   # A field as the wire spells it, or the links of a to-many.
-  @type field :: String.t() | {:links, String.t()}
+  @type field :: String.t() | {:links, String.t()} | {:unchanged, String.t()}
 
   # A row a fill reads: what the batch does to it, and the row at rest under that, with the revisions
   # it holds when the batch writes it. The row at rest is `:unread` as long as only the batch is read,
@@ -425,9 +430,11 @@ defmodule Hologram.Mutation.Translation.Fill do
     paths
     |> Enum.flat_map(&path_fields(&1, context.entity, context.model))
     |> Enum.any?(fn {entity_type, name} ->
+      field = Atom.to_string(name)
+
       server_only?(context, entity_type, name) or
         (entity_type == context.entity and
-           (Atom.to_string(name) in hidden or {:links, Atom.to_string(name)} in hidden))
+           Enum.any?([field, {:links, field}, {:unchanged, field}], &(&1 in hidden)))
     end)
   end
 
@@ -907,7 +914,11 @@ defmodule Hologram.Mutation.Translation.Fill do
     |> Map.new()
   end
 
-  defp settled_value(:base, source, field, context), do: base_value(source, field, context)
+  # What the row at rest can't say of a field any more, a write sending it back unchanged does.
+  defp settled_value(:base, source, field, context) do
+    with :unreadable <- base_value(source, field, context),
+         do: unchanged_value(source, field, context)
+  end
 
   defp settled_value(:unreadable, _source, _field, _context), do: :unreadable
 
@@ -932,6 +943,20 @@ defmodule Hologram.Mutation.Translation.Fill do
       true ->
         back_value(source.stored, field.entity, field.name, field.type, context)
     end
+  end
+
+  defp unchanged_value(source, field, context) do
+    Enum.find_value(source.life.changes, :unreadable, fn {entry, index, _unreadable} ->
+      with %{unchanged: %{} = values} when is_map_key(values, field.key) <- entry,
+           true <-
+             reads_hidden?(source, field.entity, context) or
+               not hidden?(index, {:unchanged, field.key}, context),
+           {:ok, decoded} <- Codec.decode_wire(values[field.key], field.type) do
+        {:ok, decoded}
+      else
+        _none -> nil
+      end
+    end)
   end
 
   # What the field holds after one more write of the batch, with the revision it has then, nil as

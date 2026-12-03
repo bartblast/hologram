@@ -55,6 +55,24 @@ defmodule Hologram.Sync.Lens.Related do
   end
 
   @doc """
+  Returns the rows of the given entity type with the given ids the given user may read, nil for an
+  anonymous one, by id. Each holds the related rows the given stand-ins, by any key, read of it (see
+  `Hologram.Sync.Lens.StandIn.value/2`), without those the user may not read.
+
+  Has to be called as `given/4` has to.
+  """
+  @spec readable_with(%{any => StandIn.t()}, module, list(Entity.id()), any) :: %{
+          Entity.id() => struct
+        }
+  def readable_with(stand_ins, entity_type, ids, user_id) do
+    reads = reads(stand_ins)
+
+    ids
+    |> Enum.chunk_every(@load_size)
+    |> Enum.reduce(%{}, &Map.merge(&2, readable_rows(reads, entity_type, &1, user_id)))
+  end
+
+  @doc """
   Returns the given rows the tab can be told about (see `Hologram.Sync.Lens.servable?/2`), in their
   order, each with the values given to the tab for it and their revisions, as
   `Hologram.Sync.Lens.put_given/4` takes them. The rows are the given user's, as they may read them.
