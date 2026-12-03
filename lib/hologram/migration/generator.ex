@@ -194,7 +194,7 @@ defmodule Hologram.Migration.Generator do
     entries =
       Enum.map(values, fn value ->
         "#{call}, old_clients_get: #{old_value(op.op, value)}  - those tabs keep working " <>
-          old_value_outcome(value)
+          old_value_outcome(op.op, value)
       end)
 
     Enum.concat(entries, ["#{call}  - those tabs ask the user to reload"])
@@ -1111,18 +1111,21 @@ defmodule Hologram.Migration.Generator do
 
   defp old_value_note(_question), do: []
 
-  defp old_value_outcome(:value) do
+  defp old_value_outcome(_kind, :value) do
     "and get this, a constant or an expression over the row's other fields, those added above " <>
       "this line included"
   end
 
-  defp old_value_outcome(nil) do
+  defp old_value_outcome(_kind, nil) do
     "and see it as empty, to pick only when the old code can't misread empty as meaning something"
   end
 
-  defp old_value_outcome([]), do: "and see none, and what they save to it is refused"
+  defp old_value_outcome(:delete_entity, []),
+    do: "and see none, and what they save to it is refused"
 
-  defp old_value_outcome(_moved) do
+  defp old_value_outcome(_kind, []), do: "and see none, and what they add to it is left out"
+
+  defp old_value_outcome(_kind, _moved) do
     "and read it where a line above moves its values, when you write that line"
   end
 

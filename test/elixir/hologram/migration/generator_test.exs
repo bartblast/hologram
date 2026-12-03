@@ -3775,7 +3775,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
         # RESOLVE: :tags disappeared from MyApp.Task, and tabs opened before the deploy still run code that reads it.
         # Write the op with one of these, then delete the resolve! line. API:
-        #   delete_relationship :tags, old_clients_get: []  - those tabs keep working and see none, and what they save to it is refused
+        #   delete_relationship :tags, old_clients_get: []  - those tabs keep working and see none, and what they add to it is left out
         #   delete_relationship :tags  - those tabs ask the user to reload
         resolve! :delete, relationship: :tags
         delete_role :editor
