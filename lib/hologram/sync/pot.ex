@@ -470,9 +470,10 @@ defmodule Hologram.Sync.Pot do
     end)
   end
 
-  # The pairs filed under the rows the client still holds that name a row it drops. A current
-  # browser takes those out itself too, but a tab on an older bundle takes only the pairs filed
-  # under the row.
+  # The pairs filed under the rows the client still holds that name a row it drops. The browser
+  # takes those out of its sets itself too, but a pair told here also names its holder as written by
+  # the frame, which the browser's own cleanup doesn't (see `Deltas.apply` in
+  # `assets/js/deltas.mjs`).
   defp departure_edges(unsynced, lookup, held, put_keys) do
     Enum.flat_map(unsynced, fn {id, entity_type} ->
       entity_type
