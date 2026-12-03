@@ -6289,6 +6289,35 @@ defmodule Hologram.Mutation.OldModelTest do
     assert %Stop{city: "Bergen"} = stored_stop(stop)
   end
 
+  test "gives a moved value the time of the row made when its write saw a later one than its own" do
+    stand_stop_move()
+
+    user = create_user("ahead@example.com")
+    stamp = stamp_above(create_visit(%{})) + 1_000_000
+
+    for {seen, offset} <- [
+          {%{}, 2},
+          {%{"city" => 1}, 2},
+          {%{"city" => 2}, 0},
+          {%{"city" => 3}, 0}
+        ] do
+      visit = create_visit(%{})
+      based_on = Map.new(seen, fn {name, seen_offset} -> {name, stamp + seen_offset} end)
+
+      writes = [
+        visit_update(visit, %{"keeper_id" => user.id}, stamp: stamp),
+        visit_update(visit, %{"city" => "Moss"}, based_on: based_on, stamp: stamp + 2)
+      ]
+
+      assert run(envelope(writes), server()) == confirmed(%{})
+
+      stop = stored_stop(%{id: stored_visit(visit).stop_id})
+
+      assert stop.city == "Moss"
+      assert stop.__meta__.revisions[:city] == stamp + offset
+    end
+  end
+
   test "leaves out an old update's moved value when its row was pointed at another one after the row made" do
     stand_stop_move()
 

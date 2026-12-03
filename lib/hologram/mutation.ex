@@ -1505,15 +1505,25 @@ defmodule Hologram.Mutation do
   # so does one before it, as no field of the row may be older than the reference was when it was empty.
   defp sent_stamps(write, sent, arrived, clock_allowance_ms) do
     Map.new(sent, fn {name, position} ->
-      stamp = elem(arrived, position)["stamp"]
+      sent_write = elem(arrived, position)
+      stamp = sent_write["stamp"]
 
       valid? =
         is_integer(stamp) and stamp > write.stamp and
-          not clock_off?(%Write{stamp: stamp}, clock_allowance_ms)
+          not clock_off?(
+            %Write{based_on: seen_revisions(sent_write), stamp: stamp},
+            clock_allowance_ms
+          )
 
       {String.to_existing_atom(name), if(valid?, do: stamp, else: write.stamp)}
     end)
   end
+
+  # The revisions the write says it saw, as it arrived, so what isn't one is passed over.
+  defp seen_revisions(%{"based_on" => %{} = based_on}),
+    do: Map.filter(based_on, fn {_name, revision} -> is_integer(revision) end)
+
+  defp seen_revisions(_write), do: %{}
 
   # The batch as a resend has it is whatever its sender chose, so the write may not be there.
   defp sent_write(%{"writes" => writes}, position) when is_list(writes) do
