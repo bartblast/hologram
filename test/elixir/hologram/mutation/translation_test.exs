@@ -3852,7 +3852,9 @@ defmodule Hologram.Mutation.TranslationTest do
     model = Model.fold_op(@old_model, add_label_relationship(:task, optional: true))
 
     grant_on = fn task_id ->
-      put_in(grant("create", @label, "helper"), ["data", "entity_id"], task_id)
+      write = put_in(grant("create", @label, "helper"), ["data", "entity_id"], task_id)
+
+      %{write | "id" => derived_id(write)}
     end
 
     revoked = grant_on.("5")
