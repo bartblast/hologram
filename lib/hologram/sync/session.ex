@@ -223,8 +223,11 @@ defmodule Hologram.Sync.Session do
   translated into the client's names, and a row it has no label for - one holding an enum value
   added since, or a grant of a role or an entity type added since - is kept from it as one its user
   may not read. Once the model the lens was built for no longer runs, the session ends with
-  `{:shutdown, :model_held}` rather than send anything more through it. Every lazy query it
-  subscribes to is refused: its code spells its queries in the older model's names.
+  `{:shutdown, :model_held}` rather than send anything more through it. A lazy query it subscribes to
+  is answered under the key it spelled in the older model's names, and read without the rows the
+  client is kept from, so a page is filled and a count is taken past them (see
+  `Hologram.Sync.Lens.Term.withhold/2`). One this build doesn't answer with that key is refused as
+  stale (see `Hologram.Sync.Subscription.rebuild/5`).
   """
   @spec start_link(keyword) :: GenServer.on_start()
   def start_link(opts) do
@@ -1106,8 +1109,10 @@ defmodule Hologram.Sync.Session do
   # The arguments come from the client, so all that is done with them is done within the limits of a
   # read. What the reader's process is given is copied to it, so the state isn't.
   defp read_new_query(state, {:subscribe, key, module, field, encoded_args}, found_field) do
-    %{actor_user_id: actor_user_id, read_query: read_query, replica_id: replica_id} = state
-    opts = [actor_user_id: actor_user_id, synced_types: state.synced_types]
+    %{actor_user_id: actor_user_id, lens: lens, read_query: read_query, replica_id: replica_id} =
+      state
+
+    opts = [actor_user_id: actor_user_id, lens: lens, synced_types: state.synced_types]
 
     read = fn read_term, on_connection ->
       on_connection.(fn -> read_query.(read_term, actor_user_id, replica_id) end)
@@ -1117,7 +1122,7 @@ defmodule Hologram.Sync.Session do
       args = Request.decode_args(encoded_args)
 
       with {:ok, term} <- Subscription.rebuild(key, module, field, args, opts),
-           read_term = Subscription.read_term(term),
+           read_term = servable_term(Subscription.read_term(term), lens),
            {:ok, result, read_seq} <- read.(read_term, on_connection) do
         {:ok, term, read_term, result, read_seq}
       end
@@ -1342,10 +1347,6 @@ defmodule Hologram.Sync.Session do
     if verdicts != %{}, do: verdicts
   end
 
-  # A client built against an older model spells its queries in that model's names, so no key of its
-  # own is one this build spells.
-  defp check_subscribable(%{lens: lens}, _key) when lens != nil, do: {:refused, :stale}
-
   defp check_subscribable(%{queries: queries}, key) do
     if map_size(queries) < @max_queries or is_map_key(queries, key),
       do: :ok,
@@ -1370,7 +1371,7 @@ defmodule Hologram.Sync.Session do
       tell_count(state, key, query, result, claim)
     else
       state
-      |> admit_rows(Carry.entities(result), claim)
+      |> admit_rows(result_rows(result, state.lens), claim)
       |> tell_ready(key, query, Carry.root_ids(result), claim)
     end
   end
@@ -1519,7 +1520,7 @@ defmodule Hologram.Sync.Session do
         claim = query_claim(state, query, read_seq)
 
         state
-        |> admit_rows(Carry.entities(result), claim)
+        |> admit_rows(result_rows(result, state.lens), claim)
         |> retell_ready(key, query, Carry.root_ids(result), claim, own?)
 
       {:refused, reason} ->
@@ -1900,6 +1901,22 @@ defmodule Hologram.Sync.Session do
 
     {servable, read_seq}
   end
+
+  # The rows a lazy query's result holds, bar the ones the lens keeps from the client. The read left
+  # out the ones its term could (see `Hologram.Sync.Lens.Term.withhold/2`), which a to-one's target
+  # and a derived field's rows aren't among. One taken as held here would never be handed over once it
+  # turns servable.
+  defp result_rows(result, nil), do: Carry.entities(result)
+
+  defp result_rows(result, lens) do
+    result
+    |> Carry.entities()
+    |> Enum.filter(&Lens.servable?(lens, &1))
+  end
+
+  defp servable_term(read_term, nil), do: read_term
+
+  defp servable_term(read_term, lens), do: Lens.Term.withhold(lens, read_term)
 
   defp translate(nil, message), do: message
 

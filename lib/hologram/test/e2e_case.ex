@@ -15,6 +15,9 @@ defmodule Hologram.Test.E2ECase do
   It imports `Hologram.Test` and takes the options of `ExUnit.Case`. The test helper has to call
   `Hologram.Test.setup/0`.
 
+  It also brings in what `use Hologram.DB` does: the `DB`, `Entity` and `Job` aliases, and the functions
+  that build queries and writes, like `filter/2`, `sort/2`, `put_attribute/3` and `trust/1`.
+
   An app without entities has no database to give a test, so there the case raises RuntimeError. Use the
   app's own test setup, like Ecto's sandbox.
 
@@ -36,7 +39,10 @@ defmodule Hologram.Test.E2ECase do
         end
       end
 
-  It can be used next to Ecto's sandbox, as the metadata Wallaby adds to the user agent stays in it.
+  A module that calls `count/1` on a query and imports `Wallaby.Query`, which has a `count/1` too, needs
+  `import Wallaby.Query, except: [count: 1]`.
+
+  The case can be used next to Ecto's sandbox, as the metadata Wallaby adds to the user agent stays in it.
   Wallaby adds it only when the `chromeOptions` of the capabilities have a `--user-agent=` switch. A
   user agent set by `mobileEmulation` gets no marker, so such a browser's requests don't count as the
   test's.
@@ -70,6 +76,8 @@ defmodule Hologram.Test.E2ECase do
 
   using do
     quote do
+      use Hologram.DB
+
       import Hologram.Test
     end
   end

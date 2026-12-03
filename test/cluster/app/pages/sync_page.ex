@@ -1,6 +1,7 @@
 defmodule HologramClusterTests.SyncPage do
   use Hologram.Page
 
+  alias HologramClusterTests.Components.FirstTickets
   alias HologramClusterTests.Components.SyncedItems
 
   route "/sync"
@@ -10,6 +11,7 @@ defmodule HologramClusterTests.SyncPage do
   def template do
     ~HOLO"""
     <SyncedItems cid="synced_items" />
+    <FirstTickets cid="first_tickets" />
     """
   end
 end

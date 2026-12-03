@@ -431,6 +431,68 @@ defmodule Hologram.Test.DatabaseCaseTest do
     assert_pass([ImportModule])
   end
 
+  # The modules are compiled from strings, as a nested module would inherit this module's aliases.
+  test "brings in what use Hologram.DB does" do
+    {{:module, module, _binary, _result}, _bindings} =
+      Code.eval_string("""
+      defmodule Hologram.Test.Fixtures.Test.DatabaseCase.DataSurface do
+        use Hologram.Test.DatabaseCase, async: true, register: false
+
+        test "uses the data layer" do
+          for value <- ["b", "a", "c"] do
+            Hologram.Test.Fixtures.Entity.Module2.new()
+            |> put_attribute(:c, value)
+            |> trust()
+            |> DB.create!()
+          end
+
+          entities =
+            Hologram.Test.Fixtures.Entity.Module2
+            |> filter(c in ["a", "b"])
+            |> sort(c)
+            |> DB.read()
+
+          assert Enum.map(entities, & &1.c) == ["a", "b"]
+        end
+
+        test "names the aliased modules" do
+          assert {DB, Entity, Job} == {Hologram.DB, Hologram.Entity, Hologram.Job}
+        end
+      end
+      """)
+
+    assert_pass([module])
+  end
+
+  test "compiles without warnings next to a module's own alias or use of Hologram.DB" do
+    own_alias = """
+    defmodule Hologram.Test.Fixtures.Test.DatabaseCase.OwnAlias do
+      use Hologram.Test.DatabaseCase, async: true, register: false
+
+      alias Hologram.DB
+
+      test "reads" do
+        assert DB.read(Hologram.Test.Fixtures.Entity.Module2) == []
+      end
+    end
+    """
+
+    own_use = """
+    defmodule Hologram.Test.Fixtures.Test.DatabaseCase.OwnUse do
+      use Hologram.Test.DatabaseCase, async: true, register: false
+      use Hologram.DB
+
+      test "reads" do
+        assert DB.read(Hologram.Test.Fixtures.Entity.Module2) == []
+      end
+    end
+    """
+
+    for code <- [own_alias, own_use] do
+      assert {_result, []} = Code.with_diagnostics(fn -> Code.eval_string(code) end)
+    end
+  end
+
   test "leaves allow to the entities and policies a test module defines" do
     assert_pass([EntityModule])
   end

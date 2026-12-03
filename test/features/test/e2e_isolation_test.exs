@@ -4,8 +4,6 @@ defmodule HologramFeatureTests.E2EIsolationTest do
   use Hologram.Test.E2ECase, async: true
   use HologramFeatureTests.TestCase, async: true
 
-  alias Hologram.DB
-  alias Hologram.Job
   alias Hologram.MisuseError
   alias Hologram.Test.BrowserSession
   alias Hologram.Test.Databases

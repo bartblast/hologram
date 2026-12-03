@@ -30,13 +30,19 @@ defmodule Hologram.Sync.Lens do
   # `model_hash` is the hash of the running model the lens translates from, set by `for_hash/1`
   # for the stream starting a session with it, and the session before everything it sends, to check
   # that model still runs.
-  defstruct global_roles: %{}, model_hash: nil, resolved: nil, types: %{}
+  #
+  # `reordered` names the enum attributes whose values a file has put in another order since, under
+  # the names the model has at each step of the walk. It stands apart from `types`, since an order
+  # translates no name: points sharing a hash share the order too, so it has no say in whether they
+  # agree (see `for_hash/3`).
+  defstruct global_roles: %{}, model_hash: nil, reordered: %{}, resolved: nil, types: %{}
 
   @type old(name) :: name | :"$new"
 
   @type t :: %__MODULE__{
           global_roles: %{module => old(module)},
           model_hash: String.t() | nil,
+          reordered: %{module => MapSet.t(atom)},
           resolved: resolved | nil,
           types: %{module => type_entry}
         }
@@ -200,6 +206,73 @@ defmodule Hologram.Sync.Lens do
     end
 
     :ok
+  end
+
+  @doc """
+  Returns whether some enum attribute has the given value under another name for the tab, has had it
+  added since, or has another value now that the tab calls by it - so the value, met without the
+  attribute it comes from, may not mean what it means to the tab.
+  """
+  @spec changed_enum_value?(t, atom) :: boolean
+  def changed_enum_value?(lens, value) do
+    names =
+      for {_entity_type, entry} <- lens.types,
+          {_attribute, values} <- entry.enums,
+          {current, old} when current != old <- values,
+          do: [current, old]
+
+    Enum.any?(names, &(value in &1))
+  end
+
+  @doc """
+  Returns the current value of the given enum attribute of the given entity type that the tab calls
+  by the given name. A name the tab has for none of the changed values is returned as it is.
+  """
+  @spec current_enum_value(t, module, atom, any) :: any
+  def current_enum_value(lens, entity_type, attribute, old_value) do
+    lens
+    |> type_entry(entity_type)
+    |> Map.fetch!(:enums)
+    |> Map.get(attribute, %{})
+    |> current_name(old_value)
+  end
+
+  @doc """
+  Returns the current names of everything the tab has under another name, by the tab's name: entity
+  types, attributes, relationships, reference fields of relationships, enum values and roles. One
+  name can stand for several things, each renamed on its own.
+  """
+  @spec current_names(t) :: %{atom => list(atom)}
+  def current_names(lens) do
+    type_names = Enum.map(lens.types, fn {entity_type, entry} -> {entity_type, entry.old} end)
+
+    # A type new since has members the walk may have renamed, none of which the tab knows.
+    member_names =
+      for {_entity_type, entry} <- lens.types,
+          entry.old != @new,
+          name <- member_names(entry),
+          do: name
+
+    [type_names, lens.global_roles, member_names]
+    |> Enum.concat()
+    |> Enum.reject(fn {current, old} -> old in [@new, current] end)
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.group_by(fn {_current, old} -> old end, fn {current, _old} -> current end)
+  end
+
+  @doc """
+  Returns the current role that the tab calls by the given name: one of the given entity type, or a
+  global one for nil. A name the tab has for none of the changed roles is returned as it is.
+  """
+  @spec current_role(t, module | nil, any) :: any
+  def current_role(lens, nil, old_role), do: current_name(lens.global_roles, old_role)
+
+  def current_role(lens, entity_type, old_role) do
+    lens
+    |> type_entry(entity_type)
+    |> Map.fetch!(:roles)
+    |> current_name(old_role)
   end
 
   @doc """
@@ -381,18 +454,54 @@ defmodule Hologram.Sync.Lens do
   """
   @spec withholds?(t, module) :: boolean
   def withholds?(lens, RoleGrant) do
-    Enum.any?(lens.global_roles, fn {_role, old} -> old == @new end) or
-      Enum.any?(lens.types, fn {_entity_type, entry} ->
-        entry.old == @new or Enum.any?(entry.roles, fn {_role, old} -> old == @new end)
-      end)
+    new_grant_values(lens) != %{entity_types: [], roles: %{}}
   end
 
-  def withholds?(lens, entity_type) do
-    lens
-    |> sent_enums(entity_type)
-    |> Enum.any?(fn {_attribute, values} ->
-      Enum.any?(values, fn {_value, old} -> old == @new end)
-    end)
+  def withholds?(lens, entity_type), do: new_enum_values(lens, entity_type) != %{}
+
+  @doc """
+  Returns the values new since of each enum attribute of the given entity type that the tab is sent,
+  by attribute: a row holding one is kept from the tab (see `servable?/2`). An attribute with no such
+  value is left out. A role grant's values are `new_grant_values/1`'s.
+  """
+  @spec new_enum_values(t, module) :: %{atom => list(atom)}
+  def new_enum_values(lens, entity_type) do
+    for {attribute, values} <- sent_enums(lens, entity_type),
+        new_values = new_names(values),
+        new_values != [],
+        into: %{},
+        do: {attribute, new_values}
+  end
+
+  @doc """
+  Returns what a role grant can name that is new since, which keeps the grant from the tab (see
+  `servable?/2`): the entity types, and the roles by the entity type they are held on, the global
+  ones under nil. The roles of an entity type new since are left out, since the type alone decides.
+  """
+  @spec new_grant_values(t) :: %{
+          entity_types: list(module),
+          roles: %{(module | nil) => list(atom)}
+        }
+  def new_grant_values(lens) do
+    {new_types, known_types} =
+      Enum.split_with(lens.types, fn {_entity_type, entry} -> entry.old == @new end)
+
+    entity_roles =
+      Enum.map(known_types, fn {entity_type, entry} -> {entity_type, entry.roles} end)
+
+    roles =
+      for {scope, roles} <- [{nil, lens.global_roles} | entity_roles],
+          new_roles = new_names(roles),
+          new_roles != [],
+          into: %{},
+          do: {scope, new_roles}
+
+    entity_types =
+      new_types
+      |> Enum.map(fn {entity_type, _entry} -> entity_type end)
+      |> Enum.sort()
+
+    %{entity_types: entity_types, roles: roles}
   end
 
   @doc """
@@ -433,6 +542,38 @@ defmodule Hologram.Sync.Lens do
   def old_global_role(lens, role), do: Map.get(lens.global_roles, role, role)
 
   @doc """
+  Returns whether the tab calls an attribute, a relationship or a to-one's reference field of the
+  given entity type, renamed since, by the given name. A derived field or an inverse of that name
+  is then another thing than the tab's: code declares those, so the history doesn't say that the
+  name is new.
+  """
+  @spec old_name?(t, module, atom) :: boolean
+  def old_name?(lens, entity_type, name) do
+    entry = type_entry(lens, entity_type)
+
+    old_references =
+      for {relationship_name, type, _opts} <- entity_type.__relationships__(),
+          not is_list(type),
+          old = entry.relationships[relationship_name],
+          do: "#{old}_id"
+
+    name in Map.values(entry.attributes) or name in Map.values(entry.relationships) or
+      Atom.to_string(name) in old_references
+  end
+
+  @doc """
+  Returns what the tab calls the reference field of the given to-one relationship of the given
+  entity type, or the new-since marker.
+  """
+  @spec old_reference(t, module, atom) :: old(atom)
+  def old_reference(lens, entity_type, relationship_name) do
+    case old_relationship(lens, entity_type, relationship_name) do
+      @new -> @new
+      old -> reference_key(old)
+    end
+  end
+
+  @doc """
   Returns what the tab calls the given relationship of the given entity type, or the new-since
   marker.
   """
@@ -452,6 +593,26 @@ defmodule Hologram.Sync.Lens do
   """
   @spec old_type(t, module) :: old(module)
   def old_type(lens, entity_type), do: type_entry(lens, entity_type).old
+
+  @doc """
+  Returns whether the values of the given enum attribute of the given entity type have been put in
+  another order since, so the tab orders rows by it otherwise. A value added among the others moves
+  none of those the tab has, so it doesn't count. An order a later file takes back does.
+  """
+  @spec reordered?(t, module, atom) :: boolean
+  def reordered?(lens, entity_type, attribute) do
+    attribute in Map.get(lens.reordered, entity_type, [])
+  end
+
+  # The marker of what is new since is no name of the tab's, though a client can send it as one.
+  defp current_name(_names, @new), do: @new
+
+  defp current_name(names, old_name) do
+    {current, _old} =
+      Enum.find(names, {old_name, old_name}, fn {_current, old} -> old == old_name end)
+
+    current
+  end
 
   defp delta(lens, %{type: label} = delta) do
     wire = wire_for(lens, label)
@@ -746,7 +907,9 @@ defmodule Hologram.Sync.Lens do
     entry = type_entry(lens, from)
     types = Map.delete(lens.types, from)
 
-    %{lens | types: Map.put(types, to, entry)}
+    reordered = Map.new(lens.reordered, &rename_reordered_type(&1, from, to))
+
+    %{lens | reordered: reordered, types: Map.put(types, to, entry)}
   end
 
   defp apply_op(%{op: :add_attribute, entity: entity_type, name: name}, lens, _old_model) do
@@ -758,7 +921,9 @@ defmodule Hologram.Sync.Lens do
          lens,
          _old_model
        ) do
-    update_type(lens, entity_type, fn entry ->
+    lens
+    |> rename_reordered(entity_type, from, to)
+    |> update_type(entity_type, fn entry ->
       {enum, enums} = Map.pop(entry.enums, from)
       enums = if enum, do: Map.put(enums, to, enum), else: enums
 
@@ -813,10 +978,19 @@ defmodule Hologram.Sync.Lens do
     %{lens | global_roles: Map.put(global_roles, to, old)}
   end
 
-  defp apply_op(%{op: op}, lens, _old_model)
-       when op in [:add_unique, :delete_unique, :reorder_enum_values] do
-    lens
+  defp apply_op(%{op: :reorder_enum_values} = op, lens, _old_model) do
+    reordered =
+      Map.update(
+        lens.reordered,
+        op.entity,
+        MapSet.new([op.attribute]),
+        &MapSet.put(&1, op.attribute)
+      )
+
+    %{lens | reordered: reordered}
   end
+
+  defp apply_op(%{op: op}, lens, _old_model) when op in [:add_unique, :delete_unique], do: lens
 
   defp apply_op(
          %{op: :modify_attribute, entity: entity_type, name: name, changes: changes},
@@ -864,9 +1038,28 @@ defmodule Hologram.Sync.Lens do
 
   defp attribute_change(_change, _server_only?), do: :unservable
 
+  # The current names of a type's members with the tab's. The values of an attribute new since are
+  # left out, since the tab knows none of them.
+  defp member_names(entry) do
+    references =
+      for {name, old} <- entry.relationships,
+          old != @new,
+          do: {reference_key(name), reference_key(old)}
+
+    enum_values =
+      for {attribute, values} <- entry.enums,
+          Map.get(entry.attributes, attribute) != @new,
+          value <- values,
+          do: value
+
+    Enum.concat([entry.attributes, entry.relationships, references, enum_values, entry.roles])
+  end
+
   defp new_entry(entity_type) do
     %{attributes: %{}, enums: %{}, old: entity_type, relationships: %{}, roles: %{}}
   end
+
+  defp new_names(names), do: Enum.sort(for {name, @new} <- names, do: name)
 
   defp old_member(lens, entity_type, kind, name) do
     entry = type_entry(lens, entity_type)
@@ -929,6 +1122,24 @@ defmodule Hologram.Sync.Lens do
 
     Map.put(entry, kind, Map.put(members, to, old))
   end
+
+  defp rename_reordered(lens, entity_type, from, to) do
+    if reordered?(lens, entity_type, from) do
+      renamed =
+        lens.reordered
+        |> Map.fetch!(entity_type)
+        |> MapSet.delete(from)
+        |> MapSet.put(to)
+
+      %{lens | reordered: Map.put(lens.reordered, entity_type, renamed)}
+    else
+      lens
+    end
+  end
+
+  defp rename_reordered_type({from, attributes}, from, to), do: {to, attributes}
+
+  defp rename_reordered_type(entry, _from, _to), do: entry
 
   defp type_entry(lens, entity_type) do
     Map.get(lens.types, entity_type, new_entry(entity_type))

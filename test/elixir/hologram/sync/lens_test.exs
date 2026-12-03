@@ -264,7 +264,6 @@ defmodule Hologram.Sync.LensTest do
       ops = [
         %{op: :add_unique, entity: @trip, fields: [:slug]},
         %{op: :delete_unique, entity: @trip, fields: [:code]},
-        %{op: :reorder_enum_values, entity: @trip, attribute: :status, values: [:done, :draft]},
         %{op: :modify_role, entity: @trip, name: :editor, changes: [extends: [:viewer]]},
         %{op: :modify_role, entity: @trip, name: :owner, changes: [granted_to: :creator]},
         %{op: :modify_role, role: @admin, changes: [extends: [@staff]]},
@@ -532,6 +531,248 @@ defmodule Hologram.Sync.LensTest do
   end
 
   defp label(module), do: Codec.encode_enum_value(module)
+
+  describe "changed_enum_value?/2" do
+    test "tells a value renamed to, renamed from or added since, whatever attribute has it" do
+      lens =
+        lens!([
+          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :open, to: :active},
+          %{op: :add_enum_value, entity: @stop, attribute: :kind, value: :bus}
+        ])
+
+      assert changed_enum_value?(lens, :active)
+      assert changed_enum_value?(lens, :bus)
+      assert changed_enum_value?(lens, :open)
+      refute changed_enum_value?(lens, :draft)
+    end
+
+    test "tells no value renamed and back" do
+      lens =
+        lens!([
+          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :open, to: :active},
+          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :active, to: :open}
+        ])
+
+      refute changed_enum_value?(lens, :open)
+    end
+  end
+
+  describe "current_enum_value/4" do
+    test "tells the value the tab calls by a name, or the name itself" do
+      lens =
+        lens!([
+          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :open, to: :active},
+          %{op: :add_enum_value, entity: @trip, attribute: :status, value: :open}
+        ])
+
+      assert current_enum_value(lens, @trip, :status, :open) == :active
+      assert current_enum_value(lens, @trip, :status, :draft) == :draft
+      assert current_enum_value(lens, @trip, :kind, :open) == :open
+      assert current_enum_value(lens, @stop, :status, :open) == :open
+    end
+
+    test "tells a value renamed to false" do
+      lens =
+        lens!([
+          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :no, to: false}
+        ])
+
+      assert current_enum_value(lens, @trip, :status, :no) == false
+    end
+
+    test "takes the new-since marker for no value's name" do
+      lens =
+        lens!([%{op: :add_enum_value, entity: @trip, attribute: :status, value: :active}])
+
+      assert current_enum_value(lens, @trip, :status, new_since()) == new_since()
+    end
+  end
+
+  describe "current_names/1" do
+    test "tells the current names of everything renamed, by the tab's name" do
+      lens =
+        lens!([
+          %{op: :rename_entity, from: @journey, to: @trip},
+          %{op: :rename_attribute, entity: @trip, from: :state, to: :status},
+          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :open, to: :active},
+          %{op: :rename_relationship, entity: @trip, from: :owner, to: :organizer},
+          %{op: :rename_role, entity: @trip, from: :owner, to: :leader},
+          %{op: :rename_role, from: @staff, to: @admin},
+          %{op: :rename_attribute, entity: @stop, from: :state, to: :phase}
+        ])
+
+      assert current_names(lens) == %{
+               @journey => [@trip],
+               @staff => [@admin],
+               open: [:active],
+               owner: [:leader, :organizer],
+               owner_id: [:organizer_id],
+               state: [:phase, :status]
+             }
+    end
+
+    test "leaves out what is new since and what was renamed and back" do
+      lens =
+        lens!([
+          %{op: :create_entity, entity: @stop},
+          %{op: :rename_attribute, entity: @stop, from: :name, to: :title},
+          %{op: :add_attribute, entity: @trip, name: :kind, type: :enum, opts: []},
+          %{op: :rename_enum_value, entity: @trip, attribute: :kind, from: :bus, to: :coach},
+          %{op: :add_relationship, entity: @trip, name: :guide, type: @stop, opts: []},
+          %{op: :rename_attribute, entity: @trip, from: :notes, to: :text},
+          %{op: :rename_attribute, entity: @trip, from: :text, to: :notes}
+        ])
+
+      assert current_names(lens) == %{}
+    end
+  end
+
+  describe "current_role/3" do
+    test "tells the role the tab calls by a name, or the name itself" do
+      lens =
+        lens!([
+          %{op: :rename_role, entity: @trip, from: :owner, to: :leader},
+          %{op: :rename_role, from: @staff, to: @admin}
+        ])
+
+      assert current_role(lens, @trip, :owner) == :leader
+      assert current_role(lens, @trip, :guest) == :guest
+      assert current_role(lens, @stop, :owner) == :owner
+      assert current_role(lens, nil, @staff) == @admin
+      assert current_role(lens, nil, :owner) == :owner
+    end
+  end
+
+  describe "old_name?/3" do
+    test "tells the old names of what was renamed, a to-one's reference field included" do
+      lens =
+        lens!([
+          %{op: :rename_attribute, entity: Module39, from: :points, to: :score},
+          %{op: :rename_relationship, entity: Module39, from: :player, to: :member}
+        ])
+
+      assert old_name?(lens, Module39, :points)
+      assert old_name?(lens, Module39, :player)
+      assert old_name?(lens, Module39, :player_id)
+      refute old_name?(lens, Module39, :score)
+      refute old_name?(lens, Module39, :member_id)
+      refute old_name?(lens, Module40, :points)
+    end
+
+    test "tells no reference field of a renamed to-many" do
+      lens =
+        lens!([%{op: :rename_relationship, entity: Module39, from: :coaches, to: :mentors}])
+
+      assert old_name?(lens, Module39, :coaches)
+      refute old_name?(lens, Module39, :coaches_id)
+    end
+
+    test "tells no name of what is new" do
+      lens =
+        lens!([%{op: :add_attribute, entity: Module39, name: :kind, type: :string, opts: []}])
+
+      refute old_name?(lens, Module39, :kind)
+    end
+  end
+
+  describe "old_reference/3" do
+    test "names the reference field by the relationship's old name, or tells it is new" do
+      lens =
+        lens!([
+          %{op: :rename_relationship, entity: @trip, from: :owner, to: :organizer},
+          %{op: :add_relationship, entity: @trip, name: :guide, type: @stop, opts: []}
+        ])
+
+      assert old_reference(lens, @trip, :organizer) == :owner_id
+      assert old_reference(lens, @trip, :guide) == new_since()
+      assert old_reference(lens, @trip, :start) == :start_id
+    end
+  end
+
+  describe "reordered?/3" do
+    @reorder_status %{
+      op: :reorder_enum_values,
+      entity: @trip,
+      attribute: :status,
+      values: [:done, :draft]
+    }
+
+    test "tells an enum attribute whose values were reordered, and changes no name" do
+      lens = lens!([@reorder_status])
+
+      assert reordered?(lens, @trip, :status)
+      refute reordered?(lens, @trip, :kind)
+      refute reordered?(lens, @stop, :status)
+      assert %{lens | reordered: %{}} == %Lens{}
+    end
+
+    test "tells every attribute reordered on one entity type" do
+      lens = lens!([@reorder_status, %{@reorder_status | attribute: :kind}])
+
+      assert reordered?(lens, @trip, :kind)
+      assert reordered?(lens, @trip, :status)
+    end
+
+    test "tells no attribute a value was added to or renamed on" do
+      lens =
+        lens!([
+          %{
+            op: :add_enum_value,
+            entity: @trip,
+            attribute: :status,
+            value: :booked,
+            opts: [after: :draft]
+          },
+          %{op: :rename_enum_value, entity: @trip, attribute: :status, from: :draft, to: :planned}
+        ])
+
+      refute reordered?(lens, @trip, :status)
+    end
+
+    test "follows the attribute and its entity type through renames" do
+      lens =
+        lens!([
+          @reorder_status,
+          %{op: :rename_attribute, entity: @trip, from: :status, to: :state},
+          %{op: :rename_entity, from: @trip, to: @journey},
+          %{op: :rename_attribute, entity: @journey, from: :state, to: :phase}
+        ])
+
+      assert reordered?(lens, @journey, :phase)
+      refute reordered?(lens, @journey, :state)
+      refute reordered?(lens, @trip, :status)
+    end
+
+    test "tells no attribute given a name a rename took away" do
+      lens =
+        lens!([
+          @reorder_status,
+          %{op: :rename_attribute, entity: @trip, from: :status, to: :state},
+          %{op: :rename_attribute, entity: @trip, from: :kind, to: :status}
+        ])
+
+      assert reordered?(lens, @trip, :state)
+      refute reordered?(lens, @trip, :status)
+    end
+
+    test "tells no attribute of an entity type given a name a rename took away" do
+      lens =
+        lens!([
+          @reorder_status,
+          %{op: :rename_entity, from: @trip, to: @journey},
+          %{op: :rename_entity, from: @stop, to: @trip}
+        ])
+
+      assert reordered?(lens, @journey, :status)
+      refute reordered?(lens, @trip, :status)
+    end
+
+    test "tells an attribute whose order a later file took back" do
+      lens = lens!([@reorder_status, %{@reorder_status | values: [:draft, :done]}])
+
+      assert reordered?(lens, @trip, :status)
+    end
+  end
 
   describe "message/2" do
     test "a put takes the old keys and revisions, without what is new since" do
@@ -1042,6 +1283,71 @@ defmodule Hologram.Sync.LensTest do
     end
   end
 
+  describe "new_enum_values/2" do
+    test "tells the values new since by attribute, without those renamed" do
+      lens =
+        lens!([
+          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []},
+          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :coach, opts: []},
+          %{op: :rename_enum_value, entity: Module39, attribute: :kind, from: :a, to: :guest},
+          %{op: :rename_enum_value, entity: Module39, attribute: :size, from: :b, to: :large}
+        ])
+
+      assert new_enum_values(lens, Module39) == %{kind: [:coach, :staff]}
+      assert new_enum_values(lens, Module34) == %{}
+    end
+
+    test "tells a value added and then renamed under its current name" do
+      lens =
+        lens!([
+          %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :crew, opts: []},
+          %{op: :rename_enum_value, entity: Module39, attribute: :kind, from: :crew, to: :staff}
+        ])
+
+      assert new_enum_values(lens, Module39) == %{kind: [:staff]}
+    end
+
+    test "tells no value of an attribute the tab is never sent" do
+      new_attribute = [
+        %{op: :add_attribute, entity: Module39, name: :kind, type: :enum, opts: [values: [:a]]},
+        %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []}
+      ]
+
+      # Module21's `balance` is server-only.
+      server_only = [
+        %{op: :add_enum_value, entity: Module21, attribute: :balance, value: :x, opts: []}
+      ]
+
+      assert new_enum_values(lens!(new_attribute), Module39) == %{}
+      assert new_enum_values(lens!(server_only), Module21) == %{}
+    end
+  end
+
+  describe "new_grant_values/1" do
+    test "tells the entity types and the roles new since, without those renamed" do
+      lens =
+        lens!([
+          %{op: :create_entity, entity: Module30},
+          %{op: :add_role, entity: Module30, name: :owner, opts: []},
+          %{op: :rename_entity, from: @trip, to: Module34},
+          %{op: :add_role, entity: Module39, name: :guide, opts: []},
+          %{op: :add_role, entity: Module39, name: :coach, opts: []},
+          %{op: :rename_role, entity: Module39, from: :a, to: :b},
+          %{op: :add_role, role: @staff, opts: []},
+          %{op: :rename_role, from: MyApp.Roles.Boss, to: @admin}
+        ])
+
+      assert new_grant_values(lens) == %{
+               entity_types: [Module30],
+               roles: %{nil => [@staff], Module39 => [:coach, :guide]}
+             }
+    end
+
+    test "tells nothing when nothing is new" do
+      assert new_grant_values(lens!([])) == %{entity_types: [], roles: %{}}
+    end
+  end
+
   describe "servable_members/2" do
     test "a set leaves out the rows the tab is kept from" do
       lens =
@@ -1188,6 +1494,47 @@ defmodule Hologram.Sync.LensTest do
 
     # The attribute the second file deletes, the third adds again: the first and the third record
     # one hash, but only the third is servable.
+    # The second file reorders the values and the third puts them back, so the first and the third
+    # record one hash, and only the first has reorders after it.
+    test "serves a hash whose points differ only in the reorders after them" do
+      reorder = %{
+        op: :reorder_enum_values,
+        entity: Module39,
+        attribute: :status,
+        values: [:done, :draft]
+      }
+
+      migrations = [
+        %{
+          ops: [
+            %{op: :create_entity, entity: Module39},
+            %{
+              op: :add_attribute,
+              entity: Module39,
+              name: :status,
+              type: :enum,
+              opts: [values: [:draft, :done]]
+            }
+          ],
+          version: "20260101000000"
+        },
+        %{ops: [reorder], version: "20260102000000"},
+        %{ops: [%{reorder | values: [:draft, :done]}], version: "20260103000000"}
+      ]
+
+      recorded = %{
+        "20260101000000" => "h1",
+        "20260102000000" => "h2",
+        "20260103000000" => "h1"
+      }
+
+      assert {:ok, lens} = for_hash("h1", history(recorded, migrations), @entity_types)
+      refute reordered?(lens, Module39, :status)
+
+      assert {:ok, reordered_lens} = for_hash("h2", history(recorded, migrations), @entity_types)
+      assert reordered?(reordered_lens, Module39, :status)
+    end
+
     test "serves nothing for a hash one of whose points is unservable" do
       readding = [
         %{
