@@ -62,7 +62,7 @@ defmodule Hologram.Sync.Lens.Reader do
   defp count(term, reader) do
     rows_term = Stage.normalize(%{term | cardinality: :set, include: %{}, sort: []})
     needed_count = if term.take, do: needed_count(term), else: :infinity
-    {servable_count, _hidden_ids} = judge_rows(rows_term, needed_count, reader)
+    {servable_count, nil} = judge_rows(rows_term, needed_count, reader, nil)
     count = max(servable_count - (term.skip || 0), 0)
 
     # An atom is greater than any number.
@@ -98,9 +98,10 @@ defmodule Hologram.Sync.Lens.Reader do
   end
 
   # Judges the rows of the given term from the first one on, until as many servable ones are found as
-  # are needed or no row is left. Returns how many were found and the ids of the hidden ones passed.
-  defp judge_rows(term, needed_count, reader) do
-    judge_rows(term, needed_count, reader, 0, min(needed_count, @max_slice), {0, []})
+  # are needed or no row is left. Returns how many were found and the given ids with those of the hidden
+  # ones passed, or nil when given nil, for a caller with no use for them.
+  defp judge_rows(term, needed_count, reader, hidden_ids) do
+    judge_rows(term, needed_count, reader, 0, min(needed_count, @max_slice), {0, hidden_ids})
   end
 
   defp judge_rows(_term, needed_count, _reader, _offset, _size, {servable_count, _ids} = judged)
@@ -115,12 +116,8 @@ defmodule Hologram.Sync.Lens.Reader do
       |> servable(reader)
       |> MapSet.new(& &1.id)
 
-    more_hidden_ids =
-      rows
-      |> Enum.map(& &1.id)
-      |> Enum.reject(&MapSet.member?(servable_ids, &1))
-
-    judged = {servable_count + MapSet.size(servable_ids), more_hidden_ids ++ hidden_ids}
+    judged =
+      {servable_count + MapSet.size(servable_ids), put_hidden(hidden_ids, rows, servable_ids)}
 
     if length(rows) < size do
       judged
@@ -137,6 +134,15 @@ defmodule Hologram.Sync.Lens.Reader do
   defp needed_count(%{cardinality: :one} = term), do: (term.skip || 0) + 1
 
   defp needed_count(term), do: (term.skip || 0) + (term.take || 0)
+
+  defp put_hidden(nil, _rows, _servable_ids), do: nil
+
+  defp put_hidden(hidden_ids, rows, servable_ids) do
+    rows
+    |> Enum.map(& &1.id)
+    |> Enum.reject(&MapSet.member?(servable_ids, &1))
+    |> Enum.concat(hidden_ids)
+  end
 
   defp read_past_hidden(%{cardinality: :count} = term, reader) do
     if hiding?(term.entity, reader), do: count(term, reader), else: reader.run.(term)
@@ -168,7 +174,7 @@ defmodule Hologram.Sync.Lens.Reader do
   defp without_hidden_roots(term, reader) do
     if hiding?(term.entity, reader) and (cut?(term) or term.cardinality == :one) do
       rows_term = %{term | cardinality: :set, include: %{}}
-      {_servable_count, hidden_ids} = judge_rows(rows_term, needed_count(term), reader)
+      {_servable_count, hidden_ids} = judge_rows(rows_term, needed_count(term), reader, [])
 
       term
       |> exclude(hidden_ids)
