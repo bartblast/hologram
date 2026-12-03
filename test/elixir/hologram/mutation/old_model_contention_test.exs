@@ -199,7 +199,9 @@ defmodule Hologram.Mutation.OldModelContentionTest do
     stop = route(scratch, fn -> create!(Stop, %{city: "Oslo"}) end)
 
     holder =
-      start_holder(scratch_opts, visit, fn -> DB.update!(Visit, visit.id, stop_id: stop.id) end)
+      start_holder(scratch_opts, visit, fn ->
+        :ok = EntityOperations.update(Visit, visit.id, [stop_id: stop.id], stamp: stamp)
+      end)
 
     log =
       capture_log(fn ->
