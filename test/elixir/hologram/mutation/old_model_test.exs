@@ -6062,24 +6062,30 @@ defmodule Hologram.Mutation.OldModelTest do
     )
 
     user = create_user("past@example.com")
-    visit = create_visit(%{})
-    {older, newer} = older_and_newer(visit, user)
 
-    assert run(envelope([newer]), server()) == confirmed(%{})
+    for later_edit <- [:none, :between] do
+      visit = create_visit(%{})
+      {older, newer} = older_and_newer(visit, user)
 
-    stop = stored_stop(%{id: stored_visit(visit).stop_id})
+      assert run(envelope([newer]), server()) == confirmed(%{})
 
-    # As of a type with no other field than the to-one.
-    set_revisions(
-      Stop,
-      stop.id,
-      Map.new(stop.__meta__.revisions, fn {name, _revision} -> {name, newer["stamp"]} end)
-    )
+      stop = stored_stop(%{id: stored_visit(visit).stop_id})
 
-    assert run(envelope([older]), server()) == confirmed(%{})
+      # As of a type with no other field than the to-one, or with others all edited between the two updates.
+      other = if later_edit == :none, do: newer["stamp"], else: older["stamp"] + 1
 
-    assert %Stop{city: "Moss"} = stop_area = stored_stop(%{id: stop.area_id})
-    assert stop_area.keeper_id == user.id
+      revisions =
+        Map.new(stop.__meta__.revisions, fn {name, _revision} ->
+          {name, if(name == :area_id, do: newer["stamp"], else: other)}
+        end)
+
+      set_revisions(Stop, stop.id, revisions)
+
+      assert run(envelope([older]), server()) == confirmed(%{})
+
+      assert %Stop{city: "Moss"} = stop_area = stored_stop(%{id: stop.area_id})
+      assert stop_area.keeper_id == user.id
+    end
   end
 
   test "keeps a newer moved value of the same field when its update made the row" do

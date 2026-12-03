@@ -221,10 +221,9 @@ defmodule Hologram.Mutation.Translation.Moved do
       List.keyfind!(context.model.entities[type].relationships, name, 0)
 
     case stored(id, target, context) do
-      {:ok, row, current_type} ->
+      {:ok, row, _current_type} ->
         derived_id?(id) and
-          DateTime.to_unix(row.created_at, :millisecond) == Clock.wall_clock_ms(revision) and
-          set_before?(row, context.current.entities[current_type], revision, context.stamp)
+          DateTime.to_unix(row.created_at, :millisecond) == Clock.wall_clock_ms(revision)
 
       _unreadable ->
         false
@@ -233,24 +232,6 @@ defmodule Hologram.Mutation.Translation.Moved do
 
   # Generated ids are UUIDs of version 7, derived ones of version 5.
   defp derived_id?(id), do: match?(<<_time::48, 5::4, _rest::76>>, Codec.encode(id, :id))
-
-  # The fields the write that made the row didn't send have the time the reference was last cleared, and a
-  # value typed before the clearing went with it. A row with every field sent doesn't tell that time.
-  defp set_before?(row, %{attributes: attributes, relationships: relationships}, made_at, stamp) do
-    references =
-      for {name, type, _opts} <- relationships,
-          not is_list(type),
-          do: Resolver.reference_key(name)
-
-    oldest =
-      attributes
-      |> Enum.map(&elem(&1, 0))
-      |> Enum.concat(references)
-      |> Enum.map(&Map.get(row.__meta__.revisions, &1, 0))
-      |> Enum.min(fn -> made_at end)
-
-    oldest <= stamp or oldest >= made_at
-  end
 
   # What the change leaves of a reference at rest, when it wins its merge.
   defp set_reference({entry, _key, _unreadable}, {_id, held} = current, field) do
