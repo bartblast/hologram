@@ -7271,12 +7271,14 @@ defmodule Hologram.Sync.SessionTest do
       ask_old(session, key, "count")
       assert_receive {:sync_query, {:count, ^key, 2, nil}}, 1_000
 
-      # The count stands, so it isn't sent again before the order created next.
+      # The count stands, so it isn't sent again.
       route_status(order, :sent)
+      await_live(session)
+      refute_received {:sync_query, {:count, ^key, _count, nil}}
+
       added = create_order("c", :sent)
       route([live_effect(:put_entity, LazyOrder, added.id, %{"title" => "c"})])
-      assert_receive {:sync_query, {:count, ^key, count, nil}}, 1_000
-      assert count == 3
+      assert_receive {:sync_query, {:count, ^key, 3, nil}}, 1_000
     end
 
     test "gives the place of a row that takes a value new since to the next one" do
