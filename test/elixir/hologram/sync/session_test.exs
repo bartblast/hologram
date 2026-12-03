@@ -6206,7 +6206,7 @@ defmodule Hologram.Sync.SessionTest do
 
       ref = Process.monitor(session)
 
-      assert_receive {:DOWN, ^ref, :process, ^session, _reason}, 1_000
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :log_changed}}, 1_000
       refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
       refute_received {:sync_synced, _scope, _cursor, _final_seq}
     end
