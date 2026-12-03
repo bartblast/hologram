@@ -77,13 +77,15 @@ defmodule Hologram.DB.Reset do
   sweep, and so does one whose shadow is new or gone since the first listing, and the shadow of
   a database new since then. The configured database is never dropped, whatever it's named.
 
-  Runs in the test env only. The options take :relisting_interval_ms, which defaults to a second.
+  Runs in the test env only. The options take :between_listings, the function called between the
+  two listings, in the calling process, which defaults to sleeping for a second.
   """
   @spec drop_leftovers!(keyword, atom, leftovers, keyword) :: sweep
   def drop_leftovers!(database_opts, env, leftovers, opts \\ []) do
     refuse_non_test_env!(env)
 
-    relisting_interval_ms = Keyword.get(opts, :relisting_interval_ms, @relisting_interval_ms)
+    between_listings =
+      Keyword.get(opts, :between_listings, fn -> Process.sleep(@relisting_interval_ms) end)
 
     {:ok, _started} = Application.ensure_all_started(:postgrex)
 
@@ -91,8 +93,7 @@ defmodule Hologram.DB.Reset do
 
     with_connection(database_opts, "postgres", fn pid ->
       first_listing = list_leftovers(pid, leftovers, database)
-      Process.sleep(relisting_interval_ms)
-
+      between_listings.()
       second_listing = list_leftovers(pid, leftovers, database)
 
       # Compared by oid too, so a database dropped and created again under its name between the
