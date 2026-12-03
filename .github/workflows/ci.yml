@@ -637,6 +637,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -743,12 +744,14 @@ jobs:
 
       # Step: Restore lib Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
       - name: Restore lib Dialyzer PLT cache
         id: restore-lib-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-lib-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('mix.lock') }}
+            dialyzer-plt-lib-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('mix.lock') }}
           path: |
             plts
 
@@ -766,7 +769,7 @@ jobs:
         if: ${{ steps.restore-lib-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-lib-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('mix.lock') }}
+            dialyzer-plt-lib-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('mix.lock') }}
           path: |
             plts
 
@@ -835,6 +838,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -934,18 +938,24 @@ jobs:
 
       # Step: Restore feature tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore feature tests app Dialyzer PLT cache
         id: restore-feature-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/features/mix.lock') }}
+            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/features/mix.lock') }}
           path: |
             test/features/priv/plts
+          restore-keys: |
+            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_FIRST_PARTITION == 'true' }}
 
-      # Step: Create feature tests app Dialyzer PLTs if no cache was found.
-      - name: Create feature tests app Dialyzer PLTs
+      # Step: Create or update feature tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update feature tests app Dialyzer PLTs
         if: ${{ env.IS_FIRST_PARTITION == 'true' && steps.restore-feature-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -958,7 +968,7 @@ jobs:
         if: ${{ env.IS_FIRST_PARTITION == 'true' && steps.restore-feature-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/features/mix.lock') }}
+            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/features/mix.lock') }}
           path: |
             test/features/priv/plts
 
@@ -1167,6 +1177,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -1241,18 +1252,24 @@ jobs:
 
       # Step: Restore cluster tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore cluster tests app Dialyzer PLT cache
         id: restore-cluster-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cluster/mix.lock') }}
+            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cluster/mix.lock') }}
           path: |
             test/cluster/priv/plts
+          restore-keys: |
+            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
-      # Step: Create cluster tests app Dialyzer PLTs if no cache was found.
-      - name: Create cluster tests app Dialyzer PLTs
+      # Step: Create or update cluster tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update cluster tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-cluster-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -1265,7 +1282,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-cluster-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cluster/mix.lock') }}
+            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cluster/mix.lock') }}
           path: |
             test/cluster/priv/plts
 
@@ -1339,6 +1356,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -1413,18 +1431,24 @@ jobs:
 
       # Step: Restore cowboy tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore cowboy tests app Dialyzer PLT cache
         id: restore-cowboy-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cowboy/mix.lock') }}
+            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cowboy/mix.lock') }}
           path: |
             test/cowboy/priv/plts
+          restore-keys: |
+            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
-      # Step: Create cowboy tests app Dialyzer PLTs if no cache was found.
-      - name: Create cowboy tests app Dialyzer PLTs
+      # Step: Create or update cowboy tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update cowboy tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-cowboy-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -1437,7 +1461,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-cowboy-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cowboy/mix.lock') }}
+            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cowboy/mix.lock') }}
           path: |
             test/cowboy/priv/plts
 
@@ -1503,6 +1527,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -1577,18 +1602,24 @@ jobs:
 
       # Step: Restore ecosystem tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore ecosystem tests app Dialyzer PLT cache
         id: restore-ecosystem-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/ecosystem/mix.lock') }}
+            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/ecosystem/mix.lock') }}
           path: |
             test/ecosystem/priv/plts
+          restore-keys: |
+            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
-      # Step: Create ecosystem tests app Dialyzer PLTs if no cache was found.
-      - name: Create ecosystem tests app Dialyzer PLTs
+      # Step: Create or update ecosystem tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update ecosystem tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-ecosystem-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -1601,7 +1632,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-ecosystem-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/ecosystem/mix.lock') }}
+            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/ecosystem/mix.lock') }}
           path: |
             test/ecosystem/priv/plts
 
@@ -1667,6 +1698,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -1741,18 +1773,24 @@ jobs:
 
       # Step: Restore minimal tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore minimal tests app Dialyzer PLT cache
         id: restore-minimal-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-minimal-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/minimal/mix.lock') }}
+            dialyzer-plt-minimal-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/minimal/mix.lock') }}
           path: |
             test/minimal/priv/plts
+          restore-keys: |
+            dialyzer-plt-minimal-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
-      # Step: Create minimal tests app Dialyzer PLTs if no cache was found.
-      - name: Create minimal tests app Dialyzer PLTs
+      # Step: Create or update minimal tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update minimal tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-minimal-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -1765,7 +1803,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-minimal-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-minimal-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/minimal/mix.lock') }}
+            dialyzer-plt-minimal-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/minimal/mix.lock') }}
           path: |
             test/minimal/priv/plts
 
@@ -1813,6 +1851,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -1887,18 +1926,24 @@ jobs:
 
       # Step: Restore sync tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore sync tests app Dialyzer PLT cache
         id: restore-sync-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-sync-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/sync/mix.lock') }}
+            dialyzer-plt-sync-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/sync/mix.lock') }}
           path: |
             test/sync/priv/plts
+          restore-keys: |
+            dialyzer-plt-sync-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
-      # Step: Create sync tests app Dialyzer PLTs if no cache was found.
-      - name: Create sync tests app Dialyzer PLTs
+      # Step: Create or update sync tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update sync tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-sync-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -1911,7 +1956,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-sync-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-sync-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/sync/mix.lock') }}
+            dialyzer-plt-sync-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/sync/mix.lock') }}
           path: |
             test/sync/priv/plts
 
@@ -1976,6 +2021,7 @@ jobs:
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
+        id: setup-beam
         uses: erlef/setup-beam@v1
         with:
           hexpm-mirrors: |
@@ -2059,18 +2105,24 @@ jobs:
 
       # Step: Restore umbrella tests app Dialyzer PLT cache.
       # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
+      # are restored instead, and the next step updates them, which is faster than a build from scratch.
       - name: Restore umbrella tests app Dialyzer PLT cache
         id: restore-umbrella-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/umbrella/mix.lock') }}
+            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/umbrella/mix.lock') }}
           path: |
             test/umbrella/priv/plts
+          restore-keys: |
+            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
-      # Step: Create umbrella tests app Dialyzer PLTs if no cache was found.
-      - name: Create umbrella tests app Dialyzer PLTs
+      # Step: Create or update umbrella tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update umbrella tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-umbrella-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         run: mix dialyzer --plt
 
@@ -2083,7 +2135,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-umbrella-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/umbrella/mix.lock') }}
+            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/umbrella/mix.lock') }}
           path: |
             test/umbrella/priv/plts
 
