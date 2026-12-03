@@ -28,8 +28,9 @@ defmodule Hologram.Sync.LensTest do
   @admin MyApp.Roles.Admin
   @staff MyApp.Roles.Staff
 
-  # The model term at the tab's point. A chain deleting no attribute or relationship reads only
-  # server-only attributes and the user entity type from it.
+  # The model term at the tab's point. A chain that deletes no attribute or relationship, changes no
+  # type and turns nothing optional reads only server-only attributes and the user entity type from
+  # it.
   @model %{Model.empty() | entities: %{}, roles: %{}, user_entity: nil}
 
   defp trip_entry(budget_opts) do
@@ -403,24 +404,28 @@ defmodule Hologram.Sync.LensTest do
       end
     end
 
-    test "a change no renaming can give back makes the chain unservable" do
+    test "a change nothing can give back makes the chain unservable" do
       changes = [
-        {:modify_attribute, [type: :float]},
-        {:modify_attribute, [values: [:a, :b]]},
-        {:modify_attribute, [optional: true]},
-        {:modify_attribute, [server_only: true]},
-        {:modify_attribute, [default: 0, optional: true]},
-        {:modify_attribute, [server_only: false, type: :float]},
-        {:modify_attribute, [some_future_option: 1]},
-        {:modify_relationship, [type: @stop]},
-        {:modify_relationship, [optional: true]},
-        {:modify_relationship, [some_future_option: 1]}
+        {:modify_attribute, :title, [type: :boolean]},
+        {:modify_attribute, :title, [type: :enum, values: [:a, :b]]},
+        {:modify_attribute, :title, [optional: true, type: :boolean]},
+        {:modify_attribute, :title, [server_only: true]},
+        {:modify_attribute, :title, [optional: true, server_only: true]},
+        {:modify_attribute, :title, [some_future_option: 1]},
+        {:modify_attribute, :title, [optional: true, some_future_option: 1]},
+        {:modify_relationship, :owner, [type: @trip]},
+        {:modify_relationship, :owner, [some_future_option: 1]}
       ]
 
-      for {op, change} <- changes do
-        assert build(@model, [%{op: op, entity: @trip, name: :x, changes: change}]) == :unservable,
-               inspect({op, change})
+      model = trip_model([{:title, :string, []}], [{:owner, @stop, []}])
+
+      for {op, name, changes} <- changes do
+        assert build(model, [trip_op(op, changes: changes, name: name)]) == :unservable,
+               inspect({op, changes})
       end
+
+      values = %{op: :modify_attribute, entity: @trip, name: :x, changes: [values: [:a, :b]]}
+      assert build(@model, [values]) == :unservable
 
       assert build(@model, [%{op: :modify_role, entity: @trip, name: :x, changes: [other: 1]}]) ==
                :unservable
@@ -429,45 +434,38 @@ defmodule Hologram.Sync.LensTest do
                :unservable
     end
 
-    test "a create backfill makes the chain unservable, whatever becomes of the attributes it read" do
+    test "a relationship added with a create backfill makes the chain unservable" do
       create = %Value{term: {:create, [street: {:name, [:street]}]}}
+      model = trip_model([{:street, :string, []}])
 
-      extracts = [
-        [
-          %{
-            op: :add_relationship,
-            entity: @trip,
-            name: :stop,
-            type: @stop,
-            opts: [backfill: create]
-          }
-        ],
-        [
-          %{
-            op: :add_relationship,
-            entity: @trip,
-            name: :stop,
-            type: @stop,
-            opts: [backfill: create, optional: true]
-          }
-        ],
-        [
-          %{
-            op: :modify_relationship,
-            entity: @trip,
-            name: :stop,
-            changes: [optional: false, backfill: create]
-          }
-        ]
-      ]
+      for opts <- [[backfill: create], [backfill: create, optional: true]] do
+        op = trip_op(:add_relationship, name: :stop, opts: opts, type: @stop)
 
-      for [%{op: kind} = op] = extract <- extracts do
-        stops = if kind == :modify_relationship, do: [{:stop, @stop, [optional: true]}], else: []
-        model = trip_model([{:street, :string, []}], stops)
-
-        assert build(model, extract) == :unservable
+        assert build(model, [op]) == :unservable
         assert build(model, [op, delete(:street, "none")]) == :unservable
       end
+    end
+
+    test "a create backfill filling a relationship added since makes the chain unservable" do
+      create = %Value{term: {:create, [street: {:name, [:street]}]}}
+
+      add = trip_op(:add_relationship, name: :stop, opts: [optional: true], type: @stop)
+      fill = modify_relationship(:stop, backfill: create, optional: false)
+      model = trip_model([{:street, :string, []}])
+
+      assert build(model, [add, fill]) == :unservable
+      assert build(model, [add, fill, delete(:street, "none")]) == :unservable
+    end
+
+    test "a create backfill filling a relationship the tab has changes nothing" do
+      create = %Value{term: {:create, [street: {:name, [:street]}]}}
+
+      op =
+        trip_op(:modify_relationship, changes: [backfill: create, optional: false], name: :stop)
+
+      model = trip_model([{:street, :string, []}], [{:stop, @stop, optional: true}])
+
+      assert build(model, [op]) == {:ok, %Lens{}}
     end
 
     test "a relationship added with another backfill is new" do
@@ -519,6 +517,11 @@ defmodule Hologram.Sync.LensTest do
 
   defp delete_relationship(name, value),
     do: trip_op(:delete_relationship, name: name, opts: [old_clients_get: value])
+
+  defp modify(name, changes), do: trip_op(:modify_attribute, changes: changes, name: name)
+
+  defp modify_relationship(name, changes),
+    do: trip_op(:modify_relationship, changes: changes, name: name)
 
   defp rename(from, to), do: trip_op(:rename_attribute, from: from, to: to)
 
@@ -927,6 +930,259 @@ defmodule Hologram.Sync.LensTest do
     end
   end
 
+  describe "build/2 - type changes and members turned optional" do
+    test "casts a retyped attribute back, as the tab's model defines it" do
+      lens = lens!([modify(:rank, type: :string)], trip_model([{:rank, :integer, [min: 0]}]))
+
+      assert lens.types[@trip].given == %{
+               rank: %{
+                 kind: :attribute,
+                 opts: [min: 0],
+                 required?: true,
+                 stand_in: {:cast, :string, :integer, {:field, :rank}},
+                 type: :integer
+               }
+             }
+
+      assert old_attribute(lens, @trip, :rank) == new_since()
+      assert given_value(lens, :rank, %{rank: "5"}) == {:ok, 5}
+      assert given_value(lens, :rank, %{rank: "five"}) == :none
+    end
+
+    test "casts every value of a pair back that loses none" do
+      lens = lens!([modify(:rank, type: :integer)], trip_model([{:rank, :string, []}]))
+
+      assert given_value(lens, :rank, %{rank: 5}) == {:ok, "5"}
+      refute StandIn.may_give_none?(lens.types[@trip].given.rank.stand_in)
+    end
+
+    test "gives a retyped attribute what its op says, with a cast back or without one" do
+      model = trip_model([{:flag, :boolean, []}, {:rank, :integer, []}])
+
+      ops = [
+        modify(:flag, old_clients_get: true, type: :string),
+        modify(:rank, old_clients_get: 0, type: :string)
+      ]
+
+      lens = lens!(ops, model)
+
+      assert given_value(lens, :flag, %{}) == {:ok, true}
+      assert given_value(lens, :rank, %{rank: "5"}) == {:ok, 0}
+    end
+
+    test "gives a retyped enum its op's value under the tab's name, and forgets its values" do
+      model = trip_model([{:status, :enum, values: [:closed, :open]}])
+
+      ops = [
+        trip_op(:rename_enum_value, attribute: :status, from: :closed, to: :done),
+        trip_op(:reorder_enum_values, attribute: :status, values: [:open, :done]),
+        modify(:status, old_clients_get: :done, type: :string)
+      ]
+
+      lens = lens!(ops, model)
+
+      assert given_value(lens, :status, %{}) == {:ok, :closed}
+      assert lens.types[@trip].enums == %{}
+      refute reordered?(lens, @trip, :status)
+      assert changed_enum_value?(lens, :closed)
+    end
+
+    test "follows a retyped attribute through renames" do
+      ops = [
+        rename(:rank, :level),
+        modify(:level, type: :string),
+        rename(:level, :grade),
+        %{op: :rename_entity, from: @trip, to: @journey}
+      ]
+
+      lens = lens!(ops, trip_model([{:rank, :integer, []}]))
+
+      assert %{given: %{rank: rank}, old: @trip} = lens.types[@journey]
+      assert rank.stand_in == {:cast, :string, :integer, {:field, :grade}}
+      assert old_attribute(lens, @journey, :grade) == new_since()
+    end
+
+    test "gives a retyped attribute deleted later what the delete says, cast back" do
+      ops = [modify(:rank, type: :string), delete(:rank, "7")]
+      model = trip_model([{:rank, :integer, []}])
+
+      assert given_value(lens!(ops, model), :rank, %{}) == {:ok, 7}
+      assert build(model, [modify(:rank, type: :string), delete(:rank)]) == :unservable
+
+      # No row has a value the tab could take.
+      assert build(model, [modify(:rank, type: :string), delete(:rank, "none")]) == :unservable
+    end
+
+    test "leaves out the rows holding nil in a member turned optional, which stays the tab's" do
+      model =
+        trip_model(
+          [{:notes, :string, [optional: true]}, {:title, :string, []}],
+          [{:owner, @stop, []}]
+        )
+
+      ops = [
+        modify(:title, optional: true),
+        modify_relationship(:owner, optional: true),
+        rename(:title, :label)
+      ]
+
+      lens = lens!(ops, model)
+
+      assert %{given: given, required: [:label, :owner_id]} = lens.types[@trip]
+      assert given == %{}
+      assert old_attribute(lens, @trip, :label) == :title
+      assert old_relationship(lens, @trip, :owner) == :owner
+    end
+
+    test "leaves out no row once the member is required again, deleted or wasn't required" do
+      model = trip_model([{:notes, :string, [optional: true]}, {:title, :string, []}])
+
+      turned_back = [modify(:title, optional: true), modify(:title, optional: false)]
+      deleted = [modify(:title, optional: true), delete(:title, "none")]
+      filled = [modify(:notes, backfill: "none", optional: false), modify(:notes, optional: true)]
+
+      assert build(model, turned_back) == {:ok, %Lens{}}
+      assert build(model, filled) == {:ok, %Lens{}}
+      assert lens!(deleted, model).types[@trip].required == []
+    end
+
+    test "a to-many turned optional changes nothing, and one of another type is unservable" do
+      model = trip_model([], [{:stops, [@stop], []}])
+
+      assert build(model, [modify_relationship(:stops, optional: true)]) == {:ok, %Lens{}}
+      assert build(model, [modify_relationship(:stops, type: [@trip])]) == :unservable
+    end
+
+    test "a member given since turned server-only makes the chain unservable" do
+      model = trip_model([{:rank, :integer, []}, {:title, :string, []}])
+
+      for op <- [
+            modify(:rank, type: :string),
+            modify(:title, old_clients_get: "none", optional: true)
+          ] do
+        assert {:ok, _lens} = build(model, [op])
+        assert build(model, [op, modify(op.name, server_only: true)]) == :unservable
+      end
+    end
+
+    test "casts an attribute retyped twice back at once, and not at all when it's back as it was" do
+      model = trip_model([{:rank, :integer, []}])
+      other = lens!([modify(:rank, type: :string), modify(:rank, type: :float)], model)
+      same = lens!([modify(:rank, type: :string), modify(:rank, type: :integer)], model)
+
+      assert other.types[@trip].given.rank.stand_in == {:cast, :float, :integer, {:field, :rank}}
+      assert same.types[@trip].given.rank.stand_in == {:field, :rank}
+    end
+
+    test "casts an attribute retyped and turned optional by one op, or gives its op's value" do
+      model = trip_model([{:rank, :integer, []}])
+      cast = lens!([modify(:rank, optional: true, type: :string)], model)
+
+      assert cast.types[@trip].required == []
+      assert given_value(cast, :rank, %{rank: "5"}) == {:ok, 5}
+      assert given_value(cast, :rank, %{rank: nil}) == {:ok, nil}
+
+      op = modify(:rank, old_clients_get: 0, optional: true, type: :string)
+
+      assert given_value(lens!([op], model), :rank, %{rank: nil}) == {:ok, 0}
+    end
+
+    test "gives a member turned optional what its op says in place of nil" do
+      model = trip_model([{:title, :string, []}], [{:creator, @stop, []}, {:owner, @stop, []}])
+
+      ops = [
+        modify(:title, old_clients_get: "none", optional: true),
+        modify_relationship(:owner, old_clients_get: name(:creator_id), optional: true)
+      ]
+
+      lens = lens!(ops, model)
+
+      assert lens.types[@trip].required == []
+      assert %{kind: :attribute, required?: true} = lens.types[@trip].given.title
+      assert %{kind: :relationship, required?: true, type: @stop} = lens.types[@trip].given.owner
+
+      assert given_value(lens, :title, %{title: nil}) == {:ok, "none"}
+      assert given_value(lens, :title, %{title: "Rome"}) == {:ok, "Rome"}
+
+      assert given_value(lens, :owner, %{creator_id: @stop_id, owner_id: nil}) ==
+               {:ok, @stop_id}
+
+      assert old_attribute(lens, @trip, :title) == new_since()
+      assert old_relationship(lens, @trip, :owner) == new_since()
+      assert old_relationship(lens, @trip, :creator) == :creator
+    end
+
+    test "maps the values of an enum turned optional, renamed before or after" do
+      model = trip_model([{:status, :enum, values: [:closed, :open]}])
+
+      ops = [
+        trip_op(:rename_enum_value, attribute: :status, from: :closed, to: :done),
+        modify(:status, old_clients_get: :done, optional: true),
+        trip_op(:rename_enum_value, attribute: :status, from: :open, to: :active),
+        trip_op(:add_enum_value, attribute: :status, opts: [], value: :stuck)
+      ]
+
+      lens = lens!(ops, model)
+
+      for {value, given} <- [{nil, :closed}, {:done, :closed}, {:active, :open}] do
+        assert given_value(lens, :status, %{status: value}) == {:ok, given}
+      end
+
+      assert given_value(lens, :status, %{status: :stuck}) == :none
+
+      for value <- [:active, :closed, :done, :open, :stuck] do
+        assert changed_enum_value?(lens, value)
+      end
+    end
+
+    test "a member turned required is the tab's, filled or not" do
+      model =
+        trip_model([{:notes, :string, optional: true}], [{:owner, @stop, optional: true}])
+
+      ops = [
+        modify(:notes, backfill: "none", optional: false),
+        modify_relationship(:owner, optional: false)
+      ]
+
+      assert build(model, ops) == {:ok, %Lens{}}
+    end
+
+    test "a change of what the tab never had needs nothing" do
+      secret = {:secret, :integer, server_only: true}
+
+      ops = [
+        add(:rank, :integer),
+        modify(:rank, type: :boolean),
+        modify(:rank, server_only: true),
+        modify(:secret, optional: true, type: :boolean),
+        trip_op(:add_relationship, name: :owner, opts: [], type: @stop),
+        modify_relationship(:owner, optional: true)
+      ]
+
+      lens = lens!(ops, trip_model([secret]))
+
+      assert %{given: given, required: []} = lens.types[@trip]
+      assert given == %{}
+      assert old_attribute(lens, @trip, :rank) == new_since()
+
+      shown = lens!([modify(:secret, server_only: false, type: :boolean)], trip_model([secret]))
+      assert old_attribute(shown, @trip, :secret) == new_since()
+    end
+
+    test "a change of a type created since needs nothing" do
+      ops = [
+        %{op: :create_entity, entity: @journey},
+        %{add(:title, :string) | entity: @journey},
+        %{modify(:title, optional: true) | entity: @journey}
+      ]
+
+      lens = lens!(ops, trip_model([]))
+
+      assert %{old: old, required: []} = lens.types[@journey]
+      assert old == new_since()
+    end
+  end
+
   # The fixtures the translation reads: Module39 has an enum `kind` (:guest, :staff), a to-one
   # `member` and a to-many `mentors`, both of Module34. Module30 has a to-many `follows` with its
   # inverse `followers`, and a to-one `parent` with its inverse `replies`.
@@ -945,7 +1201,7 @@ defmodule Hologram.Sync.LensTest do
   # ones they come from as new since, without the ops `build/2` would make it from.
   defp giving!(given, new_members, ops \\ []) do
     lens = lens!(ops)
-    entry = Map.get(lens.types, Module39, %{enums: %{}, old: Module39, roles: %{}})
+    entry = Map.get(lens.types, Module39, %{enums: %{}, old: Module39, required: [], roles: %{}})
 
     giving_entry =
       Map.merge(entry, %{
@@ -995,6 +1251,23 @@ defmodule Hologram.Sync.LensTest do
     }
 
     giving!(given, attributes: [:kind, :score], relationships: [:member])
+  end
+
+  # The tab's Module39 requires `member`, which was turned optional with the given changes.
+  defp optional_member!(changes \\ []) do
+    entry = %{attributes: [], relationships: [{:member, Module34, []}], roles: [], uniques: []}
+    empty = %{entry | relationships: []}
+    model = %{@model | entities: %{Module34 => empty, Module39 => entry}}
+
+    op = %{
+      op: :modify_relationship,
+      changes: [{:optional, true} | changes],
+      entity: Module39,
+      line: 3,
+      name: :member
+    }
+
+    resolved!([op], model)
   end
 
   # A row of Module39, with the revisions of its fields.
@@ -1900,6 +2173,11 @@ defmodule Hologram.Sync.LensTest do
   end
 
   describe "required_fields/2" do
+    test "tells the fields of members turned optional, with nothing in their place" do
+      assert required_fields(optional_member!(), Module39) == [:member_id]
+      assert required_fields(optional_member!(old_clients_get: @id_1), Module39) == []
+    end
+
     test "tells the fields read as they are for a required member and optional now" do
       given = %{
         buddy: given_relationship({:reference, :member_id}, Module34),
@@ -1926,6 +2204,17 @@ defmodule Hologram.Sync.LensTest do
   end
 
   describe "servable?/2" do
+    test "a row holding nil in a member turned optional isn't servable without an option" do
+      lens = optional_member!()
+
+      assert servable?(lens, member_row())
+      refute servable?(lens, member_row(member_id: nil))
+
+      given = optional_member!(old_clients_get: @id_1)
+
+      assert given_values(given, member_row(member_id: nil)) == {:ok, %{member: @id_1}}
+    end
+
     test "a row a given member has no value for isn't servable" do
       buddy = given_relationship({:reference, :member_id}, Module34)
       lens = giving!(%{buddy: buddy}, relationships: [:member])
@@ -2002,6 +2291,12 @@ defmodule Hologram.Sync.LensTest do
   end
 
   describe "withholds?/2" do
+    test "a type with a member turned optional can, unless something stands in for nil" do
+      assert withholds?(optional_member!(), Module39)
+      refute withholds?(optional_member!(), Module34)
+      refute withholds?(optional_member!(old_clients_get: @id_1), Module39)
+    end
+
     test "a type can hold rows a stand-in has no value for" do
       partial_cast = given_attribute({:cast, :string, :integer, {:field, :score}}, :integer)
       exact_cast = given_attribute({:cast, :integer, :string, {:field, :score}}, :string)

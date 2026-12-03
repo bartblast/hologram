@@ -5549,11 +5549,10 @@ defmodule Hologram.Sync.SessionTest do
       refute is_map_key(data, :c)
     end
 
-    # The place a tab was given before the deploy names the model it was filled under, so the rows it
-    # holds, sent before their members were deleted, are all sent again.
-    test "fills a client returning after a model change again, with the values computed for it" do
-      task = create("first")
-
+    # What a client of the given lens is sent when it returns. The place a tab was given before the
+    # deploy names the model it was filled under, so the rows it holds, sent before the migrations
+    # ran, are all sent again.
+    defp fill_returning(lens) do
       before_deploy = Cursor.types_hash([Module2], [], true, "the hash before the deploy")
       types_hash = Cursor.types_hash([Module2], [], true, Model.hash())
       place = at_seq(100)
@@ -5563,7 +5562,7 @@ defmodule Hologram.Sync.SessionTest do
 
       returning =
         start_session!(
-          lens: deleting_lens(),
+          lens: lens,
           read_gap: fn -> Catchup.gap(cursor, nil, @policy_hash, types_hash, 0) end,
           synced_types: [Module2],
           types_hash: types_hash
@@ -5572,10 +5571,82 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_refill, ^returning, :synced_types}, 1_000
       send(returning, :sync_stop)
 
-      start_session!(lens: deleting_lens(), synced_types: [Module2], types_hash: types_hash)
+      start_session!(lens: lens, synced_types: [Module2], types_hash: types_hash)
 
-      assert [%{data: %{heading: "first"}, id: id, op: :put_entity}] = await_fill()
+      await_fill()
+    end
+
+    test "fills a client returning after a model change again, with the values computed for it" do
+      task = create("first")
+
+      assert [%{data: %{heading: "first"}, id: id, op: :put_entity}] =
+               fill_returning(deleting_lens())
+
       assert id == task.id
+    end
+
+    # The fill of the rows that held nil is in no log, so only sending them again tells of it.
+    test "fills a client returning after a member turned required again, with the filled values" do
+      entry = %{
+        attributes: [{:c, :string, [optional: true]}],
+        relationships: [],
+        roles: [],
+        uniques: []
+      }
+
+      op = %{
+        op: :modify_attribute,
+        changes: [optional: false, backfill: "filled"],
+        entity: Module2,
+        line: 3,
+        name: :c
+      }
+
+      {:ok, built} = Lens.build(%{Model.empty() | entities: %{Module2 => entry}}, [op])
+      lens = %{Lens.resolve(built, [Module2]) | model_hash: Model.hash()}
+      task = create("filled")
+
+      assert [%{data: %{c: "filled"}, id: id, op: :put_entity}] = fill_returning(lens)
+      assert id == task.id
+    end
+
+    # The tab's Module2 had a required `b` of the given type, which the given changes were made to.
+    defp modified_lens(type, changes) do
+      entry = %{attributes: [{:b, type, []}], relationships: [], roles: [], uniques: []}
+      op = %{op: :modify_attribute, changes: changes, entity: Module2, line: 3, name: :b}
+      {:ok, lens} = Lens.build(%{Model.empty() | entities: %{Module2 => entry}}, [op])
+
+      %{Lens.resolve(lens, [Module2]) | model_hash: Model.hash()}
+    end
+
+    test "fills and patches with the values of a retyped attribute cast back" do
+      task = create_ranked("first", 3)
+
+      start_session!(lens: modified_lens(:string, type: :integer), synced_types: [Module2])
+      assert [%{data: %{b: "3"}, op: :put_entity}] = await_fill()
+
+      route_update(task, b: 5)
+
+      assert_receive {:sync_deltas, _cursor, [%{data: data, op: :patch_entity}], nil, _final_seq}
+      assert data.b == "5"
+    end
+
+    test "drops a row once a member turned optional is nil, and hands it over once it's set" do
+      task = create_ranked("first", 3)
+      create_ranked("second", nil)
+
+      start_session!(lens: modified_lens(:integer, optional: true), synced_types: [Module2])
+
+      id = task.id
+      assert [%{data: %{b: 3}, id: ^id, op: :put_entity}] = await_fill()
+
+      route_update(task, b: nil)
+      assert_receive {:sync_deltas, _cursor, [%{id: ^id, op: :unsync_entity}], nil, _final_seq}
+
+      route_update(task, b: 5)
+
+      assert_receive {:sync_deltas, _cursor, [%{data: %{b: 5}, id: ^id, op: :put_entity}], nil,
+                      _final_seq}
     end
 
     test "patches a row with the values computed from what changed" do
@@ -6077,7 +6148,12 @@ defmodule Hologram.Sync.SessionTest do
       use Hologram.Component
       use Hologram.DB
 
+      prop :order_id, :string
       prop :title, :string
+
+      derived :by_parent, [LazyOrder], fn order_id ->
+        filter(LazyOrder, parent_id != ^order_id)
+      end
 
       derived :count, :integer, fn -> count(LazyOrder) end
       derived :first, LazyOrder, fn -> one(sort(LazyOrder, title)) end
@@ -6444,6 +6520,86 @@ defmodule Hologram.Sync.SessionTest do
       flush_messages()
 
       ask_old(start.(ops), key, "titled", ["a"])
+
+      assert_receive {:sync_query, {:refused, ^key, :stale}}, 1_000
+      refute_received {:read_query, _read_term}
+    end
+
+    # The tab's orders had a required `parent` and a `title` of the given type.
+    defp start_reshaped_session!(title_type, ops, opts \\ []) do
+      entry = %{
+        attributes: [{:title, title_type, []}],
+        relationships: [{:parent, LazyOrder, []}],
+        roles: [],
+        uniques: []
+      }
+
+      model = %{Model.empty() | entities: %{LazyOrder => entry}}
+      {:ok, lens} = Lens.build(model, ops)
+      resolved = %{Lens.resolve(lens, [LazyOrder]) | model_hash: Model.hash()}
+
+      start_lazy_session!([lens: resolved, synced_types: [LazyOrder]] ++ opts)
+    end
+
+    defp parent_optional(changes \\ []) do
+      %{
+        op: :modify_relationship,
+        changes: [{:optional, true} | changes],
+        entity: LazyOrder,
+        line: 3,
+        name: :parent
+      }
+    end
+
+    test "refuses a query filtering or sorting on a retyped member" do
+      op = %{
+        op: :modify_attribute,
+        changes: [type: :string],
+        entity: LazyOrder,
+        line: 3,
+        name: :title
+      }
+
+      session = start_reshaped_session!(:integer, [op], read_query: spied_read())
+
+      # The current function can't compare a string with the number the tab has.
+      for {field, args, fields, reason} <- [
+            {"titled", [5], [filter: [{:title, :==, 5}]], :raised},
+            {"titled", ["5"], [filter: [{:title, :==, "5"}]], :stale},
+            {"page", [], [sort: [title: :asc, id: :asc], take: 2], :stale}
+          ] do
+        key = old_key([entity: LazyOrder] ++ fields)
+        ask_old(session, key, field, args)
+
+        assert_receive {:sync_query, {:refused, ^key, ^reason}}, 1_000
+      end
+
+      refute_received {:read_query, _read_term}
+    end
+
+    test "answers a query on a member turned optional without the rows holding nil" do
+      parent = create_order("a", :paid)
+      order = create_order("b", :paid, parent)
+      session = start_reshaped_session!(:string, [parent_optional()])
+      key = old_key(entity: LazyOrder, filter: [{:parent_id, :!=, order.id}])
+
+      ask_old(session, key, "by_parent", [order.id])
+
+      assert {^key, [id], [%{data: data, id: id, op: :put_entity}]} = await_ready()
+      assert id == order.id
+      assert data.parent_id == parent.id
+      assert held_orders(session) == [order.id]
+    end
+
+    test "refuses a query on a member turned optional with a value in place of nil" do
+      parent = create_order("a", :paid)
+
+      op = parent_optional(old_clients_get: parent.id)
+      session = start_reshaped_session!(:string, [op], read_query: spied_read())
+
+      key = old_key(entity: LazyOrder, filter: [{:parent_id, :!=, parent.id}])
+
+      ask_old(session, key, "by_parent", [parent.id])
 
       assert_receive {:sync_query, {:refused, ^key, :stale}}, 1_000
       refute_received {:read_query, _read_term}

@@ -8,9 +8,10 @@ defmodule Hologram.Sync.Handshake do
   # A client's bundle was built against one model and speaks one protocol version. A hash says
   # which model, never which is newer: order lives in the migration table, where history is. A
   # client of another model is served when the table places its hash in this release's history and
-  # every change since can be given back by renaming (see `Hologram.Sync.Lens`) - through a lens,
-  # and only the entity types its bundle names. Any other is told to reload, and so is one whose
-  # bundle syncs a type lazily that this build syncs whole, or the other way round.
+  # every change since can be given back by a renaming, a cast back or what its migration says old
+  # clients get (see `Hologram.Sync.Lens`) - through a lens, and only the entity types its bundle
+  # names. Any other is told to reload, and so is one whose bundle syncs a type lazily that this
+  # build syncs whole, or the other way round.
 
   alias Hologram.DB.Codec
   alias Hologram.DB.QueryCache

@@ -895,6 +895,18 @@ defmodule Hologram.Sync.Lens.StandInTest do
       assert value(stand_in, %{status: :done}) == {:ok, :done}
     end
 
+    test "an enum value added and deleted after the attribute turned optional" do
+      model = model([status([:done, :open])])
+
+      ops = [
+        add_value(:stuck),
+        modify(:status, optional: true, old_clients_get: :open),
+        op(:delete_enum_value, attribute: :status, value: :stuck)
+      ]
+
+      refute may_give_none?(after_ops!({:field, :status}, ops, model))
+    end
+
     # The value reads the attribute itself under its new type, which the same op doesn't rewrite.
     test "a type change whose value reads the attribute itself, then a rename" do
       model = model([{:title, :string, []}, {:count, :integer, []}])

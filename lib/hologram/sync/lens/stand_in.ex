@@ -518,6 +518,10 @@ defmodule Hologram.Sync.Lens.StandIn do
        ),
        do: {:when_nil, {:cast, from_type, to_type, leaf}, {:cast, from_type, to_type, other}}
 
+  # The labels stay right around the field the same way, for a later op on its enum.
+  defp put_change({:labels, labels, leaf}, leaf, {:replace, {:when_nil, leaf, other}}),
+    do: {:when_nil, {:labels, labels, leaf}, {:labels, labels, other}}
+
   defp put_change(leaf, leaf, {:replace, stand_in}), do: stand_in
 
   # Cast back over all the type changes at once, since a type between can't hold every value both
