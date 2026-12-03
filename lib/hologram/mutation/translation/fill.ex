@@ -201,7 +201,7 @@ defmodule Hologram.Mutation.Translation.Fill do
   @spec current_reference(module, atom, context) :: {:ok, {module, atom}} | :error
   def current_reference(entity_type, name, context) do
     if stands?(context, entity_type, :relationship, name),
-      do: forward(context, entity_type, :field, reference_key(name)),
+      do: forward(context, entity_type, :reference, reference_key(name)),
       else: :error
   end
 
@@ -1186,7 +1186,7 @@ defmodule Hologram.Mutation.Translation.Fill do
             {[{step, {type, member}}], {type, member}}
 
           _other ->
-            {[], forward_op(op, type, :field, member)}
+            {[], forward_op(op, type, :attribute, member)}
         end
       end)
 
@@ -1260,7 +1260,9 @@ defmodule Hologram.Mutation.Translation.Fill do
       model.entities
       |> Map.fetch!(entity_type)
       |> Map.fetch!(:relationships)
-      |> Enum.find(fn {relationship, _type, _opts} -> reference_key(relationship) == name end)
+      |> Enum.find(fn {relationship, type, _opts} ->
+        not is_list(type) and reference_key(relationship) == name
+      end)
     end
   end
 
@@ -1323,7 +1325,18 @@ defmodule Hologram.Mutation.Translation.Fill do
     end
   end
 
-  # The type and name the steps after the op leave the given member, or :error when one deletes it.
+  # The type and name the steps after the op leave the given member, or :error when one deletes it. A
+  # reference field goes by its relationship, also once that's a to-many, and an attribute by itself,
+  # since a to-many beside it can have the name its own would be taken from.
+  defp forward_member(context, entity_type, :field, name) do
+    kind =
+      if relationship_of(context.model, entity_type, :field, name),
+        do: :reference,
+        else: :attribute
+
+    forward_member(context, entity_type, kind, name)
+  end
+
   defp forward_member(context, entity_type, kind, name) do
     Enum.reduce_while(context.later, {entity_type, name}, fn step, {type, member} ->
       case forward_op(elem(step, 0), type, kind, member) do
@@ -1354,21 +1367,23 @@ defmodule Hologram.Mutation.Translation.Fill do
   defp forward_op(
          %{op: :rename_attribute, entity: type, from: member, to: to},
          type,
-         :field,
+         :attribute,
          member
        ),
        do: {type, to}
 
-  defp forward_op(%{op: :delete_attribute, entity: type, name: member}, type, :field, member),
+  defp forward_op(%{op: :delete_attribute, entity: type, name: member}, type, :attribute, member),
     do: :gone
 
-  defp forward_op(%{op: :rename_relationship, entity: type} = op, type, kind, member) do
+  defp forward_op(%{op: :rename_relationship, entity: type} = op, type, kind, member)
+       when kind != :attribute do
     if member == relationship_key(op.from, kind),
       do: {type, relationship_key(op.to, kind)},
       else: {type, member}
   end
 
-  defp forward_op(%{op: :delete_relationship, entity: type, name: name}, type, kind, member) do
+  defp forward_op(%{op: :delete_relationship, entity: type, name: name}, type, kind, member)
+       when kind != :attribute do
     if member == relationship_key(name, kind), do: :gone, else: {type, member}
   end
 
@@ -1377,12 +1392,12 @@ defmodule Hologram.Mutation.Translation.Fill do
   # What the given relationship is called as itself, and as the field holding its reference.
   defp relationship_key(name, :relationship), do: name
 
-  defp relationship_key(name, :field), do: reference_key(name)
-
-  defp stands_in?(model, entity_type, :field, name), do: field?(model, entity_type, name)
+  defp relationship_key(name, :reference), do: reference_key(name)
 
   defp stands_in?(model, entity_type, :relationship, name),
     do: member(model, entity_type, :relationship, name) != nil
+
+  defp stands_in?(model, entity_type, _field, name), do: field?(model, entity_type, name)
 
   # A system field, an attribute or a to-one's reference field of the type in the given model.
   defp field?(model, entity_type, name) do

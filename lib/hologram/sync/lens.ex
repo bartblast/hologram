@@ -873,7 +873,7 @@ defmodule Hologram.Sync.Lens do
   def replaced_fields(lens) do
     own_fields =
       for {entity_type, entry} <- lens.types,
-          field <- new_fields(entry),
+          field <- new_fields(entity_type, entry),
           field in reshaped_fields(entry) or field in given_fields(entry),
           do: {entity_type, field}
 
@@ -1709,14 +1709,16 @@ defmodule Hologram.Sync.Lens do
     entry = type_entry(lens, entity_type)
 
     entry.old == @new or Map.get(entry.relationships, field) == @new or
-      field in new_fields(entry)
+      field in new_fields(entity_type, entry)
   end
 
-  # The attributes and reference fields new since.
-  defp new_fields(entry) do
+  # The attributes and reference fields new since. A to-many has no reference field, so an attribute
+  # can have the name its own would be taken from.
+  defp new_fields(entity_type, entry) do
     reference_keys =
       entry.relationships
       |> new_names()
+      |> Enum.reject(&is_list(Entity.relationship_target(entity_type, &1)))
       |> Enum.map(&reference_key/1)
 
     new_names(entry.attributes) ++ reference_keys

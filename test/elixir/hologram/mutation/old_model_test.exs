@@ -2414,6 +2414,91 @@ defmodule Hologram.Mutation.OldModelTest do
   @spec spelled(String.t(), any) :: String.t()
   def spelled(first, value), do: "#{first} #{inspect(value)}"
 
+  # The ops around a fill reading the attribute `crew_id`, next to a to-many `crew` the given op
+  # changes after it.
+  defp beside_to_many(op) do
+    rename = fn from, to -> %{op: :rename_attribute, entity: Note, from: from, to: to} end
+
+    [
+      before: [
+        rename.(:c, :crew_id),
+        %{op: :add_relationship, entity: Note, name: :crew, type: [Channel], opts: []}
+      ],
+      after: [op, rename.(:crew_id, :c)]
+    ]
+  end
+
+  @to_many_changes [
+    %{op: :delete_relationship, entity: Note, name: :crew},
+    %{op: :rename_relationship, entity: Note, from: :crew, to: :staff}
+  ]
+
+  test "fills an old update from a stored attribute called as the reference of a to-many changed since" do
+    note = create_note(%{c: "7", title: "old"})
+
+    for op <- @to_many_changes do
+      stand_title_fill({:function, __MODULE__, :spelled, [:first, :crew_id]}, beside_to_many(op))
+
+      assert {:ok, [updated], left_out} = translated([old_note_update(note, %{"first" => "Ada"})])
+      assert updated["data"] == %{"title" => ~s(Ada "7")}
+      assert left_out == %{}
+    end
+  end
+
+  test "fills no old update from an attribute it still lands, called as the reference of a to-many changed since" do
+    note = create_note(%{c: "7", title: "old"})
+
+    for op <- @to_many_changes do
+      stand_title_fill({:function, Kernel, :inspect, [:crew_id]}, beside_to_many(op))
+
+      assert {:ok, [updated], _left_out} = translated([old_note_update(note, %{"c" => 8})])
+      assert updated["data"] == %{"c" => 8}
+    end
+  end
+
+  test "refuses no old create filled from a related row's attribute called as the reference of a to-many changed since" do
+    parent = create_note(%{c: "7"})
+
+    for op <- @to_many_changes do
+      Lens.reset_cache()
+
+      [before: before_ops, after: after_ops] = beside_to_many(op)
+
+      stand_history(
+        %{@old_version => @old_hash, @current_version => Model.hash()},
+        {[
+           %{op: :create_entity, entity: Channel},
+           %{op: :create_entity, entity: Tour},
+           %{op: :add_attribute, entity: @old_note, name: :c, type: :string, opts: []},
+           %{op: :add_relationship, entity: Tour, name: :note, type: @old_note, opts: []}
+         ],
+         Enum.concat([
+           before_ops,
+           [
+             %{
+               op: :add_attribute,
+               entity: Tour,
+               line: 1,
+               name: :code,
+               type: :string,
+               opts: [backfill: %Value{term: {:name, [:note, :crew_id]}}]
+             }
+           ],
+           after_ops,
+           [
+             %{op: :rename_attribute, entity: Tour, from: :code, to: :relationship},
+             %{op: :delete_relationship, entity: Tour, name: :note}
+           ]
+         ])}
+      )
+
+      write = typed_write("create", Tour, Entity.generate_id(), %{"note_id" => parent.id})
+
+      assert {:ok, [created], _left_out} = translated([write])
+      assert created["data"] == %{"relationship" => "7"}
+    end
+  end
+
   test "fills no old update from a stored value in place of one no cast took" do
     for term <- [
           {:function, __MODULE__, :spelled, [:first, :c]},
@@ -2916,6 +3001,47 @@ defmodule Hologram.Mutation.OldModelTest do
              [write]
              |> envelope()
              |> Translation.translate(steps, nil)
+  end
+
+  test "fills no old update from a reference it still lands as a link, widened and renamed since" do
+    Lens.reset_cache()
+
+    rename = fn from, to ->
+      %{op: :rename_relationship, entity: Task, from: from, to: to}
+    end
+
+    stand_history(
+      %{@old_version => @old_hash, @current_version => Model.hash()},
+      {[%{op: :modify_relationship, entity: Task, name: :tags, changes: [type: Label]}],
+       [
+         %{
+           op: :add_attribute,
+           entity: Task,
+           line: 1,
+           name: :note,
+           type: :string,
+           opts: [
+             optional: true,
+             backfill: %Value{term: {:function, Kernel, :inspect, [:labels_id]}}
+           ]
+         },
+         %{op: :modify_relationship, entity: Task, name: :labels, changes: [type: [Label]]},
+         rename.(:labels, :marks),
+         rename.(:marks, :labels)
+       ]}
+    )
+
+    task = create_task()
+
+    write = %{
+      "op" => "update",
+      "type" => inspect(Task),
+      "id" => task.id,
+      "data" => %{"tags_id" => Entity.generate_id()},
+      "stamp" => stamp_above(task)
+    }
+
+    assert {:ok, [%{"op" => "add_relationship"}], _left_out} = translated([write])
   end
 
   test "refuses an old create whose required server-only field only a backfill fills" do

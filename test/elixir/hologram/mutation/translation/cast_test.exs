@@ -17,6 +17,24 @@ defmodule Hologram.Mutation.Translation.CastTest do
     end
   end
 
+  # Past the digits an Elixir integer can hold.
+  test "refuses a text of more digits than any number holds, not counting its leading zeros" do
+    nines = String.duplicate("9", 1_400_000)
+    zeros = String.duplicate("0", 1_400_000)
+
+    for text <- [nines, "-" <> nines, zeros <> nines] do
+      assert value(text, :string, :integer) == :error
+      assert value(text, :string, :float) == :error
+    end
+
+    assert value("1e" <> nines, :string, :float) == :error
+
+    assert value(zeros, :string, :integer) == {:ok, 0}
+    assert value("-" <> zeros <> "7", :string, :integer) == {:ok, -7}
+    assert value("+" <> zeros <> "7", :string, :integer) == {:ok, 7}
+    assert value(zeros <> "e" <> nines, :string, :float) == {:ok, 0.0}
+  end
+
   test "reads a float from text the way the pre-flight check does" do
     assert value("1.5", :string, :float) == {:ok, 1.5}
     assert value(" .5", :string, :float) == {:ok, 0.5}

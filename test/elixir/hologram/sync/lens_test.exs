@@ -3326,10 +3326,10 @@ defmodule Hologram.Sync.LensTest do
     end
 
     test "tells the reference field of a to-one" do
-      given = %{owner: given_relationship({:reference, :author_id}, Module39)}
-      lens = giving!(given, relationships: [:author])
+      given = %{owner: given_relationship({:reference, :member_id}, Module34)}
+      lens = giving!(given, relationships: [:member])
 
-      assert replaced_fields(lens) == [{Module39, :author_id}]
+      assert replaced_fields(lens) == [{Module39, :member_id}]
     end
 
     test "tells the field of a member given as it was, whatever that's computed from" do
@@ -3349,8 +3349,8 @@ defmodule Hologram.Sync.LensTest do
         modify(:rank, old_clients_get: 0, type: :string),
         modify_relationship(:owner, old_clients_get: @id_1, optional: true),
         rename(:rank, :level),
-        trip_op(:rename_relationship, from: :owner, to: :stop),
-        %{op: :rename_entity, from: @trip, to: @journey}
+        trip_op(:rename_relationship, from: :owner, to: :trip),
+        %{op: :rename_entity, from: @trip, to: RelatedItem}
       ]
 
       replaced =
@@ -3358,7 +3358,7 @@ defmodule Hologram.Sync.LensTest do
         |> lens!(model)
         |> replaced_fields()
 
-      assert Enum.sort(replaced) == [{@journey, :level}, {@journey, :stop_id}]
+      assert Enum.sort(replaced) == [{RelatedItem, :level}, {RelatedItem, :trip_id}]
 
       # Another attribute and to-one take the names.
       again = [
@@ -3367,7 +3367,9 @@ defmodule Hologram.Sync.LensTest do
         delete(:rank, 0),
         delete_relationship(:owner, @id_1),
         add(:rank, :integer),
-        trip_op(:add_relationship, name: :owner, opts: [], type: @stop)
+        trip_op(:add_relationship, name: :owner, opts: [], type: @stop),
+        trip_op(:rename_relationship, from: :owner, to: :trip),
+        %{op: :rename_entity, from: @trip, to: RelatedItem}
       ]
 
       assert again
@@ -3410,6 +3412,72 @@ defmodule Hologram.Sync.LensTest do
       types = Map.put(lens.types, RelatedTrip, entry)
 
       assert replaced_fields(%{lens | types: types}) == [{RelatedTrip, :tags}]
+    end
+
+    test "leaves out an attribute called as the reference of a to-many new since" do
+      trip_entry = %{
+        attributes: [{:code, :string, []}, {:tags_id, :string, []}],
+        relationships: [],
+        roles: [],
+        uniques: []
+      }
+
+      item_entry = %{
+        trip_entry
+        | attributes: [{:code, :string, [optional: true]}],
+          relationships: [{:trip, RelatedTrip, []}]
+      }
+
+      tag_entry = %{trip_entry | attributes: []}
+
+      entities = %{RelatedItem => item_entry, RelatedTag => tag_entry, RelatedTrip => trip_entry}
+      model = %{@model | entities: entities}
+
+      add = %{
+        op: :add_relationship,
+        entity: RelatedTrip,
+        name: :tags,
+        opts: [],
+        type: [RelatedTag]
+      }
+
+      for {entity_type, path} <- [{RelatedTrip, [:tags_id]}, {RelatedItem, [:trip, :tags_id]}] do
+        delete = %{
+          op: :delete_attribute,
+          entity: entity_type,
+          line: 3,
+          name: :code,
+          opts: [old_clients_get: expression({:name, path})]
+        }
+
+        lens = lens!([delete, add], model)
+
+        assert %{code: _given} = lens.types[entity_type].given
+        assert replaced_fields(lens) == []
+      end
+    end
+
+    test "leaves out an attribute called as the reference of a to-one given as it was, then widened" do
+      entry = %{
+        attributes: [{:tags_id, :string, []}],
+        relationships: [{:tag, RelatedTag, []}],
+        roles: [],
+        uniques: []
+      }
+
+      tag_entry = %{entry | attributes: [], relationships: []}
+      model = %{@model | entities: %{RelatedTag => tag_entry, RelatedTrip => entry}}
+      modify = %{op: :modify_relationship, entity: RelatedTrip, line: 3, name: :tag}
+
+      ops = [
+        Map.put(modify, :changes, optional: true, old_clients_get: @id_1),
+        Map.put(modify, :changes, type: [RelatedTag]),
+        %{op: :rename_relationship, entity: RelatedTrip, from: :tag, to: :tags}
+      ]
+
+      assert ops
+             |> lens!(model)
+             |> replaced_fields() == [{RelatedTrip, :tags}]
     end
 
     test "leaves out a field the tab is sent too" do

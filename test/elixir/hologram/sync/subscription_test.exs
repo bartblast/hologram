@@ -10,6 +10,7 @@ defmodule Hologram.Sync.SubscriptionTest do
   alias Hologram.DB.Connection
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Migration.Value
   alias Hologram.Mutation.Record
   alias Hologram.Query
   alias Hologram.Query.Stage
@@ -77,8 +78,13 @@ defmodule Hologram.Sync.SubscriptionTest do
   defmodule Order do
     use Hologram.Entity, sync_mode: :lazy
 
+    attribute :parts_id, :string, optional: true
     attribute :status, :enum, values: [:draft, :paid, :sent]
     attribute :title, :string
+
+    relationship :parts, [__MODULE__]
+
+    derived :coded?, :boolean, fn parts_id -> parts_id != nil end
 
     allow :read
   end
@@ -90,6 +96,8 @@ defmodule Hologram.Sync.SubscriptionTest do
     prop :order, Order
     prop :status, :atom
     prop :title, :string
+
+    derived :coded, [Order], fn title -> filter(Order, coded? == true and title == ^title) end
 
     derived :count_titled, :integer, fn title ->
       Order
@@ -607,6 +615,40 @@ defmodule Hologram.Sync.SubscriptionTest do
 
       assert rebuild_old(key(with_status(:paid)), "with_status", [:paid], ops) ==
                {:refused, :stale}
+    end
+
+    test "answers a derived field read from an attribute called as the reference of a to-many new since" do
+      put_derived_definitions([Order])
+
+      attributes = [{:code, :string, []}, {:parts_id, :string, [optional: true]}]
+      entry = %{attributes: attributes, relationships: [], roles: [], uniques: []}
+
+      ops = [
+        %{
+          op: :delete_attribute,
+          entity: Order,
+          line: 1,
+          name: :code,
+          opts: [old_clients_get: %Value{term: {:coalesce, [name: [:parts_id], value: "none"]}}]
+        },
+        %{op: :add_relationship, entity: Order, name: :parts, opts: [], type: [Order]}
+      ]
+
+      model = put_in(Model.empty().entities[Order], entry)
+      {:ok, lens} = Lens.build(model, ops)
+
+      term =
+        Order
+        |> Stage.filter(coded?: true, title: "a")
+        |> Stage.normalize()
+
+      opts = [
+        actor_user_id: nil,
+        lens: Lens.resolve(lens, [Order]),
+        synced_types: [Order]
+      ]
+
+      assert rebuild(key(term), @orders, "coded", ["a"], opts) == {:ok, term}
     end
 
     test "refuses as stale a query the field's function no longer returns" do
