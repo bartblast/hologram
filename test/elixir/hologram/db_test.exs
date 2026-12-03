@@ -437,7 +437,7 @@ defmodule Hologram.DBTest do
   end
 
   describe "reconciliation_context/0" do
-    test "carries the mapping, the model, guard facts, and marker diagnostics" do
+    test "carries the mapping, the model, guard facts, and Hologram version" do
       context = reconciliation_context()
 
       assert context.mapping == mapping()
@@ -446,7 +446,6 @@ defmodule Hologram.DBTest do
       assert context.otp_app == "hologram"
       assert context.env == "test"
       assert context.hologram_version == Mix.Project.config()[:version]
-      assert %DateTime{} = context.timestamp
     end
   end
 

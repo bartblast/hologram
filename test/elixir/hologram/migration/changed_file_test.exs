@@ -69,9 +69,7 @@ defmodule Hologram.Migration.ChangedFileTest do
         otp_app: @context.otp_app,
         env: @context.env,
         managed_by: "migrations",
-        hologram_version: @context.hologram_version,
-        system_schema_version: SchemaReconciler.system_schema_version(@context),
-        last_reconciled_at: @context.timestamp
+        system_schema_version: SchemaReconciler.system_schema_version(@context)
       },
       attrs
     )

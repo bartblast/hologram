@@ -33,17 +33,14 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   @context %{
     otp_app: "hologram",
     env: "test",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-07-20 12:30:00.000000Z]
+    hologram_version: "0.5.0"
   }
 
   @marker %{
     otp_app: "hologram",
     env: "test",
     managed_by: "reconciliation",
-    hologram_version: "0.5.0",
-    system_schema_version: 1,
-    last_reconciled_at: ~U[2026-07-20 12:30:00.000000Z]
+    system_schema_version: 1
   }
 
   @module2_table ~s("hologram_data"."test_fixtures_entity_module2")
@@ -584,8 +581,6 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert rows == [
                ["env", "text", true],
-               ["hologram_version", "text", true],
-               ["last_reconciled_at", "timestamp with time zone", true],
                ["local_database_rebuild_enabled", "boolean", true],
                ["local_database_rebuild_seq", "integer", true],
                ["managed_by", "text", true],
@@ -778,9 +773,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
                otp_app: "hologram",
                env: "test",
                managed_by: "reconciliation",
-               hologram_version: "0.5.0",
-               system_schema_version: 1,
-               last_reconciled_at: ~U[2026-07-20 12:30:00.000000Z]
+               system_schema_version: 1
              }
 
       assert registry() == MapSet.new()
@@ -1047,30 +1040,21 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       assert result.status == :claimed
       assert Introspection.schema() == expected_schema(context)
       assert {:table, "", "test_fixtures_entity_module1"} in registry()
-      assert read_marker().last_reconciled_at == @context.timestamp
+      assert read_marker().managed_by == "reconciliation"
     end
 
-    test "refreshes the marker and leaves its layout version as it was" do
+    test "leaves the marker as it was" do
       reconcile(reconcile_context([Module1]))
       set_system_schema_version(0)
 
       context =
         [Module1]
         |> reconcile_context()
-        |> Map.merge(%{
-          hologram_version: "0.6.0",
-          timestamp: ~U[2026-07-21 08:00:00.000000Z],
-          system_upgrades: []
-        })
+        |> Map.put(:system_upgrades, [])
 
       reconcile(context)
 
-      assert read_marker() == %{
-               @marker
-               | hologram_version: "0.6.0",
-                 system_schema_version: 0,
-                 last_reconciled_at: ~U[2026-07-21 08:00:00.000000Z]
-             }
+      assert read_marker() == %{@marker | system_schema_version: 0}
     end
 
     test "upgrades the system tables of a database at an older layout, step by step" do
@@ -3006,13 +2990,9 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
     test "replaces the previous marker row" do
       write_marker(@marker)
-      write_marker(%{@marker | env: "dev", last_reconciled_at: ~U[2026-07-20 13:00:00.000000Z]})
+      write_marker(%{@marker | env: "dev"})
 
-      assert read_marker() == %{
-               @marker
-               | env: "dev",
-                 last_reconciled_at: ~U[2026-07-20 13:00:00.000000Z]
-             }
+      assert read_marker() == %{@marker | env: "dev"}
     end
   end
 end

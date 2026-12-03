@@ -12,9 +12,7 @@ defmodule Hologram.DB.ResetTest do
 
   @claim %{
     otp_app: "hologram",
-    env: "dev",
-    hologram_version: "0.5.0",
-    timestamp: ~U[2026-11-24 12:00:00.000000Z]
+    env: "dev"
   }
 
   # The suite's server, pointed at the test's own scratch database.

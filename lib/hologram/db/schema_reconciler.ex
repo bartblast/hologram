@@ -105,8 +105,7 @@ defmodule Hologram.DB.SchemaReconciler do
   A database containing neither Hologram schema is virgin (other schemas may exist -
   claiming touches nothing outside the two Hologram schemas): both schemas, the
   bookkeeping tables, and the marker are created, and :claimed is returned. A database
-  whose marker matches the given context (:otp_app, :env, :hologram_version, and
-  :timestamp - the latter two used when claiming) returns :managed. Every other state
+  whose marker matches the given context (:otp_app and :env) returns :managed. Every other state
   raises with a specific message: a virgin database whose encoding isn't UTF8 (see
   check_encoding!/0), Hologram schemas without a marker, a marker belonging to another app or env,
   a database managed by migrations, or system tables at a newer layout than the running one (see
@@ -159,16 +158,12 @@ defmodule Hologram.DB.SchemaReconciler do
   Returns the managed-database marker, or nil when none has been written.
 
   The marker is a map with :otp_app, :env, and :managed_by (the guard facts, as
-  strings) plus :hologram_version, :system_schema_version (the layout version of the
-  hologram_system tables) and :last_reconciled_at (diagnostics). Schema reconciliation refreshes
-  :hologram_version and :last_reconciled_at on every run - the migrator never does, so on a
-  database it manages they are the claim's, whatever layout later upgrades brought.
+  strings) plus :system_schema_version (the layout version of the hologram_system tables).
   """
   @spec read_marker() :: %{atom => any} | nil
   def read_marker do
     statement = """
-    SELECT "otp_app", "env", "managed_by", "hologram_version", "system_schema_version",
-           "last_reconciled_at"
+    SELECT "otp_app", "env", "managed_by", "system_schema_version"
     FROM "#{Mapper.system_schema()}"."database"
     """
 
@@ -178,14 +173,12 @@ defmodule Hologram.DB.SchemaReconciler do
       [] ->
         nil
 
-      [[otp_app, env, managed_by, hologram_version, system_schema_version, last_reconciled_at]] ->
+      [[otp_app, env, managed_by, system_schema_version]] ->
         %{
           otp_app: otp_app,
           env: env,
           managed_by: managed_by,
-          hologram_version: hologram_version,
-          system_schema_version: system_schema_version,
-          last_reconciled_at: last_reconciled_at
+          system_schema_version: system_schema_version
         }
     end
   end
@@ -203,17 +196,16 @@ defmodule Hologram.DB.SchemaReconciler do
   checked and registered first, so the changes are checked by the names they leave), lock the
   tables the ops change (see `Hologram.DB.TableLock`), apply the renames and introspect again, pre-flight data validation
   (transformations the existing rows cannot follow fail with the ways out before the DDL that
-  would apply them runs), render and apply the DDL, update the managed-object registry from the
-  changes, and refresh the marker (last_reconciled_at, hologram_version). After the
-  transaction commits, each system table upgrade, each destructive action and each join table
-  rename is logged as one concise line, and the data model the context carries is recorded (see
-  `Hologram.DB.ModelHistory`). The context carries :mapping plus the guard facts (:otp_app, :env)
-  and the marker diagnostics (:hologram_version, :timestamp), and optionally :plan, the indexes the
-  model leaves to `Hologram.DB.IndexPlan` - the target holds them beside the model's own, and they
-  go through the same diff, alien check and registry. Without one, the plan is the framework's own
-  lookups'. It may also carry :model, the term of the data model the mapping is derived from,
-  without which none is recorded, and :system_upgrades, steps in place of
-  system_schema_upgrades/0's (see system_schema_version/1).
+  would apply them runs), render and apply the DDL, and update the managed-object registry from
+  the changes. After the transaction commits, each system table upgrade, each destructive action
+  and each join table rename is logged as one concise line, and the data model the context carries
+  is recorded (see `Hologram.DB.ModelHistory`). The context carries :mapping plus the guard facts
+  (:otp_app, :env), and optionally :plan, the indexes the model leaves to `Hologram.DB.IndexPlan` -
+  the target holds them beside the model's own, and they go through the same diff, alien check and
+  registry. Without one, the plan is the framework's own lookups'. It may also carry :model, the
+  term of the data model the mapping is derived from, without which none is recorded, together with
+  :hologram_version, the version the model is recorded under, and :system_upgrades, steps in place
+  of system_schema_upgrades/0's (see system_schema_version/1).
 
   Type changes and their checks convert in UTC, with ISO dates and exact float text, whatever the
   session's settings are (see Hologram.DB.Config.conversion_statement/0). Those are set for the
@@ -366,7 +358,7 @@ defmodule Hologram.DB.SchemaReconciler do
 
   The marker's system_schema_version is the layout the database has, so only a claim, which
   builds the tables at the running layout, writes one here - an upgrade step records its own
-  (see upgrade_system_tables!/1), and a reconciliation refreshes the rest and leaves it alone.
+  (see upgrade_system_tables!/1), and a reconciliation writes nothing else to the marker.
   """
   @spec write_marker(%{atom => any}) :: :ok
   def write_marker(marker) do
@@ -376,18 +368,15 @@ defmodule Hologram.DB.SchemaReconciler do
 
     insert_statement = """
     INSERT INTO "#{system_schema}"."database"
-      ("otp_app", "env", "managed_by", "hologram_version", "system_schema_version",
-       "last_reconciled_at")
-    VALUES ($1, $2, $3, $4, $5, $6)
+      ("otp_app", "env", "managed_by", "system_schema_version")
+    VALUES ($1, $2, $3, $4)
     """
 
     params = [
       marker.otp_app,
       marker.env,
       marker.managed_by,
-      marker.hologram_version,
-      marker.system_schema_version,
-      marker.last_reconciled_at
+      marker.system_schema_version
     ]
 
     {:ok, _result} = Connection.query(insert_statement, params)
@@ -622,9 +611,7 @@ defmodule Hologram.DB.SchemaReconciler do
       otp_app: context.otp_app,
       env: context.env,
       managed_by: "reconciliation",
-      hologram_version: context.hologram_version,
-      system_schema_version: system_schema_version(context),
-      last_reconciled_at: context.timestamp
+      system_schema_version: system_schema_version(context)
     })
 
     :claimed
@@ -684,7 +671,6 @@ defmodule Hologram.DB.SchemaReconciler do
     backfill_companions!(changes, context.mapping)
 
     update_registry(changes)
-    refresh_marker(context)
 
     {renames ++ changes, upgraded}
   end
@@ -841,20 +827,6 @@ defmodule Hologram.DB.SchemaReconciler do
               ~s("#{Mapper.system_schema()}" and "#{Mapper.data_schema()}" schemas or point the config ) <>
               "at another database"
     end)
-  end
-
-  # The guard facts already match - ensure_managed!/1 checked them - and the layout version is
-  # left to the claim and the upgrade steps: a refresh records when the database was last
-  # reconciled and by which Hologram, not the layout the code expects.
-  defp refresh_marker(context) do
-    statement = """
-    UPDATE "#{Mapper.system_schema()}"."database"
-    SET "hologram_version" = $1, "last_reconciled_at" = $2
-    """
-
-    {:ok, _result} = Connection.query(statement, [context.hologram_version, context.timestamp])
-
-    :ok
   end
 
   defp qualified_table(table) do
@@ -1015,9 +987,9 @@ defmodule Hologram.DB.SchemaReconciler do
   # system_schema_upgrades/0.
   #
   # The database table is the managed-database marker (single row, written by write_marker/1 at
-  # the claim and refreshed by each reconciliation) - the schema_object table is the
-  # managed-object registry - the migration table records the applied migration versions - the
-  # model table keeps the term of each data model under its hash (see `Hologram.DB.ModelHistory`) -
+  # the claim) - the schema_object table is the managed-object registry - the migration table
+  # records the applied migration versions - the model table keeps the term of each data model
+  # under its hash (see `Hologram.DB.ModelHistory`) -
   # the oplog table records the effect each write had, written in the writing transaction and read
   # by the dispatcher -
   # the mutation table records each batch of client writes the server ANSWERED, by the
@@ -1071,9 +1043,7 @@ defmodule Hologram.DB.SchemaReconciler do
         "otp_app" text NOT NULL,
         "env" text NOT NULL,
         "managed_by" text NOT NULL,
-        "hologram_version" text NOT NULL,
         "system_schema_version" integer NOT NULL,
-        "last_reconciled_at" timestamptz NOT NULL,
         "local_database_rebuild_seq" integer NOT NULL DEFAULT 0,
         "local_database_rebuild_enabled" boolean NOT NULL DEFAULT false
       )
