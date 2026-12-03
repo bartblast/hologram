@@ -11,6 +11,7 @@ defmodule Hologram.Sync.LensTest do
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Lens
   alias Hologram.Sync.Lens.StandIn
+  alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module21
   alias Hologram.Test.Fixtures.Entity.Module30
   alias Hologram.Test.Fixtures.Entity.Module34
@@ -18,6 +19,12 @@ defmodule Hologram.Sync.LensTest do
   alias Hologram.Test.Fixtures.Entity.Module40
   alias Hologram.Test.Fixtures.Policy.Module20, as: PolicyTask
   alias Hologram.Test.Fixtures.Policy.Module21, as: PolicyTag
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module1, as: RelatedTrip
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module2, as: RelatedPlace
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module3, as: RelatedTag
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module4, as: RelatedRegion
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module5, as: RelatedItem
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module6, as: RelatedMember
 
   # Op maps as `use Hologram.Migration` records them. The lens reads only the ops, so the modules
   # they name need not exist.
@@ -485,25 +492,74 @@ defmodule Hologram.Sync.LensTest do
       end
     end
 
-    # Nothing sends the tab such a value again when a related row changes.
-    test "a value read from related rows makes the chain unservable" do
-      model =
-        @model
-        |> Map.put(:entities, trip_model([{:rank, :integer, []}, {:title, :string, []}]).entities)
-        |> put_in([:entities, @trip, :relationships], [{:stop, @stop, []}, {:stops, [@stop], []}])
-        |> put_in([:entities, @stop, :attributes], [{:city, :string, []}, {:rank, :integer, []}])
+    # The tab's trips had a city read from their stop since, and a rank counting their stops.
+    defp related_reads_model do
+      @model
+      |> Map.put(:entities, trip_model([{:rank, :integer, []}, {:title, :string, []}]).entities)
+      |> put_in([:entities, @trip, :relationships], [{:stop, @stop, []}, {:stops, [@stop], []}])
+      |> put_in([:entities, @stop, :attributes], [{:city, :string, []}, {:rank, :integer, []}])
+    end
 
-      delete_trip = %{op: :delete_entity, entity: @trip, opts: [old_clients_get: []]}
+    defp related_paths_of(lens, entity_type, name) do
+      lens
+      |> given_stand_ins(entity_type)
+      |> Map.fetch!(name)
+      |> StandIn.paths()
+    end
+
+    test "a value read from related rows is given to the tab" do
+      model = related_reads_model()
       title = delete(:title, expression({:name, [:stop, :city]}))
       count = delete(:rank, expression({:count, {:relationship, [:stops]}}))
 
       retype =
         modify(:rank, old_clients_get: expression({:name, [:stop, :rank]}), type: :string)
 
+      lens = lens!([title, count], model)
+
+      assert related_paths_of(lens, @trip, :title) == [{[:stop], @stop, [:city]}]
+      assert related_paths_of(lens, @trip, :rank) == [{[:stops], @stop, []}]
+
+      assert [retype]
+             |> lens!(model)
+             |> related_paths_of(@trip, :rank) == [{[:stop], @stop, [:rank]}]
+
+      delete_trip = %{op: :delete_entity, entity: @trip, opts: [old_clients_get: []]}
+
       for op <- [title, count, retype] do
-        assert build(model, [op]) == :unservable
-        assert build(model, [op, delete_trip]) == :unservable
+        assert lens!([op, delete_trip], model).deleted_types == [@trip]
       end
+    end
+
+    test "a value read from related rows follows the ops on their type" do
+      model = related_reads_model()
+      title = delete(:title, expression({:name, [:stop, :city]}))
+      city = %{entity: @stop, line: 4}
+      rename = Map.merge(city, %{op: :rename_attribute, from: :city, to: :town})
+      halt = MyApp.Halt
+
+      delete = fn opts ->
+        Map.merge(city, %{op: :delete_attribute, name: :city, opts: opts})
+      end
+
+      renamed =
+        lens!(
+          [
+            title,
+            rename,
+            %{op: :rename_entity, from: @stop, to: halt},
+            trip_op(:rename_relationship, from: :stop, to: :halt),
+            %{op: :rename_entity, from: @trip, to: @journey}
+          ],
+          model
+        )
+
+      assert related_paths_of(renamed, @journey, :title) == [{[:halt], halt, [:town]}]
+
+      replaced = lens!([title, delete.(old_clients_get: "gone")], model)
+
+      assert related_paths_of(replaced, @trip, :title) == [{[:stop], @stop, []}]
+      assert build(model, [title, delete.([])]) == :unservable
     end
 
     test "an unservable op anywhere in the chain makes it unservable" do
@@ -1283,6 +1339,41 @@ defmodule Hologram.Sync.LensTest do
     |> resolve(@entity_types)
   end
 
+  # The lens of a tab whose trips had an attribute of each given name since deleted, which old
+  # clients get as the given term says, for the fixtures of `Hologram.Sync.Lens.Related`.
+  defp reading_lens!(members, extra_ops \\ []) do
+    entity_types = [
+      RelatedItem,
+      RelatedMember,
+      RelatedPlace,
+      RelatedRegion,
+      RelatedTag,
+      RelatedTrip,
+      Module14
+    ]
+
+    current = Model.from_modules(entity_types)
+
+    {model, deletes} =
+      Enum.reduce(members, {current, []}, fn {name, type, opts, term}, {model, ops} ->
+        member = %{entity: RelatedTrip, line: 3, name: name}
+        add = Map.merge(member, %{op: :add_attribute, opts: opts, type: type})
+        delete_opts = [old_clients_get: expression(term)]
+        delete = Map.merge(member, %{op: :delete_attribute, opts: delete_opts})
+
+        {Model.fold_op(model, add), [delete | ops]}
+      end)
+
+    (Enum.reverse(deletes) ++ extra_ops)
+    |> lens!(model)
+    |> resolve(entity_types)
+  end
+
+  @item_kind {:most_common, {:referencing, RelatedItem, :trip}, :kind}
+  @place_city {:name, [:place, :city]}
+  @place_region {:name, [:place, :region, :name]}
+  @tag_count {:count, {:relationship, [:tags]}}
+
   # A lens giving the tab the given members of Module39, by their old names, and taking the current
   # ones they come from as new since, without the ops `build/2` would make it from.
   defp giving!(given, new_members, ops \\ []) do
@@ -1375,8 +1466,9 @@ defmodule Hologram.Sync.LensTest do
   # The given delta of the given row as the tab is sent it.
   defp sent(lens, delta, row) do
     {:ok, values} = given_values(lens, row)
+    row_given = {values, given_revisions(lens, row)}
 
-    deltas(lens, [put_given(lens, delta, row, values)])
+    deltas(lens, [put_given(lens, delta, row.__struct__, row_given)])
   end
 
   defp patch_delta(row, fields, verdicts \\ nil) do
@@ -2405,6 +2497,26 @@ defmodule Hologram.Sync.LensTest do
     end
   end
 
+  describe "given_revisions/2" do
+    test "gives the highest revision of the fields each value is computed from" do
+      assert given_revisions(reshaped_lens!(), member_row()) ==
+               %{buddy: 6, category: 4, level: 5}
+    end
+
+    test "counts the fields of related rows" do
+      lens = reading_lens!([{:city, :string, [], @place_city}])
+      meta = %Metadata{revisions: %{place_id: 6}}
+      place = %RelatedPlace{__meta__: %Metadata{revisions: %{city: 7}}, city: "Rome", id: @id_2}
+      row = %RelatedTrip{__meta__: meta, id: @id_1, place: place, place_id: @id_2}
+
+      assert given_revisions(lens, row) == %{city: 7}
+    end
+
+    test "gives none for a type no member is given of" do
+      assert given_revisions(reshaped_lens!(), %Module34{}) == %{}
+    end
+  end
+
   describe "put_given/4" do
     test "a put carries every value under the old names, with its revision" do
       lens = reshaped_lens!()
@@ -2432,6 +2544,32 @@ defmodule Hologram.Sync.LensTest do
 
       assert [%{data: data}] = sent(reshaped_lens!(), patch_delta(row, [:member_id]), row)
       assert data == %{"$revisions": %{buddy_id: 6}, buddy_id: @id_2}
+    end
+
+    test "a patch carries the values read from related rows, whatever it carries" do
+      lens =
+        reading_lens!([
+          {:city, :string, [], @place_city},
+          {:title, :string, [optional: true], {:name, [:name]}}
+        ])
+
+      place = %RelatedPlace{__meta__: %Metadata{revisions: %{city: 7}}, city: "Rome", id: @id_2}
+      meta = %Metadata{revisions: %{name: 4, open: 5, place_id: 6}}
+
+      row = %RelatedTrip{
+        __meta__: meta,
+        id: @id_1,
+        name: "Trip",
+        open: true,
+        place: place,
+        place_id: @id_2
+      }
+
+      assert [%{data: data}] = sent(lens, patch_delta(row, [:open]), row)
+      assert data == %{"$revisions": %{city: 7, open: 5}, city: "Rome", open: true}
+
+      assert [%{data: data, op: :patch_entity}] = sent(lens, patch_delta(row, []), row)
+      assert data == %{"$revisions": %{city: 7}, city: "Rome"}
     end
 
     test "a patch of no field a value is computed from carries none" do
@@ -2495,6 +2633,79 @@ defmodule Hologram.Sync.LensTest do
 
       assert [%{data: %{level: "9007199254740993"}}] =
                sent(lens, patch_delta(row, [:score]), row)
+    end
+  end
+
+  describe "reads_related?/2" do
+    test "is true for a type given a value read from related rows" do
+      for {type, term} <- [string: @place_city, integer: @tag_count, string: @item_kind] do
+        lens =
+          reading_lens!([
+            {:other, type, [optional: true], term},
+            {:title, :string, [optional: true], {:name, [:name]}}
+          ])
+
+        assert reads_related?(lens, RelatedTrip)
+        refute reads_related?(lens, RelatedPlace)
+      end
+    end
+
+    test "is false for a type whose values are computed from the row itself" do
+      refute reads_related?(reshaped_lens!(), Module39)
+      refute reads_related?(reshaped_lens!(), Module34)
+    end
+  end
+
+  describe "reads_related_set?/2" do
+    defp reads_set?(type \\ :string, term) do
+      lens = reading_lens!([{:other, type, [optional: true], term}])
+
+      reads_related_set?(lens, RelatedTrip)
+    end
+
+    test "is true for a value read from a to-many or from the rows pointing at the row" do
+      assert reads_set?(:integer, @tag_count)
+      assert reads_set?(@item_kind)
+      assert reads_set?(:integer, {:count, {:relationship, [:parent, :tags]}})
+    end
+
+    test "is false for values read through to-ones" do
+      refute reads_set?(@place_city)
+      refute reads_set?(@place_region)
+      refute reads_related_set?(reshaped_lens!(), Module39)
+    end
+  end
+
+  describe "related_paths/1" do
+    test "tells what the values given to the tab are read from, by entity type" do
+      lens =
+        reading_lens!([
+          {:city, :string, [], @place_city},
+          {:kind, :string, [optional: true], @item_kind},
+          {:tag_count, :integer, [], @tag_count}
+        ])
+
+      assert related_paths(lens) == %{
+               RelatedTrip => [
+                 {[:place], RelatedPlace, [:city]},
+                 {[:tags], RelatedTag, []},
+                 {[{RelatedItem, :trip}], RelatedItem, [:kind]}
+               ]
+             }
+    end
+
+    test "is equal for lenses reading the same" do
+      city = {:city, :string, [], @place_city}
+      tag_count = {:tag_count, :integer, [], @tag_count}
+      town = {:town, :string, [optional: true], @place_city}
+
+      lens = reading_lens!([city, tag_count])
+      assert related_paths(reading_lens!([tag_count, town, city])) == related_paths(lens)
+    end
+
+    test "is empty when every value is computed from the row itself" do
+      assert related_paths(reshaped_lens!()) == %{}
+      assert related_paths(%Lens{}) == %{}
     end
   end
 
@@ -2702,6 +2913,18 @@ defmodule Hologram.Sync.LensTest do
       refute withholds?(giving!(%{level: level}, attributes: [:score]), Module39)
     end
 
+    test "a type given a value read from related rows can, unless it's one every set has" do
+      member = fn opts, type, term -> reading_lens!([{:member, type, opts, term}]) end
+
+      # The related row can be one the user may not read.
+      assert withholds?(member.([optional: true], :string, @place_city), RelatedTrip)
+
+      # The set can be empty.
+      assert withholds?(member.([], :string, @item_kind), RelatedTrip)
+      refute withholds?(member.([optional: true], :string, @item_kind), RelatedTrip)
+      refute withholds?(member.([], :integer, @tag_count), RelatedTrip)
+    end
+
     test "a type with an enum value new since can hold rows the tab is kept from" do
       lens =
         lens!([
@@ -2821,7 +3044,7 @@ defmodule Hologram.Sync.LensTest do
     end
   end
 
-  describe "servable_members/2" do
+  describe "servable_members/3" do
     test "a set leaves out the rows the tab is kept from" do
       lens =
         lens!([
@@ -2834,7 +3057,7 @@ defmodule Hologram.Sync.LensTest do
       # Module40's `players` holds Module39 rows.
       row = %Module40{players: [staff, guest]}
 
-      assert servable_members(lens, row) == %Module40{players: [guest]}
+      assert servable_members(lens, row, &servable?(lens, &1)) == %Module40{players: [guest]}
     end
 
     test "a set new since is left empty" do
@@ -2845,7 +3068,7 @@ defmodule Hologram.Sync.LensTest do
 
       row = %Module40{players: [%Module39{id: @id_1, kind: :guest}]}
 
-      assert servable_members(lens, row) == %Module40{players: []}
+      assert servable_members(lens, row, &servable?(lens, &1)) == %Module40{players: []}
     end
 
     test "an inverse of a to-many new since is left empty" do
@@ -2857,7 +3080,7 @@ defmodule Hologram.Sync.LensTest do
       # Module21's `tasks` is the inverse of Module20's `tags`.
       row = %PolicyTag{tasks: [%PolicyTask{id: @id_1}]}
 
-      assert servable_members(lens, row) == %PolicyTag{tasks: []}
+      assert servable_members(lens, row, &servable?(lens, &1)) == %PolicyTag{tasks: []}
     end
 
     test "an inverse whose name the tab has for a renamed to-many is left empty" do
@@ -2867,7 +3090,10 @@ defmodule Hologram.Sync.LensTest do
       follow = %Module30{id: @id_2}
       row = %Module30{followers: [%Module30{id: @id_1}], follows: [follow]}
 
-      assert servable_members(lens, row) == %Module30{followers: [], follows: [follow]}
+      assert servable_members(lens, row, &servable?(lens, &1)) == %Module30{
+               followers: [],
+               follows: [follow]
+             }
     end
 
     test "an inverse whose name the tab has for a deleted to-many is left empty" do
@@ -2877,7 +3103,10 @@ defmodule Hologram.Sync.LensTest do
       follow = %Module30{id: @id_2}
       row = %Module30{followers: [%Module30{id: @id_1}], follows: [follow]}
 
-      assert servable_members(lens, row) == %Module30{followers: [], follows: [follow]}
+      assert servable_members(lens, row, &servable?(lens, &1)) == %Module30{
+               followers: [],
+               follows: [follow]
+             }
     end
 
     test "a set not read with the row is left as it is" do
@@ -2886,7 +3115,7 @@ defmodule Hologram.Sync.LensTest do
           %{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []}
         ])
 
-      assert servable_members(lens, %Module40{}) == %Module40{}
+      assert servable_members(lens, %Module40{}, &servable?(lens, &1)) == %Module40{}
     end
   end
 
@@ -2951,6 +3180,29 @@ defmodule Hologram.Sync.LensTest do
       assert again
              |> lens!(model)
              |> replaced_fields() == []
+    end
+
+    test "tells the fields new since of the related rows a given member is read from" do
+      lens =
+        reading_lens!([
+          {:city, :string, [], @place_region},
+          {:kind, :string, [optional: true], @item_kind}
+        ])
+
+      assert replaced_fields(lens) == []
+
+      untouched = Map.merge(lens.types[RelatedTrip], %{given: %{}, old: nil})
+      type = &Map.merge(untouched, Map.put(&2, :old, &1))
+
+      types = %{
+        RelatedItem => type.(RelatedItem, %{relationships: %{trip: new_since()}}),
+        RelatedPlace => type.(RelatedPlace, %{attributes: %{open: new_since()}}),
+        RelatedRegion => type.(new_since(), %{})
+      }
+
+      replaced = replaced_fields(%{lens | types: Map.merge(lens.types, types)})
+
+      assert Enum.sort(replaced) == [{RelatedRegion, :name}, {RelatedItem, :trip_id}]
     end
 
     test "leaves out a field the tab is sent too" do

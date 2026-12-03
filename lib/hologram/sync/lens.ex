@@ -30,7 +30,8 @@ defmodule Hologram.Sync.Lens do
   # from the current row (see `Hologram.Sync.Lens.StandIn`), and it's sent under the member's old
   # name. A row a stand-in has no value for is kept from the tab. The op deleting or reshaping the
   # member makes the stand-in, and each op after it rewrites it, so it always reads fields of the
-  # current row.
+  # current row. One can read related rows too, which a row read on its own doesn't hold, so what
+  # the tab gets for a row of such a type is worked out by `Hologram.Sync.Lens.Related`.
 
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB.Codec
@@ -38,6 +39,7 @@ defmodule Hologram.Sync.Lens do
   alias Hologram.Entity.Model
   alias Hologram.Migration.History
   alias Hologram.Migration.Value
+  alias Hologram.Policy.Edges
   alias Hologram.Sync.Lens.StandIn
 
   # `deleted_types` are the entity types the tab has that a file has deleted since, sorted, under the
@@ -57,6 +59,10 @@ defmodule Hologram.Sync.Lens do
             reordered: %{},
             resolved: nil,
             types: %{}
+
+  # The values of the members given to the tab for a row, and their revisions, by the members' old
+  # names.
+  @type given_row :: {%{atom => any}, %{atom => pos_integer}}
 
   @type old(name) :: name | :"$new"
 
@@ -202,8 +208,7 @@ defmodule Hologram.Sync.Lens do
 
       with %__MODULE__{} = rewritten <- rewrite_given(lens, op, models),
            {%__MODULE__{} = stepped, next_user_entity} <-
-             step(op, rewritten, user_entity, old_model, models),
-           false <- reads_related_rows?(stepped) do
+             step(op, rewritten, user_entity, old_model, models) do
         {:cont, {stepped, next_user_entity, next_model}}
       else
         _unservable -> {:halt, :unservable}
@@ -433,31 +438,28 @@ defmodule Hologram.Sync.Lens do
   def message(_lens, message), do: message
 
   @doc """
-  Returns the given delta, putting or patching the given row, with the given values of the row (see
-  `given_values/2`) as the tab is sent them, for `message/2` to put under their old names. A put
-  takes every one of them, and a patch those computed from a field it carries.
-
-  A value's revision is the highest of the fields it's computed from, so the tab takes it as newer
-  whenever one of them moved.
+  Returns the given delta, putting or patching a row of the given entity type, with the given values
+  of the row (see `given_values/2`) and their revisions (see `given_revisions/2`) as the tab is sent
+  them, for `message/2` to put under their old names. A put takes every one of them, and a patch
+  those computed from a field it carries or from related rows, whose changes are in no delta of the
+  row.
   """
-  @spec put_given(t, map, struct, %{atom => any}) :: map
-  def put_given(lens, delta, %entity_type{} = row, values) do
+  @spec put_given(t, map, module, given_row) :: map
+  def put_given(lens, delta, entity_type, {values, revisions}) do
     sent =
       for {name, given} <- given(lens, entity_type),
-          fields = StandIn.fields(given.stand_in),
-          delta.op == :put_entity or Enum.any?(fields, &is_map_key(delta.data, &1)),
-          do: {given_key(name, given), given, fields, Map.fetch!(values, name)}
+          delta.op == :put_entity or reads_related?(given) or reads_any?(given, delta.data),
+          do: {name, given_key(name, given), given}
 
-    data = Map.new(sent, fn {key, given, _fields, value} -> {key, wire_value(value, given)} end)
+    data = Map.new(sent, fn {name, key, given} -> {key, wire_value(values[name], given)} end)
 
-    revisions =
-      for {key, _given, fields, _value} <- sent,
-          field_revisions = Map.take(row.__meta__.revisions, fields),
-          field_revisions != %{},
+    key_revisions =
+      for {name, key, _given} <- sent,
+          revision = revisions[name],
           into: %{},
-          do: {key, highest_revision(field_revisions)}
+          do: {key, revision}
 
-    put_in(delta, [:data, @given], Map.put(data, :"$revisions", revisions))
+    put_in(delta, [:data, @given], Map.put(data, :"$revisions", key_revisions))
   end
 
   @doc """
@@ -519,32 +521,21 @@ defmodule Hologram.Sync.Lens do
   Returns the given row with the rows of its to-many sets the tab can't be told about left out
   (see `servable?/2`), so no set it is sent names a row it is kept from. A set new since, which the
   tab is never sent, is left empty, so it names no row either.
+
+  The given function says which rows the tab can be told about.
   """
-  @spec servable_members(t, struct) :: struct
-  def servable_members(lens, %entity_type{} = row) do
+  @spec servable_members(t, struct, (struct -> boolean)) :: struct
+  def servable_members(lens, %entity_type{} = row, servable?) do
     to_many = for {name, [_target], _opts} <- entity_type.__relationships__(), do: name
     inverses = for {name, _type, _opts} <- entity_type.__inverse_relationships__(), do: name
 
-    Enum.reduce(to_many ++ inverses, row, fn name, acc ->
-      case Map.get(acc, name) do
-        members when is_list(members) ->
-          Map.put(acc, name, servable_set(lens, entity_type, name, members))
+    sets = Enum.filter(to_many ++ inverses, &is_list(Map.get(row, &1)))
 
-        _not_a_set ->
-          acc
-      end
+    Enum.reduce(sets, row, fn name, acc ->
+      if new_set?(lens, entity_type, name),
+        do: Map.put(acc, name, []),
+        else: Map.update!(acc, name, &Enum.filter(&1, servable?))
     end)
-  end
-
-  # A to-many or an inverse new to the tab is a set `resolve/2` drops from what it is sent.
-  defp servable_set(lens, entity_type, name, members) do
-    new? =
-      case Entity.inverse_relationship(entity_type, name) do
-        nil -> old_relationship(lens, entity_type, name) == @new
-        inverse -> new_inverse?(lens, entity_type, name, inverse)
-      end
-
-    if new?, do: [], else: Enum.filter(members, &servable?(lens, &1))
   end
 
   @doc """
@@ -552,14 +543,47 @@ defmodule Hologram.Sync.Lens do
   since, which the tab's code has no label for and no older one stands in for, nor when it holds nil
   in a member the tab's model requires, nor when a member given to the tab has no value that model
   allows, nor for a role grant naming an entity type or a role new since.
+
+  A row of a type `reads_related?/2` is true for has to hold the related rows its stand-ins read
+  (see `Hologram.Sync.Lens.Related.servable/3`).
   """
   @spec servable?(t, struct) :: boolean
   def servable?(lens, row), do: given_values(lens, row) != :none
 
   @doc """
+  Returns whether the tab has every value of the given row that it's sent as it is, bar its name. A
+  row it lacks one of is kept from it, whatever it's given for the row (see `servable?/2`).
+  """
+  @spec known_values?(t, struct) :: boolean
+  def known_values?(lens, %RoleGrant{entity_type: nil, role: role}) do
+    old_global_role(lens, role) != @new
+  end
+
+  def known_values?(lens, %RoleGrant{entity_type: entity_type, role: role}) do
+    old_type(lens, entity_type) != @new and old_role(lens, entity_type, role) != @new
+  end
+
+  def known_values?(lens, %entity_type{} = row) do
+    known_labels? =
+      lens
+      |> sent_enums(entity_type)
+      |> Enum.all?(fn {attribute, values} ->
+        value = Map.get(row, attribute)
+
+        is_nil(value) or not is_atom(value) or Map.get(values, value, value) != @new
+      end)
+
+    known_labels? and
+      Enum.all?(type_entry(lens, entity_type).required, &(not is_nil(Map.get(row, &1))))
+  end
+
+  @doc """
   Returns the values of the members given to the tab for the given row, by the members' old names,
   or `:none` when the tab can't be told about the row (see `servable?/2`). The values
   are native: `put_given/4` writes them as a frame carries them.
+
+  The row has to hold the related rows the type's stand-ins read (see
+  `Hologram.Sync.Lens.StandIn.value/2`).
   """
   @spec given_values(t, struct) :: {:ok, %{atom => any}} | :none
   def given_values(lens, %entity_type{} = row) do
@@ -570,6 +594,65 @@ defmodule Hologram.Sync.Lens do
     else
       :none
     end
+  end
+
+  @doc """
+  Returns the revisions of what `given_values/2` gives for the given row, by the members' old names.
+  One computed from no field with a revision has none.
+
+  A value's revision is the highest of the fields it's computed from, the ones of related rows
+  included, so the tab takes it as newer whenever one of them moved.
+  """
+  @spec given_revisions(t, struct) :: %{atom => pos_integer}
+  def given_revisions(lens, %entity_type{} = row) do
+    for {name, given} <- given(lens, entity_type),
+        revision = StandIn.revision(given.stand_in, row),
+        into: %{},
+        do: {name, revision}
+  end
+
+  @doc """
+  Returns whether the tab is given a value computed from related rows for rows of the given entity
+  type. Such a value can move with no change of the row itself.
+  """
+  @spec reads_related?(t, module) :: boolean
+  def reads_related?(lens, entity_type) do
+    lens
+    |> given(entity_type)
+    |> Enum.any?(fn {_name, given} -> reads_related?(given) end)
+  end
+
+  @doc """
+  Returns whether the tab is given a value computed from a set of related rows, for rows of the
+  given entity type. Such a value can move with no change but of what its user may read: a related
+  row they may no longer read leaves the set, while through a to-one the whole row is kept from the
+  tab.
+  """
+  @spec reads_related_set?(t, module) :: boolean
+  def reads_related_set?(lens, entity_type) do
+    lens
+    |> related_paths(entity_type)
+    |> Enum.any?(fn {chain, _type, _names} ->
+      {hops, [step]} = Enum.split(chain, -1)
+
+      entity_type
+      |> Entity.path_target(hops)
+      |> set_step?(step)
+    end)
+  end
+
+  @doc """
+  Returns what the tab is given a value computed from of related rows, by entity type, as
+  `Hologram.Policy.Edges.index/2` takes it (see `Hologram.Sync.Lens.StandIn.paths/1`). A type given
+  no such value is left out, and so is one new since.
+  """
+  @spec related_paths(t) :: %{module => Edges.paths()}
+  def related_paths(lens) do
+    for {entity_type, _entry} <- lens.types,
+        paths = related_paths(lens, entity_type),
+        paths != [],
+        into: %{},
+        do: {entity_type, paths}
   end
 
   @doc """
@@ -780,15 +863,25 @@ defmodule Hologram.Sync.Lens do
   @doc """
   Returns the attributes and reference fields new since that the tab has other values for, each with
   its entity type: the field of a member given to the tab as it was before a change, and any other a
-  given member is computed from. One the tab is sent too isn't among them, whatever is computed from
-  it.
+  given member is computed from, of the row itself or of a related one. One the tab is sent too
+  isn't among them, whatever is computed from it.
   """
   @spec replaced_fields(t) :: list({module, atom})
   def replaced_fields(lens) do
-    for {entity_type, entry} <- lens.types,
-        field <- new_fields(entry),
-        field in reshaped_fields(entry) or field in given_fields(entry),
-        do: {entity_type, field}
+    own_fields =
+      for {entity_type, entry} <- lens.types,
+          field <- new_fields(entry),
+          field in reshaped_fields(entry) or field in given_fields(entry),
+          do: {entity_type, field}
+
+    related_fields =
+      for {entity_type, paths} <- related_paths(lens),
+          path <- paths,
+          {type, field} <- path_fields(entity_type, path),
+          new_field?(lens, type, field),
+          do: {type, field}
+
+    Enum.uniq(own_fields ++ related_fields)
   end
 
   @doc """
@@ -921,15 +1014,10 @@ defmodule Hologram.Sync.Lens do
   defp given_key(name, _given), do: name
 
   # Whether some row can give nil for a member the tab's model requires. The stand-in was last
-  # rewritten for the current model, whose definitions the entity type's module has.
+  # rewritten for the current model, whose definitions the modules of the entity types have.
   defp gives_refused_nil?(given, entity_type) do
-    definitions = %{
-      attributes: entity_type.__attributes__(),
-      relationships: entity_type.__relationships__()
-    }
-
     given.required? and
-      StandIn.nilable?(given.stand_in, %{entities: %{entity_type => definitions}}, entity_type)
+      StandIn.nilable?(given.stand_in, read_model(given.stand_in, entity_type), entity_type)
   end
 
   defp grant_role(resolved, nil, role), do: Map.get(resolved.grant_global_roles, role, role)
@@ -938,35 +1026,6 @@ defmodule Hologram.Sync.Lens do
     resolved.grant_roles
     |> Map.get(type_label, %{})
     |> Map.get(role, role)
-  end
-
-  defp highest_revision(revisions) do
-    revisions
-    |> Map.values()
-    |> Enum.max()
-  end
-
-  # Whether the tab has every value the row holds that it's sent as it is, bar its name.
-  defp known_values?(lens, %RoleGrant{entity_type: nil, role: role}) do
-    old_global_role(lens, role) != @new
-  end
-
-  defp known_values?(lens, %RoleGrant{entity_type: entity_type, role: role}) do
-    old_type(lens, entity_type) != @new and old_role(lens, entity_type, role) != @new
-  end
-
-  defp known_values?(lens, %entity_type{} = row) do
-    known_labels? =
-      lens
-      |> sent_enums(entity_type)
-      |> Enum.all?(fn {attribute, values} ->
-        value = Map.get(row, attribute)
-
-        is_nil(value) or not is_atom(value) or Map.get(values, value, value) != @new
-      end)
-
-    known_labels? and
-      Enum.all?(type_entry(lens, entity_type).required, &(not is_nil(Map.get(row, &1))))
   end
 
   defp label(module), do: Codec.encode_enum_value(module)
@@ -1621,6 +1680,13 @@ defmodule Hologram.Sync.Lens do
     %{@untouched_entry | old: entity_type}
   end
 
+  # Whether the tab has no such attribute or reference field, or no such type at all.
+  defp new_field?(lens, entity_type, field) do
+    entry = type_entry(lens, entity_type)
+
+    entry.old == @new or field in new_fields(entry)
+  end
+
   # The attributes and reference fields new since.
   defp new_fields(entry) do
     reference_keys =
@@ -1632,6 +1698,14 @@ defmodule Hologram.Sync.Lens do
   end
 
   defp new_names(names), do: Enum.sort(for {name, @new} <- names, do: name)
+
+  # A to-many or an inverse new to the tab is a set `resolve/2` drops from what it is sent.
+  defp new_set?(lens, entity_type, name) do
+    case Entity.inverse_relationship(entity_type, name) do
+      nil -> old_relationship(lens, entity_type, name) == @new
+      inverse -> new_inverse?(lens, entity_type, name, inverse)
+    end
+  end
 
   defp old_member(lens, entity_type, kind, name) do
     entry = type_entry(lens, entity_type)
@@ -1648,6 +1722,77 @@ defmodule Hologram.Sync.Lens do
     entry.enums
     |> Map.get(attribute, %{})
     |> Map.reject(fn {value, _old} -> value in merged end)
+  end
+
+  # The definitions of the given entity type and of the related ones the given stand-in reads, as
+  # the model term has them.
+  defp read_model(stand_in, entity_type) do
+    related_types =
+      stand_in
+      |> StandIn.paths()
+      |> Enum.map(fn {_chain, type, _names} -> type end)
+
+    entities =
+      Map.new([entity_type | related_types], fn type ->
+        {type, %{attributes: type.__attributes__(), relationships: type.__relationships__()}}
+      end)
+
+    %{entities: entities}
+  end
+
+  # What a path of a stand-in reads of related rows (see `Hologram.Sync.Lens.StandIn.paths/1`), each
+  # field with its entity type: the fields it names, and the reference its last step is taken by.
+  # The steps before it have paths of their own.
+  defp path_fields(entity_type, {chain, type, names}) do
+    {hops, [step]} = Enum.split(chain, -1)
+
+    entity_type
+    |> Entity.path_target(hops)
+    |> step_fields(step)
+    |> Enum.concat(Enum.map(names, &{type, &1}))
+  end
+
+  defp reads_any?(given, data) do
+    given.stand_in
+    |> StandIn.fields()
+    |> Enum.any?(&is_map_key(data, &1))
+  end
+
+  defp reads_related?(%{stand_in: stand_in}), do: StandIn.reads(stand_in) != %{}
+
+  # Each path once, in an order of its own, so lenses reading the same have equal ones.
+  defp related_paths(lens, entity_type) do
+    lens
+    |> given(entity_type)
+    |> Enum.flat_map(fn {_name, given} -> StandIn.paths(given.stand_in) end)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  # The reference field a step to related rows is taken by, with its entity type. The pairs of a
+  # to-many are in none.
+  defp step_fields(_entity_type, {type, name}), do: [{type, reference_key(name)}]
+
+  defp step_fields(entity_type, name) do
+    case Entity.inverse_relationship(entity_type, name) do
+      %{reference?: true, forward: forward, target: target} ->
+        [{target, reference_key(forward)}]
+
+      nil ->
+        if set_step?(entity_type, name), do: [], else: [{entity_type, reference_key(name)}]
+
+      _to_many_inverse ->
+        []
+    end
+  end
+
+  # Whether a step can lead to several rows, or finds the row it leads to by that row's own
+  # reference: either way a row its user may not read isn't there for them.
+  defp set_step?(_entity_type, {_type, _name}), do: true
+
+  defp set_step?(entity_type, name) do
+    Entity.inverse_relationship(entity_type, name) != nil or
+      is_list(Entity.relationship_target(entity_type, name))
   end
 
   # Keeps the member as one that's only renamed when its values still go out as they are. Otherwise
@@ -1690,15 +1835,6 @@ defmodule Hologram.Sync.Lens do
     end
   end
 
-  # Whether a member is given a value read from related rows. Nothing sends the tab such a value again
-  # when a related row changes, so it's asked after each op: the walk doesn't keep one right past the
-  # op it came with either.
-  defp reads_related_rows?(lens) do
-    Enum.any?(lens.types, fn {_entity_type, entry} ->
-      Enum.any?(entry.given, fn {_name, given} -> StandIn.reads(given.stand_in) != %{} end)
-    end)
-  end
-
   defp reshaped_fields(entry), do: Enum.map(entry.reshaped, fn {_kind, field} -> field end)
 
   # Whether the op changes what rows can hold in a member, so that the tab may need a stand-in.
@@ -1707,25 +1843,24 @@ defmodule Hologram.Sync.Lens do
 
   defp reshapes?(_op), do: false
 
-  # What the tab is given for the members of the type the op is on, computed from its rows as the op
-  # leaves them.
-  defp rewrite_given(lens, %{entity: entity_type} = op, models)
-       when is_map_key(lens.types, entity_type) do
-    entry = Map.fetch!(lens.types, entity_type)
+  # What the tab is given, computed from the rows as the op leaves them. An op can change what's
+  # read of the related rows of any type.
+  defp rewrite_given(lens, op, models) do
+    given =
+      for {entity_type, entry} <- lens.types,
+          {name, given} <- entry.given,
+          do: {entity_type, name, given.stand_in}
 
-    Enum.reduce_while(entry.given, lens, fn {name, given}, acc ->
-      case StandIn.rewrite(given.stand_in, op, entity_type, models) do
-        {:ok, stand_in} ->
-          rewritten = %{given | stand_in: stand_in}
-          {:cont, put_in(acc.types[entity_type].given[name], rewritten)}
+    Enum.reduce_while(given, lens, fn {entity_type, name, stand_in}, acc ->
+      case StandIn.rewrite(stand_in, op, entity_type, models) do
+        {:ok, rewritten} ->
+          {:cont, put_in(acc.types[entity_type].given[name].stand_in, rewritten)}
 
         :unservable ->
           {:halt, :unservable}
       end
     end)
   end
-
-  defp rewrite_given(lens, _op, _models), do: lens
 
   # Whether a member has no value the tab can take for any row, as with a constant that is an enum
   # value new since, or a nil where it requires a value. The tab would lose all rows of the type, so

@@ -70,6 +70,12 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Test.Fixtures.Policy.Module5, as: PolicyModule5
   alias Hologram.Test.Fixtures.Policy.Module65, as: LazyChild
   alias Hologram.Test.Fixtures.Policy.Module66, as: LazyPolicy
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module1, as: RelatedTrip
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module2, as: RelatedPlace
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module3, as: RelatedTag
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module4, as: RelatedRegion
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module5, as: RelatedItem
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module6, as: PlaceMember
 
   use_module_stub :query_cache
   use_module_stub :sync_page_types
@@ -329,7 +335,7 @@ defmodule Hologram.Sync.SessionTest do
   end
 
   defp registered? do
-    Enum.any?(Sessions.list(), fn {pid, _user_id} -> pid == self() end)
+    Enum.any?(Sessions.list(), fn {pid, _user_id, _reads} -> pid == self() end)
   end
 
   # The client hears it holds everything before it hears of a query.
@@ -1924,7 +1930,7 @@ defmodule Hologram.Sync.SessionTest do
       session = start_session!(read_edge: read_edge)
 
       assert_receive {:sync_synced, :all, _cursor, _final_seq}, 1_000
-      assert Sessions.list() == [{session, nil}]
+      assert Sessions.list() == [{session, nil, nil}]
     end
 
     test "stamps the places it hands over with the log id the edge is in" do
@@ -3062,7 +3068,7 @@ defmodule Hologram.Sync.SessionTest do
       session = start_session!([])
       await_fill()
 
-      assert Sessions.list() == [{session, nil}]
+      assert Sessions.list() == [{session, nil, nil}]
     end
 
     test "hands over a row created while the client watches, whole" do
@@ -3845,7 +3851,7 @@ defmodule Hologram.Sync.SessionTest do
 
       session = start_session!(client: client)
       ref = Process.monitor(session)
-      wait_until(fn -> Sessions.list() == [{session, nil}] end)
+      wait_until(fn -> Sessions.list() == [{session, nil, nil}] end)
 
       send(client, :stop)
 
@@ -6259,6 +6265,505 @@ defmodule Hologram.Sync.SessionTest do
   end
 
   # A client built against an older model asks for its lazy queries by keys in that model's names.
+  # A client of a model whose trips had the city of their place, and the number of their tags.
+  describe "a session giving values read from related rows" do
+    setup do
+      types = [PlaceMember, RelatedPlace, RelatedTag, RelatedTrip]
+
+      :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
+        entries: %{},
+        permission_checking?: true,
+        synced_types: types,
+        windows: %{}
+      })
+
+      page_types(%{})
+
+      :ok
+    end
+
+    defp city_member(opts \\ []), do: {:city, :string, opts, {:name, [:place, :city]}}
+
+    defp tag_count_member, do: {:tag_count, :integer, [], {:count, {:relationship, [:tags]}}}
+
+    defp region_member, do: {:region, :string, [], {:name, [:place, :region, :name]}}
+
+    defp item_count_member do
+      {:item_count, :integer, [], {:count, {:referencing, RelatedItem, :trip}}}
+    end
+
+    defp reading_lens(members, later_ops \\ []) do
+      types = [
+        Module14,
+        PlaceMember,
+        RelatedItem,
+        RelatedPlace,
+        RelatedRegion,
+        RelatedTag,
+        RelatedTrip
+      ]
+
+      {model, deletes} =
+        Enum.reduce(members, {Model.from_modules(types), []}, fn member, {model, deletes} ->
+          {name, type, opts, term} = member
+          op = %{entity: RelatedTrip, line: 3, name: name}
+          add = Map.merge(op, %{op: :add_attribute, opts: opts, type: type})
+          delete_opts = [old_clients_get: %Value{term: term}]
+          delete = Map.merge(op, %{op: :delete_attribute, opts: delete_opts})
+
+          {Model.fold_op(model, add), [delete | deletes]}
+        end)
+
+      {:ok, lens} = Lens.build(model, Enum.reverse(deletes, later_ops))
+
+      %{Lens.resolve(lens, types) | model_hash: Model.hash()}
+    end
+
+    defp create_related(entity_type, fields) do
+      fields
+      |> entity_type.new()
+      |> DB.create!()
+    end
+
+    defp create_trip(place_fields \\ %{city: "Rome"}) do
+      place = create_related(RelatedPlace, place_fields)
+
+      {create_related(RelatedTrip, %{name: "trip", place_id: place.id}), place}
+    end
+
+    defp add_tag(trip, fields \\ %{}) do
+      tag = create_related(RelatedTag, fields)
+      :ok = EntityOperations.add_relationship(RelatedTrip, trip.id, :tags, tag.id)
+
+      tag
+    end
+
+    defp pair_effect(op, trip, tag) do
+      data = %{"relationship" => "tags", "target_id" => tag.id}
+
+      live_effect(op, RelatedTrip, trip.id, data)
+    end
+
+    defp start_reading_session!(members, opts \\ []) do
+      opts
+      |> Keyword.put_new_lazy(:lens, fn -> reading_lens(members) end)
+      |> Keyword.put(:synced_types, [RelatedTrip])
+      |> start_session!()
+    end
+
+    defp update_related(%entity_type{id: id}, changes) do
+      DB.update!(entity_type, id, changes)
+      data = Map.new(changes, fn {name, value} -> {Atom.to_string(name), value} end)
+
+      live_effect(:patch_entity, entity_type, id, data)
+    end
+
+    # What the client is sent for the batch, up to the next message the session handles.
+    defp deltas_for(session, effects) do
+      flush_deltas()
+      route(effects)
+      await_live(session)
+
+      flush_deltas()
+    end
+
+    test "fills with the values, and no row reading one the user may not read" do
+      {trip, place} = create_trip()
+      create_trip(%{city: "Oslo", open: false})
+      add_tag(trip)
+      add_tag(trip, %{open: false})
+
+      start_reading_session!([city_member(), tag_count_member()])
+
+      assert [%{data: data, id: id, op: :put_entity}] = await_fill()
+      assert id == trip.id
+      assert %{city: "Rome", name: "trip", tag_count: 1} = data
+
+      revisions = data[:"$revisions"]
+
+      assert revisions.city ==
+               max(place.__meta__.revisions.city, trip.__meta__.revisions.place_id)
+
+      refute is_map_key(revisions, :tag_count)
+    end
+
+    test "hands over a created row and patches a changed one with the values" do
+      session = start_reading_session!([city_member()])
+      await_fill()
+
+      {trip, _place} = create_trip()
+      id = trip.id
+      created = live_effect(:put_entity, RelatedTrip, id, %{"name" => "trip"})
+
+      assert [%{data: %{city: "Rome"}, id: ^id, op: :put_entity}] = deltas_for(session, [created])
+
+      assert [%{data: data, id: ^id, op: :patch_entity}] =
+               deltas_for(session, [update_related(trip, name: "renamed")])
+
+      assert %{city: "Rome", name: "renamed"} = data
+    end
+
+    test "patches only the rows reading a changed one, with nothing but the values" do
+      {trip, place} = create_trip()
+      create_trip(%{city: "Oslo"})
+      id = trip.id
+
+      session = start_reading_session!([city_member()])
+      await_fill()
+
+      assert [%{data: data, id: ^id, op: :patch_entity}] =
+               deltas_for(session, [update_related(place, city: "Bern")])
+
+      %{__meta__: %{revisions: %{city: revision}}} = DB.read(RelatedPlace, place.id)
+
+      assert data.city == "Bern"
+      assert data[:"$revisions"] == %{city: revision}
+      assert Map.keys(data) -- [:"$revisions", :"$verdicts", :city] == []
+    end
+
+    test "splits the rows reading a changed one by the frame size" do
+      put_sync_limits(rows_per_frame: 1)
+
+      {trip, place} = create_trip()
+      other_trip = create_related(RelatedTrip, %{place_id: place.id})
+
+      start_reading_session!([city_member()])
+      await_fill()
+
+      route([update_related(place, city: "Bern")])
+
+      ids =
+        for _index <- 1..2 do
+          assert_receive {:sync_deltas, _cursor, [%{data: %{city: "Bern"}, id: id}], _claim,
+                          _final_seq},
+                         1_000
+
+          id
+        end
+
+      assert Enum.sort(ids) == Enum.sort([trip.id, other_trip.id])
+    end
+
+    test "patches a row whose own reference moved" do
+      {trip, _place} = create_trip()
+      other_place = create_related(RelatedPlace, %{city: "Bern"})
+
+      session = start_reading_session!([city_member()])
+      await_fill()
+
+      assert [%{data: data, op: :patch_entity}] =
+               deltas_for(session, [update_related(trip, place_id: other_place.id)])
+
+      assert data.city == "Bern"
+      assert data.place_id == other_place.id
+    end
+
+    test "drops a row whose reference moved to one its user may not read, and hands it over back" do
+      {trip, place} = create_trip()
+      hidden_place = create_related(RelatedPlace, %{city: "Bern", open: false})
+      id = trip.id
+
+      session = start_reading_session!([city_member()])
+      await_fill()
+
+      assert [%{id: ^id, op: :unsync_entity}] =
+               deltas_for(session, [update_related(trip, place_id: hidden_place.id)])
+
+      assert [%{data: %{city: "Rome"}, id: ^id, op: :put_entity}] =
+               deltas_for(session, [update_related(trip, place_id: place.id)])
+    end
+
+    test "drops a row as the one it reads turns unreadable, and hands it over as it's readable" do
+      {trip, place} = create_trip()
+      id = trip.id
+
+      session = start_reading_session!([city_member()])
+      await_fill()
+
+      assert [%{id: ^id, op: :unsync_entity}] =
+               deltas_for(session, [update_related(place, open: false)])
+
+      assert deltas_for(session, [update_related(place, city: "Bern")]) == []
+
+      assert [%{data: %{city: "Bern"}, id: ^id, op: :put_entity}] =
+               deltas_for(session, [update_related(place, open: true)])
+    end
+
+    test "hands a row over once its user is let read the one it reads" do
+      user = create_related(Module14, %{email: "alice@example.com"})
+      {trip, place} = create_trip(%{city: "Rome", open: false})
+      id = trip.id
+
+      session = start_reading_session!([city_member()], actor_user_id: user.id)
+      assert await_fill() == []
+
+      member = create_related(PlaceMember, %{place_id: place.id, user_id: user.id})
+      data = %{"place_id" => place.id, "user_id" => user.id}
+
+      assert [%{data: %{city: "Rome"}, id: ^id, op: :put_entity}] =
+               deltas_for(session, [live_effect(:put_entity, PlaceMember, member.id, data)])
+    end
+
+    test "patches a row as rows enter and leave a set it reads, by access alone too" do
+      {trip, _place} = create_trip()
+      tag = add_tag(trip)
+
+      session = start_reading_session!([tag_count_member()])
+      assert [%{data: %{tag_count: 1}}] = await_fill()
+
+      assert [%{data: %{tag_count: 0}, op: :patch_entity}] =
+               deltas_for(session, [update_related(tag, open: false)])
+
+      assert [%{data: %{tag_count: 1}, op: :patch_entity}] =
+               deltas_for(session, [update_related(tag, open: true)])
+
+      other_tag = add_tag(trip)
+
+      assert [%{data: %{tag_count: 2}, op: :patch_entity}] =
+               deltas_for(session, [pair_effect(:add_relationship, trip, other_tag)])
+
+      :ok = EntityOperations.delete_relationship(RelatedTrip, trip.id, :tags, tag.id)
+
+      assert [%{data: %{tag_count: 1}, op: :patch_entity}] =
+               deltas_for(session, [pair_effect(:del_relationship, trip, tag)])
+    end
+
+    test "patches a row as the row two references away changes" do
+      region = create_related(RelatedRegion, %{name: "Lazio"})
+      create_trip(%{region_id: region.id})
+
+      session = start_reading_session!([region_member()])
+      assert [%{data: %{region: "Lazio"}}] = await_fill()
+
+      assert [%{data: %{region: "Roma"}, op: :patch_entity}] =
+               deltas_for(session, [update_related(region, name: "Roma")])
+    end
+
+    test "patches the rows a row pointing at them comes to and leaves" do
+      {trip, _place} = create_trip()
+      {other_trip, _other_place} = create_trip()
+
+      session = start_reading_session!([item_count_member()])
+      await_fill()
+
+      item = create_related(RelatedItem, %{trip_id: trip.id})
+      created = live_effect(:put_entity, RelatedItem, item.id, %{"trip_id" => trip.id})
+
+      assert [%{data: %{item_count: 1}, op: :patch_entity}] = deltas_for(session, [created])
+
+      DB.update!(RelatedItem, item.id, trip_id: other_trip.id)
+
+      data = %{"trip_id" => other_trip.id}
+      effect = live_effect(:patch_entity, RelatedItem, item.id, data)
+      moved = %{effect | old: %{"trip_id" => trip.id}}
+
+      counts =
+        session
+        |> deltas_for([moved])
+        |> Map.new(&{&1.id, &1.data.item_count})
+
+      assert counts == %{other_trip.id => 1, trip.id => 0}
+    end
+
+    # The load of what the values are read from comes after the batch's own read.
+    test "hands over later a row the batch read before it held every value the tab requires" do
+      {trip, _place} = create_trip()
+      lens = put_in(reading_lens([city_member()]).types[RelatedTrip].required, [:name])
+
+      DB.update!(RelatedTrip, trip.id, name: nil)
+      session = start_reading_session!([], lens: lens)
+      assert await_fill() == []
+
+      unnamed = DB.read(RelatedTrip, trip.id)
+      DB.update!(RelatedTrip, trip.id, name: "trip")
+
+      flush_deltas()
+      checked = %{RelatedTrip => PackedIds.pack([trip.id])}
+      readable = %{RelatedTrip => %{trip.id => unnamed}}
+      send(session, {:live, hand_built_part(checked: checked, readable: readable)})
+      await_live(session)
+
+      refute Enum.any?(flush_deltas(), &(&1.op == :put_entity))
+
+      patch = live_effect(:patch_entity, RelatedTrip, trip.id, %{"name" => "trip"})
+
+      assert [%{data: %{city: "Rome", name: "trip"}, op: :put_entity}] =
+               deltas_for(session, [patch])
+    end
+
+    test "hands the rows of a type read again whole over again when they read a set" do
+      {trip, _place} = create_trip()
+      id = trip.id
+
+      for {member, handed_over?} <- [{tag_count_member(), true}, {city_member(), false}] do
+        session = start_reading_session!([member])
+        await_fill()
+
+        send(session, {:live, hand_built_part(whole_types: [RelatedTrip])})
+        await_live(session)
+
+        ids = for %{id: id, op: :put_entity} <- flush_deltas(), do: id
+        assert ids == if(handed_over?, do: [id], else: [])
+
+        GenServer.stop(session)
+        flush_messages()
+      end
+    end
+
+    test "tells a returning client the values that moved while it was away" do
+      {moved_trip, moved_place} = create_trip(%{city: "Bern"})
+      {hidden_trip, hidden_place} = create_trip(%{city: "Oslo", open: false})
+      {opened_trip, opened_place} = create_trip(%{city: "Rome"})
+      {counted_trip, _place} = create_trip(%{city: "Paris"})
+      {own_trip, own_place} = create_trip(%{city: "Lyon"})
+      tag = add_tag(counted_trip)
+
+      gap = [
+        logged(:patch_entity, RelatedPlace, moved_place.id, %{"city" => "Bern"}, 101),
+        logged(:patch_entity, RelatedPlace, hidden_place.id, %{"open" => false}, 102),
+        logged(:patch_entity, RelatedPlace, opened_place.id, %{"open" => true}, 103),
+        logged(:patch_entity, RelatedTag, tag.id, %{"open" => true}, 104),
+        logged(:patch_entity, RelatedTrip, own_trip.id, %{"place_id" => own_place.id}, 105)
+      ]
+
+      start_reading_session!([city_member(), tag_count_member()], gap: gap)
+
+      told =
+        for {:sync_deltas, _cursor, deltas, _applied_seq, _final_seq} <- catch_up_frames(),
+            delta <- deltas,
+            into: %{},
+            do: {delta.id, delta}
+
+      assert told[moved_trip.id].data.city == "Bern"
+      assert told[hidden_trip.id].op == :unsync_entity
+      assert told[opened_trip.id].data.city == "Rome"
+      assert told[counted_trip.id].data.tag_count == 1
+      assert told[own_trip.id].data.city == "Lyon"
+    end
+
+    test "tells a current tab beside it nothing of the rows reading a changed one" do
+      {_trip, place} = create_trip()
+
+      session = start_session!(synced_types: [RelatedTrip])
+      await_fill()
+
+      start_reading_session!([city_member()])
+      await_fill()
+
+      route([update_related(place, city: "Bern")])
+
+      assert_receive {:sync_deltas, _cursor, [%{data: %{city: "Bern"}}], _claim, _final_seq},
+                     1_000
+
+      await_live(session)
+      assert flush_deltas() == []
+    end
+
+    test "sends nothing read from a log that changed since the batch" do
+      {_trip, place} = create_trip()
+      log = :atomics.new(1, [])
+
+      session =
+        start_reading_session!([city_member()],
+          read_log_id: fn -> if :atomics.get(log, 1) == 0, do: @log_id, else: @other_log_id end
+        )
+
+      await_fill()
+      ref = Process.monitor(session)
+      :atomics.put(log, 1, 1)
+
+      route([update_related(place, city: "Bern")])
+
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :log_changed}}, 1_000
+      refute_received {:sync_deltas, _cursor, [_delta | _deltas], _claim, _final_seq}
+    end
+
+    # What the values are read from can be gone.
+    test "reads nothing for a tab through a lens of a model no longer running" do
+      {trip, _place} = create_trip()
+      session = start_reading_session!([city_member()])
+      await_fill()
+
+      :sys.replace_state(session, fn state -> put_in(state.lens.model_hash, "0ld") end)
+      ref = Process.monitor(session)
+
+      route([update_related(trip, name: "renamed")])
+
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}, 1_000
+      refute_received {:sync_deltas, _cursor, [_delta | _deltas], _claim, _final_seq}
+    end
+
+    # A lens of a model no longer running, giving a trip's tags a value read from an entity type
+    # that is gone.
+    defp gone_lens do
+      rename = %{from: RelatedItem, line: 4, op: :rename_entity, to: MyApp.Gone}
+      %{types: %{RelatedTrip => entry}} = lens = reading_lens([item_count_member()], [rename])
+
+      %{lens | model_hash: "0ld", types: %{RelatedTag => %{entry | old: RelatedTag}}}
+    end
+
+    test "fills nothing through a lens of a model no longer running" do
+      Process.flag(:trap_exit, true)
+
+      trip = %{RelatedTrip.new() | tags: [RelatedTag.new()]}
+
+      {:ok, session} =
+        Session.start_link(
+          client: self(),
+          lens: gone_lens(),
+          outbox: [raw: true],
+          page: @page,
+          policy_hash: @policy_hash,
+          read_applied_seq: fn _replica_id -> nil end,
+          read_edge: fn -> {at_seq(0), @log_id} end,
+          read_fill: fn _type, _actor_user_id, _replica_id, _synced_types -> {[trip], nil} end,
+          read_final: fn -> 0 end,
+          read_log_id: fn -> @log_id end,
+          rebuild_seq: 0,
+          synced_types: [RelatedTrip],
+          types_hash: @types_hash
+        )
+
+      assert_receive {:EXIT, ^session, {:shutdown, :model_held}}, 1_000
+    end
+
+    # Reading a trip's tags asks what they're given, before anything is told.
+    test "reads no type again whole through a lens of a model no longer running" do
+      {trip, _place} = create_trip()
+      add_tag(trip)
+
+      lens = gone_lens()
+      session = start_reading_session!([])
+      await_fill()
+
+      :sys.replace_state(session, fn state ->
+        %{state | lens: lens, synced_types: [RelatedTag, RelatedTrip]}
+      end)
+
+      ref = Process.monitor(session)
+      send(session, {:live, hand_built_part(whole_types: [RelatedTrip])})
+
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}, 1_000
+    end
+
+    test "reads nothing for a returning tab either" do
+      # The session waits at the gate until the test watches it.
+      stop_supervised!(Gate)
+      start_supervised!({Gate, limit: 1})
+      Gate.ask()
+
+      # The module doesn't exist, as after a live reload that took the entity type away.
+      rename = %{from: RelatedItem, line: 4, op: :rename_entity, to: MyApp.Gone}
+      lens = %{reading_lens([item_count_member()], [rename]) | model_hash: "0ld"}
+
+      session = start_reading_session!([], gap: [], lens: lens)
+      ref = Process.monitor(session)
+      Gate.leave()
+
+      assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}, 1_000
+    end
+  end
+
   describe "a session answering lazy queries through a lens" do
     defmodule Orders do
       use Hologram.Component
@@ -6486,6 +6991,89 @@ defmodule Hologram.Sync.SessionTest do
       assert held == %{label => [order.id]}
       assert [%{data: data, op: :put_entity}] = Enum.filter(deltas, &(&1.id == order.id))
       assert data.origin_id == parent.id
+    end
+
+    # The orders had the title of their parent.
+    defp parent_title(opts \\ [optional: true]) do
+      related = {:related, {:to_one, :parent}, LazyOrder, %{title: {:field, :title}}}
+      origin = %{entity: LazyOrder, line: 3, name: :parent_title, type: :string}
+
+      %{
+        kind: :attribute,
+        opts: opts,
+        required?: opts[:optional] != true,
+        stand_in: {:term, {:name, [:parent, :title], :string}, %{parent: related}, origin},
+        type: :string
+      }
+    end
+
+    test "answers a query with the values read from related rows, and patches them as those move" do
+      parent = create_order("parent", :paid)
+      order = create_order("a", :paid, parent)
+      id = order.id
+      session = start_old_session!(given: %{parent_title: parent_title()})
+      key = titled_key("a")
+
+      ask_old(session, key, "titled", ["a"])
+
+      assert {^key, [^id], [%{data: %{parent_title: "parent"}, id: ^id, op: :put_entity}]} =
+               await_ready()
+
+      DB.update!(LazyOrder, parent.id, title: "renamed")
+      route([live_effect(:patch_entity, LazyOrder, parent.id, %{"title" => "renamed"})])
+      await_live(session)
+
+      assert [%{data: data, id: ^id, op: :patch_entity}] = flush_deltas()
+      assert data.parent_title == "renamed"
+    end
+
+    test "answers a query without the rows giving nil read from related rows" do
+      parent = create_order("a", :paid)
+      order = create_order("a", :paid, parent)
+      id = order.id
+      session = start_old_session!(given: %{parent_title: parent_title([])})
+      key = titled_key("a")
+
+      ask_old(session, key, "titled", ["a"])
+
+      assert {^key, [^id], [%{data: %{parent_title: "a"}, id: ^id}]} = await_ready()
+      assert held_orders(session) == [id]
+    end
+
+    # The row's number says nothing of the related one.
+    test "tells a presented row whose number the client holds the values read from related rows" do
+      parent = create_order("parent", :paid)
+
+      order =
+        "a"
+        |> create_order(:paid, parent)
+        |> stored()
+
+      session = start_old_session!(given: %{parent_title: parent_title()})
+      label = Codec.encode_enum_value(@purchase)
+
+      {held, deltas} = present(session, %{label => [{order.id, presented_seq(order)}]})
+
+      assert held == %{label => [order.id]}
+      assert [%{data: data, op: :patch_entity}] = deltas
+      assert data.parent_title == "parent"
+    end
+
+    test "hands the held rows over again when their type is read again whole" do
+      parent = create_order("parent", :paid)
+      order = create_order("a", :paid, parent)
+      session = start_old_session!(given: %{parent_title: parent_title()})
+
+      ask_old(session, titled_key("a"), "titled", ["a"])
+      await_ready()
+
+      DB.update!(LazyOrder, parent.id, title: "renamed")
+      part = [synced_types: [LazyOrder], whole_types: [LazyOrder]]
+      send(session, {:live, hand_built_part(part)})
+      await_live(session)
+
+      assert [%{data: data, op: :put_entity}] = Enum.filter(flush_deltas(), &(&1.id == order.id))
+      assert data.parent_title == "renamed"
     end
 
     test "answers a query of one row with the first one the tab can be told about" do

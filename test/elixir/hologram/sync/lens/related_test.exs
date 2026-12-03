@@ -329,4 +329,114 @@ defmodule Hologram.Sync.Lens.RelatedTest do
       assert given(lens([{:city, :string, @city}]), Module1, [], nil) == %{}
     end
   end
+
+  # The lens of a tab of an older model of the running app.
+  defp current(lens), do: %{lens | model_hash: Model.hash()}
+
+  defp servable_ids(lens, rows, user_id) do
+    lens
+    |> servable(rows, user_id)
+    |> Enum.map(fn {row, _given} -> row.id end)
+  end
+
+  describe "servable/3" do
+    test "gives each row with its values and their revisions, in order" do
+      place = create(Module2, %{city: "Rome"})
+      trip = create(Module1, %{place_id: place.id})
+      bare_trip = create(Module1)
+
+      set_revisions(Module1, trip.id, %{"place_id" => 1})
+      set_revisions(Module1, bare_trip.id, %{"place_id" => 4})
+      set_revisions(Module2, place.id, %{"city" => 2})
+
+      lens = current(lens([{:city, :string, @city}]))
+
+      assert servable(lens, [bare_trip, place, trip], nil) == [
+               {bare_trip, {%{city: nil}, %{city: 4}}},
+               {place, {%{}, %{}}},
+               {trip, {%{city: "Rome"}, %{city: 2}}}
+             ]
+    end
+
+    test "leaves out a row reading one the given user may not read" do
+      alice = create(Module14, %{email: "alice@example.com"})
+      place = create(Module2, %{city: "Rome", open: false})
+      trip = create(Module1, %{place_id: place.id})
+
+      create(Module6, %{place_id: place.id, user_id: alice.id})
+
+      lens = current(lens([{:city, :string, @city}]))
+
+      assert servable_ids(lens, [trip], nil) == []
+      assert servable_ids(lens, [trip], alice.id) == [trip.id]
+    end
+
+    test "judges a row of a type with no value read from related rows as it was read" do
+      place = create(Module2, %{city: "Rome"})
+      lens = lens([{:title, :string, {:name, [:name]}}])
+      trip = %{create(Module1, %{place_id: place.id}) | name: "as read"}
+
+      assert [{^trip, {%{title: "as read"}, _revisions}}] = servable(lens, [trip], nil)
+    end
+
+    # The row is sent as it was read, and the load can find it changed since.
+    test "leaves out a row read while it held no value the tab requires" do
+      trip = create(Module1, %{name: "trip", place_id: create(Module2, %{city: "Rome"}).id})
+      lens = current(lens([{:city, :string, @city}]))
+      requiring_lens = put_in(lens.types[Module1].required, [:name])
+
+      assert servable_ids(requiring_lens, [trip], nil) == [trip.id]
+      assert servable_ids(requiring_lens, [%{trip | name: nil}], nil) == []
+    end
+
+    # What the stand-ins read may be gone, so a load could raise.
+    test "leaves out the rows with values read from related ones through a lens of another model" do
+      place = create(Module2, %{city: "Rome"})
+      trip = create(Module1, %{place_id: place.id})
+      lens = %{lens([{:city, :string, @city}]) | model_hash: "0ld"}
+
+      assert servable_ids(lens, [trip, place], nil) == [place.id]
+    end
+
+    test "gives nothing for no rows" do
+      assert servable(current(lens([{:city, :string, @city}])), [], nil) == []
+    end
+  end
+
+  describe "servable_members/3" do
+    # A parent of one trip to a place nobody may read and one to a place everybody may.
+    defp create_parent do
+      [hidden_trip, trip] =
+        for open <- [false, true] do
+          create(Module1, %{place_id: create(Module2, %{city: "Rome", open: open}).id})
+        end
+
+      # No fixture has a to-many of trips, so the trips are put where one would have them.
+      {%{create(Module1) | tags: [hidden_trip, trip]}, hidden_trip, trip}
+    end
+
+    test "leaves the rows the tab can't be told about out of a set" do
+      {parent, _hidden_trip, trip} = create_parent()
+      lens = current(lens([{:city, :string, @city}]))
+
+      assert [%{tags: [^trip]}] = servable_members(lens, [parent], nil)
+    end
+
+    test "keeps every row of a type none of whose rows the tab is kept from" do
+      {parent, hidden_trip, trip} = create_parent()
+
+      # A load would leave all of them out.
+      lens = %{lens([{:tag_count, :integer, @tag_count}]) | model_hash: "0ld"}
+
+      assert [%{tags: [^hidden_trip, ^trip]}] = servable_members(lens, [parent], nil)
+    end
+
+    test "leaves a set that isn't loaded as it is" do
+      trip = create(Module1)
+      unloaded = %{trip | tags: nil}
+
+      assert servable_members(current(lens([{:city, :string, @city}])), [unloaded], nil) ==
+               [unloaded]
+    end
+  end
 end

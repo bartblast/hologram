@@ -18,6 +18,7 @@ defmodule Hologram.Sync.Live do
   alias Hologram.DB.Connection
   alias Hologram.DB.Oplog
   alias Hologram.DB.QueryCache
+  alias Hologram.Entity.Model
   alias Hologram.Policy
   alias Hologram.Policy.Edges
   alias Hologram.Reflection
@@ -359,34 +360,39 @@ defmodule Hologram.Sync.Live do
 
   With no session on the node, nothing is read for them. In a build where no client checks
   permissions, the rows carry no verdicts, so the search follows only the read rules' edges.
+
+  The batch is worked out once for all the sessions, and once more for the tabs of each older model
+  that are given values read from related rows: a change of such a row concerns more rows for them
+  (see `Hologram.Sync.Sessions.list/0`).
   """
   @spec route(list(map), Oplog.place(), sent | nil, non_neg_integer | nil) :: :ok
   def route(effects, place, sent \\ nil, final_seq \\ nil)
 
   def route([], {place_seq, _tx, _at}, _sent, final_seq) do
-    Enum.each(Sessions.list(), fn {pid, _user_id} ->
+    Enum.each(Sessions.list(), fn {pid, _user_id, _reads} ->
       send(pid, {:final, final_seq || place_seq})
     end)
   end
 
   def route(effects, place, sent, final_seq) do
-    case Sessions.list() do
-      [] ->
-        :ok
+    Sessions.list()
+    |> Enum.group_by(
+      fn {_pid, _user_id, reads} -> related_paths(reads) end,
+      fn {pid, user_id, _reads} -> {pid, user_id} end
+    )
+    # The sessions with no such values first, which are nearly all of them, so that no older tab
+    # makes them wait.
+    |> Enum.sort_by(fn {paths, _sessions} -> paths != %{} end)
+    |> Enum.each(fn {paths, sessions} ->
+      # Read from the runtime's caches rather than derived per batch. A build where no client checks
+      # permissions sends its rows without verdicts, so the search follows no verdicts' edges.
+      edges = Edges.index(QueryCache.permission_checking?(), paths)
+      parts = parts(effects, sessions, edges, QueryCache.synced_types(), place, sent, final_seq)
 
-      sessions ->
-        # Read from the runtime's caches rather than derived per batch. A build where no client
-        # checks permissions sends its rows without verdicts, so the search follows only the read
-        # rules' edges.
-        edges = Edges.index(QueryCache.permission_checking?())
-
-        parts =
-          parts(effects, sessions, edges, QueryCache.synced_types(), place, sent, final_seq)
-
-        Enum.each(sessions, fn {pid, user_id} ->
-          send(pid, {:live, Map.fetch!(parts, user_id)})
-        end)
-    end
+      Enum.each(sessions, fn {pid, user_id} ->
+        send(pid, {:live, Map.fetch!(parts, user_id)})
+      end)
+    end)
   end
 
   # An id the log holds in a payload is stored as the write was given it, so it is put into the form
@@ -513,6 +519,14 @@ defmodule Hologram.Sync.Live do
     end)
     |> Enum.uniq()
   end
+
+  # What the values of a session's tab are read from. The lens of a tab from before a live reload
+  # leads to a model that is no longer the current one, so it can name what is gone. Its session
+  # stops at its next message (see `Hologram.Sync.Session`), whatever is in it.
+  defp related_paths(nil), do: %{}
+
+  defp related_paths({model_hash, paths}),
+    do: if(model_hash == Model.hash(), do: paths, else: %{})
 
   defp recheck(checked, user_ids) do
     checked

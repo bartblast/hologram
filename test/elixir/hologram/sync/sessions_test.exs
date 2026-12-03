@@ -64,13 +64,17 @@ defmodule Hologram.Sync.SessionsTest do
       anonymous = start_session(nil)
 
       assert Enum.sort(list()) ==
-               Enum.sort([{first, @user_id}, {second, @user_id}, {anonymous, nil}])
+               Enum.sort([
+                 {first, @user_id, nil},
+                 {second, @user_id, nil},
+                 {anonymous, nil, nil}
+               ])
     end
 
     test "lists a user id in another spelling as an anonymous user" do
       session = start_session(Hologram.Entity.id_to_uuid(@user_id))
 
-      assert list() == [{session, nil}]
+      assert list() == [{session, nil, nil}]
     end
 
     test "leaves out a session that stopped" do
@@ -116,11 +120,11 @@ defmodule Hologram.Sync.SessionsTest do
       of_default = start_session(nil)
       of_instance = start_session_of(instance)
 
-      assert list() == [{of_default, nil}]
+      assert list() == [{of_default, nil, nil}]
 
       Instance.put_current(instance)
 
-      assert list() == [{of_instance, @user_id}]
+      assert list() == [{of_instance, @user_id, nil}]
     end
 
     test "cuts its own sessions only", %{instance: instance} do
@@ -141,10 +145,17 @@ defmodule Hologram.Sync.SessionsTest do
     end
   end
 
-  describe "register/1" do
+  describe "register/2" do
     test "adds the calling process" do
       assert register(@user_id) == :ok
-      assert list() == [{self(), @user_id}]
+      assert list() == [{self(), @user_id, nil}]
+    end
+
+    test "adds the calling process with what its tab's values are read from" do
+      reads = {"abc123", %{MyTrip => [{[:place], MyPlace, [:city]}]}}
+
+      assert register(@user_id, reads) == :ok
+      assert list() == [{self(), @user_id, reads}]
     end
 
     test "refuses a second registration of the same process" do

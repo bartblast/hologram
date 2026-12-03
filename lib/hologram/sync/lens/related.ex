@@ -11,10 +11,14 @@ defmodule Hologram.Sync.Lens.Related do
   alias Hologram.DB
   alias Hologram.DB.Connection
   alias Hologram.Entity
+  alias Hologram.Entity.Model
   alias Hologram.Migration.Value.Loader
   alias Hologram.Sync.Lens
   alias Hologram.Sync.Lens.StandIn
   alias Hologram.Sync.Recheck
+
+  # How many rows are loaded with what they read at a time, so many rows at once take little memory.
+  @load_size 1_000
 
   @type given :: {:ok, %{atom => any}, %{atom => pos_integer}} | :none
 
@@ -36,16 +40,81 @@ defmodule Hologram.Sync.Lens.Related do
   """
   @spec given(Lens.t(), module, list(Entity.id()), any) :: %{Entity.id() => given}
   def given(lens, entity_type, ids, user_id) do
-    stand_ins = Lens.given_stand_ins(lens, entity_type)
-    reads = reads(stand_ins)
+    reads =
+      lens
+      |> Lens.given_stand_ins(entity_type)
+      |> reads()
 
     if reads == %{} or ids == [] do
       %{}
     else
       rows = readable_rows(reads, entity_type, ids, user_id)
 
-      Map.new(ids, fn id -> {id, given_row(lens, stand_ins, Map.get(rows, id))} end)
+      Map.new(ids, fn id -> {id, given_row(lens, Map.get(rows, id))} end)
     end
+  end
+
+  @doc """
+  Returns the given rows the tab can be told about (see `Hologram.Sync.Lens.servable?/2`), in their
+  order, each with the values given to the tab for it and their revisions, as
+  `Hologram.Sync.Lens.put_given/4` takes them. The rows are the given user's, as they may read them.
+
+  A row given a value read from related rows is judged as it stands now, with what it reads (see
+  `given/4`), so one hidden from the user since isn't among the returned ones. None of them is when
+  the lens leads to a model that is no longer the current one, as after a live reload: what they
+  read can be gone. The session of such a tab sends it nothing more.
+
+  The row itself goes out as the caller read it, which can be before the load, so it has to hold
+  only values the tab has too (see `Hologram.Sync.Lens.known_values?/2`).
+
+  Has to be called as `given/4` has to.
+  """
+  @spec servable(Lens.t(), list(struct), any) :: list({struct, Lens.given_row()})
+  def servable(lens, rows, user_id) do
+    related =
+      rows
+      |> Enum.group_by(fn %entity_type{} -> entity_type end, & &1.id)
+      |> Enum.filter(fn {entity_type, _ids} -> Lens.reads_related?(lens, entity_type) end)
+      |> Map.new(fn {entity_type, ids} ->
+        {entity_type, load_given(lens, entity_type, Enum.uniq(ids), user_id)}
+      end)
+
+    Enum.flat_map(rows, fn %entity_type{id: id} = row ->
+      case related do
+        %{^entity_type => given} -> loaded_given(lens, row, given[id])
+        _not_related -> own_given(lens, row)
+      end
+    end)
+  end
+
+  @doc """
+  Returns the given rows with the rows of their to-many sets the tab can't be told about left out
+  (see `Hologram.Sync.Lens.servable_members/3`), as `servable/3` judges them for the given user.
+  """
+  @spec servable_members(Lens.t(), list(struct), any) :: list(struct)
+  def servable_members(lens, rows, user_id) do
+    # A type all of whose rows the tab can be told about needs no load to find that out.
+    loaded? = &(Lens.reads_related?(lens, &1) and Lens.withholds?(lens, &1))
+
+    judged =
+      rows
+      |> Enum.flat_map(&members/1)
+      |> Enum.filter(fn %entity_type{} -> loaded?.(entity_type) end)
+
+    servable =
+      for {%entity_type{id: id}, _given} <- servable(lens, judged, user_id),
+          into: MapSet.new(),
+          do: {entity_type, id}
+
+    servable? = fn %entity_type{id: id} = member ->
+      cond do
+        loaded?.(entity_type) -> MapSet.member?(servable, {entity_type, id})
+        Lens.reads_related?(lens, entity_type) -> true
+        true -> Lens.servable?(lens, member)
+      end
+    end
+
+    Enum.map(rows, &Lens.servable_members(lens, &1, servable?))
   end
 
   # The ids of the given rows and of the related ones they hold, by entity type.
@@ -60,17 +129,47 @@ defmodule Hologram.Sync.Lens.Related do
     end)
   end
 
-  defp given_row(_lens, _stand_ins, nil), do: :none
+  defp given_row(_lens, nil), do: :none
 
-  defp given_row(lens, stand_ins, row) do
-    with {:ok, values} <- Lens.given_values(lens, row) do
-      revisions =
-        for {name, stand_in} <- stand_ins,
-            revision = StandIn.revision(stand_in, row),
-            into: %{},
-            do: {name, revision}
+  defp given_row(lens, row) do
+    with {:ok, values} <- Lens.given_values(lens, row),
+         do: {:ok, values, Lens.given_revisions(lens, row)}
+  end
 
-      {:ok, values, revisions}
+  defp load_given(lens, entity_type, ids, user_id) do
+    if lens.model_hash == Model.hash() do
+      ids
+      |> Enum.chunk_every(@load_size)
+      |> Enum.reduce(%{}, &Map.merge(&2, given(lens, entity_type, &1, user_id)))
+    else
+      %{}
+    end
+  end
+
+  defp loaded_given(lens, row, {:ok, values, revisions}) do
+    if Lens.known_values?(lens, row), do: [{row, {values, revisions}}], else: []
+  end
+
+  # A row the lens of another model gives nothing for has no entry at all.
+  defp loaded_given(_lens, _row, given) when given in [:none, nil], do: []
+
+  # What the given row's sets hold. A set that isn't loaded is no list.
+  defp members(%entity_type{} = row) do
+    to_many = for {name, [_target], _opts} <- entity_type.__relationships__(), do: name
+    inverses = for {name, _type, _opts} <- entity_type.__inverse_relationships__(), do: name
+
+    Enum.flat_map(to_many ++ inverses, fn name ->
+      case Map.get(row, name) do
+        members when is_list(members) -> members
+        _not_a_set -> []
+      end
+    end)
+  end
+
+  defp own_given(lens, row) do
+    case given_row(lens, row) do
+      {:ok, values, revisions} -> [{row, {values, revisions}}]
+      :none -> []
     end
   end
 

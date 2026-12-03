@@ -68,7 +68,7 @@ defmodule Hologram.Sync.Subscription do
   as `Hologram.Sync.Fill.read/4` reads a type's rows.
 
   Given the lens of a browser built against an older model, reads past the rows it is kept from (see
-  `Hologram.Sync.Lens.Reader.read/3`), in the same snapshot.
+  `Hologram.Sync.Lens.Reader.read/4`), in the same snapshot.
 
   Returns `{:refused, :raised}` when the query's values are ones the database can't take.
   """
@@ -101,7 +101,9 @@ defmodule Hologram.Sync.Subscription do
 
     # Sync sends every number as stored (see `Hologram.Sync.Fill.read_now/4`).
     run = &QueryRunner.run_policied(&1, DB.mapping(), actor_user_id, raw: true)
-    result = if lens, do: Lens.Reader.read(lens, read_term, run), else: run.(read_term)
+
+    result =
+      if lens, do: Lens.Reader.read(lens, read_term, actor_user_id, run), else: run.(read_term)
 
     {:ok, result, applied_seq}
   end

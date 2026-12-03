@@ -17,6 +17,7 @@ defmodule Hologram.Sync.Lens.Reader do
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Sync.Lens
+  alias Hologram.Sync.Lens.Related
 
   # Rows are judged and let go a slice at a time, so a count over many of them takes little memory.
   @max_slice 5_000
@@ -29,13 +30,17 @@ defmodule Hologram.Sync.Lens.Reader do
 
   A to-one's row and a derived field's rows come as they are, for the caller to leave out.
 
+  The rows are judged for the given user, nil for an anonymous one, who the given function reads
+  them as: what a tab is given for a row can be read from others they may not read (see
+  `Hologram.Sync.Lens.Related.servable/3`).
+
   The given function runs a term and returns its result. It runs once for a term reading no type with
   rows only their values tell apart, and otherwise as often as it takes, so every run has to read the
   same snapshot.
   """
-  @spec read(Lens.t(), Query.t(), (Query.t() -> result)) :: result
+  @spec read(Lens.t(), Query.t(), any, (Query.t() -> result)) :: result
         when result: list(struct) | struct | integer | nil
-  def read(lens, term, run) do
+  def read(lens, term, user_id, run) do
     hiding_types =
       term
       |> types()
@@ -44,7 +49,13 @@ defmodule Hologram.Sync.Lens.Reader do
 
     if hiding_types == [],
       do: run.(term),
-      else: read_past_hidden(term, %{hiding_types: hiding_types, lens: lens, run: run})
+      else:
+        read_past_hidden(term, %{
+          hiding_types: hiding_types,
+          lens: lens,
+          run: run,
+          user_id: user_id
+        })
   end
 
   # The rows a count is over, up to the last one it counts.
@@ -63,10 +74,7 @@ defmodule Hologram.Sync.Lens.Reader do
   defp drop_hidden(nil, _term, _reader), do: nil
 
   defp drop_hidden(rows, term, reader) when is_list(rows) do
-    servable_rows =
-      if hiding?(term.entity, reader),
-        do: Enum.filter(rows, &Lens.servable?(reader.lens, &1)),
-        else: rows
+    servable_rows = if hiding?(term.entity, reader), do: servable(rows, reader), else: rows
 
     Enum.map(servable_rows, &drop_hidden(&1, term, reader))
   end
@@ -101,8 +109,18 @@ defmodule Hologram.Sync.Lens.Reader do
 
   defp judge_rows(term, needed_count, reader, offset, size, {servable_count, hidden_ids}) do
     rows = reader.run.(%{term | skip: offset, take: size})
-    {servable, hidden} = Enum.split_with(rows, &Lens.servable?(reader.lens, &1))
-    judged = {servable_count + length(servable), Enum.map(hidden, & &1.id) ++ hidden_ids}
+
+    servable_ids =
+      rows
+      |> servable(reader)
+      |> MapSet.new(& &1.id)
+
+    more_hidden_ids =
+      rows
+      |> Enum.map(& &1.id)
+      |> Enum.reject(&MapSet.member?(servable_ids, &1))
+
+    judged = {servable_count + MapSet.size(servable_ids), more_hidden_ids ++ hidden_ids}
 
     if length(rows) < size do
       judged
@@ -129,6 +147,12 @@ defmodule Hologram.Sync.Lens.Reader do
     |> without_hidden_roots(reader)
     |> reader.run.()
     |> drop_hidden(term, reader)
+  end
+
+  defp servable(rows, reader) do
+    reader.lens
+    |> Related.servable(rows, reader.user_id)
+    |> Enum.map(fn {row, _given} -> row end)
   end
 
   # The types of the term's own rows and of the ones it includes.

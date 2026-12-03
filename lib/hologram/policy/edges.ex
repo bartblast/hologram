@@ -7,6 +7,11 @@ defmodule Hologram.Policy.Edges do
   alias Hologram.Policy
 
   @typedoc """
+  What the stand-ins of one entity type read of related rows (see `derive_stand_ins/2`).
+  """
+  @type paths :: list({list(atom | {module, atom}), module, list(atom)})
+
+  @typedoc """
   The edges of a data model, keyed by entity type and operation or allow line name, by entity type
   and `{:verdicts}` (see `derive/1`), or by entity type and `{:stand_ins}` (see
   `derive_stand_ins/2`).
@@ -16,6 +21,8 @@ defmodule Hologram.Policy.Edges do
   @index_key {__MODULE__, :index}
 
   @index_without_verdicts_key {__MODULE__, :index_without_verdicts}
+
+  @stand_ins_index_key {__MODULE__, :stand_ins_index}
 
   @universal_edges [:auth_change, :deploy]
 
@@ -104,10 +111,7 @@ defmodule Hologram.Policy.Edges do
   A chain can hold a type with the name of its to-one, `{type, name}`, for the rows of that type
   pointing at the row, which is followed as an inverse of the to-one is.
   """
-  @spec derive_stand_ins(
-          module,
-          list({list(atom | {module, atom}), module, list(atom)})
-        ) :: list(tuple)
+  @spec derive_stand_ins(module, paths) :: list(tuple)
   def derive_stand_ins(entity_type, paths) do
     paths
     |> Enum.flat_map(&stand_in_edges(entity_type, &1))
@@ -125,8 +129,8 @@ defmodule Hologram.Policy.Edges do
 
   Cached for the lifetime of the runtime and derived on the first call, each form apart: deriving
   grows with the model, tens of milliseconds for hundreds of entity types. Resetting the cache drops
-  both, so a recompiled data model is picked up by the next call. Raises while the data model is
-  under a hold, cached or not (see `Hologram.Entity.Model.ensure_released!/0`).
+  every form, so a recompiled data model is picked up by the next call. Raises while the data model
+  is under a hold, cached or not (see `Hologram.Entity.Model.ensure_released!/0`).
   """
   @spec index(boolean) :: t()
   def index(verdicts? \\ true)
@@ -166,11 +170,52 @@ defmodule Hologram.Policy.Edges do
     end
   end
 
+  @doc """
+  Returns the edges `index/1` returns, with those of the stand-ins reading the given paths, by
+  entity type, beside them (see `derive_stand_ins/2`) - the edges to follow for tabs built against
+  an older data model.
+
+  Cached like the others, apart for each set of paths, which are as many as the older models with
+  open tabs.
+  """
+  @spec index(boolean, %{module => paths}) :: t()
+  def index(verdicts?, paths_by_type) when paths_by_type == %{}, do: index(verdicts?)
+
+  def index(verdicts?, paths_by_type) do
+    Model.ensure_released!()
+
+    key = {@stand_ins_index_key, verdicts?, paths_by_type}
+
+    case :persistent_term.get(key, nil) do
+      nil ->
+        stand_ins =
+          Map.new(paths_by_type, fn {entity_type, paths} ->
+            {{entity_type, {:stand_ins}}, derive_stand_ins(entity_type, paths)}
+          end)
+
+        index =
+          verdicts?
+          |> index()
+          |> Map.merge(stand_ins)
+
+        :persistent_term.put(key, index)
+
+        index
+
+      index ->
+        index
+    end
+  end
+
   @doc false
   @spec reset_index_cache() :: :ok
   def reset_index_cache do
     :persistent_term.erase(@index_key)
     :persistent_term.erase(@index_without_verdicts_key)
+
+    for {{@stand_ins_index_key, _verdicts?, _paths_by_type} = key, _index} <-
+          :persistent_term.get(),
+        do: :persistent_term.erase(key)
 
     :ok
   end

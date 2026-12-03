@@ -872,6 +872,62 @@ defmodule Hologram.Policy.EdgesTest do
     end
   end
 
+  describe "index/2" do
+    setup do
+      on_exit(&reset_caches/0)
+
+      reset_caches()
+    end
+
+    @paths_by_type %{Related.Module1 => [{[:place], Related.Module2, [:city]}]}
+
+    test "puts the stand-ins' edges beside the others" do
+      stand_ins = derive_stand_ins(Related.Module1, @paths_by_type[Related.Module1])
+
+      assert stand_ins != []
+
+      for verdicts? <- [true, false] do
+        plain = index(verdicts?)
+
+        assert index(verdicts?, @paths_by_type) ==
+                 Map.put(plain, {Related.Module1, {:stand_ins}}, stand_ins)
+      end
+    end
+
+    test "is the plain index for no paths" do
+      assert index(true, %{}) == index(true)
+      assert index(false, %{}) == index(false)
+    end
+
+    test "leaves the plain index as it is" do
+      plain = index()
+      index(true, @paths_by_type)
+
+      assert index() == plain
+    end
+
+    test "answers from the cache, apart for each set of paths" do
+      index = index(true, @paths_by_type)
+      [cached_key] = stand_ins_index_keys()
+      :persistent_term.put(cached_key, :cached)
+
+      assert index(true, @paths_by_type) == :cached
+      assert index(false, @paths_by_type) != :cached
+      assert index(true, %{Related.Module1 => [{[:place], Related.Module2, [:open]}]}) != index
+    end
+
+    test "raises when the model is under a hold, even when cached" do
+      on_exit(&Model.release/0)
+
+      index(true, @paths_by_type)
+      Model.hold()
+
+      assert_error Hologram.StaleModelError, @stale_model_msg, fn ->
+        index(true, @paths_by_type)
+      end
+    end
+  end
+
   describe "reset_index_cache/0" do
     setup do
       on_exit(&reset_caches/0)
@@ -892,12 +948,27 @@ defmodule Hologram.Policy.EdgesTest do
       assert reset_index_cache() == :ok
       assert :persistent_term.get(@index_without_verdicts_key, nil) == nil
     end
+
+    test "drops the cached indexes with the stand-ins' edges" do
+      index(true, @paths_by_type)
+      index(false, @paths_by_type)
+      assert length(stand_ins_index_keys()) == 2
+
+      assert reset_index_cache() == :ok
+      assert stand_ins_index_keys() == []
+    end
   end
 
   describe "universal_edges/0" do
     test "names the session-wide invalidation kinds" do
       assert universal_edges() == [:auth_change, :deploy]
     end
+  end
+
+  defp stand_ins_index_keys do
+    for {{{Hologram.Policy.Edges, :stand_ins_index}, _verdicts?, _paths} = key, _index} <-
+          :persistent_term.get(),
+        do: key
   end
 
   # The index is derived from the model cache, which an earlier test may have left holding

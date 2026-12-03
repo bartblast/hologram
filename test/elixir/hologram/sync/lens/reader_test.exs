@@ -8,12 +8,20 @@ defmodule Hologram.Sync.Lens.ReaderTest do
   alias Hologram.DB.EntityOperations
   alias Hologram.DB.QueryRunner
   alias Hologram.Entity.Model
+  alias Hologram.Migration.Value
   alias Hologram.Query.Stage
   alias Hologram.Sync.Lens
+  alias Hologram.Test.Fixtures.Entity.Module14, as: User
   alias Hologram.Test.Fixtures.Entity.Module34, as: Member
   alias Hologram.Test.Fixtures.Entity.Module39, as: Player
   alias Hologram.Test.Fixtures.Entity.Module40, as: Team
   alias Hologram.Test.Fixtures.Entity.Module41, as: Note
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module1, as: Trip
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module2, as: Place
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module3, as: Tag
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module4, as: Region
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module5, as: Item
+  alias Hologram.Test.Fixtures.Sync.Lens.Related.Module6, as: PlaceMember
 
   # The tab had a member computed from a player's kind that has no value for `:staff`, and one read
   # from a member's name that has none for a name spelling no number.
@@ -88,7 +96,7 @@ defmodule Hologram.Sync.Lens.ReaderTest do
     result =
       given_by_type
       |> lens!()
-      |> read(Stage.normalize(query), run)
+      |> read(Stage.normalize(query), nil, run)
 
     {result, :counters.get(counter, 1)}
   end
@@ -103,7 +111,7 @@ defmodule Hologram.Sync.Lens.ReaderTest do
 
   defp sorted_players, do: sort(Player, score)
 
-  describe "read/3 - rows" do
+  describe "read/4 - rows" do
     test "fills a page past a hidden row on it" do
       create_players([:guest, :staff, :guest, :guest])
 
@@ -238,7 +246,7 @@ defmodule Hologram.Sync.Lens.ReaderTest do
     end
   end
 
-  describe "read/3 - counts" do
+  describe "read/4 - counts" do
     test "counts the servable rows" do
       create_players([:guest, :staff, :guest, :guest])
 
@@ -272,7 +280,7 @@ defmodule Hologram.Sync.Lens.ReaderTest do
     end
   end
 
-  describe "read/3 - included sets" do
+  describe "read/4 - included sets" do
     test "drops the hidden rows of a set included whole, in one statement" do
       create_team("a", create_players([:staff, :guest, :staff, :guest]))
 
@@ -333,6 +341,72 @@ defmodule Hologram.Sync.Lens.ReaderTest do
                read_counted(include(Team, picked_notes), given)
 
       assert {[%Team{notes: []}], 1} = read_counted(include(Team, notes), given)
+    end
+  end
+
+  describe "read/4 - values read from related rows" do
+    # The tab's trips had a required city, which is their place's now.
+    defp city_lens do
+      types = [Trip, Place, Tag, Region, Item, PlaceMember, User]
+      current = Model.from_modules(types)
+      member = %{entity: Trip, line: 3, name: :city}
+      add = Map.merge(member, %{op: :add_attribute, opts: [], type: :string})
+      opts = [old_clients_get: %Value{term: {:name, [:place, :city]}}]
+
+      {:ok, lens} =
+        current
+        |> Model.fold_op(add)
+        |> Lens.build([Map.merge(member, %{op: :delete_attribute, opts: opts})])
+
+      %{Lens.resolve(lens, types) | model_hash: Model.hash()}
+    end
+
+    defp create_trip(name, place_fields) do
+      place =
+        place_fields
+        |> Place.new()
+        |> DB.create!()
+
+      %{name: name, place_id: place.id}
+      |> Trip.new()
+      |> DB.create!()
+    end
+
+    defp read_as(query, user_id) do
+      read(city_lens(), Stage.normalize(query), user_id, &QueryRunner.run(&1, DB.mapping()))
+    end
+
+    test "fills a page past the rows reading ones the given user may not read" do
+      user =
+        %{email: "alice@example.com"}
+        |> User.new()
+        |> DB.create!()
+
+      create_trip("a", %{city: "Rome"})
+      create_trip("b", %{city: nil})
+      members_trip = create_trip("c", %{city: "Oslo", open: false})
+      create_trip("d", %{city: "Bern"})
+
+      %{place_id: members_trip.place_id, user_id: user.id}
+      |> PlaceMember.new()
+      |> DB.create!()
+
+      page =
+        Trip
+        |> sort(name)
+        |> take(2)
+
+      names = fn user_id ->
+        page
+        |> read_as(user_id)
+        |> Enum.map(& &1.name)
+      end
+
+      assert names.(nil) == ["a", "d"]
+      assert names.(user.id) == ["a", "c"]
+
+      assert read_as(count(Trip), nil) == 2
+      assert read_as(count(Trip), user.id) == 3
     end
   end
 end
