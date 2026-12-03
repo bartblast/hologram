@@ -702,6 +702,29 @@ defmodule Hologram.Sync.Lens.TermTest do
       assert withheld(query, [@rename_done, @rename_title]) == Stage.normalize(query)
     end
 
+    test "leaves out the rows holding nil in a field read for a member the tab requires" do
+      # `notes` is optional now and `title` never nil.
+      given =
+        Map.new([remark: :notes, heading: :title], fn {old, name} ->
+          {old,
+           %{
+             kind: :attribute,
+             opts: [],
+             required?: true,
+             stand_in: {:field, name},
+             type: :string
+           }}
+        end)
+
+      built = lens!([@add_done])
+      lens = put_in(built.types[Task].given, given)
+      query = filter(Task, title == "a")
+
+      expected = Stage.filter(query, notes: {:!=, nil}, status: {:not_in, [:done]})
+
+      assert withhold(lens, Stage.normalize(query)) == Stage.normalize(expected)
+    end
+
     test "leaves out the values new since beside the term's own clauses" do
       add_previous = %{@add_done | attribute: :previous_status, value: :open}
 

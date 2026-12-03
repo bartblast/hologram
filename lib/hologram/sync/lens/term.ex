@@ -386,9 +386,17 @@ defmodule Hologram.Sync.Lens.Term do
   end
 
   defp servable_predicates(lens, entity_type) do
-    for {attribute, values} <- Lens.new_enum_values(lens, entity_type) do
-      {attribute, {:not_in, values}}
-    end
+    enum_predicates =
+      for {attribute, values} <- Lens.new_enum_values(lens, entity_type) do
+        {attribute, {:not_in, values}}
+      end
+
+    nil_predicates =
+      for field <- Lens.required_fields(lens, entity_type) do
+        {field, {:!=, nil}}
+      end
+
+    enum_predicates ++ nil_predicates
   end
 
   defp servable_set(lens, term) do

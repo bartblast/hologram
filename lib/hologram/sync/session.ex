@@ -649,15 +649,15 @@ defmodule Hologram.Sync.Session do
   # holds every type whose marker it got. Settle against the local store's design whether a place
   # per type is worth giving it.
   defp fill_type(state, named, entity_type, synced_types) do
-    {rows, read_seq} = read_rows(state, entity_type, synced_types)
+    {rows, given, read_seq} = read_rows(state, entity_type, synced_types)
 
-    case tell_rows(state, entity_type, rows, read_seq) do
+    case tell_rows(state, entity_type, rows, given, read_seq) do
       %{cut: nil} = told -> {told, name_set_members(rows, named)}
       cut -> {cut, named}
     end
   end
 
-  defp tell_rows(state, entity_type, rows, read_seq) do
+  defp tell_rows(state, entity_type, rows, given, read_seq) do
     # Never below what the session already knew: every batch that number counts committed before
     # the read, so its writes are in these rows too.
     applied_seq = higher_seq(state.applied_seq, read_seq)
@@ -678,7 +678,9 @@ defmodule Hologram.Sync.Session do
 
         told_chunk =
           vouched
-          |> tell_client({:sync_deltas, nil, deltas, applied_seq, nil})
+          |> tell_client(
+            {:sync_deltas, nil, put_given(deltas, chunk, given, acc), applied_seq, nil}
+          )
           |> remember_verdicts(deltas)
 
         if told_chunk.cut, do: {:halt, told_chunk}, else: {:cont, told_chunk}
@@ -1232,7 +1234,13 @@ defmodule Hologram.Sync.Session do
       end)
 
     reads = Enum.map(presented, &read_presented(state, &1))
-    rows = Enum.flat_map(reads, fn {_presented, rows, _read_seq} -> rows end)
+    rows = Enum.flat_map(reads, fn {_presented, rows, _given, _read_seq} -> rows end)
+
+    # Each type is read once.
+    given =
+      Enum.reduce(reads, %{}, fn {_presented, _rows, given, _read_seq}, acc ->
+        Map.merge(acc, given)
+      end)
 
     read_pairs = &Live.pairs_touching(&1, state.synced_types)
 
@@ -1253,7 +1261,13 @@ defmodule Hologram.Sync.Session do
       |> tell_client({:sync_query, {:held, held_ids(labeled, rows), link_deltas}})
 
     # A cut client hears nothing more.
-    if told.cut, do: told, else: send_presented(told, reads, %{news | patched: patched}, verdicts)
+    if told.cut do
+      told
+    else
+      presented_news = Map.merge(news, %{given: given, patched: patched})
+
+      send_presented(told, reads, presented_news, verdicts)
+    end
   end
 
   # The lazy types the client is sent rows of, by the label it names each by, among the given ones.
@@ -1274,7 +1288,7 @@ defmodule Hologram.Sync.Session do
   end
 
   defp read_presented(state, {entity_type, seqs_by_id} = presented) do
-    {rows, read_seq} =
+    {rows, given, read_seq} =
       entity_type
       |> state.read_held_rows.(
         Map.keys(seqs_by_id),
@@ -1284,7 +1298,7 @@ defmodule Hologram.Sync.Session do
       )
       |> servable_rows(state.lens)
 
-    {presented, rows, read_seq}
+    {presented, rows, given, read_seq}
   end
 
   defp send_presented(state, reads, news, verdicts) do
@@ -1297,10 +1311,16 @@ defmodule Hologram.Sync.Session do
     |> send_unsent(nil, nil)
   end
 
-  defp send_read_rows({{entity_type, _seqs_by_id}, _rows, read_seq}, news, verdicts, state) do
+  defp send_read_rows(
+         {{entity_type, _seqs_by_id}, _rows, _given, read_seq},
+         news,
+         verdicts,
+         state
+       ) do
     type_news = %{
       appeared: Enum.filter(news.appeared, &(&1.__struct__ == entity_type)),
       edges: [],
+      given: news.given,
       patched: [],
       unsynced: Enum.filter(news.unsynced, fn {_id, type} -> type == entity_type end)
     }
@@ -1402,12 +1422,12 @@ defmodule Hologram.Sync.Session do
   # Hands over the given rows the client doesn't hold. Only rows of the types the client is sent rows
   # of, as a batch's are (see `narrow/2`), once the log is found to be the one they and their verdicts
   # were read from (see `check_log/1`).
-  defp admit_rows(state, rows, claim) do
+  defp admit_rows(state, {rows, given}, claim) do
     synced_rows = Enum.filter(rows, &(&1.__struct__ in state.synced_types))
     read_pairs = &Live.pairs_touching(&1, state.synced_types)
     {news, pot} = Pot.admit(state.pot, synced_rows, read_pairs, state.synced_types)
 
-    admit_news(%{state | pot: pot}, news, claim)
+    admit_news(%{state | pot: pot}, Map.put(news, :given, given), claim)
   end
 
   # With no row to hand over there is nothing to tell, so nothing to check either.
@@ -1428,7 +1448,7 @@ defmodule Hologram.Sync.Session do
 
   defp admit_user_row(state) do
     if lacks_user_row?(state) do
-      {rows, read_seq} =
+      {rows, given, read_seq} =
         state.lazy_user_type
         |> state.read_held_rows.(
           [Auth.canonical_id(state.actor_user_id)],
@@ -1438,7 +1458,7 @@ defmodule Hologram.Sync.Session do
         )
         |> servable_rows(state.lens)
 
-      admit_rows(state, rows, higher_seq(state.applied_seq, read_seq))
+      admit_rows(state, {rows, given}, higher_seq(state.applied_seq, read_seq))
     else
       state
     end
@@ -1793,21 +1813,27 @@ defmodule Hologram.Sync.Session do
   # A client built against an older model is kept from the rows it has no label for as from rows its
   # user may not read: one it holds is told to drop, and one that turns servable is handed over
   # whole. Their ids go beside the part, since a part judged without trusting what the client holds
-  # can't tell whether it holds them (see `tell_part/3`).
+  # can't tell whether it holds them (see `tell_part/3`). So does what the lens gives the client for
+  # the rest, by type and id, for the frames telling them to carry (see `put_given/4`).
   defp withhold(part, nil), do: part
 
   defp withhold(part, lens) do
-    {readable, withheld} =
-      Enum.reduce(part.readable, {%{}, %{}}, fn {entity_type, rows}, {readable, withheld} ->
-        {servable, unservable} =
-          Map.split_with(rows, fn {_id, row} -> Lens.servable?(lens, row) end)
+    {readable, given, withheld} =
+      Enum.reduce(part.readable, {%{}, %{}, %{}}, fn {entity_type, rows},
+                                                     {readable, given, withheld} ->
+        {servable_rows, type_given} =
+          rows
+          |> Map.values()
+          |> servable(lens)
+
+        {servable, unservable} = Map.split(rows, Enum.map(servable_rows, & &1.id))
 
         withheld =
           if unservable == %{},
             do: withheld,
             else: Map.put(withheld, entity_type, Map.keys(unservable))
 
-        {Map.put(readable, entity_type, servable), withheld}
+        {Map.put(readable, entity_type, servable), Map.merge(given, type_given), withheld}
       end)
 
     verdicts =
@@ -1815,7 +1841,7 @@ defmodule Hologram.Sync.Session do
         {entity_type, Map.drop(rows, Map.get(withheld, entity_type, []))}
       end)
 
-    Map.merge(part, %{readable: readable, verdicts: verdicts, withheld: withheld})
+    Map.merge(part, %{given: given, readable: readable, verdicts: verdicts, withheld: withheld})
   end
 
   # A part judged without trusting what the client holds hands over every readable row whole, and
@@ -1894,24 +1920,43 @@ defmodule Hologram.Sync.Session do
     |> servable_rows(state.lens)
   end
 
-  defp servable_rows(read, nil), do: read
+  # The rows of a read the client can be told about, with what the lens gives it for them (see
+  # `servable/2`), and the number the read found.
+  defp servable_rows({rows, read_seq}, nil), do: {rows, %{}, read_seq}
 
   defp servable_rows({rows, read_seq}, lens) do
-    servable = for row <- rows, Lens.servable?(lens, row), do: Lens.servable_members(lens, row)
+    {servable, given} = servable(rows, lens)
 
-    {servable, read_seq}
+    {Enum.map(servable, &Lens.servable_members(lens, &1)), given, read_seq}
+  end
+
+  # The given rows the lens doesn't keep from the client, with the values it gives for them by type
+  # and id. Both come from one computation, so no row is sent that had a value only when it was
+  # judged.
+  defp servable(rows, lens) do
+    judged =
+      for row <- rows,
+          {:ok, values} <- [Lens.given_values(lens, row)],
+          do: {row, values}
+
+    given =
+      for {%entity_type{id: id}, values} <- judged, values != %{}, reduce: %{} do
+        acc -> Map.update(acc, entity_type, %{id => values}, &Map.put(&1, id, values))
+      end
+
+    {Enum.map(judged, fn {row, _values} -> row end), given}
   end
 
   # The rows a lazy query's result holds, bar the ones the lens keeps from the client. The read left
   # out the ones its term could (see `Hologram.Sync.Lens.Term.withhold/2`), which a to-one's target
   # and a derived field's rows aren't among. One taken as held here would never be handed over once it
-  # turns servable.
-  defp result_rows(result, nil), do: Carry.entities(result)
+  # turns servable. What the lens gives the client for them comes beside them (see `servable/2`).
+  defp result_rows(result, nil), do: {Carry.entities(result), %{}}
 
   defp result_rows(result, lens) do
     result
     |> Carry.entities()
-    |> Enum.filter(&Lens.servable?(lens, &1))
+    |> servable(lens)
   end
 
   defp servable_term(read_term, nil), do: read_term
@@ -1981,7 +2026,7 @@ defmodule Hologram.Sync.Session do
   defp reread_type(entity_type, state, synced_types, trust_held?, keep_salt, created) do
     lazy? = Reflection.lazy_entity?(entity_type)
 
-    {rows, read_seq} =
+    {rows, given, read_seq} =
       if lazy?,
         do: read_held_rows(state, entity_type, synced_types),
         else: read_rows(state, entity_type, synced_types)
@@ -2017,7 +2062,7 @@ defmodule Hologram.Sync.Session do
       %{cut: nil} = checked ->
         %{checked | pot: pot}
         |> send_news(
-          news,
+          Map.put(news, :given, given),
           %{entity_type => appeared_verdicts},
           higher_seq(state.applied_seq, read_seq),
           created
@@ -2089,6 +2134,9 @@ defmodule Hologram.Sync.Session do
   #
   # A row handed over that the client's own batches created, among the given ones, goes marked as
   # its own (see `Hologram.Sync.Frame.put_entity/3`).
+  #
+  # The news can hold what the lens gives the client for its rows, under `given` (see
+  # `put_given/4`).
   defp send_news(state, news, verdicts, claim, created) do
     {hidden, rows_news} = Map.pop(news, :hidden, [])
 
@@ -2135,10 +2183,17 @@ defmodule Hologram.Sync.Session do
   # the client where it was: one cut off among them replays the batch. So each frame is held back
   # until the next one is worked out, and the last until the batch is over (see `flush_frames/2`).
   defp send_frames(state, news, verdicts, claim, created \\ %{}) do
-    news
+    {given, rows_news} = Map.pop(news, :given, %{})
+
+    rows_news
     |> split_news()
     |> Enum.reduce(state, fn frame_news, acc ->
-      frame_deltas = Frame.deltas(frame_news, acc.actor_user_id, verdicts, created)
+      patched_rows = Enum.map(frame_news.patched, fn {row, _changes, _verdicts} -> row end)
+
+      frame_deltas =
+        frame_news
+        |> Frame.deltas(acc.actor_user_id, verdicts, created)
+        |> put_given(frame_news.appeared ++ patched_rows, given, acc)
 
       acc
       |> send_unsent(nil, nil)
@@ -2146,6 +2201,37 @@ defmodule Hologram.Sync.Session do
       |> remember_verdicts(frame_deltas)
     end)
   end
+
+  # The given deltas with what the lens gives the client for the given rows, which they put or patch
+  # (see `Hologram.Sync.Lens.put_given/4`). The given values are by type and id.
+  #
+  # Nothing is put through a lens of a model no longer running, whose values this one may not be
+  # able to encode: the session ends once it tells the deltas (see `tell_client/2`).
+  defp put_given(deltas, _rows, given, _state) when given == %{}, do: deltas
+
+  defp put_given(deltas, rows, given, %{lens: lens}) do
+    if lens.model_hash == Model.hash() do
+      given_rows =
+        for %entity_type{id: id} = row <- rows,
+            values = given[entity_type][id],
+            into: %{},
+            do: {{Codec.encode_enum_value(entity_type), id}, {row, values}}
+
+      Enum.map(deltas, &put_row_given(&1, given_rows, lens))
+    else
+      deltas
+    end
+  end
+
+  defp put_row_given(%{op: op} = delta, given_rows, lens)
+       when op in [:patch_entity, :put_entity] do
+    case Map.fetch(given_rows, {delta.type, delta.id}) do
+      {:ok, {row, values}} -> Lens.put_given(lens, delta, row, values)
+      :error -> delta
+    end
+  end
+
+  defp put_row_given(delta, _given_rows, _lens), do: delta
 
   # Sends the batch's last frame, with the batch's place and how far the numbers are final. A
   # batch with nothing for the client still moves how far they are, given the one told before it,
@@ -2251,15 +2337,16 @@ defmodule Hologram.Sync.Session do
     # only grants it may read (see `keep_grants/3`).
     {grants_hidden, hidden} = Enum.split_with(news.hidden, &(elem(&1, 0) == RoleGrant))
 
-    news_with_verdicts = %{
-      news
-      | hidden: hidden,
+    told_news =
+      Map.merge(news, %{
+        given: Map.get(part, :given, %{}),
+        hidden: hidden,
         patched: Verdicts.patches(news.patched, stale)
-    }
+      })
 
     told =
       decided
-      |> send_news(news_with_verdicts, part.verdicts, claim, created)
+      |> send_news(told_news, part.verdicts, claim, created)
       |> keep_grants(grants_hidden, hidden_salt)
 
     # A reread is judged by the edge alone: its frames claim its own read's number, so a later

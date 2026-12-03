@@ -513,6 +513,91 @@ defmodule Hologram.Sync.LensTest do
     |> resolve(@entity_types)
   end
 
+  # A lens giving the tab the given members of Module39, by their old names, and taking the current
+  # ones they come from as new since. `build/2` makes no such lens yet.
+  defp giving!(given, new_members, ops \\ []) do
+    lens = lens!(ops)
+    entry = Map.get(lens.types, Module39, %{enums: %{}, old: Module39, roles: %{}})
+
+    giving_entry =
+      Map.merge(entry, %{
+        attributes: Map.new(new_members[:attributes] || [], &{&1, new_since()}),
+        given: given,
+        relationships: Map.new(new_members[:relationships] || [], &{&1, new_since()})
+      })
+
+    resolve(%{lens | types: Map.put(lens.types, Module39, giving_entry)}, @entity_types)
+  end
+
+  defp given_attribute(stand_in, type, opts \\ []) do
+    %{
+      kind: :attribute,
+      opts: opts,
+      required?: opts[:optional] != true,
+      stand_in: stand_in,
+      type: type
+    }
+  end
+
+  defp given_relationship(stand_in, type, opts \\ []) do
+    %{
+      kind: :relationship,
+      opts: opts,
+      required?: not is_list(type) and opts[:optional] != true,
+      stand_in: stand_in,
+      type: type
+    }
+  end
+
+  # The tab had `level`, a string, where `score` is now, `category` where `kind` is, with `:guest`
+  # called `:visitor`, the to-one `buddy` where `member` is, and a to-many `fans` since deleted.
+  defp reshaped_lens! do
+    level = given_attribute({:cast, :integer, :string, {:field, :score}}, :string)
+
+    category =
+      given_attribute({:labels, %{guest: :visitor}, {:field, :kind}}, :enum,
+        values: [:visitor, :staff]
+      )
+
+    given = %{
+      buddy: given_relationship({:reference, :member_id}, Module34, optional: true),
+      category: category,
+      fans: given_relationship({:constant, []}, [Module34]),
+      level: level
+    }
+
+    giving!(given, attributes: [:kind, :score], relationships: [:member])
+  end
+
+  # A row of Module39, with the revisions of its fields.
+  defp member_row(fields \\ []) do
+    struct!(
+      %Module39{
+        __meta__: %Metadata{revisions: %{kind: 4, member_id: 6, score: 5}},
+        id: @id_1,
+        kind: :guest,
+        member_id: @id_2,
+        score: 12
+      },
+      fields
+    )
+  end
+
+  # The given delta of the given row as the tab is sent it.
+  defp sent(lens, delta, row) do
+    {:ok, values} = given_values(lens, row)
+
+    deltas(lens, [put_given(lens, delta, row, values)])
+  end
+
+  defp patch_delta(row, fields, verdicts \\ nil) do
+    patched = [{row, Map.take(row, fields), verdicts}]
+
+    [delta] = Frame.deltas(%{appeared: [], edges: [], patched: patched, unsynced: []}, nil)
+
+    delta
+  end
+
   # Edges as `Hologram.Sync.Pot` hands them to `Hologram.Sync.Frame`: the relationship a string.
   defp edge_deltas(op, relationships) do
     edges =
@@ -665,6 +750,18 @@ defmodule Hologram.Sync.LensTest do
 
       assert old_name?(lens, Module39, :coaches)
       refute old_name?(lens, Module39, :coaches_id)
+    end
+
+    test "tells the names of the members given to the tab, a to-one's reference field included" do
+      lens = reshaped_lens!()
+
+      for name <- [:buddy, :buddy_id, :category, :fans, :level] do
+        assert old_name?(lens, Module39, name)
+      end
+
+      refute old_name?(lens, Module39, :fans_id)
+      refute old_name?(lens, Module39, :level_id)
+      refute old_name?(lens, Module39, :score)
     end
 
     test "tells no name of what is new" do
@@ -837,6 +934,36 @@ defmodule Hologram.Sync.LensTest do
                %{put | data: %{followers: [@id_2], id: @id_1, likes: [@id_2]}}
                | edge_deltas(:add_relationship, ["likes", "followers"])
              ]
+    end
+
+    test "an inverse whose name the tab has for a renamed to-many is left out with its edges" do
+      lens =
+        resolved!([%{op: :rename_relationship, entity: Module30, from: :followers, to: :follows}])
+
+      put = %{
+        data: %{followers: [@id_1], follows: [@id_2], id: @id_1},
+        id: @id_1,
+        op: :put_entity,
+        type: label(Module30)
+      }
+
+      assert deltas(lens, [put | edge_deltas(:add_relationship, ["follows", "followers"])]) == [
+               %{put | data: %{followers: [@id_2], id: @id_1}}
+               | edge_deltas(:add_relationship, ["followers"])
+             ]
+    end
+
+    test "an inverse whose name the tab has for a given to-many is left out with its edges" do
+      built = lens!([%{op: :add_role, entity: Module30, name: :viewer, opts: []}])
+      given = %{followers: given_relationship({:constant, []}, [Module30])}
+      lens = resolve(put_in(built.types[Module30].given, given), @entity_types)
+
+      row = %Module30{__meta__: %Metadata{}, body: "hi", id: @id_1}
+      put = Frame.put_entity(%{row | followers: [%Module30{id: @id_2}]}, %{})
+
+      assert put.data.followers == [@id_2]
+      assert [%{data: %{followers: []}}] = sent(lens, put, row)
+      assert deltas(lens, edge_deltas(:add_relationship, ["followers"])) == []
     end
 
     test "the links among held rows go under the old names of their types and relationships" do
@@ -1160,7 +1287,187 @@ defmodule Hologram.Sync.LensTest do
     end
   end
 
+  describe "given_values/2" do
+    test "gives the values of the members given to the tab, by their old names" do
+      assert given_values(reshaped_lens!(), member_row()) ==
+               {:ok, %{buddy: @id_2, category: :visitor, fans: [], level: "12"}}
+    end
+
+    test "gives nothing for a row of a type no member is given of" do
+      assert given_values(reshaped_lens!(), %Module34{}) == {:ok, %{}}
+    end
+
+    test "gives nothing for a row of a type new since" do
+      lens = giving!(%{level: given_attribute({:field, :score}, :integer)}, attributes: [:score])
+      new_type = put_in(lens.types[Module39].old, new_since())
+
+      assert given_values(new_type, member_row(score: nil)) == {:ok, %{}}
+    end
+
+    test "has none for a row a stand-in has no value for" do
+      level = given_attribute({:cast, :float, :integer, {:field, :score}}, :integer)
+      lens = giving!(%{level: level}, attributes: [:score])
+
+      assert given_values(lens, member_row(score: 2.0)) == {:ok, %{level: 2}}
+      assert given_values(lens, member_row(score: 2.5)) == :none
+    end
+
+    test "has none for a row giving nil for a member the tab's model requires" do
+      required = given_relationship({:reference, :member_id}, Module34)
+      optional = given_relationship({:reference, :member_id}, Module34, optional: true)
+      row = member_row(member_id: nil)
+
+      assert given_values(giving!(%{buddy: required}, relationships: [:member]), row) == :none
+
+      assert given_values(giving!(%{buddy: optional}, relationships: [:member]), row) ==
+               {:ok, %{buddy: nil}}
+    end
+
+    test "has none for a row giving an enum value the tab's model lacks" do
+      category = given_attribute({:field, :kind}, :enum, values: [:guest])
+      lens = giving!(%{category: category}, attributes: [:kind])
+
+      assert given_values(lens, member_row()) == {:ok, %{category: :guest}}
+      assert given_values(lens, member_row(kind: :staff)) == :none
+    end
+
+    test "has none for a row holding a value new since in a member that's only renamed" do
+      ops = [%{op: :add_enum_value, entity: Module39, attribute: :kind, value: :staff, opts: []}]
+      lens = giving!(%{level: given_attribute({:field, :score}, :integer)}, [], ops)
+
+      assert given_values(lens, member_row()) == {:ok, %{level: 12}}
+      assert given_values(lens, member_row(kind: :staff)) == :none
+    end
+  end
+
+  describe "put_given/4" do
+    test "a put carries every value under the old names, with its revision" do
+      lens = reshaped_lens!()
+      row = member_row()
+
+      assert [%{data: data, op: :put_entity}] = sent(lens, Frame.put_entity(row, %{}), row)
+
+      assert %{buddy_id: @id_2, category: "visitor", fans: [], level: "12"} = data
+      assert data[:"$revisions"] == %{buddy_id: 6, category: 4, level: 5}
+
+      for key <- [:"$given", :buddy, :kind, :member_id, :score], do: refute(is_map_key(data, key))
+    end
+
+    test "a patch carries the values computed from a field it carries" do
+      row = member_row()
+
+      assert [%{data: data, op: :patch_entity}] =
+               sent(reshaped_lens!(), patch_delta(row, [:score]), row)
+
+      assert data == %{"$revisions": %{level: 5}, level: "12"}
+    end
+
+    test "a patch of a to-one carries the one given for it, under its reference field" do
+      row = member_row()
+
+      assert [%{data: data}] = sent(reshaped_lens!(), patch_delta(row, [:member_id]), row)
+      assert data == %{"$revisions": %{buddy_id: 6}, buddy_id: @id_2}
+    end
+
+    test "a patch of no field a value is computed from carries none" do
+      row = member_row()
+      lens = giving!(%{level: given_attribute({:field, :score}, :integer)}, attributes: [:score])
+
+      assert [%{data: data}] = sent(lens, patch_delta(row, [:kind]), row)
+      assert data == %{"$revisions": %{kind: 4}, kind: "guest"}
+    end
+
+    test "a patch of verdicts alone carries no value" do
+      row = member_row()
+      verdicts = %{"read:ab" => true}
+
+      assert [%{data: data}] = sent(reshaped_lens!(), patch_delta(row, [], verdicts), row)
+      assert data == %{"$revisions": %{}, "$verdicts": verdicts}
+    end
+
+    test "a patch of a member new since, which no value is computed from, is dropped" do
+      row = member_row()
+
+      lens =
+        giving!(%{level: given_attribute({:field, :score}, :integer)},
+          attributes: [:kind, :score]
+        )
+
+      assert sent(lens, patch_delta(row, [:kind]), row) == []
+    end
+
+    test "a value computed from several fields takes their highest revision" do
+      stand_in = {:when_nil, {:field, :member_id}, {:field, :score}}
+      lens = giving!(%{level: given_attribute(stand_in, :string)}, attributes: [:score])
+      row = member_row()
+
+      assert [%{data: data}] = sent(lens, patch_delta(row, [:score]), row)
+      assert data == %{"$revisions": %{level: 6}, level: @id_2}
+    end
+
+    test "a value computed from fields with no revision has none" do
+      lens = giving!(%{level: given_attribute({:field, :created_at}, :datetime)}, [])
+      row = member_row(created_at: ~U[2026-01-01 00:00:00.000000Z])
+
+      assert [%{data: data}] = sent(lens, patch_delta(row, [:created_at]), row)
+      assert data.level == data.created_at
+      assert data[:"$revisions"] == %{}
+    end
+
+    test "a value goes out under a name a current member took since" do
+      level = given_attribute({:cast, :integer, :string, {:field, :score}}, :string)
+      lens = giving!(%{kind: level}, attributes: [:kind, :score])
+      row = member_row()
+
+      assert [%{data: data}] = sent(lens, patch_delta(row, [:kind, :score]), row)
+      assert data == %{"$revisions": %{kind: 5}, kind: "12"}
+    end
+
+    test "a value is encoded as the tab's model types it" do
+      number = 9_007_199_254_740_993
+      lens = giving!(%{level: given_attribute({:field, :score}, :integer)}, attributes: [:score])
+      row = member_row(score: number)
+
+      assert [%{data: %{level: "9007199254740993"}}] =
+               sent(lens, patch_delta(row, [:score]), row)
+    end
+  end
+
+  describe "required_fields/2" do
+    test "tells the fields read as they are for a required member and optional now" do
+      given = %{
+        buddy: given_relationship({:reference, :member_id}, Module34),
+        friend: given_relationship({:reference, :member_id}, Module34),
+        level: given_attribute({:field, :score}, :integer)
+      }
+
+      lens = giving!(given, attributes: [:score], relationships: [:member])
+
+      assert required_fields(lens, Module39) == [:member_id]
+      assert required_fields(lens, Module34) == []
+    end
+
+    test "tells no field of an optional member, nor one a stand-in does more than read" do
+      stand_in = {:labels, %{}, {:reference, :member_id}}
+
+      given = %{
+        buddy: given_relationship({:reference, :member_id}, Module34, optional: true),
+        friend: given_relationship(stand_in, Module34)
+      }
+
+      assert required_fields(giving!(given, relationships: [:member]), Module39) == []
+    end
+  end
+
   describe "servable?/2" do
+    test "a row a given member has no value for isn't servable" do
+      buddy = given_relationship({:reference, :member_id}, Module34)
+      lens = giving!(%{buddy: buddy}, relationships: [:member])
+
+      assert servable?(lens, member_row())
+      refute servable?(lens, member_row(member_id: nil))
+    end
+
     test "a row holding an enum value new since isn't servable" do
       lens =
         lens!([
@@ -1229,6 +1536,29 @@ defmodule Hologram.Sync.LensTest do
   end
 
   describe "withholds?/2" do
+    test "a type can hold rows a stand-in has no value for" do
+      partial_cast = given_attribute({:cast, :string, :integer, {:field, :score}}, :integer)
+      exact_cast = given_attribute({:cast, :integer, :string, {:field, :score}}, :string)
+      new_label = {:labels, %{staff: new_since()}, {:field, :kind}}
+      category = given_attribute(new_label, :enum, values: [:guest])
+
+      assert withholds?(giving!(%{level: partial_cast}, attributes: [:score]), Module39)
+      refute withholds?(giving!(%{level: exact_cast}, attributes: [:score]), Module39)
+      assert withholds?(giving!(%{category: category}, attributes: [:kind]), Module39)
+    end
+
+    test "a type can hold rows giving nil for a member only when the tab's model requires it" do
+      required = given_relationship({:reference, :member_id}, Module34)
+      optional = given_relationship({:reference, :member_id}, Module34, optional: true)
+      level = given_attribute({:field, :score}, :integer)
+
+      assert withholds?(giving!(%{buddy: required}, relationships: [:member]), Module39)
+      refute withholds?(giving!(%{buddy: optional}, relationships: [:member]), Module39)
+
+      # `score` is never nil.
+      refute withholds?(giving!(%{level: level}, attributes: [:score]), Module39)
+    end
+
     test "a type with an enum value new since can hold rows the tab is kept from" do
       lens =
         lens!([
@@ -1385,6 +1715,26 @@ defmodule Hologram.Sync.LensTest do
       row = %PolicyTag{tasks: [%PolicyTask{id: @id_1}]}
 
       assert servable_members(lens, row) == %PolicyTag{tasks: []}
+    end
+
+    test "an inverse whose name the tab has for a renamed to-many is left empty" do
+      lens =
+        lens!([%{op: :rename_relationship, entity: Module30, from: :followers, to: :follows}])
+
+      follow = %Module30{id: @id_2}
+      row = %Module30{followers: [%Module30{id: @id_1}], follows: [follow]}
+
+      assert servable_members(lens, row) == %Module30{followers: [], follows: [follow]}
+    end
+
+    test "an inverse whose name the tab has for a deleted to-many is left empty" do
+      built = lens!([%{op: :add_role, entity: Module30, name: :viewer, opts: []}])
+      given = %{followers: given_relationship({:constant, []}, [Module30])}
+      lens = put_in(built.types[Module30].given, given)
+      follow = %Module30{id: @id_2}
+      row = %Module30{followers: [%Module30{id: @id_1}], follows: [follow]}
+
+      assert servable_members(lens, row) == %Module30{followers: [], follows: [follow]}
     end
 
     test "a set not read with the row is left as it is" do
