@@ -203,7 +203,7 @@ defmodule Hologram.DB.OplogTest do
   end
 
   describe "log_id/0" do
-    # The test database was claimed when the suite started, so its marker row is there.
+    # The test database was claimed when the suite started, so its server run is there.
     test "returns the id of the log as 32 hex digits" do
       assert log_id() =~ ~r/\A[0-9a-f]{32}\z/
     end
@@ -219,15 +219,6 @@ defmodule Hologram.DB.OplogTest do
 
       {:ok, _result} =
         Connection.query(~s|UPDATE "hologram_system"."server_run" SET "run" = gen_random_uuid()|)
-
-      refute log_id() == log_id
-    end
-
-    test "returns another id once the marker names a new log" do
-      log_id = log_id()
-
-      {:ok, _result} =
-        Connection.query(~s|UPDATE "hologram_system"."database" SET "log_id" = gen_random_uuid()|)
 
       refute log_id() == log_id
     end
@@ -338,6 +329,15 @@ defmodule Hologram.DB.OplogTest do
       assert rotate_log_id(log_id) == :ok
 
       assert log_id() == rotated
+    end
+
+    test "leaves a server with no run as it is" do
+      log_id = log_id()
+      {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."server_run"|)
+
+      assert rotate_log_id(log_id) == :ok
+
+      assert log_id() == nil
     end
   end
 

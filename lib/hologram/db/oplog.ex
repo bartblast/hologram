@@ -255,10 +255,10 @@ defmodule Hologram.DB.Oplog do
 
   The run names one life of the server: the log id (see `log_id/0`), whose part a row in an
   unlogged table gives, which PostgreSQL empties after a crash and leaves empty on a promoted
-  standby, and the time the server started, which a clean restart moves (see `run_log_id/1`). Each
-  statement reads it itself, since one statement can't span a crash: two reads naming one run
-  happened in one life of the server. Nil means the row is gone, or the two reads were in
-  different runs.
+  standby, and the time the server started, which a clean restart moves (see `run_log_id/1`). A loss
+  Hologram finds itself replaces the row's id too (see `rotate_log_id/1`). Each statement reads the
+  run itself, since one statement can't span a crash: two reads naming one run happened in one life
+  of the server. Nil means the row is gone, or the two reads were in different runs.
   """
   @spec serials_in_flight() :: {non_neg_integer, MapSet.t(String.t()), String.t() | nil}
   def serials_in_flight do
@@ -286,17 +286,16 @@ defmodule Hologram.DB.Oplog do
   end
 
   @doc """
-  Returns the id this log goes by, as 32 hex digits, or nil for a database with no marker or no
-  server run (see `serials_in_flight/0`). A place is a place in the log only beside the id it was
-  taken under.
+  Returns the id this log goes by, as 32 hex digits, or nil for a database with no server run (see
+  `serials_in_flight/0`). A place is a place in the log only beside the id it was taken under.
 
   The id changes whenever the server may have lost commits a client was sent: a crash and a
   promoted standby name a new run, a restored dump a new copy of the database (see
   `populate_database_copy/0`), a reload of the log in place a new file for it, and a database
-  dropped and claimed again, which starts its serials over, a new marker. A clean restart loses
-  nothing, and keeps it. A client holds rows sent above the place it claims, so only a new id
-  reaches every one that holds a lost commit, offline ones included (see `rotate_log_id/1` for a
-  loss found otherwise).
+  dropped and claimed again, which starts its serials over, a new run and a new copy. A clean
+  restart loses nothing, and keeps it. A client holds rows sent above the place it claims, so only a
+  new id reaches every one that holds a lost commit, offline ones included (see `rotate_log_id/1`
+  for a loss found otherwise).
 
   Anything else that rewrites the log's file loses nothing but changes the id too, so every client
   is sent everything again: `VACUUM FULL`, `CLUSTER`, `TRUNCATE`, a column change that rewrites the
@@ -316,14 +315,12 @@ defmodule Hologram.DB.Oplog do
   """
   @spec rotate_log_id(String.t()) :: :ok
   def rotate_log_id(log_id) do
-    schema = Mapper.system_schema()
-
-    # The marker's own column, not a read of the table it updates: every update evaluating a
-    # subquery over it sees the id before any of them, so each would rotate it.
+    # The updated row's own run, not a read of the table it updates: every update evaluating a
+    # subquery over it sees the run before any of them, so each would rotate it.
     statement = """
-    UPDATE "#{schema}"."database"
-    SET "log_id" = gen_random_uuid()
-    WHERE #{log_id_expression(~s|"database"."log_id"|, ~s|(SELECT "run" FROM "#{schema}"."server_run")|)} = $1
+    UPDATE "#{Mapper.system_schema()}"."server_run"
+    SET "run" = gen_random_uuid()
+    WHERE #{log_id_expression()} = $1
     """
 
     {:ok, _result} = Connection.query(statement, [log_id])
@@ -799,21 +796,19 @@ defmodule Hologram.DB.Oplog do
   end
 
   # The copy of the database names a restored dump, into this cluster or another, which carries the
-  # marker and the run over and can land the log on the same file. The log's file names a reload
-  # in place, a data-only one into the truncated tables leaving the copy as it was.
-  defp log_id_expression(marker_id, run) do
+  # run over and can land the log on the same file. The log's file names a reload in place, a
+  # data-only one into the truncated tables leaving the copy as it was. The run is the column of the
+  # server_run row the statement around it reads or updates.
+  defp log_id_expression do
     schema = Mapper.system_schema()
 
-    ~s|md5(replace(#{marker_id}::text, '-', '') \|\| '/' \|\| #{run}::text \|\| '/' \|\| | <>
+    ~s|md5("server_run"."run"::text \|\| '/' \|\| | <>
       ~s|(SELECT "id" FROM "#{schema}"."database_copy")::text \|\| '/' \|\| | <>
       ~s|pg_catalog.pg_relation_filenode('"#{schema}"."oplog"'::pg_catalog.regclass)::text)|
   end
 
   defp log_id_sql do
-    schema = Mapper.system_schema()
-
-    ~s|(SELECT #{log_id_expression(~s|"database"."log_id"|, ~s|"server_run"."run"|)} | <>
-      ~s|FROM "#{schema}"."database" CROSS JOIN "#{schema}"."server_run")|
+    ~s|(SELECT #{log_id_expression()} FROM "#{Mapper.system_schema()}"."server_run")|
   end
 
   # The log id and the start time as a number, since its text form follows each session's

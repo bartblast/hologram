@@ -14,6 +14,7 @@ defmodule Hologram.DB.SchemaReconcilerTest do
   alias Hologram.DB.Introspection
   alias Hologram.DB.Mapper
   alias Hologram.DB.ModelHistory
+  alias Hologram.DB.Oplog
   alias Hologram.DB.Schema
   alias Hologram.DB.SortKey
   alias Hologram.Entity.Model
@@ -548,6 +549,49 @@ defmodule Hologram.DB.SchemaReconcilerTest do
       """
 
       assert {:ok, %{rows: [[true]]}} = Connection.query(statement)
+    end
+
+    # The serials start over, so a cursor from the dropped database would read as a place in the new
+    # log.
+    test "gives a database dropped and claimed again another log id" do
+      log_id = Oplog.log_id()
+
+      drop_hologram_schemas()
+      assert ensure_managed!(@context) == :claimed
+
+      claimed_log_id = Oplog.log_id()
+
+      assert claimed_log_id =~ ~r/\A[0-9a-f]{32}\z/
+      refute claimed_log_id == log_id
+    end
+
+    test "gives the marker table the columns the guard and the local database rebuilds need" do
+      drop_hologram_schemas()
+      {:ok, _result} = Connection.query(~s(CREATE SCHEMA "hologram_system"))
+
+      assert create_system_tables() == :ok
+
+      statement = """
+      SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'hologram_system' AND c.relname = 'database' AND a.attnum > 0
+      ORDER BY a.attname
+      """
+
+      {:ok, %{rows: rows}} = Connection.query(statement)
+
+      assert rows == [
+               ["env", "text", true],
+               ["hologram_version", "text", true],
+               ["last_reconciled_at", "timestamp with time zone", true],
+               ["local_database_rebuild_enabled", "boolean", true],
+               ["local_database_rebuild_seq", "integer", true],
+               ["managed_by", "text", true],
+               ["otp_app", "text", true],
+               ["system_schema_version", "integer", true]
+             ]
     end
 
     test "gives the oplog the indexes reading it forward and by time need" do

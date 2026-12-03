@@ -1037,10 +1037,6 @@ defmodule Hologram.DB.SchemaReconciler do
   # column, defaulted to the writing transaction's own id, and inserted_at tell an entry from a
   # later one given the same seq after the server lost the first's commit.
   #
-  # The marker's log_id names this log, taken when the claim writes the marker. A dropped and
-  # claimed again database starts its serials over, and a cursor from the old log would read as a
-  # place in the new one.
-  #
   # The marker's local_database_rebuild columns count the rebuilds of the browsers' local databases
   # and hold whether the last boot had the option on (see `Hologram.Sync.Rebuild`).
   #
@@ -1078,7 +1074,6 @@ defmodule Hologram.DB.SchemaReconciler do
         "hologram_version" text NOT NULL,
         "system_schema_version" integer NOT NULL,
         "last_reconciled_at" timestamptz NOT NULL,
-        "log_id" uuid NOT NULL DEFAULT gen_random_uuid(),
         "local_database_rebuild_seq" integer NOT NULL DEFAULT 0,
         "local_database_rebuild_enabled" boolean NOT NULL DEFAULT false
       )
@@ -1144,7 +1139,8 @@ defmodule Hologram.DB.SchemaReconciler do
       """,
       # One row naming this life of the server (see `Hologram.DB.Oplog.serials_in_flight/0`).
       # Unlogged for what that does to it: PostgreSQL empties it after a crash, and a promoted
-      # standby holds it empty. Seeded here, so a first round has nothing to write.
+      # standby holds it empty. A loss Hologram finds itself replaces the id too (see
+      # `Hologram.DB.Oplog.rotate_log_id/1`). Seeded here, so a first round has nothing to write.
       """
       CREATE UNLOGGED TABLE "#{system_schema}"."server_run" (
         "only_row" boolean PRIMARY KEY DEFAULT true CHECK ("only_row"),
