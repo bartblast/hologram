@@ -594,6 +594,21 @@ defmodule Hologram.Sync.SubscriptionTest do
       assert rebuild_old(key(with_title("a")), "titled", ["a"], ops) == {:refused, :stale}
     end
 
+    test "refuses as stale a query comparing an enum one of whose values goes out as an older one" do
+      ops = [
+        %{
+          op: :add_enum_value,
+          entity: Order,
+          attribute: :status,
+          value: :sent,
+          opts: [old_clients_get: :paid]
+        }
+      ]
+
+      assert rebuild_old(key(with_status(:paid)), "with_status", [:paid], ops) ==
+               {:refused, :stale}
+    end
+
     test "refuses as stale a query the field's function no longer returns" do
       key = old_key(filter: [{:name, :==, "a"}], take: 10)
 

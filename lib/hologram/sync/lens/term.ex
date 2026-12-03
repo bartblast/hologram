@@ -30,16 +30,24 @@ defmodule Hologram.Sync.Lens.Term do
   System attributes, derived fields and inverses keep their names, since no migration renames them.
   An inverse of a relationship new since is new too, and so is a derived field or an inverse under a
   name the tab has for something renamed since. What a derived field is computed from isn't looked
-  into: the tab computes it by its own code. It can pass on a value of any enum it reads though, so
-  comparing one with a value that some enum has under another name for the tab, has had added since,
-  or has renamed to another, is refused too. So is comparing two enum fields when they don't share
-  the tab's name of each value, or when one of them is derived and some enum has had a value of theirs
-  renamed or added.
+  into, but for fields the tab has other values of (see below): the tab computes it by its own code.
+  It can pass on a value of any enum it reads though, so comparing one with a value that some enum has
+  under another name for the tab, has had added since, or has renamed to another, is refused too. So is
+  comparing two enum fields when they don't share the tab's name of each value, or when one of them is
+  derived and some enum has had a value of theirs renamed or added.
 
   An enum attribute is ordered by its declared values, so a query sorted by one, or comparing one with
   `<`, `<=`, `>` or `>=`, is refused once its values have been reordered: a page would be cut in
   another order than the tab's. A value added among them moves none the tab has, so it's no reason to
   refuse.
+
+  Once a value added since goes out as an older one, the tab takes rows for equal that the current
+  values tell apart. So a query sorted by such an enum attribute, or comparing it with a value or with
+  another field, is refused, whichever value it names. One testing it for nil isn't. A query naming a
+  derived field computed from such an attribute is refused too, whatever the field does with it: the
+  tab computes it from the older value. The same goes for a derived field computed from a field the
+  tab has another value for (see `Hologram.Sync.Lens.replaced_fields/1`). In both cases that's also
+  through a related row, or a derived field it reads or includes.
 
   A role grant's entity type and role are values the model supplies. A role takes its old name only
   when every entity type and global role declaring it has it under that name for the tab, and nothing
@@ -91,6 +99,20 @@ defmodule Hologram.Sync.Lens.Term do
     if Lens.old_name?(lens, entity_type, name), do: throw(:new_since), else: name
   end
 
+  # A derived field, which the tab computes from the values it has. It gets others than the current
+  # ones where a value goes out as an older one, and where a member is given to it.
+  defp derived_name(lens, entity_type, name) do
+    other_fields = Lens.shared_enums(lens) ++ Lens.replaced_fields(lens)
+
+    if other_fields != [] do
+      reads = Derived.stored_reads(entity_type, name)
+
+      if Enum.any?(reads, &(&1 in other_fields)), do: throw(:new_since)
+    end
+
+    code_name(lens, entity_type, name)
+  end
+
   # The values of a role grant's enums are in the order of their labels, so a rename can move one,
   # and the tab then means another order. Any other enum is in the order it's declared in, which only
   # a reorder changes among the values the tab has.
@@ -105,7 +127,9 @@ defmodule Hologram.Sync.Lens.Term do
   end
 
   defp ensure_same_order(lens, {entity_type, name}) do
-    if Lens.reordered?(lens, entity_type, name), do: throw(:new_since)
+    if Lens.reordered?(lens, entity_type, name) or
+         Lens.shared_enum_names?(lens, entity_type, name),
+       do: throw(:new_since)
   end
 
   # Two enum fields compare by the names of their values, so the tab means the same comparison only
@@ -179,20 +203,23 @@ defmodule Hologram.Sync.Lens.Term do
 
   defp old_clauses(lens, clauses, scope), do: Enum.map(clauses, &old_clause(lens, &1, scope))
 
-  # What the tab calls a value of an enum attribute, or the new-since marker.
+  # What the tab calls a value of an enum attribute, or the new-since marker. Where several values can
+  # have one name, the tab means other rows by it than any one of them.
   defp old_enum_value(lens, RoleGrant, :entity_type, value), do: Lens.old_type(lens, value)
 
   defp old_enum_value(lens, RoleGrant, :role, value), do: old_grant_role(lens, value)
 
   defp old_enum_value(lens, entity_type, name, value) do
-    Lens.old_enum_value(lens, entity_type, name, value)
+    if Lens.shared_enum_names?(lens, entity_type, name),
+      do: throw(:new_since),
+      else: Lens.old_enum_value(lens, entity_type, name, value)
   end
 
   # An attribute, a to-one's reference field or a derived field holding a value.
   defp old_field(lens, entity_type, name) do
     cond do
       Derived.declared?(entity_type, name) ->
-        code_name(lens, entity_type, name)
+        derived_name(lens, entity_type, name)
 
       relationship_name = referenced(entity_type, name) ->
         known(Lens.old_reference(lens, entity_type, relationship_name))
@@ -232,7 +259,7 @@ defmodule Hologram.Sync.Lens.Term do
         code_name(lens, entity_type, name)
 
       Derived.declared?(entity_type, name) ->
-        code_name(lens, entity_type, name)
+        derived_name(lens, entity_type, name)
 
       true ->
         known(Lens.old_relationship(lens, entity_type, name))

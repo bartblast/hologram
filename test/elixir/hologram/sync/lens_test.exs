@@ -24,7 +24,7 @@ defmodule Hologram.Sync.LensTest do
   @trip MyApp.Trip
   @journey MyApp.Journey
   @stop MyApp.Stop
-  @stop_id "02y1zRviSAYGVwSyzxs4pv"
+  @id_1 "02y1zRviSAYGVwSyzxs4pv"
   @admin MyApp.Roles.Admin
   @staff MyApp.Roles.Staff
 
@@ -660,7 +660,7 @@ defmodule Hologram.Sync.LensTest do
 
       assert %{owner: owner} = lens.types[@trip].given
       assert %{kind: :relationship, required?: true, type: @stop} = owner
-      assert StandIn.value(owner.stand_in, %{guide_id: @stop_id}) == {:ok, @stop_id}
+      assert StandIn.value(owner.stand_in, %{guide_id: @id_1}) == {:ok, @id_1}
       assert StandIn.fields(owner.stand_in) == [:guide_id]
       assert old_relationship(lens, @trip, :guide) == new_since()
     end
@@ -1104,8 +1104,8 @@ defmodule Hologram.Sync.LensTest do
       assert given_value(lens, :title, %{title: nil}) == {:ok, "none"}
       assert given_value(lens, :title, %{title: "Rome"}) == {:ok, "Rome"}
 
-      assert given_value(lens, :owner, %{creator_id: @stop_id, owner_id: nil}) ==
-               {:ok, @stop_id}
+      assert given_value(lens, :owner, %{creator_id: @id_1, owner_id: nil}) ==
+               {:ok, @id_1}
 
       assert old_attribute(lens, @trip, :title) == new_since()
       assert old_relationship(lens, @trip, :owner) == new_since()
@@ -1201,7 +1201,9 @@ defmodule Hologram.Sync.LensTest do
   # ones they come from as new since, without the ops `build/2` would make it from.
   defp giving!(given, new_members, ops \\ []) do
     lens = lens!(ops)
-    entry = Map.get(lens.types, Module39, %{enums: %{}, old: Module39, required: [], roles: %{}})
+
+    untouched = %{enums: %{}, merged: %{}, old: Module39, required: [], reshaped: [], roles: %{}}
+    entry = Map.get(lens.types, Module39, untouched)
 
     giving_entry =
       Map.merge(entry, %{
@@ -1318,6 +1320,179 @@ defmodule Hologram.Sync.LensTest do
 
   defp label(module), do: Codec.encode_enum_value(module)
 
+  describe "build/2 - enum values old clients get as an older one" do
+    # Adds the given value to the trip's `status`, which old clients get as the given older one.
+    defp add_value_as(value, older) do
+      trip_op(:add_enum_value, attribute: :status, opts: [old_clients_get: older], value: value)
+    end
+
+    defp delete_value(value), do: trip_op(:delete_enum_value, attribute: :status, value: value)
+
+    defp rename_value(from, to) do
+      trip_op(:rename_enum_value, attribute: :status, from: from, to: to)
+    end
+
+    test "the value goes out as the older one" do
+      lens = lens!([add_value_as(:paused, :open)])
+
+      assert old_enum_value(lens, @trip, :status, :paused) == :open
+      assert old_enum_value(lens, @trip, :status, :open) == :open
+      assert shared_enum_names?(lens, @trip, :status)
+    end
+
+    test "one added later as it goes out the same way" do
+      lens = lens!([add_value_as(:paused, :open), add_value_as(:blocked, :paused)])
+
+      assert old_enum_value(lens, @trip, :status, :blocked) == :open
+      assert current_enum_value(lens, @trip, :status, :open) == :open
+    end
+
+    test "the value goes out under the tab's name of an older one renamed before or after" do
+      before = lens!([rename_value(:open, :active), add_value_as(:paused, :active)])
+      later = lens!([add_value_as(:paused, :open), rename_value(:open, :active)])
+
+      for lens <- [before, later] do
+        assert old_enum_value(lens, @trip, :status, :active) == :open
+        assert old_enum_value(lens, @trip, :status, :paused) == :open
+        assert current_enum_value(lens, @trip, :status, :open) == :active
+      end
+
+      assert before == later
+    end
+
+    test "the value stays one that goes out as the older one once renamed itself" do
+      lens = lens!([add_value_as(:paused, :open), rename_value(:paused, :halted)])
+
+      assert old_enum_value(lens, @trip, :status, :halted) == :open
+      assert old_enum_value(lens, @trip, :status, :paused) == :paused
+      assert current_enum_value(lens, @trip, :status, :open) == :open
+      assert shared_enum_names?(lens, @trip, :status)
+    end
+
+    test "the value is new when the older one is" do
+      add_value = trip_op(:add_enum_value, attribute: :status, opts: [], value: :stuck)
+      lens = lens!([add_value, add_value_as(:blocked, :stuck)])
+
+      assert old_enum_value(lens, @trip, :status, :blocked) == new_since()
+      refute shared_enum_names?(lens, @trip, :status)
+    end
+
+    test "the value takes the older one's place once that one is deleted" do
+      lens =
+        lens!([
+          add_value_as(:paused, :open),
+          rename_value(:open, :active),
+          delete_value(:active)
+        ])
+
+      assert old_enum_value(lens, @trip, :status, :paused) == :open
+      assert current_enum_value(lens, @trip, :status, :open) == :paused
+      refute shared_enum_names?(lens, @trip, :status)
+
+      # It needn't stand where the older one did.
+      assert reordered?(lens, @trip, :status)
+    end
+
+    test "the first of several values takes the older one's place, and the others go out as it" do
+      for {first, second} <- [paused: :blocked, blocked: :paused],
+          older <- [:open, first] do
+        ops = [add_value_as(first, :open), add_value_as(second, older), delete_value(:open)]
+        lens = lens!(ops)
+
+        assert old_enum_value(lens, @trip, :status, first) == :open
+        assert old_enum_value(lens, @trip, :status, second) == :open
+        assert current_enum_value(lens, @trip, :status, :open) == first
+        assert shared_enum_names?(lens, @trip, :status)
+      end
+    end
+
+    test "a value added under the older one's earlier name goes out as it" do
+      lens = lens!([rename_value(:open, :active), add_value_as(:open, :active)])
+
+      assert old_enum_value(lens, @trip, :status, :active) == :open
+      assert old_enum_value(lens, @trip, :status, :open) == :open
+      assert current_enum_value(lens, @trip, :status, :open) == :active
+      assert current_names(lens) == %{open: [:active]}
+    end
+
+    test "a deleted value leaves the older one as it was" do
+      lens = lens!([add_value_as(:paused, :open), delete_value(:paused)])
+
+      assert old_enum_value(lens, @trip, :status, :open) == :open
+      assert old_enum_value(lens, @trip, :status, :paused) == :paused
+      refute reordered?(lens, @trip, :status)
+      refute shared_enum_names?(lens, @trip, :status)
+    end
+
+    test "the values follow a rename of their attribute and of its entity type" do
+      lens =
+        lens!([
+          add_value_as(:paused, :open),
+          rename(:status, :state),
+          %{op: :rename_entity, from: @trip, to: @journey}
+        ])
+
+      assert old_enum_value(lens, @journey, :state, :paused) == :open
+      assert shared_enum_names?(lens, @journey, :state)
+      refute shared_enum_names?(lens, @journey, :status)
+      refute shared_enum_names?(lens, @trip, :state)
+    end
+
+    test "an enum given with another value in place of nil gets the older value" do
+      model = trip_model([{:status, :enum, optional: false, values: [:open, :closed]}])
+
+      ops = [
+        modify(:status, old_clients_get: :closed, optional: true),
+        add_value_as(:paused, :open)
+      ]
+
+      lens = lens!(ops, model)
+
+      assert given_value(lens, :status, %{status: :paused}) == {:ok, :open}
+      assert given_value(lens, :status, %{status: nil}) == {:ok, :closed}
+
+      for value <- [:open, :paused], do: assert(changed_enum_value?(lens, value))
+    end
+
+    test "an enum turned into another type has none of its values" do
+      model = trip_model([{:status, :enum, values: [:open, :closed]}])
+      retype = modify(:status, old_clients_get: :closed, type: :string)
+
+      refute [add_value_as(:paused, :open), retype]
+             |> lens!(model)
+             |> shared_enum_names?(@trip, :status)
+    end
+
+    test "an attribute added under a deleted one's name has none of its values" do
+      model = trip_model([{:status, :enum, values: [:open, :closed]}])
+
+      ops = [
+        add_value_as(:paused, :open),
+        delete(:status, :closed),
+        add(:status, :enum, values: [:paused, :open])
+      ]
+
+      refute ops
+             |> lens!(model)
+             |> shared_enum_names?(@trip, :status)
+    end
+
+    test "an attribute given from the enum gets the older value" do
+      model = trip_model([{:status, :enum, values: [:open, :closed]}])
+
+      ops = [
+        add_value_as(:paused, :open),
+        add(:state, :enum, backfill: name(:status), values: [:open, :closed, :paused]),
+        delete(:status, name(:state))
+      ]
+
+      lens = lens!(ops, model)
+
+      assert given_value(lens, :status, %{state: :paused}) == {:ok, :open}
+      assert given_value(lens, :status, %{state: :closed}) == {:ok, :closed}
+    end
+  end
+
   describe "changed_enum_value?/2" do
     test "tells a value renamed to, renamed from or added since, whatever attribute has it" do
       lens =
@@ -1368,6 +1543,14 @@ defmodule Hologram.Sync.LensTest do
       assert changed_enum_value?(lens, :closed)
       assert changed_enum_value?(lens, :done)
       refute changed_enum_value?(lens, :open)
+    end
+
+    test "tells a value that goes out as an older one, and that one" do
+      lens = lens!([add_value_as(:paused, :open)])
+
+      assert changed_enum_value?(lens, :open)
+      assert changed_enum_value?(lens, :paused)
+      refute changed_enum_value?(lens, :closed)
     end
 
     test "tells no value renamed and back" do
@@ -1448,6 +1631,13 @@ defmodule Hologram.Sync.LensTest do
         ])
 
       assert current_names(lens) == %{}
+    end
+
+    test "names the older value alone when one added since goes out as it" do
+      lens = lens!([add_value_as(:paused, :open), rename_value(:open, :active)])
+
+      assert current_names(lens) == %{open: [:active]}
+      assert current_names(lens!([add_value_as(:paused, :open)])) == %{}
     end
   end
 
@@ -1856,6 +2046,38 @@ defmodule Hologram.Sync.LensTest do
       patch = %{put | op: :patch_entity}
 
       assert deltas(lens, [put, patch]) == []
+    end
+
+    test "a row holding an enum value old clients get as an older one goes out with that one" do
+      lens =
+        resolved!([
+          %{
+            op: :rename_enum_value,
+            entity: Module39,
+            attribute: :kind,
+            from: :visitor,
+            to: :guest
+          },
+          %{
+            op: :add_enum_value,
+            entity: Module39,
+            attribute: :kind,
+            value: :staff,
+            opts: [old_clients_get: :guest]
+          }
+        ])
+
+      put = %{
+        data: %{id: @id_1, kind: "staff"},
+        id: @id_1,
+        op: :put_entity,
+        type: label(Module39)
+      }
+
+      patch = %{put | op: :patch_entity}
+      data = %{id: @id_1, kind: "visitor"}
+
+      assert deltas(lens, [put, patch]) == [%{put | data: data}, %{patch | data: data}]
     end
 
     test "a patch of only what is new since is dropped, unless it carries verdicts" do
@@ -2275,6 +2497,22 @@ defmodule Hologram.Sync.LensTest do
       assert servable?(lens, %Module34{})
     end
 
+    test "a row holding an enum value old clients get as an older one is servable" do
+      op = %{
+        op: :add_enum_value,
+        entity: Module39,
+        attribute: :kind,
+        value: :staff,
+        opts: [old_clients_get: :guest]
+      }
+
+      lens = lens!([op])
+
+      assert servable?(lens, %Module39{kind: :staff})
+      refute withholds?(lens, Module39)
+      assert new_enum_values(lens, Module39) == %{}
+    end
+
     test "a row holding an enum value named new that the tab has is servable" do
       lens =
         lens!([
@@ -2548,6 +2786,122 @@ defmodule Hologram.Sync.LensTest do
     end
   end
 
+  describe "replaced_fields/1" do
+    test "tells the fields new since that a member given to the tab is computed from" do
+      given = %{
+        level: given_attribute({:cast, :string, :integer, {:field, :score}}, :integer),
+        rank: given_attribute({:constant, 1}, :integer),
+        stars: given_attribute({:field, :score}, :string)
+      }
+
+      lens = giving!(given, attributes: [:rating, :score])
+
+      assert replaced_fields(lens) == [{Module39, :score}]
+    end
+
+    test "tells the reference field of a to-one" do
+      given = %{owner: given_relationship({:reference, :author_id}, Module39)}
+      lens = giving!(given, relationships: [:author])
+
+      assert replaced_fields(lens) == [{Module39, :author_id}]
+    end
+
+    test "tells the field of a member given as it was, whatever that's computed from" do
+      model = trip_model([{:position, :integer, []}, {:rank, :integer, []}])
+
+      for value <- [0, name(:position)] do
+        lens = lens!([modify(:rank, old_clients_get: value, type: :string)], model)
+
+        assert replaced_fields(lens) == [{@trip, :rank}]
+      end
+    end
+
+    test "follows the field through renames, and forgets it once it's deleted" do
+      model = trip_model([{:rank, :integer, []}], [{:owner, @stop, []}])
+
+      ops = [
+        modify(:rank, old_clients_get: 0, type: :string),
+        modify_relationship(:owner, old_clients_get: @id_1, optional: true),
+        rename(:rank, :level),
+        trip_op(:rename_relationship, from: :owner, to: :stop),
+        %{op: :rename_entity, from: @trip, to: @journey}
+      ]
+
+      replaced =
+        ops
+        |> lens!(model)
+        |> replaced_fields()
+
+      assert Enum.sort(replaced) == [{@journey, :level}, {@journey, :stop_id}]
+
+      # Another attribute and to-one take the names.
+      again = [
+        modify(:rank, old_clients_get: 0, type: :string),
+        modify_relationship(:owner, old_clients_get: @id_1, optional: true),
+        delete(:rank, 0),
+        delete_relationship(:owner, @id_1),
+        add(:rank, :integer),
+        trip_op(:add_relationship, name: :owner, opts: [], type: @stop)
+      ]
+
+      assert again
+             |> lens!(model)
+             |> replaced_fields() == []
+    end
+
+    test "leaves out a field the tab is sent too" do
+      given = %{level: given_attribute({:field, :score}, :integer)}
+
+      assert replaced_fields(giving!(given, attributes: [:rating])) == []
+      assert replaced_fields(lens!([])) == []
+    end
+  end
+
+  describe "shared_enums/1" do
+    test "tells the enums with a value that goes out as an older one" do
+      add_value = trip_op(:add_enum_value, attribute: :kind, opts: [], value: :bus)
+      add_paused = add_value_as(:paused, :open)
+
+      shared = lens!([add_value, add_paused])
+      assert shared_enums(shared) == [{@trip, :status}]
+
+      deleted = lens!([add_value, add_paused, delete_value(:paused)])
+      assert shared_enums(deleted) == []
+    end
+  end
+
+  describe "stand_in/3" do
+    test "tells the one of a member given to the tab" do
+      stand_in = {:field, :score}
+      lens = giving!(%{level: given_attribute(stand_in, :integer)}, attributes: [:score])
+
+      assert stand_in(lens, Module39, :level) == stand_in
+    end
+
+    test "tells the current attribute the tab has under another name, or the same one" do
+      lens = lens!([rename(:title, :name)])
+
+      assert stand_in(lens, @trip, :title) == {:field, :name}
+      assert stand_in(lens, @trip, :notes) == {:field, :notes}
+      assert stand_in(lens, @stop, :title) == {:field, :title}
+    end
+
+    test "tells the labels of an enum's changed values" do
+      add_value = trip_op(:add_enum_value, attribute: :status, opts: [], value: :stuck)
+
+      lens =
+        lens!([
+          add_value,
+          add_value_as(:paused, :open),
+          rename_value(:closed, :done),
+          rename(:status, :state)
+        ])
+
+      assert stand_in(lens, @trip, :status) ==
+               {:labels, %{done: :closed, paused: :open, stuck: new_since()}, {:field, :state}}
+    end
+  end
+
   describe "for_hash/3" do
     # Three files: the first creates Module39 with `points`, the second renames it to `score`, the
     # third renames it back, so the first and the third record one hash.
@@ -2682,6 +3036,45 @@ defmodule Hologram.Sync.LensTest do
 
       assert {:ok, reordered_lens} = for_hash("h2", history(recorded, migrations), @entity_types)
       assert reordered?(reordered_lens, Module39, :status)
+    end
+
+    # The second file adds a value old clients get as an older one and the third deletes it, so the
+    # first and the third record one hash.
+    test "serves a hash whose points differ only in a value added and deleted after the first" do
+      add_value = %{
+        op: :add_enum_value,
+        attribute: :kind,
+        entity: Module39,
+        opts: [old_clients_get: :guest],
+        value: :staff
+      }
+
+      delete_value = %{op: :delete_enum_value, attribute: :kind, entity: Module39, value: :staff}
+
+      kind = %{
+        op: :add_attribute,
+        entity: Module39,
+        name: :kind,
+        opts: [values: [:guest]],
+        type: :enum
+      }
+
+      migrations = [
+        %{ops: [%{op: :create_entity, entity: Module39}, kind], version: "20260101000000"},
+        %{ops: [add_value], version: "20260102000000"},
+        %{ops: [delete_value], version: "20260103000000"},
+        %{ops: [add_value], version: "20260104000000"}
+      ]
+
+      recorded = %{
+        "20260101000000" => "h1",
+        "20260102000000" => "h2",
+        "20260103000000" => "h1",
+        "20260104000000" => "h2"
+      }
+
+      assert {:ok, lens} = for_hash("h1", history(recorded, migrations), @entity_types)
+      assert old_enum_value(lens, Module39, :kind, :staff) == :guest
     end
 
     # The attribute the second file deletes, the third adds again: the first and the third record

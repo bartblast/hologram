@@ -596,6 +596,10 @@ defmodule Hologram.Entity.DerivedTest do
       relationship :board, ReadBoard, optional: true
       relationship :tags, [Hologram.Entity.DerivedTest.ReadTag]
 
+      derived :shown_name, :string, fn board, rank, title ->
+        if rank > 1, do: title, else: board.name
+      end
+
       derived :tag_count, :integer, fn tags -> count(tags) end
 
       derived :title_tag, :string, fn title -> title <> "!" end
@@ -682,6 +686,173 @@ defmodule Hologram.Entity.DerivedTest do
     test "keeps the names read outside any quantifier" do
       assert set_reads(ReadBoard, [{:min_rank, :==, 1}, {:label_count, :>, 1}]) ==
                {[{[], :min_rank}, {[], :label_count}], []}
+    end
+  end
+
+  describe "stored_reads/2" do
+    alias Hologram.Entity.DerivedTest.ReadBoard
+    alias Hologram.Entity.DerivedTest.ReadCard
+    alias Hologram.Entity.DerivedTest.ReadTag
+
+    defmodule IncludeBoard do
+      use Hologram.Entity
+
+      relationship :cards, [Hologram.Entity.DerivedTest.IncludeCard], inverse: board
+
+      derived :kind, :string, fn id -> if id == nil, do: "none", else: "board" end
+
+      derived :few_titled_cards, [Hologram.Entity.DerivedTest.IncludeCard], fn titled_cards ->
+        take(titled_cards, 2)
+      end
+
+      derived :nested_cards, [Hologram.Entity.DerivedTest.IncludeCard], fn cards ->
+        include(cards, links.title_tag)
+      end
+
+      derived :picked_cards, [Hologram.Entity.DerivedTest.IncludeCard], fn cards, id ->
+        if id == nil, do: cards, else: include(cards, title_tag)
+      end
+
+      derived :plain_cards, [Hologram.Entity.DerivedTest.IncludeCard], fn cards ->
+        include(cards, links)
+      end
+
+      derived :titled_cards, [Hologram.Entity.DerivedTest.IncludeCard], fn cards ->
+        include(cards, title_tag)
+      end
+
+      derived :titled_count, :integer, fn titled_cards -> count(titled_cards) end
+    end
+
+    defmodule IncludeCard do
+      use Hologram.Entity
+
+      attribute :title, :string
+
+      relationship :board, IncludeBoard
+      relationship :links, [Hologram.Entity.DerivedTest.IncludeCard]
+      relationship :owners, [IncludeBoard]
+
+      derived :board_kind, :string, fn board -> board.kind end
+
+      derived :boards, [IncludeBoard], fn owners -> include(owners, titled_cards) end
+
+      derived :linked_cards, [Hologram.Entity.DerivedTest.IncludeCard], fn links ->
+        include(links, board)
+      end
+
+      derived :title_tag, :string, fn title -> title <> "!" end
+    end
+
+    setup do
+      put_derived_definitions([IncludeBoard, IncludeCard, ReadBoard, ReadCard])
+    end
+
+    test "returns the attribute a value is computed from" do
+      assert stored_reads(ReadCard, :title_tag) == [{ReadCard, :title}]
+    end
+
+    test "returns what a derived set is filtered and sorted by, on the rows it's on" do
+      reads = stored_reads(ReadBoard, :named_cards)
+
+      assert Enum.sort(reads) == [
+               {ReadBoard, :name},
+               {ReadCard, :board_id},
+               {ReadCard, :id},
+               {ReadTag, :name}
+             ]
+    end
+
+    test "returns what the derived fields it reads are computed from, not those fields" do
+      reads = stored_reads(ReadBoard, :low_top_cards)
+
+      assert Enum.sort(reads) == [{ReadCard, :board_id}, {ReadCard, :id}, {ReadCard, :rank}]
+    end
+
+    test "returns what picks one of two values, and both, a related row's one among them" do
+      reads = stored_reads(ReadCard, :shown_name)
+
+      assert Enum.sort(reads) == [
+               {ReadBoard, :name},
+               {ReadCard, :board_id},
+               {ReadCard, :rank},
+               {ReadCard, :title}
+             ]
+    end
+
+    test "returns what an included derived field is computed from" do
+      reads = stored_reads(IncludeBoard, :titled_cards)
+
+      assert Enum.sort(reads) == [
+               {IncludeCard, :board_id},
+               {IncludeCard, :id},
+               {IncludeCard, :title}
+             ]
+    end
+
+    test "returns what is included under another include, and in a branch of an if" do
+      for name <- [:nested_cards, :picked_cards] do
+        assert {IncludeCard, :title} in stored_reads(IncludeBoard, name)
+      end
+
+      refute {IncludeCard, :title} in stored_reads(IncludeBoard, :plain_cards)
+    end
+
+    test "returns what the derived fields it includes include, not what those it reads do" do
+      assert {IncludeCard, :title} in stored_reads(IncludeCard, :boards)
+
+      for name <- [:few_titled_cards, :titled_count] do
+        refute {IncludeCard, :title} in stored_reads(IncludeBoard, name)
+      end
+    end
+
+    test "returns the reference field followed to a related row's derived field" do
+      reads = stored_reads(IncludeCard, :board_kind)
+
+      assert Enum.sort(reads) == [{IncludeBoard, :id}, {IncludeCard, :board_id}]
+    end
+
+    test "returns the reference field an included relationship is read from" do
+      reads = stored_reads(IncludeCard, :linked_cards)
+
+      assert Enum.sort(reads) == [{IncludeCard, :board_id}, {IncludeCard, :id}]
+    end
+
+    # A build refuses them, so only their definitions are put.
+    test "ends at derived fields including each other" do
+      defmodule CircleCard do
+        use Hologram.Entity
+
+        attribute :title, :string
+
+        relationship :boards, [Hologram.Entity.DerivedTest.CircleBoard]
+
+        derived :full_boards, [Hologram.Entity.DerivedTest.CircleBoard], fn boards ->
+          include(boards, full_cards)
+        end
+      end
+
+      defmodule CircleBoard do
+        use Hologram.Entity
+
+        relationship :cards, [CircleCard]
+
+        derived :full_cards, [CircleCard], fn cards ->
+          cards
+          |> filter(title != nil)
+          |> include(full_boards)
+        end
+      end
+
+      put_derived_definitions([CircleBoard, CircleCard])
+
+      reads = stored_reads(CircleBoard, :full_cards)
+
+      assert Enum.sort(reads) == [{CircleBoard, :id}, {CircleCard, :id}, {CircleCard, :title}]
+    end
+
+    test "returns no field for a count of a whole to-many" do
+      assert stored_reads(ReadBoard, :label_count) == []
     end
   end
 end

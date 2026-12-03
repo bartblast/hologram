@@ -5844,6 +5844,33 @@ defmodule Hologram.Sync.SessionTest do
       assert id == guest.id
     end
 
+    test "patches a row a batch gives a value the tab gets as an older one" do
+      member = create_member(:guest)
+
+      op = %{
+        op: :add_enum_value,
+        entity: Module39,
+        attribute: :kind,
+        value: :staff,
+        opts: [old_clients_get: :guest]
+      }
+
+      {:ok, built} = Lens.build(Model.empty(), [op])
+      lens = %{Lens.resolve(built, [Module39, RoleGrant]) | model_hash: Model.hash()}
+
+      start_session!(lens: lens, synced_types: [Module39])
+      await_fill()
+
+      DB.update!(Module39, member.id, kind: :staff)
+      route([live_effect(:patch_entity, Module39, member.id, %{"kind" => "staff"})])
+
+      assert_receive {:sync_deltas, _cursor, [%{data: data, id: id, op: :patch_entity}], nil,
+                      _final_seq}
+
+      assert id == member.id
+      assert data.kind == "guest"
+    end
+
     test "drops a row a batch gives a value the tab's model lacks, and hands it over whole once it loses it" do
       member = create_member(:guest)
 
@@ -6238,17 +6265,25 @@ defmodule Hologram.Sync.SessionTest do
     end
 
     # The tab's model: the orders were purchases, their `title` was `name`, and their `status` gained
-    # `:sent` since.
+    # `:sent` since, added with the given `sent_opts:`.
     #
     # Given `given:`, the orders' members the tab gets computed values for, with `parent` new since.
     defp start_old_session!(opts \\ []) do
-      {given, opts} = Keyword.pop(opts, :given, %{})
+      {lens_opts, session_opts} = Keyword.split(opts, [:given, :sent_opts])
+      given = Keyword.get(lens_opts, :given, %{})
+      sent_opts = Keyword.get(lens_opts, :sent_opts, [])
       new_members = if given == %{}, do: %{}, else: %{parent: Lens.new_since()}
 
       ops = [
         %{op: :rename_entity, from: @purchase, to: LazyOrder},
         %{op: :rename_attribute, entity: LazyOrder, from: :name, to: :title},
-        %{op: :add_enum_value, entity: LazyOrder, attribute: :status, value: :sent, opts: []}
+        %{
+          op: :add_enum_value,
+          entity: LazyOrder,
+          attribute: :status,
+          value: :sent,
+          opts: sent_opts
+        }
       ]
 
       {:ok, built} = Lens.build(Model.empty(), ops)
@@ -6258,7 +6293,7 @@ defmodule Hologram.Sync.SessionTest do
 
       resolved = %{Lens.resolve(lens, [LazyOrder]) | model_hash: Model.hash()}
 
-      opts
+      session_opts
       |> Keyword.merge(lens: resolved, synced_types: [LazyOrder])
       |> start_lazy_session!()
     end
@@ -6376,6 +6411,41 @@ defmodule Hologram.Sync.SessionTest do
       assert {^key, ids, _deltas} = await_ready()
       assert ids == [first.id, third.id]
       assert held_orders(session) == Enum.sort(ids)
+    end
+
+    test "fills a page with the rows holding a value the tab gets as an older one" do
+      first = create_order("a", :draft)
+      second = create_order("b", :sent)
+      create_order("c", :paid)
+      session = start_old_session!(sent_opts: [old_clients_get: :paid])
+      key = page_key()
+
+      ask_old(session, key, "page")
+
+      assert {^key, ids, deltas} = await_ready()
+      assert ids == [first.id, second.id]
+
+      assert Map.new(deltas, &{&1.id, &1.data.status}) == %{
+               first.id => "draft",
+               second.id => "paid"
+             }
+    end
+
+    test "counts the rows holding a value the tab gets as an older one, after a batch too" do
+      order = create_order("a", :paid)
+      create_order("b", :sent)
+      session = start_old_session!(sent_opts: [old_clients_get: :paid])
+      key = old_key(cardinality: :count, sort: [])
+
+      ask_old(session, key, "count")
+      assert_receive {:sync_query, {:count, ^key, 2, nil}}, 1_000
+
+      # The count stands, so it isn't sent again before the order created next.
+      route_status(order, :sent)
+      added = create_order("c", :sent)
+      route([live_effect(:put_entity, LazyOrder, added.id, %{"title" => "c"})])
+      assert_receive {:sync_query, {:count, ^key, count, nil}}, 1_000
+      assert count == 3
     end
 
     test "gives the place of a row that takes a value new since to the next one" do
