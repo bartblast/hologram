@@ -489,8 +489,8 @@ defmodule HologramSyncTests.Consistency.Client do
 
   # An op the browser doesn't know throws there, so it's a failure here.
   defp apply_group(state, op, type, _items, _origin)
-       when op not in ~w(add_relationship del_entity del_relationship keep_hashed patch_entity
-                         put_entity unsync_entity unsync_hashed) do
+       when op not in ~w(keep_hashed patch_entity put_entity put_relationship unsync_entity
+                         unsync_hashed unsync_relationship) do
     event(state, :failure, %{failure: "unknown op", op: op, type: type})
   end
 
@@ -513,7 +513,7 @@ defmodule HologramSyncTests.Consistency.Client do
 
   # A pair names a row the user may read too, so it's recorded beside the rows - under the row it's
   # filed under, carrying no fields.
-  defp apply_one(state, "add_relationship", type, item, origin) do
+  defp apply_one(state, "put_relationship", type, item, origin) do
     pair = %{"id" => item["id"], item["relationship"] => [item["target_id"]]}
 
     state
@@ -521,7 +521,7 @@ defmodule HologramSyncTests.Consistency.Client do
     |> record(type, pair, origin, true, true)
   end
 
-  defp apply_one(state, "del_relationship", type, item, _origin) do
+  defp apply_one(state, "unsync_relationship", type, item, _origin) do
     update_fact(
       state,
       {type, item["relationship"]},
@@ -531,7 +531,7 @@ defmodule HologramSyncTests.Consistency.Client do
   end
 
   # A row leaving takes the pairs naming it too - `Deltas.apply`.
-  defp apply_one(state, op, type, id, _origin) when op in ["del_entity", "unsync_entity"] do
+  defp apply_one(state, "unsync_entity", type, id, _origin) do
     state
     |> delete_row(type, id)
     |> delete_facts_naming(type, [id])
