@@ -490,7 +490,8 @@ defmodule Hologram.Sync.LensTest do
       fill = modify_relationship(:stop, backfill: create, optional: false)
       model = trip_model([{:street, :string, []}])
 
-      assert build(model, [add, fill]) == build(model, [add])
+      assert {:ok, %Lens{}} = added = build(model, [add])
+      assert build(model, [add, fill]) == added
 
       since = [
         %{op: :create_entity, entity: @journey},
@@ -499,7 +500,8 @@ defmodule Hologram.Sync.LensTest do
 
       filled = [%{fill | entity: @journey}]
 
-      assert build(model, since ++ filled) == build(model, since)
+      assert {:ok, %Lens{}} = created = build(model, since)
+      assert build(model, since ++ filled) == created
     end
 
     test "a create backfill filling a relationship turned optional before changes nothing" do
