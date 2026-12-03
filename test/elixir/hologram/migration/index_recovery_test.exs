@@ -1822,6 +1822,47 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       end)
     end
 
+    # The repeated rows get no label, but their links get the times their amounts were cleared at.
+    test "refuses a pending create backfill storing the times of skipped rows repeating a key in an " <>
+           "invalid index still checking writes",
+         %{chain: chain, model: model, scratch: scratch} do
+      {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
+
+      pending = labels_of_amounts("20260813091525")
+      pending_chain = Enum.concat(extra_chain, [pending])
+      post_model = Model.fold(extra_model, pending.ops)
+
+      route(scratch, fn ->
+        insert_cleared_repeats()
+
+        assert_error RuntimeError, @checking_slug_msg, fn ->
+          run(pending_chain, post_model, @context)
+        end
+
+        refute pending.version in applied_versions()
+      end)
+    end
+
+    test "boots on the first try when a later pending file drops an invalid index still checking " <>
+           "writes, past a create backfill storing the times of skipped rows",
+         %{chain: chain, model: model, scratch: scratch} do
+      {extra_chain, extra_model} = apply_extra_attributes(chain, model, scratch)
+
+      drop_unique = migration("20260813091526", @drop_unique_slug.ops)
+      pending = [labels_of_amounts("20260813091525"), drop_unique]
+      post_model = Enum.reduce(pending, extra_model, &Model.fold(&2, &1.ops))
+
+      route(scratch, fn ->
+        insert_cleared_repeats()
+
+        assert run(Enum.concat(extra_chain, pending), post_model, @context) == :ok
+
+        assert index_validity(@slug_index) == :absent
+        assert count_rows(~s|"my_app_label"|) == 0
+        assert count_rows(~s|"my_app_task" WHERE "$revisions" ->> 'label_id' = '1'|) == 2
+      end)
+    end
+
     # One of the rows repeating the key takes a label, the other one doesn't.
     test "refuses a pending create backfill writing one of the repeated rows of an invalid index " <>
            "still checking writes",
@@ -2247,5 +2288,19 @@ defmodule Hologram.Migration.IndexRecoveryTest do
 
       assert index_validity(@slug_index) == true
     end)
+  end
+
+  # Two tasks repeating a slug, whose amounts were cleared at some time, under an index still checking
+  # writes. The rows after them fill their page, as in assert_refused_with_checking_index/4.
+  defp insert_cleared_repeats do
+    statement =
+      String.replace(@task_statement, "'{}'", ~s|jsonb_build_object('amount', 1)|)
+
+    {:ok, _result} = Connection.query(statement, ["taken"])
+    set_index_ready(@slug_index, false)
+    {:ok, _result} = Connection.query(statement, ["taken"])
+    set_index_ready(@slug_index, true)
+
+    Enum.each(1..300, &insert_task("filler-#{&1}"))
   end
 end

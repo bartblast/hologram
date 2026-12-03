@@ -80,23 +80,25 @@ defmodule Hologram.Migration.Value.RowCreate do
   database needs no temporary table. The caller holds the locks that keep other sessions from
   changing the source table, the target and what the op reads, until the transaction ends.
 
-  A `:before_write` function is called once the rows to make are known, before their keys are
-  checked and anything is written, with a query giving the ids of their source rows, and with a query
-  giving the rows and the parameters it binds.
+  A `:before_link` function is called before source rows are written, with a query giving their ids and
+  the parameters it binds: once for the rows no row is made for whose link gets a time, and once for the
+  ones pointed at the rows made. A `:before_insert` function is called once the rows to make are known,
+  before their keys are checked and they're written, with a query giving them and the parameters it
+  binds.
 
-  Raises before writing anything on a required field or to-one left nil, a value its unique index
+  Raises before making any row on a required field or to-one left nil, a value its unique index
   can't carry, an id no row of its target holds and a key that would repeat.
   """
   @spec run!(%{atom => any}, keyword) :: non_neg_integer
   def run!(op, opts \\ []) do
-    store_skipped_times!(op)
+    store_skipped_times!(op, opts[:before_link])
 
     if qualifying?(op) do
       keep_source_ids!(op)
 
       nil
       |> put_ids!(0)
-      |> make_rows!(op, opts[:before_write])
+      |> make_rows!(op, opts)
     else
       0
     end
@@ -214,7 +216,7 @@ defmodule Hologram.Migration.Value.RowCreate do
   #
   # The link of a to-one the op adds has no revision, since no client could have changed it yet. With the
   # migration's, an older change of a moved value would lose to the link leading to it. Where no row is
-  # made it can have one, see store_skipped_times!/1. One that was there before gets the migration's, or a
+  # made it can have one, see store_skipped_times!/2. One that was there before gets the migration's, or a
   # late change of it would leave the row made with nothing pointing at it. It can hold a revision already,
   # which a node whose clock ran ahead stored. GREATEST keeps that from going down.
   defp link_statement(%{link_kept: false} = op, _stamp, _written_at) do
@@ -304,11 +306,12 @@ defmodule Hologram.Migration.Value.RowCreate do
     table != nil
   end
 
-  defp make_rows!(count, op, before_write) do
+  defp make_rows!(count, op, opts) do
     rows = created_rows(op)
 
     check_values!(op)
-    if before_write, do: before_write.(~s|SELECT "source_id" FROM #{@created}|, rows)
+    if opts[:before_link], do: opts[:before_link].({~s|SELECT "source_id" FROM #{@created}|, []})
+    if opts[:before_insert], do: opts[:before_insert].(rows)
     Preflight.check_created_keys!(op, rows)
     write!(op)
 
@@ -495,22 +498,29 @@ defmodule Hologram.Migration.Value.RowCreate do
 
   # A value cleared before the migration makes no row, so its time would be gone with it, and an older
   # write of the value would then make the row after all. The link keeps the time instead. A source row
-  # keeps its updated_at and its serials, as under any fill.
+  # keeps its updated_at and its serials, as under any fill. One with no time to keep isn't written.
   # sobelow_skip ["SQL.Query"]
-  defp store_skipped_times!(%{link_kept: true, skipped_times: [_time | _times]} = op) do
+  defp store_skipped_times!(
+         %{link_kept: true, skipped_times: [_time | _times] = times} = op,
+         before_link
+       ) do
     {from_where, params} = unlinked(op, "")
-    revision = SQL.set_revision_sql(~s("$r0"), op.column, op.skipped_times)
+    timed = "COALESCE(#{Enum.join(times, ", ")}) IS NOT NULL"
+    source_ids = ~s|SELECT "$r0"."id" #{from_where} AND #{timed}|
+    revision = SQL.set_revision_sql(~s("$r0"), op.column, times)
+
+    if before_link, do: before_link.({source_ids, params})
 
     Connection.query!(
       ~s|UPDATE #{qualified(op.table)} AS "$r0" SET #{Mapper.quote_identifier(op.column)} = NULL| <>
-        ~s|#{revision} WHERE "$r0"."id" IN (SELECT "$r0"."id" #{from_where})|,
+        ~s|#{revision} WHERE "$r0"."id" IN (#{source_ids})|,
       params
     )
 
     :ok
   end
 
-  defp store_skipped_times!(_op), do: :ok
+  defp store_skipped_times!(_op, _before_link), do: :ok
 
   defp table_entry(mapping, table) do
     Enum.find(mapping, fn {_entity_type, entry} -> entry.table == table end)
