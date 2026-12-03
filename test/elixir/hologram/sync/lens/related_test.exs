@@ -431,7 +431,12 @@ defmodule Hologram.Sync.Lens.RelatedTest do
 
       rows = readable_with(stand_ins, Module1, ids, nil)
 
-      assert Map.keys(rows) == Enum.sort([trip.id, tagged.id])
+      row_ids =
+        rows
+        |> Map.keys()
+        |> Enum.sort()
+
+      assert row_ids == Enum.sort([trip.id, tagged.id])
       assert rows[trip.id].place.city == "Rome"
       assert Enum.map(rows[tagged.id].tags, & &1.id) == [tag.id]
     end
