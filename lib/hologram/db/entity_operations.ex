@@ -378,21 +378,25 @@ defmodule Hologram.DB.EntityOperations do
           reference_fields = reference_fields(sorted_changes, columns_by_field)
 
           # A moved column comes back: the value the statement left is the only one the
-          # declarations can be judged on, and what the effect records.
+          # declarations can be judged on, and what the effect records. So does updated_at, which
+          # the statement keeps when it is later than the write's.
           delta_columns = Enum.map(delta_entries, fn {column, _amount} -> column end)
 
           returning_list =
             Enum.join(
               [
                 ~s|"$revisions"|,
-                ~s|"server_updated_seq"|
+                ~s|"server_updated_seq"|,
+                ~s|"updated_at"|
                 | Enum.map(delta_columns, &Mapper.quote_identifier(&1.name))
               ],
               ", "
             )
 
+          # GREATEST in the statement, never read-then-set, since the row isn't always locked before
+          # it: an older edit that lands late leaves updated_at at the newer one's moment.
           statement =
-            ~s|UPDATE #{qualified_table(table)} SET #{set_list}, #{revisions_assignment}, "updated_at" = $#{updated_at_placeholder}, "server_updated_at" = $#{server_updated_at_placeholder}, "server_updated_seq" = #{Oplog.next_seq_sql()} WHERE "id" = $#{id_placeholder} RETURNING #{returning_list}|
+            ~s|UPDATE #{qualified_table(table)} SET #{set_list}, #{revisions_assignment}, "updated_at" = GREATEST("updated_at", $#{updated_at_placeholder}), "server_updated_at" = $#{server_updated_at_placeholder}, "server_updated_seq" = #{Oplog.next_seq_sql()} WHERE "id" = $#{id_placeholder} RETURNING #{returning_list}|
 
           changed_values = Enum.map(set_entries, fn {{_column, value}, _form} -> value end)
 
@@ -401,21 +405,20 @@ defmodule Hologram.DB.EntityOperations do
           clock_stamp = opts[:clock_stamp]
 
           stamp = Keyword.get_lazy(opts, :stamp, fn -> clock_stamp || Clock.stamp() end)
-          updated_at = written_at(stamp)
-          server_updated_at = server_written_at(opts[:stamp], updated_at, clock_stamp)
-          encoded_updated_at = Codec.encode(updated_at, :datetime)
+          written_at = written_at(stamp)
+          server_updated_at = server_written_at(opts[:stamp], written_at, clock_stamp)
+          encoded_written_at = Codec.encode(written_at, :datetime)
           encoded_server_updated_at = Codec.encode(server_updated_at, :datetime)
           encoded_id = Codec.encode(id, :id)
 
           params =
-            changed_values ++ [stamp, encoded_updated_at, encoded_server_updated_at, encoded_id]
+            changed_values ++ [stamp, encoded_written_at, encoded_server_updated_at, encoded_id]
 
-          # The stamp travels with the changes: every update moves updated_at and
-          # server_updated_at, and a client holding the row holds both too. The derived
-          # companions do not - they are derived from the values beside them, and a reader
-          # recomputes them rather than being told.
-          data =
-            Map.merge(changes_map, %{server_updated_at: server_updated_at, updated_at: updated_at})
+          # The timestamps travel with the changes, since a client holding the row holds both too:
+          # every update moves server_updated_at, and run_update!/8 adds the updated_at the
+          # statement left. The derived companions do not - they are derived from the values beside
+          # them, and a reader recomputes them rather than being told.
+          data = Map.put(changes_map, :server_updated_at, server_updated_at)
 
           # The transaction's reason is whatever refused the write, the way create/1's is - a
           # refusal rolls the update back rather than raising.
@@ -455,19 +458,20 @@ defmodule Hologram.DB.EntityOperations do
     :ok
   end
 
-  # The timestamps an update sets, given the stamp it was authored under (nil being this node) and
-  # the node's clock reading - for a caller judging the row the update will leave.
+  # The timestamps an update leaves on the given row, given the stamp it was authored under (nil
+  # being this node) and the node's clock reading - for a caller judging the row the update will
+  # leave. updated_at follows the rule update/4 states in SQL: a later one the row holds stays.
   @doc false
-  @spec written_timestamps(pos_integer | nil, pos_integer) :: %{
+  @spec written_timestamps(struct, pos_integer | nil, pos_integer) :: %{
           server_updated_at: DateTime.t(),
           updated_at: DateTime.t()
         }
-  def written_timestamps(stamp, clock_stamp) do
-    updated_at = written_at(stamp || clock_stamp)
+  def written_timestamps(row, stamp, clock_stamp) do
+    written_at = written_at(stamp || clock_stamp)
 
     %{
-      server_updated_at: server_written_at(stamp, updated_at, clock_stamp),
-      updated_at: updated_at
+      server_updated_at: server_written_at(stamp, written_at, clock_stamp),
+      updated_at: later_updated_at(row.updated_at, written_at)
     }
   end
 
@@ -1019,6 +1023,13 @@ defmodule Hologram.DB.EntityOperations do
     end
   end
 
+  # The row holds none when it's a new struct a caller asks about before it's stored.
+  defp later_updated_at(nil = _held_at, written_at), do: written_at
+
+  defp later_updated_at(held_at, written_at) do
+    if DateTime.compare(held_at, written_at) == :gt, do: held_at, else: written_at
+  end
+
   # One clause per mode and none for anything else, so a misspelled mode fails to match rather
   # than reading the row without a lock.
   defp lock_clause(nil), do: ""
@@ -1111,7 +1122,11 @@ defmodule Hologram.DB.EntityOperations do
     case Connection.query(statement, params) do
       # The stored map comes back rather than the stamp that was sent: a column already past the
       # stamp keeps its own revision, so what the row now holds is the only true answer.
-      {:ok, %Postgrex.Result{num_rows: 1, rows: [[stored_revisions, seq | returned_values]]}} ->
+      {:ok,
+       %Postgrex.Result{
+         num_rows: 1,
+         rows: [[stored_revisions, seq, updated_at | returned_values]]
+       }} ->
         results =
           delta_columns
           |> Enum.zip(returned_values)
@@ -1124,12 +1139,17 @@ defmodule Hologram.DB.EntityOperations do
         # refused put gets, and nothing is recorded.
         case Entity.validate(entity_type, results) do
           :ok ->
+            stored_data =
+              data
+              |> Map.merge(results)
+              |> Map.put(:updated_at, Codec.decode(updated_at, :datetime))
+
             Oplog.append([
               %{
                 op: :patch_entity,
                 entity_type: entity_type,
                 entity_id: id,
-                data: Map.merge(data, results),
+                data: stored_data,
                 old: old,
                 revisions: revisions_from_row(stored_revisions, set_columns),
                 seq: seq
@@ -1524,7 +1544,8 @@ defmodule Hologram.DB.EntityOperations do
   # made it, which the stamp already carries in its upper bits - so a note written offline on
   # Monday and synced on Wednesday is filed as Monday, rather than as the moment the batch
   # happened to arrive. A client cannot send either column, and does not need to: the number it
-  # authored says when.
+  # authored says when. An update moves updated_at only forward, so Monday's note synced after
+  # someone's Tuesday edit of the same row leaves it at Tuesday.
   #
   # A stamp holds milliseconds, so the microseconds below them are zero. Two rows written in the
   # same millisecond therefore carry the same timestamp where they once differed - the stamps
@@ -1539,9 +1560,10 @@ defmodule Hologram.DB.EntityOperations do
   # node's own clock. The writer's pair cannot answer what arrived since someone last looked -
   # Wednesday's sync of Monday's note is news to everyone else - nor be trusted where it must not
   # be faked, since a writer's clock may run as far back as it likes. A write the server authored
-  # has no other moment, so it takes its own writer's timestamp and the two pairs agree exactly;
-  # a stamp authored elsewhere is the writer's alone, and the node's clock answers beside it. The
-  # same shape of number either way, milliseconds of a stamp, so the two pairs compare cleanly.
+  # has no other moment, so it takes its own writer's timestamp and the two pairs agree exactly,
+  # unless the row already holds a later updated_at; a stamp authored elsewhere is the writer's
+  # alone, and the node's clock answers beside it. The same shape of number either way,
+  # milliseconds of a stamp, so the two pairs compare cleanly.
   defp server_written_at(given_stamp, own_written_at, clock_stamp \\ nil)
 
   defp server_written_at(nil = _given_stamp, own_written_at, _clock_stamp), do: own_written_at

@@ -2546,6 +2546,12 @@ defmodule Hologram.AuthTest do
     test "leaves it as stored when no value can be on the row", %{task: task} do
       refute can?(nil, {:update, :mark}, task, mark: "too long")
     end
+
+    test "keeps one that is ahead of the clock", %{task: task} do
+      ahead = %{task | updated_at: DateTime.add(task.updated_at, 3, :hour)}
+
+      assert can?(nil, {:update, :trace}, ahead, trace: "x")
+    end
   end
 
   describe "judged_deltas/2" do

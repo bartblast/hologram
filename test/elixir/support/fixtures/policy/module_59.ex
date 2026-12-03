@@ -13,6 +13,7 @@ defmodule Hologram.Test.Fixtures.Policy.Module59 do
   attribute :phase, :string, optional: true
   attribute :signer, :string, max_length: 8, optional: true
   attribute :status, :enum, values: [:pending, :approved, :rejected], default: :pending
+  attribute :trace, :string, optional: true
 
   relationship :labels, [Module60]
   relationship :project, Module58, optional: true
@@ -38,6 +39,7 @@ defmodule Hologram.Test.Fixtures.Policy.Module59 do
   allow :update, only: [note], when: new(project.archived) == false
   allow :update, only: [handoff], when: can(:read, new(project))
   allow :update, only: [mark], when: new(updated_at) > updated_at
+  allow :update, only: [trace], when: new(updated_at) >= updated_at
   allow :update, only: [labels], when: none(label <- new(labels), label.blocked == true)
 
   allow :update,

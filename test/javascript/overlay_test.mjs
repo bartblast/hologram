@@ -595,7 +595,36 @@ describe("Overlay", () => {
     it("stamps an update's updated_at from the write", () => {
       pushed(updateWrite({data: {title: "Ship it"}}));
 
-      assert.equal(Overlay.foldRow(TODO, "t1", base()).updated_at, timestamp);
+      const row = base({updated_at: "2025-01-01T00:00:00.000000Z"});
+
+      assert.equal(Overlay.foldRow(TODO, "t1", row).updated_at, timestamp);
+    });
+
+    it("stamps updated_at from the write on a row holding none", () => {
+      pushed(updateWrite({data: {title: "Ship it"}}));
+
+      const row = base();
+      delete row.updated_at;
+
+      assert.equal(Overlay.foldRow(TODO, "t1", row).updated_at, timestamp);
+    });
+
+    it("keeps a later updated_at under a pending value change", () => {
+      pushed(updateWrite({data: {title: "Ship it"}}));
+
+      const row = Overlay.foldRow(TODO, "t1", base());
+
+      assert.equal(row.title, "Ship it");
+      assert.equal(row.updated_at, "2026-01-01T00:00:00.000000Z");
+    });
+
+    it("keeps a later updated_at under a pending increment", () => {
+      pushed(updateWrite({deltas: {votes: 2}}));
+
+      const row = Overlay.foldRow(TODO, "t1", base());
+
+      assert.equal(row.votes, 5);
+      assert.equal(row.updated_at, "2026-01-01T00:00:00.000000Z");
     });
 
     it("leaves the base object untouched", () => {
@@ -1716,6 +1745,17 @@ describe("Overlay", () => {
       Overlay.promote(batch, {});
 
       assert.equal(LocalDatabase.baseRow(TODO, "t1").votes, 7);
+    });
+
+    it("files the later updated_at the base holds over the write's", () => {
+      LocalDatabase.putRow(TODO, base());
+
+      Overlay.promote(pushed(updateWrite({data: {title: "Ship it"}})), {});
+
+      const row = LocalDatabase.baseRow(TODO, "t1");
+
+      assert.equal(row.title, "Ship it");
+      assert.equal(row.updated_at, "2026-01-01T00:00:00.000000Z");
     });
 
     // The answer to a create the server did not perform - a role grant already held - carries
