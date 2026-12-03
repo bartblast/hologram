@@ -278,6 +278,36 @@ defmodule Hologram.Mutation.TranslationTest do
     assert translated["data"] == %{"status" => "closed"}
   end
 
+  test "refuses a deleted enum value another was renamed to since" do
+    rename_attribute = %{op: :rename_attribute, entity: Task, from: :state, to: :status}
+
+    reuse = fn attribute ->
+      [
+        %{op: :delete_enum_value, entity: Task, attribute: attribute, value: :shut},
+        %{op: :rename_enum_value, entity: Task, attribute: attribute, from: :open, to: :shut}
+      ]
+    end
+
+    for ops <- [reuse.(:state), [rename_attribute | reuse.(:status)]] do
+      writes = [update(%{"state" => "open"}), update(%{"state" => "shut"})]
+
+      assert translate(batch(writes), steps(ops)) ==
+               {:rejected, 1, %{state: [{:values, [:open]}]}}
+    end
+
+    # One renamed away first is no deleted one.
+    swap =
+      for {from, to} <- [open: :held, shut: :open, held: :shut],
+          do: %{op: :rename_enum_value, entity: Task, attribute: :state, from: from, to: to}
+
+    writes = [update(%{"state" => "open"}), update(%{"state" => "shut"})]
+
+    assert {:ok, %{"writes" => [opened, shut]}, _info} = translate(batch(writes), steps(swap))
+
+    assert opened["data"] == %{"state" => "shut"}
+    assert shut["data"] == %{"state" => "open"}
+  end
+
   test "relabels a grant scoped to a renamed type and gives it the id its new labels derive" do
     for op <- ["create", "delete"] do
       write = grant(op, @old_task_label, "helper")

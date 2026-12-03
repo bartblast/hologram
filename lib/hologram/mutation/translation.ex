@@ -651,13 +651,20 @@ defmodule Hologram.Mutation.Translation do
     )
   end
 
-  # A value is spelled by its label, which only a write's values carry.
-  defp step({%{op: :rename_enum_value} = op, _pre_model, _post_model, _chunk_model}, walked) do
+  # A value is spelled by its label, which only a write's values carry. One spelled as the new label
+  # before the rename is a deleted value, which the write can't save as the renamed one.
+  defp step({%{op: :rename_enum_value} = op, pre_model, _post_model, _chunk_model}, walked) do
     attribute = Atom.to_string(op.attribute)
     from = Codec.encode_enum_value(op.from)
     to = Codec.encode_enum_value(op.to)
+    label = Codec.encode_enum_value(op.entity)
 
-    update_writes(walked, Codec.encode_enum_value(op.entity), fn entry ->
+    {_name, :enum, opts} =
+      List.keyfind!(pre_model.entities[op.entity].attributes, op.attribute, 0)
+
+    walked
+    |> refuse_deleted_value(label, attribute, to, opts[:values])
+    |> update_writes(label, fn entry ->
       Enum.reduce(["data", :unchanged], entry, &relabel_value(&2, &1, attribute, {from, to}))
     end)
   end
@@ -1152,10 +1159,7 @@ defmodule Hologram.Mutation.Translation do
         {{cast, index}, put_chunk_typed(walked, index, cast, field)}
 
       violations ->
-        uncast = Map.get(walked.uncast, index, %{})
-        uncast = Map.put(uncast, field, {spelled, violations})
-
-        {{entry, index}, %{walked | uncast: Map.put(walked.uncast, index, uncast)}}
+        {{entry, index}, put_uncast(walked, index, field, {spelled, violations})}
     end
   end
 
@@ -1194,6 +1198,35 @@ defmodule Hologram.Mutation.Translation do
       :error -> {entry, [{:cast, to_type}]}
       _absent -> {entry, []}
     end
+  end
+
+  defp refuse_deleted_value(walked, label, field, value, values) do
+    spelled = spelled(walked, label, field)
+
+    {writes, walked} =
+      Enum.map_reduce(walked.writes, walked, fn {entry, index} = write, acc ->
+        cond do
+          not is_map(entry) or type_label(entry) != label or uncast?(acc, index, field) ->
+            {write, acc}
+
+          match?(%{"data" => %{^field => ^value}}, entry) ->
+            {write, put_uncast(acc, index, field, {spelled, [{:values, values}]})}
+
+          match?(%{unchanged: %{^field => ^value}}, entry) ->
+            {{%{entry | unchanged: Map.delete(entry.unchanged, field)}, index}, acc}
+
+          true ->
+            {write, acc}
+        end
+      end)
+
+    %{walked | writes: writes}
+  end
+
+  defp put_uncast(walked, index, field, refused) do
+    fields = Map.get(walked.uncast, index, %{})
+
+    %{walked | uncast: Map.put(walked.uncast, index, Map.put(fields, field, refused))}
   end
 
   defp uncast?(walked, index, field) do
