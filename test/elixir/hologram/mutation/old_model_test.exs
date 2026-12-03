@@ -5889,6 +5889,38 @@ defmodule Hologram.Mutation.OldModelTest do
     assert stored_stop(%{id: stored_visit(visit).stop_id}).city == "Moss"
   end
 
+  test "makes the row of an old update with the id of its own one, whatever changed since the move" do
+    text = &visit_member(&1, &2, :string, optional: true)
+
+    added = [
+      %{op: :create_entity, entity: Trip},
+      text.(Trip, :street),
+      text.(Trip, :title),
+      %{op: :create_entity, entity: Place},
+      text.(Place, :street),
+      visit_member(Place, :trip, Trip, optional: true),
+      visit_member(Trip, :place, Place,
+        backfill: %Value{term: {:create, [street: {:name, [:street]}, trip_id: {:name, [:id]}]}},
+        optional: true
+      ),
+      text.(Place, :city)
+    ]
+
+    stand_visits(added, [visit_delete(:delete_attribute, Trip, :street, [:place, :street])])
+
+    trip =
+      %{title: "open"}
+      |> Trip.new()
+      |> DB.create!()
+
+    write = typed_write("update", Trip, trip.id, %{"street" => "Main"}, stamp: stamp_above(trip))
+
+    assert run(envelope([write]), server()) == confirmed(%{})
+    assert [%Place{id: place_id, street: "Main", trip_id: trip_id}] = places()
+    assert trip_id == trip.id
+    assert EntityOperations.get(Trip, trip.id).place_id == place_id
+  end
+
   test "makes the row of an old update of a row its batch made with none" do
     [delete_city, _delete_keeper] = delete_visit_fields()
 

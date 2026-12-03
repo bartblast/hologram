@@ -651,13 +651,22 @@ defmodule Hologram.Mutation.Translation.Moved do
     end
   end
 
-  defp later_backfill(%{backfill: {:computed, {:name, [read], type}}}, entity_type, steps) do
+  defp later_backfill(
+         %{backfill: {:computed, {:name, [read], type}} = backfill},
+         entity_type,
+         steps
+       ) do
     [{_op, model, _post_model, _chunk_model} | _later] = steps
 
-    case later_member(Atom.to_string(read), entity_type, model, steps) do
-      nil -> {:constant, nil}
-      {_type, :attribute, name} -> {:computed, {:name, [name], type}}
-      {_type, :relationship, name} -> {:computed, {:name, [Resolver.reference_key(name)], type}}
+    if List.keymember?(Entity.system_attributes(), read, 0) do
+      # No op changes one of these.
+      backfill
+    else
+      case later_member(Atom.to_string(read), entity_type, model, steps) do
+        nil -> {:constant, nil}
+        {_type, :attribute, name} -> {:computed, {:name, [name], type}}
+        {_type, :relationship, name} -> {:computed, {:name, [Resolver.reference_key(name)], type}}
+      end
     end
   end
 
