@@ -5585,7 +5585,7 @@ defmodule Hologram.Mutation.OldModelTest do
     set_revisions(Stop, stop.id, %{"city" => newer})
 
     for data <- [%{"city" => "Moss"}, %{"city" => "Moss", "title" => "New"}] do
-      batch = envelope([visit_update(stored_visit(visit), data)])
+      batch = envelope([visit_update(stored_visit(visit), data, stamp: newer - 1)])
 
       assert {:ok, %{"status" => "confirmed", "dropped" => dropped, "kept" => kept}} =
                answer = run(batch, server())
